@@ -236,7 +236,9 @@ With `models.told`, a computer's models travel apart from its lists, whose `cata
 connection. After that it's repeated only on an activity mail that goes anyway, every ten minutes at
 most: unchanged models never make a mail of their own. A receiver that keeps another list, or none, asks with
 `ask: "copies"` and `missing: ["models"]`, and gets `models`: `{fingerprint, catalog}`. A list that
-changed goes by itself. The same list never goes twice to a computer that has it.
+changed goes by itself. The same list never goes twice to a computer that has it. A computer tells its
+models as far as it knows them: no agent is started to list them. One that never listed its own is in
+the catalog's `listing`, and is told once something there asks it, such as a picker opened for that computer.
 
 With `line.asked`, `setupLists` also carries `asked`: `{asked: [{action, resource, project?, days}],
 unread?}`, what that computer's agents asked the person most in the last eight days, by day
@@ -672,7 +674,8 @@ agent's `settings_read` and `settings_change` of the page `app`.
   `group_chats.created` too. The detail route still accepts
   any saved group chat link. Use the detail revision for actions.
   Every group chat takes messages, also at rest. `results` lists each result, oldest first, and
-  `result` is the latest one. `rest` says why nothing goes on.
+  `result` is the latest one. In `page`, a result is its leader's message (`kind` `result`): its
+  `text` holds the conclusion, what happens now, what's still open and what's the person's call. `rest` says why nothing goes on.
   `asks` is what the chat asks the person, in the shape of a conversation’s asks: the questions its
   results leave to them (`question:<result>:<n>`), then who does what (`split:<result>`).
   `POST kuvo/group_chats/:id/answer` answers one, from any computer. A question’s answer is also a
@@ -680,9 +683,7 @@ agent's `settings_read` and `settings_change` of the page `app`.
   (`question` or `permission`, `data.requestSession` the chat’s ID, no `session`), which leaves
   every bell with the ask. In a member’s own conversation, the message that gives it a turn there
   carries `metadata.kuvo.groupTurn` (`groupChat`, `name`, `kind`), also said on the first row of a
-  bot’s page that starts within that turn. `GET kuvo/sessions/:id/group-steps?groupChat=<id>` with
-  `sequence=<n>` or `result=<id>` reads what the member did in the turn that posted it, on the
-  computer of its conversation (`kuvo/peer-session/<computer>/<session>/group-steps` from another).
+  bot’s page that starts within that turn.
   With `group_chats.files`, `send` takes `files` (`[{uri, name?}]`, each a `file://` address on the
   serving computer or a `data:` one). That computer keeps a copy of each for every member to open. A
   message with one that can’t be read, or over 50 MB each or 100 MB together, is refused by name and
@@ -690,7 +691,10 @@ agent's `settings_read` and `settings_change` of the page `app`.
   where the serving computer has it. A member that can’t open one says so in a `notice`.
   `waiting` says who the chat waits for
   before anything goes on, since when and why (`sending`, `offline`, `queued`, `noReply`, or
-  `limit` with `until`).
+  `limit` with `until`). `line` says what the speaker does (“What a turn is doing”), from its own
+  turn on the serving computer, else from the lists its computer tells anyway: at work, or
+  `look: "you"` where it stands still for the person. Then `whyWords` is empty, and a client shows what that conversation
+  asks (`kuvo/sessions/<id>/asks`) right there, answered on its own computer.
 - **Group chat turns** (`groups.own`). A chat runs on its host box. A member bot whose home is
   another box takes its turn in its own conversation there, and only words travel: the home tells
   that conversation the chat's new lines once per turn id and sends back its answer. A bot busy
@@ -926,7 +930,9 @@ itself once it works. A client that doesn't know `goes` answers, and gets a 409 
 `fact`, one line `now` says whole, with what it's about for an icon (`time`, `model:<provider>`,
 `computer`, `project`, `personality`; a plain one for any other); `more`, shown once the person asks
 for details; `changed`, different from what the card said before: mark it until they've seen it; and
-`first`, how many of its lines to show, with all of them a press away. A `bot` proposal has the bot's
+`first`, how many of its lines to show, with all of them a press away. A bot's changed job also has
+`marked`, all of it line by line: `{kind, text}` with `same`, `added` or `removed`, or `{kind: "changed",
+runs: [{t, text}]}` with `t` a space, `+` or `-`. A `bot` proposal has the bot's
 `look` (`{color, shape, face}`). For a new one, `when` says when it works and each `wake:<n>` has in
 `now` what it's told then: show them all before Create. The bot it made (`open`: `bot:<id>`) says in
 `kuvo/bots` how its first work goes (`first: {state, words, result?}`, `state` being `working`, `done` or
@@ -953,8 +959,10 @@ can't be changed. The message that asked carries `metadata.kuvo.asked: [{line, a
 shows the message `answer`.
 
 What an agent may do at once (changing or pausing a bot: `bots.by-agents`) asks nothing. Its step
-carries `changed`, one `{id, kind, title, line?, look?, changes, words, open?, undo}` for each thing it
-changed: draw each as a line with its title and `words`, and its `changes` under it. The conversation's
+carries `changed`, one `{id, kind, title, line?, look?, changes, words, open?, undo, at}` for each thing it
+changed: draw each as a line with its title and `words`, and its `changes` under it. One with `marked` is
+one line, `words` and `line` (what changed, briefly), that opens the job with what changed marked, while the bot's
+`jobDetails` are still what it left. The conversation's
 asks say in `undos` (`{id, past?}`) which can still be taken back, for a month: only those offer `undo`,
 `{answer:"undo"}` on that `id` by the same route. With `past`, something changed it since: say that in place
 of `words`, without the button. A 409 says why it can't be undone and a 404 that it's undone or gone.
@@ -1038,14 +1046,20 @@ what was read (one too long to follow, and every cut group from an older box).
 where a box sends none (an older one) or says `partial`, the steps between two blocks of agent
 words form one group, and a group of two or more tool steps folds to a counted line.
 
-In a bot's own chat the box decides once what each turn is (#6628), and a client draws it. A quiet
-turn's end has `metadata.kuvo.quiet: {line}`: the turn is that one line, and opens to all of it.
-`metadata.kuvo.folded` on a step names the parts of its `content` whose words go with the turn's
-steps instead of standing in the chat; live, `session.text.started` carries the ones that now do as
-`data.folded` (`{message: parts}`). A bot begins its last message with `[note]` for quiet work; the
-box takes the mark off every page, event and list, half written too, so a client never sees it. A
-turn is a message all the same where the person wrote in it, it asks something, shows a file or
-failed. An older box sends the mark as it's written, and none of these.
+In a bot's own chat the box decides once what each turn is (#6628), for its pages, its notices, its
+list and its state, and a client draws what it's sent. What the person asked for shows. Of a turn
+they didn't start, only what is for them is on a page: words the bot marked for them, a question, a
+card with what it says of it, a picture or a file, a changed job, a failure with its reason, and the
+last message where they wait for it (a wake-up set for them, an answer that comes late, work it
+started). The rest isn't sent: a row with nothing for them is left out, and a part of one that isn't
+for them is blank, so the others keep their places. A page reads on until it's full, and `cursor`
+goes by the rows read. Live, such a turn's own message events aren't sent; `session.message.updated`
+says there's something to read, and `session.execution.*` and the working line go on as in any turn.
+A bot begins what is for the person with `[for you]` (`[note]`, from before, is for quiet work); the
+box takes the marks off every page, event and list, half written too, so a client never sees one.
+`metadata.kuvo.folded` on a step names the parts of its `content` whose words a later message
+replaces, and which don't show; live, `session.text.started` carries the ones that now do as
+`data.folded` (`{message: parts}`). An older box sends every turn whole.
 
 A successful `start_session` tool step carries optional `startedSession: {session, title, computer:
 {id, name}}`, naming the session it made and the computer it was started on (id is its computer
@@ -1329,7 +1343,12 @@ to (`work.finished.pages`: `kuvo/work/background/<session>/finished`, `kuvo/work
   the bot's `state`. Vectors: `box/test/fixtures/bot-states.json`. `longWork` beside `done`: the
   bot's own work it ended took ten minutes or more, as this box saw it.
 - A bot shows offline while its computer's `reach` is `away`: that's the client's to show. Seen
-  (`POST kuvo/bots/<id>/seen`) clears `done` and `blocked` on every client.
+  (`POST kuvo/bots/<id>/seen`) clears `done` and `blocked` on every client. With `?visit=<ms>`, how
+  long ago you came to it, its Activity lists as new what ended since you were last there, on any
+  computer (told twice, a visit counts once); `&left=<ms>` says how long ago you left it on this one,
+  where that wasn't told. A client sends it
+  as you come to the chat and as something new shows while you watch, never while its window is in
+  the background, and nothing as you leave: that goes with the next one.
 
 ### Models
 
@@ -1438,7 +1457,9 @@ and another ask names its own news. Other computers receive the same Activity fa
   until it's sent. With nothing running, that answers it. Otherwise the request stays open (`open`
   in `run/work/told.json`, whose `through` says up to which turn's end all was dealt with: only what
   came after it is news), and the first turn that ends with nothing left running, whoever began
-  it, sends the final report and answers it. What still ran can also end with no turn after it: the
+  it, sends the final report and answers it. A `run_in_background` command counts as running until the
+  turn its end wakes has begun, also across a restart of the box; not while the session's queue is
+  held, and at most 30 minutes. What still ran can also end with no turn after it: the
   final report then goes once the session had time to go on by itself. A report carries the last
   message of each turn since the one before, in order. While an open request's session says more
   with something still running, that waits for the final report; after 30 minutes with no turn it's
@@ -1449,10 +1470,13 @@ and another ask names its own news. Other computers receive the same Activity fa
   the starter hears `[Session paused]` with the reset time if known. The request stays open
   through retries. Continuing after the reset belongs to that request and its finish answers
   it once. A limit without automatic resume or another failure is told once and leaves the request
-  open: the next end with nothing left running finishes it. A stop answers it.
+  open: the next end with nothing left running finishes it. A stop answers it. A stop, a failure
+  and archiving also tell what the session said since its last report, as no turn may follow.
   Kuvo begins no turn for what ended that Claude Code already handed its model: one that
-  ended in a turn under way before Claude Code asked the model again (`status: requesting`). Once a request is answered, turns the session begins by itself (what it left
-  running ending, a timer), the user's own and other agents' messages never wake the starter; the
+  ended in a turn under way before Claude Code asked the model again (`status: requesting`). Once a request is answered, what the session says
+  in later turns is told of too, the same way, where it says something new: those it begins by itself
+  (what it left running ending, a timer) and those of other agents' messages. The user's own turns
+  aren't, nor what the session does by itself after one of them; the
   user's own turn isn't told of as it ends with something still running (it waits for the final
   report, or those 30 minutes), nor when it fails. A `send_message` from the session to its starter isn't
   delivered (the tool says why), and the session is told so in its own instructions
@@ -1466,6 +1490,8 @@ and another ask names its own news. Other computers receive the same Activity fa
   unless you placed it yourself. An ask is steered, so it's read at the next step.
 - **A starter on another computer** gets the same news as a note letter, kept in the outbox until
   its computer has it, and sent on where the starter has moved since.
+- **Late news.** A report that couldn't be sent is dropped a week after its session ended. One sent
+  over an hour after that says how long ago it was, in words fixed as it's first sent.
 - **Homes.** The box remembers where each departed conversation lives now, by the newest word: its
   own moves, peers' `moved`, a letter's `lives`. A conversation the box still has always beats a
   home.
@@ -1597,7 +1623,7 @@ handshake; older receivers ignore it.
   news.
 - What counts as news (`box/crates/kuvo_work/src/notices`): a reply to you; any question, permission or
   failure; and what a bot says by itself (a wake-up, a watch, another agent's message), unless it is
-  quiet work (`metadata.kuvo.quiet`), up to 3 an hour and 12 a day. A plain conversation's wake-ups,
+  nothing for you (“In a bot's own chat”), up to 3 an hour and 12 a day. A plain conversation's wake-ups,
   watches and replies to another agent never count, though they still leave it unread.
 - Words: one short sentence, never a command line, a path or code. Bodies are cut at a word to 100
   characters; titles and box-worded lines to 60.
@@ -1751,7 +1777,10 @@ to the box on loopback ([one client process](../docs/architecture/one-client-pro
   app runs the carried `kuvo-box.exe install-windows status|new|move|restart <release> <root>`, which
   answers in the same lines and starts the box by its sign-in task. Uninstalling from Windows asks
   the box (`kuvo/removal`), or where it isn't running `kuvo-box.exe uninstall-windows describe|keep|all
-  <root>`, whose `describe` is the same sheet, or `{"running": true}`.
+  <root>`, whose `describe` is the same sheet, or `{"running": true}`. On a Mac the removal moves the app
+  to the Trash as its last step; the app asks the program it carries how that ended (`kuvo-install-bin
+  removal-ended keep|all`): `done`, with a `line` to show where something stays, or `failed` with a
+  `message`.
   On Linux the app is installed and Kuvo removed from a terminal (`kuvo-box install-app`,
   `kuvo-box uninstall-linux`, which asks the same `kuvo/removal`): both speak to a person, not a client.
 - A box that hangs is started again by what keeps it, or by the updater beside a shell keeper: after
@@ -1806,8 +1835,9 @@ What a client must know that the routes don't say.
   closes once it's sent, and its row's `busyWords` say how it goes. A menu's action may have a
   `heading` over it. `versionWords` is the version slot, not part of the row's line; `standing: {words, icon?}` says beside it how that version stood when a person last checked.
   `every-account` is Accounts across all your computers, each account once. Rows with
-  `value.layout: "everyAccount"` may say `value.where` (the computers without it, or the only one
-  with it) and `value.troubles` (`words`, `detail`, and the row's `action` that puts it right there,
+  `value.layout: "everyAccount"` may say `value.where` (the computers that have it, where one
+  doesn't; `value.whereAll` names them where that's a count), `value.provider` (OpenCode's id of the
+  provider, whose mark the row has; the group's `mark` is its agent's) and `value.troubles` (`words`, `detail`, and the row's `action` that puts it right there,
   or `why` there's none). A row `pageAction` is drawn beside the page's title (`value.main`: it's
   what to do first), a row `said` as a line on the page (`value.busy`: still being asked). The page's
   `needs` is said beside its name while something there needs the person.

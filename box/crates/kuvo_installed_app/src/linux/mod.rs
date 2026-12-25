@@ -11,7 +11,7 @@ mod removal;
 
 pub use entries::{Command, Entries};
 pub use install::{Failure, Installed, put};
-pub use lock::Lock;
+pub use lock::{Lock, lock_at};
 
 pub use crate::versions::RELEASE;
 use crate::{App, versions::MARK};

@@ -14,19 +14,17 @@
   "status":"Decided",
   "rest":{"reason":"result","at":1800000500000,"member":{"bot":"bot_ivy"}},
   "page":{"after":2,"through":3,"more":false,"messages":[
-    {"sequence":3,"at":1800000500000,"timeWords":"Now","kind":"result","text":"Start with titles and tags.","resultId":"result_search"}
+    {"sequence":3,"at":1800000500000,"timeWords":"Now","kind":"result","text":"Start with titles and tags.\n\n**What happens now:** Neon builds local search.\n\n**Your call:** How long is it kept?","resultId":"result_search"}
   ]},
   "result":{
     "id":"result_search","at":1800000500000,"leader":"bot_ivy","end":"decided","fallback":false,"summary":"Start with titles and tags.",
     "decided":[{"point":"p1","text":"Index titles and tags.","why":"Both are available offline.","recommendation":false,"cites":{"messages":[2],"evidence":["check_index"]}}],
-    "open":[{"id":"open_0","point":"p2","question":"How long is it kept?","positions":["Neon: Two weeks"],"cites":{"messages":[],"evidence":[]},"forYou":true}],"tasks":[{"id":"task_search","member":{"session":"ses_neon"},"task":"Build local search.","dependsOn":[],"status":"proposed","words":""}],
-    "note":{"item":"item_search","number":418,"status":"pending","words":"Waiting to save to #418"}
+    "open":[{"id":"open_0","point":"p2","question":"How long is it kept?","positions":["Neon: Two weeks"],"cites":{"messages":[],"evidence":[]},"forYou":true}],"tasks":[{"id":"task_search","member":{"session":"ses_neon"},"task":"Build local search.","dependsOn":[],"status":"proposed","words":""}]
   },
   "results":[{
     "id":"result_search","at":1800000500000,"leader":"bot_ivy","end":"decided","fallback":false,"summary":"Start with titles and tags.",
     "decided":[{"point":"p1","text":"Index titles and tags.","why":"Both are available offline.","recommendation":false,"cites":{"messages":[2],"evidence":["check_index"]}}],
-    "open":[{"id":"open_0","point":"p2","question":"How long is it kept?","positions":["Neon: Two weeks"],"cites":{"messages":[],"evidence":[]},"forYou":true}],"tasks":[{"id":"task_search","member":{"session":"ses_neon"},"task":"Build local search.","dependsOn":[],"status":"proposed","words":""}],
-    "note":{"item":"item_search","number":418,"status":"pending","words":"Waiting to save to #418"}
+    "open":[{"id":"open_0","point":"p2","question":"How long is it kept?","positions":["Neon: Two weeks"],"cites":{"messages":[],"evidence":[]},"forYou":true}],"tasks":[{"id":"task_search","member":{"session":"ses_neon"},"task":"Build local search.","dependsOn":[],"status":"proposed","words":""}]
   }],
   "deliveries":[{"operation":"op_first","groupChat":{"host":"keyA","id":"group_chat_search"},"revision":2,"status":"accepted","sequence":1}],
   "asks":[

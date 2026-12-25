@@ -1457,8 +1457,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "group-chat-offline", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-limit", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-working-pointed", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
-    Screen { slug: "group-chat-steps-pointed", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
-    Screen { slug: "group-chat-steps", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-leaders", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-stale", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-leaders-narrow", width: 760., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
@@ -1466,6 +1464,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "group-chat-leader-failed", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-waits-narrow", width: 760., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-asks", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
+    Screen { slug: "group-chat-long-result", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-split", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-handed-out", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-asks-narrow", width: 760., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
@@ -1638,9 +1637,16 @@ const SCREENS: &[Screen] = &[
     // Managing them (Computers A): who leads your setup, renaming in place, changing the main
     // computer, removing one (unlinked or wiped, one that's away), the last one, and after.
     Screen { slug: "computer-rename", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_rename) },
+    Screen { slug: "computer-rename-taken", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_rename_taken) },
     Screen { slug: "computer-remove", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_remove) },
     Screen { slug: "computer-remove-away", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_remove_away) },
-    Screen { slug: "computer-remove-last", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_remove_last) },
+    Screen { slug: "remove-kuvo-page", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_page) },
+    Screen { slug: "remove-kuvo-search", width: 1280., height: 620., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_search) },
+    Screen { slug: "remove-kuvo-only-keep", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_only) },
+    Screen { slug: "remove-kuvo-only-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_only_all) },
+    Screen { slug: "remove-kuvo-stopped", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_only) },
+    Screen { slug: "remove-kuvo-app-stays", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_app_stays) },
+    Screen { slug: "remove-kuvo-done-keep", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_done_keep) },
     Screen { slug: "remove-kuvo-choose", width: 1280., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_choose) },
     Screen { slug: "remove-kuvo-keep", width: 1280., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_keep) },
     Screen { slug: "remove-kuvo-all", width: 1280., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_all) },
@@ -2281,6 +2287,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "activity-list-sessions", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_list_sessions) },
     Screen { slug: "activity-older-card", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_activity) },
     Screen { slug: "activity-older-list", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_list_sessions) },
+    Screen { slug: "activity-morning", width: 1440., height: 760., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_list_sessions) },
+    Screen { slug: "activity-morning-many", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_list_sessions) },
+    Screen { slug: "activity-morning-narrow", width: 720., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_list_sessions) },
     Screen { slug: "activity-older-loading", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_older_end) },
     Screen { slug: "activity-older-failed", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_older_end) },
     Screen { slug: "activity-older-behind", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_older_end) },
@@ -2685,9 +2694,6 @@ fn new_bot_suggestions() -> Vec<serde_json::Value> {
 fn bots_page(workspace: &Workspace, cx: &gpui::App) -> gpui::Entity<BotsView> {
     workspace.area_view(Area::Bots).and_then(|view| view.read(cx).page().cloned()).expect("Bots")
 }
-/// The group chats' view.
-/// Where the way to what a member did is, under its last message.
-const STEPS_AT: gpui::Point<gpui::Pixels> = gpui::point(px(437.), px(748.));
 
 fn groups_view(workspace: &Workspace, cx: &Context<Workspace>) -> gpui::Entity<GroupsView> {
     workspace.area_view(Area::Bots).and_then(|view| view.read(cx).groups().cloned()).expect("Bots")
@@ -4070,6 +4076,16 @@ fn computer_rename(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
         page.update(cx, |page, cx| page.show_rename("key_devbox", cx));
     }
 }
+fn computer_rename_taken(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    computer_rename(workspace, window, cx);
+    if let Some(page) = computers_page(workspace, cx) {
+        if let Some(field) = page.read(cx).rename_field() {
+            field.update(cx, |field, cx| field.set_text("studio", cx));
+        }
+        // (Once it's typed: typing takes back what was said of the name before.)
+        cx.defer(move |cx| page.update(cx, |page, cx| page.save_rename(cx)));
+    }
+}
 fn computer_remove(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     computers(workspace, window, cx);
     if let Some(page) = computers_page(workspace, cx) {
@@ -4082,13 +4098,7 @@ fn computer_remove_away(workspace: &mut Workspace, window: &mut Window, cx: &mut
         page.update(cx, |page, cx| page.show_removal("key_more_2", true, cx));
     }
 }
-fn computer_remove_last(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    computer_this(workspace, window, cx);
-    if let Some(page) = computers_page(workspace, cx) {
-        page.update(cx, |page, cx| page.show_removal("key_stand_in", true, cx));
-    }
-}
-/// Remove Kuvo (#5111) from devbox, its sheet as devbox's box describes it: neither choice picked.
+/// Remove Kuvo (#5111) from devbox, its sheet as devbox's box describes it: keeping picked first.
 fn remove_kuvo_choose(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     computers(workspace, window, cx);
     if let Some(page) = computers_page(workspace, cx) {
@@ -4108,7 +4118,7 @@ fn remove_kuvo_all(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
     remove_kuvo_choose(workspace, window, cx);
     remove_kuvo_pick(workspace, "all", false, cx);
 }
-/// devbox with uncommitted work in two worktrees: All Data picked, its box not ticked yet.
+/// devbox with uncommitted work in two worktrees: Delete everything picked, its box not ticked yet.
 fn remove_kuvo_dirty(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     remove_kuvo_all(workspace, window, cx);
 }
@@ -4133,21 +4143,46 @@ fn remove_kuvo_removing(workspace: &mut Workspace, window: &mut Window, cx: &mut
         page.update(cx, |page, cx| page.press_sheet(cx));
     }
 }
-/// This Mac done: Kuvo Code.app still to drag to the Trash.
+/// The only computer: its page, with Remove Kuvo at its foot, and what it asks.
+fn remove_kuvo_page(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    computer_this(workspace, window, cx);
+}
+fn remove_kuvo_only(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    remove_kuvo_main(workspace, window, cx);
+}
+fn remove_kuvo_only_all(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    remove_kuvo_only(workspace, window, cx);
+    remove_kuvo_pick(workspace, "all", false, cx);
+}
+fn remove_kuvo_done_keep(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    remove_kuvo_only(workspace, window, cx);
+    if let Some(page) = computers_page(workspace, cx) {
+        page.update(cx, |page, cx| page.removal_finished(kuvo::remove_kuvo::Ended::Whole, cx));
+    }
+}
+/// All done but the app, which couldn't be moved to the Trash.
+fn remove_kuvo_app_stays(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    remove_kuvo_only(workspace, window, cx);
+    if let Some(page) = computers_page(workspace, cx) {
+        let line = "Your sessions and bots stay in ~/.kuvo-code. The app couldn’t be moved to the Trash: drag it there from Applications to finish.";
+        page.update(cx, |page, cx| page.removal_finished(kuvo::remove_kuvo::Ended::Left(line.into()), cx));
+    }
+}
+/// This Mac done, with everything deleted.
 fn remove_kuvo_done(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     remove_kuvo_main(workspace, window, cx);
     remove_kuvo_pick(workspace, "all", false, cx);
     if let Some(page) = computers_page(workspace, cx) {
         page.update(cx, |page, cx| {
             page.press_sheet(cx);
-            page.removal_finished(cx);
+            page.removal_finished(kuvo::remove_kuvo::Ended::Whole, cx);
         });
     }
 }
 fn remove_kuvo_done_devbox(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     remove_kuvo_removing(workspace, window, cx);
     if let Some(page) = computers_page(workspace, cx) {
-        page.update(cx, |page, cx| page.removal_finished(cx));
+        page.update(cx, |page, cx| page.removal_finished(kuvo::remove_kuvo::Ended::Whole, cx));
     }
 }
 /// devbox removed and wiped: what the box said, over all your computers.
@@ -4255,6 +4290,7 @@ settings_shot!(settings1129_devbox_overview, "box/key_devbox/overview", "");
 settings_shot!(stale994_devbox, "box/key_devbox/permissions", "");
 settings_shot!(stale994_never, "box/key_studio/permissions", "");
 settings_shot!(settings1129_search_sleep, "box//overview", "sleep");
+settings_shot!(remove_kuvo_search, "box//overview", "uninstall");
 
 /// The bell over `w`'s box, hearing these rows, newest first, as that box words them.
 fn bell_listing(w: &mut Workspace, cx: &mut Context<Workspace>, rows: Vec<serde_json::Value>) -> gpui::Entity<kuvo::notifications::Notifier> {
@@ -7141,13 +7177,6 @@ fn main() -> anyhow::Result<()> {
                 stand_in.put_file("/Users/sam/Projects/website/shots/pricing-hero.png", encode_png(pricing_hero_image()));
                 stand_in.files_group_chat();
             },
-            "group-chat-steps" | "group-chat-steps-pointed" => {
-                stand_in.live_group_chat();
-                let ran = |id: &str, name: &str, input: serde_json::Value| serde_json::json!({ "type": "tool", "id": id, "name": name, "state": { "status": "completed", "input": input, "content": [{ "type": "text", "text": "ok" }] } });
-                stand_in.set_group_steps(Some(vec![serde_json::json!({ "type": "assistant", "id": "msg_did", "time": { "created": NOW - 60_000., "completed": NOW - 50_000. }, "agent": "build", "finish": "stop", "content": [
-                    ran("t1", "read", serde_json::json!({ "filePath": "/Users/sam/Projects/website/src/search.rs" })), ran("t2", "read", serde_json::json!({ "filePath": "/Users/sam/Projects/website/notes/offline.md" })), ran("t3", "shell", serde_json::json!({ "command": "rg save_tags src" })),
-                ] })]));
-            },
             "group-chat-waits" | "group-chat-waits-narrow" => stand_in.waiting_group_chat(kuvo::stand_in::GroupWaits::Task),
             "group-chat-offline" => stand_in.waiting_group_chat(kuvo::stand_in::GroupWaits::Computer),
             "group-chat-limit" => stand_in.waiting_group_chat(kuvo::stand_in::GroupWaits::Limit),
@@ -7157,6 +7186,7 @@ fn main() -> anyhow::Result<()> {
             "group-chat-leader-missing" => stand_in.waiting_group_chat(kuvo::stand_in::GroupWaits::Leader),
             "group-chat-leader-failed" => stand_in.waiting_group_chat(kuvo::stand_in::GroupWaits::FailedLeader),
             "group-chat-asks" | "group-chat-asks-narrow" => stand_in.rested_group_chat(0),
+            "group-chat-long-result" => stand_in.long_group_chat_result(),
             "group-chat-split" => stand_in.rested_group_chat(1),
             "group-chat-handed-out" => stand_in.rested_group_chat(2),
             "group-busy" => stand_in.group_busy("grp_launch", "bot_docs", false),
@@ -7956,14 +7986,25 @@ fn main() -> anyhow::Result<()> {
             },
             // Computers: only this Mac, and a long list.
             "computers-alone" => stand_in.computers_alone(),
-            "computer-rename" | "computer-remove" | "computer-remove-away" | "computer-remove-last" | "computers-removed" => stand_in.setup_roles(),
-            "computer-remove-last" => stand_in.computers_alone(),
+            "computer-rename-taken" => {
+                stand_in.setup_roles();
+                stand_in.manage_refused("Another of your computers is called studio. Choose another name.");
+            },
+            "computer-rename" | "computer-remove" | "computer-remove-away" | "computers-removed" => stand_in.setup_roles(),
             // Remove Kuvo (#5111): this Mac, the main computer, and devbox, as each one's box says.
             _ if screen.slug.starts_with("remove-kuvo") => {
                 use kuvo::stand_in::areas::removal_sheet;
                 stand_in.setup_roles();
                 let dirty = screen.slug.starts_with("remove-kuvo-dirty");
-                stand_in.removes_kuvo(removal_sheet("Stand-in Mac", Some("devbox"), false, true), removal_sheet("devbox", None, dirty, false));
+                let only = ["remove-kuvo-page", "remove-kuvo-search", "remove-kuvo-only-keep", "remove-kuvo-only-all", "remove-kuvo-stopped", "remove-kuvo-app-stays", "remove-kuvo-done-keep"].contains(&screen.slug);
+                let mut this = removal_sheet("Stand-in Mac", (!only).then_some("devbox"), false, true);
+                if screen.slug == "remove-kuvo-stopped" {
+                    this["problem"] = serde_json::json!("Removing Kuvo here didn’t finish: Kuvo is still running here (server), so nothing was removed. Choose again to go on with it.");
+                }
+                stand_in.removes_kuvo(this, removal_sheet("devbox", None, dirty, false));
+                if only {
+                    stand_in.computers_alone();
+                }
                 if screen.slug == "remove-kuvo-away" {
                     stand_in.more_computers(3);
                 }
@@ -8411,6 +8452,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_bot_now("bot_ops", json!({ "working": 0, "asking": 0, "blocked": 1, "blockedBy": "limit", "state": "blocked", "since": NOW - 120_000. }));
             },
             _ if screen.slug.starts_with("activity-case-") => kuvo::stand_in::activity_cases::set(&stand_in, &screen.slug["activity-case-".len()..], NOW),
+            _ if screen.slug.starts_with("activity-morning") => kuvo::stand_in::activity_cases::set(&stand_in, if screen.slug.ends_with("many") { "morning-many" } else { "morning" }, NOW),
             _ if screen.slug.starts_with("activity-older-") || screen.slug.starts_with("subagents-older-") => {
                 SHOT.with(|shot| shot.set(screen.slug));
                 kuvo::stand_in::activity_cases::set(&stand_in, "thousands", NOW);
@@ -9675,12 +9717,12 @@ fn main() -> anyhow::Result<()> {
                 })?;
                 cx.run_until_parked();
             }
-            if matches!(screen.slug, "group-chat-working-pointed" | "group-chat-leaders" | "group-chat-steps" | "group-chat-steps-pointed") {
+            if matches!(screen.slug, "group-chat-working-pointed" | "group-chat-leaders") {
                 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
-                let position = if screen.slug.starts_with("group-chat-steps") { STEPS_AT } else { gpui::point(px(1050.), px(770.)) };
+                let position = gpui::point(px(1050.), px(770.));
                 cx.update_window(any, |_, window, cx| {
                     mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }));
-                    if matches!(screen.slug, "group-chat-leaders" | "group-chat-steps") {
+                    if screen.slug == "group-chat-leaders" {
                         mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
                         mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 }));
                     }

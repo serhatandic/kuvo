@@ -38,10 +38,11 @@ const MOST_TRIGRAMS: usize = 32;
 
 /// The first round waits this long after the box answers.
 const FIRST: Duration = Duration::from_secs(20);
-/// Changed conversations are read this long after a change, unless a search reads them sooner.
+/// The background reads a conversation once it hasn't changed for this long: a long one at work all
+/// day would be read again and again with nobody searching. Until then a search reads it.
 const SETTLED: Duration = Duration::from_secs(10 * 60);
-/// One that changed less than this ago (ms) may still be at work: left for the next round.
-const AT_WORK: u64 = 60_000;
+/// The same words asked for again within this are the same search, going on.
+const SAME_SEARCH: Duration = Duration::from_secs(60);
 /// How much longer than it worked the background rests after each conversation, and at most.
 const REST: u32 = 3;
 const MOST_REST: Duration = Duration::from_secs(10);
@@ -75,12 +76,19 @@ struct Reads {
     gone: HashMap<String, u64>,
     /// Those that couldn't be read, as they were then, and how often it was tried.
     failed: HashMap<String, (u64, u32)>,
+    /// When those kept lately were read.
+    read: HashMap<String, Instant>,
+    /// The words of searches that aren't complete yet: when each was first asked for, and last.
+    searches: HashMap<String, (Instant, Instant)>,
+    /// When a search began that misses some: the next round reads those at work too, once since.
+    asked: Option<Instant>,
     /// Deleted ones still to be taken out.
     leaving: Vec<String>,
 }
 
 pub(crate) struct Reading {
     began: u64,
+    at: Instant,
     words: Arc<SearchWords>,
 }
 
@@ -195,7 +203,36 @@ impl SearchWords {
         self.reads.lock().expect("search reads")
     }
 
-    /// Has the background read what's missing, now.
+    /// When the search for `wanted` began, which this may go on with. It's complete once it has all
+    /// that was said until then: several long ones at work may change faster than they're read.
+    pub(crate) fn search_begins(&self, wanted: &str) -> Instant {
+        let (now, searches) = (Instant::now(), &mut self.reads().searches);
+        searches.retain(|_, (_, last)| last.elapsed() < SAME_SEARCH);
+        let (first, last) = searches.entry(wanted.to_owned()).or_insert((now, now));
+        *last = now;
+        *first
+    }
+
+    /// `missed`: some weren't read since it `began`. The background reads them, now.
+    pub(crate) fn search_ends(&self, wanted: &str, began: Instant, missed: bool) {
+        if missed {
+            self.ask(began);
+            self.wake();
+        } else {
+            self.reads().searches.remove(wanted);
+        }
+    }
+
+    fn ask(&self, began: Instant) {
+        let asked = &mut self.reads().asked;
+        *asked = (*asked).max(Some(began));
+    }
+
+    pub(crate) fn is_read_since(&self, session: &str, began: Instant) -> bool {
+        self.reads().read.get(session).is_some_and(|at| *at >= began)
+    }
+
+    /// Has the background look again, now.
     pub(crate) fn wake(&self) {
         self.wake.notify_one();
     }
@@ -204,7 +241,7 @@ impl SearchWords {
         let mut reads = self.reads();
         reads.open += 1;
         reads.next += 1;
-        Reading { began: reads.next, words: self.clone() }
+        Reading { began: reads.next, at: Instant::now(), words: self.clone() }
     }
 
     /// It couldn't be read as it is now. `lasting`: nor would it be another time.
@@ -324,7 +361,14 @@ impl Engine {
                 }
                 save(db, &session, updated, &text)
             });
-            words.reads().failed.remove(&session);
+            {
+                let mut reads = words.reads();
+                reads.failed.remove(&session);
+                reads.read.retain(|_, at| at.elapsed() < SETTLED);
+                if kept.is_ok() {
+                    reads.read.insert(session, reading.at);
+                }
+            }
             // (Held until here, also where whoever asked for it left meanwhile.)
             drop(reading);
             match &kept {
@@ -391,13 +435,12 @@ impl Engine {
             if let Some(changes) = &mut changes {
                 changes.borrow_and_update();
             }
-            let retry = match self.words_round(source.as_ref()).await {
-                Ok(Round::Whole) => false,
-                Ok(Round::Left) => true,
+            let again = match self.words_round(source.as_ref()).await {
+                Ok(Round::Done { again }) => again,
                 Ok(Round::Woken) => continue,
                 Err(error) => {
                     eprintln!("Kuvo couldn't finish what the search reads: {error}");
-                    false
+                    None
                 }
             };
             let changed = async {
@@ -414,7 +457,7 @@ impl Engine {
             tokio::select! {
                 () = words.wake.notified() => {}
                 () = changed => {}
-                () = tokio::time::sleep(RETRY), if retry => timer_fires::fired(Timer::SearchWords),
+                () = tokio::time::sleep(again.unwrap_or_default()), if again.is_some() => timer_fires::fired(Timer::SearchWords),
             }
         }
     }
@@ -455,43 +498,48 @@ impl Engine {
         })
         .await??;
 
-        let now = kuvo_store::now_ms_u64();
+        let asked = self.search_words.reads().asked.take();
+        let mut at_work: Option<Duration> = None;
         for at in order {
             let row = &listed[at];
-            if kept.get(row.id).is_some_and(|kept| kept.updated == row.updated)
-                || self.search_words.tries(row.id, row.updated) == u32::MAX
-                || now.saturating_sub(row.updated) < AT_WORK
-            {
+            let kept = kept.get(row.id);
+            if kept.is_some_and(|kept| kept.updated == row.updated) || self.search_words.tries(row.id, row.updated) == u32::MAX {
+                continue;
+            }
+            let settles = Duration::from_millis(row.updated).saturating_add(SETTLED).saturating_sub(Duration::from_millis(kuvo_store::now_ms_u64()));
+            if !settles.is_zero() && asked.is_none_or(|began| kept.is_some() && self.search_words.is_read_since(row.id, began)) {
+                at_work = Some(at_work.map_or(settles, |first| first.min(settles)));
                 continue;
             }
             let began = Instant::now();
             let header = Value::Object(headers[at].as_ref().clone());
             match read_text(self, source, &header, true).await {
                 // (No room for it, say: nor for the next.)
-                Some(read) if !read.kept => return Ok(Round::Whole),
+                Some(read) if !read.kept => return Ok(Round::Done { again: None }),
                 Some(_) => {}
                 None => left |= !self.search_words.is_unreadable(row.id, row.updated),
             }
             tokio::select! {
-                () = self.search_words.wake.notified() => return Ok(Round::Woken),
+                () = self.search_words.wake.notified() => {
+                    asked.into_iter().for_each(|began| self.search_words.ask(began));
+                    return Ok(Round::Woken);
+                }
                 () = tokio::time::sleep((began.elapsed() * REST).min(MOST_REST)) => timer_fires::fired(Timer::SearchWordsRest),
             }
         }
         if left {
-            return Ok(Round::Left);
+            return Ok(Round::Done { again: Some(RETRY) });
         }
         let engine = self.clone();
         off_runtime(true, move || engine.search_words.forget_old(None)).await??;
-        Ok(Round::Whole)
+        Ok(Round::Done { again: at_work.map(|first| first.max(RETRY)) })
     }
 }
 
 /// How a round of the background ended.
 enum Round {
-    /// With everything it could read.
-    Whole,
-    /// With something that's to be tried again in a while.
-    Left,
+    /// With everything it could read. `again`: when there's more to read, though nothing changes.
+    Done { again: Option<Duration> },
     /// Early, as there's news: it begins again with the conversations as they are now.
     Woken,
 }

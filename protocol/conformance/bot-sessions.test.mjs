@@ -1,7 +1,7 @@
 // A bot and the sessions it starts talk through Kuvo itself (PROTOCOL.md, "Work"): each request of
 // the bot's (its task, or its message) is told of as its first turn ends, and once more, with all it
-// said since, as nothing it left running goes on, across a restart; what the session does by itself
-// after that wakes no one; a question it asks reaches its bot at
+// said since, as nothing it left running goes on, across a restart; what the session says by itself
+// after that is told once too, unless the user wrote to it last; a question it asks reaches its bot at
 // once, every part of it, and is answered part by part; the session's messages to its bot aren't
 // delivered (its turn's end is its one channel), and it's told so in its own instructions. Through
 // a real bot on Claude Code's stand-in.
@@ -280,9 +280,6 @@ describe("a bot and the sessions it starts", () => {
     assert.equal((await tool("answer_ask", { session, ask: id, reason: "Go", answer: "Yes" })).isError, false);
     await answerReaches("askbg", { "Ship it now?": "Yes" });
     await claude.idles(session, 2);
-    const report = await until(() => wakes(session).find(text => text.startsWith("[Session finished]")), "The report waited for the build.", 20000, 100);
-    assert.match(report, /Waiting on the build[.][\s\S]*cargo build --release/);
-    assert.match((await tool("list_sessions", {})).text, /finished .*cargo build --release/);
     // Claude now continues on the background completion as its own turn, and asks again there:
     // that reaches the bot at once too.
     claude.script("Claude Code reported these background task notifications:", [
@@ -299,16 +296,19 @@ describe("a bot and the sessions it starts", () => {
     claude.go("completion-report-ends");
     await answerReaches("askAfter", { "Keep the release build?": "Yes" });
     await claude.idles(session, 4);
-    // The build is over: its final report, once, with what it said since the first.
-    await until(() => notices(wakes, session).length >= 4, () => `Its final report never came.\n${wakes(session).join("\n---\n")}`, 20000, 100);
+    // The build is over: its report, with what it said while that ran too, and what the bot's own
+    // answer had it say after: in one where that was under way by then.
+    const reports = () => wakes(session).filter(text => text.startsWith("[Session finished]")).join("\n\n");
+    await until(() => reports().includes("received Keep the release build?"), () => `Its final report never came.\n${wakes(session).join("\n---\n")}`, 30000, 100);
     // (Given time to come twice.)
     await new Promise(resolve => setTimeout(resolve, 6000));
-    assert.deepEqual(notices(wakes, session), ["asks", "finished", "asks", "finished"], `told:\n${wakes(session).join("\n---\n")}`);
-    assert.match(wakes(session)[3], /The build finished and its output was verified\.$/);
-    assert.doesNotMatch(wakes(session)[3], /Waiting on the build/);
+    assert.deepEqual(notices(wakes, session).slice(0, 3), ["asks", "asks", "finished"], `told:\n${wakes(session).join("\n---\n")}`);
+    const phrases = ["Waiting on the build.", "received Ship it now?", "The build finished and its output was verified.", "received Keep the release build?"];
+    assert.deepEqual(phrases.map(words => reports().split(words).length - 1), [1, 1, 1, 1], reports());
+    assert.deepEqual(phrases.map(words => reports().indexOf(words)), phrases.map(words => reports().indexOf(words)).sort((a, b) => a - b), reports());
   });
 
-  test("a request told of while its commands run is told once more as the last of them ends, with all it said since", async () => {
+  test("a request whose commands run on is told of once, as the last of them ends, with all it said", async () => {
     const report = `Report: ${"the parser now handles every case in the spec, with tests for each; ".repeat(4)}nothing left.`;
     assert.ok(report.length >= 200);
     const notified = "Claude Code reported these background task notifications:";
@@ -322,17 +322,16 @@ describe("a bot and the sessions it starts", () => {
     const finished = () => wakes(session).filter(text => text.startsWith("[Session finished]"));
     const told = () => `told:\n${wakes(session).join("\n---\n")}`;
     await claude.idles(session, 1);
-    const done = await until(() => finished()[0], () => `No report while both commands ran.\n${told()}`, 20000, 100);
-    assert.ok(done.includes(report) && done.includes("`cargo build`") && done.includes("`cargo test`"), done);
     // The build's end: a turn it begins by itself, a short word, while its tests still run.
     claude.script(notified, [say("The build is done; the tests still run."), result(["$UUID"])]);
     claude.go("b1-ends");
     await claude.idles(session, 2);
-    // The user has a turn with it meanwhile: the bot isn't told of it by itself.
+    // The user has a turn with it meanwhile.
     claude.script("How is it going?", [say("Going well; the tests still run."), result(["$UUID"])]);
     await claude.prompt(session, "How is it going?");
     await claude.idles(session, 3);
-    assert.equal(finished().length, 1, told());
+    await heardSoFar();
+    assert.deepEqual(wakes(session), [], "told while its commands ran");
     // The tests' end: another short word; then it carries on by itself twice, at length too.
     const chatter = `Already handled those: ${"nothing new has come of the background tasks since the report, ".repeat(4)}done.`;
     assert.ok(chatter.length >= 200);
@@ -343,26 +342,26 @@ describe("a bot and the sessions it starts", () => {
     ]);
     claude.go("b2-ends");
     await claude.idles(session, 4);
-    // Nothing runs any more: the final report, with everything it said since the first, in order.
-    const last = await until(() => finished()[1], () => `Its final report never came.\n${told()}`, 20000, 100);
-    assert.ok(last.endsWith(":\nThe build is done; the tests still run.\n\nGoing well; the tests still run.\n\nThose background tasks are done."), last);
+    // Nothing runs any more: its report, with everything it said, in order.
+    const last = await until(() => finished()[0], () => `Its report never came.\n${told()}`, 20000, 100);
+    assert.ok(last.endsWith(`:\n${report}\n\nThe build is done; the tests still run.\n\nGoing well; the tests still run.\n\nThose background tasks are done.`), last);
     claude.go("chatter-1");
     await claude.idles(session, 5);
     claude.go("chatter-2");
     await claude.idles(session, 6);
-    // (Given time to come again.)
+    // (Given time to come again. The user wrote to it last, so what it does by itself since is theirs.)
     await new Promise(resolve => setTimeout(resolve, 6000));
-    assert.equal(wakes(session).length, 2, told());
+    assert.equal(wakes(session).length, 1, told());
     // The bot writes to it again: a new request, answered once.
     claude.script("Now lint it", [say("Lint is clean."), result(["$UUID"])]);
     assert.equal((await tool("send_message", { to: session, text: "Now lint it" })).isError, false);
-    await until(() => finished().length >= 3, () => `Its second request was never answered.\n${told()}`, 20000, 100);
-    assert.match(finished()[2], /:\nLint is clean\.$/);
+    await until(() => finished().length >= 2, () => `Its second request was never answered.\n${told()}`, 20000, 100);
+    assert.match(finished()[1], /:\nLint is clean\.$/);
     await new Promise(resolve => setTimeout(resolve, 6000));
-    assert.equal(wakes(session).length, 3, told());
+    assert.equal(wakes(session).length, 2, told());
   });
 
-  test("a message from the bot while its build runs is told of at once, and the build's report comes once it ends", async () => {
+  test("a message from the bot while its build runs is answered at once, and the build's report comes once it ends", async () => {
     const report = `Build report: ${"the release build passed, every target linked and the checks are green; ".repeat(3)}done.`;
     const session = await start("Build it alone", [
       bash("tool_solo", "cargo build --release"), started("t_solo", "tool_solo"), live(["t_solo"]),
@@ -371,19 +370,20 @@ describe("a bot and the sessions it starts", () => {
     ]);
     const told = () => `told:\n${wakes(session).join("\n---\n")}`;
     const reports = () => wakes(session).filter(text => text.startsWith("[Session finished]"));
-    await until(() => reports().length === 1, told, 20000, 100);
-    assert.match(reports()[0], /Building[\s\S]*cargo build --release/);
+    await claude.idles(session, 1);
+    await heardSoFar();
+    assert.deepEqual(wakes(session), [], "told while its build ran");
     claude.script("How is the build going?", [say("Still building."), result(["$UUID"])]);
     assert.equal((await tool("send_message", { to: session, text: "How is the build going?" })).isError, false);
-    await until(() => reports().length === 2, told, 20000, 100);
-    assert.match(reports()[1], /Still building[\s\S]*cargo build --release/);
+    await until(() => reports().length === 1, told, 20000, 100);
+    assert.match(reports()[0], /Still building[\s\S]*cargo build --release/);
     claude.script("Claude Code reported these background task notifications:", [say(report), result(["$UUID"])]);
     claude.go("solo-ends");
     await claude.idles(session, 3);
-    await until(() => reports().length === 3, told, 20000, 100);
-    assert.ok(reports()[2].endsWith(`:\n${report}`), reports()[2]);
+    await until(() => reports().length === 2, told, 20000, 100);
+    assert.ok(reports()[1].endsWith(`:\n${report}`), reports()[1]);
     await heardSoFar();
-    assert.equal(reports().length, 3, told());
+    assert.equal(reports().length, 2, told());
   });
 
   // The bot stopped it once, then set it going again with a message: what it asks after that is
@@ -739,7 +739,7 @@ describe("a message that arrives in the middle of the user's turn", () => {
     const asked = await ask("POST", `kuvo/agents/api/session/${bot.session}/prompt`, { id: "msg_usersgo01", text: "Go for it" });
     assert.equal(asked.status, 200, asked.text);
     const turn = async () => {
-      const rows = await claude.rows(bot.session);
+      const rows = claude.kept(bot.session);
       const at = rows.findIndex(row => row.id === "msg_usersgo01");
       return at < 0 ? [] : rows.slice(at);
     };
@@ -806,7 +806,7 @@ describe("session reports at a usage limit", () => {
 // A session's report reaches its bot whole, and is never replaced by what it says after it. Claude
 // Code hands what ended in a turn to the model with its next request, with no message of its own:
 // Kuvo begins no turn after it for that (before, one began, and its "already handled" reply was
-// told in the report's place). A later completion begins a turn, whose end is told as the final report.
+// told in the report's place). A later completion begins a turn, and the report comes at its end.
 describe("a session's report, and what it left running", () => {
   const h = botHarness();
   const { tool, said, wakes, start, heardSoFar } = h;
@@ -858,7 +858,7 @@ describe("a session's report, and what it left running", () => {
   for (const [kind, later] of [
     ["news", `The release build ended after my report and failed: ${"the linker ran out of memory on the arm64 target; ".repeat(4)}I'll look at it next.`],
     ["nothing new", `Nothing new: ${"that build's end changes nothing in my report; ".repeat(5)}the report stands.`],
-  ]) test(`a command that ends after its report, with ${kind}: its turn's end is the final report`, async () => {
+  ]) test(`a command that ends after its report, with ${kind}: told once, at its turn's end, with the report whole`, async () => {
     const text = report(`Build report, ${kind}`);
     const task = `t_after${kind.replace(/\W/g, "")}`, call = `tool_${task}`, gate = `${task}-ends`;
     const session = await start(`Build and report, ${kind}`, [
@@ -866,16 +866,17 @@ describe("a session's report, and what it left running", () => {
       say(text), result(["$UUID"]),
       { until: gate }, ended(task, call), live([]),
     ]);
-    const done = await until(() => finished(session)[0], () => told(session), 30000, 100);
-    assert.ok(done.includes(text) && done.includes("cargo build --release"), done);
+    await claude.idles(session, 1);
+    await heardSoFar();
+    assert.equal(finished(session).length, 0, told(session));
     claude.script(notified, [say(later), result(["$UUID"])]);
     claude.go(gate);
     await claude.idles(session, 2);
     assert.ok(noticed(task), "what ended after the report began no turn");
-    const last = await until(() => finished(session)[1], () => told(session), 30000, 100);
-    assert.ok(last.endsWith(`:\n${later}`), last);
+    const last = await until(() => finished(session)[0], () => told(session), 30000, 100);
+    assert.ok(last.endsWith(`:\n${text}\n\n${later}`), last);
     await settle();
-    assert.equal(finished(session).length, 2, told(session));
+    assert.equal(finished(session).length, 1, told(session));
   });
 
   // (As an older Claude Code that hands nothing over says it, the first's command ending in its turn
@@ -901,30 +902,34 @@ describe("a session's report, and what it left running", () => {
     assert.equal(finished(session).length, 2, told(session));
   });
 
-  // Kuvo restarts after the first report, its build still running, and the build ends while it's
-  // down: the final report comes once it's back, once, and not again after another restart.
-  test("a restart between a report with its build running and the build's end: the final report comes once", async () => {
+  // Kuvo restarts after its turn's end, its build still running, and the build ends while it's
+  // down: the report comes once it's back, once, and not again after another restart.
+  test("a restart between its turn's end with its build running and the build's end: the report comes once", async () => {
     const session = await start("Build across a restart", [
       bash("tool_across", "cargo build --locked"), started("t_across", "tool_across"), live(["t_across"]),
       say("Building across the restart."), result(["$UUID"]),
       { background: [ended("t_across", "tool_across"), live([])], afterFile: "across-ends" },
     ]);
-    await until(() => finished(session).length === 1, () => told(session), 20000, 100);
+    await claude.idles(session, 1);
+    // (Its build and its waiting report are kept.)
+    const work = path.join(claude.home, "run", "work");
+    await until(() => fs.readFileSync(path.join(work, "background.json"), "utf8").includes(session) && JSON.parse(fs.readFileSync(path.join(work, "told.json"))).waiting?.[session],
+      () => fs.readdirSync(work).map(name => `${name}: ${fs.readFileSync(path.join(work, name), "utf8").slice(0, 800)}`).join("\n"), 20000, 100);
     claude.script(notified, [say("Built across the restart."), result(["$UUID"])]);
     // (A crash leaves its agent running, as an update does; a plain stop would end it too.)
     await claude.crash();
     claude.go("across-ends");
     h.listener = await claude.start();
-    await until(() => finished(session).length === 2, () => told(session), 60000, 100);
-    assert.ok(finished(session)[1].endsWith(":\nBuilt across the restart."), told(session));
+    await until(() => finished(session).length === 1, () => told(session), 60000, 100);
+    assert.ok(finished(session)[0].endsWith(":\nBuilding across the restart.\n\nBuilt across the restart."), told(session));
     await claude.stop();
     h.listener = await claude.start();
     await new Promise(resolve => setTimeout(resolve, 18000));
-    assert.equal(finished(session).length, 2, told(session));
+    assert.equal(finished(session).length, 1, told(session));
   });
 
-  // The bot is in a turn, or being summarized, as both reports come: it hears each once after it.
-  for (const busy of ["in a turn", "being summarized"]) test(`both reports of a request reach a bot that's ${busy} as they come, once each`, async () => {
+  // The bot is in a turn, or being summarized, as the report comes: it hears it once after it.
+  for (const busy of ["in a turn", "being summarized"]) test(`the report of a request that waited for its build reaches a bot that's ${busy}, once`, async () => {
     const name = busy.replace(/\W/g, ""), gate = `${name}-over`, task = `t_${name}`, call = `tool_${task}`;
     if (busy === "in a turn") {
       claude.script(`Busy ${name}`, [say("Busy."), { until: gate }, say("Free."), result(["$UUID"])]);
@@ -945,20 +950,19 @@ describe("a session's report, and what it left running", () => {
       say(`Building ${name}.`), result(["$UUID"]),
       { background: [ended(task, call), live([])], afterFile: `${task}-ends` },
     ]);
-    // (Told of with its build running, and on its way to the bot, before the build ends.)
-    await until(() => receipt(claude, session)?.open, "Its first report was never kept to be told.", 20000, 100);
+    await claude.idles(session, 1);
     claude.script(notified, [say(`Built ${name}.`), result(["$UUID"])]);
     claude.go(`${task}-ends`);
     await claude.idles(session, 2);
-    // (Both gathered and sent meanwhile.)
+    // (Gathered and sent meanwhile.)
     await new Promise(resolve => setTimeout(resolve, 10000));
     assert.equal(wakes(session).length, 0, "the bot read its news before it was free");
     claude.go(gate);
-    await until(() => wakes(session).length >= 2, () => `Its reports never reached the bot.\n${said().slice(-4).join("\n---\n")}`, 30000, 100);
+    await until(() => wakes(session).length, () => `Its report never reached the bot.\n${said().slice(-4).join("\n---\n")}`, 30000, 100);
     await heardSoFar();
     const told = wakes(session);
-    assert.deepEqual(notices(wakes, session), ["finished", "finished"], told.join("\n---\n"));
-    assert.ok(told[0].includes(`Building ${name}.\n(Still running: \`cargo build --release\``) && told[1].endsWith(`:\nBuilt ${name}.`), told.join("\n---\n"));
+    assert.deepEqual(notices(wakes, session), ["finished"], told.join("\n---\n"));
+    assert.ok(told[0].endsWith(`:\nBuilding ${name}.\n\nBuilt ${name}.`), told[0]);
   });
 });
 
@@ -1258,8 +1262,8 @@ test("waiting question news and answered session steps are exact on both compute
   ]);
   const direct = await ask("POST","kuvo/agents/api/session/ses_direct/prompt",{id:"msg_direct",text:"Ask the bot"},headers);
   assert.equal(direct.status, 200, direct.text);
-  await until(async () => (await lab.agents.rows(record,"ses_foreman")).some(row =>
-    row.metadata?.kuvo?.news?.some(card => card.session === "ses_direct" && card.status === "asks")),
+  await until(async () => lab.agents.kept("ses_foreman").some(row =>
+    row.metadata?.kuvo?.note?.sessions?.includes("ses_direct") && row.text.startsWith("[Session asks]")),
     "The bot never heard its session's question.", 30000);
   const activity=async (call,route="kuvo/work/background/ses_lead",session="ses_child")=>{
     const reply=await call("GET",route);
@@ -1599,12 +1603,16 @@ function idleLead(verdict, window = 45000) {
   h.pending = () => JSON.parse(fs.readFileSync(path.join(h.claude.home, "agents", "sessions", h.bot.session, "agent.json"), "utf8")).inbox ?? [];
   h.waiting = (ready, turns = 1) => until(async () => {
     const line = h.pending();
-    const users = (await h.claude.rows(h.bot.session)).filter(row => row.type === "user");
+    const users = h.claude.kept(h.bot.session).filter(row => row.type === "user");
     assert.equal(users.length, turns, `Premature turn: ${JSON.stringify(users.map(row => [row.id, row.text?.slice(0, 300), row.metadata?.kuvo]))}`);
     assert.ok(line.every(item => !item.sendNow), "Automatic queue release forced Send Now");
     return ready(line) && line;
   }, () => JSON.stringify(h.pending()), 35000, 150);
-  h.turns = async count => (await h.claude.idles(h.bot.session, count)).filter(row => row.type === "user");
+  h.ended = count => until(() => {
+    const rows = h.claude.kept(h.bot.session);
+    return rows.filter(row => row.type === "idle").length >= count && rows;
+  }, () => `Turn ${count} never ended: ${JSON.stringify(h.claude.kept(h.bot.session).slice(-4))}\n${h.claude.log()}`, 65000, 100);
+  h.turns = async count => (await h.ended(count)).filter(row => row.type === "user");
   return h;
 }
 
@@ -1617,8 +1625,7 @@ describe("idle lead gathering across a restart", () => {
     const ids = line.map(i => i.id).sort();
     await h.claude.crash();
     h.listener = await h.claude.start();
-    await until(async () => (await h.claude.rows(h.bot.session)).filter(row => row.type === "idle").length >= 2,
-      "The gathered turn never finished", 65000, 250);
+    await h.ended(2);
     await h.claude.stop();
     h.listener = await h.claude.start();
     await h.claude.prompt(h.bot.session, "Continue", { id: "msg_continueLead" });
@@ -1638,16 +1645,12 @@ describe("idle lead gathering across a restart", () => {
 describe("idle lead session reports", () => {
   const h = idleLead("WAKE");
   // (Longer than the window, so a report that waits for it fails on its time, not on this.)
-  const turnsBy = async count => (await until(async () => {
-    const rows = await h.claude.rows(h.bot.session);
-    return rows.filter(row => row.type === "idle").length >= count && rows;
-  }, "The report's turn never finished", 65000, 100)).filter(row => row.type === "user");
   const reports = (turns, session) => turns.filter(row => row.text?.includes(`(address ${session})`));
   test("a finished session starts the idle bot's turn at once, with the news that was gathering", { timeout: 120000 }, async () => {
     h.schedule();
     const [wake] = await h.waiting(line => line.length === 1);
     const worker = await h.start("Build", [say("Built."), result(["$UUID"])]);
-    const turns = await turnsBy(2);
+    const turns = await h.turns(2);
     assert.ok(turns[1].time.created < wake.metadata.kuvo.routineAt, "The report waited out the gathering window");
     assert.deepEqual(turns[1].metadata.kuvo.note?.sessions, [worker]);
     assert.deepEqual(turns[1].metadata.kuvo.routineAliases, [wake.id]);
@@ -1664,7 +1667,7 @@ describe("idle lead session reports", () => {
     h.schedule();
     const wake = await until(() => h.pending().find(i => i.metadata?.kuvo?.wake), "The wake-up never waited", 30000);
     h.claude.go("lead-free");
-    const turns = await turnsBy(4);
+    const turns = await h.turns(4);
     assert.equal(reports(turns, worker).length, 1);
     assert.equal(reports(turns.slice(3), worker).length, 1);
     assert.ok(turns[3].time.created < wake.metadata.kuvo.routineAt, "The report waited out the gathering window");

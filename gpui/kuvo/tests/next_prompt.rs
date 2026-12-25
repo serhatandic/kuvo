@@ -142,16 +142,20 @@ fn what_you_write_attach_or_are_asked_comes_first(cx: &mut TestAppContext) {
     assert_eq!(written(&composer, cx).0.trim_end(), "Or soup");
     press(cx, "cmd-a backspace");
     assert!(offered(&composer, cx).is_some());
-    // The agent at work.
-    composer.update(cx, |composer, cx| composer.set_running(true, cx));
+    // It stays while the agent goes on with other work, and something waits its turn (#6791).
+    composer.update(cx, |composer, cx| {
+        composer.set_running(true, cx);
+        composer.set_has_queue(true, cx);
+    });
     settle(cx);
-    assert_eq!(offered(&composer, cx), None);
-    composer.update(cx, |composer, cx| composer.set_running(false, cx));
-    // Something waiting its turn.
-    composer.update(cx, |composer, cx| composer.set_has_queue(true, cx));
-    settle(cx);
-    assert_eq!(offered(&composer, cx), None);
-    composer.update(cx, |composer, cx| composer.set_has_queue(false, cx));
+    assert!(offered(&composer, cx).is_some());
+    press(cx, "tab");
+    assert_eq!(written(&composer, cx).0, SHORT);
+    press(cx, "cmd-a backspace");
+    composer.update(cx, |composer, cx| {
+        composer.set_running(false, cx);
+        composer.set_has_queue(false, cx);
+    });
     settle(cx);
     assert!(offered(&composer, cx).is_some());
     // A file.

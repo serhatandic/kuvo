@@ -44,8 +44,6 @@ Kuvo updates itself on every computer. **Settings › Updates** shows which ones
 
 ## Remove a computer
 
-Open the computer's page in **Settings** and choose **Remove…** from the **…** menu beside its name. Then choose whether what Kuvo has there stays or goes; the [uninstall steps](/docs/get-started/#uninstall) say what that is. A computer that isn't answering can leave now, and its files stay there. Remove Kuvo on it once it's back.
+Open the computer's page in **Settings** and click **Remove…** at its foot. Then choose whether its sessions and bots stay or everything is deleted; the [uninstall steps](/docs/get-started/#uninstall) say what that is. A computer that isn't answering can leave now, with **Remove…** in the **…** menu beside its name, and its files stay there. Remove Kuvo on it once it's back.
 
 If you see **Unlink**, that leaves Kuvo running separately with its sessions and bots. Where offered, **Unlink + wipe** also erases Kuvo there, including its sessions and bots.
-
-On your last computer, **Remove…** and then **Wipe This Computer** erases Kuvo's data there and ends the setup.

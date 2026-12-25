@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use gpui::{AnyWindowHandle, AppContext as _, Context, HeadlessAppContext, px, size};
 use kuvo::Workspace;
 use kuvo::area::Area;
-use kuvo::entries::{Entry, Fold};
-use kuvo::stand_in::{Replies, StandIn};
+use kuvo::entries::Entry;
+use kuvo::stand_in::{Replies, StandIn, proposals::{JobLine, job_line, job_text}};
 use kuvo_box::{BoxClient, Conversation, ConversationUpdate, Where};
 use kuvo_ui::{Appearance, Theme};
 use serde_json::{Value, json};
@@ -19,13 +19,68 @@ const LONG: &str = "Yes, and there are two ways to do it. I'd take the first.\n\
 const CODE: &str = "The page is refused because `lastReply` isn't in its list of allowed fields. This is the whole fix:\n\n```rust\nconst PAGE_FIELDS: &[&str] = &[\n    \"id\", \"name\", \"sessions\", \"commands\", \"queue\",\n    \"lastReply\", // beta.102 and newer send it with every bot page they answer\n];\n```\n\n| Computer | Version | Page loads | After the fix |\n| --- | --- | --- | --- |\n| Studio | beta.102 | No | Yes |\n| devbox | beta.102 | No | Yes |\n| Office PC | beta.101 | Yes | Yes |";
 
 /// Each state, and how wide its window is.
-const STATES: [(&str, f32); 34] = [
-    ("empty", 1080.), ("working", 1080.), ("working-said", 1080.), ("short", 1080.), ("pointed", 1080.), ("keyboard", 1080.), ("steps", 1080.), ("changed", 1080.), ("long", 1080.),
-    ("code", 1080.), ("started", 1080.), ("started-opened", 1080.), ("turns", 1080.), ("error", 1080.), ("failed-step", 1080.), ("stopped", 1080.), ("silent", 1080.), ("stopped-early", 1080.), ("card", 1080.), ("answered", 1080.), 
-    ("quiet", 1080.), ("quiet-opened", 1080.), ("quiet-several", 1080.), ("quiet-several-opened", 1080.), ("quiet-one-of-several", 1080.), ("quiet-narrow", 440.), ("unread", 1080.),
+const STATES: [(&str, f32); 35] = [
+    ("job", 1080.), ("job-panel", 1440.), ("job-undone", 1440.), ("job-since", 1440.), ("job-several", 1080.), ("job-narrow", 440.),
+    ("empty", 1080.), ("working", 1080.), ("working-said", 1080.), ("working-quiet", 1080.), ("short", 1080.), ("pointed", 1080.), ("keyboard", 1080.), ("long", 1080.), ("code", 1080.),
+    ("morning", 1080.), ("morning-narrow", 440.), ("asks", 1080.), ("late", 1080.), ("nothing-new", 1080.), ("unread", 1080.),
+    ("turns", 1080.), ("error", 1080.), ("failed", 1080.), ("failed-step", 1080.), ("stopped", 1080.), ("card", 1080.), ("answered", 1080.),
     ("group-working", 1080.), ("groups", 1080.), ("groups-narrow", 440.), ("group-result", 1080.),
     ("narrow", 440.), ("code-narrow", 440.), ("session", 1080.),
 ];
+
+/// A bot's job, and what one request changed of it.
+const JOB: [JobLine; 13] = [
+    ("Lead the website to its 2.0: keep the Work Queue in order, hand the work out, and tell Sam when it’s ready. Bugs come first, then what was agreed for 2.0. Keep going while Sam is away.", "", "", ""), ("", "", "", ""),
+    ("The release: Sam tests each build and sends what they find. Finish what’s started rather than cut the list to be sooner.", "", "", ""), ("", "", "", ""),
+    ("Pace: at most ", "3 sessions", "1 session", " at once on the Claude plan, and beside that 3 on Copilot. Claude Opus 5.6 on "), ("", "", "", ""),
+    ("Whatever Sam asks for goes into the next release, unless they say otherwise. Work that needs Sam’s pick on drafts goes first, so they can pick in the evening and the build runs overnight.", "", "", ""), ("", "", "", ""),
+    ("Only on Sam’s word: a release, a new domain, deleting branches, and design decisions. Merges and fixes to what’s live are yours.", "", "", ""), ("", "", "", ""),
+    ("When something is being reworked, its older version isn’t fixed any more.", "", "", ""), ("", "", "", ""),
+    ("Every evening, say in a few lines what’s done, what’s next and what waits for Sam.", "", "", ""),
+];
+const ASKED: &str = "go easy on the claude plan now (1 slot). also switch worker sessions to medium thinking from now on.";
+
+/// The job as its step carries it, the second thing it changed on the same line as the first.
+fn job_changed(id: &str, says: Option<&str>) -> Value {
+    let mut line = job_line(id, ("bot_mira", "Mira"), "Job changed", says, at(8.), &JOB);
+    let runs = line["changes"][0]["marked"][4]["runs"].as_array_mut().expect("its runs");
+    runs.extend([json!({ "t": "-", "text": "high" }), json!({ "t": "+", "text": "medium" }), json!({ "t": " ", "text": " is the default for the work it hands out." })]);
+    line
+}
+
+/// That job, before the change or after it.
+fn job_now(before: bool) -> String {
+    let mut lines: Vec<String> = job_text(&JOB, before).lines().map(str::to_owned).collect();
+    lines[4].push_str(if before { "high is the default for the work it hands out." } else { "medium is the default for the work it hands out." });
+    lines.join("\n")
+}
+
+fn set_job(id: &str, says: Option<&str>) -> Value {
+    json!({ "type": "tool", "id": format!("t_{id}"), "name": "kuvo_set_job", "state": { "status": "completed", "input": {}, "content": [words("ok")] }, "changed": [job_changed(id, says)] })
+}
+
+fn job(state: &str) -> Vec<Value> {
+    let mut all = vec![
+        you("bc_w", 52., "did the usage card fix make it in?"),
+        bot("bc_z", 51., vec![words("It's on main. A reset that's being counted again now says **Checking how many resets are left**, instead of looking like zero.")]), over("bc_y", 50.),
+        you("bc_u", 8.5, ASKED),
+        bot("bc_a", 8., vec![set_job("prp_job", Some("1 session at a time on the Claude plan, workers on medium")),
+            words("From now on one session at a time runs on the Claude plan. Two are at work there: the usage card finishes first, and the drafts wait until it's through.")]),
+        over("bc_i", 7.7),
+    ];
+    if state == "job-several" {
+        all.extend([
+            you("bc_v", 6., "and write to me only when something needs me. no evening summary either"),
+            bot("bc_b", 5., vec![set_job("prp_later", Some("Writes only when something needs you")), set_job("prp_last", None), words("Both are in. You hear from me when something needs you.")]),
+            over("bc_j", 4.8),
+        ]);
+    }
+    if state == "job-undone" {
+        all.push(json!({ "type": "synthetic", "id": "bc_o", "time": { "created": at(2.) }, "text": "You undid the change to Mira’s job.", "metadata": { "kuvo": { "notice": true,
+            "proposal": { "id": "prp_job", "kind": "bot", "title": "Mira", "words": "Job is as it was", "undone": true, "open": "bot:bot_mira", "changes": [] } } } }));
+    }
+    all
+}
 
 fn at(minutes: f64) -> f64 {
     NOW - minutes * 60_000.
@@ -62,59 +117,26 @@ fn over(id: &str, minutes: f64) -> Value {
     json!({ "type": "idle", "id": id, "time": { "created": at(minutes) }, "outcome": "succeeded" })
 }
 
-/// The end of a turn that needs nobody, as its box says it.
-fn quiet(id: &str, minutes: f64, line: &str) -> Value {
-    json!({ "type": "idle", "id": id, "time": { "created": at(minutes) }, "outcome": "succeeded", "line": null, "metadata": { "kuvo": { "quiet": { "line": line } } } })
-}
-
 /// What a step said goes in with the steps, as its box says.
 fn in_steps(mut step: Value) -> Value {
     step["metadata"] = json!({ "kuvo": { "folded": [0] } });
     step
 }
 
-/// You ask for the night's work, and it does some of it by itself.
-fn by_itself(several: bool) -> Vec<Value> {
-    let mut all = vec![
-        you("bc_u", 64., "get tonight's fixes in and prepare the next beta. I'm off, back late"),
-        bot("bc_a", 63., vec![ran("t0", "git log"), words("Three fixes go in: your recording, the picker's refresh and the Activity counts. I test each one, merge it, then prepare the beta.\n\nYou'll hear from me when it's ready for you to sign, or if something stands in the way.")]),
-        over("bc_i", 62.),
-        told("bc_n", 40., "The picker's refresh", "The picker refreshes when you open it. Its test fails on main and passes with the fix."),
-        bot("bc_b", 39., vec![ran("t5", "git merge picker"), ran("t6", "npm test -- picker"), words("The picker's fix is on main and builds cleanly. The full tests run on it now.")]),
-        quiet("bc_j", 38., "The picker's fix is on main and builds cleanly. The full tests run on it now."),
-    ];
-    if several {
-        all.extend([
-            woke("bc_w", 31., "Background command ended", "Background command ended.\nNote: the full tests"),
-            bot("bc_c", 30., vec![ran("t7", "tail -40 tests.log"), words("The full tests pass.")]),
-            quiet("bc_k", 30., "The full tests pass."),
-            mail("bc_m", 26., "VPS Manager", "The server has room for the beta: 212 GB free."),
-            bot("bc_d", 25., vec![words("Thanked VPS Manager. Nothing has to go first.")]),
-            quiet("bc_l", 25., "Thanked VPS Manager. Nothing has to go first."),
-            woke("bc_v", 14., "Hourly check", "Check the key's balance."),
-            bot("bc_e", 13., vec![ran("t8", "kuvo limits"), words("$41 of the key's $100 is spent. All sessions go on.")]),
-            quiet("bc_o", 13., "$41 of the key's $100 is spent. All sessions go on."),
-        ]);
-    }
-    all.extend([
-        woke("bc_x", 6., "The beta is built", "The beta is built."),
-        bot("bc_f", 5., vec![ran("t9", "ls dist"), words("**The beta is ready for you to sign.** All three fixes are in, and its tests pass on both computers.")]),
-        over("bc_p", 4.),
-    ]);
-    all
-}
-
-fn woke(id: &str, minutes: f64, summary: &str, note: &str) -> Value {
-    json!({ "type": "user", "id": id, "time": { "created": at(minutes) }, "text": format!("[Wake-up] {note}"), "metadata": { "kuvo": { "person": false, "wake": { "summary": summary, "note": note } } } })
-}
-
-fn told(id: &str, minutes: f64, title: &str, said: &str) -> Value {
-    json!({ "type": "user", "id": id, "time": { "created": at(minutes) }, "text": format!("[Session finished] \"{title}\" (address ses_signup):\n{said}"),
-        "metadata": { "kuvo": { "person": false, "note": { "from": "Its sessions", "line": format!("“{title}” finished") }, "news": [{ "session": "ses_signup", "title": title, "status": "finished", "said": said }] } } })
-}
-
-fn mail(id: &str, minutes: f64, from: &str, said: &str) -> Value {
-    json!({ "type": "user", "id": id, "time": { "created": at(minutes) }, "text": format!("[From &{from}] {said}"), "metadata": { "kuvo": { "person": false, "parts": { "words": said, "mail": { "name": from, "session": "ses_sub" } } } } })
+/// You ask for the night's work, and in the morning it's what you were told of it: nothing says how
+/// many reports, checks and messages the bot had meanwhile.
+fn morning() -> Vec<Value> {
+    vec![
+        you("bc_u", 604., "get tonight's fixes in and prepare the next beta. I'm off, back in the morning"),
+        bot("bc_a", 603., vec![ran("t0", "git log"), words("I've started on the three fixes: your recording, the picker's refresh and the Activity counts. I'll come back when the beta is ready for you to sign, or if something stands in the way.")]),
+        over("bc_i", 602.),
+        bot("bc_b", 411., vec![words("**The tests caught a real bug, so the beta waits for its fix.** A bot's page can't load while one of its sessions waits on a question. It isn't in any beta you have. I've started on the fix.")]),
+        over("bc_j", 410.),
+        bot("bc_c", 188., vec![words("All three fixes and the one for the bot's page are in, and every test passes on both computers.")]),
+        over("bc_k", 187.),
+        bot("bc_d", 32., vec![words("**The beta is ready for you to sign.** It's on Studio, in Downloads. Once it's signed I put it out to the testers.")]),
+        over("bc_l", 31.),
+    ]
 }
 
 /// You ask, and it answers after four steps.
@@ -167,8 +189,6 @@ fn groups(state: &str) -> Vec<Value> {
             let mut all = asked();
             all.extend(in_group(2, 61.));
             all.extend([
-                json!({ "type": "user", "id": "bc_r", "time": { "created": at(8.) }, "text": "[Group Chat] The group chat has its result.",
-                    "metadata": { "kuvo": { "person": false, "informationOnly": true, "note": { "from": "Group Chat", "line": GROUPS[2].1 }, "groupResult": { "groupChat": { "host": "keyA", "id": "group_chat_docs" }, "result": "r" } } } }),
                 bot("bc_t", 7., vec![words("We have the plan: three posts on release day, and the first one shows the new chat.\n\n- **Foreman** writes the drafts tonight.\n- **I** record the two clips tomorrow.\n\nOne thing is yours: whether the price goes in the first post. The group chat asks you there.")]),
                 over("bc_v", 6.),
             ]);
@@ -178,7 +198,6 @@ fn groups(state: &str) -> Vec<Value> {
             let mut all = asked();
             for n in 0..3 { all.extend(in_group(n, 60. - 3. * n as f64)); }
             all.extend([
-                woke("bc_x", 30., "The beta is built", "The beta is built."),
                 bot("bc_f", 29., vec![ran("t9", "ls dist"), words("**The beta is ready for you to sign.** All three fixes are in, and its tests pass on both computers.")]),
                 over("bc_p", 28.),
             ]);
@@ -193,32 +212,27 @@ fn finished(state: &str) -> Vec<Value> {
     match state {
         "empty" => Vec::new(),
         "group-working" | "groups" | "groups-narrow" | "group-result" => groups(state),
-        "quiet" | "quiet-opened" | "unread" => by_itself(false),
-        "quiet-several" | "quiet-several-opened" | "quiet-one-of-several" | "quiet-narrow" => by_itself(true),
-        "long" => ask("can we stop hitting that GitHub limit?", LONG),
-        "code" | "code-narrow" => ask("why don't the bot pages load?", CODE),
-        "changed" => {
-            let mut all = short();
-            all[2]["content"][1]["state"]["metadata"] = json!({ "files": [{ "file": "src/marketplace/Page.tsx", "additions": 14, "deletions": 9 }, { "file": "src/marketplace/List.tsx", "additions": 12, "deletions": 6 }] });
+        "morning" | "morning-narrow" => morning(),
+        // (Everything since was the bot's own.)
+        "nothing-new" | "unread" | "working-quiet" => morning().into_iter().take(3).collect(),
+        "asks" => {
+            let mut all: Vec<Value> = morning().into_iter().take(3).collect();
+            all.push(bot("bc_b", 11., vec![words("The picker's fix changes what a press on its name does: today it opens the menu, with the fix it renames. Tests can't settle that one.\n\nShould a press rename **(Recommended)**, or keep opening the menu? The other two fixes go on meanwhile.")]));
+            all.push(over("bc_j", 10.));
             all
         }
-        "started" | "started-opened" | "narrow" => vec![
-            you("bc_u", 64., "get tonight's fixes in and prepare the next beta. I'm off, back late"),
-            bot("bc_a", 63., vec![ran("t0", "git log"), words("Three fixes go in: your recording, the picker's refresh and the Activity counts. I test each one, merge it, then prepare the beta.\n\nYou'll hear from me when it's ready for you to sign, or if something stands in the way.")]),
+        "late" => vec![
+            you("bc_u", 64., "how many people installed the last beta, and does it crash less?"),
+            bot("bc_a", 63., vec![words("I've started two sessions on it, one for the installs and one for the crash reports. I'll come back with both.")]),
             over("bc_i", 62.),
-            told("bc_n", 40., "The picker's refresh", "The picker refreshes when you open it. Its test fails on main and passes with the fix."),
-            bot("bc_b", 39., vec![ran("t5", "git merge picker"), words("The picker's fix is on main and builds cleanly.")]),
-            over("bc_j", 38.),
-            woke("bc_w", 24., "Background command ended", "Background command ended.\nNote: the full tests\nExit status: 1"),
-            bot("bc_c", 23., vec![ran("t6", "tail -40 tests.log"), words("The tests caught one real bug, and **the beta waits for its fix**.\n\n- **The bug:** a bot's page can't load while one of its sessions waits on a question. It isn't in any beta you have.\n- **App tests:** 2,479 passed and 1 failed. That one expects a word we removed on purpose, so the test gets updated.")]),
-            over("bc_k", 22.),
-            mail("bc_m", 9., "VPS Manager", "The server has room for the beta: 212 GB free."),
-            bot("bc_d", 8., vec![words("The server has room for the beta, so nothing has to go first.")]),
-            over("bc_l", 7.),
+            bot("bc_b", 18., vec![words("**412 people installed it, and it crashes about a third as often.** 9 crashes in 3 days, down from 27. Seven of the nine are one bug on Linux, which is fixed on main.")]),
+            over("bc_j", 17.),
         ],
+        "long" => ask("can we stop hitting that GitHub limit?", LONG),
+        "code" | "code-narrow" => ask("why don't the bot pages load?", CODE),
+        "narrow" => morning().into_iter().take(5).collect(),
         // (The stretch from the picture: yours while it finished other work.)
         "turns" | "session" => vec![
-            woke("bc_w", 21., "Background command ended", "Background command ended.\nNote: tonight's merges"),
             json!({ "type": "assistant", "id": "bc_a", "time": { "created": at(20.) }, "agent": "build", "finish": "tool-calls", "content": [ran("t1", "tail -60 merges.log"), ran("t2", "npm test -- settings"),
                 words("Tonight's merges aren't what's failing. The two files that stop partway hit a known fault in how our tests handle Settings, and it dates from Dec 11.\n\nThe settings test I corrected earlier passes too.")] }),
             you("bc_u", 19., "other apps also use bubbles. This is a place where I am unsure of which direction to pursue. A session working on this from first principles might be helpful, then we could decide based on that workshop."),
@@ -231,8 +245,17 @@ fn finished(state: &str) -> Vec<Value> {
                 "metadata": { "kuvo": { "stopped": { "title": "Stopped", "line": "The model is overloaded. Try again in a few minutes." } } } }),
             json!({ "type": "idle", "id": "bc_i", "time": { "created": at(10.) }, "outcome": "failed", "line": "The turn didn’t finish", "tone": "danger" }),
         ],
+        "failed" => {
+            let mut all: Vec<Value> = morning().into_iter().take(3).collect();
+            all.extend([
+                json!({ "type": "assistant", "id": "bc_b", "time": { "created": at(11.), "completed": at(10.5) }, "agent": "build", "finish": "error", "error": { "type": "provider", "message": "The model is overloaded. Try again in a few minutes." }, "content": [],
+                    "metadata": { "kuvo": { "stopped": { "title": "Stopped", "line": "The model is overloaded. Try again in a few minutes." } } } }),
+                json!({ "type": "idle", "id": "bc_j", "time": { "created": at(10.) }, "outcome": "failed", "line": "The turn didn’t finish", "tone": "danger" }),
+            ]);
+            all
+        }
         "failed-step" => vec![
-            woke("bc_w", 12., "Check the nightly build", "Check the nightly build."),
+            you("bc_w", 12., "run the nightly build now"),
             json!({ "type": "assistant", "id": "bc_a", "time": { "created": at(11.), "completed": at(10.5) }, "agent": "build", "finish": "stop", "content": [read("t1", "notes/nightly.md"),
                 json!({ "type": "tool", "id": "t2", "name": "shell", "state": { "status": "error", "input": { "command": "npm run nightly" }, "error": { "type": "tool", "message": "no space left on device" }, "content": [words("no space left on device")] }, "failure": { "line": "Ran 1 command · failed", "reason": "failed", "error": "no space left on device" } })] }),
             over("bc_i", 10.),
@@ -242,36 +265,29 @@ fn finished(state: &str) -> Vec<Value> {
             json!({ "type": "assistant", "id": "bc_a", "time": { "created": at(11.), "completed": at(10.5) }, "agent": "build", "content": [ran("t1", "ls src/pages"), words("There are 48 pages. I'm going through them in order.")] }),
             json!({ "type": "idle", "id": "bc_i", "time": { "created": at(10.) }, "outcome": "interrupted", "line": "Stopped", "tone": "quiet" }),
         ],
-        "stopped-early" => vec![
-            woke("bc_w", 12., "Check the nightly build", "Check the nightly build."),
-            json!({ "type": "assistant", "id": "bc_a", "time": { "created": at(11.), "completed": at(10.5) }, "agent": "build", "content": [ran("t1", "npm run nightly")] }),
-            json!({ "type": "idle", "id": "bc_i", "time": { "created": at(10.) }, "outcome": "interrupted", "line": "Stopped", "tone": "quiet" }),
-        ],
-        "silent" => vec![you("bc_u", 12., "put the notes in order"), bot("bc_a", 11., vec![ran("t1", "ls notes"), ran("t2", "mv notes/a.md notes/old/")]), over("bc_i", 10.)],
         "card" => vec![
-            woke("bc_w", 12., "Hourly check", "Check the key's balance."),
             bot("bc_a", 11., vec![ran("t1", "kuvo limits"), words("$91 of the key's $100 is spent, faster than I expected. If it runs out, every session on it stops until your plan resets at 21:50. I need your pick before I start more.")]),
         ],
         "answered" => vec![
-            woke("bc_w", 12., "Hourly check", "Check the key's balance."),
             bot("bc_a", 11., vec![ran("t1", "kuvo limits"), words("$91 of the key's $100 is spent, faster than I expected. If it runs out, every session on it stops until your plan resets at 21:50. I need your pick before I start more.")]),
             json!({ "type": "user", "id": "bc_u", "time": { "created": at(9.) }, "text": "Pause until the plan resets at 21:50", "metadata": { "kuvo": { "person": true, "note": "askAnswer", "yourAnswer": { "title": "The key is nearly used up. How should tonight go on?", "words": "Pause until the plan resets at 21:50" } } } }),
             bot("bc_b", 8., vec![ran("t2", "kuvo sessions pause"), words("Paused. Everything goes on by itself at 21:50.")]),
             over("bc_i", 7.),
         ],
+        _ if state.starts_with("job") => job(state),
         _ => short(),
     }
 }
 
 fn conversation(state: &str, session: &str) -> Conversation {
-    let running = matches!(state, "working" | "working-said" | "card" | "group-working");
+    let running = matches!(state, "working" | "working-said" | "working-quiet" | "card" | "group-working");
     let mut messages = match state {
         "working" => vec![you("bc_u", 2., "is the marketplace rework done?"), json!({ "type": "assistant", "id": "bc_a", "time": { "created": at(1.) }, "agent": "build", "content": [read("t1", "notes/marketplace.md")] })],
         "working-said" => vec![you("bc_u", 2., "is the marketplace rework done?"), json!({ "type": "assistant", "id": "bc_a", "time": { "created": at(1.) }, "agent": "build", "content": [read("t1", "notes/marketplace.md"), words("The box half is in. I'm checking whether the page itself compiles.")] })],
         _ => finished(state),
     };
     if matches!(state, "working" | "working-said") {
-        messages.splice(0..0, [woke("bc_w0", 30., "Background command ended", "Background command ended."), bot("bc_z", 29., vec![ran("t9", "tail tests.log"), words("Your recording's fix is on main. The full tests are running on it now.")]), over("bc_y", 28.)]);
+        messages.splice(0..0, [bot("bc_z", 29., vec![ran("t9", "tail tests.log"), words("Your recording's fix is on main. The full tests are running on it now.")]), over("bc_y", 28.)]);
     }
     messages.reverse();
     let mut conversation = Conversation::new(session, Where::Agents);
@@ -279,6 +295,7 @@ fn conversation(state: &str, session: &str) -> Conversation {
     if running {
         conversation.working_title = Some("Working…".into());
         let line = match state {
+            "working-quiet" => json!({ "step": "t2", "verb": "Running", "object": "the tests", "running": true, "look": "work", "nods": 2 }),
             "card" => json!({ "step": "ask", "verb": "", "object": "Needs your answer", "running": false, "look": "you", "nods": 1 }),
             _ => json!({ "step": "t2", "verb": "Reading", "object": "the marketplace page", "running": true, "look": "work", "nods": 2 }),
         };
@@ -312,7 +329,7 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
                 stand_in.set_asks("ses_mira", vec![question()]);
             }
             if state == "unread" {
-                // (One wrote to you; the open one's quiet work, like the third's, is no message.)
+                // (One wrote to you; what the open one did since, like the third's, is no message.)
                 stand_in.unread("ses_docs", NOW - 5. * 60_000.);
                 stand_in.set_bot_reply("bot_docs", "The new guide is ready for you to read.");
                 stand_in.set_bot_reply("bot_mira", "The beta is ready for you to sign.");
@@ -320,6 +337,10 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
             if state.starts_with("group") {
                 let chats = group_chats();
                 stand_in.list_group_chats(&chats.iter().map(|(id, name, said)| (id.as_str(), *name, said.clone())).collect::<Vec<_>>());
+            }
+            if state.starts_with("job") {
+                let job = match state { "job-undone" => job_now(true), "job-since" => job_now(false).replace("Every evening, say", "Every Friday, say"), _ => job_now(false) };
+                stand_in.write_job("ses_mira", "bot_mira", &job);
             }
             let session = if state == "session" { "ses_dark" } else { "ses_mira" };
             let client = BoxClient::new(stand_in.clone());
@@ -347,25 +368,26 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
             })?;
             cx.update_window(window, |_, window, cx| view.update(cx, |view, cx: &mut Context<_>| {
                 view.take(ConversationUpdate::Conversation(conversation(state, session)), cx);
+                if state.starts_with("job") && state != "job-undone" {
+                    let undos = match state {
+                        "job-several" => json!([{ "id": "prp_job", "past": "Job was changed again since" }, { "id": "prp_later", "past": "Job was changed again since" }, { "id": "prp_last" }]),
+                        "job-since" => json!([{ "id": "prp_job", "past": "Job was changed again since" }]),
+                        _ => json!([{ "id": "prp_job" }]),
+                    };
+                    view.take_asks(serde_json::from_value(json!({ "asks": [], "undos": undos })).expect("asks"), cx);
+                }
                 if state == "card" {
                     view.take_asks(serde_json::from_value(json!({ "asks": [question()] })).expect("asks"), cx);
                 }
-                let turn = view.entries().iter().rev().find_map(|entry| match entry { Entry::Count(count) => Some((entry.key().to_owned(), count.turn.clone())), _ => None });
-                match (state, turn) {
-                    ("pointed" | "changed" | "code", Some((key, _))) => view.hover_row(&key, cx),
-                    ("steps", Some((_, turn))) => view.toggle(Fold::Turn(turn), cx),
-                    ("quiet-opened", _) => view.toggle(Fold::Quiet("bc_j".into()), cx),
-                    ("quiet-several-opened", _) => view.toggle(Fold::Updates("bc_j".into()), cx),
-                    ("quiet-one-of-several", _) => {
-                        view.toggle(Fold::Updates("bc_j".into()), cx);
-                        view.toggle(Fold::Quiet("bc_k".into()), cx);
-                    }
-                    ("started-opened", _) => view.toggle(Fold::Card("bc_w".into(), 0), cx),
-                    _ => {}
+                if matches!(state, "pointed" | "code") && let Some(key) = view.entries().iter().rev().find(|entry| matches!(entry, Entry::Words { .. })).map(|entry| entry.key().to_owned()) {
+                    view.hover_row(&key, cx);
                 }
                 let composer = view.composer().clone();
                 window.focus(&gpui::Focusable::focus_handle(composer.read(cx), cx), cx);
             }))?;
+            if matches!(state, "job-panel" | "job-undone" | "job-since") {
+                cx.update_window(window, |_, _, cx| view.update(cx, |view, cx| view.open_job("prp_job", cx)))?;
+            }
             cx.run_until_parked();
             for _ in 0..90 {
                 cx.advance_clock(Duration::from_micros(16_667));

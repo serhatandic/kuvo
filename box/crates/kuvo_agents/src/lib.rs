@@ -32,6 +32,7 @@ pub mod roster;
 pub mod rpc;
 pub mod runtime;
 pub mod runtime_packages;
+pub mod scratch;
 pub mod session;
 pub mod sequence;
 pub mod session_runs;

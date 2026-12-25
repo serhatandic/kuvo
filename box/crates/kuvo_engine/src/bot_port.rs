@@ -499,7 +499,12 @@ impl BotEngine {
     /// Start the new bot with the user's job under a normal conversation message id.
     pub async fn start_job(&self, session: &str, text: &str) -> bool {
         let Ok(message) = crate::send::new_id(&self.engine) else { return false };
-        self.prompt_as(session, &message, text, true).await
+        self.start_job_as(session, &message, text).await
+    }
+
+    /// The same, as `message`: sent again, it's taken once.
+    pub async fn start_job_as(&self, session: &str, message: &str, text: &str) -> bool {
+        self.prompt_as(session, message, text, true).await
     }
 
     /// `text` sent into the conversation as `message`, its turn started; whether it got there.
@@ -534,7 +539,7 @@ impl BotEngine {
         };
         if self.engine.agent_models.as_ref().is_some_and(|models| models.has_plan_caps()) {
             let Ok(message) = crate::send::new_id(&self.engine) else { return false; };
-            let meta = serde_json::json!({"kuvo":{"note":{"from":"Kuvo","line":description}}});
+            let meta = serde_json::json!({"kuvo":{"note":{"from":"Kuvo","line":description},"answersYou":true}});
             let prompt = crate::AgentLinePrompt {
                 id: message, text: text.to_owned(), files: vec![], queue: true, send_now: false,
                 metadata: meta.as_object().cloned(),

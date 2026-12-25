@@ -454,6 +454,8 @@ pub enum Leading {
     None,
     /// A service's mark, by the box's service id.
     Mark(String),
+    /// The mark of one of OpenCode's providers, by OpenCode's id for it.
+    Provider(String),
     /// The name's first letter, in a round tile.
     Initial(String),
     /// A picture the box keeps (an integration's), by its route; its name's first letter until
@@ -497,7 +499,8 @@ pub enum AccountLayout {
     Banner,
     /// An account on all your computers: a quiet chip after its name, a check where it's ready to
     /// use, and what's wrong with it on which computer.
-    Everywhere { chip: Option<String>, ready: bool, troubles: Vec<Trouble> },
+    /// `all_places`: the computers it's on by name, where its margin only counts them.
+    Everywhere { chip: Option<String>, ready: bool, troubles: Vec<Trouble>, all_places: Option<String> },
 }
 
 /// What's wrong with an account on one computer, and the button that puts it right there, or why
@@ -555,13 +558,15 @@ pub struct Row {
     pub chips: Vec<Chip>,
     /// The first of a group with no heading that's a card of its own all the same.
     pub apart: bool,
+    /// The first of a group whose heading has a service's mark: whose.
+    pub group_mark: Option<String>,
     /// Its title is what someone typed: in the code font.
     pub mono: bool,
 }
 
 impl Row {
     pub fn new(key: impl Into<String>, title: impl Into<String>, detail: impl Into<String>, control: Control) -> Row {
-        Row { account_layout: None, key: key.into(), leading: Leading::None, title: title.into(), detail: detail.into(), said: None, tone: Tone::Quiet, why: None, control, badge: None, notice: None, notice_act: None, problem: None, flow: None, layout: Layout::Beside, aside: None, measuring: false, tags: Vec::new(), standing: None, chips: Vec::new(), apart: false, mono: false }
+        Row { account_layout: None, key: key.into(), leading: Leading::None, title: title.into(), detail: detail.into(), said: None, tone: Tone::Quiet, why: None, control, badge: None, notice: None, notice_act: None, problem: None, flow: None, layout: Layout::Beside, aside: None, measuring: false, tags: Vec::new(), standing: None, chips: Vec::new(), apart: false, group_mark: None, mono: false }
     }
 
     /// Whether it's drawn as a row with room under it for what was refused.

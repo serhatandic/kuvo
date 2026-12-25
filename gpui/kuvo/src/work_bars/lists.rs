@@ -6,6 +6,9 @@ use super::held::PICTURES;
 use super::lines::PICTURE_GAP;
 use super::*;
 
+/// How many that ended since you last looked show whole: of more, the first few.
+const SINCE_MOST: usize = 12;
+
 impl ActivityCard {
     /// `section`'s list.
     pub(super) fn list(&self, section: Section, bars: &WorkBars, cx: &Context<Self>) -> AnyElement {
@@ -23,51 +26,108 @@ impl ActivityCard {
         list.children(self.failure(bars)).into_any_element()
     }
 
-    /// Those at work, what waits on you first, then those that ended, the latest first; a search
-    /// over them all once there are many.
+    /// What needs you, what failed, what ended since you last looked and what's at work, each the
+    /// latest first; then the rest, once asked for. A search looks through them all.
     fn session_list(&self, list: gpui::Div, bars: &WorkBars, cx: &Context<Self>) -> gpui::Div {
         let query = self.search.read(cx).text().trim().to_lowercase();
-        let found = |row: &&SessionRow| query.is_empty() || row.title.to_lowercase().contains(&query);
-        let all = bars.active_rows.len() + bars.recent_rows.len();
+        let list = list.when(bars.active_rows.len() + bars.recent_rows.len() > LIST_FIRST, |d| {
+            d.child(div().px(ROW_SIDE).pb(space::S1).child(kuvo_ui::SearchField::new("activity-search", &self.search).filled().dense()))
+        });
+        if !query.is_empty() {
+            return self.found_sessions(list, &query, bars, cx);
+        }
+        let (asking, working): (Vec<_>, Vec<_>) = bars.active_rows.iter().partition(|row| row.standing() == Standing::Waiting);
+        let of = |group: EndedGroup| bars.recent_rows.iter().filter(move |row| row.group == group).collect::<Vec<_>>();
+        let (mut failed, since, earlier) = (of(EndedGroup::Failed), of(EndedGroup::New), of(EndedGroup::Earlier));
+        // (Those from longer ago come ahead of the rest.)
+        failed.sort_by(|a, b| b.ended.total_cmp(&a.ended));
+        let since_all = bars.since_visit().max(since.len());
+        let since_shown = if self.since_whole || since_all <= SINCE_MOST { since.len() } else { since.len().min(LIST_FIRST) };
+        let (total, cut) = bars.ended();
+        let (older, more) = (bars.older_shown(), bars.is_more_older());
+        let earlier_all = total.saturating_sub(since_all + failed.len()).max(earlier.len());
+        let shown = earlier.len().min(self.earlier_shown(bars, cx));
+        let nothing_new = asking.is_empty() && failed.is_empty() && since_all == 0 && working.is_empty();
+        let entry = |row: &SessionRow| self.listed_session(bars, row, cx);
+        let head = |group: &'static str, words: &'static str| {
+            div().debug_selector(move || format!("activity-group-{group}")).px(ROW_SIDE).pt(space::S3).pb(space::S1)
+                .text_ui(TypeSize::Caption).text_color(cx.theme().colors.text_muted).child(words)
+        };
+        // (The one that failed to be read says so where more was asked for.)
+        let why = older.failed.then_some("Couldn’t load older sessions");
+        list.when(nothing_new && total == 0 && earlier.is_empty(), |d| d.child(kuvo_ui::Empty::new("activity-sessions-none", "No sessions.").dense()))
+            .when(!asking.is_empty(), |d| d.child(head("asking", "Needs you")).children(asking.iter().map(|row| entry(row))))
+            // (Its time alone: what it is stands over it.)
+            .when(!failed.is_empty(), |d| d.child(head("failed", "Failed")).children(failed.iter().map(|row| self.session_entry(bars, row, None, cx).value(row.short.clone(), Voice::Quiet).listed())))
+            .when(since_all > 0, |d| {
+                d.child(head("since", "Since your last visit"))
+                    .children(self.since_rows.rows(&self.scroll, since_shown, |at| entry(since[at]).into_any_element()))
+                    .when(since_all > since_shown, |d| {
+                        let failed = why.filter(|_| self.since_whole);
+                        let button = if failed.is_some() { "Try Again".to_owned() } else { format!("Show {} More", since_all - since_shown) };
+                        d.child(div().px(ROW_SIDE).py(space::S1).flex().items_center().gap(space::S2)
+                            .child(Button::new("activity-since-more", button).ghost().quiet().hanging().size(ButtonSize::Small).label_size(TypeSize::Caption)
+                                .loading(self.since_whole && older.reading).on_click(cx.listener(|this, _, _, cx| this.show_since(cx))))
+                            .children(failed.map(|why| div().text_ui(TypeSize::Caption).text_color(cx.theme().colors.danger).child(why))))
+                    })
+            })
+            .when(!working.is_empty(), |d| d.child(head("working", "Working")).children(working.iter().map(|row| entry(row))))
+            .when(shown > 0 && !nothing_new, |d| d.child(head("earlier", "Earlier sessions")))
+            .children(self.ended_rows.rows(&self.scroll, shown, |at| entry(earlier[at]).into_any_element()))
+            .when(earlier_all > shown, |d| {
+                let words = if shown == 0 { "Earlier sessions".to_owned() } else { format!("{shown} of {earlier_all}{}", if cut { "+" } else { "" }) };
+                let failed = why.filter(|_| shown > 0 && earlier.len() <= shown);
+                let reading = older.reading && self.earlier_shown(bars, cx) > 0;
+                d.when(shown == 0, |d| d.child(div().h(space::S2)))
+                    .when(more || earlier.len() > shown, |d| d.child(crate::older::foot("activity", words, reading, failed, cx.listener(|this, _, _, cx| this.show_older(cx)), cx)))
+            })
+            // COMPAT(2027-03-22): an older box lists only its latest. Goes with the app's other old-box fallbacks.
+            .when(cut && shown > 0 && earlier.len() <= shown, |d| d.child(note("The latest 60. Older ones show once Kuvo there is updated.", cx)))
+    }
+
+    /// How many of those from before you last looked it shows: some from the start where there's
+    /// nothing else to show.
+    pub(super) fn earlier_shown(&self, bars: &WorkBars, cx: &App) -> usize {
+        let rest = !self.search.read(cx).text().trim().is_empty() || !bars.active_rows.is_empty() || bars.since_visit() > 0
+            || bars.recent_rows.iter().any(|row| row.group != EndedGroup::Earlier);
+        if rest { self.shown_most } else { self.shown_most.max(LIST_FIRST) }
+    }
+
+    /// Those whose title has `query`, those at work first.
+    fn found_sessions(&self, list: gpui::Div, query: &str, bars: &WorkBars, cx: &Context<Self>) -> gpui::Div {
+        let found = |row: &&SessionRow| row.title.to_lowercase().contains(query);
         let mut live: Vec<_> = bars.active_rows.iter().filter(found).collect();
         live.sort_by_key(|row| row.standing());
         let ended: Vec<_> = bars.recent_rows.iter().filter(found).collect();
         let shown = ended.len().min(self.shown_most);
-        let (total, cut) = bars.ended();
+        let (_, cut) = bars.ended();
         let (older, more) = (bars.older_shown(), bars.is_more_older());
-        let entry = |row: &SessionRow| {
-            let how = match row.state {
-                WorkState::Failed => Some("failed"),
-                WorkState::Stopped => Some("stopped"),
-                _ => None,
-            };
-            let words: Vec<&str> = how.into_iter().chain(row.short.as_deref()).collect();
-            self.session_entry(bars, row, (!words.is_empty()).then(|| words.join(", ")), cx).listed()
-        };
-        list.when(bars.recent_rows.len() > LIST_FIRST, |d| {
-            d.child(div().px(ROW_SIDE).pb(space::S1).child(kuvo_ui::SearchField::new("activity-search", &self.search).filled().dense()))
+        list.when(live.is_empty() && ended.is_empty() && !more, |d| {
+            d.child(kuvo_ui::Empty::new("activity-sessions-none", if cut { "No match in the latest 60." } else { "No matching sessions." }).dense())
         })
-        .when(live.is_empty() && ended.is_empty() && !more, |d| {
-            let none = if all == 0 { "No sessions." } else if cut { "No match in the latest 60." } else { "No matching sessions." };
-            d.child(kuvo_ui::Empty::new("activity-sessions-none", none).dense())
-        })
-        .children(live.iter().map(|row| entry(row)))
+        .children(live.iter().map(|row| self.listed_session(bars, row, cx)))
         .when(!live.is_empty() && !ended.is_empty(), |d| d.child(rule("activity-sessions-divider")))
-        .children(self.ended_rows.rows(&self.scroll, shown, |at| entry(ended[at]).into_any_element()))
+        .children(self.ended_rows.rows(&self.scroll, shown, |at| self.listed_session(bars, ended[at], cx).into_any_element()))
         .when(ended.len() > shown || more, |d| {
-            let searching = !query.is_empty();
             // (How many match isn't known until the box has gone through them all.)
-            let words = match (searching, more) {
-                (true, true) if older.reading => "Searching older sessions…".to_owned(),
-                (true, true) => format!("{shown} found so far"),
-                (true, false) => format!("{shown} of {} found", ended.len()),
-                (false, _) => format!("{shown} of {total}{} finished", if cut { "+" } else { "" }),
+            let words = match more {
+                true if older.reading => "Searching older sessions…".to_owned(),
+                true => format!("{shown} found so far"),
+                false => format!("{shown} of {} found", ended.len()),
             };
-            let failed = (older.failed && ended.len() <= shown).then_some(if searching { "Couldn’t search older sessions" } else { "Couldn’t load older sessions" });
+            let failed = (older.failed && ended.len() <= shown).then_some("Couldn’t search older sessions");
             d.child(crate::older::foot("activity", words, older.reading, failed, cx.listener(|this, _, _, cx| this.show_older(cx)), cx))
         })
-        // COMPAT(2027-03-22): an older box lists only its latest. Goes with the app's other old-box fallbacks.
-        .when(cut && query.is_empty() && ended.len() <= shown, |d| d.child(note("The latest 60. Older ones show once Kuvo there is updated.", cx)))
+    }
+
+    fn listed_session(&self, bars: &WorkBars, row: &SessionRow, cx: &Context<Self>) -> SummaryEntry {
+        let how = match row.state {
+            WorkState::Failed => Some("failed"),
+            WorkState::Stopped => Some("stopped"),
+            _ => None,
+        };
+        let words: Vec<&str> = how.into_iter().chain(row.short.as_deref()).collect();
+        self.session_entry(bars, row, (!words.is_empty()).then(|| words.join(", ")), cx).listed()
     }
 
     /// What its agent left running, each opening what it prints in the side panel.

@@ -6,7 +6,7 @@ use std::{collections::HashMap, collections::HashSet, rc::Rc};
 use gpui::{AnyElement, App, InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
 use kuvo_box::{asks::{ProposalRecord, Proposed, ProposedStyle, TakesBack}, bots::First};
 use kuvo_ui::{
-    ask::LEAD, ActiveTheme as _, AskFrame, AskLead, Button, ButtonSize, FactIcon, IconName, Tone,
+    ask::LEAD, ActiveTheme as _, AskFrame, AskLead, Button, ButtonSize, ChangedLine, FactIcon, IconName, Tone, WayBack,
     output::{DiffView, FOLDED, parse_patch},
     theme::space,
 };
@@ -117,6 +117,8 @@ pub struct Records {
     pub see: Rc<dyn Fn(&str, &mut App)>,
     /// Opens what one made ("skill:release-checklist").
     pub show: Rc<dyn Fn(&str, &mut Window, &mut App)>,
+    /// Opens a bot's changed job in the side panel, by the change.
+    pub job: Rc<dyn Fn(&str, &mut App)>,
     /// Asks again what you answered in a message, to answer it differently.
     pub change: Rc<dyn Fn(&str, &mut Window, &mut App)>,
     /// How the first work of the bots made here goes, by the bot.
@@ -129,6 +131,7 @@ pub struct Records {
 /// that would undo just this.
 pub(crate) fn changed(record: &ProposalRecord, records: Option<&Records>, whole: bool, toggle: Press, cx: &App) -> AnyElement {
     let id = SharedString::from(format!("changed-{}", record.id));
+    if record.job().is_some() { return changed_job(id, record, records); }
     let lead = record.look.as_ref().map_or_else(|| AskLead::from(icon(&record.kind)), |look| AskLead::face(crate::areas::bot_face(&record.id, look, LEAD)));
     let undo = records.and_then(|records| records.undos.get(&record.id)).filter(|_| !record.undone);
     if record.show.is_some() && undo.is_none() { return div().into_any_element(); }
@@ -179,6 +182,22 @@ pub(crate) fn changed(record: &ProposalRecord, records: Option<&Records>, whole:
         card = card.said(Some(Tone::Error), why.clone());
     }
     card.into_any_element()
+}
+
+/// A bot's changed job is one line: the job itself opens beside the chat.
+fn changed_job(id: SharedString, record: &ProposalRecord, records: Option<&Records>) -> AnyElement {
+    let back = match records {
+        _ if record.undone => WayBack::Undone,
+        Some(records) if records.undos.get(&record.id).is_some_and(|undo| undo.past.is_none()) => {
+            let (undo, which) = (records.undo.clone(), record.id.clone());
+            WayBack::Undo { on: Rc::new(move |_, cx| undo(&which, false, cx)), pressed: records.opening.as_deref() == Some(record.id.as_str()) }
+        }
+        _ => WayBack::None,
+    };
+    let (open, which) = (records.map(|records| records.job.clone()), record.id.clone());
+    ChangedLine::new(id, record.words.clone(), record.line.clone().map(SharedString::from), back, move |_, cx| if let Some(open) = &open { open(&which, cx) })
+        .failed(records.and_then(|records| records.failed.get(&record.id)).cloned().map(SharedString::from))
+        .into_any_element()
 }
 
 /// What a record's Open opens.

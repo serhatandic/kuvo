@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { openLine, readJSON, request, until, write } from "./adapter.mjs";
-import { scriptedClaude, provider, headers, transcript } from "./claude.mjs";
+import { askFirst, scriptedClaude, provider, headers, transcript } from "./claude.mjs";
 
 // What a group says of a bot whose own conversation can't answer, signed out.
 const SIGNED_OUT = /^Ada couldn’t answer: Antigravity isn.t signed in .+\.$/;
@@ -204,7 +204,7 @@ test("agreed work goes to a remote bot's own conversation and its report returns
   },()=>`No remote work report: ${JSON.stringify(chat)}\n${hostRun.log()}\n${remoteRun.log()}`,85000,400);
   const parts=chat.messages.flatMap(message=>message.tasks??[]);
   assert.ok(parts.some(task=>task.bot==="bot_ben"&&task.state==="done"),JSON.stringify(parts));
-  const own=await remote.agents.rows(remoteRecord,"ses_ben");
+  const own=remote.agents.kept("ses_ben");
   assert.ok(own.some(message=>message.type==="user"&&message.text?.includes("[Work from Team")&&message.text.includes("Read the notes")),JSON.stringify(own));
   const work=readJSON(path.join(remote.home,"groups/peer-work.json"));
   assert.ok(Object.values(work).some(part=>part.chat===group&&part.bot==="bot_ben"&&part.done===true));
@@ -507,11 +507,11 @@ async function twoComputers(t, host, remote) {
   return {here,there,ask,hostRun,remoteRun,hostRecord,remoteRecord,log};
 }
 
-async function seedBot(here,id,name,{model,messages,thread}={}){
+async function seedBot(here,id,name,{model,messages,thread,permissions}={}){
   const {providers}=await import("./acp.mjs");
   const folder=path.join(here.home,"bots",id),dir=path.join(folder,"workspace"),session="ses_"+id.slice(4);
   fs.mkdirSync(dir,{recursive:true});
-  here.agents.seed(session,{directory:dir,title:name,messages,state:thread&&{acpSession:thread}});
+  here.agents.seed(session,{directory:dir,title:name,messages,permissions,state:thread&&{acpSession:thread}});
   write(path.join(here.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/resources/shared/bot-words.json",import.meta.url)));
   write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id,name,model:model??{providerID:providers.agy,id:"acp-test"},created:"2026-10-22T08:00:00Z"}));
   for(const [file,text] of [["session",session],["via","bridge"],["directory",dir],["MEMORY.md",""]])write(path.join(folder,file),text);
@@ -541,7 +541,7 @@ for(const remote of [false,true]){
       hostRecord=remoteRecord=await here.start().ready();
     }
     const send=here.connect(hostRecord),owner=there.connect(remoteRecord);
-    const received=async()=> (await there.agents.rows(remoteRecord,"ses_ben"))
+    const received=()=> there.agents.kept("ses_ben")
       .filter(row=>row.type==="user"&&row.metadata?.kuvo?.parts?.mail?.session==="ses_ada")
       .map(row=>row.metadata.kuvo.informationOnly);
     const states=[];
@@ -557,8 +557,8 @@ for(const remote of [false,true]){
       assert.equal(sent.json?.isError,false,sent.text);
       await here.agents.finishTurn("ses_ada");
       states.push(!grant);
-      await until(async()=>(await received()).length>=states.length,"Missing letter",30000,200);
-      assert.deepEqual(await received(),states);
+      await until(()=>received().length>=states.length,"Missing letter",30000,200);
+      assert.deepEqual(received(),states);
     }
   });
 }
@@ -594,33 +594,39 @@ for(const remote of [false,true]){
     const sent=await here.connect(hostRecord)("POST","kuvo/agent-tools",{session:"ses_ada",name:"send_message",arguments:args});
     assert.equal(sent.json?.isError,false,sent.text);
     await here.agents.finishTurn("ses_ada");
-    const letters=async(agents,record,session,from)=>(await agents.rows(record,session))
+    const letters=(agents,session,from)=>agents.kept(session)
       .filter(row=>row.type==="user"&&row.metadata?.kuvo?.parts?.mail?.session===from)
       .map(row=>[row.metadata.kuvo.parts.words,row.metadata.kuvo.informationOnly]);
     const calls=()=>there.agents.heard().flatMap(line=>line.mcp??[]);
     await until(()=>calls().length>=2,()=>`Ben never made both calls: ${JSON.stringify(calls())} ${log()}`,30000,200);
     assert.deepEqual(calls().map(call=>[call.name,call.isError]),[["send_message",false],["start_session",false]],JSON.stringify(calls()));
-    assert.deepEqual(await letters(there.agents,remoteRecord,"ses_ben","ses_ada"),[[report,true]]);
-    await until(async()=>(await letters(here.agents,hostRecord,"ses_ada","ses_ben")).length,()=>"Ada never got the request. "+log(),30000,200);
-    assert.deepEqual(await letters(here.agents,hostRecord,"ses_ada","ses_ben"),[[request,true]]);
+    assert.deepEqual(letters(there.agents,"ses_ben","ses_ada"),[[report,true]]);
+    await until(()=>letters(here.agents,"ses_ada","ses_ben").length,()=>"Ada never got the request. "+log(),30000,200);
+    assert.deepEqual(letters(here.agents,"ses_ada","ses_ben"),[[request,true]]);
     await until(()=>there.agents.prompts().some(prompt=>prompt.includes(task)),()=>"The session never got its task. "+log(),30000,200);
   });
 }
 
-// Only the lead's structured call can hand out work. A plan is kept as proposed, with dependencies,
-// and a tool-only turn can finish without ordinary words or a second prompt.
-test("the lead can hand out a plan without speaking and a member cannot start work for it",{timeout:90000},async t=>{
+// Only the lead's structured call can hand out the group's work. A plan is kept as proposed, with
+// dependencies, and a tool-only turn can finish without ordinary words or a second prompt. Beside
+// it the lead writes and starts sessions as in any turn of its own, with its own rights.
+test("the lead can hand out a plan without speaking and write and start sessions of its own, and a member cannot start the plan",{timeout:90000},async t=>{
   const {bench}=await import("./bench.mjs");
   const {computer}=await bench(t,{agents:true});
   const here=await computer("Group tools");
-  await seedBot(here,"bot_ada","Ada");
+  // (What Ada itself may do: it asks before it changes anything, and never deletes.)
+  const never={action:"shell",resource:"rm *",effect:"deny"};
+  await seedBot(here,"bot_ada","Ada",{permissions:[...askFirst,never]});
   await seedBot(here,"bot_ben","Ben");
+  const letter="Ben, where are last year's notes?",task="Count last year's notes";
   const plan=[{name:"Ada",task:"Write the notes"},{name:"Ben",task:"Review the notes",after:["Ada"]}];
   here.agents.script("Your turn, Ada",[
-    {mcp:{name:"send_message",arguments:{to:"ses_ben",text:"Start now"}}},
-    {mcp:{name:"start_session",arguments:{chat:true,task:"Start now",wake:"none"}}},
+    {mcp:{name:"send_message",arguments:{to:"ses_ben",text:letter}}},
+    {mcp:{name:"start_session",arguments:{chat:true,task,wake:"none"}}},
     handOut(plan,false),
   ]);
+  here.agents.script(letter,says("In the archive."));
+  here.agents.script(task,says("Twelve."));
   here.agents.script("Your turn, Ben",[handOut([{name:"Ben",task:"Start without approval"}],true),{mcp:{name:"group_pass"}}]);
   const resident=here.start(),record=await resident.ready();
   const ask=(method,route,body)=>request(record,method,route,body,headers,30000);
@@ -649,8 +655,26 @@ test("the lead can hand out a plan without speaking and a member cannot start wo
   assert.deepEqual(split.proposal.changes.map(({bot,now,small})=>[bot,now,small]),[["bot_ada","Write the notes",undefined],["bot_ben","Review the notes","After Ada"]]);
   const calls=here.agents.heard().flatMap(line=>line.mcp??[]);
   for(const name of ["send_message","start_session"]){
-    assert.deepEqual(calls.filter(call=>call.name===name).map(call=>call.isError),[true]);
+    assert.deepEqual(calls.filter(call=>call.name===name).map(call=>call.isError),[false],JSON.stringify(calls));
   }
+  // The message is in Ben's own conversation, as one from a bot Ben takes no work from.
+  const letters=()=>here.agents.kept("ses_ben").filter(row=>row.type==="user"&&row.metadata?.kuvo?.parts?.mail?.session==="ses_ada")
+    .map(row=>[row.metadata.kuvo.parts.words,row.metadata.kuvo.informationOnly]);
+  await until(()=>letters().length,()=>"Ben never got the message. "+resident.log(),30000,100);
+  assert.deepEqual(letters(),[[letter,true]]);
+  // The session is Ada's own, not the group's work, and may do what Ada may and no more.
+  const sessions=path.join(here.home,"agents/sessions");
+  const started=()=>fs.readdirSync(sessions).filter(id=>fs.existsSync(path.join(sessions,id,"session.json")))
+    .map(id=>readJSON(path.join(sessions,id,"session.json"))).filter(session=>session.metadata?.kuvo?.startedBy);
+  await until(()=>started().length&&here.agents.kept(started()[0].id).some(row=>row.type==="idle"),()=>"The session never answered. "+resident.log(),30000,100);
+  assert.deepEqual(started().map(session=>session.metadata.kuvo.startedBy),["ses_ada"]);
+  const rules=started()[0].permissions??[],last=action=>rules.filter(rule=>rule.action===action&&rule.resource==="*").at(-1)?.effect;
+  assert.deepEqual(["edit","write","patch","shell","webfetch"].map(last),["ask","ask","ask","ask","ask"],JSON.stringify(rules));
+  assert.deepEqual(rules.filter(rule=>rule.effect==="deny"),[never]);
+  // Neither began the plan: its parts still wait for the yes.
+  const waiting=(await ask("GET",route)).json;
+  assert.deepEqual(waiting.messages[1].tasks.map(part=>part.state),["proposed","proposed"]);
+  assert.deepEqual(waiting.asks.map(({id})=>id),[split.id]);
   assert.deepEqual(calls.filter(call=>call.name==="group_hand_out").map(call=>call.isError),[false,true]);
   assert.deepEqual(calls.filter(call=>call.name==="group_pass").map(call=>call.isError),[false]);
   here.agents.script("Your turn, Ada",[handOut([],false),{mcp:{name:"group_pass"}}]);
@@ -663,7 +687,7 @@ test("the lead can hand out a plan without speaking and a member cannot start wo
   const third=await round("What would that look like?",5);
   assert.equal(third.messages.at(-1).text,prose,"An ordinary reply is just a reply, not another hand-out.");
   assert.deepEqual(third.messages.flatMap(message=>message.tasks??[]).map(task=>task.id),work.map(task=>task.id));
-  assert.equal(here.agents.prompts().length,6,"No split or work prompt was sent.");
+  assert.equal(here.agents.prompts().length,8,"Two for each of three messages, Ada's message and its session's task: no split or work prompt was sent.");
   for(const id of ["ses_ada","ses_ben"]){
     const rows=await here.agents.rows(record,id);
     assert.equal(rows.filter(row=>row.type==="user"&&row.metadata?.kuvo?.news?.some(card=>card.group===group)).length,3,JSON.stringify(rows));

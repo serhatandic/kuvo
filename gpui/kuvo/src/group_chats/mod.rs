@@ -7,7 +7,7 @@ use gpui::{
 };
 use kuvo_box::{BoxClient, Result, group_chats::*};
 use kuvo_ui::{
-    ActiveTheme, AvatarFrame, Button, ButtonSize, Card, CouldntLoad, Empty, Icon, IconName as I, IconSize, ListHeader, LoadingLabel, Notice,
+    ActiveTheme, AvatarFrame, Button, ButtonSize, CouldntLoad, Empty, Icon, IconName as I, IconSize, ListHeader, LoadingLabel, Notice,
     OptionCard, OptionMark, SearchField, StyledType, TextField, TextFieldEvent, Tone, TypeSize as T, option_list, bot::{Look, Shape}, theme::space::*, LineWords, Worker, WorkingLine,
 };
 use std::collections::{HashMap, HashSet};
@@ -15,7 +15,6 @@ use std::collections::{HashMap, HashSet};
 mod chat;
 mod create;
 mod projection;
-mod steps;
 mod transcript;
 use chat::Chat;
 
@@ -37,7 +36,8 @@ pub(crate) fn is_group_chat(key: &str) -> bool {
 pub(crate) enum Event {
     Pick(String),
     Back,
-    Item(String),
+    /// Open a member's own conversation: one made for the chat is in no list of sessions.
+    Session(String),
 }
 
 pub(crate) struct GroupChats {
@@ -57,6 +57,7 @@ pub(crate) struct GroupChats {
 }
 
 impl EventEmitter<Event> for GroupChats {}
+impl EventEmitter<Event> for Chat {}
 impl Focusable for GroupChats {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.active.as_ref().map(|v| v.focus_handle(cx)).unwrap_or_else(|| self.focus.clone())
@@ -135,9 +136,10 @@ impl GroupChats {
                 .entry(key.into())
                 .or_insert_with(|| cx.new(|cx| Chat::new(self.client.clone(), group_chat, self.live, cx)))
                 .clone();
-            self.links.push(cx.subscribe(&chat, |_, _, event: &Event, cx| match event {
-                Event::Item(id) => cx.emit(Event::Item(id.clone())),
-                _ => {}
+            self.links.push(cx.subscribe(&chat, |_, _, event: &Event, cx| {
+                if let Event::Session(id) = event {
+                    cx.emit(Event::Session(id.clone()));
+                }
             }));
             self.links.push(cx.observe(&chat, |_, _, cx| cx.notify()));
             chat.update(cx, |v, cx| {
@@ -290,6 +292,21 @@ fn face(p: &Person, size: Pixels, cx: &App) -> AnyElement {
         Member::Bot(id) => bot_face(&id.bot, bot_look(p), size),
         Member::Session(s) => crate::groups::avatars::session_face(&s.session, p.provider.as_deref(), size, "session", cx),
     }
+}
+/// `what` of a member (their face, their name), which opens their own conversation where they have one.
+fn opens(what: AnyElement, part: &str, key: &str, p: &Person, chat: &Entity<Chat>) -> AnyElement {
+    let Some(session) = conversation_of(p).map(str::to_owned) else { return what };
+    let (chat, selector) = (chat.clone(), format!("{part}-{key}"));
+    let tip = format!("Open {}", p.name);
+    div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector)
+        .flex_none()
+        .cursor_pointer()
+        .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(tip.clone()).build(cx))
+        .on_click(move |_, _, cx| chat.update(cx, |_, cx| cx.emit(Event::Session(session.clone()))))
+        .child(what)
+        .into_any_element()
 }
 fn bot_face(bot: &str, look: Option<kuvo_box::areas::Look>, size: Pixels) -> AnyElement {
     look.map_or_else(|| AvatarFrame::blank(size).into_any_element(), |look| crate::areas::bot_face(bot, &look, size))

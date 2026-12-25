@@ -72,7 +72,14 @@ fn engine(home: &Path, said: &Arc<Said>) -> Engine {
 }
 
 async fn found(engine: &Engine, words: &str) -> Vec<(String, String)> {
-    let found = whole(engine, words).await;
+    // (Asked again until it's complete, as the app does: a slow disk takes longer than one ask has.)
+    let mut found = whole(engine, words).await;
+    for _ in 0..30 {
+        if !found.incomplete {
+            break;
+        }
+        found = whole(engine, words).await;
+    }
     assert!(!found.incomplete, "{words}");
     found.results.into_iter().map(|row| (row.session, row.snippet)).collect()
 }
@@ -344,6 +351,54 @@ async fn one_thats_busy_or_takes_long_is_said_to_be_missing_until_its_read() {
     tokio::time::sleep(Duration::from_millis(900)).await;
     assert_eq!(found(&engine, "heron").await.len(), 1);
     assert_eq!(said.reads.load(Ordering::Relaxed), reads);
+}
+
+#[tokio::test]
+async fn the_background_leaves_one_at_work_to_the_search_until_its_quiet() {
+    let (home, said) = (tempfile::tempdir().unwrap(), Arc::new(Said::default()));
+    let now = kuvo_store::now_ms_u64();
+    said.say("ses_done", now - 11 * 60_000, "A quiet cormorant.");
+    said.say("ses_busy", now - 2 * 60_000, "A loud cormorant.");
+    let engine = engine(home.path(), &said);
+    let round = || async { engine.words_round(said.as_ref()).await.unwrap() };
+    let Round::Done { again: Some(again) } = round().await else { panic!("it doesn't come back to it") };
+    assert!((7 * 60..=8 * 60).contains(&again.as_secs()), "{again:?}");
+    assert_eq!(said.reads.load(Ordering::Relaxed), 1);
+    assert_eq!(found(&engine, "cormorant").await.len(), 2);
+    assert_eq!(said.reads.load(Ordering::Relaxed), 2);
+    said.say("ses_busy", now - 11 * 60_000, "A loud heron.");
+    assert!(matches!(round().await, Round::Done { again: None }));
+    assert_eq!(said.reads.load(Ordering::Relaxed), 3);
+}
+
+#[tokio::test]
+async fn several_long_ones_at_work_dont_leave_a_search_incomplete_for_ever() {
+    let (home, said) = (tempfile::tempdir().unwrap(), Arc::new(Said::default()));
+    let go_on = |ask: u64| (0..6).for_each(|at| said.say(&format!("ses_{at}"), kuvo_store::now_ms_u64() + at, &format!("A loud cormorant, {ask}.")));
+    let engine = engine(home.path(), &said);
+    (0..6).for_each(|at| said.say(&format!("ses_{at}"), 1, "A quiet heron."));
+    assert_eq!(found(&engine, "heron").await.len(), 6);
+    let round = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.keep_search_words().await }
+    });
+    // Together they take longer to read than a search has, and all change before the next.
+    *said.slow.lock().unwrap() = Duration::from_millis(400);
+    go_on(0);
+    assert!(whole(&engine, "cormorant").await.incomplete);
+    let mut asks = 1;
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        go_on(asks);
+        let some = whole(&engine, "cormorant").await;
+        if !some.incomplete {
+            assert_eq!(some.results.len(), 6, "all of them had it before it was asked for");
+            break;
+        }
+        asks += 1;
+        assert!(asks < 20, "still incomplete");
+    }
+    round.abort();
 }
 
 #[tokio::test]

@@ -117,7 +117,7 @@ impl Step {
             kind: super::proposed::KIND,
             title: self.title.clone(),
             words: self.words,
-            look: None,
+            line: None, look: None,
             undo: "Undo",
             show: None,
             changes: Vec::new(),

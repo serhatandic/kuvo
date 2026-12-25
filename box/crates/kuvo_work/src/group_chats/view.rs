@@ -11,8 +11,7 @@ use kuvo_protocol::routes::types::{
     GetKuvoGroupChatsIdStatus200Actions as Actions, GetKuvoGroupChatsIdStatus200MembersItem as Seat,
     GetKuvoGroupChatsIdStatus200Page as Page, GetKuvoGroupChatsIdStatus200PageMessagesItem as Line,
     GetKuvoGroupChatsIdStatus200Rest as Resting, GetKuvoGroupChatsIdStatus200RestReason as Reason,
-    GetKuvoGroupChatsIdStatus200Result as ResultCard, GetKuvoGroupChatsIdStatus200ResultNote as Note,
-    GetKuvoGroupChatsIdStatus200ResultNoteStatus as Saved,
+    GetKuvoGroupChatsIdStatus200Result as ResultCard,
     GetKuvoGroupChatsIdStatus200ResultTasksItem as Part, GetKuvoGroupChatsIdStatus200Wait as Waiting,
     GetKuvoGroupChatsIdStatus200WaitingKind as WaitingKind,
     GetKuvoGroupChatsStatus200ComputersItem as Computer,
@@ -66,6 +65,19 @@ pub fn owner(reader: &Reader, member: &MemberId) -> Reply<String> {
             .map(|key| encode(key))
             .ok_or_else(unknown)
     }
+}
+
+/// The bot as the computer it's on tells of it. None: it's on this one.
+pub fn bot_elsewhere(reader: &Reader, bot: &str) -> Reply<Option<kuvo_peers::directory::AnnouncedAgent>> {
+    let there = owner(reader, &MemberId::Bot(bot.to_owned()))?;
+    let v = reader.view();
+    if there == v.roster.local().id {
+        return Ok(None);
+    }
+    let key = v.roster.members.iter().map(|m| m.key).find(|key| encode(key) == there);
+    let found = v.group_chat_candidates(key.as_ref()).into_iter()
+        .find(|a| a.kind == AgentKind::Bot && a.id.as_deref() == Some(bot));
+    found.map(Some).ok_or_else(|| GroupChatError::Unavailable("Checking where this conversation is…".into()))
 }
 
 pub fn computers(reader: &Reader) -> Vec<Computer> {
@@ -122,15 +134,25 @@ fn session_provider(view: &View, peer: Option<&ComputerKey>, session: &str) -> O
 /// finishes sending its session list after the chat first appears.
 pub(super) fn session_faces(summary: &mut GroupChatSummary, reader: &Reader) {
     let view = reader.view();
-    let providers: std::collections::BTreeMap<_, _> = summary.other_members.iter().flatten()
-        .filter_map(|member| {
-            let Pick::Session(s) = member else { return None };
-            let owner = view.owner_of(RecordScope::Session, &s.session, reader.now())?;
-            let peer = if owner.local { None } else { Some(owner.key.as_ref()?) };
-            Some((s.session.clone(), session_provider(&view, peer, &s.session)?))
-        })
-        .collect();
+    let mut providers = std::collections::BTreeMap::new();
+    let mut asking = 0;
+    for member in summary.other_members.iter().flatten() {
+        let Pick::Session(s) = member else { continue };
+        let Some(owner) = view.owner_of(RecordScope::Session, &s.session, reader.now()) else { continue };
+        let peer = if owner.local { None } else { owner.key.as_ref() };
+        if !owner.local && peer.is_none() {
+            continue;
+        }
+        if let Some(provider) = session_provider(&view, peer, &s.session) {
+            providers.insert(s.session.clone(), provider);
+        }
+        asking += u64::from(view.asks_in_group_chat(peer, &s.session));
+    }
     summary.session_providers = (!providers.is_empty()).then_some(providers);
+    if asking > 0 {
+        let own = summary.waits_for_you.as_ref().and_then(|own| own.as_u64()).unwrap_or(0);
+        summary.waits_for_you = Some((own + asking).into());
+    }
 }
 
 pub(super) fn detail_faces(detail: &mut GroupChatDetail, reader: &Reader) {
@@ -468,31 +490,6 @@ fn result(
             words: part_words(group_chat, recorded, t, away(&t.assignment.member)),
         });
     }
-    let note = group_chat.outbox.iter().find_map(|d| {
-        let Effect::Note { item, result } = &d.effect else {
-            return None;
-        };
-        if *result != r.id {
-            return None;
-        }
-        let number = item.number;
-        let (status, words) = match d.status {
-            DeliveryStatus::Pending => (Saved::Pending, format!("Waiting to save to #{number}")),
-            DeliveryStatus::Accepted => (Saved::Saved, format!("Saved to #{number}")),
-            DeliveryStatus::Failed => (
-                Saved::Failed,
-                d.reason
-                    .clone()
-                    .unwrap_or_else(|| format!("Couldn’t save to #{number}")),
-            ),
-        };
-        Some(Note {
-            item: item.id.clone(),
-            number: number.into(),
-            status,
-            words,
-        })
-    });
     let mut open = vec![];
     for (i, q) in r.open.iter().enumerate() {
         let waits = waiting.iter().any(|w| matches!(w, asks::Waits::Question(of, n) if of.result.id == r.id && *n == i));
@@ -517,14 +514,12 @@ fn result(
         id: r.id.clone(),
         at: recorded.at.into(),
         leader: recorded.leader.clone(),
-        newer: group_chat.results.get(index + 1).map(|next| next.result.id.clone()),
         end: r.end,
         fallback: r.fallback,
         summary: r.summary.clone(),
         decided: serde_json::from_value(serde_json::to_value(&r.decided)?)?,
         open: serde_json::from_value(open.into())?,
         tasks,
-        note,
     })
 }
 
@@ -628,6 +623,8 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64, facts: &Facts
                 && let Some(author) = m.author.as_ref().and_then(|id| group_chat.member(id))
             {
                 format!("{} wants to add something. “{}”", author.name, m.text)
+            } else if let Some(r) = m.result_id.as_ref().and_then(|id| group_chat.recorded(id)) {
+                super::result::words(group_chat, &r.result)
             } else {
                 m.text.clone()
             },

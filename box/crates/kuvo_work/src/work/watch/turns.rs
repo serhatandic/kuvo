@@ -108,6 +108,28 @@ pub fn work_outcome(rows: &[Value], outcome: &Value) -> Value {
         .unwrap_or(outcome.clone())
 }
 
+impl LastReply {
+    /// Whether its last turn failed or was only just cut short: it finishes once it goes on.
+    pub fn may_go_on(&self) -> bool {
+        self.ended_as("failed") || self.cut_short() && !self.quiet_since_its_end()
+    }
+
+    /// Whether its last turn was cut short.
+    pub fn cut_short(&self) -> bool {
+        self.ended_as("interrupted")
+    }
+
+    fn ended_as(&self, outcome: &str) -> bool {
+        let end = last_turn_end(&self.whole).unwrap_or_default();
+        !self.under_way && work_outcome(&self.whole, &end["outcome"]) == outcome
+    }
+
+    fn quiet_since_its_end(&self) -> bool {
+        let ended = last_turn_end(&self.whole).and_then(|end| end["time"]["created"].as_f64()).unwrap_or(0.);
+        super::told::now().saturating_sub(ended as u64) >= super::due::QUIET
+    }
+}
+
 /// What's part of a turn: what began it, and what its agent said.
 pub fn of_turn(message: &Value) -> bool {
     ["user", "synthetic", "assistant"].contains(&message["type"].as_str().unwrap_or_default())
@@ -277,6 +299,14 @@ pub struct LastReply {
     /// Where it ended; none while it's under way.
     pub end: Option<End>,
     pub whole: Vec<Value>,
+}
+
+impl LastReply {
+    /// Its newest message, as where its turn under way ends: what a stop tells goes up to there.
+    pub fn so_far(&self) -> Option<End> {
+        let newest = past_summaries(&self.whole).first()?["id"].as_str()?.to_owned();
+        self.under_way.then(|| End { id: newest, at: super::told::now() })
+    }
 }
 
 /// A session's newest messages (at most `limit`), or none when they can't be read.
@@ -535,6 +565,8 @@ fn next_request(work: &[Value], newest: usize, first: usize, starter: &str) -> O
 pub struct Request {
     pub id: String,
     pub at: Option<u64>,
+    /// When its newest message was written.
+    pub asked_last: Option<u64>,
     pub order: Option<super::background::WorkOrder>,
     pub ended: bool,
     pub turns: Vec<TurnSaid>,
@@ -542,6 +574,10 @@ pub struct Request {
     pub earlier: Option<Box<Request>>,
     /// The end of its latest turn since its last report; none for none.
     pub last_end: Option<End>,
+    /// No request of its starter's: what the session did by itself since its last one was told.
+    pub by_itself: bool,
+    /// Up to where an older box told of it, where that's still to be noted.
+    pub from: Option<End>,
 }
 
 impl Request {
@@ -573,12 +609,15 @@ impl Request {
             Some(Box::new(Self {
                 id: news[own_newest]["id"].as_str()?.to_owned(),
                 at,
+                asked_last: time_of(Some(&news[own_newest])),
                 order: order_of(asked),
                 ended: true,
                 turns: turns_in(rows, starter),
                 reopened: None,
                 earlier: None,
                 last_end: end_in(rows),
+                by_itself: false,
+                from: None,
             }))
         });
         // (From the next one on, where the first is a request of its own.)
@@ -587,12 +626,15 @@ impl Request {
         Some(Self {
             id: news[newest]["id"].as_str()?.to_owned(),
             at,
+            asked_last: time_of(Some(&news[newest])),
             order: order_of(asked),
             ended: last_end.is_some(),
             turns: turns_in(&news[..from], starter),
             reopened: None,
             earlier,
             last_end,
+            by_itself: false,
+            from: None,
         })
     }
 
@@ -601,12 +643,15 @@ impl Request {
         Self {
             id: open.request.clone(),
             at: open.since,
+            asked_last: open.since,
             order: None,
             ended: true,
             turns: turns_in(news, starter),
             reopened: None,
             earlier: None,
             last_end: end_in(news),
+            by_itself: false,
+            from: None,
         }
     }
 
@@ -633,12 +678,15 @@ impl Request {
         Some(Self {
             id,
             at: time_of(Some(&news[first])),
+            asked_last: time_of(Some(&news[newest])),
             order: order_of(&news[first]),
             ended: last_end.is_some(),
             turns: turns_in(&news[..=first], starter),
             reopened: news[newest]["id"].as_str().map(str::to_owned),
             earlier: None,
             last_end,
+            by_itself: false,
+            from: None,
         })
     }
 
@@ -783,7 +831,116 @@ pub async fn request_of(
         return Ok(Some(Request::going_on(open, news, starter)));
     }
     let written = work.iter().find(|row| row["id"].is_string() && row["id"].as_str() == told.request.as_deref());
-    Ok(Request::reopened(news, time_of(written), starter, told))
+    if let Some(reopened) = Request::reopened(news, time_of(written), starter, told) {
+        return Ok(Some(reopened));
+    }
+    by_itself(engine, session, &work, dealt, told).await
+}
+
+/// Whose a turn is, by who wrote in it: the person (false, also with an agent's message in it), or
+/// another agent, the starter among them (true). None where nobody did: it goes on with what the
+/// last of them asked, as an answer to what it asked itself does.
+fn anothers(turn: &[Value]) -> Option<bool> {
+    let answers = |row: &Value| {
+        let text = row["text"].as_str().unwrap_or_default();
+        ["[The user ", "[Decision changed]"].iter().any(|start| text.starts_with(start))
+    };
+    if turn.iter().any(|row| kuvo_store::message_origin::persons_word(row) && !answers(row)) {
+        return Some(false);
+    }
+    let by_agent = |row: &Value| {
+        let text = row["text"].as_str().unwrap_or_default();
+        row["type"] == "user" && ["[Message from ", "[Work from "].iter().any(|start| text.starts_with(start))
+    };
+    turn.iter().any(by_agent).then_some(true)
+}
+
+/// As `anothers`, of what was written last before `rows` (newest first) and what's before them:
+/// where nobody is found, it's the starter's, whose task began the conversation. An error where
+/// that can't be read.
+async fn anothers_before(engine: &BotEngine, session: &str, rows: &[Value], read: Option<&str>) -> Result<bool, ()> {
+    let whose = |rows: &[Value]| rows.iter().find_map(|row| anothers(std::slice::from_ref(row)));
+    let mut found = whose(rows);
+    let mut oldest = read.map(str::to_owned);
+    while found.is_none() {
+        let Some(before) = oldest.take() else { break };
+        let page = engine.agent_before(session, &before, TURN_READ).await.ok_or(())?;
+        found = whose(&page);
+        oldest = page.iter().rev().find_map(|row| row["id"].as_str()).filter(|id| *id != before).map(str::to_owned);
+    }
+    Ok(found.unwrap_or(true))
+}
+
+/// What a session whose request was answered did since, all but the person's own turns and what
+/// follows from them, where any of it says something new. `work`: its messages, newest first,
+/// `dealt` where what was dealt with begins.
+async fn by_itself(engine: &BotEngine, session: &str, work: &[Value], dealt: usize, told: &SessionTold) -> Result<Option<Request>, ()> {
+    let mut dealt = dealt;
+    let mut by = 0;
+    let mut from_there = None;
+    if told.through.is_none() {
+        // COMPAT(2027-03-11): As older boxes kept it: up to the reply they noted, and all that ended by when they
+        // last told of it, was dealt with, as was the request's own turn.
+        // Goes when all supported peers, clients and rollback releases use the replacement.
+        let first = work[..dealt].iter().rev().find_map(end_of).map(|end| end.at);
+        let reply = work.iter().position(|row| row["id"].is_string() && row["id"].as_str() == told.reply.as_deref());
+        if let Some(end) = reply.and_then(|reply| work[..reply].iter().rposition(|row| row["type"] == "idle")) {
+            dealt = dealt.min(end);
+        }
+        by = told.request_told.max(told.at).max(told.told_until).max(first.filter(|_| told.request.is_some())).unwrap_or(0);
+        let told_by = |(at, row): (usize, &Value)| end_of(row).filter(|end| at >= dealt || end.at <= by);
+        from_there = work.iter().enumerate().find_map(told_by);
+    }
+    let (told_of, news) = (&work[dealt..], &work[..dealt]);
+    let before = final_message(latest_turn(told_of));
+    let oldest = work.iter().rev().find_map(|row| row["id"].as_str());
+    let mut theirs: Option<bool> = None;
+    let mut turns = Vec::new();
+    let (mut first, mut last_end, mut ended) = (None, None, true);
+    let mut from = news.len();
+    // (The oldest first, each with where it ended.)
+    let ends = (0..news.len()).rev().filter(|at| news[*at]["type"] == "idle").map(Some).chain([None]);
+    for end in ends {
+        let turn = &news[end.map_or(0, |at| at + 1)..from];
+        from = end.unwrap_or(0);
+        let its_end = end.and_then(|at| end_of(&news[at]));
+        if !turn.iter().any(of_turn) {
+            continue;
+        }
+        let whose = match anothers(turn).or(theirs) {
+            Some(whose) => whose,
+            None => anothers_before(engine, session, told_of, oldest).await?,
+        };
+        theirs = Some(whose);
+        if !whose || its_end.as_ref().is_some_and(|end| end.at <= by) {
+            continue;
+        }
+        let said = final_message(turn).filter(|said| Some(said) != before.as_ref());
+        first = first.or(turn.last());
+        ended = its_end.is_some();
+        last_end = its_end.or(last_end);
+        turns.push(TurnSaid { left: began_by(turn).kind == BeganBy::Left, said });
+    }
+    turns.reverse();
+    if ended && turns.iter().all(|turn| turn.said.is_none()) {
+        return Ok(None);
+    }
+    let Some(first) = first else { return Ok(None) };
+    let Some(id) = told.request.clone().or_else(|| first["id"].as_str().map(str::to_owned)) else { return Ok(None) };
+    Ok(Some(Request {
+        id,
+        at: time_of(Some(first)),
+        // (Whatever still runs, it goes on with that.)
+        asked_last: Some(0),
+        order: None,
+        ended,
+        turns,
+        reopened: None,
+        earlier: None,
+        last_end,
+        by_itself: true,
+        from: from_there,
+    }))
 }
 
 /// What an open request that was over at `until` still has to say: of the turns since its last
@@ -939,92 +1096,6 @@ mod tests {
             "idle" => json!({ "id": id, "type": "idle", "outcome": "succeeded", "time": { "created": at } }),
             _ => json!({ "id": id, "type": "user", "time": { "created": at }, "text": text }),
         }
-    }
-
-    #[tokio::test]
-    async fn an_unlisted_report_is_no_source_for_a_split_but_the_users_message_is() {
-        let home = tempfile::tempdir().unwrap();
-        let report = kuvo_engine::LetterText::from_agent(
-            "Manager", "ses_cpu", "Deploy", &Value::Null, false, Some(false), false,
-        );
-        let mut letter = row("msg_cpu", "user", 1, &report.text);
-        letter["metadata"] = json!(report.metadata);
-        let steer = row("msg_user", "user", 2, "Check the screenshot");
-        let mut news = row("msg_child", "user", 3, "Deploy");
-        news["metadata"] = json!({"kuvo":{"note":{"from":kuvo_engine::SESSION_NEWS_FROM,"sessions":["ses_child"]}}});
-        let rows = vec![letter, steer, news];
-        let engine = kuvo_engine::Engine::new(home.path().to_owned(), Default::default())
-            .unwrap().with_agent_sessions(std::sync::Arc::new(LongTurn { rows, read: Default::default() }));
-        use kuvo_engine::group_turn::Delegation;
-        use crate::group_chats::WorkSource;
-        assert_eq!(engine.check_work("ses_lead", "Check the screenshot", None, true).await,
-            Delegation::Verified(WorkSource::UserMessage("msg_user".into())));
-        assert_eq!(engine.check_work("ses_lead", "Deploy", None, true).await, Delegation::NeedsSource);
-        assert_eq!(engine.check_work("ses_lead", "Deploy", None, false).await, Delegation::Ordinary);
-    }
-
-    #[tokio::test]
-    async fn only_the_same_assignment_survives_group_chat_and_letter_reports() {
-        use crate::group_chats::WorkSource;
-        use kuvo_engine::group_turn::Delegation;
-
-        for (computer, builder) in [("Studio", "ses_builder"), ("Atlas", "ses_remote")] {
-            let target = Some(builder);
-            let task = "Check the screenshot";
-            let start = json!({
-                "type":"assistant", "id":"msg_receipt", "time":{"created":1},
-                "metadata":{"kuvo":{"startedSessions":{"step":{"session":builder,"title":"Builder",
-                    "computer":{"id":computer,"name":computer}}}}},
-                "content":[{"type":"tool","id":"step","name":"kuvo_start_session","state":{
-                    "status":"completed","input":{"task":task,"computer":computer}}}]
-            });
-            let manager = kuvo_engine::LetterText::from_agent(
-                &format!("Manager on {computer}"), "ses_cpu", "Deploy", &Value::Null, false, Some(false), false,
-            );
-            // (A letter holds nothing back in its own turn; a split still needs its source.)
-            for (metadata, split) in [
-                (manager.metadata.unwrap(), true),
-                (json!({"kuvo":{"groupChatGrant":{"prompt":"msg_cpu"},"informationOnly":true}}), false),
-                (json!({"kuvo":{"groupChatGrant":{"prompt":"msg_cpu"}}}), false),
-            ] {
-                for steered in [false, true] {
-                    let mut report = row("msg_cpu", "user", 3, "High CPU. Deploy.");
-                    report["metadata"] = metadata.clone();
-                    let mut rows = vec![start.clone(), row("idl_old", "idle", 2, ""), report];
-                    rows.extend((0..125).map(|i| row(&format!("msg_{i}"), "assistant", i+4, "")));
-                    if steered {
-                        rows.push(row("msg_steer", "user", 130, "Measure latency"));
-                    }
-                    let home = tempfile::tempdir().unwrap();
-                    let engine = kuvo_engine::Engine::new(home.path().into(), Default::default()).unwrap()
-                        .with_agent_sessions(std::sync::Arc::new(LongTurn { rows, read: Default::default() }));
-                    assert_eq!(engine.check_work("ses_lead", task, target, split).await,
-                        Delegation::Verified(WorkSource::SessionLineage(builder.into())));
-                    if steered {
-                        assert_eq!(engine.check_work("ses_lead", "Measure latency", None, split).await,
-                            Delegation::Verified(WorkSource::UserMessage("msg_steer".into())));
-                    }
-                    for (words, to) in [("Deploy", None), ("Deploy", target), ("Check the screenshot and deploy", target),
-                        (task, Some("ses_unrelated"))] {
-                        assert_eq!(engine.check_work("ses_lead", words, to, split).await, Delegation::NeedsSource);
-                    }
-                }
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn checking_a_discussion_stops_before_the_old_history() {
-        let home = tempfile::tempdir().unwrap();
-        let mut long = LongTurn::new(0, 5_000);
-        long.rows.last_mut().unwrap()["metadata"] = json!({"kuvo":{"groupChatGrant":{"prompt":"msg_cpu"},"informationOnly":true}});
-        let long = std::sync::Arc::new(long);
-        let engine = kuvo_engine::Engine::new(home.path().into(), Default::default()).unwrap()
-            .with_agent_sessions(long.clone());
-        assert_eq!(engine.check_work("ses_lead", "Deploy", Some("ses_child"), false).await,
-            kuvo_engine::group_turn::Delegation::NeedsSource);
-        let read = long.read.load(std::sync::atomic::Ordering::SeqCst);
-        assert!(read <= 120, "read {read} messages beyond the first page");
     }
 
     #[tokio::test]
@@ -1380,7 +1451,7 @@ mod tests {
     // #5584: the user answers what the session asked within a request after that request's finish
     // was told: the turn their answer begins re-opens the request, told once more with what it
     // says then. Once that's told, or for an answer to what it asked after the finish, or one
-    // that came before it, the request stays answered.
+    // that came before it, the request stays answered, and what it says is told on its own.
     #[tokio::test]
     async fn a_late_answer_to_what_it_asked_within_a_request_re_opens_it_once() {
         let answer = |id: &str, at: u64, asked: u64| {
@@ -1411,14 +1482,14 @@ mod tests {
         );
         assert_eq!(request.report().as_deref(), Some("Went on without the project."));
         // Told once more: answered.
-        let again = SessionTold { reopened: Some("msg_answer".into()), ..told.clone() };
+        let again = SessionTold { reopened: Some("msg_answer".into()), at: Some(33), ..told.clone() };
         assert!(request_of(&engine, "ses_work", "ses_lead", &last, &again).await.is_none());
         // Asked after its finish was told, or answered before: not part of it.
         for (at, asked) in [(30, 25), (15, 11)] {
             let (_home, engine) = conversation(rows(answer("msg_answer", at, asked)));
             let last = last_reply(&engine, "ses_work").await.unwrap();
-            let request = request_of(&engine, "ses_work", "ses_lead", &last, &told).await;
-            assert!(request.is_none(), "answered at {at}, asked at {asked}");
+            let request = request_of(&engine, "ses_work", "ses_lead", &last, &told).await.unwrap();
+            assert!(request.by_itself && request.reopened.is_none(), "answered at {at}, asked at {asked}");
         }
         // Its first finish told at 20 and a re-open since (at 40): what it asked after 20 isn't
         // within it, though asked before the last finish.
@@ -1431,10 +1502,10 @@ mod tests {
         let (_home, engine) = conversation(rows(answer("msg_later", 50, 22)));
         let last = last_reply(&engine, "ses_work").await.unwrap();
         assert_eq!(request_of(&engine, "ses_work", "ses_lead", &last, &reopened).await.map(|request| request.id), None);
-        // Another agent's message, no answer: as before.
+        // Another agent's message, no answer: told of, on its own.
         let (_home, engine) = conversation(rows(row("msg_other", "user", 30, "[Message from Mira · ses_mira] Hi")));
         let last = last_reply(&engine, "ses_work").await.unwrap();
-        assert_eq!(request_of(&engine, "ses_work", "ses_lead", &last, &told).await.map(|request| request.id), None);
+        assert!(request_of(&engine, "ses_work", "ses_lead", &last, &told).await.is_some_and(|request| request.by_itself));
         // Two requests: an answer to what it asked within the first doesn't re-open the second.
         let (_home, engine) = conversation(vec![
             row("msg_first", "user", 10, "[Message from Foreman · ses_lead] (…)\n\nMake the project"),
@@ -1455,7 +1526,8 @@ mod tests {
             ..Default::default()
         };
         let last = last_reply(&engine, "ses_work").await.unwrap();
-        assert!(request_of(&engine, "ses_work", "ses_lead", &last, &second).await.is_none());
+        let request = request_of(&engine, "ses_work", "ses_lead", &last, &second).await.unwrap();
+        assert!(request.by_itself && request.reopened.is_none());
     }
 
     #[test]

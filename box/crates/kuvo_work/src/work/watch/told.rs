@@ -33,6 +33,10 @@ pub struct Waiting {
     /// between keeping the line and noting that.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reports: BTreeMap<String, Report>,
+    /// When the session each line tells of ended, for one that's sent late (`session_news`). None
+    /// for a question, and for what an older box kept.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ended: BTreeMap<String, u64>,
 }
 
 impl Waiting {
@@ -46,6 +50,7 @@ impl Waiting {
         self.asks = self.lines.iter().any(super::is_ask);
         self.ask_lines.retain(|line, _| self.lines.contains(line));
         self.reports.retain(|line, _| self.lines.contains(line));
+        self.ended.retain(|line, _| self.lines.contains(line));
         self
     }
 }
@@ -73,6 +78,8 @@ pub struct Unread {
     pub lines: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", rename = "askLines")]
     pub ask_lines: BTreeMap<String, AskLine>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ended: BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaces: Vec<String>,
 }
@@ -91,6 +98,9 @@ pub struct Tried {
     pub replaces: Vec<String>,
     #[serde(default, skip_serializing_if = "is_none")]
     pub folded: usize,
+    /// When it was first sent: it says the same each time it goes.
+    #[serde(default)]
+    pub at: u64,
 }
 
 fn is_none(lines: &usize) -> bool {
@@ -223,6 +233,10 @@ impl Note {
         let Some(request) = request else {
             return Self::default();
         };
+        // (No request of its starter's: only told up to there.)
+        if request.by_itself {
+            return Self { through: request.last_end, ..Self::default() };
+        }
         Self {
             request_at: request.at.filter(|_| request.reopened.is_none()),
             request: Some(request.id),
@@ -342,6 +356,7 @@ pub fn heard_of(told: &Value) -> Option<u64> {
 pub struct Folded {
     pub lines: Vec<String>,
     pub ask_lines: BTreeMap<String, AskLine>,
+    pub ended: BTreeMap<String, u64>,
     pub replaces: Vec<String>,
     pub read: Vec<String>,
 }
@@ -368,6 +383,9 @@ impl Folded {
                     Some(ask) if !open(ask) => continue,
                     Some(ask) => drop(folded.ask_lines.insert(line.clone(), ask.clone())),
                     None => {}
+                }
+                if let Some(ended) = sent.ended.get(&line) {
+                    folded.ended.insert(line.clone(), *ended);
                 }
                 folded.lines.push(line);
             }
@@ -499,6 +517,7 @@ impl Kept {
                 made.lines.append(&mut now.lines);
                 made.ask_lines.append(&mut now.ask_lines);
                 made.reports.append(&mut now.reports);
+                made.ended.append(&mut now.ended);
                 keep(all, &starter, made);
                 true
             })
@@ -522,24 +541,42 @@ impl Kept {
     }
 
     /// A line for `starter`, kept until it's sent.
-    pub async fn add_line(&self, starter: &str, line: String) {
-        self.add_lines(&[(starter.to_owned(), line)], true).await;
+    pub async fn add_line(&self, starter: &str, line: String, ended: Option<u64>) {
+        let starter = starter.to_owned();
+        self.save(move |kept| kept.add_line_now(&starter, line, ended.unwrap_or_else(now))).await;
     }
 
-    /// A report for `starter`, kept until it's sent, and noted told (`from` as for `note_told`).
-    pub async fn tell_report(&self, starter: &str, line: String, report: Report, from: Option<&str>) {
+    fn add_line_now(&self, starter: &str, line: String, ended: u64) {
+        self.change_waiting_now(|all| {
+            let mut kept = Waiting::of(all.get(starter));
+            kept.lines.push(line.clone());
+            kept.ended.insert(line, ended);
+            all.insert(starter.to_owned(), json!(kept));
+        });
+    }
+
+    /// A report for `starter`, kept until it's sent, and noted told (`from` as for `note_told`): its
+    /// finish waits no longer, once it's kept. `ended`: when its session did.
+    pub async fn tell_report(&self, starter: &str, line: String, report: Report, ended: u64, from: Option<&str>) {
         let (starter, from) = (starter.to_owned(), from.map(str::to_owned));
         self.save(move |kept| {
-            kept.add_report_now(&starter, line, report.clone());
+            kept.let_go_of_now(&report.session);
+            // (Stopped since that turn ended, by which all it said is told: `Work::stop_work`.)
+            let stopped = kept.stopped_now().get(&report.session).and_then(Value::as_u64);
+            if stopped.is_some_and(|stopped| report.note.through.as_ref().is_some_and(|end| end.at <= stopped)) {
+                return;
+            }
+            kept.add_report_now(&starter, line, report.clone(), ended);
             kept.note_told_now(&report.session, report.note, from.as_deref());
         })
         .await;
     }
 
-    fn add_report_now(&self, starter: &str, line: String, report: Report) {
+    fn add_report_now(&self, starter: &str, line: String, report: Report, ended: u64) {
         self.change_waiting_now(|all| {
             let mut kept = Waiting::of(all.get(starter));
             kept.lines.push(line.clone());
+            kept.ended.insert(line.clone(), ended);
             kept.reports.insert(line, report);
             keep(all, starter, kept);
         });
@@ -552,6 +589,7 @@ impl Kept {
             let waiting = waiting.filter_map(|row| serde_json::from_value::<Waiting>(row).ok());
             for report in waiting.flat_map(|waiting| waiting.reports.into_values()) {
                 if kept.session_told_now(&report.session).at < report.note.at {
+                    kept.let_go_of_now(&report.session);
                     kept.note_told_now(&report.session, report.note, None);
                 }
             }
@@ -636,6 +674,7 @@ impl Kept {
                     let mut kept = Waiting::of(all.get(starter));
                     if again || !kept.lines.contains(line) {
                         kept.lines.push(line.clone());
+                        kept.ended.insert(line.clone(), now());
                     }
                     all.insert(starter.clone(), json!(kept));
                 }
@@ -1144,6 +1183,7 @@ mod tests {
             id: "msg_sent".into(),
             lines: vec!["earlier".into()],
             ask_lines: BTreeMap::new(),
+            ended: BTreeMap::new(),
             replaces: Vec::new(),
         };
         assert!(kept.note_unread("ses_bot", sent).now_or_never().is_none());
@@ -1213,13 +1253,13 @@ mod tests {
         let kept = Kept::new(run.path());
         let lines = || async { kept.waiting_for("ses_bot").await.map(|waiting| waiting.lines).unwrap_or_default() };
         for line in ["first", "first", "next"] {
-            kept.add_line("ses_bot", line.into()).await;
+            kept.add_line("ses_bot", line.into(), None).await;
         }
         let waiting = kept.to_send("ses_bot").await.unwrap();
-        let tried = Tried { id: "msg_1".into(), lines: 2, asks: false, replaces: Vec::new(), folded: 0 };
+        let tried = Tried { id: "msg_1".into(), at: 5, lines: 2, asks: false, replaces: Vec::new(), folded: 0 };
         let made = Waiting { tried: Some(tried), ..waiting.clone() };
         assert!(kept.make_of("ses_bot", waiting.lines, Some(made)).await);
-        kept.add_line("ses_bot", "later".into()).await;
+        kept.add_line("ses_bot", "later".into(), None).await;
         let again = Kept::new(run.path()).to_send("ses_bot").await.unwrap();
         assert_eq!((again.lines.len(), again.tried.unwrap().id.as_str()), (4, "msg_1"));
         assert!(kept.sent("ses_bot", "msg_other").await, "another message's");
@@ -1242,10 +1282,10 @@ mod tests {
             session: "ses_one".into(),
             note: Note { request: Some(request.into()), at: Some(at), ..Note::default() },
         };
-        kept.locked("test", || kept.add_report_now("ses_bot", "done".into(), report("msg_1", 5)));
+        kept.locked("test", || kept.add_report_now("ses_bot", "done".into(), report("msg_1", 5), 5));
         kept.note_reports().await;
         assert_eq!(kept.session_told("ses_one").await.request.as_deref(), Some("msg_1"));
-        kept.tell_report("ses_bot", "more".into(), report("msg_2", 6), None).await;
+        kept.tell_report("ses_bot", "more".into(), report("msg_2", 6), 6, None).await;
         kept.note_reports().await;
         assert_eq!(kept.session_told("ses_one").await.request.as_deref(), Some("msg_2"));
         assert_eq!(kept.waiting_for("ses_bot").await.unwrap().lines, ["done", "more"]);
@@ -1344,6 +1384,7 @@ mod tests {
             id: id.into(),
             lines: vec![format!("[Session finished] {id}")],
             ask_lines: BTreeMap::new(),
+            ended: BTreeMap::new(),
             replaces: replaces.iter().map(|id| (*id).to_owned()).collect(),
         };
         let ids = |starter: &'static str| {
@@ -1377,6 +1418,7 @@ mod tests {
             id: id.into(),
             lines: lines.iter().map(|line| (*line).to_owned()).collect(),
             ask_lines: BTreeMap::from([("asks one".to_owned(), ask.clone()), ("asks two".to_owned(), open.clone())]),
+            ended: BTreeMap::new(),
             replaces: replaces.iter().map(|id| (*id).to_owned()).collect(),
         };
         let unread = vec![

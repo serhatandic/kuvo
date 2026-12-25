@@ -23,7 +23,7 @@ use kuvo_store::{
     locks::OwnedLock,
 };
 
-use super::{Backups, Error, Result, inventory::stat};
+use super::{Backups, Error, Result};
 use crate::{actor::validate_disk, storage::Files};
 
 const COPY: &str = "before-rust";
@@ -256,6 +256,14 @@ fn prepared_since(stage: &Path) -> Result<Option<i128>> {
         return Ok(None);
     }
     Ok(stat(&stage.join(STARTED))?.and_then(|meta| changed(&meta)))
+}
+
+fn stat(path: &Path) -> io::Result<Option<Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn remove_if_there(path: &Path) -> io::Result<()> {

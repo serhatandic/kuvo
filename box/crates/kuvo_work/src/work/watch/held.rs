@@ -7,8 +7,10 @@ use serde_json::Value;
 use super::{
     Watcher,
     background::{AT_WORK_LIMIT, WorkOrder},
+    due::UNREAD,
     is_archived, started_by,
     told::{ENGINE, Waited},
+    turns,
 };
 use crate::wakes::{
     folder::{WakeName, names},
@@ -170,15 +172,42 @@ impl Watcher {
         });
     }
 
+    /// One whose finish waits, looked at once more at the moment it may be told, where that's
+    /// sooner than it would be anyway.
+    pub(super) fn settle_in(&self, session: &str, after: Duration) {
+        if after >= FIRST_LOOK {
+            return;
+        }
+        let (watcher, session) = (self.clone(), session.to_owned());
+        tokio::spawn(async move {
+            let looks = async {
+                tokio::time::sleep(after).await;
+                // (Until it can be read, or it's looked at anyway.)
+                while watcher.settle(&session).await.is_err() {
+                    tokio::time::sleep(UNREAD).await;
+                }
+            };
+            tokio::select! {
+                _ = tokio::time::timeout(FIRST_LOOK, looks) => {}
+                _ = watcher.inner.stopped.cancelled() => {}
+            }
+        });
+    }
+
     /// One whose finish waits, looked at now: gone, at work again (its end comes back here), or
     /// told as its finish would be. An error where it couldn't be read.
     pub(super) async fn settle(&self, id: &str) -> Result<(), ()> {
         if !self.inner.settling.lock().expect("settling").insert(id.to_owned()) {
             return Ok(());
         }
-        let settled = self.settle_now(id).await;
-        self.inner.settling.lock().expect("settling").remove(id);
-        settled
+        let _settling = Settling { all: &self.inner.settling, id };
+        self.settle_now(id).await
+    }
+
+    /// Whether its last turn may still go on, so its finish is told after that. Not where it was the
+    /// person's own and failed: only they may ever set it going again, unless a limit resets.
+    pub(super) async fn to_go_on(engine: &kuvo_engine::BotEngine, id: &str, last: &turns::LastReply) -> bool {
+        last.may_go_on() && (last.began.kind != turns::BeganBy::You || last.cut_short() || engine.waits_at_limit(id).await)
     }
 
     async fn settle_now(&self, id: &str) -> Result<(), ()> {
@@ -209,8 +238,16 @@ impl Watcher {
         if Self::at_work(&engine, id).await {
             return Ok(());
         }
-        self.finish(&engine, &session, &starter, None).await;
-        Ok(())
+        // (One whose conversation can't be read for long is told of all the same.)
+        let last = turns::last_reply(&engine, id).await;
+        if let Some(last) = &last
+            && Self::to_go_on(&engine, id, last).await
+        {
+            return Ok(());
+        }
+        let unread = last.is_none();
+        self.finish(&engine, &session, &starter, last).await;
+        if unread && self.kept().waited(id).await.is_some() { Err(()) } else { Ok(()) }
     }
 
     /// A bot's session that finished quietly (no one asked to hear of it): shown to its bot finishing.
@@ -220,6 +257,18 @@ impl Watcher {
             return;
         }
         self.work().records.note_oversight(bot, id, "finished");
+    }
+}
+
+/// A look at a session whose finish waits, over as this goes: also where it's cut off (`settle_in`).
+struct Settling<'a> {
+    all: &'a std::sync::Mutex<std::collections::HashSet<String>>,
+    id: &'a str,
+}
+
+impl Drop for Settling<'_> {
+    fn drop(&mut self) {
+        self.all.lock().expect("settling").remove(self.id);
     }
 }
 

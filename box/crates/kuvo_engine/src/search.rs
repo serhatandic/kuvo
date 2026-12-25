@@ -252,7 +252,9 @@ struct SearchText {
     folder: String,
     /// The message it was rewound to: from there on, it isn't part of the conversation.
     cut: Option<String>,
-    bot: bool,
+    /// A bot's messages since its last turn that was over: of its chat, only what that shows is
+    /// searched (a hit in the rest would lead nowhere), which is told of whole turns.
+    turn: Option<Vec<Value>>,
     said: Tail,
     steps: Tail,
 }
@@ -283,23 +285,36 @@ impl SearchText {
         Self {
             folder: format!("{}/", folder.unwrap_or_else(|| string(session, "directory"))),
             cut: session.pointer("/revert/messageID").and_then(Value::as_str).map(str::to_owned),
-            bot: kuvo_store::bot_note::is_bot(session),
+            turn: kuvo_store::bot_note::is_bot(session).then(Vec::new),
             said: Tail::default(),
             steps: Tail::default(),
         }
     }
 
-    fn add(&mut self, mut message: Value) {
+    fn add(&mut self, message: Value) {
         if self.cut.is_some() && (self.cut.as_deref() == Some("") || message["id"].as_str() == self.cut.as_deref()) {
             // (Nothing after it either.)
             self.cut = Some(String::new());
             return;
         }
-        if self.bot {
-            kuvo_store::bot_note::read(std::slice::from_mut(&mut message));
+        let Some(turn) = &mut self.turn else { return self.put(&message) };
+        // (One that failed may go on after it, as one turn: `bot_turns::start_of`.)
+        let over = message["type"] == "idle" && message["outcome"] != "failed";
+        turn.push(message);
+        if over {
+            self.put_turn();
         }
-        match string(&message, "type") {
-            "user" => self.said.push(&user_text(&message).unwrap_or_default()),
+    }
+
+    fn put_turn(&mut self) {
+        let mut turn = self.turn.as_mut().map(std::mem::take).unwrap_or_default();
+        crate::conversation::bot_turns::leave_whats_shown(&mut turn);
+        turn.iter().for_each(|message| self.put(message));
+    }
+
+    fn put(&mut self, message: &Value) {
+        match string(message, "type") {
+            "user" => self.said.push(&user_text(message).unwrap_or_default()),
             "assistant" => {
                 for part in message["content"].as_array().into_iter().flatten() {
                     match string(part, "type") {
@@ -311,7 +326,7 @@ impl SearchText {
             }
             "shell" => {
                 let output: String = string(&message["output"], "output").trim().chars().take(2_000).collect();
-                let blocks = [string(&message, "command"), &output];
+                let blocks = [string(message, "command"), &output];
                 self.said.push(&blocks.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n"));
             }
             _ => {}
@@ -329,7 +344,8 @@ impl SearchText {
         files.chain(words).map(|value| value.split('\n').next().unwrap_or(value)).collect::<Vec<_>>().join(" ")
     }
 
-    fn done(self) -> String {
+    fn done(mut self) -> String {
+        self.put_turn();
         let (mut said, mut steps) = (self.said.0, self.steps.0);
         keep_tail(&mut said, MOST_TEXT);
         keep_tail(&mut steps, MOST_TEXT.saturating_sub(said.chars().count() + 2));
@@ -485,6 +501,8 @@ struct Look {
     list: Vec<(String, u64, usize)>,
     wanted: String,
     limit: usize,
+    /// When these words were first asked for.
+    began: Instant,
     /// When it stops reading and answers with what's kept (none: not before it has read them all).
     until: Option<Instant>,
     /// What's kept of each, and those that may have the words: read as it begins.
@@ -563,7 +581,7 @@ impl Look {
                     self.at += 1;
                     continue;
                 }
-                self.incomplete = true;
+                self.incomplete |= kept.is_none() || !words.is_read_since(id, self.began);
             }
             if let Some(text) = text {
                 self.has(&text);
@@ -585,9 +603,11 @@ async fn query(
     // (Each with the conversation it's of.)
     let rows: Vec<_> =
         searched(&listed).into_iter().flat_map(|(top, children)| [top].into_iter().chain(children).map(move |at| (top, at))).collect();
+    let wanted = fold(words);
     let mut look = Look {
         list: rows.iter().map(|(top, at)| (listed[*at].id.to_owned(), listed[*at].updated, *top)).collect(),
-        wanted: fold(words),
+        began: engine.search_words.search_begins(&wanted),
+        wanted,
         limit,
         until: Some(Instant::now() + MOST_READING),
         kept: None,
@@ -636,9 +656,7 @@ async fn query(
         }
         look.at += 1;
     }
-    if look.incomplete {
-        engine.search_words.wake();
-    }
+    engine.search_words.search_ends(&look.wanted, look.began, look.incomplete);
     let results = look.found.into_iter().map(|(at, snippet)| {
         let (top, row) = rows[at];
         SearchResult {

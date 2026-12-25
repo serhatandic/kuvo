@@ -195,6 +195,12 @@ const PRIVATE_KEY: &str = "private_key";
 
 impl EventEmitter<FormEvent> for FormSheet {}
 
+/// The choices that aren't a model, in the order its picker has them ahead of the models. (One this
+/// computer doesn't offer, still chosen, is one too.)
+pub(super) fn unmodelled(choices: &[Choice]) -> impl Iterator<Item = &Choice> {
+    choices.iter().filter(|choice| choice.model.is_none())
+}
+
 pub(super) fn choice_catalog(choices: &[Choice], chosen: &str) -> crate::model_picker::Catalog {
     let offered = kuvo_box::models::Offered {
         providers: choices.iter().filter_map(|choice| choice.model_provider.clone()).collect(),
@@ -211,10 +217,7 @@ pub(super) fn choice_catalog(choices: &[Choice], chosen: &str) -> crate::model_p
             entry.detail = Some(entry.detail.as_ref().map_or_else(|| place.clone(), |detail| format!("{detail} · {place}")).into());
         }
     }
-    match choices.iter().find(|choice| choice.model.is_none()) {
-        Some(unset) => catalog.with_unset(unset.title.clone(), unset.line.clone().unwrap_or_default(), unset.id == chosen),
-        None => catalog,
-    }
+    unmodelled(choices).fold(catalog, |catalog, unset| catalog.with_unset(unset.title.clone(), unset.line.clone().unwrap_or_default(), unset.id == chosen))
 }
 
 fn text_of(value: Option<&Value>) -> String {
@@ -1230,6 +1233,8 @@ impl FormSheet {
                         let catalog = choice_catalog(&choices, &chosen);
                         let current = choices.iter().find(|choice| choice.id == chosen).and_then(|choice| choice.model.clone()).map(|model| kuvo_box::typed::ModelRef { provider_id: model.provider_id, id: model.id, variant: None });
                         let (selection, field, on_pick) = (choices.clone(), id.clone(), this.clone());
+                        let ahead: Vec<String> = unmodelled(&choices).map(|choice| choice.id.clone()).collect();
+                        let (unset, unset_field) = (this.clone(), id.clone());
                         let picker = cx.new(|cx| {
                             crate::model_picker::ModelPicker::new(
                                 std::sync::Arc::new(catalog),
@@ -1252,6 +1257,10 @@ impl FormSheet {
                                 window,
                                 cx,
                             )
+                            .on_unset(std::rc::Rc::new(move |ix, _, cx| {
+                                let Some(pick) = ahead.get(ix).cloned() else { return };
+                                unset.update(cx, |this, cx| this.pick(&unset_field, Value::String(pick), cx)).ok();
+                            }))
                         });
                         let (client, target, field) = (client.clone(), target.clone(), id.clone());
                         let requested = field.clone();

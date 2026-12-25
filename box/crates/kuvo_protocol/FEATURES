@@ -147,6 +147,7 @@ git.words
 group_chats
 group_chats.created
 group_chats.files
+group_chats.from
 group_chats.wishes
 groups
 groups.delete
@@ -256,6 +257,7 @@ queue.stop.arriving
 queue.stop.turn
 queue.waits
 remove-kuvo
+remove-kuvo.page
 rental.export
 rental.export.file
 rental.guest

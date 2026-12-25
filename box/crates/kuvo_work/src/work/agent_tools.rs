@@ -35,6 +35,7 @@ pub use reports::ReportPort;
 
 use super::{Work, watch::tools::Said};
 use crate::bots::here::BotHere;
+use crate::group_chats::unposted;
 
 /// The tools, by name.
 pub const AGENT_TOOLS: &[&str] = &[
@@ -316,10 +317,8 @@ impl Work {
                             .active_tool(session, name, &Value::Object(args.clone())).await,
                         _ => None,
                     };
-                    let mut source = None;
                     let mut answer = match work
-                        .tool_with_source(
-                            &mut source,
+                        .agent_tool(
                             name,
                             &args,
                             session,
@@ -331,7 +330,6 @@ impl Work {
                     {
                         Ok(answer) => {
                             let mut value = json!({ "text": answer.text, "isError": answer.refused });
-                            if let Some(source) = source { value["workSource"] = json!(source); }
                             if (matches!(name, "schedule_wake_up" | "cancel_wake_up") || answer.wake.changed.is_some())
                                 && let Some((row, step)) = active.as_ref().and_then(|tool| tool.call.as_ref())
                             {
@@ -560,19 +558,6 @@ impl Work {
         in_view: Option<bool>,
         cancel: &CancellationToken,
     ) -> Result<Said, String> {
-        self.tool_with_source(&mut None, name, args, session, operation, in_view, cancel).await
-    }
-
-    async fn tool_with_source(
-        &self,
-        source: &mut Option<crate::group_chats::WorkSource>,
-        name: &str,
-        args: &Map<String, Value>,
-        session: Option<&str>,
-        operation: Option<&receipts::Operation>,
-        in_view: Option<bool>,
-        cancel: &CancellationToken,
-    ) -> Result<Said, String> {
         if kuvo_store::own_tools::GROUP_CHAT_TOOLS.contains(&name) {
             return Ok(self.group_chat_tool(name, args, session).await);
         }
@@ -640,13 +625,6 @@ impl Work {
                 || c.data["metadata"]["kuvo"]["engineFor"].is_string())
         {
             return Ok(refused("Couldn't verify which conversation is doing this work."));
-        }
-        if name == "start_session" && let Some(caller) = &caller {
-            let words = args.get("task").and_then(Value::as_str).unwrap_or_default();
-            match self.action_source(caller, words, None, args.get("item"), false).await {
-                Ok(verified) => *source = verified,
-                Err(reason) => return Ok(refused(reason.to_string())),
-            }
         }
         if name == "set_job" && let Some(caller) = &caller
             && !self.list.engine().can_change_job(&caller.session).await {
@@ -758,7 +736,7 @@ impl Work {
             "bot_delete" => self.bot_delete_tool(caller.as_ref(), args).await,
             "list_agents" => self.list_agents_tool(&finder, caller.as_ref(), args).await,
             "send_message" => {
-                self.send_message_tool(Some(&finder), caller.as_ref(), args, operation, source)
+                self.send_message_tool(Some(&finder), caller.as_ref(), args, operation)
                     .await?
             }
             "read_conversation" => {
@@ -890,10 +868,12 @@ impl kuvo_services::browser::tools::ToolApproval for Work {
                 .await;
             match approved {
                 Ok(kuvo_engine::ToolApproved::Yes(_)) if !cancel.is_cancelled() => Ok(()),
-                Ok(kuvo_engine::ToolApproved::NotRunning) =>
-                    Err(format!("Only a conversation's own tool call can run {name}, and this one isn't running in it.")),
+                Ok(kuvo_engine::ToolApproved::NotRunning) => {
+                    let why = format!("Only a conversation's own tool call can run {name}, and this one isn't running in it.");
+                    Err(unposted::not_taken(name, unposted::WHOSE, &why))
+                }
                 Ok(_) => Err(format!("The conversation's permissions don't allow {name}.")),
-                Err(error) => Err(format!("Kuvo couldn't ask about {name}: {error}")),
+                Err(error) => Err(unposted::not_taken(name, unposted::AWAY, &format!("Kuvo couldn't ask about {name}: {error}"))),
             }
         })
     }

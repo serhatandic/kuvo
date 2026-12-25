@@ -113,7 +113,11 @@ test("search reaches the oldest conversation and keeps conversation words ahead 
     { type: "user", text: sentence },
   ] });
   const record = await here.start().ready();
-  const search = q => request(record, "GET", "kuvo/search?" + new URLSearchParams({ q }), undefined, headers);
+  // (Asked again until it's complete, as the app does: reading them all may take longer than one ask has.)
+  const search = q => until(async () => {
+    const answer = await request(record, "GET", "kuvo/search?" + new URLSearchParams({ q }), undefined, headers);
+    return !answer.json?.incomplete && answer;
+  }, `The search for ${q} never was complete.`);
   const found = await search("timer");
   assert.equal(found.status, 200, found.text);
   assert.equal(found.json.results[0].session, id);

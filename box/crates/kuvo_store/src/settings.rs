@@ -359,6 +359,8 @@ pub fn project_opencode(home: &Path) -> io::Result<()> {
         "worktree",
         "subagent_model",
         "suggestion_model",
+        "subagent_thinking",
+        "suggestion_thinking",
         "consent",
     ];
     // COMPAT(2027-03-11): Legacy machine files may have included OpenCode-native configuration

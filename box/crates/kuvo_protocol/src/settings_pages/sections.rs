@@ -80,7 +80,7 @@ pub const SECTIONS: [Described; 22] = [
         group: "System",
         icon: "computer",
         line: "What needs you here, how much is free, and whether it stays awake while agents work.",
-        keywords: &["restart", "remove", "uninstall", "rename", "sleep", "awake", "battery", "other computers", "start work", "kuvo helper", "screen recording", "accessibility", "full disk access", "macos"],
+        keywords: &["restart", "rename", "sleep", "awake", "battery", "other computers", "start work", "kuvo helper", "screen recording", "accessibility", "full disk access", "macos"],
         tab: Some("overview"),
     },
     Described {

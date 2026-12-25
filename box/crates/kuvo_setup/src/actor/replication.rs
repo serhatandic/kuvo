@@ -119,13 +119,23 @@ impl Owner {
         self.offer_subagent_import().await?;
         if !self.lease_needed() {
             self.primary_bot_tick().await;
+            self.names_tick().await;
             if !self.subagents_dirty { self.next = None; }
             return Ok(());
         }
         // (Before the lease, which can take a while to hear back: a member's report goes as soon
         // as its copy of the reports allows.)
         self.primary_bot_tick().await;
-        self.observe_lease().await
+        let observed = self.observe_lease().await;
+        self.names_tick().await;
+        observed
+    }
+
+    /// (Like Chief's, it never holds up the lease: a failure is retried next tick.)
+    async fn names_tick(&mut self) {
+        if let Err(error) = self.number_doubles().await {
+            eprintln!("telling computers of one name apart: {error}");
+        }
     }
 
     /// (Chief's report and decision never hold up the lease: a failure is retried next tick.)
@@ -693,7 +703,7 @@ impl Owner {
         Ok(())
     }
 
-    async fn refresh_exports(&mut self) -> Result<(), Error> {
+    pub(super) async fn refresh_exports(&mut self) -> Result<(), Error> {
         if self.can_write().is_err() {
             self.exports.clear();
             return Ok(());

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { boxBinary, readJSON, relayAddress, until, withoutPersonLine, write } from "./adapter.mjs";
+import { boxBinary, keptRows, readJSON, relayAddress, until, withoutPersonLine, write } from "./adapter.mjs";
 import { asksWhich } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { askFirst, claudeEnvironment, result, seedSession } from "./claude.mjs";
@@ -347,7 +347,7 @@ test("a lead on another computer starts a session here as if it lived here, then
   await until(() => lab.agents.sent("session/cancel").length === 2, "Stop All never reached Lab.", 30000, 250);
 });
 
-test("a lead on another computer hears each report of its session here: with its build running, and once more as it ends", { timeout: 180000, skip }, async t => {
+test("a lead on another computer hears its session's report here once, as the build it left running ends", { timeout: 180000, skip }, async t => {
   const work = { startedBy: "ses_lead", line: ["ses_lead"], wake: ["asks", "finished"], depth: 1 };
   const { studio, lab, tool } = await joined(t, ({ lab, studioKey }) => {
     // (Claude Code there: an agent whose turn ends while its command goes on.)
@@ -379,13 +379,14 @@ test("a lead on another computer hears each report of its session here: with its
   const news = () => studio.agents.prompts().flatMap(text => text.split(/\n\n(?=\[Session )/))
     .filter(text => text.includes("[Session finished]") && text.includes("(address ses_build)"));
   const why = () => `Studio's lead heard: ${JSON.stringify(studio.agents.prompts()).slice(-1500)}\nLab:\n${runFiles(lab.home)}`;
-  const first = await until(() => news()[0], why, 60000, 250);
-  assert.match(first, /:\nBuilding on Lab\.\n\(Still running: `cargo build`/);
-  write(path.join(lab.env.HOME, "lab-built"), "");
-  const final = await until(() => news()[1], why, 60000, 250);
-  assert.match(withoutPersonLine(final), /:\nBuilt on Lab\.$/);
+  await until(() => keptRows(lab.home, "ses_build").at(-1)?.type === "idle", why, 60000, 250);
   await new Promise(resolve => setTimeout(resolve, 8000));
-  assert.equal(news().length, 2, why());
+  assert.deepEqual(news(), [], "told while its build ran");
+  write(path.join(lab.env.HOME, "lab-built"), "");
+  const final = await until(() => news()[0], why, 60000, 250);
+  assert.match(withoutPersonLine(final), /:\nBuilding on Lab\.\n\nBuilt on Lab\.$/);
+  await new Promise(resolve => setTimeout(resolve, 8000));
+  assert.equal(news().length, 1, why());
 });
 
 test("a stop given while the computer its session is on is away is kept, done once it's back, and its lead hears how it went", { timeout: 300000, skip }, async t => {

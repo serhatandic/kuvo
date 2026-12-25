@@ -7,6 +7,7 @@ pub mod attachment_changes;
 pub mod background;
 pub mod bot_note;
 pub mod bot_turns;
+pub mod bot_words;
 pub mod credentials;
 #[cfg(all(unix, debug_assertions))]
 pub mod debug_timer_report;
@@ -29,6 +30,7 @@ pub mod locks;
 pub mod rental;
 pub use kuvo_protocol::release_version;
 pub mod sqlite;
+pub mod session_news;
 pub mod session_seed;
 pub mod time_labels;
 pub mod kuvo_updates;

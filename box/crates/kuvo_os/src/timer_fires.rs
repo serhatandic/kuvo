@@ -20,7 +20,7 @@ timers! {
     FileWatchHandover => "file-watch.handover",
     FileWatchRecovery => "files.watch-recovery",
     AgentProgramCheck => "agents.program-check",
-    BackupDaily => "backup.daily",
+    AgentScratchDaily => "agents.scratch-daily",
     BackupPrune => "backup.engine-copy-expiry",
     EngineHealth => "engine.health",
     WireSse => "wire.agent-sse",
