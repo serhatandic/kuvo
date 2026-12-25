@@ -158,7 +158,12 @@ impl Letters {
         );
         let mut scheduled = Some(Instant::now());
         loop {
-            // Only outstanding letters or unrecovered replies have a retry/expiry deadline.
+            // Only outstanding letters or unrecovered replies have a retry/expiry deadline. (Calls
+            // and group mail, in the same folder, have their own.)
+            let others = |path: &std::path::Path| {
+                path.file_stem().and_then(|name| name.to_str())
+                    .is_some_and(|stem| self.outbox.as_ref().is_some_and(|outbox| outbox.is_others(stem)))
+            };
             let outstanding = [
                 ("outbox/sending", &["json", "failed"][..]),
                 ("outbox/answers-owed", &["json"][..]),
@@ -171,11 +176,11 @@ impl Letters {
                     .flatten()
                     .flatten()
                     .any(|entry| {
-                        entry
-                            .path()
-                            .extension()
+                        let path = entry.path();
+                        path.extension()
                             .and_then(|ext| ext.to_str())
                             .is_some_and(|ext| extensions.contains(&ext))
+                            && !(*folder == "outbox/sending" && others(&path))
                     })
             });
             let result = tokio::select! {

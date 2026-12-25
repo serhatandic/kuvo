@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, io, path::{Path, PathBuf}, sync::Arc, time::Dur
 
 use kuvo_agents::{program_updates::notices, removed::EARLY};
 use kuvo_os::watch::{FileSet, WatchHub};
-use kuvo_protocol::settings_pages::updates::AgentUpdates;
+use kuvo_protocol::settings_pages::{models::{SUBAGENT_LEVEL, SUGGESTION_LEVEL}, updates::AgentUpdates};
 use kuvo_setup::{SetupHandle, choices::{self, Made, SetupChoices}};
 use kuvo_store::{files, format::ObjectFormat, kuvo_updates, new_sessions, pins};
 use serde::{Deserialize, Serialize};
@@ -21,10 +21,12 @@ const BEFORE_FORMAT: ObjectFormat = ObjectFormat::additive("Choices before every
 pub const BEFORE: &str = "box/choices-before.json";
 
 /// Each choice kept in the computer's settings, and its key there.
-const IN_SETTINGS: [(&str, &str); 7] = [
+const IN_SETTINGS: [(&str, &str); 9] = [
     (choices::MODEL, "model"),
     (choices::SUBAGENT_MODEL, "subagent_model"),
     (choices::SUGGESTION_MODEL, kuvo_agents::suggestions::SETTING),
+    (choices::SUBAGENT_THINKING, SUBAGENT_LEVEL.key),
+    (choices::SUGGESTION_THINKING, SUGGESTION_LEVEL.key),
     (choices::PERMISSIONS, "permissions"),
     (choices::BRANCH_PREFIX, "branch_prefix"),
     (choices::COMMIT_INSTRUCTIONS, "commit_instructions"),

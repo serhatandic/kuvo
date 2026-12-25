@@ -2,13 +2,13 @@
 //! Receipts instance, and runs disk operations on its blocking pool.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File},
     io,
     path::{Path, PathBuf},
 };
 
-use kuvo_store::locks::FileLock;
+use kuvo_store::{locks::FileLock, session_news::{self, Line}};
 use kuvo_wire::{keys, mail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
@@ -18,6 +18,11 @@ const DAY: u64 = 86_400_000;
 const LETTER_MEMORY: u64 = 2 * DAY;
 pub(crate) const NOTE_MEMORY: u64 = 30 * DAY;
 const RETRY_EVERY: u64 = 60_000;
+/// A letter that can't be read this long after it was written isn't one still being written.
+const WRITTEN_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long a delivered letter's mark (`.done`) is kept. It keeps the same letter from being queued
+/// again, which nothing does past the 30 days a note is tried for.
+const DONE_FOR: std::time::Duration = std::time::Duration::from_secs(60 * 24 * 60 * 60);
 const EXPIRED: &str = "It couldn't get there in two days of trying.";
 
 #[derive(Serialize, Deserialize)]
@@ -210,6 +215,10 @@ pub struct Outbox {
     sending: PathBuf,
     replies: PathBuf,
     tries: HashMap<String, u64>,
+    /// The files here that aren't letters (`Outbox::letter`), as `due` last saw them.
+    others: HashSet<String>,
+    /// When the old marks were last let go of (`forget_done`).
+    forgot: Option<std::time::Instant>,
     _writer: FileLock,
 }
 
@@ -228,6 +237,8 @@ impl Outbox {
             sending,
             replies,
             tries: HashMap::new(),
+            others: HashSet::new(),
+            forgot: None,
             _writer: writer,
         };
         outbox.finish_answers()?;
@@ -251,7 +262,7 @@ impl Outbox {
     /// for its result, while a message can still go on without a waiter.
     pub(crate) fn give_up(&mut self, id: &Id) -> Result<bool, Error> {
         let pending = self.pending(id);
-        let letter = match read::<Letter>(&pending) {
+        let letter = match self.letter(id) {
             Ok(letter) => letter,
             // A sibling process may still be writing the pending letter; keep the
             // `.gaveup` marker for the next round instead of silently dropping it.
@@ -259,9 +270,6 @@ impl Outbox {
             Err(error) => return Err(error),
         };
         if let Some(mut letter) = letter {
-            if letter.other.contains_key("call") || letter.other.contains_key(crate::parts::PEER_MAIL) {
-                return Ok(false);
-            }
             if letter.read.is_some() {
                 remove(&pending)?;
             } else if letter.wait {
@@ -277,8 +285,20 @@ impl Outbox {
         self.tries.remove(id.as_str());
     }
 
+    /// Whether a file here is known not to be a letter, so nothing here waits on it.
+    pub(crate) fn is_others(&self, stem: &str) -> bool {
+        self.others.contains(stem)
+    }
+
     pub fn due(&mut self, now: u64, online: bool) -> Result<Vec<Pending>, Error> {
         let mut due = Vec::new();
+        self.others.clear();
+        if self.forgot.is_none_or(|at| at.elapsed().as_millis() >= u128::from(DAY)) {
+            self.forgot = Some(std::time::Instant::now());
+            if let Err(error) = self.forget_done() {
+                eprintln!("Clearing old delivery marks: {error}");
+            }
+        }
         for file in fs::read_dir(&self.sending).map_err(|source| storage(&self.sending, source))? {
             let path = file
                 .map_err(|source| storage(&self.sending, source))?
@@ -294,14 +314,18 @@ impl Outbox {
             {
                 continue;
             }
-            let letter = match read::<Letter>(&path) {
+            let letter = match self.letter(&id) {
                 Ok(Some(letter)) => letter,
-                Ok(None) | Err(Error::Json { .. }) => continue,
+                Ok(None) => {
+                    self.others.insert(id.0);
+                    continue;
+                }
+                Err(error @ Error::Json { .. }) => {
+                    self.set_aside(&id, &error)?;
+                    continue;
+                }
                 Err(error) => return Err(error),
             };
-            if letter.other.contains_key("call") || letter.other.contains_key(crate::parts::PEER_MAIL) {
-                continue;
-            }
             if expired(&letter, now) {
                 self.fail(&id, letter, Some(EXPIRED.to_owned()), false)?;
             } else if online
@@ -329,7 +353,7 @@ impl Outbox {
             return Ok(None);
         }
         let path = self.pending(id);
-        let Some(mut letter): Option<Letter> = read(&path)? else {
+        let Some(mut letter) = self.letter(id)? else {
             return Ok(None);
         };
         if expired(&letter, now)
@@ -340,8 +364,9 @@ impl Outbox {
         {
             return Ok(None);
         }
-        if letter.other.contains_key("call") || letter.other.contains_key(crate::parts::PEER_MAIL) {
-            return Ok(None);
+        // (Said as it first goes: it may be there already when it goes again, under the same id.)
+        if letter.sent_to.is_none() {
+            letter.text = text_at(&letter, now);
         }
         let outgoing = Outgoing {
             id: id.clone(),
@@ -368,13 +393,10 @@ impl Outbox {
             return Ok(Settlement::Ignored);
         }
         let path = self.pending(&receipt.id);
-        let Some(mut letter): Option<Letter> = read(&path)? else {
+        let Some(mut letter) = self.letter(&receipt.id)? else {
             return Ok(Settlement::Ignored);
         };
-        if letter.sent_to.as_deref() != Some(keys::encode(from).as_str())
-            || letter.other.contains_key("call")
-            || letter.other.contains_key(crate::parts::PEER_MAIL)
-        {
+        if letter.sent_to.as_deref() != Some(keys::encode(from).as_str()) {
             return Ok(Settlement::Ignored);
         }
         if !receipt.ok && receipt.retry == Some(true) && !expired(&letter, now) {
@@ -644,6 +666,52 @@ impl Outbox {
         Ok(())
     }
 
+    /// The letter waiting to go under `id`. Two other kinds of mail wait in the same folder, each
+    /// sent and cleared by its own part and with fields of its own: calls to another computer
+    /// (`calls`) and group mail. Those are none.
+    fn letter(&self, id: &Id) -> Result<Option<Letter>, Error> {
+        let path = self.pending(id);
+        let Some(fields) = read::<Map<String, Value>>(&path)? else {
+            return Ok(None);
+        };
+        if fields.contains_key("call") || fields.contains_key(crate::parts::PEER_MAIL) {
+            return Ok(None);
+        }
+        serde_json::from_value(Value::Object(fields))
+            .map(Some)
+            .map_err(|source| Error::Json { path, source })
+    }
+
+    /// A letter that can't be read never will be: it's kept beside the others under a name nothing
+    /// tries again (`.unreadable`), and said once.
+    fn set_aside(&self, id: &Id, error: &Error) -> Result<(), Error> {
+        let path = self.pending(id);
+        let written = fs::metadata(&path).and_then(|file| file.modified());
+        if !written.is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= WRITTEN_FOR)) {
+            return Ok(());
+        }
+        relocate(&path, &path.with_extension("unreadable"))?;
+        eprintln!("A message to another computer can't be read, and is set aside: {error}");
+        Ok(())
+    }
+
+    /// Lets go of the marks of letters delivered long ago. One whose letter is still here stays: the
+    /// letter would go a second time without it.
+    fn forget_done(&self) -> Result<(), Error> {
+        for file in fs::read_dir(&self.sending).map_err(|source| storage(&self.sending, source))? {
+            let path = file.map_err(|source| storage(&self.sending, source))?.path();
+            if path.extension().is_none_or(|extension| extension != "done") || path.with_extension("json").exists() {
+                continue;
+            }
+            // (A time that can't be read, or is still to come, isn't known to be old.)
+            let marked = fs::symlink_metadata(&path).and_then(|file| file.modified());
+            if marked.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > DONE_FOR)) {
+                remove(&path)?;
+            }
+        }
+        Ok(())
+    }
+
     fn pending(&self, id: &Id) -> PathBuf {
         self.sending.join(format!("{}.json", id.as_str()))
     }
@@ -669,7 +737,25 @@ impl Outbox {
     }
 }
 
+/// The sessions' news a letter is made of (`Work::news_elsewhere`), as it's kept here.
+fn news_in(letter: &Letter) -> Option<Vec<Line>> {
+    serde_json::from_value(letter.other.get("news")?.clone()).ok()
+}
+
+/// What a letter says as it's first sent, at `now`: news that's late says when it was, and what's too old
+/// is left out.
+fn text_at(letter: &Letter, now: u64) -> String {
+    let Some(news) = news_in(letter) else {
+        return letter.text.clone();
+    };
+    let fresh = news.iter().filter(|line| !session_news::too_old(line.ended, now));
+    fresh.map(|line| session_news::dated(&line.text, line.ended, now)).collect::<Vec<_>>().join("\n\n")
+}
+
 fn expired(letter: &Letter, now: u64) -> bool {
+    if news_in(letter).is_some_and(|news| news.iter().all(|line| session_news::too_old(line.ended, now))) {
+        return true;
+    }
     now.saturating_sub(letter.at.unwrap_or(now)) > memory(letter.note.is_some())
 }
 
@@ -1102,6 +1188,98 @@ mod tests {
         assert!(outbox.answer(&peer, &id, &incoming, 3, |_| panic!("already settled")).unwrap());
         assert!(!reply.exists());
         assert!(!outbox.enqueue(&id, &sent).unwrap());
+    }
+
+    /// Whether anything in the outbox still has to be looked at again (`Letters::run`).
+    fn waits(outbox: &Outbox) -> bool {
+        fs::read_dir(&outbox.sending).unwrap().any(|file| {
+            let path = file.unwrap().path();
+            path.extension().is_some_and(|extension| extension == "json")
+                && !outbox.is_others(path.file_stem().unwrap().to_str().unwrap())
+        })
+    }
+
+    /// A call and a group chat's mail wait in the same folder as the letters. A receipt for one,
+    /// however late, isn't the letters' to read, and neither keeps the letters looking again.
+    #[test]
+    fn a_call_and_group_mail_beside_the_letters_are_left_to_their_own_parts() {
+        use crate::calls::{Calls, Lead, Request, Tool};
+        let run = tempfile::tempdir().unwrap();
+        let peer = [8; 32];
+        let mut outbox = Outbox::open(run.path()).unwrap();
+        let mut calls = Calls::open(run.path());
+        let request = Request {
+            tool: Tool::ListSessions,
+            args: Map::new(),
+            lead: Lead { name: "Lead".into(), free: false, rules: vec![], bot: None, start: None },
+        };
+        let call = calls.enqueue(peer, "ses_source".into(), request, true, false, 1).unwrap();
+        let group = Id::try_from("ltr_groupmail1".to_owned()).unwrap();
+        write(&outbox.pending(&group), &json!({(crate::parts::PEER_MAIL):{"kind":"memory"}, "peer":keys::encode(&peer), "at":1})).unwrap();
+        let before = [&call, &group].map(|id| fs::read(outbox.pending(id)).unwrap());
+
+        assert!(waits(&outbox));
+        assert!(outbox.due(2, true).unwrap().is_empty());
+        assert!(!waits(&outbox), "neither is looked at again until something changes");
+        for id in [&call, &group] {
+            let receipt = Delivered { id: id.clone(), ok: true, why: None, retry: None, answer: None, lives: None };
+            assert_eq!(outbox.settle(&peer, &receipt, 3).unwrap(), Settlement::Ignored);
+            assert!(outbox.attempt(id, &peer, 3).unwrap().is_none());
+        }
+        assert_eq!([&call, &group].map(|id| fs::read(outbox.pending(id)).unwrap()), before);
+    }
+
+    #[test]
+    fn a_letter_that_cannot_be_read_is_set_aside_once_and_the_others_go() {
+        let run = tempfile::tempdir().unwrap();
+        let mut outbox = Outbox::open(run.path()).unwrap();
+        let broken = outbox.sending.join("ltr_broken001.json");
+        fs::write(&broken, r#"{"to":"ses_target","at":1}"#).unwrap();
+        let good = Id::try_from("ltr_whole0001".to_owned()).unwrap();
+        let letter: Letter = serde_json::from_value(json!({"to":"ses_target", "text":"Hi", "at":1})).unwrap();
+        outbox.enqueue(&good, &letter).unwrap();
+
+        // (Just written, it may be a file still being written.)
+        assert_eq!(outbox.due(2, true).unwrap().len(), 1);
+        assert!(broken.exists());
+        File::options().write(true).open(&broken).unwrap()
+            .set_modified(std::time::SystemTime::now() - 2 * WRITTEN_FOR).unwrap();
+        let due = outbox.due(2, true).unwrap();
+        assert_eq!(due.iter().map(|each| each.id.as_str()).collect::<Vec<_>>(), ["ltr_whole0001"]);
+        assert!(!broken.exists());
+        assert_eq!(fs::read_to_string(broken.with_extension("unreadable")).unwrap(), r#"{"to":"ses_target","at":1}"#);
+        // The rest of the outbox goes on, with nothing left to look at again.
+        remove(&outbox.pending(&good)).unwrap();
+        assert!(outbox.due(3, true).unwrap().is_empty());
+        assert!(!waits(&outbox));
+    }
+
+    #[test]
+    fn delivery_marks_go_after_sixty_days_and_never_while_their_letter_is_here() {
+        let run = tempfile::tempdir().unwrap();
+        let mut outbox = Outbox::open(run.path()).unwrap();
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        let mark = |name: &str, days: u32| {
+            let path = outbox.sending.join(format!("{name}.done"));
+            fs::write(&path, "1").unwrap();
+            File::options().write(true).open(&path).unwrap()
+                .set_modified(std::time::SystemTime::now() - day * days).unwrap();
+            path
+        };
+        let (old, recent) = (mark("ltr_old000001", 61), mark("ltr_recent001", 59));
+        let ahead = mark("ltr_ahead0001", 0);
+        File::options().write(true).open(&ahead).unwrap()
+            .set_modified(std::time::SystemTime::now() + day * 90).unwrap();
+        let held = mark("ltr_held00001", 61);
+        let failed = outbox.sending.join("ltr_failed001.failed");
+        fs::copy(&old, &failed).unwrap();
+        // (A letter whose mark was written as the box stopped, before the letter itself went.)
+        fs::write(held.with_extension("json"), r#"{"to":"ses_target","text":"Hi","at":1}"#).unwrap();
+
+        assert!(outbox.due(2, true).unwrap().is_empty(), "the delivered letter isn't sent again");
+        assert!(!old.exists());
+        assert!(recent.exists() && ahead.exists() && held.exists() && failed.exists());
+        assert!(!held.with_extension("json").exists());
     }
 
     #[test]

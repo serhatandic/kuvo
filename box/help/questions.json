@@ -42,6 +42,11 @@
   },
   {
     "question": "How do I give a new bot another face?",
+    "alsoAsk": [
+      "How do I change my new bot's picture?",
+      "Can I change my new bot's avatar?",
+      "How do I get a different face for the bot I'm creating?"
+    ],
     "path": [
       "Sidebar",
       "New",

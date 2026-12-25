@@ -1618,7 +1618,7 @@
     },
     "GET kuvo/sessions/:id/suggestion/events": {
       "area": "sessions",
-      "description": "The next prompt suggested after the agent’s last answer, or none, as it comes and goes. One is made only while somebody follows this, by the model picked in Settings. `id` stays the same for the same suggestion."
+      "description": "The next prompt suggested for what the agent last said to the person, or none, as it comes and goes. It stays while other turns run, until the person writes or the agent says something new to them. One is made only while somebody follows this, once for each thing said, by the model picked in Settings. `id` stays the same for the same suggestion."
     },
     "POST kuvo/sessions/:id/asks/:ask": {
       "area": "sessions",

@@ -737,14 +737,18 @@ pub struct Cursor {
     pub previous: Option<String>,
     #[serde(default)]
     pub next: Option<String>,
+    /// There's more before the page, though it isn't full: its box left some of it out (a bot's
+    /// quiet work).
+    #[serde(default)]
+    pub more: bool,
 }
 
 impl Page {
-    /// The way back to the messages before it, where there may be more. (A bot's page can be short
-    /// of `limit`, or empty, with more before it: its quiet work isn't on it.)
+    /// The way back to the messages before it, where there may be more: it was full, or its box
+    /// says so. (OpenCode gives one on every page.)
     pub fn earlier(&self, limit: usize) -> Option<String> {
         let cursor = self.cursor.as_ref()?;
-        cursor.next.clone().or_else(|| cursor.previous.clone().filter(|_| self.data.len() >= limit))
+        (cursor.more || self.data.len() >= limit).then(|| cursor.next.clone().or_else(|| cursor.previous.clone())).flatten()
     }
 }
 

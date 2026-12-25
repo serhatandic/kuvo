@@ -148,8 +148,8 @@ impl Chat {
                         .child(
                             line()
                                 .flex_wrap()
-                                .child(starts(author.map(|p| face(p, FACE, cx))))
-                                .children(author.map(|p| label(p.name.clone())))
+                                .child(starts(author.map(|p| opens(face(p, FACE, cx), "face", &row.key, p, view))))
+                                .children(author.map(|p| opens(label(p.name.clone()).into_any_element(), "name", &row.key, p, view)))
                                 .child(note(m.time_words.clone(), cx)),
                         )
                         .child(div().pl(WORDS).child(words_of(div()).child(drawn)))
@@ -163,7 +163,7 @@ impl Chat {
                 };
                 let mark = mark.map(|mark| icon(mark, cx).into_any_element());
                 line()
-                    .child(starts(mark.or_else(|| author.filter(|_| m.kind == MessageKind::Added).map(|p| face(p, FACE, cx)))))
+                    .child(starts(mark.or_else(|| author.filter(|_| m.kind == MessageKind::Added).map(|p| opens(face(p, FACE, cx), "face", &row.key, p, view)))))
                     .child(words_of(row.text(&m.text, &self.selection)).text_ui(T::Caption).text_color(cx.theme().colors.text_muted))
                     .child(note(m.time_words.clone(), cx))
                     .into_any_element()

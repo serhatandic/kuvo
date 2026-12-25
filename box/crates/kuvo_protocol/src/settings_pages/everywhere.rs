@@ -169,9 +169,9 @@ fn sentence(lacking: &[(&Offers, Lack)], instead: Instead) -> Option<String> {
 }
 
 /// Which of `computers` (those that answer) can't use `model` ("provider/id"), and what happens
-/// there. None where each can, or it isn't certain.
-pub fn cant_use_model(model: &str, computers: &[Offers], instead: Instead) -> Option<String> {
-    sentence(&lacking(model, computers)?, instead)
+/// there. None where each can, or it isn't certain. Any of `everyone` can know its name.
+pub fn cant_use_model(model: &str, computers: &[Offers], everyone: &[Offers], instead: Instead) -> Option<String> {
+    sentence(&lacking(model, computers, everyone)?, instead)
 }
 
 /// Where `model` ("provider/id") runs, for whoever is about to pick it: none where every one of
@@ -179,7 +179,7 @@ pub fn cant_use_model(model: &str, computers: &[Offers], instead: Instead) -> Op
 /// nor counted.
 pub fn only_on(model: &str, computers: &[Offers]) -> Option<String> {
     let (provider, id) = split(model)?;
-    if lacking(model, computers)?.is_empty() {
+    if lacking(model, computers, computers)?.is_empty() {
         return None;
     }
     let names: Vec<_> = computers.iter().filter(|each| listed(each.offered, provider, id).is_some()).map(|each| each.name).collect();
@@ -192,10 +192,10 @@ pub fn only_on(model: &str, computers: &[Offers]) -> Option<String> {
 }
 
 /// Those of `computers` that certainly can't use `model`, and why; none for what isn't a model.
-fn lacking<'c, 'o>(model: &str, computers: &'c [Offers<'o>]) -> Option<Vec<(&'c Offers<'o>, Lack)>> {
+fn lacking<'c, 'o>(model: &str, computers: &'c [Offers<'o>], everyone: &[Offers]) -> Option<Vec<(&'c Offers<'o>, Lack)>> {
     let (provider, id) = split(model)?;
     let side = computers.iter().find_map(|each| listed(each.offered, provider, id)?["side"].as_str());
-    let title = model_name(model, computers).unwrap_or(id);
+    let title = model_name(model, everyone).unwrap_or(id);
     Some(computers.iter().filter_map(|each| {
         if listed(each.offered, provider, id).is_some() {
             return None;
@@ -353,7 +353,13 @@ mod tests {
     fn a_computer_that_cant_use_the_model_is_named_only_where_its_certain() {
         let mac = offers(json!([opus("claude-code@max")]), json!({ "providers": [{ "id": "claude-code@max", "name": "Claude Code · Max", "account": { "agentName": "Claude Code" } }] }));
         let said = |other: Value| {
-            cant_use_model("claude-code/opus", &[Offers { name: "This Mac", here: true, offered: &mac }, Offers { name: "mini", here: false, offered: &other }], Instead::LastUsed)
+            let both = [Offers { name: "This Mac", here: true, offered: &mac }, Offers { name: "mini", here: false, offered: &other }];
+            // (Asked of the other one alone, its name is still the one it has on this Mac.)
+            let said = cant_use_model("claude-code/opus", &both, &both, Instead::LastUsed);
+            if said.as_ref().is_some_and(|said| said.contains("Opus")) {
+                assert_eq!(cant_use_model("claude-code/opus", &both[1..], &both, Instead::LastUsed), said);
+            }
+            said
         };
         // Another account of the agent runs it.
         assert_eq!(said(offers(json!([opus("claude-code")]), json!({}))), None);
@@ -373,9 +379,9 @@ mod tests {
     fn several_that_cant_are_named_together_and_this_one_alone_as_here() {
         let none = offers(json!([]), json!({}));
         let at = |name, here| Offers { name, here, offered: &none };
-        assert_eq!(cant_use_model("mistral/large", &[at("mini", false), at("devbox", false)], Instead::LastUsed).unwrap(), "mini and devbox can’t use it, so they use the one you used last there.");
-        assert_eq!(cant_use_model("mistral/large", &[at("This Mac", true)], Instead::SubagentsUseTheirs).unwrap(), "This Mac can’t use it, so subagents here use the session’s model.");
-        assert_eq!(cant_use_model("mistral/large", &[at("This Mac", true)], Instead::KuvoPicks).unwrap(), "This Mac can’t use it, so Kuvo picks the model here.");
+        assert_eq!(cant_use_model("mistral/large", &[at("mini", false), at("devbox", false)], &[], Instead::LastUsed).unwrap(), "mini and devbox can’t use it, so they use the one you used last there.");
+        assert_eq!(cant_use_model("mistral/large", &[at("This Mac", true)], &[], Instead::SubagentsUseTheirs).unwrap(), "This Mac can’t use it, so subagents here use the session’s model.");
+        assert_eq!(cant_use_model("mistral/large", &[at("This Mac", true)], &[], Instead::KuvoPicks).unwrap(), "This Mac can’t use it, so Kuvo picks the model here.");
     }
 
     #[test]

@@ -129,7 +129,7 @@ impl AskCard {
             _ if own => icon(&shown.about).into(),
             // (Another session's: the agent that works there.)
             _ if shown.place.is_some() => shown.from.as_ref().and_then(|from| AskLead::agent(from.provider.as_deref()?)).unwrap_or_else(|| icon(&shown.about).into()),
-            Some(asker) if !proposed || asker.name.is_some() => AskLead::Face((asker.face)(size)),
+            Some(Asker { name, face: Some(face) }) if !proposed || name.is_some() => AskLead::Face(face(size)),
             _ if proposed => icon(&shown.about).into(),
             _ => shown.from.as_ref().and_then(|from| AskLead::agent(from.provider.as_deref()?)).unwrap_or_else(|| icon(&shown.about).into()),
         }

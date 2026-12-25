@@ -534,11 +534,9 @@ fn retired_daily_configuration_does_not_block_removal() {
 /// An already journaled point remains a binding verification requirement.
 #[test]
 fn retired_daily_configuration_does_not_bypass_an_existing_removal_proof() {
-    use kuvo_setup::backup::{PointId, Reason, Source};
     let scratch = Scratch::new();
-    let now = 1_770_000_000_000;
     let point = serde_json::json!({
-        "source":Source::generate().unwrap(),"id":PointId::generate(Reason::Wipe,now).unwrap(),"at":now
+        "source":"b_AAAAAAAAAAAAAAAAAAAAAA","id":"2026-02-02T024000.000Z-wipe-0123456789abcdef","at":1_770_000_000_000_i64
     });
     let config = scratch.home().join("backup/configuration.json");
     write(&config, r#"{"enabled":true}"#);

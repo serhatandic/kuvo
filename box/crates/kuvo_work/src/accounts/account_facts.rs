@@ -343,8 +343,10 @@ fn connection(connection: &Value, name: &str, computer: &str, ended: bool) -> Sa
         Some("external") => format!("Credentials on {computer}"),
         _ => String::new(),
     };
-    // (A key named after its provider, or only "API key", says what it is once.)
-    let who = if !label.is_empty() && label != name && label.to_lowercase() != kind.to_lowercase() { label } else { String::new() };
+    // (A key named after its provider, or only "API key", says what it is once; and OpenCode calls a
+    // sign-in it has no name for "OAuth", which is nobody's.)
+    let nameless = if kind.is_empty() { "oauth".to_owned() } else { kind.to_lowercase() };
+    let who = if !label.is_empty() && label != name && label.to_lowercase() != nameless { label } else { String::new() };
     let line = if connection["type"] == "env" {
         let from = plain(&connection["name"]);
         format!("From {}", if from.is_empty() { "its environment".into() } else { from })
@@ -487,6 +489,8 @@ pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Optio
                         };
                         format!("{first} · {count} {noun}")
                     }
+                    // (Keys saved beside each other are one account's, not so many accounts.)
+                    count if !agents && listed.iter().all(|one| one["type"] == "env" || one["method"] == "key") => format!("{first} · {count} keys"),
                     count => format!("{first} · {count} accounts"),
                 };
                 if needs.is_empty() { line } else { format!("{line} · {needs}") }
@@ -860,6 +864,20 @@ mod tests {
 
     fn rows_of(agents: &[Value], engine: &[Value], catalog: &dyn Fn(&[Value], bool) -> Vec<Value>) -> (Vec<Value>, Vec<Value>) {
         rows(catalog(agents, true), Some(catalog(engine, false)))
+    }
+
+    /// OpenCode's own name for a sign-in without one isn't who it is, and two keys aren't two accounts.
+    #[test]
+    fn a_sign_in_without_a_name_is_nobodys_and_keys_are_counted_as_keys() {
+        let line = |connections: Value| {
+            let openai = json!({"id": "openai", "name": "OpenAI", "methods": [{"type": "oauth", "id": "browser"}, {"type": "key"}], "connections": connections});
+            describe(&[openai], false, &Default::default(), "Studio", &BTreeSet::new()).remove(0).1["line"].as_str().unwrap().to_owned()
+        };
+        let saved = |id: &str, method: &str, label: &str| json!({"type": "credential", "id": id, "method": method, "label": label});
+        assert_eq!(line(json!([saved("cred_1", "oauth", "OAuth")])), "Signed in");
+        assert_eq!(line(json!([saved("cred_1", "oauth", "sam@example.com")])), "Signed in as sam@example.com");
+        assert_eq!(line(json!([saved("cred_1", "key", "API key"), saved("cred_2", "key", "Work")])), "API key · 2 keys");
+        assert_eq!(line(json!([saved("cred_1", "oauth", "OAuth"), saved("cred_2", "key", "Work")])), "Signed in · 2 accounts");
     }
 
     #[test]

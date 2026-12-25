@@ -252,7 +252,7 @@ fn catalog_state_words(agent: &str, state: &str) -> SharedString {
     }
 }
 
-/// The choice ahead of the models where a setting can be left to something else ("The engine's
+/// A choice ahead of the models where a setting can be left to something else ("The engine's
 /// choice", "Same as the conversation").
 #[derive(Clone, Debug)]
 pub struct Unset {
@@ -267,7 +267,7 @@ pub struct Unset {
 pub struct Catalog {
     pub entries: Vec<Entry>,
     pub rails: Vec<RailEntry>,
-    pub unset: Option<Unset>,
+    pub unset: Vec<Unset>,
     /// The speed picked for each provider on its box (`models.speed`; none: Standard).
     pub speeds: std::collections::HashMap<String, String>,
 }
@@ -373,9 +373,9 @@ impl Catalog {
         catalog
     }
 
-    /// With a choice ahead of the models, for a setting that can be left to something else.
+    /// With one more choice ahead of the models, for a setting that can be left to something else.
     pub fn with_unset(mut self, title: impl Into<SharedString>, line: impl Into<SharedString>, chosen: bool) -> Catalog {
-        self.unset = Some(Unset { title: title.into(), line: line.into(), chosen });
+        self.unset.push(Unset { title: title.into(), line: line.into(), chosen });
         self
     }
 
@@ -464,6 +464,7 @@ fn in_order(text: &str, word: &str) -> Option<i64> {
 /// What's picked: a model, or the choice ahead of them.
 pub type OnEffort = Rc<dyn Fn(Option<String>, &mut Window, &mut App)>;
 pub type OnPick = Rc<dyn Fn(Option<ModelRef>, &mut Window, &mut App)>;
+pub type OnUnset = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 /// An action a notice in the picker offers (Sign In).
 pub type OnAction = Rc<dyn Fn(&mut Window, &mut App)>;
 /// Your starred models, as they are now.
@@ -503,7 +504,8 @@ enum Shown {
 /// One of the list's rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
-    Unset,
+    /// A choice ahead of the models, by its place among them.
+    Unset(usize),
     Model(usize),
     /// "Show more": the rest of the provider's.
     More,
@@ -567,6 +569,9 @@ pub struct ModelPicker {
     account_filter: Entity<TextField>,
     account_query: String,
     on_pick: OnPick,
+    /// Told which choice ahead of the models was picked, where there are several (else `on_pick`).
+    on_unset: Option<OnUnset>,
+    unset: Option<usize>,
     reasoning: Option<Reasoning>,
     on_starred: Option<OnStarred>,
     /// The side its conversation runs on, where its box's list isn't for it (`scoped`: one read
@@ -598,7 +603,7 @@ impl Focusable for ModelPicker {
 
 /// How many rows the list is tall for `catalog`.
 fn list_rows(catalog: &Catalog) -> usize {
-    (catalog.entries.len() + usize::from(catalog.unset.is_some())).clamp(3, MOST_ROWS)
+    (catalog.entries.len() + catalog.unset.len()).clamp(3, MOST_ROWS)
 }
 
 impl ModelPicker {
@@ -629,6 +634,7 @@ impl ModelPicker {
             None if catalog.rails.is_empty() && starred.is_some() => Shown::Starred,
             None => Shown::Rail(0),
         };
+        let unset = catalog.unset.iter().position(|each| each.chosen);
         let mut picker = ModelPicker {
             height: list_rows(&catalog) as f32 * ROW + 8.,
             catalog,
@@ -659,6 +665,8 @@ impl ModelPicker {
             signed_out: None,
             catalog_states: Vec::new(),
             on_pick,
+            on_unset: None,
+            unset,
             reasoning: None,
             on_starred: None,
             side: None,
@@ -694,12 +702,29 @@ impl ModelPicker {
         picker.show_list();
         // The current one highlighted, in sight.
         let current_row = picker.rows.iter().position(|row| matches!(row, Row::Model(ix) if Some(*ix) == at));
-        picker.selected = current_row.or(if picker.rows.is_empty() { None } else { Some(0) });
+        picker.selected = current_row.or(picker.unset).or(if picker.rows.is_empty() { None } else { Some(0) });
         if let Some(row) = picker.selected {
-            picker.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+            picker.scroll_to(row, ScrollStrategy::Nearest);
         }
         picker.follow_look(cx);
         picker
+    }
+
+    pub(crate) fn on_unset(mut self, on_unset: OnUnset) -> Self {
+        self.on_unset = Some(on_unset);
+        self
+    }
+
+    /// How many of the rows are choices ahead of the models: they're no provider's, so they stand
+    /// over its heading, and stay as its list scrolls.
+    fn ahead(&self) -> usize {
+        self.rows.iter().take_while(|row| matches!(row, Row::Unset(_))).count()
+    }
+
+    fn scroll_to(&self, row: usize, strategy: ScrollStrategy) {
+        if let Some(row) = row.checked_sub(self.ahead()) {
+            self.scroll.scroll_to_item(row, strategy);
+        }
     }
 
     pub(crate) fn save_together(mut self, together: bool) -> Self {
@@ -1058,7 +1083,7 @@ impl ModelPicker {
 
     /// The rows of the list shown while nothing's typed.
     fn show_list(&mut self) {
-        let unset = self.catalog.unset.is_some().then_some(Row::Unset);
+        let unset = (0..self.catalog.unset.len()).map(Row::Unset);
         let models: Vec<Row> = match self.shown {
             // Your starred ones that are offered here, in the order starred.
             Shown::Starred => self.starred.iter().flatten().filter_map(|each| self.catalog.entries.iter().position(|entry| entry.is(&each.provider_id, &each.id))).map(Row::Model).collect(),
@@ -1074,7 +1099,7 @@ impl ModelPicker {
                 all
             }
         };
-        self.rows = unset.into_iter().chain(models).collect();
+        self.rows = unset.chain(models).collect();
     }
 
     /// "Show more": every one of the provider's shown, the first of the rest highlighted.
@@ -1086,7 +1111,7 @@ impl ModelPicker {
         self.show_list();
         self.selected = at.filter(|at| *at < self.rows.len());
         if let Some(at) = self.selected {
-            self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+            self.scroll_to(at, ScrollStrategy::Nearest);
         }
         cx.notify();
     }
@@ -1148,7 +1173,7 @@ impl ModelPicker {
         // The current model, where it's on this account; else the first.
         let current = self.current.as_ref().and_then(|current| self.catalog.position(current));
         self.selected = self.rows.iter().position(|row| matches!(row, Row::Model(ix) if Some(*ix) == current)).or((!self.rows.is_empty()).then_some(0));
-        self.scroll.scroll_to_item(self.selected.unwrap_or(0), ScrollStrategy::Nearest);
+        self.scroll_to(self.selected.unwrap_or(0), ScrollStrategy::Nearest);
         cx.notify();
     }
 
@@ -1170,7 +1195,7 @@ impl ModelPicker {
         }
         self.show_list();
         self.selected = (!self.rows.is_empty()).then_some(0);
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.scroll_to(0, ScrollStrategy::Top);
         cx.notify();
     }
 
@@ -1195,7 +1220,7 @@ impl ModelPicker {
         if query.trim().is_empty() {
             self.show_list();
             self.selected = (!self.rows.is_empty()).then_some(0);
-            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            self.scroll_to(0, ScrollStrategy::Top);
             cx.notify();
             return;
         }
@@ -1209,7 +1234,7 @@ impl ModelPicker {
                 this.searching = None;
                 this.rows = found.into_iter().map(Row::Model).collect();
                 this.selected = (!this.rows.is_empty()).then_some(0);
-                this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                this.scroll_to(0, ScrollStrategy::Top);
                 if let Some(row) = this.pick_when_found.take() {
                     this.pick_row(row, window, cx);
                 }
@@ -1244,7 +1269,7 @@ impl ModelPicker {
             Some(at) => (at as isize + by).clamp(0, last),
         } as usize;
         self.selected = Some(next);
-        self.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
+        self.scroll_to(next, ScrollStrategy::Nearest);
         cx.notify();
     }
 
@@ -1283,7 +1308,7 @@ impl ModelPicker {
         }
         let Some(kind) = self.rows.get(row).copied() else { return };
         let picked = match kind {
-            Row::Unset => None,
+            Row::Unset(_) => None,
             Row::Model(ix) => Some(self.catalog.entries[ix].reference.clone()),
             Row::More => return self.show_more(cx),
         };
@@ -1291,6 +1316,7 @@ impl ModelPicker {
         if !same {
             self.current = picked.clone();
         }
+        self.unset = if let Row::Unset(at) = kind { Some(at) } else { None };
         self.selected = Some(row);
         if !same && self.save_together {
             self.pending_model = picked.clone();
@@ -1301,7 +1327,9 @@ impl ModelPicker {
             self.highlight_effort();
             cx.notify();
         }
-        if !self.save_together {
+        if let (Some(at), Some(on_unset)) = (self.unset, self.on_unset.clone()) {
+            on_unset(at, window, cx);
+        } else if !self.save_together {
             (self.on_pick.clone())(self.current.clone(), window, cx);
         }
     }
@@ -1555,10 +1583,10 @@ impl ModelPicker {
                 }
                 let number = (row < NUMBERED).then(|| kuvo_ui::button::keys_said(SharedString::from(format!("⌘{}", row + 1))));
                 let (selector, name, detail, mark, current, star, account) = match kind {
-                    Row::Unset => {
-                        let unset = self.catalog.unset.as_ref()?;
+                    Row::Unset(at) => {
+                        let unset = self.catalog.unset.get(at)?;
                         let line = (!unset.line.is_empty()).then(|| unset.line.clone());
-                        ("model-row-unset".to_owned(), unset.title.clone(), line, None, self.current.is_none() && (unset.chosen || self.defaults.is_some()), None, false)
+                        (if at == 0 { "model-row-unset".to_owned() } else { format!("model-row-unset-{at}") }, unset.title.clone(), line, None, self.current.is_none() && self.unset == Some(at), None, false)
                     }
                     Row::Model(ix) => {
                         let entry = &self.catalog.entries[ix];
@@ -1584,7 +1612,7 @@ impl ModelPicker {
                 let star_selector = selector.replacen("model-row-", "model-star-", 1);
                 let item_selector = selector.clone();
                 // (The first row's parts, for tests: what it says, any line after it.)
-                let unset_row = selector == "model-row-unset";
+                let unset_row = matches!(kind, Row::Unset(_));
                 let mark = match mark {
                     Some((Some(path), color)) => kuvo_ui::icon::Mark::new(path).icon_size(IconSize::Nav).color(color.unwrap_or(muted_color)).into_any_element(),
                     Some((None, _)) => Icon::new(IconName::Sparkle).size(IconSize::Nav).color(faint_color).into_any_element(),
@@ -2053,13 +2081,17 @@ impl Render for ModelPicker {
         let list_height = if look_line.is_some() { height - scaled(picker::PICKER_HEADER) } else { height };
         let rows = if self.notice.is_some() { 0 } else { self.rows.len() };
         let signed_out = self.signed_out_line(cx);
+        let ahead = self.ahead().min(rows);
+        // (Those over the list are among the rows the picker is tall for.)
+        let list_height = list_height - scaled(px(ahead as f32 * ROW));
+        let over = (ahead > 0).then(|| div().flex().flex_col().px(popover::CARD_INSET).pt(popover::CARD_INSET).children(self.rows_in(0..ahead, cx)));
         let list = if rows == 0 && signed_out.is_some() {
             // (Its line says it: nothing more where the models would be.)
             div().into_any_element()
         } else if rows == 0 {
             div().p(space::S2).child(kuvo_ui::Empty::new("model-picker-empty", self.empty_words()).dense()).into_any_element()
         } else {
-            uniform_list("model-rows", rows, cx.processor(|this, range: Range<usize>, _, cx| this.rows_in(range, cx)))
+            uniform_list("model-rows", rows - ahead, cx.processor(move |this, range: Range<usize>, _, cx| this.rows_in(range.start + ahead..range.end + ahead, cx)))
                 .track_scroll(&self.scroll)
                 .size_full()
                 .p(popover::CARD_INSET)
@@ -2097,6 +2129,7 @@ impl Render for ModelPicker {
                 div().px(popover::content_side()).pt(space::S2).child(notice)
             }))
             .children(self.catalog_state_notice())
+            .children(over)
             .children(heading)
             .children(self.account_switch(cx))
             .children(signed_out)

@@ -193,6 +193,36 @@ fn start_of(given: &Value, from: &str) -> Option<Value> {
     }))
 }
 
+/// Who a start is from: the lead's conversation and name, the call's id, and its computer.
+struct From<'a> {
+    session: &'a str,
+    name: &'a str,
+    call: &'a str,
+    computer: &'a str,
+    key: &'a str,
+}
+
+/// The lead `from` is, as its computer sent it (`start`, cleaned by `start_of`).
+fn remote_lead(start: &Value, from: From<'_>) -> RemoteLead {
+    let line = start["line"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    RemoteLead {
+        session: from.session.into(),
+        name: from.name.into(),
+        call: from.call.into(),
+        computer: from.computer.into(),
+        key: from.key.into(),
+        approval: start["approval"].clone(),
+        held: start["held"].as_array().cloned().unwrap_or_default(),
+        model: Some(start["model"].clone()).filter(|model| model.is_object()),
+        works: Some(start["works"].clone()).filter(|works| works.is_object()),
+        own: start["own"] == true,
+        depth: start["depth"].as_u64().unwrap_or(1),
+        line: line.map(str::to_owned).collect(),
+        limits: Some(start["limits"].clone()).filter(|limits| limits.is_object()),
+        cap_lead: Some(start["capLead"].clone()).filter(Value::is_object),
+    }
+}
+
 /// Whether a start's call is one: its `as.start` is there and whole, and its line ends with its lead.
 pub fn start_call(call: &MailedCall) -> bool {
     let start = call.request.lead.start.as_ref();
@@ -347,7 +377,7 @@ impl Work {
         kept.change(|_| {});
         let done = self.finish_start(&kept).await?;
         if !done.refused {
-            self.note_line_homes(&kept.now());
+            self.note_line_homes(&kept.now().start);
         }
         kept.change(|journal| journal.done = Some(done.clone()));
         Ok(Answer {
@@ -381,32 +411,8 @@ impl Work {
                 started_session: self.started_session(&making["started"]),
             });
         }
-        let start = &journal.start;
-        let strings = |value: &Value| {
-            value
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        };
-        let lead = RemoteLead {
-            session: journal.from.clone(),
-            name: journal.name.clone(),
-            call: journal.id.clone(),
-            computer: journal.computer.clone(),
-            key: journal.sender.clone(),
-            approval: start["approval"].clone(),
-            held: start["held"].as_array().cloned().unwrap_or_default(),
-            model: Some(start["model"].clone()).filter(|model| model.is_object()),
-            works: Some(start["works"].clone()).filter(|works| works.is_object()),
-            own: start["own"] == true,
-            depth: start["depth"].as_u64().unwrap_or(1),
-            line: strings(&start["line"]),
-            limits: Some(start["limits"].clone()).filter(|limits| limits.is_object()),
-            cap_lead: Some(start["capLead"].clone()).filter(Value::is_object),
-        };
+        let from = From { session: &journal.from, name: &journal.name, call: &journal.id, computer: &journal.computer, key: &journal.sender };
+        let lead = remote_lead(&journal.start, from);
         match engine.start_for_lead(&journal.given, &lead, kept).await {
             Ok(started) => Ok(Done {
                 text: started_words(&started),
@@ -421,13 +427,31 @@ impl Work {
         }
     }
 
+    /// The leader of a group chat on another computer (`invitation`'s host), which brings a new
+    /// session in here; none for one that isn't said as a lead is.
+    pub(crate) fn group_chat_lead(
+        &self,
+        invitation: &crate::group_chats::Invitation,
+        lead: &crate::group_chats::StartLead,
+    ) -> Option<RemoteLead> {
+        let start = start_of(&lead.start, &lead.conversation)?;
+        let key = &invitation.group_chat.host;
+        let view = self.peers.view();
+        let member = decode_exact::<32>(key).and_then(|key| view.roster.member(&key).cloned())?;
+        self.note_line_homes(&start);
+        let (name, computer) = (plain(&lead.name, 100), plain(&member.name, 100));
+        Some(remote_lead(&start, From {
+            session: &lead.conversation, name: &name, call: &invitation.operation, computer: &computer, key,
+        }))
+    }
+
     /// Word from the computer that called that the conversations above its lead live where it says,
     /// kept only for those this one has no word on yet, and only on computers it knows.
-    fn note_line_homes(&self, journal: &Journal) {
+    fn note_line_homes(&self, start: &Value) {
         let run = self.home.join("run");
         let view = self.peers.view();
-        let line = &journal.start["line"];
-        let homes = journal.start["homes"].as_object().into_iter().flatten();
+        let line = &start["line"];
+        let homes = start["homes"].as_object().into_iter().flatten();
         for (session, key) in homes {
             let on_line = line
                 .as_array()

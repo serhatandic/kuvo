@@ -586,7 +586,19 @@ async fn create_as(
     }
     if let Some((_, receipt)) = group_chat {
         notes["groupChatAdmission"] = json!(receipt);
-    } else if let Some(parent) = &parent {
+        // It works for the bot that brought it, which hears what it asks. What it finishes, the
+        // chat says.
+        if let Some((works, depth)) = remote.map(|lead| (&lead.works, lead.depth))
+            .or(local.map(|lead| (&lead.works, lead.depth)))
+        {
+            notes["wake"] = json!([Wake::Asks]);
+            if let Some(works) = works {
+                notes["by"] = works.clone();
+                notes["depth"] = json!(depth.max(1));
+            }
+        }
+    }
+    if let Some(parent) = &parent {
         notes["startedBy"] = json!(parent.id);
         let mut line = parent_notes("line")
             .as_array()
@@ -957,6 +969,14 @@ pub struct ParentLead {
     pub depth: u64,
 }
 
+/// The bot that brings a new session into its group chat: its conversation here, or as its own
+/// computer sent it. `Unknown`: that computer is too old to say.
+pub enum GroupLeader<'a> {
+    Here(&'a str, &'a ParentLead),
+    Elsewhere(&'a RemoteLead),
+    Unknown,
+}
+
 /// The key of what a session is told of who started it, in its own instructions.
 pub const STARTED: &str = "kuvo.started";
 
@@ -1127,12 +1147,13 @@ pub fn session_note(bot: &str, heard: bool) -> String {
 impl Engine {
     /// A group chat reserves a real session ID before admission. Its first prompt is
     /// delivered separately with the floor grant. The reservation is never
-    /// accepted on the public start route.
+    /// accepted on the public start route. It starts with the rights of the bot that brings it
+    /// (`leader`), as start_session has it. A leader nobody can vouch for: Ask First.
     pub async fn start_group_chat_session(
         &self,
         invitation: &kuvo_protocol::group_chats::Invitation,
         fresh: &kuvo_protocol::group_chats::FreshSession,
-        local_leader: Option<&str>,
+        leader: GroupLeader<'_>,
     ) -> Result<String, Refusal> {
         use kuvo_protocol::group_chats::MemberId;
         let MemberId::Session(id) = &invitation.member else { return Err(bad("Expected a session.")) };
@@ -1172,10 +1193,20 @@ impl Engine {
         };
         let mut given = json!({
             "title":fresh.title, "model":model, "effort":fresh.effort, "chat":fresh.chat,
-            "project":fresh.project, "worktree":fresh.worktree.unwrap_or(!fresh.chat),
-            "approval":"askFirst", "startedBy":local_leader
+            "project":fresh.project, "worktree":fresh.worktree.unwrap_or(!fresh.chat)
         });
-        let started = create_as(self, given.as_object_mut().unwrap(), None, None, None, Some((id, &receipt)), false).await?;
+        let (local, remote) = match leader {
+            GroupLeader::Here(session, lead) => {
+                given["startedBy"] = json!(session);
+                (Some(lead), None)
+            }
+            GroupLeader::Elsewhere(lead) => (None, Some(lead)),
+            GroupLeader::Unknown => {
+                given["approval"] = json!(Approval::AskFirst);
+                (None, None)
+            }
+        };
+        let started = create_as(self, given.as_object_mut().unwrap(), remote, local, None, Some((id, &receipt)), false).await?;
         if started["session"] != *id {
             return Err(bad("The reserved conversation couldn't be confirmed."));
         }

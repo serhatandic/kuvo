@@ -149,8 +149,8 @@ struct Line {
 pub struct Asker {
     /// Its name, where others can ask in the same chat too: said wherever its box doesn't.
     pub name: Option<SharedString>,
-    /// Its face, at a size.
-    pub face: Rc<dyn Fn(gpui::Pixels) -> AnyElement>,
+    /// Its face, at a size; an agent's own mark without one.
+    pub face: Option<Rc<dyn Fn(gpui::Pixels) -> AnyElement>>,
 }
 
 /// What was typed in an ask that isn't the one shown now: back as it's shown again. In memory

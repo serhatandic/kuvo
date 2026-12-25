@@ -94,7 +94,7 @@ impl Watcher {
         let reported = open.is_some_and(|open| open.at.is_some());
         // (Held while something ran, and no turn of it ended since: that ending may have it go on.)
         let held = self.inner.held_at.lock().expect("held at").get(session).copied();
-        let going_on = waited && held.is_some_and(|held| held == end);
+        let going_on = held.is_some_and(|held| held == end);
         if (reported || waited && held.is_none())
             && let Some(rest) = AFTER_START.checked_sub(self.inner.started.elapsed())
         {
@@ -176,9 +176,12 @@ impl Watcher {
     }
 
     async fn look_now(&self, id: &str) {
-        if self.inner.over() || self.kept().session_told(id).await.open.is_none() {
+        if self.inner.over() {
             return;
         }
+        let Some(open) = self.kept().session_told(id).await.open else {
+            return;
+        };
         let Some(engine) = self.work().list.engine().bot_engine() else {
             return self.look_at_open(id, AGAIN);
         };
@@ -200,7 +203,9 @@ impl Watcher {
         let Some(last) = turns::last_reply(&engine, id).await else {
             return self.look_at_open(id, AGAIN);
         };
-        if !last.may_go_on() {
+        // (Told of as it failed, it's still to be done, whoever tries it again.)
+        let goes_on = if open.until.is_none() { last.may_go_on() } else { Self::to_go_on(&engine, id, &last).await };
+        if !goes_on {
             self.finish(&engine, session, starter, Some(last)).await;
         }
     }
@@ -225,6 +230,8 @@ mod tests {
             reopened: None,
             earlier: None,
             last_end: Some(End { id: "idl_1".into(), at: 100 }),
+            by_itself: false,
+            from: None,
         };
         let left = |started: u64, ports: &[u16]| -> Running {
             serde_json::from_value(json!({ "commands": [{ "id": "c", "command": "make", "started": started, "ports": ports }] })).unwrap()

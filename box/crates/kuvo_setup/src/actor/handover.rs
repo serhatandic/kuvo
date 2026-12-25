@@ -209,7 +209,7 @@ impl Owner {
         .collect();
         for pending in due {
             let name = self.roster().ok().and_then(|roster| roster.boxes.into_iter()
-                .find(|peer| peer.key == pending.target)).map(|peer| peer.name).unwrap_or_default();
+                .find(|peer| peer.key == pending.target)).map(|peer| crate::names::of(&crate::names::chosen(&self.link), &peer)).unwrap_or_default();
             let why = Refused::TimedOut(name);
             self.answer_handover(pending.reply, pending.epoch, Ok(why.response()))
                 .await;

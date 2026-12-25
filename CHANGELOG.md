@@ -10,6 +10,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A bot’s work can be read again while the bot itself is at work.
 - What waits over the message box is one block now: a folded question is its first line, and your waiting messages follow, all with the same height and edges.
 - A question never takes more than about half the chat. A long one scrolls inside its card, and its choices and buttons stay in sight.
+- The temporary files your coding agents leave in Kuvo's folder go once nothing in them has changed for two weeks. What a running agent uses, a session works in, or holds a Git repository stays.
+- Insights moves to its smaller file also on a computer that's never quiet, such as one at work all day or in touch with another. It can hand back hundreds of megabytes, and no usage is lost.
 - While you set Kuvo up, installs and sign-ins go on when you look at another step, continue or restart the app. An agent being installed says so everywhere, also in Settings, and only its **Cancel** stops it.
 - Allowing Kuvo Helper on a Mac is simpler: **Open System Settings** puts Kuvo Helper in the list, you switch it on there, and Kuvo says **Allowed** by itself. There’s no icon to drag any more. It’s in the list too where someone else on the same Mac uses Kuvo.
 - On a Mac, choosing **Quit & Reopen** after you allow Kuvo Helper something no longer stops what your agents are doing.
@@ -24,9 +26,15 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Kuvo no longer keeps a processor core busy on a computer with many old worktrees.
 - On Linux, Kuvo no longer keeps processor cores busy reading your accounts over and over.
 - Kuvo no longer leaves dozens of small `kuvo-box` processes behind: a folder where nothing has happened for five minutes is let go in OpenCode, which frees its memory too, and is back with your next message.
+- On a Mac, Kuvo waits for the disk far less while your agents work.
 - A bot that has started thousands of sessions lists them at once, instead of holding up its turn for minutes.
+- A bot hears the end of what its sessions do. When a command a session left running ends, the bot gets what the session says about it, once, also after Kuvo restarted in between, and also when the session goes on by itself later. What you talk about with that session yourself stays between you two.
+- A session’s report that couldn’t reach its bot for over a week isn’t sent any more, so an update or a computer that comes back no longer brings weeks-old reports. One that comes late says how long ago it was.
 - In Marketplace, turn a connected service off and on for one computer from its **⋯** menu. It stays signed in, and the list says it’s off and where. An agent asked to turn one off keeps it signed in too.
 - **⌘K** (Ctrl+K on Windows and Linux) opens one search for everything, from anywhere: bots, group chats, sessions, archived ones too, Work Queue items by their words or their number, and places, also inside Settings. With nothing typed it shows what waits on you on any of your computers, and where you were last. A computer that isn’t answering is named at the bottom. It replaces ⇧⌘F, which searched the sidebar.
+- What Kuvo suggests you write next now follows the last thing the agent said to you, also when a report or a wake-up led to it. It stays while the agent works on and other messages wait, until you answer or it tells you something new. In the chat of a bot that leads sessions there was hardly ever one.
+- No two of your computers go by the same name any more. One that joins with a name another has gets a number, like “Sandbox 2” or “MacBook Pro 2”, everywhere you see it, and so do doubles you have now. Rename a computer to a name that’s in use and Kuvo says so at the field.
+- In Settings › Sessions, pick how hard the model for subagents and the one that suggests what to write next think, right in the model picker. Suggestions stay at the least until you pick another, and the row says so. You can turn suggestions off again there too.
 - Pin the bots and group chats you use most: right-click one and choose **Pin**, or drag it to the top. Up to nine stand there as big faces, the same on all your computers, and ⌘1 to ⌘9 open them (Alt+1 to Alt+9 on Windows and Linux).
 - One sidebar for everything: your bots and group chats, your sessions under them, and the Work Queue and your plans’ usage at its foot. Library, Marketplace, Insights and Help are behind **⋯** there. Drag it narrow and it shows only faces, or hide it with ⌘B: a dot on its button says when something waits for you. Tab and the arrow keys take you through it. Everything has its place there, so **Show in Sidebar** is gone from Settings.
 - Sessions your bots start no longer fill your list. One line under each project says how many there are and opens them all, and one that needs you still stands at the top.
@@ -113,6 +121,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A bot’s messages notify you by themselves, up to 3 an hour and 12 a day for what it does on its own. Answers to you and what needs you always do. Bots no longer have a separate way to send you a notification.
 - A group chat is one line in the chat of each bot that takes part, where it began. The line says what goes on there now, and opens it. If you asked for the group chat in a bot’s chat, that bot tells you the result there as its own message.
 - A bot’s Activity shows its sessions in groups: what needs you, what failed, what ended since your last visit on any computer, and what’s working. Earlier ones come with Show Older, and the search looks through all of them.
+- A group chat says what the bot or session it waits for is doing, on any of your computers. If that one needs your permission or an answer, the same card as in its own chat is right there over the message box. It used to say “no reply yet”.
+- Sessions made for a group chat no longer fill your list of sessions. Press a face or a name in the group chat to open that one; search still finds them. If one needs you, its group chat’s row says so.
 - Work from a group chat no longer waits for you when it can’t start. If a computer stays off for half an hour, a bot or conversation is gone or can’t take it, or someone declines, the leader gives that part to another member, does it itself or lets it wait. No part is ever done twice, and its row says what happened, like “Given to Mira, lab was off”.
 - When you ask a bot for something and it opens a group chat, the work that belongs to what you asked now starts by itself, on any of your computers. Whoever does a part reads your own words with it and can say it isn’t what you asked for. You’re still asked when it goes further, and before anything is deleted, paid for, sent or published. Stopping the chat, or taking back the item or job it came from, stops what hasn’t begun. Once what you asked for is done, more work needs something new from you.
 - The bot you asked for a group chat follows its work to the end. Once every part is over, however much later, it tells you in its own chat what was done, and what wasn’t and why. In a group chat you made yourself, you hear it there.
@@ -135,6 +145,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A group chat hears how work went that stopped at a usage limit, once Kuvo has gone on with it. It used to call it failed right away and drop the work after it.
 - Work you hand out in a group chat waits for a computer that’s away and starts once it’s back. It could be called off after 15 seconds, or be shown as declined and still get done.
 - Work a group chat’s leader may start itself now also starts when it waited hours for something else. It could be declined with “This assignment needs your go-ahead.”
+- In a group chat, bots and sessions can start sessions and write to each other as in any other chat, and hand on work from what you asked for, from their own job or from an open Work Queue item without asking you again. It used to be stopped with “Use the exact task from the user, your job or an assigned Work Queue item”.
 - After you stop a group chat, a message you sent before that and that was still on its way no longer starts it again. You’re told it wasn’t sent.
 - A group chat where nobody answers no longer goes on by itself: after five tries in a row it waits for you.
 - If a group chat’s leader writes the result while someone it asked is still joining, the chat says it went on without them.
@@ -253,6 +264,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A bot’s **Work** tab starts with what waits for you and what it’s doing, then its latest sessions. **Show all** lists every session it ever had, a page at a time, also for a bot with thousands. Its Work Queue items are one line that opens the queue with only those, and you check the bots it takes work from in one menu. Its **Settings** are one plain list.
 - When a bot’s computer is away, its page keeps showing what it last read and says since when it’s been offline, on every tab. A list that was empty says so as of then. A page that couldn’t be read says why and offers **Try Again**. If the bot lives on a sandbox that’s asleep, you can still edit its job and notes: **Save** wakes the sandbox and sends your change once it’s up.
 - Headings in a text field with formatting are the size they have when you read them.
+- In a group chat, an answer from a session with Antigravity no longer goes missing when several run on one computer. If an answer can’t be posted for any reason, the chat says so and why, the leader reads what was written, and it can ask that member again.
 - A bot’s reply in a group chat no longer goes missing when you answer it, or give it a Vault item, while it’s still working.
 - A question a bot asks in a group chat stays the group’s after the bot’s turn ends, and the group always says once it’s answered.
 - **Activity** says what’s going on in one line each: who is at work and who waits on you, the longest command, the next wake-up, the newest file and picture, and how full the context is. Click a line for the whole list. An open card holds still: nothing moves under your pointer as sessions start and end.
@@ -2251,11 +2263,14 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - On the pages of archived sessions and sessions started by bots, pointing at a row no longer opens a preview over the list and the sidebar.
 - When sessions nobody used are archived, usage notices and usage caps can be changed on any of your computers, not only the main one. If the main computer can’t be reached, Settings says so by its name under the row you changed, and nothing changes.
 - When a change in Settings is refused, the reason stands under its own row instead of over the top of the page.
+- A session a bot brings into its group chat may do what that bot may, also on another computer, so it no longer stops for every command. With Full Access that counts where you confirmed it. What it still has to ask goes to the bot first.
 - Settings says correctly which of your computers have a model. The menus of models show it before you pick: a model that isn’t on all of them says where it is, like “Only on This Mac”. On a computer without the model you picked for “Suggest what to write next”, Kuvo picks one there, so suggestions still come.
 - A bot’s name and its few words have no filled bar behind them while you type.
 - **New Skill** and **Ask an Agent to Find It** in Marketplace open the new session on **No project**, and your other new sessions keep starting in the project you last picked.
 - The Work Queue’s menus show each bot’s face beside its name, as your bots’ list has it, and the names line up with the labels over them.
 - An open app keeps showing your group chats and lists when one of your computers updates before it does, and computers on different versions keep reading each other’s. When something can only be read by a newer Kuvo, the app says so and offers **Restart to Update** once that’s ready.
+- Settings › Accounts is easier to read. Each agent’s logo stands once, at its name, and OpenCode’s accounts have their provider’s. A row says which computers an account is on, never where it isn’t, and accounts are in order of their names. It no longer says “OAuth” or “Default account”, calls two keys two accounts, or says “Signed out” when a subscription ended.
+- The line under a working agent counts every second, also after the first minute, so a long step no longer looks stuck. With several steps at once it names the one that has run longest.
 
 ## 0.7.2
 

@@ -1,5 +1,5 @@
-//! Accounts across all of a person's computers: each account once, with the computers named only
-//! where one doesn't have it or it's signed out there. Made from what each computer tells of its
+//! Accounts across all of a person's computers: each account once, under its agent, with the
+//! computers it's on where that isn't all of them. Made from what each computer tells of its
 //! own accounts (the rows of `kuvo/accounts/catalog?layout=rows`).
 
 use serde_json::{Value, json};
@@ -91,6 +91,36 @@ pub(super) fn rank(service: &str) -> usize {
     ORDER.iter().position(|known| *known == service).unwrap_or(ORDER.len())
 }
 
+/// How OpenCode is signed in to a provider, read from the line its computer says it with (a
+/// computer on an older Kuvo says some of them another way).
+#[derive(Debug, PartialEq, Eq)]
+struct WayIn<'a> {
+    key: bool,
+    /// The name it was given, or who it is; empty where there's none.
+    name: &'a str,
+    /// How many are saved there.
+    count: usize,
+}
+
+/// A name OpenCode gives a sign-in by itself ("OAuth", "API key 2"): it says nothing of whose it is.
+fn unnamed(name: &str) -> bool {
+    let name = name.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end();
+    name.eq_ignore_ascii_case("oauth") || name.eq_ignore_ascii_case("api key")
+}
+
+fn way_in(line: &str) -> WayIn<'_> {
+    let counted = line.rsplit_once(" · ").and_then(|(first, last)| {
+        let (count, what) = last.split_once(' ')?;
+        let count = count.parse::<usize>().ok()?;
+        // (OpenCode Go keeps one key several times: its entries aren't keys to count.)
+        matches!(what, "accounts" | "keys" | "saved key entries" | "connections").then(|| (first, if matches!(what, "accounts" | "keys") { count } else { 1 }))
+    });
+    let (first, count) = counted.unwrap_or((line, 1));
+    let key = first == "API key" || first.starts_with("API key · ") || first.starts_with("From ");
+    let name = ["API key · ", "Signed in as ", "Signed in with "].iter().find_map(|before| first.strip_prefix(before)).unwrap_or(first);
+    WayIn { key, name: if name == "Signed in" || unnamed(name) { "" } else { name }, count }
+}
+
 /// An account as one computer has it.
 struct Found<'a> {
     at: usize,
@@ -101,6 +131,8 @@ struct Found<'a> {
     who: Option<String>,
     key: bool,
     plan: Option<&'a str>,
+    /// How many keys or sign-ins of it are saved there.
+    count: usize,
 }
 
 impl<'a> Found<'a> {
@@ -108,9 +140,17 @@ impl<'a> Found<'a> {
         let mut row = sign_in(entry, here);
         let meta = &entry["metadata"];
         let plan = meta["plan"].as_str().map(str::trim).filter(|plan| !plan.is_empty());
+        let mut count = 1;
         let who = if entry["side"] == "engine" {
-            // (A provider's account is the provider with its key's name, or how it's signed in.)
-            (entry["state"] == "signedIn").then(|| format!("{} {}", text(&row, "title"), text(&row, "line")))
+            // (A provider's account is the provider with its key's name, or who it's signed in as.)
+            (entry["state"] == "signedIn").then(|| {
+                let way = way_in(text(entry, "line"));
+                count = way.count;
+                row["value"]["glyph"] = if way.key { "key" } else { "person" }.into();
+                row["value"]["name"] = way.name.into();
+                row["line"] = "".into();
+                format!("{} {}", text(&row, "title"), way.name)
+            })
         } else {
             let name = match entry["state"] == "signedIn" {
                 true => text(&row, "title").to_owned(),
@@ -124,10 +164,15 @@ impl<'a> Found<'a> {
                     row["value"]["chip"] = chip.into();
                 }
             }
+            if !known && entry["state"] == "signedIn" {
+                // (Nobody's name was read: it's called by its plan, or that it's a key.)
+                let chip = row["value"].as_object_mut().and_then(|value| value.remove("chip"));
+                row["title"] = chip.unwrap_or_default();
+            }
             known.then(|| name.split(" · ").find(|part| part.contains('@')).unwrap_or(&name).to_owned())
         };
         let key = row["value"]["glyph"] == "key";
-        Self { at, entry, row, who: who.map(|who| who.trim().to_lowercase()), key, plan }
+        Self { at, entry, row, who: who.map(|who| who.trim().to_lowercase()), key, plan, count }
     }
 
     fn label(&self) -> &str {
@@ -157,6 +202,25 @@ struct Account<'a> {
 impl<'a> Account<'a> {
     fn plan(&self) -> Option<&'a str> {
         self.on.iter().find_map(|found| found.plan)
+    }
+
+    /// What's said beside a provider's name: the key, or whose sign-in it is. How many only where
+    /// that's so on every computer that has it.
+    fn way_in(&self) -> Option<String> {
+        let first = self.on.iter().find(|found| found.row["value"]["name"].is_string())?;
+        let name = text(&first.row["value"], "name");
+        let count = first.count;
+        let count = if self.on.iter().all(|found| found.count == count) { count } else { 1 };
+        let words = match (first.key, count) {
+            // (From the environment, it's called by its variable.)
+            (true, 1) if name.starts_with("From ") => name.to_owned(),
+            (true, 1) => ["API key", name].iter().filter(|part| !part.is_empty()).copied().collect::<Vec<_>>().join(" · "),
+            (true, count) => [format!("{count} API keys").as_str(), name].iter().filter(|part| !part.is_empty()).copied().collect::<Vec<_>>().join(" · "),
+            (false, 1) => name.to_owned(),
+            (false, count) if name.is_empty() => format!("{count} accounts"),
+            (false, count) => format!("{name} and {} more", count - 1),
+        };
+        (!words.is_empty()).then_some(words)
     }
 
     fn is(&self, found: &Found) -> bool {
@@ -199,28 +263,31 @@ fn few(names: &[&str]) -> String {
     }
 }
 
-/// Where an account is, said only where a computer doesn't have it.
-fn whereabouts(account: &Account, computers: &[Computer]) -> Option<String> {
+/// Where an account is, said only where one of the computers doesn't have it, and always where it
+/// is, never where it isn't: in a row's margin, and in full where that only counts them.
+struct Where {
+    words: String,
+    all: Option<String>,
+}
+
+fn whereabouts(account: &Account, computers: &[Computer]) -> Option<Where> {
     let provider = account.on[0].entry["side"] == "engine";
     let has = |at: usize| account.on.iter().any(|found| found.at == at);
     if computers.len() < 2 {
         return None;
     }
     let well: Vec<&str> = account.on.iter().filter(|found| !broken(found.entry)).map(|found| computers[found.at].name).collect();
-    // (Whose it is isn't known: only where it is can be said, not where it's missing.)
-    if account.on[0].who.is_none() {
-        return (!well.is_empty()).then(|| format!("On {}", few(&well)));
-    }
-    let missing: Vec<&str> = computers.iter().enumerate()
-        .filter(|(at, computer)| computer.knows(provider) && !computer.rental && !has(*at))
-        .map(|(_, computer)| computer.name)
-        .collect();
-    if missing.is_empty() || well.is_empty() {
-        return None;
-    }
-    // (Where one of them isn't known, "only" would say too much.)
-    let all_known = computers.iter().enumerate().all(|(at, computer)| has(at) || computer.knows(provider));
-    Some(if missing.len() < well.len() || !all_known { format!("Not on {}", few(&missing)) } else { format!("Only on {}", few(&well)) })
+    // (Whose it is isn't known: it may be on the others too, under a row of its own.)
+    let missing = account.on[0].who.is_none() || computers.iter().enumerate().any(|(at, computer)| computer.knows(provider) && !computer.rental && !has(at));
+    let on = match (well.as_slice(), account.on.as_slice()) {
+        // (Its one computer is named here, and what's wrong there needn't say it again.)
+        ([], [only]) => vec![computers[only.at].name],
+        _ => well,
+    };
+    (missing && !on.is_empty()).then(|| match on.as_slice() {
+        [_] | [_, _] => Where { words: on.join(", "), all: None },
+        _ => Where { words: format!("{} computers", on.len()), all: Some(on.join(", ")) },
+    })
 }
 
 /// The sheet that signs in on `computer`, or what keeps it from opening there.
@@ -305,13 +372,16 @@ fn on(computer: &Computer, alone: bool) -> String {
 
 /// What's wrong with an account on one computer, and the button that puts it right there, whose
 /// sheet says who signs in.
-fn trouble(found: &Found, computer: &Computer, alone: bool, sign_in_as: Option<&str>, actions: &mut Vec<Value>) -> Value {
-    let place = on(computer, alone);
+fn trouble(found: &Found, computer: &Computer, alone: bool, placed: bool, sign_in_as: Option<&str>, actions: &mut Vec<Value>) -> Value {
+    // (`placed`: its row names that computer already.)
+    let nowhere_else = alone || placed;
+    let place = on(computer, nowhere_else);
     let mut said = if found.entry["state"] == "problem" {
         let line = text(&found.row, "line");
         json!({ "words": format!("Something’s wrong{place}."), "detail": sentence(if line.is_empty() { "Sign in again" } else { line }) })
     } else {
-        json!({ "words": format!("Signed out{place}."), "detail": if alone { "Agents can’t use it." } else { "Agents there can’t use it." } })
+        let what = if text(found.entry, "line") == "Subscription ended" { "Subscription ended" } else { "Signed out" };
+        json!({ "words": format!("{what}{place}."), "detail": if nowhere_else { "Agents can’t use it." } else { "Agents there can’t use it." } })
     };
     let again = found.action("signInAgain").or_else(|| found.action("signIn")).filter(|action| computer.here || action["here"] != true);
     if again.is_some() && computer.answers() {
@@ -386,7 +456,9 @@ fn account(account: &Account, service: &str, agent: &str, computers: &[Computer]
     };
     let sign_in_as = (!engine && first.who.is_some()).then(|| format!("Sign in as {}.", title.split(" · ").next().unwrap_or(&title)));
     let mut actions = Vec::new();
-    let troubles: Vec<Value> = account.on.iter().filter(|found| broken(found.entry)).map(|found| trouble(found, &computers[found.at], alone, sign_in_as.as_deref(), &mut actions)).collect();
+    let place = whereabouts(account, computers);
+    let placed = place.is_some() && account.on.len() == 1;
+    let troubles: Vec<Value> = account.on.iter().filter(|found| broken(found.entry)).map(|found| trouble(found, &computers[found.at], alone, placed, sign_in_as.as_deref(), &mut actions)).collect();
     // (Said where the check itself failed; one being read again keeps what was read last.)
     let unsure: Vec<&Found> = account.on.iter().filter(|found| found.entry["state"] == "unchecked").collect();
     let line = match unsure.first() {
@@ -438,8 +510,18 @@ fn account(account: &Account, service: &str, agent: &str, computers: &[Computer]
             value[key] = said.clone();
         }
     }
-    if let Some(words) = whereabouts(account, computers) {
-        value["where"] = words.into();
+    if let Some(chip) = account.way_in() {
+        value["chip"] = chip.into();
+    }
+    if engine && service == "opencode" {
+        // (Whose mark its row has: the provider's, by OpenCode's id for it.)
+        value["provider"] = match text(first.entry, "id") { "claude-agent" => "anthropic", id => id }.into();
+    }
+    if let Some(place) = place {
+        value["where"] = place.words.into();
+        if let Some(all) = place.all {
+            value["whereAll"] = all.into();
+        }
     }
     if !troubles.is_empty() {
         value["troubles"] = troubles.into();
@@ -590,10 +672,9 @@ fn first_time(computer: &Computer) -> Option<Value> {
         let has = Account { on: vec![Found::new(0, computer.here, entry)] };
         let mut row = account(&has, service, name, computers);
         if !broken(entry) {
-            let who = text(&row, "title").to_owned();
-            row["line"] = match who.as_str() {
-                "Default account" => "Signed in. Ready to use.".into(),
-                who => format!("Signed in as {who}. Ready to use.").into(),
+            row["line"] = match has.on[0].who {
+                None => "Signed in. Ready to use.".into(),
+                Some(_) => format!("Signed in as {}. Ready to use.", text(&row, "title")).into(),
             };
             row["title"] = name.into();
             row["value"]["ready"] = true.into();
@@ -621,7 +702,7 @@ fn apart(computers: &[Computer]) -> Vec<Value> {
             .map(|(at, computer, theirs)| {
                 let row = account_row(theirs, computer.here, "engine");
                 let who = (theirs["state"] == "signedIn").then(|| text(theirs, "line").to_lowercase());
-                Found { at, entry: theirs, row, who, key: false, plan: None }
+                Found { at, entry: theirs, row, who, key: false, plan: None, count: 1 }
             })
             .collect();
         if found.is_empty() {
@@ -681,12 +762,13 @@ pub fn page(computers: &[Computer], down: &Value) -> Value {
             if found.is_empty() {
                 continue;
             }
-            let mut accounts = merged(found);
-            // (In the order this computer lists them, then those only others have.)
-            accounts.sort_by_key(|account| account.on[0].at);
-            let mut rows: Vec<Value> = accounts.iter().map(|has| account(has, service, name, computers)).collect();
+            let mut rows: Vec<(bool, Value)> = merged(found).iter().map(|has| (has.on[0].who.is_none(), account(has, service, name, computers))).collect();
+            // (By name, those without one last.)
+            let provider = service == "opencode";
+            rows.sort_by_cached_key(|(nameless, row)| (*nameless && !provider, text(row, "title").to_lowercase(), text(&row["value"], "chip").to_lowercase()));
+            let mut rows: Vec<Value> = rows.into_iter().map(|(_, row)| row).collect();
             tell_apart(&mut rows);
-            groups.push(json!({ "id": format!("agent-{service}"), "title": name, "rows": rows }));
+            groups.push(json!({ "id": format!("agent-{service}"), "title": name, "mark": service, "rows": rows }));
         },
     }
     let other = apart(computers);
@@ -797,7 +879,7 @@ mod tests {
     }
 
     #[test]
-    fn an_account_on_several_computers_is_one_row_that_names_where_its_missing() {
+    fn an_account_on_several_computers_is_one_row_that_names_where_it_is() {
         let mac = [signed("claude", "sam@example.com", Some("Max")), added(signed("claude", "sam@work.example", Some("Team")), "w", "Work")];
         let devbox = [signed("claude", "Sam@Example.com", Some("Max"))];
         let studio = [signed("claude", "sam@example.com", None)];
@@ -806,16 +888,89 @@ mod tests {
         assert_eq!(rows.len(), 2, "{rows:#?}");
         assert_eq!((&rows[0]["title"], &rows[0]["value"]["chip"]), (&json!("sam@example.com"), &json!("Max plan")));
         assert!(rows[0]["value"].get("where").is_none(), "nothing to say where every computer has it");
-        assert_eq!(rows[1]["value"]["where"], "Only on This Mac");
+        assert_eq!(rows[1]["value"]["where"], "This Mac");
         // Signing in where it's missing: on that computer, as that account.
         let missing: Vec<_> = rows[1]["actions"].as_array().unwrap().iter().filter(|action| text(action, "id").starts_with("signIn@")).collect();
         assert_eq!(missing.iter().map(|action| text(action, "title")).collect::<Vec<_>>(), ["devbox", "studio"]);
         assert_eq!((&missing[0]["heading"], missing[1].get("heading")), (&json!("Sign in on"), None));
         let sheet = &missing[0]["accountAction"];
         assert_eq!((&sheet["computer"], &sheet["kind"], &sheet["account"], &sheet["note"]), (&json!("devbox"), &json!("addAccount"), &json!("claude-code"), &json!("Sign in as sam@work.example.")));
-        // Two of three: the one without it is named.
+        // Two of three: those that have it are named, never the one without it.
         let two = drawn(&[at("mac", &mac[..1]), at("devbox", &devbox), at("studio", &[])]);
-        assert_eq!(group(&two, "agent-claude")[0]["value"]["where"], "Not on studio");
+        let place = &group(&two, "agent-claude")[0]["value"];
+        assert_eq!((&place["where"], place.get("whereAll")), (&json!("This Mac, devbox"), None));
+        // More are counted, and named in full beside it.
+        let four = drawn(&[at("mac", &mac[..1]), at("devbox", &devbox), at("studio", &studio), at("lab", &[])]);
+        let place = &group(&four, "agent-claude")[0]["value"];
+        assert_eq!((&place["where"], &place["whereAll"]), (&json!("3 computers"), &json!("This Mac, devbox, studio")));
+        // A rented one without it isn't worth saying.
+        let rented = drawn(&[at("mac", &mac[..1]), Computer { rental: true, ..at("lab", &[]) }]);
+        assert!(group(&rented, "agent-claude")[0]["value"].get("where").is_none());
+    }
+
+    /// Each provider once, with its own mark, and beside its name the key or whose sign-in it is;
+    /// OpenCode's word for a sign-in without a name is nobody's.
+    #[test]
+    fn opencodes_providers_say_the_key_or_who_and_never_a_technical_word() {
+        let agent = || own("opencode", "signedIn", &["signIn"]);
+        let mac = [agent(), provider("opencode-go", "OpenCode Go", "API key · 2 saved key entries"), provider("opencode", "OpenCode", "API key · 2 keys"), provider("openai", "OpenAI", "Signed in as OAuth"), provider("anthropic", "Anthropic", "From ANTHROPIC_API_KEY"), provider("mistral", "Mistral", "API key · Team · 2 accounts")];
+        let lab = [agent(), provider("opencode", "OpenCode", "Signed in as Personal"), provider("openai", "OpenAI", "Signed in"), provider("github-copilot", "GitHub Copilot", "Signed in as sam-codes · 2 accounts")];
+        let page = drawn(&[at("mac", &mac), at("lab", &lab)]);
+        let rows = group(&page, "agent-opencode");
+        let said: Vec<_> = rows.iter().map(|row| (text(row, "title"), text(&row["value"], "chip"), text(&row["value"], "where"), text(&row["value"], "provider"), text(row, "line"))).collect();
+        assert_eq!(said, [
+            ("Anthropic", "From ANTHROPIC_API_KEY", "This Mac", "anthropic", ""),
+            ("GitHub Copilot", "sam-codes and 1 more", "lab", "github-copilot", ""),
+            ("Mistral", "2 API keys · Team", "This Mac", "mistral", ""),
+            ("OpenAI", "", "", "openai", ""),
+            ("OpenCode", "2 API keys", "This Mac", "opencode", ""),
+            ("OpenCode", "Personal", "lab", "opencode", ""),
+            ("OpenCode Go", "API key", "This Mac", "opencode-go", ""),
+        ]);
+        assert!(!page.to_string().contains("OAuth"), "{page:#}");
+        // Another number of keys elsewhere is still the same account, with no number that's wrong there.
+        let one = [agent(), provider("opencode", "OpenCode", "API key")];
+        let page = drawn(&[at("mac", &mac[..3]), at("lab", &one)]);
+        let opencode = group(&page, "agent-opencode").iter().filter(|row| row["title"] == "OpenCode").collect::<Vec<_>>();
+        assert_eq!(opencode.iter().map(|row| text(&row["value"], "chip")).collect::<Vec<_>>(), ["API key"], "{opencode:#?}");
+        for (name, theirs) in [("OAuth", true), ("OAuth 2", true), ("API key 3", true), ("Personal", false), ("Team 2", false)] {
+            assert_eq!(unnamed(name), theirs, "{name}");
+        }
+    }
+
+    /// By name; one nobody's name is known of is called by its plan, after the others.
+    #[test]
+    fn accounts_are_in_the_order_of_their_names_under_their_agents_mark() {
+        let default = |plan: Option<&str>| added(signed("cursor", "Default account", plan), "d", "");
+        let mac = [signed("cursor", "zoe@example.com", Some("Pro")), default(Some("Plus")), added(signed("cursor", "Ann@example.com", Some("Pro")), "a", "Ann")];
+        let page = drawn(&[at("mac", &mac)]);
+        let rows = group(&page, "agent-cursor");
+        assert_eq!(rows.iter().map(|row| (text(row, "title"), text(&row["value"], "chip"))).collect::<Vec<_>>(), [("Ann@example.com", "Pro plan"), ("zoe@example.com", "Pro plan"), ("Plus plan", "")]);
+        assert_eq!(page["groups"].as_array().unwrap().iter().find(|group| group["id"] == "agent-cursor").unwrap()["mark"], "cursor");
+        // With nothing known of it at all, it's still never "Default account".
+        let nameless = [signed("cursor", "Default account", None)];
+        let page = drawn(&[at("mac", &nameless)]);
+        assert_eq!(group(&page, "agent-cursor")[0]["title"], "Grok Build account");
+    }
+
+    /// A subscription that ended isn't called signed out, and its one computer is named once.
+    #[test]
+    fn a_subscription_that_ended_says_so() {
+        let mut openai = provider("openai", "OpenAI", "Subscription ended");
+        openai["state"] = json!("ended");
+        let studio = [own("opencode", "signedIn", &["signIn"]), openai];
+        let page = drawn(&[at("mac", &[]), at("studio", &studio)]);
+        let row = &group(&page, "agent-opencode")[0];
+        let trouble = &row["value"]["troubles"][0];
+        assert_eq!((&row["value"]["where"], &trouble["words"], &trouble["detail"]), (&json!("studio"), &json!("Subscription ended."), &json!("Agents can’t use it.")));
+        assert_eq!(page["needs"], "Needs you");
+        // An account the other computer may have too isn't placed in its row: the trouble says where.
+        let mut ended = signed("claude", "sam@example.com", Some("Max"));
+        ended["state"] = json!("ended");
+        let ended = [ended];
+        let page = drawn(&[at("studio", &ended), Computer { rows: None, standing: Standing::Checking, ..at("mac", &[]) }]);
+        let row = &group(&page, "agent-claude")[0];
+        assert_eq!((row["value"].get("where"), &row["value"]["troubles"][0]["words"]), (None, &json!("Signed out on studio.")));
     }
 
     #[test]
@@ -832,7 +987,7 @@ mod tests {
         assert_eq!(claude.iter().map(|row| text(&row["value"], "chip")).collect::<Vec<_>>(), ["Max plan", "Team plan"]);
         assert_ne!(claude[0]["id"], claude[1]["id"]);
         let codex = group(&page, "agent-codex");
-        assert_eq!(codex.iter().map(|row| (text(row, "title"), text(&row["value"], "chip"))).collect::<Vec<_>>(), [(who, "Plus plan"), (who, "API key")]);
+        assert_eq!(codex.iter().map(|row| (text(row, "title"), text(&row["value"], "chip"))).collect::<Vec<_>>(), [(who, "API key"), (who, "Plus plan")]);
         // A plan that couldn't be read isn't guessed between two it could be.
         let studio = [signed("claude", who, None)];
         let three = drawn(&[at("mac", &mac), at("devbox", &devbox), at("studio", &studio)]);
@@ -848,7 +1003,7 @@ mod tests {
         let nameless = [signed("cursor", "Default account", None)];
         let page = drawn(&[at("mac", &nameless), at("devbox", &nameless)]);
         let rows = group(&page, "agent-cursor");
-        assert_eq!(rows.iter().map(|row| text(&row["value"], "where")).collect::<Vec<_>>(), ["On This Mac", "On devbox"]);
+        assert_eq!(rows.iter().map(|row| text(&row["value"], "where")).collect::<Vec<_>>(), ["This Mac", "devbox"]);
         assert_ne!(rows[0]["id"], rows[1]["id"]);
         assert!(rows.iter().all(|row| !row["actions"].as_array().unwrap().iter().any(|action| text(action, "id").starts_with("signIn@"))), "nobody to sign in as");
     }
@@ -891,7 +1046,7 @@ mod tests {
         assert!(group(&page, "agent-codex")[0]["value"].get("where").is_none(), "devbox may have it");
         let page = drawn(&[at("mac", &mac), with(Standing::Away(Some("at 14:05")), Some(&[]))]);
         assert_eq!(said(&page), ["devbox isn’t answering. This is how it was at 14:05."]);
-        assert_eq!(group(&page, "agent-codex")[0]["value"]["where"], "Only on This Mac");
+        assert_eq!(group(&page, "agent-codex")[0]["value"]["where"], "This Mac");
         let there = action(&group(&page, "agent-codex")[0], "signIn@devbox").unwrap();
         assert_eq!((&there["can"]["why"], there.get("accountAction")), (&json!("Not answering"), None));
         let page = drawn(&[at("mac", &mac), with(Standing::Away(None), None)]);
@@ -906,12 +1061,12 @@ mod tests {
         let key = &group(&page, "agent-opencode")[0];
         assert!(key["value"].get("where").is_none(), "{key:#}");
         assert_eq!(action(key, "signIn@devbox").unwrap()["can"]["why"], "Couldn’t be read");
-        assert_eq!(group(&page, "agent-codex")[0]["value"]["where"], "Only on This Mac", "its agents did answer");
+        assert_eq!(group(&page, "agent-codex")[0]["value"]["where"], "This Mac", "its agents did answer");
         let page = drawn(&[Computer { down: true, ..at("mac", &[]) }, at("devbox", &with_key)]);
         assert!(group(&page, "agent-codex")[0]["value"].get("where").is_none(), "This Mac may have it: {page:#}");
-        // With one of three not known, it's said where it isn't, not that it's nowhere else.
+        // With one of three not known, it's still said where it is, not that it's nowhere else.
         let page = drawn(&[at("mac", &mac), at("devbox", &[]), Computer { rows: None, standing: Standing::Older, ..at("mini", &[]) }]);
-        assert_eq!(group(&page, "agent-codex")[0]["value"]["where"], "Not on devbox");
+        assert_eq!(group(&page, "agent-codex")[0]["value"]["where"], "This Mac");
         // Nothing known at all: no claim that there are none.
         let page = drawn(&[with(Standing::Checking, None)]);
         assert!(!page.to_string().contains("No accounts yet"), "{page:#}");
@@ -989,7 +1144,7 @@ mod tests {
         let page = drawn(&[at("mac", &all), at("devbox", &rows[..1])]);
         for agent in agents.into_iter().skip(1).chain(["opencode"]) {
             let row = &group(&page, &format!("agent-{agent}"))[0];
-            assert_eq!(row["value"]["where"], "Only on This Mac", "{agent}");
+            assert_eq!(row["value"]["where"], "This Mac", "{agent}");
             assert!(action(row, "signOut").is_some(), "{agent}");
         }
     }

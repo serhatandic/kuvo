@@ -893,7 +893,7 @@ async fn picker(
         .await.unwrap_or(false);
     if changed { engine.catalogs.invalidate(false); }
     let demand = if changed { Demand::Start } else { Demand::Passive };
-    let (answer, providers) = offer(engine, list, path, demand).await?;
+    let (answer, providers) = offer(engine, list, path, demand, false).await?;
     // Existing clients read the account detail carried beside a provider's base wire fields.
     RouteReply::json_with::<200>(sessions::typed(answer)?, [("providers", providers)]).map_err(
         |_| {
@@ -931,18 +931,28 @@ impl Engine {
         } else {
             Demand::Passive
         };
-        let (mut answer, providers) = offer(self, list, &path, demand).await.ok()?;
+        let (mut answer, providers) = offer(self, list, &path, demand, false).await.ok()?;
+        answer["providers"] = providers;
+        Some(answer)
+    }
+
+    /// What the model picker would offer here as far as it's known: neither OpenCode nor a coding
+    /// agent is started for it. None where nothing can be said.
+    pub async fn known_here(&self, list: &LocalSessions) -> Option<Value> {
+        let (mut answer, providers) = offer(self, list, "kuvo/models/offered", Demand::Passive, true).await.ok()?;
         answer["providers"] = providers;
         Some(answer)
     }
 }
 
-/// The picker's answer, and its providers apart (as the route carries them).
+/// The picker's answer, and its providers apart (as the route carries them). `known`: the coding
+/// agents' models as far as they're known, none of them started to list them.
 async fn offer(
     engine: &Engine,
     list: &LocalSessions,
     path: &str,
     demand: Demand,
+    known: bool,
 ) -> Result<(Value, Value), Refusal> {
     let query = |key| {
         crate::query(path, key)
@@ -974,7 +984,10 @@ async fn offer(
         None => folder.as_deref().and_then(Path::to_str).unwrap_or_default(),
     };
     let read_engine = catalog_for(engine, lease.as_ref(), directory, refresh);
-    let read_agents = async { engine.agent_models.as_ref()?.catalog(refresh).await.ok() };
+    let read_agents = async {
+        let source = engine.agent_models.as_ref()?;
+        if known { source.known_catalog().await.ok() } else { source.catalog(refresh).await.ok() }
+    };
     let (catalog, agents, starred, speeds) = tokio::join!(
         read_engine,
         read_agents,

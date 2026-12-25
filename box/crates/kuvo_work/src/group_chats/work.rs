@@ -109,6 +109,7 @@ fn allowed(group_chat: &GroupChat, host: &dyn Host, t: &Task, mode: Start) -> bo
             && m.unavailable.is_none()
             && (mode == Start::User
                 || group_chat.wished().is_some()
+                || !host.wishes(&group_chat.group_chat).is_empty()
                 || (m.admission.computer.as_ref() == Some(&group_chat.group_chat.host)
                     && !matches!(m.spec, MemberSpec::Fresh(_))))
             && host.allows(group_chat, t, mode)
@@ -121,10 +122,11 @@ pub(super) fn start(group_chat: &mut GroupChat, host: &dyn Host, result: &str, m
         "The work is still proposed. Check each recipient’s permission before starting.",
     )?;
     let i = group_chat.results.iter().position(|r| r.result.id == result).ok_or(GroupChatError::Missing)?;
+    let mut wishes = group_chat.wished().unwrap_or_default();
     if mode == Start::Automatic {
-        group_chat.results[i].allowed = host.sources(group_chat, &group_chat.results[i].result);
+        wishes::together(&mut wishes, host.wishes(&group_chat.group_chat));
     }
-    group_chat.results[i].wishes = group_chat.wished().unwrap_or_default();
+    group_chat.results[i].wishes = wishes;
     for t in &mut group_chat.results[i].tasks {
         t.status = TaskStatus::Pending;
     }

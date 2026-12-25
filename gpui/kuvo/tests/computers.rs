@@ -771,6 +771,26 @@ fn renaming_a_computer_edits_its_name_in_place_and_the_box_names_it(cx: &mut Tes
     assert!(page.read_with(cx, |page, _| page.rename_field().is_none()));
 }
 
+/// A name another computer has is refused under the field, with what was typed left to edit.
+#[gpui::test]
+fn a_name_in_use_is_said_at_the_field_and_what_was_typed_stays(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let taken = "Another of your computers is called studio. Choose another name.";
+    stand_in.manage_refused(taken);
+    let (_, page, cx) = open(cx, stand_in);
+    click(cx, "settings-computer-key_devbox");
+    from_menu(cx, "Rename…");
+    cx.simulate_input("studio");
+    click(cx, "rename-save");
+    cx.run_until_parked();
+    let field = page.read_with(cx, |page, _| page.rename_field()).expect("still being renamed");
+    assert_eq!(field.read_with(cx, |field, _| (field.text().to_owned(), field.error().map(ToString::to_string))), ("studio".into(), Some(taken.into())));
+    assert!(!shown(cx, "manage-problem"), "said once, at the field");
+    // Typing on clears it.
+    cx.simulate_input("-2");
+    assert_eq!(field.read_with(cx, |field, _| (field.text().to_owned(), field.error().is_none())), ("studio-2".into(), true));
+}
+
 /// Cancel leaves the name as it was, and sends nothing.
 #[gpui::test]
 fn cancelling_a_rename_sends_nothing(cx: &mut TestAppContext) {

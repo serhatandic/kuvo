@@ -175,7 +175,7 @@ pub(super) fn finish(group_chat: &mut GroupChat, f: Finish, host: &dyn Host) -> 
         next: f.next.filter(|next| !next.trim().is_empty()),
         decided: f.decided,
         open: f.open,
-        assignments: f.assignments,
+        assignments: f.assignments.into_iter().map(|a| Assignment { from: None, ..a }).collect(),
     };
     fill(group_chat, &mut r);
     if !r.open.is_empty() {

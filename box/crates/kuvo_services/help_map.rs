@@ -608,6 +608,10 @@ impl Scanner<'_> {
         if self.source.ends_with("/settings_pages/computer.rs") && label == "Remove Kuvo" {
             keywords.push("uninstall remove unlink this only computer from my setup".into());
         }
+        // It makes a new bot another face, though its label doesn't say of what.
+        if self.source.ends_with("/bots/new.rs") && label == "Shuffle" {
+            keywords.push("give change a new bot another different face avatar picture".into());
+        }
         // Some labels are platform-specific facts supplied at runtime rather than cfg branches.
         if label == "Show in Finder" || label == "Open System Settings" {
             platforms.retain(|s| *s == "mac");

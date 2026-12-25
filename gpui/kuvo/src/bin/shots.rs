@@ -1654,6 +1654,7 @@ const SCREENS: &[Screen] = &[
     // Managing them (Computers A): who leads your setup, renaming in place, changing the main
     // computer, removing one (unlinked or wiped, one that's away), the last one, and after.
     Screen { slug: "computer-rename", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_rename) },
+    Screen { slug: "computer-rename-taken", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_rename_taken) },
     Screen { slug: "computer-remove", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_remove) },
     Screen { slug: "computer-remove-away", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_remove_away) },
     Screen { slug: "remove-kuvo-page", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_page) },
@@ -4090,6 +4091,16 @@ fn computer_rename(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
     computers(workspace, window, cx);
     if let Some(page) = computers_page(workspace, cx) {
         page.update(cx, |page, cx| page.show_rename("key_devbox", cx));
+    }
+}
+fn computer_rename_taken(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    computer_rename(workspace, window, cx);
+    if let Some(page) = computers_page(workspace, cx) {
+        if let Some(field) = page.read(cx).rename_field() {
+            field.update(cx, |field, cx| field.set_text("studio", cx));
+        }
+        // (Once it's typed: typing takes back what was said of the name before.)
+        cx.defer(move |cx| page.update(cx, |page, cx| page.save_rename(cx)));
     }
 }
 fn computer_remove(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -8056,6 +8067,10 @@ fn main() -> anyhow::Result<()> {
             },
             // Computers: only this Mac, and a long list.
             "computers-alone" => stand_in.computers_alone(),
+            "computer-rename-taken" => {
+                stand_in.setup_roles();
+                stand_in.manage_refused("Another of your computers is called studio. Choose another name.");
+            },
             "computer-rename" | "computer-remove" | "computer-remove-away" | "computers-removed" => stand_in.setup_roles(),
             // Remove Kuvo (#5111): this Mac, the main computer, and devbox, as each one's box says.
             _ if screen.slug.starts_with("remove-kuvo") => {

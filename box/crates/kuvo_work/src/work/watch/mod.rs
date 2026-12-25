@@ -33,6 +33,7 @@ use std::{
 };
 
 use kuvo_engine::{BotEngine, BoxMessage, EngineEvent, SESSION_NEWS_FROM, WakeEngine};
+use kuvo_store::session_news;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -40,10 +41,10 @@ use super::{
     Work,
     unanswering::{ModelRef, error_of, hold_words},
 };
-use lines::{STOPPED_OPENING, wake_line_shown, wake_text};
+use lines::{FAILED_OPENING, FINISHED_OPENING, STOPPED_OPENING, wake_line_shown, wake_text};
 use due::Due;
 use told::{AskLine, ENGINE, Folded, Kept, Note, Report, Tried, Unread, Waiting, now};
-use turns::{BeganBy, LastReply};
+use turns::{BeganBy, LastReply, Request};
 
 /// How long the box gathers what's to tell a conversation before it writes.
 pub const GATHER: Duration = Duration::from_secs(4);
@@ -199,6 +200,10 @@ enum Delay {
 
 /// What's said of a session whose last turn was cut short and never went on.
 const CUT_SHORT: &str = "(Its last turn was cut short, and it hasn't gone on.)";
+/// What's said of a session archived while its starter still waited for it.
+const ARCHIVED: &str = "(It was archived since, so nothing more may come from it.)";
+/// How often one whose command's end is still to wake it is looked at.
+const WAKE_LOOK: Duration = Duration::from_secs(30);
 
 impl Inner {
     fn caught(&self) {
@@ -399,20 +404,32 @@ impl Watcher {
             .clone()
             .filter(|tried| tried.lines > 0 && tried.lines <= waiting.lines.len());
         let stopped = self.kept().stopped().await;
+        let at = now();
+        self.date_older_lines(&mut waiting).await;
         let unstopped = |lines: &[String]| -> Vec<String> {
+            // (What a session said before it was stopped is still to be told: it's noted as told.)
             let shown = |line: &&String| {
-                line.starts_with(STOPPED_OPENING)
+                [STOPPED_OPENING, FINISHED_OPENING, FAILED_OPENING].iter().any(|opening| line.starts_with(opening))
                     || address_in(line).is_none_or(|id| !stopped.contains_key(id))
             };
             lines.iter().filter(shown).cloned().collect()
         };
+        let too_old = |line: &String| session_news::too_old(waiting.ended.get(line).copied(), at);
         let split = tried
             .as_ref()
             .map_or(waiting.lines.len(), |tried| tried.lines);
         // (Not the news it goes in place of: that was sent before the stop, and this is all of it.)
         let folded = tried.as_ref().map_or(0, |tried| tried.folded.min(split));
-        let first = [waiting.lines[..folded].to_vec(), unstopped(&waiting.lines[folded..split])].concat();
-        let after = unstopped(&waiting.lines[split..]);
+        let mut first = [waiting.lines[..folded].to_vec(), unstopped(&waiting.lines[folded..split])].concat();
+        // (It says the same each time it goes, so what went once goes whole or not at all.)
+        if first.iter().all(too_old) {
+            first.clear();
+        }
+        let mut after = unstopped(&waiting.lines[split..]);
+        match tried {
+            Some(_) => after.retain(|line| !too_old(line)),
+            None => first.retain(|line| !too_old(line)),
+        }
         let again = tried.filter(|_| !first.is_empty());
         let (lines, rest) = match again {
             Some(_) => (first, after),
@@ -487,6 +504,7 @@ impl Watcher {
                 folded = unread.lines.len();
                 lines = [unread.lines, lines].concat();
                 waiting.ask_lines.extend(unread.ask_lines);
+                waiting.ended.extend(unread.ended);
                 replaces = unread.replaces;
                 asks
             }
@@ -496,8 +514,10 @@ impl Watcher {
         // Kept as it's sent, under its id, until it's there: it goes again the same if this box
         // stops on the way, or its answer is lost.
         let goes = (reached || elsewhere) && engine.is_some();
+        let at = again.as_ref().map_or(at, |again| again.at);
         let tried = id.clone().filter(|_| goes || again.is_some()).map(|id| Tried {
             id,
+            at,
             lines: lines.len(),
             asks,
             replaces: replaces.clone(),
@@ -510,7 +530,9 @@ impl Watcher {
             tried,
             ask_lines: waiting.ask_lines.clone(),
             reports: waiting.reports,
+            ended: waiting.ended.clone(),
         };
+        let ended = |line: &String| waiting.ended.get(line).copied();
         if !self.kept().make_of(starter, read, Some(sending)).await {
             return self.soon(starter, GATHER);
         }
@@ -537,7 +559,7 @@ impl Watcher {
                 }
                 let message = BoxMessage {
                     id: id.clone(),
-                    text: wake_text(&lines),
+                    text: wake_text(&lines.iter().map(|line| session_news::dated(line, ended(line), at)).collect::<Vec<_>>()),
                     metadata: Some(metadata),
                     from: SESSION_NEWS_FROM,
                     words: &line,
@@ -561,6 +583,7 @@ impl Watcher {
                         id: id.clone(),
                         lines: lines.clone(),
                         ask_lines: ask_lines.collect(),
+                        ended: lines.iter().filter_map(|line| Some((line.clone(), ended(line)?))).collect(),
                         replaces: replaces.clone(),
                     };
                     // Noted first: one not taken back now is with the next news, its lines not
@@ -580,7 +603,8 @@ impl Watcher {
             // On another of your computers: by mail, which keeps it until it's there.
             (Some(_), Some(id), None) if elsewhere => {
                 let line = wake_line_shown(&lines);
-                let left = self.work().news_elsewhere(starter, &id, &wake_text(&lines), &line, asks);
+                let news: Vec<_> = lines.iter().map(|line| session_news::Line { text: line.clone(), ended: ended(line) }).collect();
+                let left = self.work().news_elsewhere(starter, &id, &news, &line, asks);
                 let left = matches!(left, Some(Ok(())));
                 if left {
                     let asked = lines.iter().filter_map(|line| waiting.ask_lines.get(line).cloned());
@@ -614,6 +638,22 @@ impl Watcher {
         self.held_changed();
     }
 
+    /// COMPAT(2027-03-11): When the sessions that an older box's lines tell of ended, which it didn't
+    /// keep: when it told of them last, or else since when it kept any.
+    /// Goes when all supported peers, clients and rollback releases use the replacement.
+    async fn date_older_lines(&self, waiting: &mut Waiting) {
+        for line in waiting.lines.iter().filter(|line| !is_ask(line)) {
+            if waiting.ended.contains_key(line) {
+                continue;
+            }
+            let at = match address_in(line) {
+                Some(session) => self.kept().session_told(session).await.at,
+                None => None,
+            };
+            waiting.ended.insert(line.clone(), at.unwrap_or(waiting.since));
+        }
+    }
+
     /// The news sent to `starter` before that still waits there unread, to go with its next; none
     /// where that can't be read now (its own next time).
     async fn fold_unread(&self, engine: &WakeEngine, starter: &str) -> Folded {
@@ -639,15 +679,21 @@ impl Watcher {
         folded
     }
 
-    /// A line for `starter`, kept until it's sent.
-    async fn tell(&self, starter: &str, line: String) {
-        self.kept().add_line(starter, line).await;
+    /// A line for `starter`, kept until it's sent. `ended`: when what it tells of did.
+    async fn tell(&self, starter: &str, line: String, ended: Option<u64>) {
+        self.kept().add_line(starter, line, ended).await;
         let (watcher, starter) = (self.clone(), starter.to_owned());
         tokio::spawn(async move { watcher.send(&starter).await; });
     }
 
-    /// A report of `session`, told its starter and noted.
-    async fn tell_report(&self, session: &Value, starter: &str, line: String, note: Note) {
+    /// When a session ended whose turn did at `end`: later than that where it was `held` for what it
+    /// left running, by the most such work counts.
+    fn over_at(end: Option<u64>, held: bool) -> Option<u64> {
+        end.map(|end| if held { now().min(end.saturating_add(background::AT_WORK_LIMIT)) } else { end })
+    }
+
+    /// A report of `session`, which ended at `ended`, told its starter and noted.
+    async fn tell_report(&self, session: &Value, starter: &str, line: String, note: Note, ended: Option<u64>) {
         let id = session["id"].as_str().unwrap_or_default();
         let over = note.open.as_ref().and_then(|open| open.until);
         let report = Report {
@@ -656,7 +702,8 @@ impl Watcher {
             note: Note { at: Some(now()), failure: Some(String::new()), ..note },
         };
         // (Its starter hears of it only this way: send_message doesn't reach it.)
-        self.kept().tell_report(starter, line, report, self.noted_from()).await;
+        let ended = ended.unwrap_or_else(now);
+        self.kept().tell_report(starter, line, report, ended, self.noted_from()).await;
         self.soon(starter, GATHER);
         // One of a bot's sessions done: for clients to show it seeing that, once, as it's told.
         if let Some(bot) = works_for(session) {
@@ -820,7 +867,7 @@ impl Watcher {
                             &session,
                             error.as_ref().map(|error| error.message.as_str()),
                         );
-                        self.tell(starter, line).await;
+                        self.tell(starter, line, None).await;
                     }
                     let _ = self.settle(&session_id).await;
                     return;
@@ -938,8 +985,11 @@ impl Watcher {
         let id = session["id"].as_str().unwrap_or_default();
         let gate = self.finish_gate(id);
         {
-            let _one = gate.lock().await;
-            let id = session["id"].as_str().unwrap_or_default();
+            // (What was read before another look was done with may be behind what that one told.)
+            let (_one, known) = match gate.try_lock() {
+                Ok(one) => (one, known),
+                Err(_) => (gate.lock().await, None),
+            };
             let known = match known {
                 Some(known) => Some(known),
                 None => turns::last_reply(engine, id).await,
@@ -990,8 +1040,8 @@ impl Watcher {
 
     /// Before a failure is told: each request the starter followed with another, told on its own
     /// first, where the turn that failed is the latest (one that failed before the next request's
-    /// turn began is that request's: the next is under way).
-    pub(super) async fn finish_earlier_before_failure(
+    /// turn began is that request's: the next is under way). Within the session's finish gate.
+    async fn finish_earlier_before_failure(
         &self,
         engine: &BotEngine,
         session: &Value,
@@ -1001,14 +1051,7 @@ impl Watcher {
         if last.is_none_or(|last| last.under_way) {
             return;
         }
-        let id = session["id"].as_str().unwrap_or_default();
-        let gate = self.finish_gate(id);
-        {
-            let _one = gate.lock().await;
-            self.finish_earlier_ones(engine, session, starter, last.cloned())
-                .await;
-        }
-        self.finish_gate_done(id, gate);
+        self.finish_earlier_ones(engine, session, starter, last.cloned()).await;
     }
 
     /// A request told of whose time was up before the latest turn began, though what it left running
@@ -1029,7 +1072,8 @@ impl Watcher {
         match said {
             Some(said) => {
                 let line = self.work().finished_line(session, Some(said), &[]);
-                self.tell_report(session, starter, line, note).await;
+                let ended = Self::over_at(note.through.as_ref().map(|end| end.at), true);
+                self.tell_report(session, starter, line, note, ended).await;
             }
             None => self.note_told(id, note).await,
         }
@@ -1081,7 +1125,8 @@ impl Watcher {
         let words = running.as_ref().map(|work| work.words()).unwrap_or_default();
         let line = self.work().finished_line(session, earlier.report(), &words);
         let open = running.as_ref().map(|running| earlier.told_with(running));
-        self.tell_report(session, starter, line, Note::told_of(Some(*earlier), open)).await;
+        let ended = Self::over_at(earlier.last_end.as_ref().map(|end| end.at), true);
+        self.tell_report(session, starter, line, Note::told_of(Some(*earlier), open), ended).await;
         true
     }
 
@@ -1102,12 +1147,14 @@ impl Watcher {
             reply,
             ..Note::default()
         };
-        if is_archived(session) || self.stays_stopped(id, last.as_ref()).await {
+        let waited = self.kept().waited(id).await;
+        let was = self.kept().session_told(id).await;
+        // (Archived with something its starter still waits for, it's told of below.)
+        let nothing_waits = is_archived(session) && waited.is_none() && was.open.is_none();
+        if nothing_waits || self.stays_stopped(id, last.as_ref()).await {
             self.kept().let_go_of(id).await;
             return self.note_told(id, only(reply)).await;
         }
-        let waited = self.kept().waited(id).await;
-        let was = self.kept().session_told(id).await;
         // Its request still to be told of; or, with none of the starter's to be found, a finish that
         // was already waiting (it isn't left unsaid). Anything else is told nothing.
         let request = match &last {
@@ -1121,6 +1168,11 @@ impl Watcher {
             }
             None => None,
         };
+        // COMPAT(2027-03-11): Up to where an older box told it, noted before anything newer is.
+        // Goes when all supported peers, clients and rollback releases use the replacement.
+        if let Some(from) = request.as_ref().and_then(|request| request.from.clone()) {
+            self.note_told(id, Note { through: Some(from), ..Note::default() }).await;
+        }
         // Its conversation unread (the engine slow), or a turn under way that has its request's
         // message but no end yet: told as that turn ends, and looked at again meanwhile. One
         // unread for long is told without its report rather than not at all. A turn under way
@@ -1139,6 +1191,20 @@ impl Watcher {
                 self.wait_for(id, since, asked, order).await;
             }
             return;
+        }
+        if is_archived(session) {
+            // (Nothing more may come of it, so nothing is waited for.)
+            let said = request.as_ref().and_then(Request::report);
+            let note = Note { reply, ..Note::answering(request) };
+            self.kept().close(id).await;
+            if said.is_none() && was.open.is_none() {
+                self.kept().let_go_of(id).await;
+                return self.note_told(id, note).await;
+            }
+            let said = [said.as_deref().unwrap_or_default(), ARCHIVED].join("\n").trim_start().to_owned();
+            let line = self.work().finished_line(session, Some(said), &[]);
+            let ended = Self::over_at(note.through.as_ref().map(|end| end.at), true);
+            return self.tell_report(session, starter, line, note, ended).await;
         }
         // A background completion doesn't finish work paused at a limit.
         if was.failure.as_deref() == Some(LIMIT_PAUSE)
@@ -1162,13 +1228,29 @@ impl Watcher {
             return self.wait_for(id, since, asked, order).await;
         }
         let running = background::Running::left_by(engine, id).await;
-        // Something it left running ended as its turn did: what it says of that is still to come.
-        let completes = running.is_none() && !unread_long && engine.completion_waits(id);
+        // Something it left running ended, as its turn did or since: what it says of that is still to
+        // come.
+        let wakes = !unread_long && self.work().background_commands.wake_comes(self.work().list.engine(), id).await;
+        let completes = wakes || running.is_none() && !unread_long && engine.completion_waits(id);
         let for_long = self.long(id, Delay::Completion, completes);
+        let end = request.as_ref().and_then(|request| request.last_end.as_ref()).map(|end| end.at);
         if completes && !for_long {
-            return self.wait_for(id, since, asked, order).await;
+            self.inner.held_at.lock().expect("held at").insert(id.to_owned(), end);
+            self.wait_for(id, since, asked, order).await;
+            // (A wake-up may come to nothing, and no turn's end says so.)
+            if wakes {
+                self.settle_in(id, WAKE_LOOK);
+            }
+            return;
         }
         let open = was.open.as_ref();
+        // (Told of as its turn failed, and no turn of it ended since: nothing to say.)
+        if open.is_some_and(|open| open.until.is_none())
+            && request.as_ref().is_some_and(|request| request.last_end.is_none() && request.report().is_none())
+        {
+            self.kept().let_go_of(id).await;
+            return;
+        }
         // (A turn the user had with it is theirs: it's told of only as the request's end.)
         let began = last.as_ref().map(|last| &last.began);
         if let Some(request) = &request {
@@ -1199,16 +1281,27 @@ impl Watcher {
             }
         }
         self.inner.over_since.lock().expect("over since").remove(id);
-        self.inner.held_at.lock().expect("held at").remove(id);
+        let started = now().saturating_sub(self.inner.started.elapsed().as_millis() as u64);
+        let held = self.inner.held_at.lock().expect("held at").remove(id).is_some()
+            || waited.as_ref().is_some_and(|waited| waited.at < started)
+            || open.is_some();
+        let ended = Self::over_at(end, held);
         self.inner.delays.lock().expect("delays").retain(|(session, _), _| session != id);
+        // (Nothing of its starter's stays open after what it did by itself, so no more is promised.)
+        let asked_for = request.as_ref().is_none_or(|request| !request.by_itself);
+        let running = running.filter(|_| asked_for);
         let words = running.as_ref().map(|work| work.words()).unwrap_or_default();
         let report = match &request {
             Some(request) => request
                 .report()
                 .or_else(|| open.and_then(|open| open.at).map(|_| due::NOTHING_MORE.to_owned())),
-            None => last
-                .as_ref()
-                .and_then(|last| turns::final_message(turns::latest_turn(&last.whole))),
+            // (Read, and nothing of it is to be told: the person's own turn since, say.)
+            None if last.is_some() => {
+                self.kept().let_go_of(id).await;
+                let through = last.and_then(|last| last.end);
+                return self.note_told(id, Note { through, ..only(reply) }).await;
+            }
+            None => None,
         };
         let report = match last.as_ref().is_some_and(LastReply::cut_short) {
             true => Some([report.as_deref().unwrap_or_default(), CUT_SHORT].join("\n").trim_start().to_owned()),
@@ -1219,7 +1312,7 @@ impl Watcher {
         let through = last.and_then(|last| last.end);
         let note = Note::told_of(request, open);
         let through = note.through.clone().or(through);
-        self.tell_report(session, starter, line, Note { reply, through, ..note }).await;
+        self.tell_report(session, starter, line, Note { reply, through, ..note }, ended).await;
     }
 
     /// Whether `delay` has put off the finish of `session` for too long. `on`: whether it still does.
@@ -1263,6 +1356,23 @@ impl Watcher {
         last: Option<&LastReply>,
     ) {
         let id = session["id"].as_str().unwrap_or_default();
+        let gate = self.finish_gate(id);
+        {
+            let _one = gate.lock().await;
+            self.failed_now(engine, session, starter, error, last).await;
+        }
+        self.finish_gate_done(id, gate);
+    }
+
+    async fn failed_now(
+        &self,
+        engine: &BotEngine,
+        session: &Value,
+        starter: &str,
+        error: &Value,
+        last: Option<&LastReply>,
+    ) {
+        let id = session["id"].as_str().unwrap_or_default();
         let at = now();
         let reply = last.and_then(|last| last.id.clone());
         let turn = last.and_then(|last| last.turn.clone());
@@ -1271,7 +1381,8 @@ impl Watcher {
             turn,
             ..Note::default()
         };
-        if is_archived(session) || self.stays_stopped(id, last).await {
+        let waits = self.kept().waited(id).await.is_some() || self.kept().session_told(id).await.open.is_some();
+        if is_archived(session) && !waits || self.stays_stopped(id, last).await {
             self.kept().let_go_of(id).await;
             return self.note_told(id, noted(reply, turn)).await;
         }
@@ -1279,7 +1390,13 @@ impl Watcher {
         if last
             .is_some_and(|last| last.began.kind == BeganBy::You)
         {
-            return self.note_told(id, noted(reply, turn)).await;
+            self.note_told(id, noted(reply, turn)).await;
+            // (What was to be told before it still is.)
+            self.settle_in(id, WAKE_LOOK);
+            if self.kept().session_told(id).await.open.is_some() {
+                self.look_at_open(id, WAKE_LOOK);
+            }
+            return;
         }
         // The same failure again, in a turn no one asked for (a timer's), or at the same limit
         // whoever asked (tried again at it, #5748): told once.
@@ -1313,21 +1430,34 @@ impl Watcher {
         // report first.)
         self.finish_earlier_before_failure(engine, session, starter, last)
             .await;
+        // (With what it said before that, as it may never go on. At a limit it goes on by itself.)
+        let was = self.kept().session_told(id).await;
+        let request = match last.filter(|_| resume.is_none()) {
+            Some(last) => {
+                let held = self.kept().waited(id).await.is_some();
+                turns::request_of(engine, id, starter, last, &was, held).await.ok().flatten()
+            }
+            None => None,
+        };
+        let said = request.as_ref().and_then(Request::report);
         let line = self.failure_line_of(engine, session, error, resume.as_ref()).await;
         self.kept().let_go_of(id).await;
-        self.tell(starter, line).await;
+        let ended = last.and_then(|last| last.end.as_ref()).map(|end| end.at);
+        self.tell(starter, lines::said_before(line, said.as_deref()), ended).await;
         if resume.is_some() {
             // Neither a request ID nor a finish time: even a first request stays unanswered.
             return self.note_told(id, Note { failure: Some(failure), ..noted(reply, turn) }).await;
         }
         // (Its failure doesn't answer the request it worked on: once it goes on, whoever set it
         // going, that's finished with its report.)
-        let open = self.open_after_failure(engine, id, starter, last).await;
+        let through = request.as_ref().and_then(|request| request.last_end.clone());
+        let open = request.filter(|request| !request.by_itself).map(|request| request.failed(was.open.as_ref()));
         self.note_told(
             id,
             Note {
                 at: Some(at),
                 failure: Some(failure),
+                through,
                 open,
                 ..noted(reply, turn)
             },
@@ -1345,7 +1475,8 @@ impl Watcher {
     ) -> Option<told::Open> {
         let was = self.kept().session_told(session).await;
         let request = turns::request_of(engine, session, starter, last?, &was, false).await.ok()??;
-        Some(request.failed(was.open.as_ref()))
+        // (What it did by itself is told on its own each time.)
+        (!request.by_itself).then(|| request.failed(was.open.as_ref()))
     }
 
     /// A failed session's line: why, in its engine's words (the event's own, else read from its

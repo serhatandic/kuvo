@@ -22,7 +22,7 @@
 use gpui::{AnyElement, App, ElementId, InteractiveElement, IntoElement, StatefulInteractiveElement as _, ParentElement, RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder as _, px};
 
 use crate::{
-    icon::{Icon, IconName, IconSize},
+    icon::{Icon, IconName, IconSize, Mark},
     row::{CardCorners as _, card_piece},
     theme::{ActiveTheme, StyledType, TypeSize, radius, space},
 };
@@ -33,6 +33,7 @@ use crate::{
 pub struct ListHeader {
     id: ElementId,
     selector: Option<String>,
+    mark: Option<Mark>,
     title: SharedString,
     count: Option<SharedString>,
     meta: Option<SharedString>,
@@ -44,7 +45,7 @@ pub struct ListHeader {
 impl ListHeader {
     /// A header always has its title: a group's rows are drawn under one.
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), selector: None, title: title.into(), count: None, meta: None, end_slot: Vec::new(), ruled: None }
+        Self { id: id.into(), selector: None, mark: None, title: title.into(), count: None, meta: None, end_slot: Vec::new(), ruled: None }
     }
 
     pub fn selector(mut self, selector: impl Into<String>) -> Self {
@@ -56,6 +57,12 @@ impl ListHeader {
     /// them. `first`: nothing of the page's is over it.
     pub fn ruled(mut self, first: bool) -> Self {
         self.ruled = Some(first);
+        self
+    }
+
+    /// Whose its rows all are (a coding agent's mark), once before its title, not on each of them.
+    pub fn mark(mut self, mark: impl Into<Option<Mark>>) -> Self {
+        self.mark = mark.into();
         self
     }
 
@@ -86,6 +93,7 @@ impl RenderOnce for ListHeader {
         let c = &cx.theme().colors;
         let selector = self.selector.unwrap_or_else(|| format!("{}", self.id));
         let count_selector = format!("{selector}-count");
+        let mark_selector = format!("{selector}-mark");
         let meta_selector = format!("{selector}-meta");
         div()
             .id(self.id)
@@ -100,6 +108,7 @@ impl RenderOnce for ListHeader {
                     .flex()
                     .items_center()
                     .gap(space::S2)
+                    .children(self.mark.map(|mark| div().debug_selector(move || mark_selector).flex().flex_none().child(mark.icon_size(IconSize::Nav))))
                     .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(self.title))
                     .children(self.count.map(|count| div().debug_selector(move || count_selector).text_ui(TypeSize::Small).text_color(c.text_muted).child(count)))
                     .child(div().flex_1())

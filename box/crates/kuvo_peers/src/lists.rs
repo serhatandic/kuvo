@@ -1258,7 +1258,7 @@ impl View {
             projects.extend(remote_projects);
         }
         let leads = sub_sessions::Leads::tell(&mut sessions);
-        let mut needs_you: Vec<_> = needs.into_values().collect();
+        let mut needs_you: Vec<_> = needs.into_values().filter(|need| !sessions.get(&need.session).is_some_and(of_group_chat)).collect();
         needs_you.sort_by(|a, b| {
             let at = |id: &str| {
                 sessions
@@ -1467,7 +1467,7 @@ fn unread_row(facts: &Facts) -> kuvo_protocol::session_unread::Row<'_> {
         parent: facts.parent.as_deref(),
         project: (facts.kind == Kind::Project).then(|| facts.project.as_deref().unwrap_or(&facts.directory)),
         computer: facts.computer.as_ref().map(|computer| computer.id.as_str()),
-        unread: facts.unread.as_ref().and_then(Number::as_u64),
+        unread: facts.unread.as_ref().filter(|_| !of_group_chat(facts)).and_then(Number::as_u64),
         archived: facts.archived == Some(true),
         away: facts.away == Some(true) || facts.on.as_ref().is_some_and(|on|
             on.away || !on.actions.contains(&SessionAction::Open)),
@@ -1515,7 +1515,18 @@ fn named_project(directory: &str, mut facts: ProjectFacts) -> ProjectFacts {
 
 /// Whether Chats lists a session: a conversation of no project, on any of your computers.
 fn in_chats(facts: &Facts) -> bool {
-    facts.kind == Kind::Chat && facts.archived != Some(true)
+    facts.kind == Kind::Chat && facts.archived != Some(true) && !of_group_chat(facts)
+}
+
+/// Made to take part in a group chat. It's opened from there, and that chat's row shows what it
+/// needs: only Pinned lists it, where you pinned it.
+fn of_group_chat(facts: &Facts) -> bool {
+    facts.group_chat.is_some()
+}
+
+/// Whether what a session asks shows on the group chat it was made for.
+pub(crate) fn asks_in_group_chat(facts: &Facts) -> bool {
+    of_group_chat(facts) && waits(facts)
 }
 
 /// Whether Pinned lists a session.
@@ -1686,6 +1697,7 @@ fn by_bots(sessions: &BTreeMap<String, Facts>) -> BTreeMap<&str, &Facts> {
             matches!(facts.kind, Kind::Project | Kind::Chat)
                 && facts.pinned != Some(true)
                 && facts.archived != Some(true)
+                && !of_group_chat(facts)
                 && (a_bots(facts) || facts.line.iter().flatten().any(|id| sessions.get(id).is_some_and(a_bots)))
         })
         .map(|(id, facts)| (id.as_str(), facts))
@@ -1758,7 +1770,7 @@ fn list_apart(
         chats.by_bots = counts.remove(&None);
     }
     let mut own: BTreeMap<&str, &Number> = BTreeMap::new();
-    for (_, facts) in sessions.iter().filter(|(id, facts)| facts.kind == Kind::Project && facts.archived != Some(true) && !by_bots.contains_key(id.as_str())) {
+    for (_, facts) in sessions.iter().filter(|(id, facts)| in_projects(facts) && !by_bots.contains_key(id.as_str())) {
         let updated = own.entry(facts.project.as_deref().unwrap_or(&facts.directory)).or_insert(&facts.updated);
         if number(&facts.updated) > number(updated) {
             *updated = &facts.updated;
@@ -1854,7 +1866,7 @@ fn page_beside(
 }
 
 fn in_projects(facts: &Facts) -> bool {
-    facts.kind == Kind::Project && facts.archived != Some(true)
+    facts.kind == Kind::Project && facts.archived != Some(true) && !of_group_chat(facts)
 }
 
 /// A page of a project's `rows`, in the order it shows them.
@@ -1902,7 +1914,7 @@ fn peer_projects(
     let mut totals = BTreeMap::<String, (Option<Number>, usize, usize)>::new();
     for facts in sessions
         .values()
-        .filter(|facts| facts.kind == Kind::Project && facts.archived != Some(true))
+        .filter(|facts| in_projects(facts))
     {
         let Some(project) = &facts.project else {
             continue;

@@ -249,6 +249,103 @@ pub(super) struct Models {
     pub rows: Option<kuvo_agents::account_rows::AccountRows>,
 }
 
+impl Models {
+    /// The accounts and their models, as the picker offers them.
+    async fn offered(&self, read: Vec<kuvo_agents::catalog::CatalogEntry>) -> AgentCatalog {
+        let roster = self.agents.roster();
+        let mut catalog = AgentCatalog {
+            accounts: Vec::new(),
+            models: Vec::new(),
+            unavailable: Vec::new(),
+            generations: BTreeMap::new(),
+        };
+        // (OpenCode's models are the picker's as OpenCode lists them; it's an agent here only
+        // where it never ran, with the one it picks itself.)
+        let rows = read.into_iter();
+        let removed = self.agents.removed().clone();
+        let listed = |row: &kuvo_agents::catalog::CatalogEntry| {
+            row.account.kind.in_accounts()
+                // (OpenCode removed here: said, for its providers' models too.)
+                || removed.has(row.account.kind)
+                || row
+                    .models
+                    .as_ref()
+                    .is_some_and(|models| !models.models.is_empty())
+        };
+        let names = std::cell::OnceCell::new();
+        for row in rows.filter(listed) {
+            let provider = row.account.provider().to_string();
+            let known = row.status.ok();
+            let status = known.as_ref();
+            if row.unavailable || status.is_none() {
+                catalog.unavailable.push(provider.clone());
+            }
+            let named = if let (Some(limits), Some(status), Some(entry)) =
+                (&self.limits, status, roster.find(&row.account.provider()))
+                && let Some(mark) = entry.display_mark(status).await
+            {
+                names.get_or_init(|| limits.account_names()).of(&provider, Some(&mark))
+            } else { None };
+            let (name, plan) = named.unwrap_or_else(|| (row.account.display_name(status), None));
+            let state = row.models.as_ref().and_then(|models| models.state).map(|state| state.code().to_owned());
+            catalog.accounts.push(ModelAccount {
+                provider: provider.clone(),
+                kind: row.account.kind.name().into(),
+                id: row.account.id,
+                short_name: kuvo_agents::accounts::short_account_name(&name).to_owned(),
+                name: name.clone(),
+                label: row.account.label,
+                signed_in_as: status.filter(|status| status.signed_in && !status.unchecked).map(|_| name),
+                plan,
+                installed: status.is_some_and(|status| status.installed),
+                signed_in: status.is_some_and(|status| status.signed_in),
+                complete: row.models.as_ref().is_some_and(|models| models.complete),
+                removed: self.agents.removed().has(row.account.kind),
+                state,
+            });
+            let Some(models) = row.models else { continue };
+            if let Some(generation) = models.generation {
+                catalog.generations.insert(provider.clone(), generation);
+            }
+            catalog
+                .models
+                .extend(models.models.into_iter().map(|model| {
+                    AgentModel {
+                        provider: provider.clone(),
+                        id: model.id,
+                        name: model.name,
+                        aliases: model.aliases,
+                        efforts: model.efforts,
+                        default_effort: model.default_effort,
+                        hidden: model.hidden,
+                        retiring: model.retiring,
+                        provisional: model.provisional,
+                        speeds: model
+                            .speeds
+                            .into_iter()
+                            .map(|speed| ModelSpeed {
+                                id: speed.id,
+                                name: speed.name,
+                                description: speed.description,
+                            })
+                            .collect(),
+                    }
+                }));
+        }
+        let mut counts = HashMap::new();
+        for account in &catalog.accounts {
+            *counts.entry(account.name.clone()).or_insert(0usize) += 1;
+        }
+        for account in &mut catalog.accounts {
+            if counts[&account.name] > 1 {
+                account.name.push_str(&format!(" · {}", account.id));
+                account.short_name = kuvo_agents::accounts::short_account_name(&account.name).to_owned();
+            }
+        }
+        catalog
+    }
+}
+
 impl AgentModelSource for Models {
     fn plan_limit_reset(&self, provider: &str, model: &str, stopped_at: u64, model_scoped: bool) -> Option<u64> {
         self.limits.as_ref()?.plan_limit_reset(provider, model, stopped_at, model_scoped)
@@ -307,99 +404,11 @@ impl AgentModelSource for Models {
     }
 
     fn catalog(&self, refresh: bool) -> CatalogRead<'_, AgentCatalog> {
-        Box::pin(async move {
-            let roster = self.agents.roster();
-            let mut catalog = AgentCatalog {
-                accounts: Vec::new(),
-                models: Vec::new(),
-                unavailable: Vec::new(),
-                generations: BTreeMap::new(),
-            };
-            // (OpenCode's models are the picker's as OpenCode lists them; it's an agent here only
-            // where it never ran, with the one it picks itself.)
-            let rows = roster.catalog(refresh).await.into_iter();
-            let removed = self.agents.removed().clone();
-            let listed = |row: &kuvo_agents::catalog::CatalogEntry| {
-                row.account.kind.in_accounts()
-                    // (OpenCode removed here: said, for its providers' models too.)
-                    || removed.has(row.account.kind)
-                    || row
-                        .models
-                        .as_ref()
-                        .is_some_and(|models| !models.models.is_empty())
-            };
-            let names = std::cell::OnceCell::new();
-            for row in rows.filter(listed) {
-                let provider = row.account.provider().to_string();
-                let known = row.status.ok();
-                let status = known.as_ref();
-                if row.unavailable || status.is_none() {
-                    catalog.unavailable.push(provider.clone());
-                }
-                let named = if let (Some(limits), Some(status), Some(entry)) =
-                    (&self.limits, status, roster.find(&row.account.provider()))
-                    && let Some(mark) = entry.display_mark(status).await
-                {
-                    names.get_or_init(|| limits.account_names()).of(&provider, Some(&mark))
-                } else { None };
-                let (name, plan) = named.unwrap_or_else(|| (row.account.display_name(status), None));
-                let state = row.models.as_ref().and_then(|models| models.state).map(|state| state.code().to_owned());
-                catalog.accounts.push(ModelAccount {
-                    provider: provider.clone(),
-                    kind: row.account.kind.name().into(),
-                    id: row.account.id,
-                    short_name: kuvo_agents::accounts::short_account_name(&name).to_owned(),
-                    name: name.clone(),
-                    label: row.account.label,
-                    signed_in_as: status.filter(|status| status.signed_in && !status.unchecked).map(|_| name),
-                    plan,
-                    installed: status.is_some_and(|status| status.installed),
-                    signed_in: status.is_some_and(|status| status.signed_in),
-                    complete: row.models.as_ref().is_some_and(|models| models.complete),
-                    removed: self.agents.removed().has(row.account.kind),
-                    state,
-                });
-                let Some(models) = row.models else { continue };
-                if let Some(generation) = models.generation {
-                    catalog.generations.insert(provider.clone(), generation);
-                }
-                catalog
-                    .models
-                    .extend(models.models.into_iter().map(|model| {
-                        AgentModel {
-                            provider: provider.clone(),
-                            id: model.id,
-                            name: model.name,
-                            aliases: model.aliases,
-                            efforts: model.efforts,
-                            default_effort: model.default_effort,
-                            hidden: model.hidden,
-                            retiring: model.retiring,
-                            provisional: model.provisional,
-                            speeds: model
-                                .speeds
-                                .into_iter()
-                                .map(|speed| ModelSpeed {
-                                    id: speed.id,
-                                    name: speed.name,
-                                    description: speed.description,
-                                })
-                                .collect(),
-                        }
-                    }));
-            }
-            let mut counts = HashMap::new();
-            for account in &catalog.accounts {
-                *counts.entry(account.name.clone()).or_insert(0usize) += 1;
-            }
-            for account in &mut catalog.accounts {
-                if counts[&account.name] > 1 {
-                    account.name.push_str(&format!(" · {}", account.id));
-                    account.short_name = kuvo_agents::accounts::short_account_name(&account.name).to_owned();
-                }
-            }
-            Ok(catalog)
-        })
+        Box::pin(async move { Ok(self.offered(self.agents.roster().catalog(refresh).await).await) })
+    }
+
+    fn known_catalog(&self) -> CatalogRead<'_, AgentCatalog> {
+        Box::pin(async move { Ok(self.offered(self.agents.roster().known_catalog().await).await) })
     }
 
     fn session_effort<'a>(&'a self, session: &'a str, provider: &'a str, model: &'a str) -> CatalogRead<'a, Option<String>> {

@@ -4042,7 +4042,7 @@
    },
    "plan": false,
    "state": "signedIn",
-   "line": "API key · Work · 2 accounts",
+   "line": "API key · Work · 2 keys",
    "actions": [
     {
      "id": "signInAgain",

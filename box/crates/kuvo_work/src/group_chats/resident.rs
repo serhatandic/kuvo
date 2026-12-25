@@ -100,9 +100,8 @@ pub(super) struct Verified {
     group_chat: GroupChatRef,
     mode: Start,
     parts: Vec<Assignment>,
-    /// What gave the go-ahead for each part, where the work starts by itself.
-    sources: Vec<WorkSource>,
-    /// What the person said or gave in the turn that opened or planned the chat.
+    /// What the person said or gave in the turn that opened or planned the chat, or what the parts
+    /// of a result come from.
     wishes: Vec<Wish>,
     /// What of the chat's the person has taken back since.
     gone: Vec<Wish>,
@@ -167,15 +166,6 @@ impl Host for Native {
             .filter(|v| v.group_chat == *group_chat)
             .flat_map(|v| v.gone.clone())
             .collect()
-    }
-    fn sources(&self, group_chat: &GroupChat, result: &GroupChatResult) -> Vec<WorkSource> {
-        self.proposals
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|v| v.mode == Start::Automatic && v.group_chat == group_chat.group_chat && v.parts == result.assignments)
-            .map(|v| v.sources.clone())
-            .unwrap_or_default()
     }
 }
 
@@ -314,7 +304,13 @@ fn part(group_chat: &GroupChat, task: &Task, conversation: String, reads: bool) 
         task: task.attempt(),
         conversation,
         asked: recorded.wishes.iter().filter(|_| reads)
-            .map(|w| AskedFor { words: w.words.clone(), job: w.from == WishFrom::Job })
+            .filter_map(|w| {
+                let job = w.from == WishFrom::Job;
+                let whose = w.bot.as_ref().filter(|bot| job && **bot != recorded.leader);
+                // (Another member's own job says nothing of this part.)
+                let own = whose.is_some_and(|bot| task.assignment.member == MemberId::Bot(bot.clone()));
+                (whose.is_none() || own).then(|| AskedFor { words: w.words.clone(), job, own, item: w.named_item() })
+            })
             .collect(),
     })
 }
@@ -348,7 +344,6 @@ impl GroupChats {
         let Some(native) = &self.0.native else {
             return Ok(None);
         };
-        let mut sources = vec![];
         let mut wishes = vec![];
         let mut gone = vec![];
         let (mode, parts) = match command {
@@ -374,24 +369,14 @@ impl GroupChats {
                 }
                 gone = self.taken_back(&group_chat).await?;
                 group_chat.forget(&gone);
-                if group_chat.wished().is_some() {
-                    // An older computer can't show what was asked, so there the person says yes.
-                    let old = |a: &Assignment| native.place(&group_chat, &a.member).is_ok_and(|(owner, _)| !self.reads_wishes(&owner));
-                    if f.assignments.iter().any(old) {
-                        return Ok(None);
-                    }
-                    let parts = f.assignments.clone();
-                    let verified = Arc::new(Verified { group_chat: key.clone(), mode: Start::Automatic, parts, sources, wishes, gone });
-                    native.proposals.lock().unwrap().push(verified.clone());
-                    return Ok(Some(Guard(native.clone(), verified)));
+                let Some(behind) = self.behind(native, &group_chat, &f.assignments).await? else { return Ok(None) };
+                // An older computer can't show what was asked, so there the person says yes.
+                let old = |a: &Assignment| native.place(&group_chat, &a.member).is_ok_and(|(owner, _)| !self.reads_all(&owner, &group_chat.leader, &behind));
+                if f.assignments.iter().any(old) {
+                    return Ok(None);
                 }
-                for a in &f.assignments {
-                    let Some(source) = native.work.group_chat_work_source(&group_chat.leader, a).await else {
-                        return Ok(None);
-                    };
-                    sources.push(source);
-                }
-                (Start::Automatic, f.assignments.clone())
+                wishes = behind;
+                (Start::Automatic, f.assignments.iter().map(|a| Assignment { from: None, ..a.clone() }).collect())
             }
             Command::Client {
                 command: ClientCommand::Answer(c),
@@ -427,13 +412,6 @@ impl GroupChats {
                 if task.status != TaskStatus::Pending || task.assignment.member == *to || group_chat.member(to).is_none() {
                     return Ok(None);
                 }
-                // A session the leader started itself for just that may do it, and no other.
-                let source = group_chat.task(&task.id).and_then(|(recorded, _)| recorded.allowed.get(work::covered(recorded, &task)?));
-                if matches!(source, Some(WorkSource::SessionLineage(_)))
-                    && *to != group_chat.leader_id()
-                {
-                    return Err(GroupChatError::Refused("This work could start only because you had given that session just this. Do it yourself, or drop it and ask the person.".into()));
-                }
                 // As it'll be: whoever takes it over says whether it does before the other loses it.
                 task.given.push(Given { member: std::mem::replace(&mut task.assignment.member, to.clone()), why: Why::Chosen });
                 Box::pin(self.verify_task(&group_chat, &task, operation)).await.map_err(|error| match error {
@@ -450,7 +428,6 @@ impl GroupChats {
             group_chat: key.clone(),
             mode,
             parts,
-            sources,
             wishes,
             gone,
         });
@@ -458,12 +435,29 @@ impl GroupChats {
         Ok(Some(Guard(native.clone(), verified)))
     }
 
+    /// What the parts of a finish come from: what the leader says of each, as Kuvo itself has it, or
+    /// what the person asked for where it says nothing. None: they have to say yes first. Refused:
+    /// what it says isn't so.
+    async fn behind(&self, native: &Native, group_chat: &GroupChat, parts: &[Assignment]) -> Reply<Option<Vec<Wish>>> {
+        let mut behind = vec![];
+        for part in parts {
+            let from = match &part.from {
+                None => group_chat.wished(),
+                Some(PartFrom::Request) => group_chat.asked_before(),
+                Some(from) => Some(vec![native.work.group_chat_part_from(&group_chat.leader, part, from).await?]),
+            };
+            let Some(from) = from else { return Ok(None) };
+            wishes::together(&mut behind, from);
+        }
+        Ok(wishes::fits(&behind).then_some(behind))
+    }
+
     /// The part as `owner` gets it. Where nobody but the leader said it may start, whoever gets it
     /// has to be able to hold it against what was asked.
     fn part(&self, group_chat: &GroupChat, task: &Task, owner: &str, conversation: String) -> Reply<GroupChatAssignment> {
-        let reads = self.reads_wishes(owner);
         let at = group_chat.results.iter().position(|r| r.tasks.iter().any(|t| t.id == task.id)).ok_or(GroupChatError::Missing)?;
         let recorded = &group_chat.results[at];
+        let reads = self.reads_all(owner, &recorded.leader, &recorded.wishes);
         let by_itself = group_chat.mode(at) == Start::Automatic && recorded.allowed.is_empty() && !recorded.wishes.is_empty();
         let computer = || group_chat.member(&task.assignment.member).and_then(|m| m.computer_name.clone()).unwrap_or_else(|| "Its computer".into());
         rules::require(reads || !by_itself, &format!("{} has an older Kuvo, which can’t take this work before it’s updated.", computer()))?;
