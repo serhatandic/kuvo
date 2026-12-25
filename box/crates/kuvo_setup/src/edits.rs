@@ -956,7 +956,7 @@ pub(crate) fn apply(
         .expect("saved outcome");
     outcome.offline_edit = Some(json!({"digest": digest, "decision": result}));
     outcome.mutation_digest = None;
-    next.check_capacity()?;
+    next.check_capacity(link.room())?;
     Ok((Some(next), result))
 }
 

@@ -404,7 +404,9 @@ copy on, and no clock decides anything.
   the origin wrote it. `s` signs `"kuvo-link doc v1\0"` followed by those bytes. Boxes keep and
   forward the bytes unchanged. `n` goes up by one with each change (from 1 to 2^53−1). A document is
   at most 512 KiB plus up to 4.25 MiB for the Marketplace installation value alone in a
-  `setup-shared` replica or snapshot, or a `setup-checkpoint` manifest. A checkpoint never omits the
+  `setup-shared` replica or snapshot, or a `setup-checkpoint` manifest. Boxes read up to 2 MiB in
+  place of the 512 KiB (released betas don't), so a later version can write larger ones; one that
+  takes over a setup larger than it would make goes on writing it. A checkpoint never omits the
   library: released versions take that as an empty one. Where skills are over the previous limits
   (100 files and 64 KiB each), it has the same revision without them, named in `skillsLeftOut`. See
   [Marketplace sharing](../docs/architecture/skills.md#sharing-installed-skills). Vectors: `vectors/docs.json`.
@@ -417,9 +419,9 @@ copy on, and no clock decides anything.
   `leadership`. A member takes `peers` only from its setup's main, and never at a lower
   epoch.
 - **Exchange** (`docs` mail): a box sends `{give}`, or a big document in parts (40,000 characters
-  each). It also sends a digest, `{have: [[origin, kind, n, h]]}`, when it connects to the relay and
-  every ten minutes. A box that gets a digest answers with what the sender lacks, and with its own
-  digest when the sender has something newer. A document a box takes goes on to the other peers
+  each; unfinished ones take at most 32 MB per sender). It also sends a digest, `{have: [[origin,
+  kind, n, h]]}`, when it connects to the relay and every ten minutes. A box that gets a digest
+  answers with what the sender lacks, and with its own digest when the sender has something newer. A document a box takes goes on to the other peers
   that would take it, never back to where it came from.
 - **After reconnecting**, a member asks the main (`phoneSync`) for its signed `peers`, `phones` and
   shared values, and closes revoked devices' sessions as removals arrive.
