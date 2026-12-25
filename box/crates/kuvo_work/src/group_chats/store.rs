@@ -1,9 +1,7 @@
 //! One sealed snapshot per group chat and one sealed receipt per peer delivery.
-//! The version before kept both under other names. Those files are read and never
-//! written, so going back to it finds its own chats as it left them.
 //! The actor serializes changes. The disk lock also fences an overlapping
 //! resident during restart, including the version check before replacement.
-use super::{GroupChatMail, MailKind, PeerJournal, earlier, service, Reply, GroupChat, GroupChatError, GroupChatId, GroupChatStore};
+use super::{GroupChatMail, MailKind, PeerJournal, Reply, GroupChat, GroupChatError, GroupChatId, GroupChatStore};
 use kuvo_store::{files, locks::LineLock};
 use serde::{Deserialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -14,7 +12,6 @@ use std::{
 };
 
 const VERSION: u64 = 2;
-const EARLIER: u64 = 1;
 const PEER: &str = "peer-v2";
 /// Journals of mail about files. A Kuvo from before them can't read those, and opens no group chat
 /// over one it can't read, so they're where it doesn't look.
@@ -43,20 +40,8 @@ impl Store {
         Ok(self.folder(id.as_str())?.join("group_chat-v2.json"))
     }
 
-    fn earlier_path(&self, id: &GroupChatId) -> Reply<PathBuf> {
-        Ok(self.folder(id.as_str())?.join("group_chat.json"))
-    }
-
-    fn current(&self, id: &GroupChatId) -> Reply<Option<(GroupChat, PathBuf)>> {
-        let path = self.group_chat_path(id)?;
-        if let Some(record) = read(&path, VERSION)? {
-            return Ok(Some((record, path)));
-        }
-        let path = self.earlier_path(id)?;
-        let Some(bytes) = checked(&path, EARLIER)? else {
-            return Ok(None);
-        };
-        Ok(Some((earlier::read(&bytes)?, path)))
+    fn current(&self, id: &GroupChatId) -> Reply<Option<GroupChat>> {
+        read(&self.group_chat_path(id)?, VERSION)
     }
 
     // Peer keys and remote delivery IDs never become path components.
@@ -71,50 +56,7 @@ impl Store {
                 return Ok(Some(saved));
             }
         }
-        earlier_journal(&self.folder("peer")?.join(journal_name(journal)?))
-    }
-
-    /// COMPAT(2027-03-11): Writes the chats and deliveries that are only in the version before's files as this one
-    /// keeps them, so nothing has to read those any more; they stay as they are. One that can't be
-    /// written is still read from there, and written at the next start.
-    /// Goes, with what reads them, once every computer that ran a beta has started this.
-    pub fn rewrite_earlier(&self) -> Reply<()> {
-        let mut done = Ok(());
-        for id in self.list()? {
-            done = done.and(self.rewrite_group_chat(&id));
-        }
-        for name in files::list_checked(&self.folder("peer")?)? {
-            if !files::is_write_draft(&name) && name.to_string_lossy().ends_with(".json") {
-                done = done.and(self.rewrite_journal(Path::new(&name)));
-            }
-        }
-        done
-    }
-
-    fn rewrite_group_chat(&self, id: &GroupChatId) -> Reply<()> {
-        let path = self.group_chat_path(id)?;
-        if present(&path)? {
-            return Ok(());
-        }
-        let _guard = lock(&path)?;
-        if present(&path)? {
-            return Ok(());
-        }
-        Ok(files::write_new(&path, &serde_json::to_vec(&self.load(id)?)?)?)
-    }
-
-    fn rewrite_journal(&self, name: &Path) -> Reply<()> {
-        let kept = || Reply::Ok(present(&self.folder(PEER)?.join(name))? || present(&self.folder(PEER_FILES)?.join(name))?);
-        if kept()? {
-            return Ok(());
-        }
-        let journal = earlier_journal(&self.folder("peer")?.join(name))?.ok_or(GroupChatError::Missing)?;
-        let path = self.journal_path(&journal)?;
-        let _guard = lock(&path)?;
-        if kept()? {
-            return Ok(());
-        }
-        Ok(files::write_new(&path, &serde_json::to_vec(&journal)?)?)
+        Ok(None)
     }
 }
 
@@ -137,20 +79,6 @@ fn without_lead(mail: &GroupChatMail) -> GroupChatMail {
 fn journal_name(journal: &PeerJournal) -> Reply<String> {
     let key = serde_json::to_vec(&(&journal.peer, journal.direction, &journal.mail.delivery))?;
     Ok(format!("{}.json", hex::encode(Sha256::digest(key))))
-}
-
-/// Both computers read the same mail into the same bytes, so the digest is
-/// made again from those. An unanswered delivery then still matches itself.
-fn earlier_journal(path: &Path) -> Reply<Option<PeerJournal>> {
-    let Some(bytes) = checked(path, EARLIER)? else {
-        return Ok(None);
-    };
-    let mut value: serde_json::Value = serde_json::from_slice(&bytes)?;
-    value["kuvo"] = VERSION.into();
-    earlier::mail(&mut value["mail"]);
-    let mut journal: PeerJournal = serde_json::from_value(value)?;
-    journal.digest = service::digest(&journal.mail)?;
-    Ok(Some(journal))
 }
 
 fn directory(path: &Path) -> io::Result<()> {
@@ -226,7 +154,7 @@ impl GroupChatStore for Store {
             };
             // A crash during first publication can leave a directory with
             // only drafts. Load checks the version of every published ID.
-            if present(&self.group_chat_path(&id)?)? || present(&self.earlier_path(&id)?)? {
+            if present(&self.group_chat_path(&id)?)? {
                 ids.push(id);
             }
         }
@@ -235,13 +163,13 @@ impl GroupChatStore for Store {
     }
 
     fn load(&self, id: &GroupChatId) -> Reply<GroupChat> {
-        let (record, path) = self.current(id)?.ok_or(GroupChatError::Missing)?;
+        let record = self.current(id)?.ok_or(GroupChatError::Missing)?;
         if &record.group_chat.id != id {
             return Err(GroupChatError::Conflict);
         }
         // A crash after rename can leave the new name visible before its
         // directory barrier. Seal before the actor can replay any effects.
-        files::seal_file(&path)?;
+        files::seal_file(&self.group_chat_path(id)?)?;
         Ok(record)
     }
 
@@ -249,7 +177,7 @@ impl GroupChatStore for Store {
         check(group_chat.kuvo.into(), VERSION)?;
         let path = self.group_chat_path(&group_chat.group_chat.id)?;
         let _guard = lock(&path)?;
-        let Some((current, saved)) = self.current(&group_chat.group_chat.id)? else {
+        let Some(current) = self.current(&group_chat.group_chat.id)? else {
             if previous_revision.is_some() {
                 return Err(GroupChatError::Missing);
             }
@@ -258,7 +186,7 @@ impl GroupChatStore for Store {
         // A previous publication may have reached rename but failed the
         // directory barrier. Only an identical retry can seal it in place.
         if current == *group_chat {
-            return Ok(files::seal_file(&saved)?);
+            return Ok(files::seal_file(&path)?);
         }
         if current.group_chat != group_chat.group_chat
             || Some(current.revision) != previous_revision
@@ -272,7 +200,7 @@ impl GroupChatStore for Store {
     fn journals(&self) -> Reply<Vec<PeerJournal>> {
         let mut journals = vec![];
         let mut seen = std::collections::HashSet::new();
-        for (folder, current) in [(PEER, true), (PEER_FILES, true), ("peer", false)] {
+        for folder in [PEER, PEER_FILES] {
             let folder = self.folder(folder)?;
             let mut names = files::list_checked(&folder)?;
             names.sort();
@@ -284,12 +212,7 @@ impl GroupChatStore for Store {
                     continue;
                 }
                 let path = folder.join(&name);
-                let journal = if current {
-                    read(&path, VERSION)?
-                } else {
-                    earlier_journal(&path)?
-                }
-                .ok_or(GroupChatError::Missing)?;
+                let journal: PeerJournal = read(&path, VERSION)?.ok_or(GroupChatError::Missing)?;
                 if *journal_name(&journal)? != *name {
                     return Err(GroupChatError::Conflict);
                 }

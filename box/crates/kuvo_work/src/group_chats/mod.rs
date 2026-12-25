@@ -172,7 +172,6 @@ pub trait GroupChatService: Send + Sync {
 pub mod discussion;
 mod asks;
 pub use asks::{OpenAsk, OpenAsks};
-mod earlier;
 pub(crate) mod files;
 pub mod result;
 pub mod rules;

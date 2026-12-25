@@ -25,9 +25,6 @@ pub fn open<'a>(
 ) -> Pending<'a, Arc<dyn GroupChatService>> {
     Box::pin(async move {
         let store = Arc::new(store::Store::new(home));
-        if let Err(error) = store.rewrite_earlier() {
-            eprintln!("Some group chats stay in their earlier form until the next start: {error}");
-        }
         let host = Arc::new(Native {
             home: home.to_owned(),
             reader: peers.reader(),

@@ -456,9 +456,9 @@ test("the current TypeScript beta's durable records survive opening at layout 23
       write(path.join(home, "run/proposals", file), JSON.stringify(record, null, 2), { mode: 0o600 });
       return record;
     });
-    write(path.join(home, "group_chats/group_chat_wait/group_chat.json"),
+    write(path.join(home, "group_chats/group_chat_wait/group_chat-v2.json"),
       readFileSync(new URL("../../box/crates/kuvo_work/tests/group_chats/waiting.json", import.meta.url)));
-    write(path.join(home, "group_chats/peer/future.json"), JSON.stringify({ kuvo: 2, future: "delivery" }));
+    write(path.join(home, "group_chats/peer-v2/future.json"), JSON.stringify({ kuvo: 3, future: "delivery" }));
     write(path.join(home, "run/pages.json"), JSON.stringify([{ url: "https://example.invalid/", verifiedAddress: true }]));
     write(path.join(home, "run/deleted-downloads-v1.json"), JSON.stringify([{
       id: "sample", original: "sample.txt", until: 4102444800000, signature: "unverified",
