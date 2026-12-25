@@ -479,11 +479,11 @@
     },
     "GET kuvo/help": {
       "area": "box",
-      "description": "The Help menu's links and What's New, as this computer's release has them."
+      "description": "The Help menu's links and what's new in each version, newest first. ?app= is the asking app's version. had is the version this computer had, where more than one came since. behind says which computers don't have this version yet. due is there while it's to be told by itself: page where things moved, else a note."
     },
     "POST kuvo/help/seen": {
       "area": "box",
-      "description": "What's New was shown for this version: it doesn't show again by itself."
+      "description": "Claim what's due for this version (?app= as above): only the first to ask gets due back, and it isn't due again."
     },
     "GET kuvo/attention": {
       "area": "box",

@@ -16,7 +16,6 @@ pub const SETUP_INSTRUCTIONS: &str = "instructions";
 pub const SETUP_QUEUE_USE: &str = "queueUse";
 pub(super) const SESSIONS_STARTING: &str = "sessions.starting";
 pub const SETUP_SUBAGENTS: &str = "subagents";
-pub const SETUP_WHATS_NEW: &str = "help.setup-seen";
 pub const SETUP_USAGE_NOTICES: &str = "usage.shared-notices";
 pub const SETUP_PRIMARY_BOT: &str = "primaryBot";
 pub const SETUP_CHOICES: &str = "setup.choices";
@@ -24,7 +23,7 @@ pub const SETUP_CHOICES: &str = "setup.choices";
 pub const SETUP_START: &str = "setup.start-mode";
 /// As the main computer it takes each change another computer sends once, in the order made.
 pub const SETUP_CHANGES_ONCE: &str = "setup.changes-once";
-const SETUP_VALUES: [&str; 10] = [SETUP_CHANGES_ONCE, SETUP_CHOICES, SETUP_START, SETUP_USAGE_NOTICES, SETUP_ANALYTICS, SETUP_INSTRUCTIONS, SETUP_QUEUE_USE, SETUP_WHATS_NEW, SETUP_SUBAGENTS, SETUP_PRIMARY_BOT];
+const SETUP_VALUES: [&str; 9] = [SETUP_CHANGES_ONCE, SETUP_CHOICES, SETUP_START, SETUP_USAGE_NOTICES, SETUP_ANALYTICS, SETUP_INSTRUCTIONS, SETUP_QUEUE_USE, SETUP_SUBAGENTS, SETUP_PRIMARY_BOT];
 /// What this computer's `kuvo/info` serves but doesn't tell the others: no computer or app has
 /// ever read it of another. Releases up to 0.8.0-beta.60 read only 300 names of a computer's list
 /// and take a longer one as cut (#5590): without these, a box's list fits. (`vault.system-key`,
