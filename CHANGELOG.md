@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- An agent’s answer that’s very long (over 256 KB) no longer keeps a group chat from opening: the chat shows its beginning, and all of it comes with it as a file.
 - A long group chat opens at its latest messages, and earlier ones load as you scroll back. Following one on another computer sends only what changed.
 - When a group chat on another computer doesn’t open, it says why: that computer isn’t connected, didn’t answer or couldn’t open it.
 - A group chat with thousands of messages opens on your other computers too. It said its computer couldn’t be reached. Following one there also takes far less data.

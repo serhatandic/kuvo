@@ -399,7 +399,7 @@ impl Work {
             member,
             prompt,
             grant,
-            work_source: None,
+            work_source: None, whole: None,
             tool,
         })
     }

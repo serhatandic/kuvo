@@ -161,6 +161,7 @@ impl GroupChats {
         command: ClientCommand,
         files: Vec<SharedFile>,
     ) -> Reply<ClientReceipt> {
+        files::short_enough(&command)?;
         let (host, op, existing) = target(&command)?;
         operation(op)?;
         if host != self.here() {
@@ -250,6 +251,8 @@ impl GroupChats {
                 // The actor checks the current key *after* looking for an exact retry.
             }
         }
+        let mut call = call;
+        self.fit(&mut call).await?;
         match self.submit(group_chat, Command::Tool(call)).await? {
             Outcome::Receipt(Response::Tool(receipt)) => Ok(receipt),
             _ => Err(GroupChatError::Conflict),
@@ -540,7 +543,7 @@ pub(super) fn prompt_page(group_chat: &GroupChat, grant: &Grant) -> ReadPage {
         } else {
             vec![]
         },
-        messages: rows.iter().map(|m| Message { turn: None, ..m.clone() }).collect(),
+        messages: rows.iter().map(|m| Message { turn: None, text: files::words(&m.text), ..m.clone() }).collect(),
         through,
         more: through < grant.through,
         result: group_chat.result().cloned(),
@@ -557,6 +560,7 @@ impl GroupChatService for GroupChats {
                 ClientCommand::Send(send) => send.files.take().into_iter().flatten().map(files::Given::from).collect(),
                 _ => vec![],
             };
+            files::short_enough(&command)?;
             let (host, op, group_chat) = target(&command)?;
             operation(op)?;
             let (host, op) = (host.to_owned(), op.to_owned());

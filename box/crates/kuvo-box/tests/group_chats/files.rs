@@ -281,6 +281,56 @@ async fn a_message_whose_file_cant_go_isnt_sent() {
     .unwrap();
 }
 
+// An agent's answer is never refused for its length: everyone reads its beginning and has all of it.
+#[tokio::test]
+async fn a_long_answer_is_cut_and_comes_whole_as_a_file_and_a_long_message_isnt_sent() {
+    timeout(LIMIT, async {
+        let (mut a, mut b, relay) = machines().await;
+        let r = chat(&mut a).await;
+        a.send(&r, "What did you find?", json!([{"session":BUILD},{"session":NEON}])).await;
+        a.call(LEAD, "group_chat_pass", json!({})).await;
+        let answer = "“Found” a line.\n".repeat(20_000);
+        a.take(BUILD).await;
+        a.call(BUILD, "group_chat_say", json!({"text":answer})).await;
+        // One on another computer reads all of it, and its own long answer arrives the same way.
+        b.take(NEON).await;
+        // (So long a message is a page of its own.)
+        let (mut said, mut after, mut more) = (vec![], 0, true);
+        while more {
+            let read = b.call(NEON, "group_chat_read", json!({"groupChat":r,"after":after})).await;
+            let ToolOutcome::Read { page } = read.outcome else { panic!() };
+            assert!(page.through > after);
+            (after, more) = (page.through, page.more);
+            said.extend(page.messages.into_iter().flat_map(|m| m.attachments));
+        }
+        assert_eq!(said.len(), 1, "{said:?}");
+        b.has(NEON, &said[0], "Whole answer.md", answer.as_bytes());
+        b.call(NEON, "group_chat_say", json!({"text":answer.replace("Found", "Lost")})).await;
+        for (machine, whole) in [(&a, "the file below."), (&b, "“Whole answer.md” on Studio.")] {
+            let (mut shown, mut after, mut more) = (vec![], 0, true);
+            while more {
+                let page = machine.group_chats.detail(r.clone(), after.into()).await.unwrap().borrow().page.clone().unwrap();
+                (after, more) = (page.through.as_u64().unwrap(), page.more);
+                shown.extend(page.messages.into_iter().filter(|m| m.files.is_some()));
+            }
+            assert_eq!(shown.len(), 2);
+            for shown in shown {
+                assert!(serde_json::to_vec(&shown.text).unwrap().len() <= 256 * 1024);
+                assert!(shown.text.ends_with(&format!("line.\n\nThis is only the beginning. The whole answer is in {whole}")), "{}", shown.text.lines().last().unwrap());
+            }
+        }
+        let before = a.saved(&r).messages.len();
+        for machine in [&a, &b] {
+            let said = machine.attach(&r, &answer, json!([]), &[], 400).await;
+            assert_eq!(said["message"], "This message is too long for a group chat. Attach it as a file.");
+        }
+        assert_eq!(a.saved(&r).messages.len(), before);
+        relay.abort();
+    })
+    .await
+    .unwrap();
+}
+
 // Nothing is lost with an older Kuvo: it reads where the file is, and you hear that it can't open it.
 #[tokio::test]
 async fn an_older_kuvo_gets_the_message_and_where_its_file_is() {
