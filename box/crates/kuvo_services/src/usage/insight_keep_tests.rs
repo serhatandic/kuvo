@@ -695,6 +695,18 @@ fn the_file_is_compacted_only_when_enough_of_a_big_enough_file_is_free() {
     again.keep(floor);
     let (_, pages) = file(&again);
     assert!(!pages.incremental && pages.free * 10 > pages.count * 3, "{pages:?}");
+    // One already in steps, whose rebuild after its slimming was cut short every time, goes on
+    // handing its space back.
+    let stuck = fixture_with_old(3000);
+    let db = stuck.db();
+    set(&db, SLIMMED, &Value::Null).unwrap();
+    db.execute("DELETE FROM state WHERE key=?", [SLIM_REBUILT]).unwrap();
+    set(&db, SLIM_REBUILD_TRIES, &json!(MOST_TRIES)).unwrap();
+    drop(db);
+    let (size, _) = file(&stuck);
+    stuck.keep(floor);
+    let (kept, pages) = file(&stuck);
+    assert!(pages.incremental && pages.free == 0 && kept < size * 2 / 3, "{size} → {kept} {pages:?}");
     // A new index hands pages back in steps from the start: it never needs the rebuild.
     let (_, pages) = file(&fixture_with_old(0));
     assert!(pages.incremental, "{pages:?}");
@@ -872,6 +884,57 @@ fn a_move_killed_at_any_point_loses_nothing_and_is_finished_by_the_next_start() 
     }
 }
 
+/// Stopped in the middle of every copy, a box makes it again at its next starts, then once a day.
+#[test]
+fn a_move_cut_short_every_time_is_made_once_a_day() {
+    let fixture = fixture();
+    old_usage(&fixture, 200, 30);
+    make_older(&fixture);
+    let home = &fixture.service.home;
+    let tried = |at: i64| set(&fixture.db(), MOVE_TRIES, &json!([MOST_TRIES, at])).unwrap();
+    tried(fixture.now - DAY / 2);
+    fixture.keep(Bounds::default());
+    assert!(index_path(home).ends_with(OLDER_INDEX));
+    tried(fixture.now - DAY);
+    fixture.keep(Bounds::default());
+    assert!(index_path(home).ends_with(INDEX));
+}
+
+/// A file read while the database is being gone through for longer than SQLite waits: it's
+/// counted once that's done.
+#[tokio::test]
+async fn a_log_that_grew_while_the_database_is_rebuilt_is_counted_after_it() {
+    let fixture = std::sync::Arc::new(fixture());
+    let logs = fixture.service.home.join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let root = native_index::Root::fixture(logs, crate::usage::native_logs::Kind::Claude, "claude-code");
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().to_owned();
+    let setup = kuvo_setup::SetupRuntime::prepare(&home, "Fixture".into(), false, None)
+        .await
+        .unwrap()
+        .start(None)
+        .unwrap();
+    let limits = crate::usage::limits::Service::new(
+        home.clone(),
+        crate::usage::settings::Service::new(home.clone(), setup.handle()),
+        Default::default(),
+        "Fixture".into(),
+        "fixture".into(),
+    );
+    let gate = fixture.service.hold();
+    let db = fixture.db();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let counted = {
+        let fixture = fixture.clone();
+        std::thread::spawn(move || fixture.service.fold_native_files(&root, vec![], &limits, fixture.now).map(|_| ()).map_err(|e| e.to_string()))
+    };
+    std::thread::sleep(kuvo_store::sqlite::INSIGHTS_BUSY + Duration::from_secs(1));
+    db.execute_batch("COMMIT").unwrap();
+    drop(gate);
+    assert_eq!(counted.join().unwrap(), Ok(()));
+}
+
 /// Every record's body as it was written, by key, written back whole (as before #5574), with the
 /// slimming not yet begun.
 fn make_whole(fixture: &Fixture) -> BTreeMap<String, String> {
@@ -1029,6 +1092,25 @@ fn the_older_index_is_moved_to_its_new_path_once_the_release_is_confirmed_and_a_
     assert_eq!(fixture.views(), before_written);
 }
 
+/// Whether a view reads the same once its records older than 40 days are folded: a sum of costs
+/// may differ in its last decimal (it's added up in another order), and a conversation's list of
+/// calls stops there and says so (`OLDER_CALLS`).
+fn reads_the_same(before: &Value, after: &Value) -> bool {
+    match (before, after) {
+        (Value::Object(b), Value::Object(a)) if a.get("older").is_some_and(|older| older == rollup::OLDER_CALLS) => {
+            b.iter().all(|(key, value)| ["calls", "older"].contains(&key.as_str()) || a.get(key).is_some_and(|after| reads_the_same(value, after)))
+        }
+        (Value::Object(b), Value::Object(a)) => {
+            b.len() == a.len() && b.iter().all(|(key, value)| a.get(key).is_some_and(|after| reads_the_same(value, after)))
+        }
+        (Value::Array(b), Value::Array(a)) => b.len() == a.len() && b.iter().zip(a).all(|(b, a)| reads_the_same(b, a)),
+        (Value::Number(b), Value::Number(a)) if b.is_f64() || a.is_f64() => {
+            (b.as_f64().unwrap() - a.as_f64().unwrap()).abs() < 2e-6
+        }
+        _ => before == after,
+    }
+}
+
 /// The Mini's own index, copied (never the original), as #5574 slims it: every view and route,
 /// across periods, zones, filters and its busiest conversations, answers the same before and
 /// after, and every record's body reads as it was written. `INSIGHTS_SLIM_TEST_COPY` names a
@@ -1106,16 +1188,12 @@ fn a_real_index_reads_the_same_once_slimmed() {
         views["history"] = json!(format!("{:?}", crate::usage::history::own(&db, now, &BTreeMap::new()).unwrap()));
         views
     };
+    // Each record's body, and when it was: what a pass folds is no record any more.
     let every_body = || {
         let db = service.open().unwrap();
-        let mut query = db.prepare(&format!("SELECT key,{} FROM event ORDER BY key", body_columns("event"))).unwrap();
-        let mut digest = Sha256::new();
-        let mut rows = query.query([]).unwrap();
-        while let Some(row) = rows.next().unwrap() {
-            digest.update(row.get::<_, String>(0).unwrap());
-            digest.update(body_of(row, 1).unwrap());
-        }
-        hex::encode(digest.finalize())
+        let mut query = db.prepare(&format!("SELECT key,at,{} FROM event", body_columns("event"))).unwrap();
+        let rows = query.query_map([], |row| Ok((row.get::<_, String>(0)?, (row.get::<_, i64>(1)?, Sha256::digest(body_of(row, 2).unwrap()).to_vec())))).unwrap();
+        rows.collect::<rusqlite::Result<BTreeMap<_, _>>>().unwrap()
     };
     let measure = |label: &str| {
         let db = service.open().unwrap();
@@ -1146,7 +1224,12 @@ fn a_real_index_reads_the_same_once_slimmed() {
         steps += 1;
         match step {
             Step::Done => break,
-            Step::Rebuild => pass.may_rebuild = true,
+            Step::Rebuild => {
+                let at = std::time::Instant::now();
+                read_through(&index_path(&home));
+                eprintln!("read through in {:?}", at.elapsed());
+                pass.may_rebuild = true;
+            }
             Step::Worked => {}
         }
     }
@@ -1156,8 +1239,13 @@ fn a_real_index_reads_the_same_once_slimmed() {
     if let Ok(out) = std::env::var("INSIGHTS_SLIM_TEST_VIEWS") {
         std::fs::write(format!("{out}/after.json"), serde_json::to_vec_pretty(&after).unwrap()).unwrap();
     }
-    assert_eq!(every_body(), written);
-    assert!(after == before, "a view reads differently");
+    let left = every_body();
+    assert!(left.iter().all(|(key, body)| written.get(key) == Some(body)), "a record reads differently");
+    let recent = Timestamp::now().as_millisecond() - 40 * DAY;
+    assert!(written.iter().all(|(key, (at, _))| *at < recent || left.contains_key(key)), "a recent record is gone");
+    drop((left, written));
+    let differ: Vec<_> = before.as_object().unwrap().iter().filter(|(name, view)| !reads_the_same(view, &after[name.as_str()])).map(|(name, _)| name).collect();
+    assert!(differ.is_empty(), "{} views read differently: {differ:?}", differ.len());
     eprintln!("{} views and routes read the same", before.as_object().unwrap().len());
 }
 

@@ -92,7 +92,12 @@ const REBUILT: &str = "keep-rebuilt";
 /// How often a rebuild was begun without finishing: the box can be stopped in the middle of one,
 /// and does it again, but not for ever.
 const REBUILD_TRIES: &str = "keep-rebuild-tries";
+/// The same for the rebuild once its bodies are slimmed.
+const SLIM_REBUILD_TRIES: &str = "keep-slim-rebuild-tries";
 const MOST_TRIES: i64 = 3;
+/// How often the move was begun, and when last: once cut short `MOST_TRIES` times, it's done again
+/// once a day, not at every start.
+const MOVE_TRIES: &str = "keep-move-tries";
 
 /// The file's pages, as SQLite counts them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,7 +151,7 @@ impl Service {
         // index in use, and what it kept there was gone once a later release came back to the
         // moved one.)
         if older && step == Step::Done && !self.on_trial() {
-            return self.move_index(db, pass);
+            return self.move_index(db, now, pass);
         }
         Ok(step)
     }
@@ -232,24 +237,29 @@ impl Service {
                 pass.compacting = false;
                 return Ok(Step::Done);
             }
-            let tries = get(&db, REBUILD_TRIES)?.and_then(|n| n.as_i64()).unwrap_or(0);
+            let counter = if slimmed { SLIM_REBUILD_TRIES } else { REBUILD_TRIES };
+            let tries = tries(&db, counter)?;
             if tries >= MOST_TRIES {
                 eprintln!("Insights' usage database isn't compacted: it was cut short {tries} times.");
                 pass.compacting = false;
                 return Ok(Step::Done);
             }
-            set(&db, REBUILD_TRIES, &json!(tries + 1))?;
+            set(&db, counter, &json!(tries + 1))?;
             pass.may_rebuild = false;
             eprintln!("Compacting Insights' usage database ({} MB).", pages.bytes() >> 20);
             rollup::kill_point("rebuilding");
             let started = std::time::Instant::now();
-            db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; VACUUM;")?;
+            if let Err(error) = db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; VACUUM;") {
+                // (It wasn't cut short: it said why it couldn't.)
+                set(&db, counter, &json!(tries))?;
+                return Err(error.into());
+            }
             rollup::kill_point("rebuilt");
             set(&db, REBUILT, &json!(now))?;
             if !older {
                 set(&db, SLIM_REBUILT, &json!(now))?;
             }
-            set(&db, REBUILD_TRIES, &Value::Null)?;
+            set(&db, counter, &Value::Null)?;
             eprintln!(
                 "Compacted Insights' usage database to {} MB in {:.1} s.",
                 Pages::read(&db)?.bytes() >> 20,
@@ -265,7 +275,12 @@ impl Service {
     /// so nothing is written to the older index that the copy lacks; it needs room for a copy. One
     /// cut short leaves the older index as the one in use, and is made again.
     /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
-    fn move_index(&self, db: Connection, pass: &mut Pass) -> Result<Step> {
+    fn move_index(&self, db: Connection, now: i64, pass: &mut Pass) -> Result<Step> {
+        let tried = get(&db, MOVE_TRIES)?;
+        let [tries, last] = [0, 1].map(|at| tried.as_ref().and_then(|tried| tried[at].as_i64()).unwrap_or(0));
+        if tries >= MOST_TRIES && (now - last).abs() < DAY {
+            return Ok(Step::Done);
+        }
         if !pass.may_rebuild {
             return Ok(Step::Rebuild);
         }
@@ -285,6 +300,7 @@ impl Service {
         pass.may_rebuild = false;
         eprintln!("Moving Insights' usage database to its smaller format ({} MB).", pages.bytes() >> 20);
         let started = std::time::Instant::now();
+        set(&db, MOVE_TRIES, &json!([tries + 1, now]))?;
         // (The copy hands its free pages back in steps from then on.)
         db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL")?;
         db.execute("VACUUM INTO ?", [partial.to_string_lossy()])?;
@@ -344,21 +360,30 @@ impl Service {
         let mut pass = Pass::default();
         loop {
             let service = self.clone();
-            let (step, kept) = tokio::task::spawn_blocking(move || {
+            let long = pass.may_rebuild;
+            let work = move || {
                 let step = service
                     .keep_step(kuvo_store::now_ms(), &mut pass, bounds)
                     .map_err(|e| e.to_string());
-                if matches!(step, Ok(Step::Rebuild)) {
-                    read_through(&index_path(&service.home));
+                (step, pass)
+            };
+            // (What goes through the whole file can take minutes: on a thread of its own.)
+            let (step, kept) = if long {
+                kuvo_os::threads::own_thread("insights-keep", work).await.map_err(|e| e.to_string())?
+            } else {
+                tokio::task::spawn_blocking(work).await.map_err(|e| e.to_string())?
+            };
+            pass = kept;
+            match step? {
+                Step::Done => return Ok(()),
+                Step::Rebuild => {
+                    let path = index_path(&self.home);
+                    kuvo_os::threads::own_thread("insights-keep", move || read_through(&path))
+                        .await
+                        .map_err(|e| e.to_string())?;
                     pass.may_rebuild = true;
                 }
-                (step, pass)
-            })
-            .await
-            .map_err(|e| e.to_string())?;
-            pass = kept;
-            if step? == Step::Done {
-                return Ok(());
+                Step::Worked => {}
             }
             timer_fires::sleep(Timer::UsageInsightsKeep, breathe).await;
         }
@@ -376,11 +401,16 @@ fn read_through(path: &Path) {
 }
 
 /// Whether the file is to be rebuilt once for its slimmed bodies: they're all slimmed, it's big
-/// enough, and it hasn't been rebuilt since (`SLIM_REBUILT`).
+/// enough, and it hasn't been rebuilt since (`SLIM_REBUILT`), nor cut short every time.
 fn slim_rebuild(db: &Connection, pages: &Pages, floor: i64) -> Result<bool> {
     Ok(pages.bytes() >= floor
         && get(db, SLIMMED)?.is_some_and(|walked| walked.is_null())
-        && get(db, SLIM_REBUILT)?.is_none())
+        && get(db, SLIM_REBUILT)?.is_none()
+        && tries(db, SLIM_REBUILD_TRIES)? < MOST_TRIES)
+}
+
+fn tries(db: &Connection, counter: &str) -> Result<i64> {
+    Ok(get(db, counter)?.and_then(|n| n.as_i64()).unwrap_or(0))
 }
 
 /// Where SQLite writes a rebuild's temporary copy.

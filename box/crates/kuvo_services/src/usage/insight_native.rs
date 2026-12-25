@@ -149,14 +149,14 @@ impl Service {
         now: i64,
     ) -> Result<(BTreeSet<String>, bool)> {
         let mut affected = BTreeSet::new();
-        let mut db = self.open()?;
         let mut dirty = false;
         // (Also with no file to read: the usage history is priced by the lists of now.)
-        {
+        let mut db = {
             let _gate = self.hold();
-            self.current(&mut db)?;
+            let mut db = self.open()?;
             self.price_index(&mut db, now)?;
-        }
+            db
+        };
         let mut failed = false;
         for path in files {
             let _gate = self.hold();
