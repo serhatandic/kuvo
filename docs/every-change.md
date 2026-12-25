@@ -10,6 +10,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - **Unlink + wipe** of a computer without the app finishes on your main computer too when a file there can’t be deleted. It stayed “pending” for good. The rest is erased, and the next Kuvo installed there tries that file again.
 - An agent’s answer that’s very long (over 256 KB) no longer keeps a group chat from opening: the chat shows its beginning, and all of it comes with it as a file.
 - On Linux, Kuvo needs two to five times less of the processor while many conversations are at work, and gets through them faster.
+- A question or approval that comes just after Kuvo crashed or was cut off always gets its notification. Those of the first ten seconds could be lost, and then showed only in the sidebar.
 - A long group chat opens at its latest messages, and earlier ones load as you scroll back. Following one on another computer sends only what changed.
 - When a group chat on another computer doesn’t open, it says why: that computer isn’t connected, didn’t answer or couldn’t open it.
 - Moving a conversation works on a computer that’s in use, however much it has done before. It was refused for a minute or more with “still indexing the receipts”, and on a busy computer every time.
