@@ -234,7 +234,9 @@ With `models.told`, a computer's models travel apart from its lists, whose `cata
 connection. After that it's repeated only on an activity mail that goes anyway, every ten minutes at
 most: unchanged models never make a mail of their own. A receiver that keeps another list, or none, asks with
 `ask: "copies"` and `missing: ["models"]`, and gets `models`: `{fingerprint, catalog}`. A list that
-changed goes by itself. The same list never goes twice to a computer that has it.
+changed goes by itself. The same list never goes twice to a computer that has it. A computer tells its
+models as far as it knows them: no agent is started to list them. One that never listed its own is in
+the catalog's `listing`, and is told once something there asks it, such as a picker opened for that computer.
 
 With `line.asked`, `setupLists` also carries `asked`: `{asked: [{action, resource, project?, days}],
 unread?}`, what that computer's agents asked the person most in the last eight days, by day

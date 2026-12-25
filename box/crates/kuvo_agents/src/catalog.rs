@@ -184,9 +184,25 @@ impl ModelCache {
     }
 }
 
+/// How an account's models are read.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Read {
+    /// As they're known, starting nothing.
+    Known,
+    /// As they were last listed, by its agent started for it where they never were.
+    Listed,
+    /// As its agent lists them now.
+    Anew,
+}
+
 impl Roster {
     pub async fn catalog(&self, refresh: bool) -> Vec<CatalogEntry> {
         join_all(self.all().iter().map(|entry| entry.catalog(refresh))).await
+    }
+
+    /// `catalog` as far as it's known: no agent is started for it.
+    pub async fn known_catalog(&self) -> Vec<CatalogEntry> {
+        join_all(self.all().iter().map(|entry| entry.read_catalog(Read::Known))).await
     }
 }
 
@@ -244,6 +260,11 @@ impl Entry {
     }
 
     pub(crate) async fn catalog(&self, refresh: bool) -> CatalogEntry {
+        self.read_catalog(if refresh { Read::Anew } else { Read::Listed }).await
+    }
+
+    async fn read_catalog(&self, how: Read) -> CatalogEntry {
+        let refresh = how == Read::Anew;
         loop {
             let (epoch, read) = {
                 let mut cache = self.model_cache.lock().await;
@@ -264,6 +285,8 @@ impl Entry {
                     continue;
                 }
                 Some(self.agent.models(gate.is_some()).await)
+            } else if how == Read::Known {
+                Some(self.agent.known_models().await)
             } else {
                 Some(self.agent.models(refresh).await)
             };
@@ -305,7 +328,7 @@ impl Entry {
                     (added || refresh || list.state != Some(ModelsState::NotRead))
                         && list.models.iter().any(|m| m.provisional)
                 });
-            if pending && added && !refresh
+            if pending && added && how == Read::Listed
                 && cache.next_discovery.is_none_or(|at| Instant::now() >= at)
                 && let Ok(_gate) = self.admission()
             {

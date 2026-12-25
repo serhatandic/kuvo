@@ -434,6 +434,97 @@ async fn a_failed_model_refresh_withholds_only_that_accounts_catalog_until_confi
     );
 }
 
+/// What's known of an account's models is read without its agent, also where it has listed none:
+/// the picker's read asks an added account then.
+#[tokio::test]
+async fn what_is_known_of_the_models_starts_no_agent() {
+    use futures_util::future::BoxFuture;
+    use kuvo_agents::{
+        account_check::{AccountStatus, CheckFailure},
+        accounts::{Account, AgentKind},
+        catalog::{Model, Models, ModelsState},
+        hold::{Controller, Record, TurnNote},
+        roster::{Agent, Factory, Roster},
+        runtime::{AdapterCall, Adoption},
+    };
+    use std::{
+        collections::{BTreeMap, HashMap},
+        io,
+        path::PathBuf,
+        sync::{Arc, Mutex},
+    };
+
+    type Started = Arc<Mutex<Vec<String>>>;
+    struct Fixture(String, Started);
+    impl Fixture {
+        fn starts(&self) {
+            self.1.lock().unwrap().push(self.0.clone());
+        }
+    }
+
+    impl Agent for Fixture {
+        fn probe_account(&self) -> BoxFuture<'_, Result<AccountStatus, CheckFailure>> {
+            Box::pin(async { Ok(known_sign_in("Fixture")) })
+        }
+
+        // (As Codex, which lists them in its server, or Claude, which is asked beside this.)
+        fn models(&self, _: bool) -> AdapterCall<'_, Models> {
+            if self.0.starts_with("codex") { self.starts(); }
+            self.known_models()
+        }
+
+        fn known_models(&self) -> AdapterCall<'_, Models> {
+            Box::pin(async {
+                let usual = Model { id: "usual".into(), name: "Usual".into(), provisional: true, ..Default::default() };
+                Ok(Models { state: Some(ModelsState::NotRead), models: vec![usual], ..Default::default() })
+            })
+        }
+
+        fn discover_signed_in_models(&self) -> BoxFuture<'_, ()> {
+            Box::pin(async { self.starts() })
+        }
+
+        fn shutdown(&self) -> AdapterCall<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    impl Adoption for Fixture {
+        fn accepts(&self, _: &Record, _: &BTreeMap<String, TurnNote>) -> bool {
+            false
+        }
+
+        fn attach<'a>(&'a self, _: &'a Account, _: Record, _: BTreeMap<String, TurnNote>, _: Controller) -> AdapterCall<'a, ()> {
+            Box::pin(async { unreachable!("this fixture has no held process") })
+        }
+    }
+
+    struct Fixtures(Started);
+    impl Factory for Fixtures {
+        fn create(&self, account: &Account, _: Option<PathBuf>) -> io::Result<Arc<dyn Agent>> {
+            Ok(Arc::new(Fixture(account.provider().to_string(), self.0.clone())))
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let accounts = Accounts::for_home(&Home::new(temp.path().to_owned()).unwrap());
+    let added = accounts.add(AgentKind::Claude, Some("Work".into())).await.unwrap().provider().to_string();
+    let started = Started::default();
+    let factories = [AgentKind::Codex, AgentKind::Claude]
+        .map(|kind| (kind, Arc::new(Fixtures(started.clone())) as Arc<dyn Factory>));
+    let mut roster = Roster::default();
+    roster.reconcile(&accounts, &HashMap::from(factories)).await.unwrap();
+
+    let known = roster.known_catalog().await;
+    assert_eq!(known.len(), 3);
+    assert!(known.iter().all(|entry| entry.models.as_ref().is_some_and(|models| !models.complete)));
+    assert_eq!(*started.lock().unwrap(), Vec::<String>::new());
+    roster.catalog(false).await;
+    let mut asked = started.lock().unwrap().clone();
+    asked.sort();
+    assert_eq!(asked, [added, "codex-cli".into()], "a picker does ask them");
+}
+
 /// A stand-in whose sign-in is `who` in a file of its own, as an agent's sign-in file is.
 #[tokio::test]
 async fn a_sign_in_made_or_ended_outside_kuvo_is_seen_and_a_renewed_one_is_not_news() {

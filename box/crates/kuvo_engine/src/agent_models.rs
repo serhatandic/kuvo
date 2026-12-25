@@ -11,6 +11,8 @@ pub type CatalogRead<'a, T> = Pin<Box<dyn Future<Output = io::Result<T>> + Send 
 
 pub trait AgentModelSource: Send + Sync {
     fn catalog(&self, refresh: bool) -> CatalogRead<'_, AgentCatalog>;
+    /// `catalog` as far as it's known: no agent is started for it.
+    fn known_catalog(&self) -> CatalogRead<'_, AgentCatalog> { self.catalog(false) }
     /// A current plan reading that proves room, or names an exhausted window's reset.
     fn plan_limit_reset(&self, _provider: &str, _model: &str, _stopped_at: u64, _model_scoped: bool) -> Option<u64> { None }
     /// A configured threshold crossed by an accepted reading, for the given conversation and
