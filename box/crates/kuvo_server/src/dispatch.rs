@@ -577,26 +577,38 @@ impl Registry {
     }
 
     /// Register a service's routes together, with an admission check before any of its handlers
-    /// run. Other services remain available while this one opens its saved data.
-    pub fn guarded<T>(
+    /// run. Other services remain available while this one opens its saved data. The check may wait
+    /// for that: a request whose client went is waited for no longer.
+    pub fn guarded<T, F>(
         &mut self,
-        check: impl Fn(&Route) -> Result<(), Refusal> + Send + Sync + 'static,
+        check: impl Fn(&'static Route, &DispatchRequest) -> F + Send + Sync + 'static,
         register: impl FnOnce(&mut Self) -> T,
-    ) -> T {
+    ) -> T
+    where
+        F: Future<Output = Result<(), Refusal>> + Send + 'static,
+    {
         let first = self.entries.len();
         let result = register(self);
         let check = Arc::new(check);
         for entry in &mut self.entries[first..] {
             let check = check.clone();
             let route = entry.route;
-            let handler = std::mem::replace(&mut entry.handler, Box::new(|_, _, _, _, _| {
+            let handler: Arc<Handler> = Arc::new(std::mem::replace(&mut entry.handler, Box::new(|_, _, _, _, _| {
                 unreachable!("guard replaces the handler")
-            }));
+            })));
             entry.handler = Box::new(move |request, cancel, params, dispatcher, extensions| {
-                match check(route) {
-                    Ok(()) => handler(request, cancel, params, dispatcher, extensions),
-                    Err(refusal) => Box::pin(std::future::ready(refusal.reply())),
-                }
+                let (checked, handler) = (check(route, &request), handler.clone());
+                Box::pin(async move {
+                    let checked = tokio::select! {
+                        biased;
+                        checked = checked => checked,
+                        () = cancel.cancelled() => Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The request was given up on.")),
+                    };
+                    match checked {
+                        Ok(()) => handler(request, cancel, params, dispatcher, extensions).await,
+                        Err(refusal) => refusal.reply(),
+                    }
+                })
             });
         }
         result

@@ -162,6 +162,12 @@ impl Error {
     pub fn status(&self) -> Option<u16> {
         self.refusal().map(|refusal| refusal.status)
     }
+
+    /// Whether the box couldn't say it just now (away, or still starting): asked again it may, and
+    /// until then the answer isn't known.
+    pub fn not_now(&self) -> bool {
+        matches!(self, Error::Unreachable(_) | Error::NotRunning(_)) || self.status() == Some(503)
+    }
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

@@ -262,9 +262,8 @@ impl Writer {
             return Ok(self.answer_library(&act).await);
         }
         let store = self.store.clone();
-        let id = act.id.clone();
         let sender = peer.to_owned();
-        let at = act.at;
+        let receipt_ref = act.receipt();
         let action_for_receipt = act.receipt();
         let main_write = matches!(kind, RequestKind::Main);
         if let Some(before) = tokio::task::spawn_blocking(move || {
@@ -409,12 +408,11 @@ impl Writer {
         let store = self.store.clone();
         let reply = answer.clone();
         let peer = peer.to_owned();
-        let receipt_ref = forward_core::ReceiptRef { id, at };
         // (A write the main didn't make, not being ready for it, isn't kept as its answer: sent
         // again, it's made then.)
         let unmade = main_write && answer.status == 503;
         tokio::task::spawn_blocking(move || match unmade {
-            true => forward_core::forget_receipt(&store, &peer, &receipt_ref.id),
+            true => forward_core::forget_receipt(&store, &peer, &receipt_ref),
             false => forward_core::receipt(&store, &peer, &receipt_ref, now, Some(reply)).map(drop),
         })
         .await
