@@ -9,9 +9,10 @@ of those here. All paths are in `gpui/kuvo/src`.
 2. **The store keys**: `yours/mod.rs`. One typed struct per page, `#[serde(default)]`, with its
    defaults. Add it as a field of `Yours`, read it in `Store::read` (`page(&value, "<id>")`) and
    write it in `Store::write` (the `pages` list): one JSON object per page, keyed by its id. Add a
-   `Change` variant per setting and its line in `Change::apply`. The file is
-   `~/.kuvo-code/desktop/settings.json`. A page that can't be read is its defaults; unknown keys are
-   kept as they were.
+   `Change` variant per setting, its line in `Change::apply` and its field in `Change::fields`: only
+   fields someone picked are written, so a default can change later for everyone who never chose. The
+   file is `~/.kuvo-code/desktop/settings.json`. A page that can't be read is its defaults; unknown
+   keys are kept as they were; a file that can't be read is set aside, never written over.
 3. **The rows**: `rows::yours`, a `"<id>" => ...` arm returning `Block`s. Use the row kinds
    (`Control::Switch`, `Menu`, `Buttons`, `Field`…), never hand-drawn elements: Settings draws
    them with `kuvo_ui`'s shared pieces (`ListRow`, `ListHeader`, `Empty`, and the row's `Button`
@@ -35,7 +36,7 @@ of those here. All paths are in `gpui/kuvo/src`.
 7. **Agents**: a setting an agent may change too gets its row in `yours/agents.rs` (named as on the
    page: a test compares them) and in `ROWS` of `box/crates/kuvo_services/src/settings/app.rs`, which
    decides that it may. One that isn't there stays only the person's.
-8. **Changelog**: a line under Unreleased.
+8. **Every change**: a line under Unreleased in `docs/every-change.md`.
 
 
 ## Automatic session archiving

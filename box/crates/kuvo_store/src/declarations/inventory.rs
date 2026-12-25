@@ -825,6 +825,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         backup: Backup::Storage(&[
             Location::bytes("bots/*/MEMORY.md"),
             Location::bytes("bots/*/memory/"),
+            Location::bytes("bots/*/skills/"),
             Location::bytes("bots/*/memory-brought"),
             Location::bytes("bots/*/memory-tidied"),
             Location {
@@ -1560,6 +1561,17 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         backup: Backup::Disabled,
         restore: Restore::MachineLocal,
         families: &["Private feedback"],
+        shared: None,
+        external: None,
+    },
+    // Written once at the resident's start and read by nothing yet; a removal takes it.
+    DataDeclaration {
+        kind: "machineNote",
+        owner: Authority::Fixed(Owner::LocalComputer),
+        conflict: Conflict::OwnerOrder,
+        backup: Backup::Disabled,
+        restore: Restore::MachineLocal,
+        families: &["The machine Kuvo was set up on"],
         shared: None,
         external: None,
     },

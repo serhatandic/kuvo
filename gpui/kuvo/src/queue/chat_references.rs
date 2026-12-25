@@ -9,10 +9,17 @@ use kuvo_ui::{chat_list::ChatListState, markdown::{self, Block, InlineItems, Nam
 
 use super::preview::Reference;
 
+/// How soon what the box couldn't say yet is asked again, and the longest between two times.
+const AGAIN_FIRST: Duration = Duration::from_secs(2);
+const AGAIN_MOST: Duration = Duration::from_secs(30);
+
 #[derive(Default)]
 struct Read {
     busy: bool,
+    /// How long it last waited to ask again (none: the box answered).
+    waited: Option<Duration>,
     queue: Option<Rc<QueueSaid>>,
+    /// What each text names. One the box couldn't say of yet isn't here, and is asked about again.
     mentions: HashMap<String, Vec<Mention>>,
     /// What's drawn from the two above, made again as they change.
     items: Option<Rc<Items>>,
@@ -53,9 +60,7 @@ impl ChatReferences {
             return;
         }
         if !live {
-            let (queue, mentions) = resolve(client, owner, wanted);
-            read.queue = queue.map(Rc::new);
-            read.mentions.extend(mentions);
+            read.take(resolve(client, owner, wanted));
             read.items = made(&read, client, live);
             list.remeasure();
             return;
@@ -69,13 +74,20 @@ impl ChatReferences {
             cx.background_executor().timer(Duration::from_millis(250)).await;
             let asked = client.clone();
             let answer = cx.background_executor().spawn(async move { resolve(&asked, &owner, wanted) }).await;
-            this.update(cx, |_, cx| {
+            let again = this.update(cx, |_, cx| {
                 let mut read = read.borrow_mut();
-                read.busy = false;
-                read.queue = answer.0.map(Rc::new);
-                read.mentions.extend(answer.1);
+                read.waited = (!read.take(answer)).then(|| read.waited.map_or(AGAIN_FIRST, |waited| (waited * 2).min(AGAIN_MOST)));
+                read.busy = read.waited.is_some();
                 read.items = made(&read, &client, live);
                 list.remeasure();
+                cx.notify();
+                read.waited
+            }).ok().flatten();
+            let Some(again) = again else { return };
+            cx.background_executor().timer(again).await;
+            // (Drawn again, it asks for what's still missing.)
+            this.update(cx, |_, cx| {
+                read.borrow_mut().busy = false;
                 cx.notify();
             }).ok();
         }));
@@ -84,6 +96,23 @@ impl ChatReferences {
     /// What draws the items named, once their queue is read.
     pub fn items(&self) -> Option<Rc<Items>> {
         self.read.borrow().items.clone()
+    }
+}
+
+/// What the box answered: the conversation's queue and what each text names (none: it couldn't say
+/// that just now).
+type Answered = (Option<QueueSaid>, Vec<(String, Option<Vec<Mention>>)>);
+
+impl Read {
+    /// Takes what the box said, and leaves what it couldn't say as it was: unknown, never "names
+    /// nothing". Whether it said it all.
+    fn take(&mut self, (queue, mentions): Answered) -> bool {
+        let whole = mentions.iter().all(|(_, said)| said.is_some());
+        if whole || queue.is_some() {
+            self.queue = queue.map(Rc::new);
+        }
+        self.mentions.extend(mentions.into_iter().filter_map(|(text, said)| Some((text, said?))));
+        whole
     }
 }
 
@@ -182,13 +211,25 @@ pub(crate) fn workspace_in(window: &mut Window, cx: &App) -> Option<Entity<crate
     Some(home.read(cx).workspace().clone())
 }
 
-fn resolve(client: &BoxClient, owner: &str, wanted: Vec<String>) -> (Option<QueueSaid>, Vec<(String, Vec<Mention>)>) {
-    let queue = client.work_queue_for_owner(owner).ok();
+fn resolve(client: &BoxClient, owner: &str, wanted: Vec<String>) -> Answered {
+    let queue = match client.work_queue_for_owner(owner) {
+        Ok(queue) => Some(queue),
+        Err(error) if error.not_now() => return (None, wanted.into_iter().map(|text| (text, None)).collect()),
+        Err(_) => None,
+    };
+    let any = queue.as_ref().is_some_and(|queue| !queue.items.is_empty());
     let mentions = wanted.into_iter().map(|text| {
-        let mentions = if queue.as_ref().is_some_and(|queue| !queue.items.is_empty()) {
-            client.work_item_mentions(&text).unwrap_or_default()
-        } else { Vec::new() };
-        (text, mentions)
+        let said = if any { said_mentions(client, &text) } else { Some(Vec::new()) };
+        (text, said)
     }).collect();
     (queue, mentions)
+}
+
+/// The items `text` names; none where the box can't say it just now.
+pub(super) fn said_mentions(client: &BoxClient, text: &str) -> Option<Vec<Mention>> {
+    match client.work_item_mentions(text) {
+        Ok(mentions) => Some(mentions),
+        Err(error) if error.not_now() => None,
+        Err(_) => Some(Vec::new()),
+    }
 }

@@ -158,7 +158,8 @@ export async function releases(t) {
     const sent = bytes.subarray(from);
     res.writeHead(from ? 206 : 200, { "content-length": sent.length, ...(from ? { "content-range": `bytes ${from}-${bytes.length - 1}/${bytes.length}` } : {}) });
     if (fault?.cutAfter !== undefined) {
-      faults.delete(req.url);
+      // (Once, or as many times as `cuts` says.)
+      if (!(--fault.cuts > 0)) faults.delete(req.url);
       return res.write(sent.subarray(0, fault.cutAfter), () => res.socket.destroySoon());
     }
     if (fault?.holdAfter !== undefined) return res.write(sent.subarray(0, fault.holdAfter));
@@ -175,7 +176,8 @@ export async function releases(t) {
 
 /** A computer whose Kuvo runs `version` with its own keeper, and has the app of `version` installed. `starts`: its
  *  updater is run by the starter, as on Windows (which `runs` does, as `launch` would); `rescues`: it has a rescue job's program, as elsewhere,
- *  and `first` has the updates before the keeper starts: the "rescue" program, or the "version"'s own. */
+ *  and `first` has the updates before the keeper starts: the "rescue" program, or the "version"'s own. `env`: more
+ *  of its environment, or what gives it for the feed. */
 export async function computer(t, { version = "0.8.0", app: installed = version, agents = false, binary = boxBinary(), starts = false, runs = launch, rescues = false, first, deferStart = false, env: more = {} } = {}) {
   // (Before the bench's own, which takes the folder away: on Windows nothing in it may be open by then.)
   let ends = () => {};
@@ -230,7 +232,7 @@ export async function computer(t, { version = "0.8.0", app: installed = version,
   }
   const env = { ...(agents ? claudeEnvironment(binary, home, here.env, { turns: true }) : here.env), KUVO_SANDBOX: "off",
     KUVO_TEST_RELEASE_FEED: `${feed.url}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key, KUVO_TEST_APP_FOLDER: folder,
-    KUVO_TEST_APP_PROVES: "4000", KUVO_TEST_APP_RETRIES: "600000", KUVO_TEST_APP_SETTLES: "0", KUVO_TEST_UPDATER_STAYS: "1000", ...more, HOME: here.env.HOME, KUVO_HOME: home };
+    KUVO_TEST_APP_PROVES: "4000", KUVO_TEST_APP_RETRIES: "600000", KUVO_TEST_APP_SETTLES: "0", KUVO_TEST_UPDATER_STAYS: "1000", ...(typeof more === "function" ? more(feed) : more), HOME: here.env.HOME, KUVO_HOME: home };
   let keeper, itsFirst, closing = false;
   const keepers = new Set(), residents = new Set(), opened = [], logs = [];
   // (A test starts it as the sign-in task does, or the rescue task.)

@@ -18,7 +18,7 @@ import { test } from "node:test";
 import { boxBinary, holdWindowsFile, launch, openLine, readJSON, request, until, write } from "./adapter.mjs";
 import { canUse, headers, heldClaude, result, seedSession, transcript } from "./claude.mjs";
 import { digest, encode, envelope, target } from "./install-media.mjs";
-import { appFiles, boxPack, carriedLauncher, computer, exe, program, settled, tar, windows } from "./installed-app.mjs";
+import { appFiles, boxPack, carriedLauncher, computer, exe, program, releases, settled, tar, windows } from "./installed-app.mjs";
 // MARK: An update
 
 test("the app is switched with its computer's Kuvo, and the one before goes once the new one opened", { timeout: 240000 }, async t => {
@@ -240,6 +240,45 @@ test("a download that's cut is gone on with, also after the computer was off", {
   const ranges = pc.feed.asked.filter(one => one.url === url).map(one => Number(/\d+/.exec(one.range ?? "0")[0]));
   assert.equal(ranges[0], 0);
   assert.ok(ranges.length >= 3 && ranges[1] >= 100_000 && ranges[2] > ranges[1], `each goes on from where it was: ${ranges}`);
+});
+
+test("Kuvo and its app come from the releases' second address where the first has them no more", { timeout: 240000 }, async t => {
+  const second = await releases(t);
+  const pc = await computer(t, { env: feed => ({ KUVO_TEST_RELEASES: feed.url, KUVO_TEST_SECOND_RELEASES: second.url }) });
+  pc.offer("0.8.1");
+  // (A computer past 0.8.0 reads the live feed.)
+  second.files.set("/boxes-current.json", pc.feed.files.get("/boxes.json"));
+  for (const [name, bytes] of pc.feed.files) second.files.set(name, bytes);
+  pc.feed.files.clear();
+  const url = "/app-0.8.1.tar.gz";
+  second.faults.set(url, { cutAfter: 100_000 });
+  pc.look();
+  const box = await pc.on("0.8.1");
+  await until(() => second.times(url) === 1 && !second.faults.has(url), () => `the app is asked for there\n${pc.log()}`, 60000, 50);
+  assert.equal(pc.feed.times(url), 1, "at once, as the first says it has it no more");
+  await until(async () => (await request(box, "POST", "kuvo/update", { now: true })).status === 202 && second.times(url) > 1, () => `it's gone on with\n${pc.log()}`, 90000, 3000);
+  await pc.becomes("0.8.1");
+  const ranges = second.asked.filter(one => one.url === url).map(one => Number(/\d+/.exec(one.range ?? "0")[0]));
+  assert.equal(ranges[0], 0);
+  assert.ok(ranges[1] >= 100_000, `what's downloaded stays, though the first address says there's no such file: ${ranges}`);
+});
+
+test("another file at the second address takes nothing away from what the first gave of the app", { timeout: 240000 }, async t => {
+  const second = await releases(t);
+  const pc = await computer(t, { env: feed => ({ KUVO_TEST_RELEASES: feed.url, KUVO_TEST_SECOND_RELEASES: second.url }) });
+  pc.offer("0.8.1");
+  pc.feed.files.set("/boxes-current.json", pc.feed.files.get("/boxes.json"));
+  const url = "/app-0.8.1.tar.gz";
+  second.files.set(url, Buffer.alloc(pc.feed.files.get(url).length));
+  pc.feed.faults.set(url, { cutAfter: 100_000, cuts: 2 });
+  pc.look();
+  await pc.on("0.8.1");
+  await pc.becomes("0.8.1");
+  const ranges = pc.feed.asked.filter(one => one.url === url).map(one => Number(/\d+/.exec(one.range ?? "0")[0]));
+  assert.equal(second.times(url), 1);
+  assert.equal(ranges.length, 3, `${ranges}`);
+  assert.ok(ranges[1] >= 100_000 && ranges[2] >= ranges[1] + 100_000, `each goes on from where it was: ${ranges}`);
+  assert.doesNotMatch(pc.log(), /damaged/);
 });
 
 // MARK: One that doesn't open

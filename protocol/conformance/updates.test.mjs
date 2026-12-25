@@ -16,6 +16,7 @@ import { Worker } from "node:worker_threads";
 import { gzipSync } from "node:zlib";
 
 import { queueReady, boxBinary, boxCommand, helperFixtureKeeper, isolatedEnv, launch, localRelay, openLine, readJSON, relayAddress, request, scratch, startBox, typescriptRuntime, until, windowsRuntimeFiles, write } from "./adapter.mjs";
+import { announcedBy, loadWire } from "./paired.mjs";
 import { bench } from "./bench.mjs";
 import { boxPack } from "./installed-app.mjs";
 import { askFirst, canUse, claudeEnvironment, headers, heldClaude, holderRecords, result, seedSession, settingsEngine, startClaudeBridge, stopFixtureHolders, stopPids, transcript } from "./claude.mjs";
@@ -1936,8 +1937,19 @@ test("the returning bridge stays out of work placement during its Rust trial", {
     assert.equal(to.agents.cancels(child), 0);
   }
 
+  // The returning computer must tell its peer that the trial is over before sending work.
+  // The relay delivers these packets in order, but their resident actors run independently.
+  const returningCall = calls.find(({ to }) => to === main);
+  const mainSecret = Buffer.from(readJSON(path.join(main.home, "run/link.json")).key, "base64url");
+  const memberPublic = codec.publicOf(returningCall.inFlight.secret);
+  const fromReturning = () => relay.delivered.flatMap(({ from, to, payload }) => {
+    if (!from.equals(returningCall.inFlight.packet.from) || !to.equals(returningCall.inFlight.packet.to)) return [];
+    const packet = codec.readFrame(payload);
+    if (packet?.kind !== codec.Frame.mail) return [];
+    return [JSON.parse(codec.openOneWay(packet.body, mainSecret, memberPublic).payload)];
+  });
   // The keeper owns confirmation. Publish its saved result and let the resident observe it.
-  const confirmationStart = relay.delivered.length;
+  const sentBefore = fromReturning().length;
   fs.unlinkSync(trial);
   await until(() => facts()?.kuvo === body.version && !facts()?.switching, "the main should hear the confirmed Rust release");
   await until(async () => {
@@ -1950,22 +1962,11 @@ test("the returning bridge stays out of work placement during its Rust trial", {
       "the remote work should arrive in the conversation");
     assert.equal(computer.agents.prompts().filter(text => text.includes("Work after confirmation")).length, 1);
   }
-  // The returning computer must tell its peer that the trial is over before sending work.
-  // The relay delivers these packets in order, but their resident actors run independently.
-  const returningCall = calls.find(({ to }) => to === main);
-  const mainSecret = Buffer.from(readJSON(path.join(main.home, "run/link.json")).key, "base64url");
-  const memberPublic = codec.publicOf(returningCall.inFlight.secret);
-  const fromReturning = () => relay.delivered.slice(confirmationStart).flatMap(({ from, to, payload }) => {
-    if (!from.equals(returningCall.inFlight.packet.from) || !to.equals(returningCall.inFlight.packet.to)) return [];
-    const packet = codec.readFrame(payload);
-    if (packet?.kind !== codec.Frame.mail) return [];
-    return [JSON.parse(codec.openOneWay(packet.body, mainSecret, memberPublic).payload)];
-  });
-  await until(() => fromReturning().some(value => value.call?.id === returningCall.id),
+  await until(() => fromReturning().slice(sentBefore).some(value => value.call?.id === returningCall.id),
     "the returning resident should send its saved call after confirmation");
   const sent = fromReturning();
-  const confirmed = sent.findIndex(value => value.agents?.computer?.kuvo === body.version && !value.agents.computer.switching);
-  const firstCall = sent.findIndex(value => value.call);
+  const confirmed = announcedBy(sent).findIndex((agents, at) => at >= sentBefore && agents?.computer?.kuvo === body.version && !agents.computer.switching);
+  const firstCall = sent.findIndex((value, at) => at >= sentBefore && value.call);
   assert.ok(confirmed >= 0 && confirmed < firstCall, "confirmation must precede the first work call on the wire");
   await until(() => calls.every(({ result }) => fs.existsSync(result)),
     () => "the saved work calls should reach the actual resident adapter after confirmation: " + JSON.stringify(calls.map(({ id, file, result }) => ({
@@ -2928,23 +2929,10 @@ for (const isolated of ["Member", "Main"]) test(`${isolated === "Main" ? "the ma
   await until(async () => (await row())?.reason !== warning, "the peer's warning clears");
 });
 
-async function referenceMailCodec(t) {
-  const wireFixture = releasedFixture("kuvo-link.js");
-  assert.ok(wireFixture, "Set KUVO_CONFORMANCE_BRIDGE to a stored release's bridge folder: this case reads an older box's mail.");
+function referenceMailCodec(t) {
   const root = scratch();
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
-  const isolated = { ...isolatedEnv(root), KUVO_HOME: path.join(root, "box") };
-  const before = Object.fromEntries(Object.keys(isolated).map(key => [key, process.env[key]]));
-  Object.assign(process.env, isolated);
-  let wireAPI;
-  try { wireAPI = await import(pathToFileURL(wireFixture).href); }
-  finally {
-    for (const [key, value] of Object.entries(before)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  }
-  return wireAPI;
+  return loadWire(path.join(root, "box"), isolatedEnv(root));
 }
 
 async function releaseMailPeer(t, relay, observer, seed) {
@@ -4390,6 +4378,11 @@ fi
   fs.symlinkSync(selected + "/bin", path.join(home, "bin"));
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, "machines.json"), encode([{ destination: "released-lab", identity: returned.identity }]));
+  // An earlier update or add over SSH that never ended left its hold on the account.
+  const leftHold = path.join(returned.account, ".kuvo-code-adding");
+  fs.symlinkSync("guarded-" + "a".repeat(48), leftHold);
+  const longAgo = new Date(Date.now() - 2 * 3600000);
+  fs.lutimesSync(leftHold, longAgo, longAgo);
   const online = path.join(root, "online");
   const reached = path.join(root, "reached");
   const fake = path.join(environment.HOME, "ssh-fixture");

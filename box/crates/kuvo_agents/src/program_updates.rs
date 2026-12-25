@@ -1473,12 +1473,6 @@ pub(crate) fn opencode_is_older(home: Option<&Path>, executable: &Path) -> bool 
     version.is_some_and(|version| compare_versions(&version, opencode::MINIMUM).is_lt())
 }
 
-/// Install on PATH. Former callers of the private installer now use the same
-/// installer as Accounts.
-pub async fn install_opencode(home: &Path) -> InstallResult {
-    install_computer_opencode(home, &CancellationToken::new()).await
-}
-
 /// Check and lease the exact compatible executable from PATH. No network
 /// update check is needed to start a conversation.
 pub async fn prepare_computer_opencode(home: &Path) -> io::Result<(String, store::Staged)> {

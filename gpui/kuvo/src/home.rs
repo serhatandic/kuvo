@@ -416,6 +416,9 @@ impl Home {
             return;
         }
         self.ask_menu_bar(cx);
+        if let Some((here, _)) = self.workspaces.get(NEAREST) {
+            here.update(cx, |workspace, cx| workspace.help_again(cx));
+        }
         if self.usage_follows && !self.usage_settled && !self.usage_note_due && !self.usage_asking {
             self.ask_usage_note(cx);
         }

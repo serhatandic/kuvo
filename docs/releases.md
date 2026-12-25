@@ -2,13 +2,46 @@
 
 CLAUDE.md points here. See `CONTRIBUTING.md` for build and changelog instructions. Tags and public publication only on the user's word.
 
-## Changes in the Updates menu
+## What's new
 
-For each release, including betas, pick two changes from the changelog diff since the previous release. Add the full release version and a short title and sentence for each change to `changes` in `box/crates/kuvo_protocol/src/update_menu.rs` before building. The menu omits picks for versions it does not know.
+`CHANGELOG.md` has one short section for each version. The app's What's New page, the changelog and the release on GitHub all show it, so it's written once. One person writes it before the release, from what `docs/every-change.md` gathered under Unreleased. Then rename Unreleased there to the version, for a full release.
+
+- A line goes in only if someone on the last full release would notice it. Say in one sentence what they can do now. Leave out problems only a beta had.
+- Betas use the section of the version they lead to, and it may grow with each.
+- With keys, name every system's: `⌘K (Ctrl+K on Windows and Linux)`. The app shows its own.
+
+```markdown
+## 0.8.4 - 2027-02-09
+
+A sentence to start with, if it needs one. A release with nothing to tell says only “Nothing you’d notice.”
+
+### Moved
+
+- Usage → Insights
+- Saved passwords → Settings › Vault: Bring them over there.
+
+What went, in a few sentences.
+
+### New
+
+- **Files in group chats.** Drop a file into a group chat and every bot in it can read it.
+
+### Also
+
+- Archiving a session no longer scrolls the list.
+```
+
+The date is the day it's published. Many lines under Also stand in groups (`#### Bots`). What each part does:
+
+- **Moved** makes it a big release: the page opens by itself, once, at the first start after the update. Use it only when things people know have a new place or are gone.
+- **New** shows a small note, once. Five at most.
+- **Also** and a start alone show nothing by themselves.
+
+`node scripts/release-notes.mjs check <version>` says what's missing or too long. `release.sh` runs it before it builds and stops there, for betas too. A new place under Moved needs its line in `opens` of `box/crates/kuvo_protocol/src/news.rs`, so its row opens it.
 
 ## Ship from the Mini
 
-Use the owner's Terminal with the login Keychain unlocked. Finish the changelog and menu picks first. Use a clean checkout of the release commit. The lead needs approval to put its exact tree on public main. Leave the version tag to the publisher.
+Use the owner's Terminal with the login Keychain unlocked. Finish what's new first. Use a clean checkout of the release commit. The lead needs approval to put its exact tree on public main. Leave the version tag to the publisher.
 
 ```sh
 scripts/release.sh ship 0.8.0-beta.101
@@ -66,6 +99,15 @@ Every computer below 0.8.0 updates to 0.8.0 first, then onward: 0.8.0 is the fir
 - **The second update**: the moment 0.8.0's trial is confirmed, the keeper reads the live feed (no wait for its next regular check) and takes what's newer there, as it would any release. A Mac's app follows its box: once the box runs a newer version than the app, the app's Sparkle looks again, now on the live feed.
 - **Machines brought up to date over SSH** (a released 0.7.2 or beta.1 Linux machine, by its main): a main past 0.8.0 never sends its own box/2 release, which they'd refuse. It sends 0.8.0's, read from `v0.8.0/boxes-release.json` and checked (signed with Kuvo's key, 0.8.0 exactly, box/1); the machine goes on from 0.8.0 by itself (`kuvo_keeper::stone::for_older`). A private main first checks its own frozen `boxes.json` for that signed Rust release. If the feed still holds a beta it tries the public tag. A failed check records the address of the required download.
 - **Reinstalling** follows the same rule. Keep Data normally leaves the installed programs to start again and update themselves. Without them, a moved folder, a removal record or a saved link still means an earlier install. If its confirmed release cannot be established, the installer names the 0.8.0 download on its own tag before replacing anything in the data folder.
+
+### The second address
+
+From 0.8.0 on, a computer that can't reach a release on GitHub, or gets a 404 for it (or a 410 or 451: gone, or taken down for legal reasons), asks `https://updates.kuvo.run/releases` for the same file ([how](architecture/updates-unstoppable.md#one-updater-per-computer)). Nothing is there now, and it doesn't have to be: it's for the day the repository moves, is renamed or goes. Then put the files there under the paths GitHub has them at, byte for byte:
+
+- `latest/download/` and `download/beta/`: `boxes.json`, `boxes-current.json`, `appcast.xml` and `appcast-current.xml`.
+- `download/v<version>/`: the newest release's files (`files.txt` lists them), and those of 0.8.0 and every later stop, with their `boxes-release.json`.
+
+Leave the addresses in them as they are: they name GitHub, and a computer looks for each file here once it isn't there. From then on every release goes there as well, at the same time as to GitHub: a computer that only reaches this address takes what's there for the newest. Answer 404 for what isn't here, never a page. Versions before 0.8.0 don't know this address.
 
 ### A later stop
 
