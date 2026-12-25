@@ -46,6 +46,12 @@ fn suspend_offset(
     Some(boot.saturating_sub(before + elapsed / 2))
 }
 
+/// Whether this computer runs on its battery and was told to spare it (Low Power Mode, Battery
+/// Saver, the power-saver profile): work nobody waits for can wait. False where it can't be told.
+pub fn sparing_battery() -> bool {
+    sys::sparing_battery()
+}
+
 const MAX_HOLD: Duration = Duration::from_secs(5 * 60);
 
 /// One idle-sleep hold per continuous episode of unsent work. A still nonempty

@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Kuvo clears its old copies of your OpenCode conversations once it has checked, message by message, that they’re all in OpenCode’s own database. It can hand back more than a gigabyte. Your own OpenCode isn’t touched.
+- Conversations from before Kuvo’s faster way of saving them move over by themselves, quietly and a few at a time, and their old copies go once every message is checked. On a computer with many of them that frees hundreds of megabytes, and an old conversation opens at once.
 - What a bot is due to do starts on time also when another bot is being deleted at that moment. It could start up to a minute late.
 - A bot you deleted from another computer while its own was asleep or off no longer does what came due there in the moment before the two are connected again. And what came due while a computer slept starts as soon as it wakes.
 - Usage from your other computers comes when you look at it, and Insights says **Updating…** until it’s all there. For a computer that’s offline it shows the last numbers and says from when they are.

@@ -410,6 +410,7 @@ pub async fn run(
         |(runtime, _)| runtime.sessions().clone(),
     );
     let saved_sessions = sessions.clone();
+    tokio::spawn(sessions.clone().settle_arrays());
     // OpenCode's conversations from before it was a coding agent here, read from its database.
     let opencode_history = kuvo_agents::acp::opencode_history::OpenCodeHistory::new(
         home,

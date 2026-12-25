@@ -49,6 +49,23 @@ pub(super) fn retain(attachments: &Path, session: &str, row: &mut Value) -> bool
     changed
 }
 
+/// Whether every picture `row` has as a file here is there, with the content it's named for.
+pub(super) fn whole(attachments: &Path, session: &str, row: &Value) -> bool {
+    let folder = attachments.join(session).join(FOLDER);
+    let address = format!("{}/", file_url(&folder));
+    let whole = |text: &str| {
+        text.strip_prefix(&address).is_none_or(|name| {
+            std::fs::read(folder.join(name)).is_ok_and(|data| name.split('.').next() == Some(hex::encode(Sha256::digest(&data)).as_str()))
+        })
+    };
+    match row {
+        Value::String(text) => whole(text),
+        Value::Array(items) => items.iter().all(|item| self::whole(attachments, session, item)),
+        Value::Object(fields) => fields.values().all(|item| self::whole(attachments, session, item)),
+        _ => true,
+    }
+}
+
 fn part_is_finished_tool(state: &Value) -> bool {
     matches!(state["status"].as_str(), Some("completed" | "error"))
 }

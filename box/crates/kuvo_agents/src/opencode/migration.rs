@@ -2,7 +2,8 @@
 //! conversation server must have stopped before entry; the caller holds the
 //! normal server's start gate. The terminal's database is never replaced.
 //! Import through OpenCode's own APIs, preserving IDs and the terminal's
-//! active credentials. The source and a consistent private snapshot remain.
+//! active credentials. The source and a consistent private snapshot remain until everything in
+//! them was found in the terminal's database (`old_store`).
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
@@ -20,20 +21,20 @@ use serde_json::{Value, json};
 
 use super::{OpenCodeProgram, Server, server::Use};
 
-const MARKER: &str = "data/opencode-native-migration.json";
+pub(super) const MARKER: &str = "data/opencode-native-migration.json";
 const COMPLETED: &str = "data/opencode-native-complete-v1";
-const SNAPSHOT: &str = "data/opencode-migration/private.db";
-const WORKING: &str = "data/opencode-migration/working.db";
+pub(super) const SNAPSHOT: &str = "data/opencode-migration/private.db";
+pub(super) const WORKING: &str = "data/opencode-migration/working.db";
 const WAIT: Duration = Duration::from_secs(60);
 
 #[derive(Serialize, Deserialize)]
-struct Journal {
+pub(super) struct Journal {
     version: u32,
-    database: PathBuf,
-    source: PathBuf,
-    complete: bool,
-    sessions: BTreeSet<String>,
-    credentials: BTreeSet<String>,
+    pub(super) database: PathBuf,
+    pub(super) source: PathBuf,
+    pub(super) complete: bool,
+    pub(super) sessions: BTreeSet<String>,
+    pub(super) credentials: BTreeSet<String>,
     #[serde(default)]
     pending_credentials: BTreeSet<String>,
     #[serde(default)]
@@ -45,6 +46,12 @@ struct Journal {
 }
 
 impl Journal {
+    /// The move's record, where this version can read it.
+    pub(super) fn read(home: &Path) -> io::Result<Option<Self>> {
+        Ok(files::read_json::<Self>(&home.join(MARKER))?
+            .filter(|journal| journal.version == 1 && journal.database.is_absolute() && journal.source.is_absolute()))
+    }
+
     fn save(&self, home: &Path) -> io::Result<()> {
         if self.complete {
             files::write_secret(&home.join(COMPLETED), b"1")?;
@@ -90,7 +97,7 @@ pub(super) fn resolved_database(path: PathBuf) -> PathBuf {
     path
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(super) fn same_file(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }
@@ -504,7 +511,7 @@ async fn move_credentials(
 
 /// A record that has not been confirmed dead keeps its old program. Process
 /// command lines alone are not proof: the executable can be invoked by an alias.
-fn legacy_records_quiet(home: &Path) -> io::Result<bool> {
+pub(super) fn legacy_records_quiet(home: &Path) -> io::Result<bool> {
     use kuvo_os::process::{ProcessIdentity, ProcessState};
     for name in [
         "run/engine.json",
@@ -580,7 +587,7 @@ fn directory(path: &Path) -> io::Result<bool> {
     }
 }
 
-fn remove_if_empty(path: &Path) -> io::Result<()> {
+pub(super) fn remove_if_empty(path: &Path) -> io::Result<()> {
     if fs::read_dir(path)?.next().is_none() {
         files::remove_empty_dir_synced(path)?;
     }
@@ -685,10 +692,7 @@ pub(super) fn retire_completed(home: &Path, computer_program: &Path) -> io::Resu
         return Ok(!directory(&home.join("engine"))? && !installer_engine(home)?);
     }
     let _lock = OwnedLock::acquire(&home.join("run/agents/opencode-migration.lock"), WAIT)?;
-    let Some(journal) = files::read_json::<Journal>(&home.join(MARKER))? else { return Ok(true) };
-    if journal.version != 1 || !journal.database.is_absolute() || !journal.source.is_absolute() {
-        return Ok(true);
-    }
+    let Some(journal) = Journal::read(home)? else { return Ok(true) };
     retire_programs(home, &journal, computer_program)
 }
 

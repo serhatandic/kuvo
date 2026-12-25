@@ -11,7 +11,18 @@ unsafe extern "C" {
     fn CFRunLoopAddSource(run_loop: CfRef, source: CfRef, mode: CfRef);
     fn CFRunLoopRemoveSource(run_loop: CfRef, source: CfRef, mode: CfRef);
     fn CFRunLoopRunInMode(mode: CfRef, seconds: f64, return_after_source_handled: u8) -> i32;
+    fn CFEqual(one: CfRef, other: CfRef) -> u8;
     static kCFRunLoopDefaultMode: CfRef;
+}
+
+#[link(name = "Foundation", kind = "framework")]
+unsafe extern "C" {}
+
+#[link(name = "objc")]
+unsafe extern "C" {
+    fn objc_getClass(name: *const i8) -> *mut c_void;
+    fn sel_registerName(name: *const i8) -> *mut c_void;
+    fn objc_msgSend();
 }
 
 #[link(name = "IOKit", kind = "framework")]
@@ -38,6 +49,48 @@ unsafe extern "C" {
     fn IODeregisterForSystemPower(notifier: *mut u32) -> i32;
     fn IONotificationPortDestroy(port: *mut c_void);
     fn IOServiceClose(connection: u32) -> i32;
+    fn IOPSCopyPowerSourcesInfo() -> CfRef;
+    fn IOPSGetProvidingPowerSourceType(sources: CfRef) -> CfRef;
+}
+
+pub fn sparing_battery() -> bool {
+    on_battery() && low_power_mode()
+}
+
+fn on_battery() -> bool {
+    // SAFETY: the copied snapshot and the made string are released here. The type belongs to the
+    // system or the snapshot, and is only read while the snapshot is held.
+    unsafe {
+        let sources = IOPSCopyPowerSourcesInfo();
+        if sources.is_null() {
+            return false;
+        }
+        let kind = IOPSGetProvidingPowerSourceType(sources);
+        let battery = CFStringCreateWithCString(ptr::null(), c"Battery Power".as_ptr(), 0x08000100);
+        let on = !kind.is_null() && !battery.is_null() && CFEqual(kind, battery) != 0;
+        if !battery.is_null() {
+            CFRelease(battery);
+        }
+        CFRelease(sources);
+        on
+    }
+}
+
+fn low_power_mode() -> bool {
+    type Object = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
+    type Flag = unsafe extern "C" fn(*mut c_void, *mut c_void) -> i8;
+    // SAFETY: NSProcessInfo's shared object lives as long as the process, and both methods take no
+    // arguments and return what these signatures say (macOS 12 and later have the second).
+    unsafe {
+        let class = objc_getClass(c"NSProcessInfo".as_ptr());
+        if class.is_null() {
+            return false;
+        }
+        let object: Object = std::mem::transmute(objc_msgSend as *const ());
+        let flag: Flag = std::mem::transmute(objc_msgSend as *const ());
+        let info = object(class, sel_registerName(c"processInfo".as_ptr()));
+        !info.is_null() && flag(info, sel_registerName(c"isLowPowerModeEnabled".as_ptr())) != 0
+    }
 }
 
 pub struct IdleAssertion(u32);
