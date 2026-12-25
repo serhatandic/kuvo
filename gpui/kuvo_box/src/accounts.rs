@@ -300,6 +300,14 @@ pub enum ProgramUpdate {
     Failed { message: String, version: Option<String> },
 }
 
+/// An install of a coding agent's program: under way, or why the last one came to nothing.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum ProgramInstall {
+    Installing,
+    Failed { message: String },
+}
+
 /// An account as Accounts draws it: the engine's or the bridge's listing, and what the box says
 /// of it (`kuvo/sign-in/accounts`): its ways in, its mark, how it stands, its line and its actions.
 #[derive(Debug, Clone, PartialEq)]
@@ -331,6 +339,11 @@ pub struct AccountEntry {
 impl AccountEntry {
     pub fn program_update(&self) -> Option<ProgramUpdate> {
         serde_json::from_value(self.integration.metadata["programUpdate"].clone()).ok()
+    }
+
+    /// How an install of its program stands, as its box says, whoever asked for it.
+    pub fn program_install(&self) -> Option<ProgramInstall> {
+        serde_json::from_value(self.integration.metadata["programInstall"].clone()).ok()
     }
 
     pub fn program_version(&self) -> Option<&str> {
@@ -457,6 +470,9 @@ pub struct Installed {
     /// Why not, in the installer's words.
     #[serde(default)]
     pub message: Option<String>,
+    /// It was given up, here or elsewhere.
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 /// A list's items this can read: one it can't is left out, not all of them.
@@ -675,6 +691,18 @@ impl BoxClient {
     pub fn install_agent(&self, account: &str) -> Result<Installed> {
         let data: Data<Installed> = self.value(&Request::post(format!("kuvo/agents/api/integration/{}/install", segment(account)), json!({})))?;
         Ok(data.data)
+    }
+
+    /// Waits for the install of it under way, and never starts one.
+    pub fn join_agent_install(&self, account: &str) -> Result<Installed> {
+        let data: Data<Installed> = self.value(&Request::post(format!("kuvo/agents/api/integration/{}/install?join=1", segment(account)), json!({})))?;
+        Ok(data.data)
+    }
+
+    /// Gives the install of it under way up, whoever asked for it: its installer has stopped once
+    /// this answers.
+    pub fn cancel_agent_install(&self, account: &str) -> Result<()> {
+        self.done(&Request { method: "DELETE".into(), path: format!("kuvo/agents/api/integration/{}/install", segment(account)), headers: Vec::new(), body: None })
     }
 
     pub fn update_agent(&self, account: &str) -> Result<()> {

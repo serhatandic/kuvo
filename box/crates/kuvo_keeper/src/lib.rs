@@ -41,7 +41,8 @@ pub use readiness::{note_serving, note_startup, resident_info, resident_info_dia
 pub use release::Release;
 pub use retirement::lease_running_release;
 pub use worker::{
-    next_resident_coming, recover_abandoned, spent_next_resident, wait_for_helper, wait_for_stop,
+    helper_returns, next_resident_coming, recover_abandoned, spent_next_resident, wait_for_helper,
+    wait_for_stop,
 };
 
 use kuvo_os::timer_fires::{self, Timer};

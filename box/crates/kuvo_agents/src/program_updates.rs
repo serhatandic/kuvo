@@ -36,6 +36,7 @@ use kuvo_os::{
 };
 use kuvo_store::files;
 use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 use crate::{accounts::AgentKind, removed::{EarlyVersions, Removed}};
 pub use releases::Build;
 pub(crate) use releases::node_platform;
@@ -758,6 +759,18 @@ pub(crate) async fn run_in(
     cwd: Option<&Path>,
     timeout: Duration,
 ) -> Option<Ran> {
+    run_until(program, args, environment, cwd, timeout, CancellationToken::new()).await
+}
+
+/// The same, stopped with all it started once `cancel` is.
+async fn run_until(
+    program: &Path,
+    args: &[OsString],
+    environment: kuvo_os::platform::Environment,
+    cwd: Option<&Path>,
+    timeout: Duration,
+    cancel: CancellationToken,
+) -> Option<Ran> {
     // (A bare name, `npm`, as your PATH finds it.)
     let executable = kuvo_os::platform::which(program.as_os_str(), &environment, &[])?;
     let mut spawn = Spawn::new(program, environment);
@@ -768,6 +781,9 @@ pub(crate) async fn run_in(
     spawn.stdout = Stdio::Pipe;
     spawn.stderr = Stdio::Pipe;
     kuvo_os::process::wait_for_background_memory().await;
+    if cancel.is_cancelled() {
+        return None;
+    }
     tokio::task::spawn_blocking(move || {
         let mut child = spawn.spawn().ok()?;
         let read = |pipe: Option<io::PipeReader>| {
@@ -792,7 +808,7 @@ pub(crate) async fn run_in(
         };
         let (stdout, stderr) = (read(child.stdout.take()), read(child.stderr.take()));
         let deadline = Instant::now() + timeout;
-        while !child.has_exited().unwrap_or(true) && Instant::now() < deadline {
+        while !child.has_exited().unwrap_or(true) && Instant::now() < deadline && !cancel.is_cancelled() {
             std::thread::sleep(Duration::from_millis(50));
         }
         let timed_out = !child.has_exited().unwrap_or(false);
@@ -1035,16 +1051,21 @@ pub struct InstallResult {
     /// Its maker's installer ran and put the program there (it wasn't there before).
     #[serde(skip)]
     pub ran_installer: bool,
+    /// It was stopped by whoever cancelled it, which is no failure.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cancelled: bool,
 }
 
 /// Installs an agent's program with its maker's own installer, run as you'd run
 /// it in Terminal: it goes where that installer puts it. Once at a time per program, and not while
 /// it updates; then whether `found` finds it. One that's there already isn't installed again.
+/// Cancelled, its installer is stopped.
 pub async fn install(
     kind: crate::accounts::AgentKind,
     installer: Installer,
     temporary: &Path,
     home: &Path,
+    cancel: &CancellationToken,
     found: impl Fn() -> Option<PathBuf>,
 ) -> InstallResult {
     let name = kind.display_name();
@@ -1061,8 +1082,7 @@ pub async fn install(
         return InstallResult {
             installed: true,
             version: installed_version(&there).await,
-            message: None,
-            ran_installer: false,
+            ..InstallResult::default()
         };
     }
     let _ = files::private_folder(temporary);
@@ -1076,12 +1096,13 @@ pub async fn install(
     if cfg!(windows) && kind == crate::accounts::AgentKind::Codex {
         environment.insert("CODEX_NON_INTERACTIVE".into(), "1".into());
     }
-    let ran = run_in(
+    let ran = run_until(
         Path::new(program),
         &args.into_iter().map(OsString::from).collect::<Vec<_>>(),
         environment,
         Some(temporary),
         INSTALL_TIMEOUT,
+        cancel.clone(),
     )
     .await;
     crate::login_path::refresh(home).await;
@@ -1089,8 +1110,8 @@ pub async fn install(
         return InstallResult {
             installed: true,
             version: installed_version(&executable).await,
-            message: None,
             ran_installer: ran.is_some(),
+            ..InstallResult::default()
         };
     }
     InstallResult {
@@ -1439,7 +1460,7 @@ pub fn opencode_definition(home: &Path) -> Option<Definition> {
 /// Install on PATH. Former callers of the private installer now use the same
 /// installer as Accounts.
 pub async fn install_opencode(home: &Path) -> InstallResult {
-    install_computer_opencode(home).await
+    install_computer_opencode(home, &CancellationToken::new()).await
 }
 
 /// Check and lease the exact compatible executable from PATH. No network

@@ -13,6 +13,7 @@ use kuvo_agents::{
     session_store::SessionStore,
 };
 use kuvo_protocol::routes::{
+    delete_kuvo_agents_api_integration_provider_install as cancel_install,
     delete_kuvo_agents_api_kuvo_updates_notices_id as seen_notice,
     delete_kuvo_agents_api_kuvo_updates_provider as forget_update,
     get_kuvo_agents_api_event as events, get_kuvo_agents_api_integration as list,
@@ -154,8 +155,24 @@ pub(crate) fn register(
         let rows = installing.clone();
         async move {
             let provider = provider(call.param("provider"))?;
-            let result = rows.install(&provider).await.map_err(refused)?;
+            // (`join=1`: only waits for the one under way.)
+            let result = if query(&call.request.path, "join") == Some("1") {
+                rows.await_install(&provider).await
+            } else {
+                rows.install(&provider).await
+            }
+            .map_err(refused)?;
             Ok(RouteReply::json::<200>(answer(json!({ "data": result }))?))
+        }
+    });
+
+    let cancelling = rows.clone();
+    routes.register::<cancel_install::Spec, _, _>(Access::Any, move |call| {
+        let rows = cancelling.clone();
+        async move {
+            let provider = provider(call.param("provider"))?;
+            rows.cancel_install(&provider).await.map_err(refused)?;
+            Ok(RouteReply::json::<200>(answer(json!({}))?))
         }
     });
 

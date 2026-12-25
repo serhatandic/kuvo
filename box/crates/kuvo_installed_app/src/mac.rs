@@ -220,7 +220,7 @@ impl App {
     pub(crate) fn mac_running(&self) -> Vec<(u32, PathBuf)> {
         let bundle = self.bundle().map(|bundle| bundle.canonicalize().unwrap_or(bundle));
         let versions = self.versions().canonicalize().unwrap_or_else(|_| self.versions());
-        let ours = |program: &Path| bundle.as_ref().is_some_and(|bundle| program.starts_with(bundle.join("Contents/MacOS"))) || program.starts_with(&versions);
+        let ours = |program: &Path| is_app_program(program, bundle.as_deref(), &versions);
         let mine = std::process::id();
         let helper = self.helper();
         all_processes().into_iter().filter(|(id, program)| *id != mine && Some(*id) != helper && ours(program)).collect()
@@ -233,7 +233,7 @@ impl App {
         let bundle = self.bundle().map(|bundle| bundle.canonicalize().unwrap_or(bundle));
         let versions = self.versions().canonicalize().unwrap_or_else(|_| self.versions());
         let program = program_of(id)?;
-        (bundle.is_some_and(|bundle| program.starts_with(bundle.join("Contents/MacOS"))) || program.starts_with(&versions)).then_some(id)
+        is_app_program(&program, bundle.as_deref(), &versions).then_some(id)
     }
 
     /// Whether the app's own program is bringing it back now: it puts the version that's chosen in place
@@ -1017,6 +1017,13 @@ pub fn runs(id: u32) -> bool {
     libc::pid_t::try_from(id).is_ok_and(|id| id > 0 && (unsafe { libc::kill(id, 0) } == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)))
 }
 
+/// Whether `program` is the app's own: in the bundle where the app is, or in a kept version's. (Never
+/// another program one carries, as the copy of Kuvo Helper: that says nothing of the app being open.)
+fn is_app_program(program: &Path, bundle: Option<&Path>, versions: &Path) -> bool {
+    let kept = || Some(versions.join(program.strip_prefix(versions).ok()?.components().next()?).join(BUNDLE));
+    bundle.map(Path::to_path_buf).into_iter().chain(kept()).any(|bundle| program.starts_with(bundle.join("Contents/MacOS")))
+}
+
 /// The program process `id` runs.
 fn program_of(id: u32) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt as _;
@@ -1096,6 +1103,18 @@ mod tests {
         }
         assert!(valid_bundle("/Applications/Kuvo.app"));
         assert!(older("15.7", "26.0") && !older("26.0", "26") && !older("26.1", "26.0"));
+    }
+
+    #[test]
+    fn only_the_apps_own_program_says_its_open() {
+        let (app, versions) = (Path::new("/Applications/Kuvo.app"), Path::new("/Users/sam/.kuvo-code/app/versions"));
+        let kept = versions.join("v_0.8.1").join(BUNDLE);
+        for bundle in [app, &kept] {
+            assert!(is_app_program(&bundle.join("Contents/MacOS/kuvo"), Some(app), versions));
+            assert!(!is_app_program(&bundle.join("Contents/Library/Kuvo Helper.app/Contents/MacOS/Kuvo Helper"), Some(app), versions));
+        }
+        assert!(is_app_program(&kept.join("Contents/MacOS/kuvo"), None, versions));
+        assert!(!is_app_program(Path::new("/Applications/Other.app/Contents/MacOS/kuvo"), Some(app), versions));
     }
 
     // A read-only bundle stands in for one installed by a different account. Both

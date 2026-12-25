@@ -21,6 +21,8 @@
 #                                           no entitlements
 #   Contents/Resources/box-release/kuvo-install-bin   a Rust release's: the program kuvo-install
 #                                           hands a Mac's making and moving to
+#   Contents/Library/Kuvo Helper.app        the copy of Kuvo Helper macOS lists: Kuvo Helper to
+#                                           macOS, so its identifier and entitlements
 #   the app                                 as its bundle ID; no entitlements (what macOS asks
 #                                           about is asked of Kuvo Helper, signed in the box's
 #                                           release, which this never changes)
@@ -60,6 +62,10 @@ INSTALLER="$APP/Contents/Resources/box-release/kuvo-install-bin"
 if [ -f "$INSTALLER" ]; then
     codesign "$@" "$INSTALLER"
 fi
+
+HELPER="$APP/Contents/Library/Kuvo Helper.app"
+test -d "$HELPER" || { echo "No Kuvo Helper at $HELPER" >&2; exit 1; }
+codesign "$@" --identifier "$ID.box" --entitlements "$(dirname "$0")/../mac/helper/KuvoHelper.entitlements" "$HELPER"
 
 if [ -n "$APP_RUNTIME" ]; then
     codesign "$@" --identifier "$ID" "$APP"

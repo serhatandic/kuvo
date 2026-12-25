@@ -464,6 +464,8 @@ pub struct Workspace {
     /// The first run just finished: Chief's conversation opens once the box's bots name it,
     /// while you're still where the first run left you.
     chief_after_first_run: bool,
+    /// The first run once it's over, while an install or a sign-in it started is still going.
+    first_run_left: Option<(Entity<FirstRun>, Subscription)>,
     /// Bots (or ⇧⌘C) was asked for before its list was read: Chief opens once it is.
     chief_when_listed: bool,
     /// Whether Bots' main view was on screen as the window was last drawn (a group chat there is
@@ -662,8 +664,8 @@ impl Workspace {
                 Go::PairAgain => cx.emit(Switch::PairAgain),
                 Go::Reinstall => cx.emit(Switch::Reinstall),
                 Go::AddComputer => cx.emit(Switch::ShowComputer(None)),
-                // System Settings opened from Settings › This Mac: a permission added by hand
-                // gets the tile beside it, as from the heads-up.
+                // System Settings opened from Settings › This Mac: the permission is waited for,
+                // and Kuvo comes back to the front once it's allowed.
                 Go::Opened(what) => {
                     this.permissions.update(cx, |permissions, cx| permissions.opened(what, cx));
                 }
@@ -828,6 +830,7 @@ impl Workspace {
             in_bot_chat: false,
             chief_dismissed: HashSet::new(),
             chief_after_first_run: false,
+            first_run_left: None,
             chief_when_listed: false,
             groups_on_screen: false,
             import_on_screen: false,

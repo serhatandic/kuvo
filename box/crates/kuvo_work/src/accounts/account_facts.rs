@@ -449,6 +449,7 @@ pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Optio
     };
 
     let line = match standing {
+        Standing::NotInstalled if meta.get("programInstall").is_some_and(|install| install["state"] == "failed") => format!("Couldn’t be installed on {computer}"),
         Standing::NotInstalled => format!("Not installed on {computer}"),
         Standing::Ended if subscription_ended => "Subscription ended".into(),
         Standing::Ended => "Sign-in ended".into(),
