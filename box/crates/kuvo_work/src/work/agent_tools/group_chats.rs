@@ -226,7 +226,14 @@ impl Work {
         match result {
             Ok(receipt) => match &receipt.outcome {
                 ToolOutcome::Refused { reason, .. } => refused(reason),
-                _ => said(json!(receipt).to_string()),
+                _ => {
+                    let mut answer = for_agents(json!(receipt));
+                    // COMPAT(2027-06-25): kept with what a chat answered, for a Kuvo before this one:
+                    // it needs it there, and nothing opens it. Goes when all supported releases read
+                    // a chat without it.
+                    if let Some(outcome) = answer["outcome"].as_object_mut() { outcome.remove("link"); }
+                    said(answer.to_string())
+                }
             },
             Err(error) => refused(crate::group_chats::unposted::error(name, &error)),
         }
@@ -291,7 +298,7 @@ impl Work {
         let session = session.ok_or_else(denied)?;
         let engine = self.list.engine();
         let input = Value::Object(args.clone());
-        let mut tool: GroupChatTool = serde_json::from_value(json!({"name": name, "arguments":input}))?;
+        let mut tool: GroupChatTool = serde_json::from_value(json!({"name": name, "arguments": from_agent(input.clone())}))?;
         let active = engine
             .active_tool_soon(session, name, &input, cancel)
             .await
@@ -353,7 +360,7 @@ impl Work {
             _ if !first["metadata"]["kuvo"]["groupChatGrant"].is_object() => {
                 if tool.named().is_none() {
                     return Err(GroupChatError::Refused(
-                        "This works in a turn the group chat gives you. From your own turn, name the chat as groupChat in group_chat_say or, as its leader, in group_chat_plan or group_chat_part.".into(),
+                        "This works in a turn the group chat gives you. From your own turn, name the chat as group_chat in group_chat_say or, as its leader, in group_chat_plan or group_chat_part.".into(),
                     ));
                 }
                 None
@@ -371,12 +378,12 @@ impl Work {
                 }
                 if prompts.len() != 1 {
                     return Err(GroupChatError::Refused(
-                        "This turn also got another message, so it no longer speaks for the group chat. Finish it, then use group_chat_say with groupChat from a turn of your own.".into(),
+                        "This turn also got another message, so it no longer speaks for the group chat. Finish it, then use group_chat_say with group_chat from a turn of your own.".into(),
                     ));
                 }
                 if tool.named().is_some_and(|named| *named != key.group_chat) {
                     return Err(GroupChatError::Refused(
-                        "This turn is for another group chat. Leave groupChat out to answer it.".into(),
+                        "This turn is for another group chat. Leave group_chat out to answer it.".into(),
                     ));
                 }
                 if !matches!(tool, GroupChatTool::GroupChatSay(_) | GroupChatTool::GroupChatPass {})

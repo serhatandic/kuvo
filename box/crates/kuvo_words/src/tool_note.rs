@@ -94,7 +94,7 @@ pub fn note(name: &str, state: &Value) -> Option<Note> {
         "cancel_wake_up" => None,
         "user_at_computer" => note_from_fields(input, &["wake_when_back"]),
         "watch_for_change" => note_watch(input),
-        "settings_change" | "move_session" => note_from_fields(input, &["reason"]),
+        "settings_change" | "move_session" => note_from_fields(input, &["why", "reason"]),
         "report_problem" => note_from_fields(input, &["what"]),
         "notify_user" => note_from_fields(input, &["body", "message", "text", "note"]),
         "read_conversation" => None,

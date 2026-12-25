@@ -222,6 +222,11 @@ test("a newer move announcement leads to the next computer until it expires", { 
 
 const mixed = process.env.KUVO_CONFORMANCE_MOVE_PEER;
 
+/** A waiting message's file as its agent gets it: its bytes wait in a copy beside the queue. */
+function carried({ inline, mime, ...file }) {
+  return inline ? { ...file, uri: `data:${mime};base64,` + fs.readFileSync(fileURLToPath(file.uri)).toString("base64") } : file;
+}
+
 function testMail(t) {
   const root = scratch();
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
@@ -4545,7 +4550,7 @@ test("a paused agent inbox moves in delivery order with its file", { timeout: 65
   ]);
   assert.deepEqual(await agentUsers(there, session), []);
   const [, copied, added] = savedQueue(there.home, session).waiting.map(row => row.message);
-  assert.deepEqual(copied.files, [{ name: "log.txt", uri: data }]);
+  assert.deepEqual(copied.files.map(carried), [{ name: "log.txt", uri: data }]);
   for (const [index, id] of [steer, queued, waiting].entries()) {
     const resumed = await request(b, "POST", queue + "/resume", {});
     assert.equal(resumed.status, 200, resumed.text);
@@ -4759,7 +4764,7 @@ test("a managed attachment moves with both its typed references and its receipt"
   assert.equal((await agentUsers(target, child))[0].files[0].source.uri, fileUrl(third));
   const saved = savedQueue(target.home, session).waiting[0].message;
   assert.equal(saved.text, block(first, second));
-  assert.deepEqual(saved.files.map(file => file.uri), payloads.slice(0, 2).map(([, contents]) =>
+  assert.deepEqual(saved.files.map(file => carried(file).uri), payloads.slice(0, 2).map(([, contents]) =>
     "data:text/plain;base64," + Buffer.from(contents).toString("base64")));
   assert.deepEqual(saved.metadata.kuvo.parts.paths, [first, second]);
   assert.ok(readJSON(path.join(agentFolder(target), session, "agent.json")).kuvoInstructions["kuvo.moved"].includes("The attachment at " + original + " is at " + first + " now."));

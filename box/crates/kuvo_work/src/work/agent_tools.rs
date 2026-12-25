@@ -17,7 +17,7 @@ mod sessions;
 mod settings;
 mod show;
 mod skills;
-mod start;
+pub(super) mod start;
 mod usage;
 
 use http::StatusCode;
@@ -32,6 +32,7 @@ pub(super) use computers::words_of;
 pub(super) use settings::own_app;
 pub(crate) use listing::{PAGE_CHARS, page_of, search_finds};
 pub use reports::ReportPort;
+pub(super) use receipts::InHand;
 
 use super::{Work, watch::tools::Said};
 use crate::bots::here::BotHere;
@@ -241,7 +242,8 @@ impl Work {
                         json!({ "message": message }),
                     ));
                 }
-                let checkout_start = name == "start_session" && given["arguments"]["worktree"] == true;
+                let whole = matches!(name, "schedule_wake_up" | "watch_for_change" | "cancel_wake_up" | "user_at_computer")
+                    || name == "start_session" && given["arguments"]["worktree"] == true;
                 let headers = call.request.headers;
                 let cancel = call.cancel;
                 let execute = async move {
@@ -265,52 +267,54 @@ impl Work {
                             | "skill_read"
                             | "service_read"
                             | "bot_read"
-                    );
+                    ) || name == "user_at_computer" && given["arguments"]["wake_when_back"].as_str().is_none_or(|note| note.trim().is_empty());
                     // Group chats bind retries to the actual native step. The host
                     // commits its receipt atomically with the group chat revision.
                     let operation = if group_chat {
                         None
                     } else {
-                        receipts::Operation::of(&work.home.join("run"), &headers, &given, name)?
+                        receipts::Operation::of(&work.messages, &headers, &given, name)?
                             .filter(|_| !reads)
-                    };
-                    let _turn = if checkout_start {
-                        match &operation {
-                            Some(operation) => Some(operation.hold_checkout().await.map_err(|error| {
-                                Refusal::json(StatusCode::SERVICE_UNAVAILABLE,
-                                    json!({ "retryToolCall": true, "message": error.to_string() }))
-                            })?),
-                            None => None,
-                        }
-                    } else {
-                        None
                     };
                     let args = given["arguments"].as_object().cloned().unwrap_or_default();
                     let session = given["session"].as_str().filter(|id| session_id(id));
-                    if let Some(mut answer) = operation
-                        .as_ref()
-                        .map(receipts::Operation::claim)
-                        .transpose()?
-                        .flatten()
-                    {
-                        // A replay belongs to the original step, not a later tool of the same arguments.
-                        work.mark_session_step(session, &answer).await;
-                        answer.as_object_mut().map(|fields| {
-                            fields.remove("workSource");
-                            fields.remove("wakeResult");
-                            fields.remove("wakeCall");
-                            fields.remove("startedSession");
-                            fields.remove("startedCall");
-                            fields.remove("answeredSession");
-                            fields.remove("answeredCall");
-                            fields.remove("sendCall");
-                        });
-                        return Ok(RouteReply::json::<200>(
-                            serde_json::from_value(answer).map_err(|_| {
-                                Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't say it.")
-                            })?,
-                        ));
-                    }
+                    let claimed = match &operation {
+                        Some(operation) => Some(operation.claim(&work.in_hand).await?),
+                        None => None,
+                    };
+                    #[cfg(debug_assertions)]
+                    if operation.is_some() { kuvo_store::test_stop::at("tool-claimed"); }
+                    // (Held until its answer is kept.)
+                    let _hold = match claimed {
+                        Some(receipts::Claimed::Do(hold)) => Some(hold),
+                        Some(receipts::Claimed::NotKnown) => {
+                            return Ok(RouteReply::json::<200>(
+                                serde_json::from_value(json!({ "text": own::not_known("list_wake_ups"), "isError": true })).map_err(|_| {
+                                    Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't say it.")
+                                })?,
+                            ));
+                        }
+                        None => None,
+                        Some(receipts::Claimed::Answered(mut answer)) => {
+                            // A replay belongs to the original step, not a later tool of the same arguments.
+                            work.mark_session_step(session, &answer).await;
+                            answer.as_object_mut().map(|fields| {
+                                fields.remove("workSource");
+                                fields.remove("wakeResult");
+                                fields.remove("wakeCall");
+                                fields.remove("startedSession");
+                                fields.remove("startedCall");
+                                fields.remove("answeredSession");
+                                fields.remove("answeredCall");
+                                fields.remove("sendCall");
+                            });
+                            return Ok(RouteReply::json::<200>(
+                                serde_json::from_value(answer).map_err(|_| {
+                                    Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't say it.")
+                                })?,
+                            ));
+                        }
+                    };
                     let active = match (name, session) {
                         ("start_session" | "answer_ask" | "send_message" | "schedule_wake_up" | "cancel_wake_up" | "user_at_computer" | "bot_change" | "bot_propose" | "set_job" | "skill_change" | "service_change" | "settings_change", Some(session)) => work.list.engine()
                             .active_tool(session, name, &Value::Object(args.clone())).await,
@@ -346,11 +350,12 @@ impl Work {
                                 // A prior same-ID attempt may have written a letter even if
                                 // a later lookup is refused. Don't claim that it never went.
                                 if result.outcome == kuvo_engine::SendOutcome::Refused
-                                    && let Some(prior) = operation.as_ref().and_then(|operation| {
-                                        receipts::pending_send(&operation.progress(), &result.target)
-                                    })
+                                    && let Some(operation) = &operation
                                 {
-                                    result = prior;
+                                    result = match operation.progress().await {
+                                        Ok(got) => receipts::pending_send(&got, &result.target).unwrap_or(result),
+                                        Err(_) => kuvo_engine::SendResult::pending(&result.target),
+                                    };
                                 }
                                 work.name_send_result(session, active.as_ref(), &input, &answer.text,
                                     &result, &mut value).await;
@@ -379,10 +384,9 @@ impl Work {
                         Err(message) => {
                             let mut again = json!({ "retryToolCall": true, "message": message });
                             if name == "send_message"
-                                && let Some(result) = operation.as_ref().and_then(|operation| {
-                                    serde_json::from_value::<kuvo_engine::SendResult>(
-                                        operation.progress()["sendResult"].clone()
-                                    ).ok()
+                                && let Some(operation) = &operation
+                                && let Some(result) = operation.progress().await.ok().and_then(|got| {
+                                    serde_json::from_value::<kuvo_engine::SendResult>(got["sendResult"].clone()).ok()
                                 })
                             {
                                 // A native harness may finish the tool with this retry reply.
@@ -396,9 +400,11 @@ impl Work {
                             return Err(Refusal::json(StatusCode::SERVICE_UNAVAILABLE, again));
                         }
                     };
+                    #[cfg(debug_assertions)]
+                    if operation.is_some() { kuvo_store::test_stop::at("tool-done"); }
                     work.mark_session_step(session, &answer).await;
                     if let Some(operation) = &operation {
-                        operation.finish(&answer);
+                        operation.finish(&answer).await;
                     }
                     answer.as_object_mut().map(|fields| {
                         fields.remove("workSource");
@@ -416,10 +422,10 @@ impl Work {
                         })?,
                     ))
                 };
-                // The checkout and its conversation are one operation, even if the tool caller
-                // goes away while Git is making it. Keep its receipt in the same task, so a
-                // repeated call cannot take a second checkout before the first finishes.
-                if checkout_start {
+                // A checkout and its conversation are one operation, even if the tool caller goes
+                // away while Git is making it, and so is a wake-up's command. They end with their
+                // answer kept, so the same call sent again hears it.
+                if whole {
                     tokio::spawn(execute).await.map_err(|error| {
                         Refusal::json(StatusCode::SERVICE_UNAVAILABLE,
                             json!({ "retryToolCall": true, "message": error.to_string() }))
@@ -635,7 +641,6 @@ impl Work {
                     session,
                     own.as_ref().map(|(data, agents)| (data, *agents)),
                     caller.as_ref(),
-                    operation,
                 )
                 .await
             }

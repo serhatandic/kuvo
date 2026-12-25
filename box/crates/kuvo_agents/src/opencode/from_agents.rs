@@ -307,7 +307,6 @@ fn become_it(mut command: std::process::Command) -> io::Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::BufRead;
 
     fn told(line: &str) -> How {
         how(&line.split_whitespace().map(OsString::from).collect::<Vec<_>>())
@@ -367,7 +366,6 @@ mod tests {
     #[test]
     #[ignore]
     fn runs_for_a_while() {
-        println!("it runs");
         std::thread::sleep(std::time::Duration::from_secs(60));
     }
 
@@ -386,11 +384,10 @@ mod tests {
             fs::File::options().write(true).open(&wake).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
         };
         older();
-        let mut running = std::process::Command::new(&wake).args(["--ignored", "--exact", "--nocapture", "opencode::from_agents::tests::runs_for_a_while"])
+        let mut running = std::process::Command::new(&wake).args(["--ignored", "--exact", "opencode::from_agents::tests::runs_for_a_while"])
             .stdout(std::process::Stdio::piped()).spawn().unwrap();
-        // (Once it says so: one still being started can't be found any more, or isn't held yet.)
-        let mut said = std::io::BufReader::new(running.stdout.take().unwrap()).lines();
-        assert!(said.any(|line| line.unwrap().contains("it runs")), "it never ran");
+        // (Once it says something: macOS ends a program whose file moves while it's being started.)
+        std::io::Read::read_exact(running.stdout.as_mut().unwrap(), &mut [0]).unwrap();
         keep_wake(home.path()).unwrap();
         assert_eq!(stamp(&wake), stamp(&own));
         assert!(running.try_wait().unwrap().is_none(), "the call goes on");

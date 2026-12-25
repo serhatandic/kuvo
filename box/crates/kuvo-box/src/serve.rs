@@ -101,6 +101,8 @@ pub async fn run(
             eprintln!("Kuvo could not open the computer's settings: {error}");
         }
     }
+    tokio::spawn(kuvo_store::settings_store::follow_others(home.to_owned()));
+    tokio::spawn(kuvo_store::kuvo_updates::follow(home.to_owned()));
     let analytics = analytics::start(home);
     stop_when_replaced();
     let mut steps = vec![("home", std::time::Instant::now())];
@@ -119,6 +121,8 @@ pub async fn run(
             eprintln!("Kuvo could not bring the bots' earlier memories over: {error}");
         }
     }
+    // (What needs them says to ask again until they're in.)
+    kuvo_store::messages::done::old_files::start(home);
     let port = resident.record().port;
     let engine = Engine::new(home.to_owned(), std::env::vars_os().collect())?
     .with_worktree_git(Arc::new(kuvo_services::git::WorktreeGit));

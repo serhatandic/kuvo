@@ -36,6 +36,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    calls::Calls,
     directory::{Announcement, ComputerKey},
     moves::{is_mac, plain_name},
     outbox::{
@@ -806,6 +807,17 @@ impl Letters {
                 .map(|key| encode(&key));
             return Ok(Some(refused(id, MOVED, true, lives)));
         }
+        let envelope = IncomingLetter { id, letter };
+        match Calls::open(&self.reader.run).asked(key, &envelope).await {
+            Ok(None) => {}
+            Ok(Some(_)) => return Ok(None),
+            // (Not known yet: it's sent again.)
+            Err(error) => {
+                eprintln!("Kuvo could not check whose answer a message is: {error}");
+                return Ok(None);
+            }
+        }
+        let IncomingLetter { id, letter } = envelope;
         let session = match self.engine.letter_lookup(&letter.to).await {
             Ok(Some(session)) => session,
             Ok(None) => {

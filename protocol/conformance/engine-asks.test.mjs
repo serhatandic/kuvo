@@ -8,6 +8,7 @@ import { asksWhich } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { askFirst, stopFixtureHolders } from "./claude.mjs";
 import { saveItems } from "./queue-store.mjs";
+import { saveSettings } from "./settings-store.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const words = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
@@ -127,8 +128,7 @@ test("an answer on its card honors a Block saved after the ask arrived", { timeo
   here.agents.script(`go ${id}`, [...editing("t1", path.join(here.home, "testing", "private.txt")), words("Edited.")]);
   await go(id);
   const ask = await card(id, each => each.kind === "permission", "No card for the edit.");
-  const settings = path.join(here.home, "box/kuvo-settings-v1.json");
-  const rules = permissions => write(settings, JSON.stringify({ permissions }));
+  const rules = permissions => saveSettings(here.home, { permissions });
   // (An agent's edit is matched by the file's whole path.)
   rules([{ action: "edit", resource: path.join(here.home, "testing", "private.*"), effect: "deny" }]);
   const refused = await answer(id, ask.id, { answer: "once" });

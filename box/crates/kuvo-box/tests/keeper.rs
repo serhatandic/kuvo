@@ -830,11 +830,11 @@ fn a_hung_box_is_killed_with_its_workers_at_the_switch_and_its_holder_lives_on()
     };
     let worker = identity("hung-worker");
     let holder = identity("hung-holder");
-    // (The keeper notes the box it started a moment after that box is at work.)
-    let resident = until(Duration::from_secs(20), "keeper-resident.json", || {
-        let record: Value = serde_json::from_slice(&fs::read(computer.home.join("run/keeper-resident.json")).ok()?).ok()?;
-        serde_json::from_value::<ProcessIdentity>(record["identity"].clone()).ok()
+    // (The keeper notes the box it started once that runs: its workers can be there first.)
+    let record = until(Duration::from_secs(20), "the keeper's note of its box", || {
+        serde_json::from_slice::<Value>(&fs::read(computer.home.join("run/keeper-resident.json")).ok()?).ok()
     });
+    let resident: ProcessIdentity = serde_json::from_value(record["identity"].clone()).unwrap();
     let _leftovers = Leftovers(vec![resident.clone(), worker.clone(), holder.clone()]);
 
     // A keeper restart adopts the hung box, as the rescue job's start would.
