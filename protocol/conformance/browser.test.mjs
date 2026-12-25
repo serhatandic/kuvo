@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { bench as benchOf } from "./bench.mjs";
-import { saveSettings } from "./settings-store.mjs";
+import { chosen, saveSettings } from "./settings-store.mjs";
 
 // A conversation here as the box keeps one: a coding agent's.
 const stableList = "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json";
@@ -32,8 +32,7 @@ test("browser settings keep independent preferences and validate edits", async t
   const saved = await ask("PATCH", "kuvo/browser/settings", changes);
   assert.equal(saved.status, 200, saved.text);
   assert.deepEqual(saved.json, {...initial.json, ...changes, never:["bank.example.com"]});
-  const folder = path.join(box.home,"browser");
-  assert.deepEqual(JSON.parse(readFileSync(path.join(folder,"settings.json"),"utf8")),
+  assert.deepEqual(chosen(box.home,"browser"),
     {searchEngine:"ecosia",offersToSave:false,never:["bank.example.com"]});
   for (const [invalid, message] of [
     [{searchEngine:"altavista"},"The search engine is one of google, duckDuckGo, bing, brave, kagi, ecosia."],

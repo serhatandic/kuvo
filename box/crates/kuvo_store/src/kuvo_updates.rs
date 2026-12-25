@@ -1,9 +1,13 @@
 //! Which versions of Kuvo this computer gets (`box/kuvo-updates.json`): betas too, or only full
-//! releases. Its updater reads it by itself (`kuvo_keeper`), so it holds whatever else of Kuvo runs.
+//! releases. It's chosen in the settings' database, and written out for its updater, which reads that
+//! file by itself (`kuvo_keeper`), so it holds whatever else of Kuvo runs.
 
 use std::{io, path::Path};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::settings_store::{self, UPDATES};
 
 pub const FILE: &str = "box/kuvo-updates.json";
 
@@ -13,26 +17,45 @@ struct Kept {
     betas: Option<bool>,
 }
 
-/// Whether it gets betas, as a person chose; none: nobody did, and it goes on with the kind it has.
-/// (Unreadable is none too: a computer never stops updating for it.)
-pub fn betas(home: &Path) -> Option<bool> {
-    betas_for_change(home).unwrap_or_default()
-}
-
-/// As [`betas`], but an unreadable choice is an error: it isn't told as nobody's.
-pub fn betas_for_change(home: &Path) -> io::Result<Option<bool>> {
+fn written(home: &Path) -> io::Result<Option<bool>> {
     match crate::files::read(&home.join(FILE))? {
         Some(bytes) => Ok(serde_json::from_slice::<Kept>(&bytes).map_err(io::Error::other)?.betas),
         None => Ok(None),
     }
 }
 
+/// Whether it gets betas, as a person chose; none: nobody did, and it goes on with the kind it has.
+/// (Unreadable is none too: a computer never stops updating for it.) As the updater reads it.
+pub fn betas(home: &Path) -> Option<bool> {
+    written(home).unwrap_or_default()
+}
+
+/// The same as it's kept with the other settings; an unreadable choice is an error: it isn't told as nobody's.
+pub fn chosen_betas(home: &Path) -> io::Result<Option<bool>> {
+    Ok(settings_store::read(home, UPDATES)?.get("betas").and_then(Value::as_bool))
+}
+
 pub fn choose_betas(home: &Path, betas: Option<bool>) -> io::Result<()> {
+    settings_store::change(home, UPDATES, |kept| {
+        match betas {
+            Some(betas) => kept.insert("betas".into(), betas.into()),
+            None => kept.shift_remove("betas"),
+        };
+        Ok(())
+    })?;
+    write_out(home)
+}
+
+/// Writes what was chosen for the updater, also where this computer stopped before it could.
+pub fn write_out(home: &Path) -> io::Result<()> {
+    let betas = chosen_betas(home)?;
+    if written(home).is_ok_and(|written| written == betas) {
+        return Ok(());
+    }
     let file = home.join(FILE);
     if betas.is_none() {
         return crate::files::remove_file_synced(&file);
     }
-    crate::files::create_private_dirs(&home.join("box"))?;
     crate::files::write_atomic(&file, &serde_json::to_vec(&Kept { betas }).map_err(io::Error::other)?)
 }
 
@@ -54,12 +77,18 @@ mod tests {
         assert_eq!(betas(home.path()), None);
         for chosen in [Some(true), Some(false), None] {
             choose_betas(home.path(), chosen).unwrap();
-            assert_eq!(betas(home.path()), chosen);
+            assert_eq!((betas(home.path()), chosen_betas(home.path()).unwrap()), (chosen, chosen));
         }
         assert!(!home.path().join(FILE).exists());
-        std::fs::write(home.path().join(FILE), "{").unwrap();
-        assert_eq!(betas(home.path()), None);
-        assert!(betas_for_change(home.path()).is_err());
+        // Stopped before it was written out, or damaged: it's written again.
+        choose_betas(home.path(), Some(true)).unwrap();
+        for file in [None, Some("{")] {
+            std::fs::remove_file(home.path().join(FILE)).unwrap();
+            if let Some(text) = file { std::fs::write(home.path().join(FILE), text).unwrap(); }
+            assert_eq!(betas(home.path()), None);
+            write_out(home.path()).unwrap();
+            assert_eq!(betas(home.path()), Some(true));
+        }
     }
 
     #[test]

@@ -27,16 +27,19 @@ export function settingsOf(home) {
 }
 
 /** Keeps `settings` as the computer's own, before Kuvo first starts there or later. */
-export function saveSettings(home, settings) {
+export const saveSettings = (home, settings) => save(home, "settings", { ...settings, "kuvo:own": true });
+
+/** Keeps `values` as all there is in an area, before Kuvo first starts there or later. */
+export function save(home, area, values) {
   mkdirSync(path.join(home, "box"), { recursive: true });
   open(home, db => {
     db.exec(`BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS setting (area TEXT NOT NULL, name TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (area, name)) WITHOUT ROWID;
-      PRAGMA user_version = 1;
-      DELETE FROM setting WHERE area = 'settings';
-      INSERT OR REPLACE INTO setting VALUES ('brought', 'settings', 'null')`);
-    const put = db.prepare("INSERT INTO setting VALUES ('settings', ?, ?)");
-    for (const [name, value] of Object.entries({ ...settings, "kuvo:own": true })) if (value !== undefined) put.run(name, JSON.stringify(value));
+      PRAGMA user_version = 1;`);
+    db.prepare("DELETE FROM setting WHERE area = ?").run(area);
+    db.prepare("INSERT OR REPLACE INTO setting VALUES ('brought', ?, 'null')").run(area);
+    const put = db.prepare("INSERT INTO setting VALUES (?, ?, ?)");
+    for (const [name, value] of Object.entries(values)) if (value !== undefined) put.run(area, name, JSON.stringify(value));
     db.exec("COMMIT");
   });
 }

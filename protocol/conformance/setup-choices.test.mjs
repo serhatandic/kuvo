@@ -41,7 +41,7 @@ const has = (ask, section, id, value, words) => until(async () => {
   const row = await rowOf(ask, section, id);
   return row?.value === value && row;
 }, words, slow, 200);
-/** As `has`, once the row says who changed it too: that's noted just after the value, and the page told again. */
+/** As `has`, where the row says who changed it too. */
 const says = (ask, section, id, value, said, words) => until(async () => {
   const row = await rowOf(ask, section, id);
   return row?.value === value && row.said?.words === said && row;
@@ -87,7 +87,7 @@ test("a computer that joins takes the setup's choices, and what it had is kept a
   assert.match(card.title, /branch prefix/);
   assert.doesNotMatch(card.title, /permissions/, "it had chosen no rule");
   assert.equal(card.line, "It had “lab/”. Every computer uses the same now.");
-  assert.equal(readJSON(path.join(b.home, "box", "choices-before.json")).choices.branchPrefix, "lab/");
+  assert.equal(chosen(b.home, "choices-before").branchPrefix, "lab/");
   assert.equal(await rowOf(studio, "computer", "before"), undefined);
   // What it had can count on every computer instead, and Studio says who chose that.
   const used = await lab.ask("POST", "kuvo/settings/computer/before/use", { was: card.revision }, app);
@@ -314,10 +314,36 @@ test("a computer whose update can still be taken back exchanges no choices until
   await has(lab.ask, "instructions", "instructions", "Said after it.", "Lab never had what Studio said last.");
   await delay(3000);
   // Going back now, the beta would find nothing agreed on that it doesn't have itself.
-  assert.equal(fs.existsSync(kept("box/setup-choices.json")), false);
+  assert.deepEqual(chosen(b.home, "setup-choices"), {});
   assert.equal(chosen(b.home, "agent-updates").themselves, true);
   fs.rmSync(kept("run/previous"));
   await has(lab.ask, "updates", "agent-versions", "early", "The setup's choice never came once the update was kept.");
   assert.equal(fs.readFileSync(kept("box/agents-update-themselves.json"), "utf8"), old);
   assert.equal((await rowOf(studio, "updates", "agent-versions")).value, "early");
+});
+
+test("a computer that stops while it takes a choice has it whole or not at all, and never sends the old one", { timeout: 240000 }, async t => {
+  const { computer, leases } = await bench(t);
+  const [a, b] = [await computer("Studio"), await computer("Lab")];
+  const studio = a.connect(await a.start().ready());
+  const lab = await joins(leases, studio, b);
+  await choose(studio, "new-sessions", "branch-prefix", "first/");
+  await has(lab.ask, "new-sessions", "branch-prefix", "first/", "Lab never had the first.");
+  await lab.process.stop();
+  const here = () => [chosen(b.home, "settings").branch_prefix, chosen(b.home, "setup-choices").agreed.branchPrefix];
+  let before = "first/";
+  for (const [point, value, later] of [["before-commit", "second/", "third/"], ["after-commit", "fourth/", "fifth/"]]) {
+    await choose(studio, "new-sessions", "branch-prefix", value);
+    await b.start(undefined, { KUVO_TEST_SETTINGS_STOP: point + ":together" }).exited;
+    const kept = point === "after-commit" ? value : before;
+    assert.deepEqual(here(), [kept, kept]);
+    await choose(studio, "new-sessions", "branch-prefix", later);
+    const process = b.start();
+    const ask = b.connect(await process.ready());
+    await has(ask, "new-sessions", "branch-prefix", later, "Lab never had what was chosen while it was away.");
+    await until(() => here()[1] === later, "Lab never agreed on it.", slow);
+    assert.equal((await rowOf(studio, "new-sessions", "branch-prefix")).value, later);
+    await process.stop();
+    before = later;
+  }
 });

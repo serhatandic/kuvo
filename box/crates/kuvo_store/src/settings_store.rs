@@ -5,7 +5,8 @@
 //! chosen, and a change to it is refused.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, HashMap},
     io,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex, PoisonError, Weak},
@@ -37,7 +38,15 @@ pub const WORK: &str = "work";
 pub const PINS: &str = "pins";
 /// How the coding agents get new versions.
 pub const AGENT_UPDATES: &str = "agent-updates";
-pub const AREAS: &[&str] = &[SETTINGS, NEW_SESSIONS, APPROVAL, WORK, PINS, AGENT_UPDATES];
+/// The built-in browser's: its search engine, and where it offers to save a password.
+pub const BROWSER: &str = "browser";
+/// Which versions of Kuvo this computer gets (`kuvo_updates`).
+pub const UPDATES: &str = "updates";
+/// What this computer last had in common with its setup, of what counts on every computer.
+pub const SETUP_CHOICES: &str = "setup-choices";
+/// What was chosen here before the setup's own counted here too, for the person to look up.
+pub const CHOICES_BEFORE: &str = "choices-before";
+pub const AREAS: &[&str] = &[SETTINGS, NEW_SESSIONS, APPROVAL, WORK, PINS, AGENT_UPDATES, BROWSER, UPDATES, SETUP_CHOICES, CHOICES_BEFORE];
 
 const STEPS: &[fn(&Connection) -> rusqlite::Result<()>] = &[|db| {
     db.execute_batch(
@@ -60,15 +69,15 @@ type Counts = HashMap<PathBuf, BTreeMap<String, u64>>;
 static CHANGED: LazyLock<watch::Sender<Counts>> = LazyLock::new(|| watch::channel(Counts::new()).0);
 
 /// Tells of each change this program saves in `areas`.
-pub fn changes(home: &Path, areas: &'static [&'static str]) -> Changes {
-    let mut changes = Changes { home: home.to_owned(), areas, told: CHANGED.subscribe(), seen: 0 };
+pub fn changes(home: &Path, areas: &[&'static str]) -> Changes {
+    let mut changes = Changes { home: home.to_owned(), areas: areas.to_vec(), told: CHANGED.subscribe(), seen: 0 };
     changes.seen = changes.count();
     changes
 }
 
 pub struct Changes {
     home: PathBuf,
-    areas: &'static [&'static str],
+    areas: Vec<&'static str>,
     told: watch::Receiver<Counts>,
     seen: u64,
 }
@@ -103,30 +112,88 @@ pub fn read(home: &Path, area: &str) -> io::Result<Map<String, Value>> {
 
 /// Changes an area. Nothing is saved where `change` answers with an error.
 pub fn change<T>(home: &Path, area: &str, change: impl FnOnce(&mut Map<String, Value>) -> io::Result<T>) -> io::Result<T> {
-    let (made, changed) = Settings::of(home).with(|db| {
-        let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        earlier_files::bring(&transaction, home, area)?;
-        let before = rows(&transaction, area)?;
+    let edit = |db: &Connection| {
+        earlier_files::bring(db, home, area)?;
+        let before = rows(db, area)?;
         let mut now = before.clone();
         let made = change(&mut now)?;
-        replace(&transaction, area, &before, &now)?;
+        replace(db, area, &before, &now)?;
+        Ok((made, now != before))
+    };
+    let (made, changed) = Settings::of(home).with(|db| {
+        // (One of several `together`, which saves them.)
+        if !db.is_autocommit() {
+            return edit(db);
+        }
+        let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (made, changed) = edit(&transaction)?;
         // (Another Kuvo that took this home over has the say now.)
         crate::fence::check()?;
-        let changed = now != before;
         #[cfg(debug_assertions)]
-        if changed {
-            stop_for_test("before-commit", area);
-        }
+        stop_for_test("before-commit", area, changed);
         transaction.commit()?;
         #[cfg(debug_assertions)]
-        if changed {
-            stop_for_test("after-commit", area);
-        }
+        stop_for_test("after-commit", area, changed);
         Ok((made, changed))
     })?;
     if changed {
         tell(home, &[area]);
     }
+    Ok(made)
+}
+
+/// Several changes being made in one go on this thread. All that's read and changed on it meanwhile is
+/// through this connection.
+struct Together {
+    home: PathBuf,
+    db: Connection,
+    changed: BTreeSet<String>,
+}
+
+thread_local! {
+    static TOGETHER: RefCell<Option<Together>> = const { RefCell::new(None) };
+}
+
+/// Saves all that `work` changes in the areas here in one go; nothing of it where it answers with an
+/// error, or this computer stops before the end. Others here wait until then, so it only reads and
+/// changes them.
+pub fn together<T>(home: &Path, work: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    /// (Also where `work` panics: the connection closes, and with it what was changed is gone.)
+    struct Ended;
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            TOGETHER.take();
+        }
+    }
+    let settings = Settings::of(home);
+    let mut kept = settings.connection.lock().unwrap_or_else(PoisonError::into_inner);
+    let done = (|| {
+        settings.connected(&mut kept)?.execute_batch("BEGIN IMMEDIATE")?;
+        let db = kept.take().expect("just opened");
+        TOGETHER.set(Some(Together { home: home.to_owned(), db, changed: BTreeSet::new() }));
+        let _ended = Ended;
+        let made = work().and_then(|made| crate::fence::check().map(|()| made));
+        let Together { db, changed, .. } = TOGETHER.take().expect("only this ends it");
+        let made = match made {
+            Ok(made) => made,
+            Err(error) => {
+                if db.execute_batch("ROLLBACK").is_ok() {
+                    *kept = Some(db);
+                }
+                return Err(error.into());
+            }
+        };
+        #[cfg(debug_assertions)]
+        stop_for_test("before-commit", "together", !changed.is_empty());
+        db.execute_batch("COMMIT")?;
+        #[cfg(debug_assertions)]
+        stop_for_test("after-commit", "together", !changed.is_empty());
+        *kept = Some(db);
+        Ok((made, changed))
+    })();
+    let (made, changed) = done.map_err(|error| settings.failed(&mut kept, error))?;
+    drop(kept);
+    tell(home, &changed.iter().map(String::as_str).collect::<Vec<_>>());
     Ok(made)
 }
 
@@ -136,6 +203,9 @@ pub fn times_changed(home: &Path, area: &str) -> u64 {
 }
 
 fn tell(home: &Path, areas: &[&str]) {
+    if TOGETHER.with_borrow_mut(|open| open.as_mut().filter(|open| open.home == home).map(|open| open.changed.extend(areas.iter().map(|area| (*area).to_owned())))).is_some() {
+        return;
+    }
     CHANGED.send_modify(|counts| {
         let counts = counts.entry(home.to_owned()).or_default();
         areas.iter().for_each(|area| *counts.entry((*area).to_owned()).or_default() += 1);
@@ -237,26 +307,31 @@ impl Settings {
             let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             earlier_files::bring_all(&transaction, &self.home)?;
             #[cfg(debug_assertions)]
-            stop_for_test("before-commit", "start");
+            stop_for_test("before-commit", "start", true);
             transaction.commit()?;
             Ok(())
         })
     }
 
     fn with<T>(&self, work: impl FnOnce(&mut Connection) -> Result<T, sqlite::Error>) -> io::Result<T> {
+        if TOGETHER.with_borrow(|open| open.as_ref().is_some_and(|open| open.home == self.home)) {
+            return TOGETHER.with_borrow_mut(|open| work(&mut open.as_mut().expect("just seen").db)).map_err(|error| self.failed(&mut None, error));
+        }
         let mut kept = self.connection.lock().unwrap_or_else(PoisonError::into_inner);
         let done = self.connected(&mut kept).and_then(work);
-        done.map_err(|error| {
-            // (A failed commit leaves nothing to go on from: the next use opens it afresh. A refused
-            // change leaves it as it was, and what others changed since is still counted from there.)
-            if !matches!(error, sqlite::Error::ReadLease(_)) || kept.as_ref().is_some_and(|db| !db.is_autocommit()) {
-                *kept = None;
-            }
-            match error {
-                sqlite::Error::ReadLease(error) => error,
-                error => io::Error::other(format!("{}: {error}", self.home.join(FILE).display())),
-            }
-        })
+        done.map_err(|error| self.failed(&mut kept, error))
+    }
+
+    fn failed(&self, kept: &mut Option<Connection>, error: sqlite::Error) -> io::Error {
+        // (A failed commit leaves nothing to go on from: the next use opens it afresh. A refused change
+        // leaves it as it was, and what others changed since is still counted from there.)
+        if !matches!(error, sqlite::Error::ReadLease(_)) || kept.as_ref().is_some_and(|db| !db.is_autocommit()) {
+            *kept = None;
+        }
+        match error {
+            sqlite::Error::ReadLease(error) => error,
+            error => io::Error::other(format!("{}: {error}", self.home.join(FILE).display())),
+        }
     }
 
     fn connected<'a>(&self, kept: &'a mut Option<Connection>) -> Result<&'a mut Connection, sqlite::Error> {
@@ -276,12 +351,13 @@ impl Settings {
     }
 }
 
-/// Ends this process at a named point of a save, as a crash would, where a test asks for it:
+/// Ends this process at a named point of a save that changes something, as a crash would, where a test
+/// asks for it:
 /// `KUVO_TEST_SETTINGS_STOP=<point>:<area>`.
 #[cfg(debug_assertions)]
-fn stop_for_test(point: &str, area: &str) {
+fn stop_for_test(point: &str, area: &str, changed: bool) {
     static ASKED: LazyLock<Option<String>> = LazyLock::new(|| std::env::var("KUVO_TEST_SETTINGS_STOP").ok());
-    if ASKED.as_deref().and_then(|asked| asked.split_once(':')) == Some((point, area)) {
+    if changed && ASKED.as_deref().and_then(|asked| asked.split_once(':')) == Some((point, area)) {
         std::process::abort();
     }
 }
@@ -314,6 +390,10 @@ mod tests {
         put(home.path(), "box/pins.json", r#"{"formatVersion":1,"pins":{"bot_a":0,"bot_b":false,"later_kind":"kept"}}"#);
         put(home.path(), "box/agents-update-themselves.json", "true");
         put(home.path(), "agents/early-versions.json", r#"{"all":true,"except":["codex"]}"#);
+        put(home.path(), "browser/settings.json", r#"{"searchEngine":"kagi","never":["a.example"]}"#);
+        put(home.path(), "box/kuvo-updates.json", r#"{"betas":false}"#);
+        put(home.path(), "box/setup-choices.json", r#"{"formatVersion":1,"setup":"s","agreed":{"model":"a"},"taking":{"model":"b"},"later":1}"#);
+        put(home.path(), "box/choices-before.json", r#"{"formatVersion":1,"choices":{"model":"mine"}}"#);
         home
     }
 
@@ -322,7 +402,7 @@ mod tests {
     }
 
     fn files(home: &Path) -> Vec<(PathBuf, Vec<u8>)> {
-        ["box", "agents"].iter().flat_map(|folder| std::fs::read_dir(home.join(folder)).unwrap()).map(|entry| entry.unwrap().path())
+        ["box", "agents", "browser"].iter().flat_map(|folder| std::fs::read_dir(home.join(folder)).unwrap()).map(|entry| entry.unwrap().path())
             .filter(|file| file.extension().is_some_and(|kind| kind == "json")).map(|file| (file.clone(), std::fs::read(file).unwrap())).collect()
     }
 
@@ -367,6 +447,10 @@ mod tests {
             { "keepsAwake": false },
             { "bot_a": 0, "bot_b": false, "later_kind": "kept" },
             { "themselves": true, "all": true, "except": ["codex"] },
+            { "searchEngine": "kagi", "never": ["a.example"] },
+            { "betas": false },
+            { "setup": "s", "agreed": { "model": "a" }, "later": 1 },
+            { "model": "mine" },
         ]);
         assert_eq!(all(home.path()), said, "read before it's brought in");
         assert!(!home.path().join(FILE).exists(), "reading makes nothing");
@@ -562,6 +646,36 @@ mod tests {
         assert!(settings::save_first(home.path(), &brought("a/a")).unwrap());
         assert!(!settings::save_first(home.path(), &brought("b/b")).unwrap());
         assert_eq!(settings::load(home.path(), false).unwrap(), Some(brought("a/a")));
+    }
+
+    #[test]
+    fn what_is_changed_together_is_saved_whole_or_not_at_all() {
+        let home = tempfile::tempdir().unwrap();
+        const HERE: &str = "together-here";
+        const THERE: &str = "together-there";
+        let mut told = changes(home.path(), &[HERE, THERE]);
+        let mut both = |fails: bool| together(home.path(), || {
+            set(home.path(), HERE, "one", json!(1));
+            assert_eq!(read(home.path(), HERE).unwrap()["one"], 1, "seen by what comes after it");
+            // (One that's refused leaves the others.)
+            assert!(change(home.path(), THERE, |kept| -> io::Result<()> { kept.clear(); Err(io::Error::other("no")) }).is_err());
+            set(home.path(), THERE, "two", json!(2));
+            assert!(!done_at_once(told.changed()));
+            if fails { Err(io::Error::other("stopped")) } else { Ok(()) }
+        });
+        let all = || [HERE, THERE].map(|area| read(home.path(), area).unwrap().len());
+        assert_eq!(both(true).unwrap_err().to_string(), "stopped");
+        assert_eq!(all(), [0, 0]);
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| together(home.path(), || -> io::Result<()> {
+            set(home.path(), HERE, "one", json!(1));
+            panic!("a bug")
+        }))).is_err());
+        assert_eq!(all(), [0, 0]);
+        both(false).unwrap();
+        assert_eq!(all(), [1, 1]);
+        assert!(done_at_once(told.changed()) && !done_at_once(told.changed()));
+        set(home.path(), HERE, "three", json!(3));
+        assert_eq!(all(), [2, 1]);
     }
 
     #[tokio::test]

@@ -29,6 +29,10 @@ const older = {
     "box/pins.json": { formatVersion: 1, pins: { bot_a: 0, bot_b: false, later_kind: "kept" } },
     "box/agents-update-themselves.json": true,
     "agents/early-versions.json": { all: true, except: ["codex"] },
+    "browser/settings.json": { searchEngine: "kagi" },
+    "box/kuvo-updates.json": { betas: true },
+    "box/setup-choices.json": { formatVersion: 1, setup: "", agreed: {}, before: ["agent"] },
+    "box/choices-before.json": { formatVersion: 1, choices: { agent: "codex-cli" } },
   },
 };
 
@@ -66,7 +70,11 @@ for (const [version, files] of Object.entries(older)) {
       assert.equal(chosen(box.home, "new-sessions").thinking, "high");
       assert.deepEqual(settingsOf(box.home), files[settings]);
       assert.deepEqual((await ask("GET", "kuvo/config")).json.permissions, files[settings].permissions);
-      if (files["box/pins.json"]) assert.deepEqual(chosen(box.home, "pins"), files["box/pins.json"].pins);
+      if (files["box/pins.json"]) {
+        assert.deepEqual(chosen(box.home, "pins"), files["box/pins.json"].pins);
+        assert.deepEqual([chosen(box.home, "browser"), chosen(box.home, "updates")], [files["browser/settings.json"], files["box/kuvo-updates.json"]]);
+        assert.deepEqual([chosen(box.home, "setup-choices").before, chosen(box.home, "choices-before")], [["agent"], { agent: "codex-cli" }]);
+      }
       // The version it can go back to wouldn't know Full Access was taken away: said, not lost.
       const refused = await ask("PATCH", "kuvo/approval", { fullAccess: false });
       assert.equal(refused.status, 503, refused.text);

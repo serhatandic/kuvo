@@ -1613,9 +1613,9 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         shared: None,
         external: None,
     },
-    // Where this computer and its setup last agreed (box/setup-choices.json), and what was chosen
-    // here before (box/choices-before.json). An old copy brought back would send old choices to
-    // every computer; the choices themselves are backed up with the settings that hold them.
+    // Where this computer and its setup last agreed, and what was chosen here before (`setup-choices`
+    // and `choices-before` in box/settings.db). An old copy brought back would send old choices to
+    // every computer.
     DataDeclaration {
         kind: "agreedChoices",
         owner: Authority::Fixed(Owner::LocalComputer),
@@ -1676,8 +1676,9 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         kind: "browserSettings",
         owner: Authority::Fixed(Owner::LocalComputer),
         conflict: Conflict::Fields,
-        backup: Backup::Storage(&[Location::bytes("home/browser/settings.json")]),
-        restore: Restore::Portable,
+        // (`browser` in box/settings.db.)
+        backup: Backup::Disabled,
+        restore: Restore::MachineLocal,
         families: &["Browser history and settings"],
         shared: None,
         external: None,

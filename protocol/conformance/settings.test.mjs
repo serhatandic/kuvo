@@ -10,7 +10,7 @@ import {seedArtifacts} from "./artifacts-db.mjs";
 import { bench } from "./bench.mjs";
 import { write, openLine, boxBinary, until, queueReady } from "./adapter.mjs";
 
-import { choose, chosen, saveSettings, settingsOf } from "./settings-store.mjs";
+import { choose, chosen, save, saveSettings, settingsOf } from "./settings-store.mjs";
 import { sessionOf } from "./engine.mjs";
 import { stopFixtureHolders, stopPids } from "./claude.mjs";
 import { opencodePid, installOpenCode as installNativeOpenCode, openCodeEnv, openCodeProgram, standInOpenCode } from "./opencode-model.mjs";
@@ -2728,7 +2728,7 @@ test("a Settings change body is checked before anything is read or written", asy
 test("Browser: a site said Never to is offered again by its row's Offer Again, and only that one", async t => {
   const { computer } = await bench(t);
   const box = await computer("Browser");
-  write(path.join(box.home, "browser", "settings.json"), JSON.stringify({ never: ["example.com", "other.org"] }));
+  save(box.home, "browser", { never: ["example.com", "other.org"] });
   const record = await box.start().ready();
   const ask = box.connect(record);
   const shown = await ask("GET", "kuvo/settings/browser");

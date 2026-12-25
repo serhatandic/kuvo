@@ -9,8 +9,8 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{AGENT_UPDATES, APPROVAL, NEW_SESSIONS, PINS, SETTINGS, WORK, replace, rows};
-use crate::{new_sessions, pins, settings, sqlite};
+use super::{AGENT_UPDATES, APPROVAL, BROWSER, CHOICES_BEFORE, NEW_SESSIONS, PINS, SETTINGS, SETUP_CHOICES, UPDATES, WORK, replace, rows};
+use crate::{format::ObjectFormat, new_sessions, pins, settings, sqlite};
 
 /// What each area's files said when they were brought in, by the area's name.
 const BROUGHT: &str = "brought";
@@ -44,7 +44,23 @@ const FILES: &[Area] = &[
             ("agents/early-versions.json", object),
         ],
     },
+    Area { name: BROWSER, files: &[("browser/settings.json", object)] },
+    // (Still written for the updater: what it says is what was chosen here.)
+    Area { name: UPDATES, files: &[(crate::kuvo_updates::FILE, object)] },
+    // (What a beta was in the middle of taking from the setup is taken again.)
+    Area { name: SETUP_CHOICES, files: &[("box/setup-choices.json", |bytes| versioned("Choices for every computer", bytes).map(|mut fields| { fields.remove("taking"); fields }))] },
+    Area {
+        name: CHOICES_BEFORE,
+        files: &[("box/choices-before.json", |bytes| match versioned("Choices before every computer shared them", bytes)?.remove("choices") {
+            Some(Value::Object(choices)) => Ok(choices),
+            _ => Ok(Map::new()),
+        })],
+    },
 ];
+
+fn versioned(family: &'static str, bytes: &[u8]) -> io::Result<Fields> {
+    ObjectFormat::additive(family).decode(serde_json::from_slice(bytes)?).map(|record| record.fields).map_err(io::Error::other)
+}
 
 fn object(bytes: &[u8]) -> io::Result<Fields> {
     Ok(serde_json::from_slice(bytes)?)
