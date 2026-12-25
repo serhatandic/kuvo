@@ -55,6 +55,8 @@ One WebSocket per device, binary messages, the first byte the kind (`relay/`).
 | `0x03` unreachable | relay | `to(16)` | Nothing is connected at `to`; what you sent is dropped. |
 | `0x04`–`0x06` | | | Retired: the phone app's push registration and pushes. The relay drops a `0x04` or `0x05` unread and never sends `0x06`. |
 | `0x07` gone | relay | `address(16) reason(1)` | A device you sent to on this connection has a new connection (0) or none (1, or any other value). Your sessions with it are over. |
+| `0x08` renew | device | `pass(16) at(8)` | Renews the setup's lease on this connection ("Your setup"). `at`: the device's wall time in milliseconds. |
+| `0x08` lease | relay | `at(8) expires(8) remaining(4)`, or `at(8)` | The lease as renewed: when it ends by the relay's clock and in how many milliseconds. With `at` alone it isn't renewed. |
 
 - Known kinds keep their lengths. Once welcomed, a device skips a kind it doesn't know, so a new
   kind goes only after the welcome.
@@ -438,6 +440,14 @@ goes down on any box. The setup's id is `set_` followed by 16 random bytes. The 
 on its own makes epoch 1. See [membership](../docs/architecture/membership-lifecycle.md).
 
 - **Lease.** The main holds a 60-second relay lease (`POST /setup-lease`) and renews it every 40 s.
+  While it's connected its signed renewal names its address (`connection`), and the relay answers
+  with a `pass`. It then renews with a `0x08` on that connection, which stands for the last signed
+  renewal and moves only the time. The relay renews by the same rules as for a request, `at` within
+  30 s of its clock and later than the last one. The main counts from before it said so.
+  A changed roster or more numbers, a new connection, no pass (an earlier relay), a refusal or no
+  answer in 3 s: it signs a request, at once. A pass is good for one relay process, connection and
+  term, until the next. Only a relay that gave one on this connection gets a `0x08`: an earlier one
+  closes on it. A connection that renewed isn't pinged as well.
   It tells each member that's there (`lease-changed`), which then needn't read the lease itself: a
   member reads it as it connects, when it hears of another grant, and once the main has said nothing
   for the length of a lease. The main's word never lets a member claim or lead.

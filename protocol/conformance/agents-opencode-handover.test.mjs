@@ -37,7 +37,7 @@ for (const mode of ["slow", "unsaved", "stuck", "quit"]) test({
   write(log + ".hold", "");
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, "box/opencode.json"), "{}");
-  const heard = kind => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)) : [])
+  const heard = kind => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").slice(0, -1).map(line => JSON.parse(line)) : [])
     .filter(row => !kind || row.kind === kind);
   const relay = await localRelay();
   const residents = [];
