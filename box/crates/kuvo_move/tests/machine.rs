@@ -242,7 +242,7 @@ fn an_empty_home_opens_and_a_mac_app_folder_requires_staging() {
 
     let app = root
         .path()
-        .join("Library/Application Support/run.kuvo.code/chats");
+        .join("Library/Application Support/run.kuvo.code/Chats");
     fs::create_dir_all(&app).unwrap();
     fs::write(app.join("fixture.json"), "{}").unwrap();
     let destination = Home::new(root.path().join(".kuvo-code")).unwrap();

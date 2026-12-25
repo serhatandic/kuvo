@@ -571,7 +571,10 @@ async fn publish_round(
                     fields["agents"] = state;
                     fields["agents"]["at"] = json!(at);
                 }
-                let alone = forced || same || !refresh.heartbeat || !view.supports_activity_revisions(&peer.key)
+                // (Work and letters go once this is told: what they rest on isn't left for later.)
+                let rests = sent_agents.borrow().get(&peer.key)
+                    .is_none_or(|told| told.lacks(&sessions, lists.is_some(), view.local_work_admitted()));
+                let alone = forced || same || rests || !refresh.heartbeat || !view.supports_activity_revisions(&peer.key)
                     || fields["agentsDelta"].is_null() || fields["agentsDelta"].to_string().len() > 8_192;
                 let sent = if same && !forced {
                     Ok(())
