@@ -21,6 +21,7 @@ async function working(t) {
   Object.assign(claude.env, { CODEX_HOME: path.join(claude.env.HOME, ".codex"), KUVO_CODEX_ROOT: claude.env.HOME });
   claude.codexHeard = () => fs.readFileSync(path.join(claude.env.HOME, "codex-heard.jsonl"), "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line));
   const folder = path.join(claude.home, "..", "work");
+  fs.mkdirSync(folder, { recursive: true });
   claude.seed(lead, { directory: folder });
   claude.script(task, [
     ...streams("$UUID", [{ type: "text", text: "Making part one." }, { type: "tool_use", id: "toolu_one", name: "Bash", input: { command: "make one" } }], usage(40)),
@@ -51,14 +52,14 @@ async function working(t) {
 /** What each model answered in the conversation. */
 const answers = rows => rows.filter(row => row.type === "assistant").map(row => [`${row.model.providerID}/${row.model.id}`, texts([row]).join(" ")]);
 
-/** The output Insights counts, by model. */
+/** What Insights counts, by model, once it has both. */
 async function counted(claude) {
   const call = (method, route, body) => request(claude.listener, method, `kuvo/agents/api/kuvo/insights${route}`, body, headers, 45000);
   await call("POST", "/refresh", {});
   return until(async () => {
     const answer = await call("GET", "?period=7&zone=UTC");
     const data = answer.json?.data;
-    return answer.status === 200 && data && !data.scanning && data.totals?.calls >= 2 && data;
+    return answer.status === 200 && data && !data.scanning && data.breakdowns.model.length >= 2 && data.breakdowns.model;
   }, "Insights never counted both models.", 30000, 300);
 }
 
@@ -76,15 +77,20 @@ test("a session switched at work goes on by itself on another model of its agent
   assert.deepEqual(toolCalls(rows).map(part => part.state.status), ["completed"], await told());
   assert.equal(rows.filter(row => row.type === "system" && /switched to Sonnet/.test(row.text)).length, 1, await told());
 
-  // Its own agent has the conversation: it's taken up again there, and told only to carry on.
+  // Its own agent has the conversation: the same one goes on, on the new model, told only to carry on.
   const heard = claude.heard();
-  const pid = heard.find(line => line.type === "user" && JSON.stringify(line.message).includes("Carry on with my last message")).pid;
-  const { argv } = heard.find(line => line.pid === pid && line.argv);
-  assert.ok(argv.some(arg => arg.startsWith("--resume")), JSON.stringify(argv));
+  const at = heard.findIndex(line => line.type === "user" && JSON.stringify(line.message).includes("Carry on with my last message"));
+  const first = heard.find(line => line.type === "user" && JSON.stringify(line.message).includes(task));
+  assert.equal(heard[at].pid, first.pid, JSON.stringify(heard));
+  const models = heard.slice(0, at).filter(line => line.pid === first.pid && line.request?.subtype === "set_model").map(line => line.request.model);
+  assert.match(models.at(-1) ?? "", /sonnet/, JSON.stringify(models));
   const asked = heard.filter(line => line.type === "user").map(line => JSON.stringify(line.message));
   assert.equal(asked.filter(text => text.includes(task)).length, 1, JSON.stringify(asked));
-  const data = await counted(claude);
-  t.diagnostic(JSON.stringify(data.models ?? Object.keys(data)));
+  // (Painted, its next turn, may be counted by now too: 103 more, all the new model's.)
+  const used = await counted(claude);
+  const tokens = name => used.find(row => row.name === name)?.tokens;
+  assert.equal(tokens("opus"), 140, JSON.stringify(used));
+  assert.ok([107, 210].includes(tokens("sonnet")), JSON.stringify(used));
 });
 
 test("a session switched at work to another agent goes on there, with what was done told once", { timeout: 120000 }, async t => {
