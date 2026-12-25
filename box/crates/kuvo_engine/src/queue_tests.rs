@@ -1814,7 +1814,7 @@ async fn a_waiting_message_leaves_what_is_attached_beside_the_queue() {
     light(&engine, "msg_opened").await;
 
     let (_, opened) = call(&routes, Method::GET, &format!("{queue}/msg_opened/edit"), json!({})).await;
-    assert_eq!(opened["files"], files);
+    assert_eq!((&opened["files"], &opened["attached"]), (&files, &files));
     let (status, saved) = call(&routes, Method::POST, &format!("{queue}/msg_opened/edit"), json!({ "words": "Look again", "revision": 0, "files": files })).await;
     assert_eq!(status, StatusCode::OK, "{saved}");
     light(&engine, "Look again").await;
