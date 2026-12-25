@@ -42,9 +42,10 @@ fn is_folder(path: &Path) -> bool {
 /// for one is to find none).
 pub(crate) fn keep(home: &Path, installed: bool) -> io::Result<()> {
     let folder = folder(home);
-    let own = home.join("bin").join(if cfg!(windows) { "kuvo-box.exe" } else { "kuvo-box" });
-    // (`bin` is always the version in use. A box run from elsewhere, as a developer's, is itself.)
-    let own = if own.is_file() { own } else { std::env::current_exe()? };
+    let own = home.join("bin/kuvo-box");
+    // (`bin` is always the version in use, but on Windows, where it's the one Kuvo was set up with.
+    // A box run from elsewhere, as a developer's, is itself.)
+    let own = if !cfg!(windows) && own.is_file() { own } else { std::env::current_exe()? };
     for (name, text) in scripts(&own) {
         let file = folder.join(name);
         if !installed {
