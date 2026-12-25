@@ -1898,13 +1898,13 @@ test("files attached to a conversation stay as long as it does", { timeout: 4500
   await until(() => gone.every(file => !fs.existsSync(path.dirname(file))), "a deleted conversation's files to go");
   assert.deepEqual(kept.filter(file => !fs.existsSync(file)), []);
 
+  const deleted = await request(record, "DELETE", "kuvo/sessions/ses_old", undefined, desktop);
+  assert.ok(deleted.status < 300, deleted.text);
+  await until(() => !fs.existsSync(path.join(attachments, "ses_old")), "its files to go with it");
   const sent = await request(record, "POST", `kuvo/sessions/${session}/send`, {
     id: "msg_files", words: "Keep this.", files: [{ name: "notes.txt", uri: "data:text/plain;base64,eA==" }],
   }, desktop);
   assert.equal(sent.status, 200, sent.text);
-  const deleted = await request(record, "DELETE", "kuvo/sessions/ses_old", undefined, desktop);
-  assert.ok(deleted.status < 300, deleted.text);
-  await until(() => !fs.existsSync(path.join(attachments, "ses_old")), "its files to go with it");
   assert.deepEqual(kept.filter(file => !fs.existsSync(file) && !file.includes("ses_old")), []);
   assert.ok(fs.readdirSync(path.join(attachments, session), { recursive: true }).some(file => path.basename(file) === "notes.txt"));
 });
