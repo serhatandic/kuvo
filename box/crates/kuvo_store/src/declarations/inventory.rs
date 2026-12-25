@@ -766,7 +766,6 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
                 ..Location::bytes("home/run/outbox/answers-owed/*.json")
             },
             Location::bytes("home/run/typed-sent.json"),
-            Location::bytes("home/run/work/sent.json"),
             Location::bytes("home/run/work/told.json"),
             Location {
                 restore: Some(Restore::NeedsFreshApproval),

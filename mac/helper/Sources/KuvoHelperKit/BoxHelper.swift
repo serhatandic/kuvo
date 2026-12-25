@@ -21,7 +21,6 @@ nonisolated private let log = Logger(subsystem: "run.kuvo.code", category: "box-
 /// - **the box's host interface** (`BoxHelperHost`): its keys in your Keychain;
 /// - **`serve`**, which it starts (`kuvo-start serve`) and keeps running with the vault's secrets on
 ///   its stdin, never in a file or its environment;
-/// - **macOS asking you something**, noted in `run/.system-asking` for the box's watch;
 /// - **what macOS allows it** (Screen Recording, Accessibility), noted in `run/permissions.json`
 ///   for the box to say (`kuvo/box/permissions`): only it can ask macOS that about itself.
 @MainActor
@@ -30,8 +29,6 @@ public final class BoxHelper {
     let host: BoxHelperHost?
     /// The children's environment: the few of its own a shell needs (launchd's is clean).
     let environment: [String: String]
-    /// Whether macOS is asking you something now (a test's says).
-    var asking: () -> Bool = { BoxHelper.systemPromptOpen }
 
     /// What macOS allows this program now (a test's says): asked in a process of its own each time
     /// (`Permissions.afresh`). Nil where that couldn't be told: the note stays as it is, never
@@ -548,13 +545,11 @@ public final class BoxHelper {
     /// How often it looks (a test's build as often as it says: `--test-look-every <seconds>`).
     nonisolated(unsafe) static var lookEvery: Double = 10
 
-    /// Every ten seconds: macOS asking you something noted for the box, and `serve` started once the
-    /// Keychain is unlocked, or again once the vault's file key it lacked can be read; every minute, what macOS allows it (which
+    /// Every ten seconds: `serve` started once the Keychain is unlocked, or again once the vault's file key it lacked can be read; every minute, what macOS allows it (which
     /// the box also asks for as a client asks: `BoxHelperHost`'s `/permissions`).
     private func look() async {
         var round = 0
         while !finishing, !Task.isCancelled {
-            noteAsking(asking())
             // (And at once where the note's gone: whatever took it away, the box hears again.)
             if host == nil || round % 6 == 0 || !FileManager.default.fileExists(atPath: permissionsFile.path(percentEncoded: false)) { await notePermissions() }
             round += 1
@@ -576,12 +571,6 @@ public final class BoxHelper {
             }
             try? await Task.sleep(for: .seconds(host == nil ? min(Self.lookEvery, 5) : Self.lookEvery))
         }
-    }
-
-    func noteAsking(_ open: Bool) {
-        let file = run.appending(path: ".system-asking")
-        guard open != FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) else { return }
-        if open { FileManager.default.createFile(atPath: file.path(percentEncoded: false), contents: nil) } else { try? FileManager.default.removeItem(at: file) }
     }
 
     var permissionsFile: URL { run.appending(path: "permissions.json") }
@@ -629,7 +618,6 @@ public final class BoxHelper {
         serve?.terminate()
         keeper?.terminate()
         host?.stop()
-        noteAsking(false)
         try? FileManager.default.removeItem(at: permissionsFile)
         let children = [serve, keeper].compactMap { $0 }
         Task {
@@ -640,12 +628,6 @@ public final class BoxHelper {
             for child in children { child.signal(SIGKILL) }
             exits(status)
         }
-    }
-
-    /// Whether macOS shows a question now (its UserNotificationCenter's window).
-    nonisolated static var systemPromptOpen: Bool {
-        let windows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
-        return windows.contains { $0[kCGWindowOwnerName as String] as? String == "UserNotificationCenter" }
     }
 }
 

@@ -325,12 +325,6 @@ pub fn remove_file(path: &Path) -> io::Result<()> {
     retry(None, || fs::remove_file(path))
 }
 
-pub fn launcher_runs(pid: u32) -> io::Result<bool> {
-    // COMPAT(2027-03-11): Legacy shell owners never ran natively. Leave any live PID alone.
-    // Goes when all supported peers, clients and rollback releases use the replacement.
-    Ok(crate::process::ProcessIdentity::read(pid)?.is_some())
-}
-
 pub fn directory_conflict(error: &io::Error) -> bool {
     matches!(
         error.raw_os_error().map(|code| code as u32),
@@ -340,10 +334,6 @@ pub fn directory_conflict(error: &io::Error) -> bool {
 
 pub fn open_for_sync(path: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).open(path)
-}
-
-pub fn directory_id(path: &Path) -> Option<u64> {
-    directory_id_of(&fs::metadata(path).ok()?)
 }
 
 pub fn directory_id_of(meta: &Metadata) -> Option<u64> {

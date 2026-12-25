@@ -769,7 +769,6 @@ impl Work {
                     Err(LetterDeliveryError::Accepted(_)) => {
                         if let Some(caller) = caller {
                             self.note_told(&caller.session, &data);
-                            self.note_sent(&caller.session, &target.session, words);
                         }
                         return Ok(Said {
                             wake: Default::default(),
@@ -889,9 +888,6 @@ impl Work {
                 }
             }
         };
-        if let Some(caller) = caller {
-            self.note_sent(&caller.session, &target.session, words);
-        }
         Ok(Said {
             delivery,
             wake: Default::default(),

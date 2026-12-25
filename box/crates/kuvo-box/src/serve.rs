@@ -11,6 +11,7 @@ mod sign_ins;
 mod this_computer;
 mod feedback;
 mod help;
+mod leftovers;
 mod library_artifacts;
 mod marketplace;
 mod models_told;
@@ -1275,6 +1276,7 @@ pub async fn run(
     let engine_usage_watch = insights.follow_engine(usage_watch.clone());
     let native_usage_watch = insights.follow_native(usage_watch, limits.clone());
     let insights_kept = insights.keep_bounded();
+    let leftovers = leftovers::follow(kuvo_store::home::Home::new(home.to_owned())?);
     kuvo_services::usage::insights::register(&mut routes, insights.clone());
     let refresh_limits = limits.clone();
     let refresh_agents = agent_shutdown.clone();
@@ -1818,6 +1820,7 @@ pub async fn run(
     approvals_kept.abort();
     insights_watch.abort();
     insights_kept.abort();
+    leftovers.abort();
     native_usage_watch.abort();
     if let Some(watch) = usage_sign_ins {
         watch.abort();
