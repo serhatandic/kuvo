@@ -232,6 +232,45 @@ async fn an_empty_log_goes_too_and_one_brought_before_stays_brought_when_the_fol
     assert!(open(&after).unwrap().get(&one).unwrap().pinned.is_none());
 }
 
+#[tokio::test]
+async fn whats_made_after_an_update_went_back_comes_along_though_the_beta_had_nothing_before() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    fs::create_dir_all(home.join("artifacts/log")).unwrap();
+    on_trial(home, true);
+    let store = open(home).unwrap();
+    let new = home.join("new.txt");
+    fs::write(&new, "made during the trial").unwrap();
+    store.change(&new.to_string_lossy(), Made::outside("write")).await.unwrap();
+    drop(store);
+
+    let lines = history(home);
+    let store = open(home).unwrap();
+    let made = store.at(&new.to_string_lossy()).expect("made during the trial");
+    let rest: Vec<Artifact> = all(&store).into_iter().filter(|artifact| artifact.id != made.id).collect();
+    assert_eq!(rest, folded(&lines));
+}
+
+/// Nobody asks for the artifacts, and Kuvo isn't started again.
+#[tokio::test(start_paused = true)]
+async fn a_betas_list_comes_along_by_itself_and_its_files_go_as_the_trial_ends() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let lines = history(home);
+    let root = home.join("artifacts");
+    fs::write(root.join("index-v1.sqlite"), "old").unwrap();
+    on_trial(home, true);
+    let store = ArtifactStore::deferred(&root, StoreOptions::default(), None);
+    let settled = tokio::spawn(kuvo_services::artifacts::beta_log::settle(store.clone(), home.to_owned()));
+    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    assert!(root.join("artifacts.db").exists() && root.join("log").exists() && root.join("index-v1.sqlite").exists());
+    on_trial(home, false);
+    settled.await.unwrap();
+    assert_eq!(all(&store), folded(&lines));
+    drop(store);
+    assert_eq!(files_named(&root), ["artifacts.db", "copies", "key"]);
+}
+
 fn files_named(folder: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
     names.sort();

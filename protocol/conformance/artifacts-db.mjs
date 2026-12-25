@@ -4,6 +4,9 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { write } from "./adapter.mjs";
 
+const source = new URL("../../box/crates/kuvo_services/src/artifacts/database.rs", import.meta.url);
+const schema = () => fs.readFileSync(source, "utf8").match(/db\.execute_batch\(\s*"([^"]+)"/)[1];
+
 /** `entries` are `{a: header, v: version}`, and `copies` the bytes versions keep: `[hex hash, bytes]`. */
 export function seedArtifacts(home, entries, copies = []) {
   const root = path.join(home, "artifacts");
@@ -11,15 +14,10 @@ export function seedArtifacts(home, entries, copies = []) {
   for (const [hex, bytes] of copies) write(path.join(root, "copies", hex.slice(0, 2), hex), bytes);
   const db = new DatabaseSync(path.join(root, "artifacts.db"));
   try {
-    db.exec(`BEGIN;
-      CREATE TABLE artifact (id TEXT PRIMARY KEY, pinned INTEGER NOT NULL, updated TEXT NOT NULL, json TEXT NOT NULL);
-      CREATE INDEX artifact_order ON artifact (pinned DESC, updated DESC, id DESC);
-      CREATE TABLE version (id TEXT NOT NULL, n INTEGER NOT NULL, copy TEXT, size INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (id, n));
-      CREATE INDEX version_copy ON version (copy, size) WHERE copy IS NOT NULL;
-      CREATE TABLE scope (kind TEXT NOT NULL, name TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (kind, name, id)) WITHOUT ROWID;
-      PRAGMA user_version = 1`);
+    if (db.prepare("PRAGMA user_version").get().user_version === 0) db.exec(schema() + "PRAGMA user_version = 1;");
+    db.exec("BEGIN");
     const artifact = db.prepare("INSERT OR REPLACE INTO artifact VALUES (?, ?, ?, ?)");
-    const version = db.prepare("INSERT INTO version VALUES (?, ?, ?, ?, ?)");
+    const version = db.prepare("INSERT OR REPLACE INTO version VALUES (?, ?, ?, ?, ?)");
     const scope = db.prepare("INSERT OR IGNORE INTO scope VALUES (?, ?, ?)");
     for (const { a, v } of entries) {
       artifact.run(a.id, a.pinned ? 1 : 0, a.updated, JSON.stringify(a));
@@ -29,6 +27,18 @@ export function seedArtifacts(home, entries, copies = []) {
     }
     db.exec("COMMIT");
   } finally { db.close(); }
+}
+
+/** Files an agent's tool made, as `[path, session]`, each a moment after the one before. */
+export function seedMade(home, made) {
+  seedArtifacts(home, made.map(([file, session], i) => {
+    const id = "art_" + i.toString(16).padStart(24, "0"), at = new Date(Date.UTC(2026, 10, 1) + i).toISOString();
+    return {
+      a: { id, path: file, name: path.basename(file), kind: "code", type: "text/plain",
+        where: { bots: [], sessions: [session], groups: [] }, pinned: null, gone: null, updated: at },
+      v: { n: 1, at, by: { kind: "agent", session, agent: "claude" }, via: ["write"], edits: 1, status: "added", size: 12, hash: null, kept: false },
+    };
+  }));
 }
 
 /** Keeps the box from saving any artifact until it's let go: another program has the database. */

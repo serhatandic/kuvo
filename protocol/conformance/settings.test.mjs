@@ -2091,7 +2091,7 @@ const storageBox=async(t,name,older=false)=>{
   const page=async()=>{const r=await ask("GET","kuvo/settings/storage");assert.equal(r.status,200,r.text);return r.json;};
   // (The disk's free space moves by itself.)
   const kept=async()=>{const {free,...rest}=(await ask("GET","kuvo/artifacts/storage")).json;return rest;};
-  return {ask,page,kept};
+  return {ask,page,kept,record};
 };
 
 test("Storage deletes the older versions it showed, and not where they changed since", async t => {
@@ -2106,6 +2106,17 @@ test("Storage deletes the older versions it showed, and not where they changed s
   assert.equal(cleared.status,200,cleared.text);
   assert.equal(row(cleared.json,"older-copies"),undefined);
   assert.equal((await kept()).older,0);
+});
+
+test("Storage that's open follows what happens to the files agents changed", async t => {
+  const {ask,kept,record}=await storageBox(t,"Storage Followed",true);
+  const lines=await openLine(record,"","kuvo/settings/storage/events");
+  try {
+    const frames=lines.frames();
+    while (!row((await frames.next()).value,"older-copies"));
+    assert.equal((await ask("POST","kuvo/artifacts/storage/clear",{was:(await kept()).older})).status,200);
+    while (row((await frames.next()).value,"older-copies"));
+  } finally { lines.close(); }
 });
 
 // Settings › Vault, on a machine's own vault.

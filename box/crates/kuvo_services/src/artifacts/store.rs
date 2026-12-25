@@ -258,6 +258,10 @@ impl ArtifactStore {
     pub(crate) fn timeline_projected<T>(&self, scope: &Scope, limit: usize, before: Option<&str>, project: impl FnMut(&ArtifactHeader, Version) -> T) -> (Vec<T>, Option<String>) {
         self.history().map_or_else(Default::default, |inner| inner.lock().unwrap().timeline(scope, limit, before, project))
     }
+    pub(super) fn bring_beta_log(&self) -> Result<(), StoreError> {
+        let inner = self.inner()?.lock().unwrap();
+        super::beta_log::bring(&inner.artifacts, &inner.root)
+    }
     pub fn storage(&self) -> Result<StorageInfo, StoreError> { self.inner()?.lock().unwrap().storage() }
     pub(crate) fn clear_older(&self, before: Option<&str>) -> Result<usize, StoreError> { self.inner()?.lock().unwrap().clear_older(before) }
 
@@ -1083,7 +1087,7 @@ impl StoreInner {
             self.clear_version(&artifact.id, prev.n, NoCopy::LowDisk).ok()?;
             artifact = self.artifacts.get(&artifact.id).ok()??;
         }
-        if !restoring && made.via != "attachment" && self.settle().ok()? {
+        if !restoring && version.kept && self.settle().ok()? {
             artifact = self.artifacts.get(&artifact.id).ok()??;
         }
         Some(self.told(artifact))

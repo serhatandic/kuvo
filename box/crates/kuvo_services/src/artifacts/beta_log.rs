@@ -1,24 +1,28 @@
 //! COMPAT(2027-02-28): The betas before 0.8.0 kept the list of artifacts as a log
 //! (`artifacts/log/*.jsonl`) and an index made of it. This brings the log's entries into the
-//! database, and leaves both files as they are for the Kuvo an update may go back to. They go at
-//! the first start after the update was confirmed. Goes in 0.8.1: every beta's computer goes
-//! through 0.8.0 first.
+//! database, and leaves both files as they are for the Kuvo an update may go back to. They go once
+//! the update can't be gone back from. Goes in 0.8.1, but for removing them (`let_go`): every
+//! beta's computer starts 0.8.0 first, which brings its list as it starts, but one may go on to
+//! 0.8.1 before the files went.
 
 use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
+use kuvo_os::timer_fires::{self, Timer};
 use kuvo_store::format::ObjectFormat;
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
     database::ArtifactDatabase,
-    store::{ArtifactHeader, StoreError, Version},
+    store::{ArtifactHeader, ArtifactStore, StoreError, Version},
 };
 
+const TRIAL: Duration = Duration::from_secs(10);
 const AWAY: &str = "log.brought";
 const FORMAT: ObjectFormat = ObjectFormat::additive("Artifact index");
 
@@ -29,12 +33,12 @@ struct Entry {
 }
 
 /// Bring what the log says into the database, in one transaction: once, and again if a Kuvo the
-/// update went back to has added to the log since. A database that was started without the log
-/// never takes one in.
+/// update went back to has added to the log since (an empty one too). A database that was started
+/// without the log never takes one in.
 pub(super) fn bring(database: &ArtifactDatabase, root: &Path) -> Result<(), StoreError> {
     let trial = root.parent().is_some_and(kuvo_store::kuvo_updates::on_trial);
     let (files, stamp) = log(&root.join("log"))?;
-    if files.is_empty() { return if trial { Ok(()) } else { let_go(database, root) }; }
+    if files.is_empty() && !trial { return let_go(database, root); }
     let known: bool = database.0.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'brought')", [], |row| row.get(0))?;
     if known {
         if database.0.query_row("SELECT EXISTS (SELECT 1 FROM brought WHERE stamp = ?1)", [&stamp], |row| row.get(0))? {
@@ -54,6 +58,24 @@ pub(super) fn bring(database: &ArtifactDatabase, root: &Path) -> Result<(), Stor
     // (Give back the space the one large transaction took beside the database.)
     database.0.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
     Ok(())
+}
+
+/// Brings the list as Kuvo starts, whether or not anything asks for the artifacts, and removes what
+/// the betas kept as soon as the update can't be gone back from.
+pub async fn settle(store: ArtifactStore, home: PathBuf) {
+    let kept = ["log", AWAY, "index-v1.sqlite"];
+    if !kept.iter().any(|name| home.join("artifacts").join(name).exists()) { return; }
+    let bring = async || {
+        let store = store.clone();
+        match tokio::task::spawn_blocking(move || store.bring_beta_log()).await {
+            Ok(Err(error)) => eprintln!("Bringing the list of artifacts along: {error}"),
+            Err(error) => eprintln!("Bringing the list of artifacts along: {error}"),
+            Ok(Ok(())) => {}
+        }
+    };
+    bring().await;
+    while kuvo_store::kuvo_updates::on_trial(&home) { timer_fires::sleep(Timer::ArtifactsBetaLog, TRIAL).await; }
+    bring().await;
 }
 
 /// Remove what the betas kept, once there's no log to bring. What can't go now goes next time.

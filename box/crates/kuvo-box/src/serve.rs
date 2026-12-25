@@ -746,6 +746,7 @@ pub async fn run(
         suggestions,
         work_queue.archive_forward(),
         worktrees.clone(),
+        library_artifacts.artifacts.clone(),
     );
     let auto_archive = tokio::spawn({
         let engine = engine.clone();
