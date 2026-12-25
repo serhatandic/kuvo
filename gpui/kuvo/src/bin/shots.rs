@@ -2385,6 +2385,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "chief-first-run-no-agent", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], walks: 0, attach: &[], panel: Some(chief_open) },
     Screen { slug: "chief-checklist-partly", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], walks: 0, attach: &[], panel: Some(chief_open) },
     Screen { slug: "chief-ready-to-go", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], walks: 0, attach: &[], panel: Some(chief_open) },
+    // Its Job: the role Kuvo gives it, and under it what the person added (none yet; some; being written).
+    Screen { slug: "chief-job", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(chief_job) },
+    Screen { slug: "chief-job-added", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(chief_job) },
+    Screen { slug: "chief-job-edit", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(chief_job_edit) },
     Screen { slug: "chief-bots-list", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(chief_open) },
     // Bot sidebar status marks (at a row's end, and at the corner of a face) and the Outputs popover media strip.
     Screen { slug: "calm-sessions", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -2514,6 +2518,16 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "caps-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(plan_caps::waiting) },
     Screen { slug: "caps-waiting-unknown", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(plan_caps::waiting) },
 ];
+
+fn chief_job(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Bots, "bot:bot_chief", window, cx);
+    bots_page(workspace, cx).update(cx, |page, cx| page.show_tab("job", cx));
+}
+
+fn chief_job_edit(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    chief_job(workspace, window, cx);
+    bots_page(workspace, cx).update(cx, |page, cx| page.edit_job(cx));
+}
 
 /// Chief's conversation among the bots, its Activity open: three sessions at work.
 fn site_chief(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -3156,6 +3170,11 @@ fn chief_setup(stand_in: &StandIn, slug: &str) {
             chief.bot_made = true;
         }),
         "chief-ready-to-go" | "chief-bots-list" => stand_in.set_chief(|chief| chief.session_run = true),
+        "chief-job-added" | "chief-job-edit" => stand_in.set_bot_job(
+            "bot_chief",
+            "- Never more than two sessions at once.\n- Tell me every morning at nine what's red in CI.\n- Never push on Fridays.",
+            NOW - 2. * 86_400_000.,
+        ),
         _ => {}
     }
 }

@@ -1,6 +1,7 @@
 //! This box's bots (PROTOCOL.md, "Per area"): listed with what each is doing now, and followed.
 
 mod added;
+mod another_job;
 mod by_agents;
 mod edit;
 mod first_work;
@@ -17,7 +18,7 @@ mod memory;
 mod model_follow;
 mod model_names;
 mod describe;
-mod primary;
+pub(crate) mod primary;
 pub(crate) use primary::is_primary;
 pub mod move_port;
 pub mod now;

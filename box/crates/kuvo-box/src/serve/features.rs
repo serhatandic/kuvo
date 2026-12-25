@@ -255,6 +255,7 @@ pub(super) fn advertised(
         "agent-tools.own",
         kuvo_peers::calls::BOTS_FEATURE,
         kuvo_peers::calls::DELETE_NAMED,
+        kuvo_peers::calls::JOB_ASKS,
         kuvo_peers::calls::COMPUTERS_FEATURE,
         kuvo_peers::calls::SETTINGS_FEATURE,
         "letters-read",

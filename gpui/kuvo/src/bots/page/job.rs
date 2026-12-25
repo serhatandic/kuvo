@@ -8,6 +8,8 @@ impl BotsView {
         let error = self.job_error().map(|error| {
             div().debug_selector(|| "bot-edit-error".into()).child(Notice::said(format!("bot-edit-error-{error}"), NoticeTone::Error, error.to_owned()))
         });
+        // (Nothing added says so itself.)
+        let added = body != JobBody::None;
         let body = match body {
             JobBody::None => self.no_job(cx),
             JobBody::Read(_) => div()
@@ -24,24 +26,45 @@ impl BotsView {
             };
             self.pick_between("bot-job", title, [&keep, "Save Mine"], Some([(who, changed.theirs), ("You".into(), changed.yours)]), [Self::cancel_job, Self::save_my_job], cx)
         });
-        div().pt(space::S5).flex().flex_col().gap(space::S3).children(error).children(conflict).child(body).into_any_element()
+        let role = self.job_role().map(|role| {
+            div()
+                .debug_selector(|| "bot-job-role".into())
+                .flex()
+                .flex_col()
+                .gap(space::S5)
+                .child(div().max_w(READING_WIDTH).text_ui(TypeSize::Body).text_color(cx.theme().colors.text_muted).child(role.to_owned()))
+                .children(added.then(|| ListHeader::new("bot-job-added", "What You Added").ruled(true)))
+        });
+        div().pt(space::S5).flex().flex_col().gap(space::S3).children(role).children(error).children(conflict).child(body).into_any_element()
+    }
+
+    /// What Kuvo has it for, above what the person added to that.
+    fn job_role(&self) -> Option<&str> {
+        self.snapshot()?.role.as_deref()
     }
 
     fn no_job(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(bot) = self.bot() else { return div().into_any_element() };
         if let Some(computer) = self.last_known() {
-            return Empty::new("job-empty", format!("No job when {computer} was last online"))
-                .then(format!("If {} has one now, it shows when {computer} is back.", bot.name))
+            let none = if self.job_role().is_some() { "Nothing added" } else { "No job" };
+            return Empty::new("job-empty", format!("{none} when {computer} was last online"))
+                .then(format!("If that changed since, it shows when {computer} is back."))
                 .page()
                 .into_any_element();
         }
-        let empty = Empty::new("job-empty", "No job yet")
-            .then(format!("Say what {} takes care of, what it may do by itself, and what it should ask you first. You can also just tell it in chat.", bot.name))
-            .page();
+        let added = self.job_role().is_some();
+        let empty = if added {
+            Empty::new("job-empty", "Nothing added yet")
+                .then(format!("Say what else {} should take care of, and any rule it should keep to. Your words come first. You can also just tell it in chat.", bot.name))
+        } else {
+            Empty::new("job-empty", "No job yet")
+                .then(format!("Say what {} takes care of, what it may do by itself, and what it should ask you first. You can also just tell it in chat.", bot.name))
+        }
+        .page();
         if !self.can_edit_job() {
             return empty.into_any_element();
         }
-        let label = if self.job_changed() { "Continue Writing" } else { "Write the Job" };
+        let label = if self.job_changed() { "Continue Writing" } else if added { "Add to Its Job" } else { "Write the Job" };
         empty.action(Button::new("bot-job-write", label).on_click(cx.listener(|this, _, _, cx| this.edit_job(cx)))).into_any_element()
     }
 
@@ -66,9 +89,6 @@ impl BotsView {
     /// When the job was last changed, where that's known.
     pub fn job_since(&self) -> Option<String> {
         let page = self.snapshot().filter(|_| !self.job_elsewhere())?;
-        if page.job_by.as_deref() == Some("kuvo") {
-            return Some("Written by Kuvo".into());
-        }
         Some(format!("Changed {}", kuvo_box::display_words::age_in_words(page.job_changed?, self.now())?))
     }
 
