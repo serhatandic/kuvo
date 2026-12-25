@@ -290,7 +290,7 @@ fn a_release_that_requires_a_later_stop_still_sends_older_data_through_0_8_0() {
         let app = user.join("Fixture.app");
         fs::create_dir_all(app.join("Contents")).unwrap();
         fs::write(app.join("Contents/Info.plist"), "<plist><dict><key>CFBundleIdentifier</key><string>run.kuvo.code.fixture</string></dict></plist>").unwrap();
-        let earlier = user.join("Library/Application Support/run.kuvo.code.fixture/opencode");
+        let earlier = user.join("Library/Application Support/run.kuvo.code.fixture/opencode/data");
         fs::create_dir_all(&earlier).unwrap();
         fs::write(earlier.join("opencode.db"), "sessions").unwrap();
         command.arg("install-media").arg(&media).arg(".kuvo-code").arg(app);
