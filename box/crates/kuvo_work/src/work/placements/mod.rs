@@ -558,7 +558,7 @@ impl Placements {
             None => {
                 let name = Path::new(source).file_name().map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
                 let placement = Placement {
-                    id: placement_id(), from: from.to_owned(), source: source.to_owned(), name, remote,
+                    id: placement_id(), from: from.to_owned(), source: source.to_owned(), source_id: None, name, remote,
                     directory: None, how: None, state: State::Checking, progress: None, waiting: None,
                     from_checked: false, current: None, behind_reason: None, env: Env::default(),
                     error: None, placed: None, env_only: false, pulling: None, sessions: Vec::new(),
@@ -785,6 +785,7 @@ impl Placements {
             self.step(id, |p| {
                 p.from_checked = true;
                 p.name.clone_from(&facts.name);
+                if facts.id.is_some() { p.source_id.clone_from(&facts.id); }
                 if facts.remote.is_some() { p.remote.clone_from(&facts.remote); }
                 p.env.found.clone_from(&facts.env);
                 if facts.copy_env.is_some() { p.env.asked = true; }
@@ -1563,7 +1564,9 @@ impl Placements {
         let directory = folder.to_string_lossy().into_owned();
         let _ = kuvo_services::git::change_projects(&self.home, |projects| {
             if let Some(project) = projects.iter_mut().find(|each| each.get("directory").and_then(Value::as_str) == Some(directory.as_str())) {
-                project.insert("placedFrom".into(), json!({"computer": placement.from, "directory": placement.source}));
+                let mut from = json!({"computer": placement.from, "directory": placement.source});
+                if let Some(id) = &placement.source_id { from["id"] = json!(id); }
+                project.insert("placedFrom".into(), from);
             }
         });
     }
@@ -2096,7 +2099,7 @@ mod tests {
         for state in [State::Checking, State::Cloning, State::Waiting] {
             let mut placement = Placement {
                 id: "plc_holds".into(), from: encode(&[7u8; 32]), source: "/Users/someone/app".into(),
-                name: "app".into(), remote: None, directory: None, how: None, state, progress: None,
+                source_id: None, name: "app".into(), remote: None, directory: None, how: None, state, progress: None,
                 waiting: None, from_checked: false, current: None, behind_reason: None,
                 env: Env::default(), error: None, placed: None, env_only: false, pulling: None,
                 sessions: vec!["ses_held".into()], bringing: None, brought: None, bring_back: None,
@@ -2699,6 +2702,38 @@ mod tests {
         let placement = here.get("plc_copy_staged").unwrap();
         assert!(!here.finish_moved(&placement, false).await, "not adopted while the staged copy is still there");
         assert_eq!(here.get("plc_copy_staged").unwrap().state, State::Copying);
+    }
+
+    #[tokio::test]
+    async fn a_copy_is_linked_to_the_id_its_project_has_there() {
+        let home = tempfile::tempdir().unwrap();
+        let (source, copy) = (home.path().join("source"), home.path().join("copy"));
+        std::fs::create_dir_all(home.path().join("box")).unwrap();
+        std::fs::create_dir_all(&source).unwrap();
+        let list = json!({"version": 1, "projects": [
+            {"id": "project_there", "directory": source, "folders": []}, {"id": "project_here", "directory": copy, "folders": []},
+        ]});
+        std::fs::write(home.path().join("box/projects.json"), list.to_string()).unwrap();
+        let told = serde_json::to_value(source::facts(home.path(), &source.to_string_lossy()).await.unwrap()).unwrap();
+        assert_eq!(told["id"], "project_there");
+        // (A computer from before says none, and its answer is read as before.)
+        let mut before = told.clone();
+        before.as_object_mut().unwrap().remove("id");
+        assert_eq!(serde_json::from_value::<Facts>(before).unwrap().id, None);
+
+        let placement = |id: Option<&str>| {
+            let mut placement = json!({"id": "plc_a", "from": "key", "source": source, "name": "app", "state": "ready"});
+            if let Some(id) = id { placement["sourceId"] = json!(id); }
+            serde_json::from_value::<Placement>(placement).unwrap()
+        };
+        let here = placements(home.path());
+        for id in [None, Some("project_there")] {
+            here.placed_from(&copy, &placement(id));
+            let mut from = json!({"computer": "key", "directory": source});
+            if let Some(id) = id { from["id"] = json!(id); }
+            let projects = kuvo_services::git::read_projects(home.path()).unwrap();
+            assert_eq!((&projects[1]["placedFrom"], &projects[1]["id"]), (&from, &json!("project_here")));
+        }
     }
 
     /// A project placed once at `<home>/placed` (as placement `id`), and a refresh of it pulled

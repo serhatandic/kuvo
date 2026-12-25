@@ -111,7 +111,7 @@ impl crate::Engine {
     }
 
     /// A page of these rows, with the words each says on its own.
-    async fn page_of(&self, session: &str, mut rows: Vec<Value>) -> Value {
+    pub(crate) async fn page_of(&self, session: &str, mut rows: Vec<Value>) -> Value {
         // (Each of yours says the files it carries: the box decides which `[name]` is one.)
         for row in &mut rows {
             crate::parts::mark_files(&self.home, row).await;

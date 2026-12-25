@@ -294,11 +294,11 @@ impl RunningTurn {
         Self { state, stop, waiting_start, retries, making_way, switch }
     }
 
-    /// The turn goes on on `model` once the step it's at is done; none, and it stays where it is.
-    /// The last one asked for counts.
-    pub(crate) fn switch_to(&self, model: Option<ModelRef>) {
+    /// The turn goes on on `model` once the step it's at is done. The last one asked for counts:
+    /// back on the one it runs on, it stays where it is.
+    pub(crate) fn switch_to(&self, model: ModelRef) {
         let mut models = self.switch.models();
-        models.wanted = model.filter(|model| *model != models.on);
+        models.wanted = Some(model).filter(|model| *model != models.on);
     }
 
     /// What it does before it goes on on the model it was put on, with `subagents` at work.

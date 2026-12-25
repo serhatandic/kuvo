@@ -57,6 +57,7 @@ pub struct Engine {
         Option<tokio::sync::watch::Receiver<std::sync::Arc<Vec<crate::PeerWaiting>>>>,
     pub(crate) raw_prompts: crate::raw_prompts::RawPrompts,
     pub(crate) receipt_index: crate::receipt_index::ReceiptIndex,
+    pub(crate) finds: std::sync::Arc<crate::find::Finds>,
     /// What was said in the conversations, as the search reads it.
     pub(crate) search_words: std::sync::Arc<crate::search_words::SearchWords>,
     pub(crate) message_clock: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -159,6 +160,7 @@ impl Engine {
             peer_waiting: None,
             raw_prompts: crate::raw_prompts::RawPrompts::start(),
             receipt_index: crate::receipt_index::ReceiptIndex::start(&home),
+            finds: Default::default(),
             search_words: std::sync::Arc::new(crate::search_words::SearchWords::at(&home)),
             message_clock: Default::default(),
             home,
