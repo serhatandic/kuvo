@@ -526,7 +526,8 @@ impl ProposalKind for Moves {
             // (One that can't be told now is told the next time. One that lives elsewhere by now isn't:
             // the person sees there that nothing moved.)
             let asker = payload["asker"].as_str().unwrap_or_default();
-            if work.tell_lead(asker, payload["failed"].as_str().unwrap_or_default()).await.is_ok() { return None; }
+            if let Ok(message) = work.message_id()
+                && work.tell_lead(message, asker, payload["failed"].as_str().unwrap_or_default()).await.is_ok() { return None; }
             let gone = match work.list.engine().bot_engine() {
                 Some(engine) => matches!(engine.session_here(asker).await, Ok(None)),
                 None => false,

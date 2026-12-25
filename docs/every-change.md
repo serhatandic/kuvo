@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- What an agent asks Kuvo to do, here or on another of your computers, isn't done twice after a restart, a crash or an update in the middle of it, however late it's asked again. Where Kuvo can't note it first, like on a full disk, it does nothing and says why. The thousands of small files this took before are now in one database.
 - Settings are saved together in one place, so a change is kept whole or, if it can't be saved, says so. In the first minutes after this update, a change to Full Access, how sessions start or whether your other computers may start work here asks you to try again a little later: if the update had to be taken back, it would be lost.
 - Chief stays your main bot whatever you ask of it. What it’s for is Kuvo’s now, and a request can’t replace it: its **Job** page shows it, with what you added under it. A Chief that lost its role to a request has it back.
 - A bot takes what you ask as a task and keeps its job. It adds to its job only what should hold from now on, and asks you on a card before another job takes the place of its own.

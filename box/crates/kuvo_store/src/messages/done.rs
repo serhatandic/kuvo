@@ -9,6 +9,16 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use std::io;
 
+/// An agent's tool call, by its key.
+pub const TOOL: &str = "tool";
+/// What another computer asked to have done here, by its call's ID. Its digest is who asked, its
+/// answer what's sent back until that computer has it.
+pub const CALL: &str = "call";
+/// The answers this computer's own calls got, by the call's ID.
+pub const ANSWERED: &str = "call-answer";
+/// The message a late answer is told in, by its call's ID.
+pub const TOLD: &str = "told";
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Row {
     /// What was asked. None: its ID alone tells it.
@@ -61,6 +71,15 @@ pub fn claim(db: &Connection, kind: &str, id: &str, digest: Option<&str>) -> Res
     }
 }
 
+/// Why something wasn't begun, for who asked for it: its claim couldn't be saved.
+pub fn not_begun(error: &io::Error) -> &'static str {
+    match error.kind() {
+        io::ErrorKind::StorageFull => "the computer's disk is full. Ask again once there's room on it.",
+        io::ErrorKind::WouldBlock => "Kuvo's records were busy. Ask again in a moment.",
+        _ => "Kuvo couldn't save that it was asked for, so it might have been done twice. Ask again in a moment, and tell the user if it stays like this.",
+    }
+}
+
 /// How far one that's begun got. One already answered stays as it is.
 pub fn progress(db: &Connection, kind: &str, id: &str, progress: &Value) -> Result<(), Error> {
     db.prepare_cached("UPDATE done SET progress = ?3 WHERE kind = ?1 AND id = ?2 AND at IS NULL")?.execute(params![kind, id, text(progress)?])?;
@@ -79,6 +98,20 @@ pub fn answer(db: &Connection, kind: &str, id: &str, digest: Option<&str>, answe
 pub fn forget(db: &Connection, kind: &str, id: &str) -> Result<(), Error> {
     db.prepare_cached("DELETE FROM done WHERE kind = ?1 AND id = ?2")?.execute([kind, id])?;
     Ok(())
+}
+
+/// Lets go of the answer to one that nobody asks for again. That it was answered stays.
+pub fn let_answer_go(db: &Connection, kind: &str, id: &str) -> Result<(), Error> {
+    db.prepare_cached("UPDATE done SET answer = NULL WHERE kind = ?1 AND id = ?2")?.execute([kind, id])?;
+    Ok(())
+}
+
+/// A kind's answers that are still here, by ID.
+pub fn answers(db: &Connection, kind: &str) -> Result<Vec<(String, Value)>, Error> {
+    let mut query = db.prepare_cached("SELECT id, answer FROM done WHERE kind = ?1 AND at IS NOT NULL AND answer IS NOT NULL ORDER BY at, id")?;
+    let rows = query.query_map([kind], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+    // (One that can't be read isn't sent again. It doesn't keep the others from it.)
+    Ok(rows.into_iter().filter_map(|(id, answer)| Some((id, serde_json::from_str(&answer).ok()?))).collect())
 }
 
 /// Lets go of a kind's answers from before `before`. Asked again later still, its ID is known.

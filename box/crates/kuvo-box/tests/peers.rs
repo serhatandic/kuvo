@@ -4277,7 +4277,7 @@ mod work {
     fn an_away_peer_gets_its_oldest_call_at_each_retry_until_it_returns() {
         use kuvo_peers::calls::{Calls, Home, Outgoing, PeerState};
         let run = tempfile::tempdir().unwrap();
-        let mut outbox = Calls::open(run.path());
+        let mut outbox = Calls::open(&run.path().join("run"));
         let enqueue = |outbox: &mut Calls, session, at| {
             outbox
                 .enqueue(

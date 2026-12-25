@@ -849,8 +849,15 @@ async fn create_as(
         let person = person && parent.is_none() && remote.is_none();
         let metadata = json!({ "kuvo": { "parts": parts::read_parts(&text), "person": person } });
         let message = send::new_id(engine)?;
-        if let Some(steps) = steps {
-            steps.making(&json!({ "session": id, "prompt": { "id": message, "text": text }, "started": answer }));
+        let not_given = |why: &str| Refusal::json(
+            StatusCode::BAD_GATEWAY,
+            json!({ "session": id, "message": format!("Started a session (address {id}), but {why}.") }),
+        );
+        if let Some(steps) = steps
+            && let Err(error) = steps.making(json!({ "session": id, "prompt": { "id": message, "text": text }, "started": answer })).await
+        {
+            eprintln!("A new session's task couldn't be kept: {error}");
+            return Err(not_given("its task couldn't be kept, so it wasn't given to it"));
         }
         if let Some(steps) = steps {
             steps.prompting(id).await;
@@ -864,8 +871,9 @@ async fn create_as(
             Ok(true) => {
                 answer["waits"] = json!(true);
                 answer["line"] = json!(engine.queues.get(id).await.ok().and_then(|q| q.limit_line(&engine.home)));
+                // (Its task is in its line already: this only says that it waits.)
                 if let Some(steps) = steps {
-                    steps.making(&json!({"session":id,"prompt":{"id":prompt.id,"text":prompt.text},"started":answer}));
+                    let _ = steps.making(json!({"session":id,"prompt":{"id":prompt.id,"text":prompt.text},"started":answer})).await;
                 }
                 true
             }
@@ -873,14 +881,10 @@ async fn create_as(
             Err(_) => false,
         };
         if !sent {
-            return Err(Refusal::json(
-                StatusCode::BAD_GATEWAY,
-                json!({ "session": id,
-                "message": format!("Started a session (address {id}), but the task didn't reach it.") }),
-            ));
+            return Err(not_given("the task didn't reach it"));
         }
         if let Some(steps) = steps {
-            steps.prompted();
+            steps.prompted().await;
         }
         if wait && remote.is_none() {
             answer["answer"] = Value::Null;
@@ -935,20 +939,20 @@ pub struct RemoteLead {
     pub cap_lead: Option<Value>,
 }
 
+pub type StartStep<'a, T = ()> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
 /// What a start keeps of itself as it goes, so it can be finished from the step it got to: the
 /// session made, and its task given.
 pub trait StartSteps: Send + Sync {
-    /// About to be made: its marks (`kuvo`) and its task's message (`prompt`: `id`, `text`).
-    fn making(&self, _making: &Value) {}
     fn made(&self, _session: &str) {}
+    /// Made, and about to be given its task's message (`prompt`: `id`, `text`), which it isn't
+    /// where this can't be kept: sent again, it would be given twice.
+    fn making<'a>(&'a self, making: Value) -> StartStep<'a, std::io::Result<()>>;
     /// Just before the new session (`session`) is given its task: what's to be ready by then.
-    fn prompting<'a>(
-        &'a self,
-        _session: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+    fn prompting<'a>(&'a self, _session: &'a str) -> StartStep<'a> {
         Box::pin(async {})
     }
-    fn prompted(&self) {}
+    fn prompted<'a>(&'a self) -> StartStep<'a>;
 }
 
 /// A conversation here starting a session with its agent's tool, as the box knows it: its name as

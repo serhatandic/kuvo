@@ -104,7 +104,11 @@ An item's `routeWrites` map fences forwarded edits: per sender, eight recent act
 
 - `message (session, id, state, place, input, digest, answer, at, sent)`: a message from when it's accepted until its conversation goes. `place` is its place in the line, none once it left. `input` (its words and files) goes once it was sent; the ID stays.
 - `line (session, json)`: what holds for a conversation's whole line, like a pause.
-- `done (kind, id, digest, progress, answer, at)`: a tool call or an answer taken in. It's begun before anything is done and answered after it. IDs and digests stay for good.
+- `done (kind, id, digest, progress, answer, at)`: what was already done. A row is begun (no `at`) before anything is done and answered after it; one that can't be begun isn't done. IDs and digests stay for good, so nothing is done twice however late it comes again. By `kind`:
+  - `tool`: an agent's tool call, by its key. Its answer goes after 30 days: nobody waits for its words by then.
+  - `call`: what another computer asked to have done here, by the call's ID. The digest is who asked (`<computer's key> <conversation>`). `progress` is how far a start got. The answer goes once that computer has it, or after 30 days (a list's after 2).
+  - `call-answer`: this computer's own calls that got their answer.
+  - `told`: the message a late answer was told in, by the call's ID.
 - `damaged (at)`: when this database took the place of a damaged one. All that could still be read of that is in it, so an ID it doesn't know may be one that was lost. The damaged one stays beside it in `run/messages-damaged-<when>/`, the latest one only. A new one is made in `run/messages-mended/` and takes its place once it's whole.
 
 ## Message formats
