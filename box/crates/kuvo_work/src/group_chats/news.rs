@@ -342,7 +342,11 @@ impl GroupChats {
         let guard = self.subscribe(topic.clone())?;
         let group_chats = self.clone();
         let current = move || -> Reply<Option<GroupChatDetail>> {
-            let computer = group_chats.computer(&group_chat.host)?;
+            // (A computer that left says nothing of its group chats: this one isn't known to be deleted.)
+            let computer = group_chats.computer(&group_chat.host).map_err(|error| match error {
+                GroupChatError::Missing => GroupChatError::Unavailable("This group chat’s computer is no longer one of yours.".into()),
+                error => error,
+            })?;
             let mut detail = {
                 let state = group_chats.0.news.state.lock().unwrap();
                 let feed = state.feeds.get(&topic).ok_or(GroupChatError::Missing)?;
@@ -353,6 +357,9 @@ impl GroupChats {
                             view::stale(&mut d, &computer)
                         }
                         d
+                    }
+                    Some(MailKind::Refused { reason, .. }) if *reason == GroupChatError::Missing.to_string() => {
+                        return Err(GroupChatError::Missing);
                     }
                     Some(MailKind::Refused { reason, .. }) => {
                         return Err(GroupChatError::Unavailable(reason.clone()));
@@ -703,6 +710,7 @@ impl GroupChats {
         let mut sequence = 0u64;
         let mut cursor = None;
         let mut dirty = true;
+        let group_chat = target.as_ref().map(|(group_chat, _)| group_chat.clone());
         let mut detail = match target {
             Some((group_chat, after)) => Some(self.details(group_chat, after, false).await),
             None => None,
@@ -710,6 +718,14 @@ impl GroupChats {
         loop {
             if self.computer(peer)?.freshness != Freshness::Fresh {
                 break;
+            }
+            // (One deleted while it's read ends its watch: whoever reads it is told.)
+            if let Some(Ok(rx)) = &detail
+                && rx.has_changed().is_err()
+                && let Some(group_chat) = &group_chat
+                && let Err(gone @ GroupChatError::Missing) = self.0.actor.watch(group_chat)
+            {
+                detail = Some(Err(gone));
             }
             let body = match &mut detail {
                 None => {
@@ -785,7 +801,7 @@ impl GroupChats {
             match &mut detail {
                 Some(Err(_)) => break,
                 Some(Ok(rx)) => {
-                    tokio::select! {r=rx.changed()=>{if r.is_err(){break}dirty=true},r=reader.changed()=>if r.is_err(){break}}
+                    tokio::select! {r=rx.changed()=>{if r.is_err()&&!group_chat.as_ref().is_some_and(|group_chat|matches!(self.0.actor.watch(group_chat),Err(GroupChatError::Missing))){break}dirty=true},r=reader.changed()=>if r.is_err(){break}}
                 }
                 None => {
                     tokio::select! {r=changed.changed()=>if r.is_err(){break},r=reader.changed()=>if r.is_err(){break}}

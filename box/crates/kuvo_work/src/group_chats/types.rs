@@ -434,6 +434,10 @@ pub struct GroupChat {
     pub checks: Vec<Check>,
     pub results: Vec<Recorded>,
     pub outbox: Vec<Delivery>,
+    /// The `Forget`s of a deleted chat. An older Kuvo doesn't know them, and reads no chat at all with
+    /// one in its outbox.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub partings: Vec<Delivery>,
     pub receipts: Vec<Receipt>,
 }
 

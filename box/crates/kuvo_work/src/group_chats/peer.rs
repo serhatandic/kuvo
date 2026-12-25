@@ -27,6 +27,8 @@ struct Book {
     withdrawn: HashSet<(GroupChatRef, String)>,
     /// Parts being given to a conversation here right now.
     starting: HashSet<(GroupChatRef, String)>,
+    /// Deleted ones, whose mail is emptied as it's done with.
+    deleted: HashSet<GroupChatRef>,
 }
 /// A part whose conversation here has it, before the chat says so.
 pub(super) struct Starting(std::sync::Weak<service::Inner>, (GroupChatRef, String));
@@ -632,6 +634,8 @@ impl GroupChats {
                             group_chats.require_owner(&invitation.member, &peer)
                         }
                         MailKind::Result { member, .. } => group_chats.require_owner(member, &peer),
+                        // (One that's older gets it once it's updated.)
+                        MailKind::Forget { .. } if !group_chats.manages(&peer) => Err(GroupChatError::Unsupported),
                         _ => Ok(()),
                     };
                     if allowed.is_ok()
@@ -664,8 +668,10 @@ impl GroupChats {
                 let (host, origin) = if mail.direction == Direction::Incoming { (&here, peer) } else { (peer, &here) };
                 service::opened(host, "client", origin, &c.operation).ok()?
             }
+            // (It says that the chat was deleted, and nothing else.)
+            Client { command: ClientCommand::Delete(_), .. } => return None,
             Client { command, .. } => service::target(command).ok()?.2?,
-            Action { call } => call.grant.as_ref().map(|grant| grant.group_chat.clone()).or_else(|| self.tool_group_chat(call).ok())?,
+            Action { call } => self.tool_group_chat(call).ok().or_else(|| Some(call.grant.as_ref()?.group_chat.clone()))?,
             Grant { grant, .. } => grant.key.group_chat.clone(),
             Settle { key, .. } | Limited { key, .. } => key.group_chat.clone(),
             Invite { invitation } | Start { invitation, .. } => invitation.group_chat.clone(),
@@ -675,30 +681,94 @@ impl GroupChats {
         })
     }
 
+    /// Whether that mail goes with its chat. Work handed out goes on, and is held against the result it
+    /// comes from.
+    fn goes_with(&self, mail: &PeerJournal, chats: &HashSet<GroupChatRef>) -> bool {
+        self.about(mail).is_some_and(|chat| chats.contains(&chat) && (chat.host == self.here() || !matches!(mail.mail.body,
+            MailKind::Result { .. } | MailKind::CheckTask { .. } | MailKind::StartTask { .. })))
+    }
+
+    /// The chats of other computers that were deleted, as those said or answered.
+    pub(super) fn deleted_elsewhere(&self) -> Vec<GroupChatRef> {
+        let b = self.0.network.book.lock().unwrap();
+        let told = b.received.values().filter_map(|j| match &j.mail.body {
+            MailKind::Forget { group_chat, .. } => Some(group_chat.clone()),
+            _ => None,
+        });
+        let asked = b.sent.iter().filter_map(|((peer, id), j)| match &j.mail.body {
+            MailKind::Client { command: command @ ClientCommand::Delete(_), .. } => {
+                let answer = b.received.get(&(peer.clone(), format!("reply_{id}")))?;
+                matches!(&answer.mail.body, MailKind::ClientReceipt { receipt, .. } if receipt.status == DeliveryStatus::Accepted)
+                    .then(|| service::target(command).ok()?.2)?
+            }
+            _ => None,
+        });
+        told.chain(asked).collect()
+    }
+
+    fn forgot(&self, group_chat: &GroupChatRef) -> bool {
+        self.0.network.book.lock().unwrap().received.values()
+            .any(|j| matches!(&j.mail.body, MailKind::Forget { group_chat: gone, .. } if gone == group_chat))
+    }
+
     /// Takes the words out of the mail of chats that were deleted, once that mail is done with. Its ID
-    /// and digest stay, so one that comes again is still known. What isn't done yet waits for the next start.
+    /// and digest stay, so one that comes again is still known. The computers the person wrote from hear
+    /// of it, to do the same.
     pub(super) fn empty_mail(&self, chats: HashSet<GroupChatRef>) {
         let group_chats = self.clone();
         tokio::task::spawn_blocking(move || {
             let here = group_chats.here();
-            let done: Vec<_> = {
-                let b = group_chats.0.network.book.lock().unwrap();
-                b.sent.values().chain(b.received.values())
-                    .filter(|j| group_chats.about(j).is_some_and(|chat| {
-                        // (Work handed out goes on, and is held against the result it comes from.)
-                        chats.contains(&chat) && (chat.host == here || !matches!(j.mail.body,
-                            MailKind::Result { .. } | MailKind::CheckTask { .. } | MailKind::StartTask { .. }))
-                    }))
+            let (mail, writers) = {
+                let mut b = group_chats.0.network.book.lock().unwrap();
+                b.deleted.extend(chats.iter().cloned());
+                let mail: Vec<_> = b.sent.values().chain(b.received.values())
+                    .filter(|j| group_chats.goes_with(j, &chats))
                     .map(|j| (j.direction, (j.peer.clone(), j.mail.delivery.clone())))
-                    .collect()
+                    .collect();
+                let writers: HashSet<_> = b.received.values()
+                    .filter(|j| matches!(j.mail.body, MailKind::Client { .. }))
+                    .filter_map(|j| Some((j.peer.clone(), group_chats.about(j)?)))
+                    .filter(|(_, chat)| chat.host == here && chats.contains(chat))
+                    .collect();
+                (mail, writers)
             };
-            for (direction, key) in done {
-                if let Err(error) = group_chats.empty(direction, &key) {
-                    eprintln!("Kuvo could not empty the mail {} of a deleted group chat: {error}", key.1);
+            // (First: once it's empty, nothing says who wrote it.)
+            for (peer, group_chat) in writers {
+                let told = digest(&("forget", &group_chat)).and_then(|id| {
+                    group_chats.enqueue(peer, id, MailKind::Forget { group_chat, member: None })
+                });
+                match told {
+                    // (Or it left, or has no group chats any more.)
+                    Ok(()) | Err(GroupChatError::Missing | GroupChatError::Unavailable(_)) => {}
+                    Err(error) => {
+                        eprintln!("Kuvo could not tell another computer of a deleted group chat: {error}");
+                        return;
+                    }
                 }
+            }
+            for (direction, key) in mail {
+                group_chats.empty_done(direction, &key);
             }
             group_chats.0.network.changed.send_replace(());
         });
+    }
+
+    /// The same for mail that may just have been done with.
+    fn finished(&self, direction: Direction, key: &Key) {
+        let goes = {
+            let b = self.0.network.book.lock().unwrap();
+            let of = match direction { Direction::Outgoing => &b.sent, Direction::Incoming => &b.received };
+            !b.deleted.is_empty() && of.get(key).is_some_and(|j| self.goes_with(j, &b.deleted))
+        };
+        if goes {
+            self.empty_done(direction, key);
+        }
+    }
+
+    fn empty_done(&self, direction: Direction, key: &Key) {
+        if let Err(error) = self.empty(direction, key) {
+            eprintln!("Kuvo could not empty the mail {} of a deleted group chat: {error}", key.1);
+        }
     }
 
     fn empty(&self, direction: Direction, key: &Key) -> Reply<()> {
@@ -742,6 +812,8 @@ impl GroupChats {
             *sent = updated;
             self.0.network.changed.send_replace(());
         }
+        drop(book);
+        self.finished(Direction::Outgoing, key);
         Ok(())
     }
 
@@ -1061,6 +1133,7 @@ impl GroupChats {
             self.follow_task(part.clone())?;
         }
         let sent = self.send(&sender, &reply).await;
+        self.finished(Direction::Incoming, &key);
         if let MailKind::Delivered { key, .. } = reply.body {
             self.follow(key)?
         }
@@ -1110,7 +1183,8 @@ impl GroupChats {
                         .lock()
                         .unwrap()
                         .processing
-                        .remove(&(peer, mail.delivery));
+                        .remove(&(peer.clone(), mail.delivery.clone()));
+                    group_chats.finished(Direction::Incoming, &(peer, mail.delivery.clone()));
                     match (&mail.body, body) {
                         (_, MailKind::Delivered { key, .. }) => {
                             let _ = group_chats.follow(key);
@@ -1139,10 +1213,8 @@ impl GroupChats {
         let request = {
             let b = self.0.network.book.lock().unwrap();
             let request = b.sent.get(&key).ok_or(GroupChatError::Conflict)?;
-            if let Some(saved) = b.received.get(&(sender.into(), reply.delivery.clone())) {
-                if saved.digest != digest(reply)? {
-                    return Err(GroupChatError::Conflict);
-                }
+            // (Its first answer counts, also where the chat was deleted since and it's another one now.)
+            if b.received.contains_key(&(sender.into(), reply.delivery.clone())) {
                 drop(b);
                 return self.mark_sent(&key);
             }
@@ -1243,7 +1315,26 @@ impl GroupChats {
         // Queued may already have stopped the request retries. Wake callers
         // waiting for the final receipt even when that bit did not change.
         self.0.network.changed.send_replace(());
-        self.mark_sent(&key)
+        self.mark_sent(&key)?;
+        if let (Client { command: command @ ClientCommand::Delete(_), .. }, ClientReceipt { receipt, .. }) = (&request, &reply.body)
+            && receipt.status == DeliveryStatus::Accepted
+            && let Some(group_chat) = service::target(command)?.2
+        {
+            self.empty_mail([group_chat].into());
+        }
+        Ok(())
+    }
+
+    /// Lets a member know its chat, unless that was deleted: what was sent before may arrive after.
+    async fn inform(&self, group_chat: &GroupChatRef, member: &MemberId, tell: Option<Tell>) -> Reply<()> {
+        if self.forgot(group_chat) {
+            return Ok(());
+        }
+        self.0.voice.inform(group_chat.clone(), member.clone(), tell).await?;
+        if self.forgot(group_chat) {
+            self.0.voice.forget(group_chat.clone(), member.clone()).await?;
+        }
+        Ok(())
     }
 
     async fn apply(&self, sender: &str, mail: &GroupChatMail) -> Reply<MailKind> {
@@ -1292,10 +1383,7 @@ impl GroupChats {
                 };
                 let receipt = self.0.voice.admit(invitation.clone(), fresh, lead).await?;
                 if receipt.status == Admission::Joined {
-                    self.0
-                        .voice
-                        .inform(invitation.group_chat.clone(), invitation.member.clone(), None)
-                        .await?;
+                    self.inform(&invitation.group_chat, &invitation.member, None).await?;
                 }
                 Ok(Admitted {
                     group_chat: invitation.group_chat.clone(),
@@ -1386,8 +1474,10 @@ impl GroupChats {
                 Ok(ack)
             }
             Forget { group_chat, member } if group_chat.host == sender => {
-                self.require_owner(member, &self.here())?;
-                self.0.voice.forget(group_chat.clone(), member.clone()).await?;
+                if let Some(member) = member {
+                    self.require_owner(member, &self.here())?;
+                    self.0.voice.forget(group_chat.clone(), member.clone()).await?;
+                }
                 self.empty_mail([group_chat.clone()].into());
                 Ok(ack)
             }
@@ -1399,10 +1489,8 @@ impl GroupChats {
                 ended,
             } if group_chat.host == sender => {
                 self.require_owner(member, &self.here())?;
-                self.0
-                    .voice
-                    .inform(group_chat.clone(), member.clone(), tell.clone().map(|name| Tell { name, result: result.clone(), ended: ended.clone() }))
-                    .await?;
+                let tell = tell.clone().map(|name| Tell { name, result: result.clone(), ended: ended.clone() });
+                self.inform(group_chat, member, tell).await?;
                 Ok(ack)
             }
             _ => Err(GroupChatError::Conflict),

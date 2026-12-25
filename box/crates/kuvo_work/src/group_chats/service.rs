@@ -146,6 +146,7 @@ impl GroupChats {
             }
         }
         group_chats.recover()?;
+        deleted.extend(group_chats.deleted_elsewhere());
         if !deleted.is_empty() {
             group_chats.empty_mail(deleted);
         }
@@ -507,11 +508,7 @@ impl GroupChats {
                     self.0.voice.forget(group_chat.group_chat.clone(), member).await?;
                     return self.confirm(&group_chat.group_chat, delivery).await;
                 }
-                // (One from before this goes on telling its member of a chat it can't find.)
-                if !self.manages(&peer) {
-                    return self.confirm(&group_chat.group_chat, delivery).await;
-                }
-                (peer, MailKind::Forget { group_chat: group_chat.group_chat.clone(), member })
+                (peer, MailKind::Forget { group_chat: group_chat.group_chat.clone(), member: Some(member) })
             }
             _ => return Err(GroupChatError::Unsupported),
         };

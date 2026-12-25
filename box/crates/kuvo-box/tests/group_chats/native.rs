@@ -1498,6 +1498,37 @@ async fn a_chat_of_another_computer_is_renamed_and_deleted_and_its_member_there_
     .unwrap()
 }
 
+/// Nobody of it is on the computer you wrote from: that one still keeps nothing of it, and whoever has it
+/// open there is told.
+#[tokio::test]
+async fn a_deleted_chat_leaves_nothing_where_you_only_wrote_from() {
+    timeout(LIMIT, async {
+        let (a, b, relay) = machines().await;
+        let r = a.open("Is the archive live?", json!([])).await;
+        let mut detail = loop {
+            match b.group_chats.detail(r.clone(), 0).await {
+                Ok(detail) => break detail,
+                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        };
+        let post = async |m: &Machine, what: &str, body: Value| {
+            request(m.group_chats.clone(), m.here(), &format!("kuvo/group_chats/{}/{what}", r.id), Some(body), 200).await
+        };
+        post(&b, "send", json!({"operation":"asked","groupChat":r,"text":"Ask the platypus."})).await;
+        let kept = |m: &Machine| holding(&m.home.path().join("group_chats"), &["platypus"]);
+        assert!(!kept(&a).is_empty() && !kept(&b).is_empty());
+        post(&a, "delete", json!({"operation":"gone","groupChat":r})).await;
+        while !kept(&a).is_empty() || !kept(&b).is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        while detail.changed().await.is_ok() {}
+        assert!(matches!(b.group_chats.detail(r.clone(), 0).await, Err(GroupChatError::Missing)));
+        relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
 /// The files in `folder` with any of `words` in them.
 fn holding(folder: &Path, words: &[&str]) -> Vec<std::path::PathBuf> {
     let mut found = vec![];
@@ -1528,7 +1559,11 @@ fn a_deleted_chat_of_0_7_2_leaves_nothing_behind() {
         std::fs::write(old.join("messages.json"), json!([{"id":"gm_1","text":"Where is the platypus?","time":"2026-12-14T09:00:00Z","kind":"message"}]).to_string()).unwrap();
     };
     write();
-    let words = ["platypus", "Platypus"];
+    // (The saved list of sessions is a copy that's made again as Kuvo stops.)
+    let left = |home: &Path| {
+        let lists = home.join("run/lists");
+        holding(home, &["platypus", "Platypus"]).into_iter().filter(|path| !path.starts_with(&lists)).collect::<Vec<_>>()
+    };
     let home = run_cold(async {
         SessionStore::new(home.path().join("agents/sessions")).begin(NewSession {
             id: SEAT.into(), title: Some("Platypus".into()), directory: home.path().display().to_string(), agent: None,
@@ -1542,20 +1577,14 @@ fn a_deleted_chat_of_0_7_2_leaves_nothing_behind() {
         request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/delete", r.id), Some(json!({"operation":"gone","groupChat":r})), 200).await;
         assert!(a.saved(&r).deleted && !old.exists());
         assert!(a.agent.store.read(SEAT).await.unwrap().is_none());
-        // (The list of sessions is saved a moment later.)
-        let saved = timeout(Duration::from_secs(20), async {
-            while !holding(a.home.path(), &words).is_empty() {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        });
-        assert!(saved.await.is_ok(), "{:?}", holding(a.home.path(), &words));
+        assert_eq!(left(a.home.path()), Vec::<std::path::PathBuf>::new());
         a.home
     });
     write();
     run_cold(async {
         let a = Machine::boot(home, true, false).await.0;
         assert!(!old.exists());
-        assert_eq!(holding(a.home.path(), &words), Vec::<std::path::PathBuf>::new());
+        assert_eq!(left(a.home.path()), Vec::<std::path::PathBuf>::new());
     });
 }
 

@@ -891,7 +891,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         kind: "groupChatPeerJournals",
         owner: Authority::Fixed(Owner::LocalComputer),
         conflict: Conflict::OwnerOrder,
-        backup: Backup::Storage(&[Location::bytes("home/group_chats/peer-v2/*.json"), Location::bytes("home/group_chats/peer-v2-files/*.json"), Location::bytes("home/group_chats/peer/*.json")]),
+        backup: Backup::Storage(&[Location::bytes("home/group_chats/peer-v2/*.json"), Location::bytes("home/group_chats/peer-v2-files/*.json"), Location::bytes("home/group_chats/peer-v2-manage/*.json"), Location::bytes("home/group_chats/peer/*.json")]),
         restore: Restore::NeedsFreshApproval,
         families: &["Group chats"],
         shared: None,

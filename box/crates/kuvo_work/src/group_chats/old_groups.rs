@@ -349,6 +349,7 @@ impl OldGroups<'_> {
             checks: vec![],
             results: vec![],
             outbox: vec![],
+            partings: vec![],
             receipts: vec![],
         };
         self.join(&mut chat, group, messages);
@@ -613,9 +614,10 @@ fn old_id(id: &GroupChatId) -> Option<String> {
     (GroupChatId::of_earlier(&old).as_ref() == Some(id)).then_some(old)
 }
 
-/// Whether anything of the old chat is still here.
+/// Whether anything there was of the deleted chat beside its record is still here.
 pub(super) fn remains(home: &Path, id: &GroupChatId) -> bool {
-    old_id(id).is_some_and(|old| {
+    let pinned = kuvo_store::pins::read(home).is_ok_and(|pins| pins.said().any(|(pin, said)| pin == id.as_str() && kuvo_store::pins::place_of(&said).flatten().is_some()));
+    pinned || home.join("group_chats").join(id.as_str()).join("group_chat.json").symlink_metadata().is_ok() || old_id(id).is_some_and(|old| {
         [home.join("groups").join(&old), note_path(home, &old)].iter().any(|path| path.symlink_metadata().is_ok())
     })
 }
@@ -647,12 +649,15 @@ pub(super) fn erase(home: &Path, id: &GroupChatId) -> Reply<()> {
 pub(super) fn call_off_meeting(home: &Path, id: &GroupChatId) -> Reply<()> {
     let Some(old) = old_id(id) else { return Ok(()) };
     let Some(planned) = saved_note(home, &old)?.and_then(|note| note.meeting) else { return Ok(()) };
-    let letters = planned.letters(id)?;
-    for name in kuvo_store::files::list_checked(&home.join("bots"))? {
-        if let Some(bot) = name.to_str().and_then(|name| BotHere::read(&home.join("bots"), name))
-            && inbox::find_key(&bot.folder, &letters, false)?.is_some()
-        {
-            inbox::cancel(&bot.folder, &letters)?;
+    // (Also those it was planned for before.)
+    for planned in std::iter::successors(Some(&planned), |planned| planned.instead_of.as_deref()) {
+        let letters = planned.letters(id)?;
+        for name in kuvo_store::files::list_checked(&home.join("bots"))? {
+            if let Some(bot) = name.to_str().and_then(|name| BotHere::read(&home.join("bots"), name))
+                && inbox::find_key(&bot.folder, &letters, false)?.is_some()
+            {
+                inbox::cancel(&bot.folder, &letters)?;
+            }
         }
     }
     Ok(())

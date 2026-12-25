@@ -608,7 +608,8 @@ async fn a_session_made_for_a_group_chat_is_in_no_list() {
     for id in ["ses_own", "ses_made"] {
         assert!(engine.outlives_group_chat(id).await.is_ok());
     }
-    list.changed();
+    // (As the store's own file of it does.)
+    std::fs::write(home.path().join("agents/sessions/changed"), "").unwrap();
     let catalog = until(&list, "it's a chat of its own", |list| list.row("ses_made").is_some_and(|row| !row.flag("groupChat"))).await;
     assert_eq!(said(&catalog)["chats"]["total"], json!(2));
 }

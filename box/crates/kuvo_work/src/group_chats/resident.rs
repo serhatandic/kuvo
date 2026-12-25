@@ -134,22 +134,28 @@ impl Native {
     /// all there was of it before it came along.
     pub(super) async fn clear(&self, id: GroupChatId) {
         let engine = self.engine.work_engine();
+        let mut kept = false;
         for (old, bot, seat) in old_groups::seats(&self.home, &id).into_iter()
             .flat_map(|(old, seats)| seats.into_iter().map(move |(bot, seat)| (old.clone(), bot, seat)))
         {
             let made_for_it = |info: serde_json::Value| kuvo_engine::old_seat::note(&info["metadata"]).is_some_and(|note| {
                 kuvo_engine::old_seat::group(note) == Some(&old) && kuvo_engine::old_seat::bot(note) == Some(&bot)
             });
-            if engine.session_here(&seat).await.ok().flatten().is_some_and(made_for_it)
-                && !engine.delete_agent_session(&seat).await
-            {
+            let gone = match engine.session_here(&seat).await {
+                Ok(found) => !found.is_some_and(made_for_it) || engine.delete_agent_session(&seat).await,
+                Err(_) => false,
+            };
+            if !gone {
+                kept = true;
                 eprintln!("Kuvo could not delete the conversation {seat} of the deleted group chat {id}");
             }
         }
         let home = self.home.clone();
         let cleared = tokio::task::spawn_blocking(move || {
-            if let Err(error) = old_groups::call_off_meeting(&home, &id).and_then(|()| old_groups::erase(&home, &id))
+            if let Err(error) = old_groups::call_off_meeting(&home, &id)
                 .and_then(|()| store::Store::new(&home).erase_earlier(&id))
+                // (The old one names its conversations: it stays until the last of them is gone.)
+                .and_then(|()| if kept { Ok(()) } else { old_groups::erase(&home, &id) })
             {
                 eprintln!("Kuvo could not remove all of the deleted group chat {id}: {error}");
             }

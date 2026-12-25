@@ -131,3 +131,33 @@ for(const remote of [false,true]){
     await until(()=>there.agents.prompts().some(prompt=>prompt.includes(task)),()=>"The session never got its task. "+log(),30000,200);
   });
 }
+
+// An earlier release's seat is refused, at the one gate every agent tool passes, what only a conversation
+// of its own does; other tools still answer it.
+test("an old seat is refused messages, sessions, wake-ups and notices at one gate",{timeout:60000},async t=>{
+  const {bench}=await import("./bench.mjs");
+  const {computer}=await bench(t,{agents:true});
+  const here=await computer("Seat gate");
+  await seedBot(here,"bot_ben","Ben");
+  here.agents.seed("ses_oldseat",{directory:here.home,title:"Ben in Team",metadata:{kuvo:{seat:{group:"grp_gate",bot:"bot_ben"}}}});
+  const resident=here.start(),record=await resident.ready();
+  const ask=(method,route,body)=>request(record,method,route,body,headers,30000);
+  const tool=(name,args)=>ask("POST","kuvo/agent-tools",{session:"ses_oldseat",name,arguments:args});
+  const talk="Not from a group chat: talk it through here; the work is handed out after the wrap-up.";
+  const meet="Wake-ups and watches aren’t available from a group chat.";
+  for (const [name,args,text] of [
+    ["send_message",{to:"Ben",text:"Hi."},talk],
+    ["start_session",{task:"Hi."},talk],
+    ["schedule_wake_up",{when:"in 1 hour",note:"Check."},meet],
+    ["list_wake_ups",{},meet],
+  ]) {
+    const refused=await tool(name,args);
+    assert.equal(refused.status,200,refused.text);
+    // (A refused send_message also says so in its sendResult.)
+    assert.equal(refused.json?.text,text,name);
+    assert.equal(refused.json?.isError,true,name);
+  }
+  const listed=await tool("list_agents",{});
+  assert.equal(listed.status,200,listed.text);
+  assert.notEqual(listed.json?.isError,true,listed.text);
+});

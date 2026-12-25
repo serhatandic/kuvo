@@ -1392,7 +1392,13 @@ impl GroupChat {
 
     fn part_from(&mut self, member: MemberId) {
         let id = match &member { MemberId::Bot(id) | MemberId::Session(id) => format!("forget_{id}") };
-        self.enqueue(id, Effect::Forget(member));
+        if !self.partings.iter().any(|d| d.id == id) {
+            self.partings.push(Delivery { id, effect: Effect::Forget(member), status: DeliveryStatus::Pending, reason: None });
+        }
+    }
+
+    pub(super) fn deliveries(&self) -> impl Iterator<Item = &Delivery> {
+        self.outbox.iter().chain(&self.partings)
     }
 
     /// What still comes in for a chat that was deleted.
@@ -1412,7 +1418,7 @@ impl GroupChat {
             // It was being started as the chat went.
             Command::Admitted(AdmissionReceipt { status: Admission::Joined, member: Some(member), .. }) => self.part_from(member),
             Command::Delivery(d) => {
-                if let Some(old) = self.outbox.iter_mut().find(|old| old.id == d.id && old.effect == d.effect) {
+                if let Some(old) = self.outbox.iter_mut().chain(&mut self.partings).find(|old| old.id == d.id && old.effect == d.effect) {
                     *old = d;
                 }
             }
@@ -1543,6 +1549,7 @@ fn empty(group_chat: GroupChatRef, leader: String, creator: Creator, state: Grou
         checks: vec![],
         results: vec![],
         outbox: vec![],
+        partings: vec![],
         receipts: vec![],
     }
 }

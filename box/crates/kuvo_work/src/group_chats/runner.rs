@@ -292,11 +292,13 @@ impl Actor {
                     // it, so it stays handed out and is tried again.
                     let waits=match &delivery.effect{
                         Effect::Task(_)=>!matches!(error,GroupChatError::Refused(_)),
-                        Effect::Note{..}|Effect::Card{..}|Effect::Cancel(_)|Effect::Forget(_)=>matches!(error,GroupChatError::Unavailable(_)),
+                        Effect::Note{..}|Effect::Card{..}|Effect::Cancel(_)=>matches!(error,GroupChatError::Unavailable(_)),
+                        // (A conversation that isn't there has nothing to forget.)
+                        Effect::Forget(_)=>!matches!(error,GroupChatError::Missing|GroupChatError::Refused(_)|GroupChatError::Conflict),
                         _=>false,
                     };
                     if waits{
-                        if matches!(delivery.effect,Effect::Card{tell:true,..}|Effect::Task(_)){
+                        if matches!(delivery.effect,Effect::Card{tell:true,..}|Effect::Task(_)|Effect::Forget(_)){
                             let at=Instant::now()+Duration::from_secs(60);
                             again=Some(at);
                             alarm=Some(alarm.map_or(at,|old:Instant|old.min(at)));
@@ -384,14 +386,14 @@ impl Actor {
                 _ => d.status == DeliveryStatus::Pending,
             };
             active.retain(|id, handle| {
-                if group_chat.outbox.iter().any(|d| d.id == *id && pending(d)) {
+                if group_chat.deliveries().any(|d| d.id == *id && pending(d)) {
                     true
                 } else {
                     handle.abort();
                     false
                 }
             });
-            for d in group_chat.outbox.iter().filter(|d| pending(d)) {
+            for d in group_chat.deliveries().filter(|d| pending(d)) {
                 if active.contains_key(&d.id) && !(resume && active[&d.id].is_aborted()) {
                     continue;
                 }
@@ -781,7 +783,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_result_reads_as_the_leaders_message() {
         let said = |chat: &GroupChat| result::words(chat, chat.result().unwrap());
-        let mut s = Script::new();
+        let s = Script::new();
         s.open(json!([{"session":"builder"}])).await;
         s.act("group_chat_finish",json!({"summary":"**No database.** The faults have small fixes.","next":"I fix the first one today. ",
             "decided":[{"point":"p","text":"No database before the release.","why":"Nothing needs one.","cites":{}}],
@@ -2103,13 +2105,13 @@ mod tests {
             let cancelled = turn.iter().map(|key| Effect::Cancel(key.clone()));
             let told = [MemberId::Bot("lead".into()), MemberId::Session("builder".into()), MemberId::Session("review".into())].map(Effect::Forget);
             let due: Vec<_> = cancelled.chain(told).collect();
-            assert_eq!(s.group_chat().outbox.iter().map(|d| d.effect.clone()).collect::<Vec<_>>(), due);
+            assert_eq!(s.group_chat().deliveries().map(|d| d.effect.clone()).collect::<Vec<_>>(), due);
             for _ in 0..due.len() {
                 let delivery = s.next().await.1;
                 assert!(due.contains(&delivery.effect), "{delivery:?}");
                 s.send(Command::Delivery(Delivery { status: DeliveryStatus::Accepted, ..delivery })).await;
             }
-            assert!(s.group_chat().outbox.iter().all(|d| d.status == DeliveryStatus::Accepted));
+            assert!(s.group_chat().deliveries().all(|d| d.status == DeliveryStatus::Accepted));
 
             let write = s.client("send", json!({"operation":"late","text":"Are you there?"}));
             for call in late.into_iter().chain([write]) {
@@ -2133,7 +2135,7 @@ mod tests {
         s.open(json!([{"session":"far"}])).await;
         let far = s.group_chat().members.iter().find(|m| m.name == "far").unwrap().admission.clone();
         s.send(s.client("delete", json!({"operation":"delete"}))).await;
-        let forgets = |id: &str| s.group_chat().outbox.iter().any(|d| d.effect == Effect::Forget(MemberId::Session(id.into())));
+        let forgets = |id: &str| s.group_chat().partings.iter().any(|d| d.effect == Effect::Forget(MemberId::Session(id.into())));
         assert!(!forgets("far"));
         s.send(Command::Admitted(AdmissionReceipt { status: Admission::Joined, ..far })).await;
         assert!(forgets("far"));
