@@ -165,10 +165,6 @@ fn millis(time: &str) -> Option<u64> {
     time.parse::<Timestamp>().ok()?.as_millisecond().try_into().ok()
 }
 
-fn invalid(why: &str) -> GroupChatError {
-    GroupChatError::Io(io::Error::new(io::ErrorKind::InvalidData, why.to_owned()))
-}
-
 pub(super) struct OldGroups<'a> {
     pub home: &'a Path,
     pub store: &'a Store,
@@ -503,8 +499,9 @@ impl OldGroups<'_> {
     }
 
     /// Puts each meeting in its bot's schedule, once. Only after the update can't be gone back from:
-    /// the version before would hold the meeting itself as well.
-    fn plan_meetings(&self) {
+    /// the version before would hold the meeting itself as well. What couldn't be planned yet, and why.
+    fn plan_meetings(&self) -> Vec<String> {
+        let mut left = Vec::new();
         for (old, id) in self.ids().unwrap_or_default() {
             let done = (|| {
                 let Some(mut note) = self.note(&old)? else { return Ok(()) };
@@ -520,9 +517,10 @@ impl OldGroups<'_> {
                 self.save_note(&old, &note)
             })();
             if let Err(error) = done {
-                eprintln!("Kuvo could not plan the meeting of the group chat {old}: {error}");
+                left.push(format!("Kuvo could not plan the meeting of the group chat {old} yet: {error}"));
             }
         }
+        left
     }
 
     fn plan(&self, chat: &GroupChat, planned: &Planned) -> Reply<()> {
@@ -536,14 +534,8 @@ impl OldGroups<'_> {
         let others = chat.members.iter().filter(|m| m.admission.status == Admission::Joined)
             .filter_map(|m| match &m.spec { MemberSpec::Bot(id) => self.bot(id), _ => None });
         let Some(bot) = self.bot(&planned.bot).into_iter().chain(others).next() else { return Ok(()) };
-        let now = kuvo_store::now_ms() / 1000;
         let Some(due) = planned.when(&clock::zone_of(&bot.folder), planned.from) else { return Ok(()) };
         let every = planned.meeting.every.as_deref();
-        // (One that came due since the update is held now.)
-        let due = match every {
-            Some(_) if due <= now + 60 => planned.when(&clock::zone_of(&bot.folder), now + 60).unwrap_or(due),
-            _ => due.max(now + 60),
-        };
         let leads = chat.leader == bot.id;
         let link = serde_json::json!({ "groupChat": chat.group_chat });
         let topic = &planned.meeting.topic;
@@ -665,9 +657,21 @@ pub(super) fn follow_trial(home: PathBuf, store: Arc<Store>, host: String, compu
         while kuvo_store::kuvo_updates::on_trial(&home) || kuvo_store::wakes::from_files::tried(&home).unwrap_or(true) {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         }
-        let _ = tokio::task::spawn_blocking(move || {
-            OldGroups { home: &home, store: &store, host, computer, now: kuvo_store::now_ms() as u64 }.plan_meetings();
-        }).await;
+        let mut said = Vec::new();
+        loop {
+            let (home, store, host, computer) = (home.clone(), store.clone(), host.clone(), computer.clone());
+            let left = tokio::task::spawn_blocking(move || {
+                OldGroups { home: &home, store: &store, host, computer, now: kuvo_store::now_ms() as u64 }.plan_meetings()
+            }).await.unwrap_or_default();
+            if left.is_empty() {
+                return;
+            }
+            if left != said {
+                left.iter().for_each(|why| eprintln!("{why}"));
+                said = left;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        }
     });
 }
 
@@ -727,7 +731,7 @@ fn read(folder: &Path, id: &str) -> Reply<Option<Old>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kuvo_store::wakes::{Database, Wake, from_files};
+    use kuvo_store::wakes::{Database, Place, Wake, from_files};
     use serde_json::json;
 
     const OLD: &str = "grp_7k2m9x";
@@ -1097,6 +1101,29 @@ mod tests {
         computer.start();
         computer.old_groups().plan_meetings();
         assert_eq!(computer.wakes(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_meeting_due_as_kuvo_updates_is_held_late_and_then_at_its_own_time() {
+        let computer = Computer::new();
+        let now = kuvo_store::now_ms() / 1000;
+        let (due, minute) = (now - 120, (now - 120).rem_euclid(86_400) / 60);
+        computer.change(|group| group["group"]["meeting"] = json!({
+            "next": Timestamp::from_second(due).unwrap().to_string(), "topic": "Launch", "every": "1w"}));
+        OldGroups { now: (due as u64 - 60) * 1000, ..computer.old_groups() }.bring();
+        fs::write(computer.home.path().join("bots/bot_mira/timezone"), "UTC").unwrap();
+        // While the bot moves it waits, and is looked at again.
+        let hold = |hold: Option<&str>| Database::of(computer.home.path())
+            .write(|tables| tables.put_place(&Place { id: "bot_mira".into(), hold: hold.map(Into::into), ..Place::default() })).unwrap();
+        hold(Some("moving:mov_a"));
+        assert_eq!(computer.old_groups().plan_meetings().len(), 1);
+        assert_eq!(computer.wakes(), Vec::<String>::new());
+        hold(None);
+        assert_eq!(computer.old_groups().plan_meetings(), Vec::<String>::new());
+        let wake = computer.wakes_of("bot_mira").remove(0);
+        assert!((now + 55..now + 90).contains(&wake.due.unwrap()), "{wake:?}");
+        assert!(wake.repeat.as_deref().unwrap().ends_with(&format!("{:02}{:02}", minute / 60, minute % 60)), "{wake:?}");
+        assert_eq!(wake.name, kuvo_store::wakes::name(wake.due, &wake.letters, wake.repeat.as_deref()));
     }
 
     #[test]

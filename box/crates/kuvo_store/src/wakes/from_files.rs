@@ -111,10 +111,14 @@ fn counted(tables: &Tables<'_>) -> Result<bool, sqlite::Error> {
     Ok(!matches!(tables.state(FILES)?.as_deref(), Some(TAKEN | AWAY)))
 }
 
-/// The conversation `id` isn't held any more: nor is it for the version before, should it come back.
+/// The conversation `id` isn't archived any more: nor is it in the files, while those count or
+/// couldn't be read yet.
 pub(super) fn let_go(tables: &Tables<'_>, home: &Path, id: &str) -> Result<(), sqlite::Error> {
-    if counted(tables)? {
-        files::remove_file_synced(&home.join("wakes").join(id).join("paused"))?;
+    let paused = home.join("wakes").join(id).join("paused");
+    if counted(tables)? && Path::new(id).file_name() == Some(id.as_ref())
+        && files::read(&paused)?.is_some_and(|hold| matches!(hold.trim_ascii(), b"archived" | b""))
+    {
+        files::remove_file_synced(&paused)?;
     }
     Ok(())
 }

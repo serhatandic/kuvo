@@ -277,7 +277,7 @@ pub(crate) fn keep_with(folder: &std::path::Path, wakes: Vec<Wake>) -> std::io::
 }
 
 /// Plans one for a bot under letters that are always the same for what it's for: once, also where it
-/// went already.
+/// went already. One whose time has passed goes in a minute, and comes back at the times it had.
 pub(crate) fn plan_for(places: &Places, bot: &str, letters: &str, due: i64, every: Option<&str>, summary: String, note: &str) -> Result<(), Not> {
     from_files::take_brought(&places.home, bot)?;
     places.database.write(|tables| {
@@ -291,7 +291,10 @@ pub(crate) fn plan_for(places: &Places, bot: &str, letters: &str, due: i64, ever
             return Err(Not::moving());
         }
         room(tables, &place)?;
-        let wake = new_wake(&clock::zone_of(&places.folder(&place)), letters.to_owned(), due, every, Some(summary), note)?;
+        let zone = clock::zone_of(&places.folder(&place));
+        let mut wake = new_wake(&zone, letters.to_owned(), due.max(fire::now() + 60), every, Some(summary), note)?;
+        wake.repeat = every.map(|every| clock::kept(&zone, due, every));
+        wake.name = kept::name(wake.due, letters, wake.repeat.as_deref());
         if there.is_none() {
             tables.put_place(&place)?;
         }

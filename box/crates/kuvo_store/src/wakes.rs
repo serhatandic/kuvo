@@ -215,13 +215,13 @@ pub fn moving(home: &Path, id: &str) -> Result<bool, sqlite::Error> {
 /// the person's own stays; a move's becomes archiving's.
 pub fn hold_archived(home: &Path, id: &str, archived: bool) -> Result<(), sqlite::Error> {
     Database::of(home).write(|tables| {
+        if !archived {
+            from_files::let_go(tables, home, id)?;
+        }
         let Some(mut place) = tables.place(id)? else { return Ok(()) };
         place.hold = match place.hold.as_deref() {
             None | Some("moving") if archived => Some("archived".into()),
-            Some("archived" | "") if !archived => {
-                from_files::let_go(tables, home, id)?;
-                None
-            }
+            Some("archived" | "") if !archived => None,
             _ => return Ok(()),
         };
         tables.put_place(&place)

@@ -214,8 +214,9 @@ once. `grp_x` is `group_chat_grpx` from then on, also where a pin names it.
 - Deleting the chat removes its old folder, its note, what each bot here kept of it (`bots/<id>/groups/<old id>.md`)
   and the conversations 0.7.2 made here for its bots. What couldn’t be removed is tried again at the next start.
   Until then, what an earlier Kuvo adds to the old folder brings the whole chat back.
-- Its meeting is put in a bot’s schedule once the update can no longer be gone back from. Another one planned
-  after going back takes its place.
+- Its meeting is put in a bot’s schedule once the update can no longer be gone back from. One that came due
+  meanwhile is held then, and what can’t be planned yet is tried again each minute. Another one planned after going
+  back takes its place.
 - What bots did step by step is not carried. It stays in the old files.
 
 - The host supplies `groupChat:{host,id}`, `creator`, leader bot ID, `name`, optional

@@ -296,6 +296,13 @@ fn a_conversation_brought_back_on_trial_stays_so() {
     assert!(!paused.exists());
     let _taken = from_files::take_in(home.path(), NOW).unwrap();
     assert_eq!(hold(), None);
+    // Also where nothing could be taken in yet.
+    write(&paused, "archived");
+    let database = Database::of(home.path());
+    database.write(|tables| tables.remove_place("ses_a").and_then(|()| tables.put_state("files", ""))).unwrap();
+    hold_archived(home.path(), "ses_a", false).unwrap();
+    let _taken = from_files::take_in(home.path(), NOW).unwrap();
+    assert_eq!(hold(), None);
     // One the person holds stays held.
     write(&paused, "paused");
     let _taken = from_files::take_in(home.path(), NOW).unwrap();
