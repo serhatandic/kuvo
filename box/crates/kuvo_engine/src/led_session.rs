@@ -41,6 +41,27 @@ pub enum LedQueue {
     ForUser(String),
     /// Its agent stopped it, or its turn failed: this many messages wait.
     Paused(usize),
+    /// It was held so, and is let go.
+    Resumed(Resumed),
+}
+
+/// What became of the messages that waited in a session's queue as it was let go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Resumed {
+    /// Those that go in order.
+    pub waited: usize,
+    /// Those nobody can say reached its agent: they go again only if the person sends them.
+    pub unconfirmed: usize,
+    pub first: FirstWaiting,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirstWaiting {
+    Went,
+    /// A turn hasn't ended yet: it goes after that.
+    AfterTurn,
+    /// Nothing runs, and it waits still.
+    Waits,
 }
 
 impl Engine {

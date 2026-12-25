@@ -289,6 +289,9 @@ impl Inbox {
             && self.metadata().and_then(|m| m.pointer("/kuvo/routineAt")).is_some_and(Value::is_u64)
     }
 
+    /// Its agent has it, or nobody can say whether it does.
+    fn is_given(&self) -> bool { self.unconfirmed || self.handed_over }
+
     pub(crate) fn routine_deferred(&self) -> bool {
         self.metadata().and_then(|m| m.pointer("/kuvo/routineDeferred")) == Some(&Value::Bool(true))
     }
@@ -597,13 +600,15 @@ impl Queue {
     }
 
     // While the agent gathers news, it mustn't block a later queued message
-    // or a failure. Keep the person's order within each group.
+    // or a failure. Keep the person's order within each group. One its agent has or may have
+    // isn't to go again by itself, so it holds up none of the others.
     fn next<'a>(&'a self, inbox: &'a [Inbox]) -> Option<&'a str> {
         let open_edit = |id: &str| {
             self.waiting.iter().any(|row| row.id == id && row.edit_hold)
                 || inbox.iter().any(|row| row.id == id && row.edit_hold)
         };
-        self.order(inbox).into_iter().filter(|id| !open_edit(id)).min_by_key(|id| {
+        let given = |id: &str| inbox.iter().any(|row| row.id == id && row.is_given());
+        self.order(inbox).into_iter().filter(|id| !open_edit(id) && !given(id)).min_by_key(|id| {
             // The first timer wakes the whole batch. A known result has none.
             inbox.iter().find(|item| item.id == *id && item.is_routine()).map(|item| {
                 item.metadata().and_then(|m| message_origin::routine_deadline(&m["kuvo"]))
@@ -1532,7 +1537,7 @@ pub(crate) async fn resume_move(
 /// How `session`'s queue is held, for the agent that started it; with `resume`, let go where its
 /// agent's stop or a failed turn holds it.
 pub(crate) async fn led_queue(engine: &Engine, session: &str, resume: bool) -> Result<crate::LedQueue, Refusal> {
-    use crate::LedQueue;
+    use crate::{FirstWaiting, LedQueue, Resumed};
     let _turn = engine.turn(session).await;
     let _admitted = crate::session_move::admit(engine, session, None).await?;
     let lease = command_target(engine, session).await?;
@@ -1549,11 +1554,23 @@ pub(crate) async fn led_queue(engine: &Engine, session: &str, resume: bool) -> R
     if !queue.is_paused() {
         return Ok(LedQueue::Open);
     }
-    let waiting = inbox(engine, lease.target(), session).await.map_err(queue_failed)?;
-    if resume {
-        resume_on(engine, lease.target(), session).await?;
+    let target = lease.target();
+    let waiting = inbox(engine, target, session).await.map_err(queue_failed)?;
+    let waited = queue.order(&waiting);
+    if !resume {
+        return Ok(LedQueue::Paused(waited.len()));
     }
-    Ok(LedQueue::Paused(queue.order(&waiting).len()))
+    let unconfirmed = waited.iter().filter(|id| waiting.iter().any(|row| row.id == **id && row.is_given())).count();
+    let under_way = is_running(engine, target, session).await.map_err(queue_failed)?;
+    resume_on(engine, target, session).await?;
+    let first = match queue.next(&waiting) {
+        _ if under_way => FirstWaiting::AfterTurn,
+        Some(id) if engine.queues.get(session).await.map_err(save_failed)?.contains(id)
+            || !is_running(engine, target, session).await.map_err(queue_failed)?
+                && inbox(engine, target, session).await.map_err(queue_failed)?.iter().any(|row| row.id == id) => FirstWaiting::Waits,
+        _ => FirstWaiting::Went,
+    };
+    Ok(LedQueue::Resumed(Resumed { waited: waited.len() - unconfirmed, unconfirmed, first }))
 }
 
 /// The conversation is on `model` now: what waits at another's limit goes on.

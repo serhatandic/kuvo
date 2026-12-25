@@ -2456,9 +2456,11 @@ impl Service {
                 } else if delivery == Delivery::Queue {
                     input.send_now = false;
                 }
-                if now && at != 0 {
+                // (Ahead of all but those sent now before it: they go in the order they came.)
+                let first = line.inputs.iter().take_while(|input| input.send_now && input.id != wanted).count();
+                if now && at > first {
                     let input = line.inputs.remove(at);
-                    line.inputs.insert(0, input.clone());
+                    line.inputs.insert(first, input.clone());
                     (Ok((changed, input)), true)
                 } else {
                     (Ok((changed, line.inputs[at].clone())), changed)
