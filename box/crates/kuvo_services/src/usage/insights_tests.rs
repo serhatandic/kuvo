@@ -1214,6 +1214,24 @@ async fn a_kept_count_says_when_it_was_made() {
     }
 }
 
+/// Looked at the moment it started: the relay isn't reached yet and nobody was asked.
+#[test]
+fn nobody_is_called_behind_as_this_computer_starts() {
+    use crate::usage::insight_mail::Scope;
+    let home = tempfile::tempdir().unwrap();
+    let service = Service::new(home.path().into(), "Studio".into(), "studio".into(), "studio");
+    let now = kuvo_store::now_ms();
+    for cut_off in [true, false] {
+        let scope = Scope {
+            setup: Some("setup".into()), own: Some("studio".into()), cut_off,
+            peers: BTreeMap::from([("lab".into(), "Lab".into())]), ..Default::default()
+        };
+        service.peer_roster_at_start(scope, now).unwrap();
+        let told = |at| { let (updating, behind) = service.behind_computers(None, &json!([]), at); (updating.len(), behind.len()) };
+        assert_eq!((told(now), told(now + 29_000), told(now + 31_000)), ((1, 0), (1, 0), (0, 1)));
+    }
+}
+
 /// A start names the other computers before anything else can go on: it mustn't wait for the index,
 /// which can be large or on a slow disk. How old their usage is comes right after.
 #[test]

@@ -139,6 +139,12 @@ impl Service {
     pub(super) fn scope(&self) -> Scope {
         self.scope.lock().expect("Insights origins").clone()
     }
+    /// Which computers there are as this one starts, before anyone can look: none of them was asked
+    /// yet, so none is called behind until they had time to answer.
+    pub fn peer_roster_at_start(&self, scope: Scope, now: i64) -> Result<()> {
+        self.reach_changed(now);
+        self.peer_roster(scope)
+    }
     /// Which computers there are. Never waits for the index: a start does this, and opening the
     /// index can take long (`peer_ages` reads what's in it).
     pub fn peer_roster(&self, scope: Scope) -> Result<()> {

@@ -102,6 +102,8 @@ test("usage goes to another computer when it's looked at there, and says so unti
   await runs.lab.stop();
   await runs.studio.stop();
   await start("studio");
+  const early = await look("studio");
+  assert.ok(!early.computerNotes && early.updatingComputers?.length === 1, `said before anything was checked: ${JSON.stringify(early.computerNotes)}`);
   let off;
   await until(async () => { off = await look("studio"); return off.computerNotes; }, "never said Lab is off", 60_000, 1000);
   assert.ok(off.behindComputers[0].at > 0 && off.behindComputers[0].away, JSON.stringify(off.behindComputers));

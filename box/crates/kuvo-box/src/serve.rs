@@ -1264,10 +1264,10 @@ pub async fn run(
     plan_book.count_in(insights.clone());
     // The accepted roster is already available. Bind the saved Insights
     // projection before requests can arrive, not after the peer follower starts.
-    if let Err(error) = insights.peer_roster(usage_history_peers::scope(
-        &peers.reader().view(),
-        &setup.handle(),
-    )) {
+    if let Err(error) = insights.peer_roster_at_start(
+        usage_history_peers::scope(&peers.reader().view(), &setup.handle()),
+        kuvo_store::now_ms(),
+    ) {
         eprintln!("Couldn't keep usage roster: {error}");
     }
     stamp("insights roster");
