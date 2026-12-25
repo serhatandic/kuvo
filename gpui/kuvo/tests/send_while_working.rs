@@ -140,6 +140,14 @@ fn an_agent_that_reads_it_when_it_finishes_is_said_to(cx: &mut TestAppContext) {
     follow_queue(&view, &workspace, "ses_signup", cx);
     let placeholder = |cx: &mut VisualTestContext| composer.read_with(cx, |composer, cx| composer.field().read(cx).placeholder_text().to_owned());
     assert_eq!(placeholder(cx), "Sent to the agent when it finishes…");
+    cx.simulate_input("Also keep the focus");
+    cx.simulate_keystrokes("enter");
+    follow_queue(&view, &workspace, "ses_signup", cx);
+    let read = view.read_with(cx, |view, _| view.entries().iter().find_map(|entry| match entry {
+        kuvo::entries::Entry::Outgoing { waits: true, read, .. } => Some(read.clone()),
+        _ => None,
+    }));
+    assert_eq!(read, Some(Some("Reaches it when it finishes".into())));
     // (Said still while its box can't read what waits.)
     let unread = serde_json::from_value(json!({ "paused": false, "bar": { "running": {}, "idle": {} }, "items": null })).unwrap();
     view.update(cx, |view, cx| view.take_queue(unread, cx));

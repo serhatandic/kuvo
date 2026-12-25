@@ -50,6 +50,8 @@ pub struct WhileWorking {
     pub tooltip: String,
     /// In the empty message box.
     pub placeholder: String,
+    /// Under one that waits in the conversation.
+    pub waiting: Option<String>,
 }
 
 impl ByState {
@@ -57,7 +59,7 @@ impl ByState {
     pub fn while_working(&self) -> Option<WhileWorking> {
         let said = |id: &str| self.running.menu.iter().find(|action| action.id == id);
         let steer = said("steer")?;
-        Some(WhileWorking { when: steer.title.clone(), tooltip: steer.tooltip.clone()?, placeholder: said("typing")?.title.clone() })
+        Some(WhileWorking { when: steer.title.clone(), tooltip: steer.tooltip.clone()?, placeholder: said("typing")?.title.clone(), waiting: said("waiting").map(|action| action.title.clone()) })
     }
 }
 

@@ -86,7 +86,8 @@ pub(crate) const PAUSED: &str = "Queue paused";
 /// its `line`, or at a usage limit, which has a line of its own, in the `bar`.
 ///
 /// Where the agent doesn't take a message at its next step (`steers`), the running state's `menu`
-/// says when it reads one sent meanwhile: `steer`, Send's words, and `typing`, the message box's.
+/// says when it reads one sent meanwhile: `steer`, Send's words, `typing`, the
+/// message box's, and `waiting`, those under one that waits in the conversation.
 /// (Not a field of its own: an older box refuses a queue with one it doesn't know.)
 pub(crate) fn bar(shown: &mut Value, unseen: bool, steers: bool) {
     let mut idle = json!({});
@@ -113,6 +114,7 @@ pub(crate) fn bar(shown: &mut Value, unseen: bool, steers: bool) {
         json!({ "menu": [
             action("steer", WHEN_IT_FINISHES, Some("Send: the agent reads it when it finishes")),
             action("typing", "Sent to the agent when it finishes…", None),
+            action("waiting", "Reaches it when it finishes", None),
         ] })
     };
     shown["bar"] = json!({ "running": running, "idle": idle });

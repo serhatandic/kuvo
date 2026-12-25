@@ -1445,8 +1445,18 @@ impl ConversationView {
             })
             .map(|(item, files, pictures)| (Entry::Outgoing {
                 id: item.id.clone(), words: item.words.clone(), pasted: Vec::new(), files, pictures,
-                failed: None, waits: running, held: false, editing: false, delivery_line: item.delivery_line.clone(),
+                failed: None, waits: running, held: false, editing: false, delivery_line: item.delivery_line.clone(), read: None,
             }, if running { u64::MAX - 2 } else { u64::MAX })));
+        // (Where its agent reads it only once it finishes, its box says so.)
+        let read = self.queue.bar.while_working().and_then(|said| said.waiting);
+        if read.is_some() {
+            for (entry, revision) in &mut drawn {
+                if let Entry::Outgoing { read: shown, .. } = entry {
+                    shown.clone_from(&read);
+                    *revision = revision.wrapping_sub(8);
+                }
+            }
+        }
         // (Its agent has it: drawn again, without what was offered on it.)
         for (entry, revision) in &mut drawn {
             if let Entry::Outgoing { id, .. } = entry && listed.get(id.as_str()).is_some_and(|item| item.handed_over()) {
