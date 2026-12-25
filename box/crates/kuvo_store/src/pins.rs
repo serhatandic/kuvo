@@ -1,13 +1,12 @@
-//! The bots and group chats pinned on top of the sidebar, in their order (`box/pins.json`). They're
+//! The bots and group chats pinned on top of the sidebar, in their order. They're
 //! the same on every computer: `kuvo_setup::choices` keeps each apart, so two changed at once on two
 //! computers both stay, and what was pinned while the main computer was away gets there later.
 use std::{collections::BTreeMap, io, path::Path};
 
 use serde_json::{Map, Value};
 
-use crate::format::ObjectFormat;
+use crate::{format::ObjectFormat, settings_store::{self, PINS}};
 
-pub const FILE: &str = "box/pins.json";
 const FORMAT: ObjectFormat = ObjectFormat::additive("Pinned bots and group chats");
 
 /// How many can be pinned: three rows of three.
@@ -147,38 +146,35 @@ impl Pins {
     }
 }
 
-fn read_fields(home: &Path) -> io::Result<Map<String, Value>> {
-    FORMAT.read(&home.join(FILE)).map(|record| record.map(|record| record.fields).unwrap_or_default()).map_err(|error| io::Error::other(error.to_string()))
+fn of(kept: &Map<String, Value>) -> Pins {
+    // (What a newer Kuvo pins beside these stays as it is.)
+    Pins(kept.iter().filter(|(id, _)| can_be_pinned(id)).filter_map(|(id, value)| Some((id.clone(), place_of(value)?))).collect())
 }
 
-fn of(fields: &Map<String, Value>) -> io::Result<Pins> {
-    let Some(pins) = fields.get("pins") else { return Ok(Pins::default()) };
-    let pins = pins.as_object().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "The pins aren't an object"))?;
-    // (What a newer Kuvo pins beside these stays in the file.)
-    Ok(Pins(pins.iter().filter(|(id, _)| can_be_pinned(id)).filter_map(|(id, value)| Some((id.clone(), place_of(value)?))).collect()))
+/// The pins in the file an earlier Kuvo kept them in.
+pub(crate) fn earlier(file: Value) -> io::Result<Map<String, Value>> {
+    match FORMAT.decode(file).map_err(io::Error::other)?.fields.remove("pins") {
+        None => Ok(Map::new()),
+        Some(Value::Object(pins)) => Ok(pins),
+        Some(_) => Err(io::Error::new(io::ErrorKind::InvalidData, "The pins aren't an object")),
+    }
 }
 
 /// As kept here. One that can't be read is an error: it's never taken for nothing pinned.
 pub fn read(home: &Path) -> io::Result<Pins> {
-    of(&read_fields(home)?)
+    Ok(of(&settings_store::read(home, PINS)?))
 }
 
 /// Changes what's kept, one at a time.
 pub fn change<T>(home: &Path, change: impl FnOnce(&mut Pins) -> T) -> io::Result<T> {
-    crate::files::create_private_dirs(&home.join("box"))?;
-    let _lock = crate::locks::file_lock(&home.join("box/.pins.lock"))?;
-    let mut fields = read_fields(home)?;
-    let before = of(&fields)?;
-    let mut pins = before.clone();
-    let made = change(&mut pins);
-    if pins != before {
-        let kept = fields.entry("pins").or_insert_with(|| Value::Object(Map::new()));
+    settings_store::change(home, PINS, |kept| {
+        let mut pins = of(kept);
+        let made = change(&mut pins);
         for (id, place) in pins.said() {
-            kept[id] = place;
+            kept.insert(id.to_owned(), place);
         }
-        crate::files::write_atomic(&home.join(FILE), FORMAT.encode(fields).to_string().as_bytes())?;
-    }
-    Ok(made)
+        Ok(made)
+    })
 }
 
 #[cfg(test)]
@@ -201,7 +197,6 @@ mod tests {
     fn chief_is_pinned_until_somebody_changes_the_pins_and_never_again_once_unpinned() {
         let home = tempfile::tempdir().unwrap();
         assert_eq!(order(home.path()), ["bot_chief"]);
-        assert!(!home.path().join(FILE).exists(), "nothing is kept that nobody chose");
         pin(home.path(), "bot_mira", None);
         assert_eq!(order(home.path()), ["bot_chief", "bot_mira"]);
         change(home.path(), |pins| pins.unpin("bot_chief", &NOW)).unwrap();
@@ -258,15 +253,15 @@ mod tests {
     fn what_a_newer_kuvo_pins_stays_and_an_unreadable_file_is_never_written_over() {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(home.path().join("box")).unwrap();
-        let file = home.path().join(FILE);
-        std::fs::write(&file, json!({ "formatVersion": 1, "kept": true, "pins": { "bot_a": 5, "folder_x": 3, "bot_b": "soon" } }).to_string()).unwrap();
-        pin(home.path(), "bot_c", None);
-        let kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-        assert_eq!((&kept["kept"], &kept["pins"]["folder_x"], &kept["pins"]["bot_b"]), (&json!(true), &json!(3), &json!("soon")));
-        assert_eq!(order(home.path()), ["bot_a", "bot_c"]);
+        let file = home.path().join("box/pins.json");
         std::fs::write(&file, "{").unwrap();
         assert!(read(home.path()).is_err());
         assert!(change(home.path(), |pins| pins.pin("bot_c", None, &NOW)).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"{");
+        std::fs::write(&file, json!({ "formatVersion": 1, "pins": { "bot_a": 5, "folder_x": 3, "bot_b": "soon" } }).to_string()).unwrap();
+        pin(home.path(), "bot_c", None);
+        let kept = settings_store::read(home.path(), PINS).unwrap();
+        assert_eq!((&kept["folder_x"], &kept["bot_b"]), (&json!(3), &json!("soon")));
+        assert_eq!(order(home.path()), ["bot_a", "bot_c"]);
     }
 }

@@ -15,9 +15,9 @@ use super::*;
 use crate::setup_choices;
 
 /// What the page is made of, changed by the updater or another computer's choice.
-pub(super) const FILES: [&str; 9] = [
+pub(super) const FILES: [&str; 7] = [
     "run/update.json", "run/keeper-checking", "run/keeper-check-now", "run/keeper-update-step", "run/fleet-cannot.json",
-    "run/keeper-feed-failure.json", kuvo_updates::FILE, notices::THEMSELVES, kuvo_agents::removed::EARLY,
+    "run/keeper-feed-failure.json", kuvo_updates::FILE,
 ];
 
 /// How a computer's Kuvo stands, from what its updater said.

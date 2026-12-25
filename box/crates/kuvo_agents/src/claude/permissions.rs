@@ -5,6 +5,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::file_change::file_change;
+use crate::saved_outputs;
 use crate::session::{
     Answer, AskSink, Decision, Field, FieldKind, FormOption, PermissionAsk, Preflight, QuestionAsk,
 };
@@ -47,9 +48,62 @@ pub(super) struct Hook {
     agent_id: Option<String>,
     #[serde(default, alias = "agentType")]
     agent_type: Option<String>,
+    /// What the tool came back with, once it ran (`PostToolUse`).
+    tool_response: Option<Value>,
 }
 
+/// What a command came back with, as Claude Code's hook says it after one succeeded.
+pub(super) struct Printed(Map<String, Value>);
+
+/// The most of an output Claude Code gives its agent whole, unless its limit is set. Past it, the
+/// agent gets the beginning, and the file all of it is in.
+const WHOLE: usize = 30_000;
+
+impl Printed {
+    /// The hook's answer. Claude Code runs with a higher limit so that a failure keeps its error
+    /// (`turn_launch`): a success past its own is told as it is without that, or stays whole where
+    /// it can't be saved.
+    pub fn answer(mut self, home: &std::path::Path, session: &str) -> Value {
+        let unchanged = json!({});
+        // (Past the higher limit too, Claude Code has done so itself.)
+        if self.0.get("isImage") == Some(&Value::Bool(true)) || self.0.contains_key("persistedOutputPath") {
+            return unchanged;
+        }
+        let Some(Value::String(whole)) = self.0.get("stdout") else { return unchanged };
+        let Some((end, _)) = whole.char_indices().nth(WHOLE) else { return unchanged };
+        let (beginning, size) = (whole[..end].to_owned(), whole.len());
+        let root = saved_outputs::root(home);
+        let file = match saved_outputs::save(&root, Some(session), "output", whole.as_bytes(), true) {
+            Ok(file) => file,
+            Err(error) => {
+                eprintln!("A command's long output couldn't be saved, so Claude Code gets all of it: {error}");
+                return unchanged;
+            }
+        };
+        self.0.insert("stdout".into(), beginning.into());
+        self.0.insert("persistedOutputPath".into(), file.to_string_lossy().into());
+        self.0.insert("persistedOutputSize".into(), size.into());
+        json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": self.0}})
+    }
+}
+
+/// The hook Claude Code calls once a command succeeded. (It has one for a failed command too, which
+/// can't change what the agent gets.)
+pub(super) const PRINTED: &str = "kuvo-post-tool-use";
+
 impl Request {
+    /// What a command printed, where this is about one that ran: nothing to be asked or allowed.
+    pub(super) fn printed(&mut self) -> Option<Printed> {
+        let Self::HookCallback { callback_id, input, .. } = self else { return None };
+        if callback_id != PRINTED {
+            return None;
+        }
+        Some(Printed(match input.tool_response.take() {
+            Some(Value::Object(response)) => response,
+            _ => Map::new(),
+        }))
+    }
+
     /// Its PreToolUse hook (which only weighs your rules), rather than a question for you.
     pub(crate) fn is_hook(&self) -> bool {
         matches!(self, Self::HookCallback { .. })
@@ -431,5 +485,51 @@ async fn answer_question(
             input["answers"] = Value::Object(answers);
             Ok(allow(input, tool_call_id))
         }
+    }
+}
+
+#[cfg(test)]
+mod printed_tests {
+    use super::*;
+
+    fn answer(home: &std::path::Path, response: Value) -> Value {
+        serde_json::from_value::<Request>(json!({
+            "subtype":"hook_callback", "callback_id":PRINTED, "tool_use_id":"t",
+            "input":{"hook_event_name":"PostToolUse", "tool_name":"Bash", "tool_input":{"command":"make"}, "tool_response":response},
+        }))
+        .unwrap()
+        .printed()
+        .unwrap()
+        .answer(home, "ses_one")
+    }
+
+    #[test]
+    fn a_success_past_claude_codes_own_limit_is_told_as_before() {
+        let home = tempfile::tempdir().unwrap();
+        let whole = "é line of it\n".repeat(3_000) + "RESULT: passed";
+        let said = json!({"stdout":whole, "stderr":"note", "interrupted":false, "isImage":false});
+        let told = answer(home.path(), said.clone());
+        let output = &told["hookSpecificOutput"]["updatedToolOutput"];
+        assert_eq!(output["stdout"].as_str().unwrap(), whole.chars().take(30_000).collect::<String>());
+        assert_eq!((&output["stderr"], &output["interrupted"], &output["persistedOutputSize"]), (&json!("note"), &json!(false), &json!(whole.len())));
+        let file = std::path::Path::new(output["persistedOutputPath"].as_str().unwrap());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), whole);
+        assert_eq!(file.parent(), saved_outputs::folder(&saved_outputs::root(home.path()), "ses_one").as_deref());
+
+        for left in [
+            json!({"stdout":&whole[..20_000], "stderr":""}),
+            json!({"stdout":whole, "stderr":"", "isImage":true}),
+            json!({"stdout":whole, "stderr":"", "persistedOutputPath":"/x"}),
+            json!("words"),
+            json!(null),
+        ] {
+            assert_eq!(answer(home.path(), left.clone()), json!({}));
+        }
+
+        // (Where its folder goes, there's a file: as on a full disk, nothing can be written.)
+        let full = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(full.path().join("run/agents")).unwrap();
+        std::fs::write(saved_outputs::root(full.path()), "").unwrap();
+        assert_eq!(answer(full.path(), said), json!({}));
     }
 }

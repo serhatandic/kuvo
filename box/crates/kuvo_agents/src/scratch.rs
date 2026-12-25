@@ -50,6 +50,7 @@ pub async fn sweep(home: &Home, sessions: &SessionStore) -> io::Result<()> {
     let (home, sessions) = (home.clone(), sessions.clone());
     // (Asked anew for each that goes: an agent may start again during the sweep.)
     kuvo_os::threads::own_thread("agent-scratch", move || {
+        crate::saved_outputs::sweep(&crate::saved_outputs::root(home.root()));
         let runtime = tokio::runtime::Handle::current();
         clear(&home.run().join("agents/tmp"), SystemTime::now(), || runtime.block_on(in_use(&home, &sessions)))
     })
