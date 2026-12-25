@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- **Delete everything** takes your sign-ins, keys and the Vault first, and a file it can’t delete no longer stops the rest: Kuvo names the folder that stays. If the computer goes off half way, the next Kuvo you install here finishes it, and Git forgets the worktrees that went.
+- Removing Kuvo and keeping its data signs out all it can, also when one sign-in can’t be cleared.
 - A bot’s settings name the model it really runs on, also after you switched it in its chat. “Model unavailable” shows only when it can’t run.
 - On Windows, an agent can set its wake-ups and watches from its shell too, with `kuvo-wake`. On every computer that command now asks Kuvo itself. While Kuvo restarts it waits, and it says so when Kuvo isn't running or when it isn't known whether a change went through.
 - A long question named in a conversation (**Asked: …**) stays inside the column, cut off with “…”. An answer an agent gave to several questions of another session at once reads as words, each question with its answer, instead of as code.
