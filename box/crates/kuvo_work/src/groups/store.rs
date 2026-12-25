@@ -134,8 +134,7 @@ pub enum TaskState {
     Failed,
 }
 
-/// Where permission for this individual part came from. A lead's grant
-/// can be revoked while the part waits for its dependencies.
+/// Who started this part. COMPAT(2027-06-25): a lead only did before 0.8.0-beta.104.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum WorkSource {

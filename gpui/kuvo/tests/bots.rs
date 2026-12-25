@@ -147,7 +147,7 @@ fn a_bots_page_shows_who_it_is_what_its_doing_and_its_sessions(cx: &mut TestAppC
     let order: Vec<Pixels> = ["work-ses_cms", "work-ses_signup", "work-ses_dark", "work-ses_lighthouse"].iter().map(|row| bounds(cx, row).unwrap_or_else(|| panic!("{row}")).top()).collect();
     assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "what waits on you, what it does, then the latest");
     assert!(shown(cx, "work-working-ses_signup") && shown(cx, "work-asking-ses_cms"), "the one at work and the one waiting on you are marked");
-    assert!(shown(cx,"bot-section-schedule") && shown(cx,"bot-section-from") && shown(cx,"work-queue") && shown(cx,"work-bots"));
+    assert!(shown(cx,"bot-section-schedule") && shown(cx,"bot-section-from") && shown(cx,"work-queue") && !shown(cx,"work-bots"));
     click(cx, "bot-tab-job");
     assert!(shown(cx,"bot-job-text") && !shown(cx,"work-ses_signup"));
     click(cx, "bot-tab-memory");
@@ -158,7 +158,7 @@ fn a_bots_page_shows_who_it_is_what_its_doing_and_its_sessions(cx: &mut TestAppC
     click(cx, "bot-bot_release");
     click(cx, "bot-chat-settings");
     assert!(shown(cx, "work-none") && !shown(cx, "bot-now") && !shown(cx, "bot-section-sessions") && !shown(cx, "bot-section-schedule"));
-    assert!(shown(cx, "work-queue") && shown(cx, "work-bots"));
+    assert!(shown(cx, "work-queue") && !shown(cx, "work-bots"));
     click(cx, "work-open-chat");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.bot_chat().map(|(bot, _)| bot.to_owned())).as_deref(), Some("bot_release"));
 
@@ -174,30 +174,6 @@ fn a_bots_page_shows_who_it_is_what_its_doing_and_its_sessions(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn a_bots_work_comes_from_the_bots_you_check(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    bot(&workspace, cx, "bot_mira");
-    assert!(shown(cx, "bot-section-from") && shown(cx, "work-bots-None"));
-    click(cx, "work-bots");
-    let face = bounds(cx, "menu-leading-0").expect("the first row leads with a face");
-    assert_eq!((face.size.width, face.size.height), (px(20.), px(20.)));
-    assert!(face.right() <= bounds(cx, "menu-label-0").expect("its name").left(), "the face comes before the name");
-
-    click(cx, "menu-item-Docs Keeper");
-    assert_eq!(bodies(&stand_in, "POST", "kuvo/bots/bot_mira/sources"), [json!({"id":"bot_docs","add":true})]);
-    assert!(shown(cx, "work-bots-Docs Keeper"));
-    // Checked, it's pressed again to take it off.
-    click(cx, "work-bots");
-    click(cx, "menu-item-Docs Keeper");
-    assert_eq!(bodies(&stand_in, "POST", "kuvo/bots/bot_mira/sources").last().unwrap(), &json!({"id":"bot_docs","add":false}));
-    assert!(shown(cx, "work-bots-None"));
-
-    click(cx, "bot-tab-job");
-    assert!(!shown(cx, "bot-section-from") && !shown(cx, "work-bots"));
-}
-
-#[gpui::test]
 fn a_bots_work_queue_opens_with_only_its_items(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
@@ -209,24 +185,6 @@ fn a_bots_work_queue_opens_with_only_its_items(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("cmd-[");
     cx.run_until_parked();
     assert!(shown(cx, "bot-head") && shown(cx, "work-queue"));
-}
-
-#[gpui::test]
-fn a_bot_on_another_computer_takes_work_from_the_bots_you_check(cx: &mut TestAppContext) {
-    let local = StandIn::at(Replies::Never, NOW);
-    let owner = local.peer_box("key_devbox").unwrap();
-    local.move_bot("bot_docs", "devbox");
-    let look = json!({"color": "mint", "shape": "round", "face": "calm"});
-    owner.add_bot("bot_docs", "Docs", look.clone());
-    owner.add_bot("bot_other", "Other", look);
-    let (_workspace, cx) = open(cx, local.clone());
-    cx.dispatch_action(kuvo::area::ShowBots);
-    click(cx, "elsewhere-bot_docs");
-    click(cx, "bot-chat-settings");
-    click(cx, "work-bots");
-    click(cx, "menu-item-Other");
-    assert_eq!(bodies(&owner, "POST", "kuvo/bots/bot_docs/sources"), [json!({"id":"bot_other","add":true})]);
-    assert!(bodies(&local, "POST", "kuvo/bots/bot_docs/sources").is_empty() && shown(cx, "work-bots-Other"));
 }
 
 /// A bot with `count` sessions that ended, one at work and one waiting on you.
@@ -306,12 +264,20 @@ fn an_older_computers_page_reads_the_same(cx: &mut TestAppContext) {
     cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "elsewhere-bot_docs");
     click(cx, "bot-chat-settings");
-    assert!(shown(cx, "work-queue-None open") && shown(cx, "work-bots-None") && shown(cx, "work-ses_2") && !shown(cx, "work-ses_3"));
+    assert!(shown(cx, "work-queue-None open") && !shown(cx, "work-bots") && shown(cx, "work-ses_2") && !shown(cx, "work-ses_3"));
     click(cx, "more-sessions");
     assert!(shown(cx, "work-ses_8") && !shown(cx, "more-sessions"));
-    click(cx, "work-bots");
-    click(cx, "menu-item-Other");
-    assert!(shown(cx, "work-bots-Other"));
+}
+
+/// A computer from before still says which bots a bot takes work from, on a page that's short already.
+#[gpui::test]
+fn an_older_computers_page_leaves_out_who_hands_its_bot_work(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.says_who_hands_bots_work();
+    let (workspace, cx) = open(cx, stand_in);
+    bot(&workspace, cx, "bot_mira");
+    assert!(shown(cx, "bot-section-from") && shown(cx, "work-queue"));
+    assert!(!shown(cx, "work-bots") && !shown(cx, "bot-section-choices") && !shown(cx, "work-bot_other"));
 }
 
 #[gpui::test]

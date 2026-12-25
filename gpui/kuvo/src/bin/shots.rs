@@ -1373,15 +1373,12 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-work-none", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-partial", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-queue-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
-    Screen { slug: "bot-work-bots", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
-    Screen { slug: "bot-work-bot-saving", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-long", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-all-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-cancel-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-none-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-partial-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
-    Screen { slug: "bot-work-bots-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-long-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-settings", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-settings-loading", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work_loading) },
@@ -3477,10 +3474,6 @@ fn bot_work_setup(stand_in: &StandIn, slug: &str) {
         vec![serde_json::json!({ "id": "morning", "due": (NOW + 14. * 3_600_000.) / 1000., "every": "1d", "summary": summary, "cancelKey": "morning" })],
         vec![serde_json::json!({ "letters": "w1", "next": (NOW + 600_000.) / 1000., "every": "10m", "summary": "New reviews in the shop" })],
     );
-    let client = BoxClient::new(stand_in.clone());
-    for bot in if long { &["bot_docs", "bot_release", "bot_inbox"][..] } else { &["bot_docs"] } {
-        client.bot_source("bot_mira", bot, true).expect("a bot it takes work from");
-    }
     let mut queue = serde_json::json!({ "items": (0..3).map(|at| serde_json::json!({ "id": format!("i{at}"), "title": "An item", "status": "todo" })).collect::<Vec<_>>(), "statuses": [{ "id": "todo", "name": "Todo", "closed": false }] });
     if state == "partial" {
         queue["pendingComputers"] = serde_json::json!([{ "id": "key_devbox", "name": "devbox" }]);
@@ -3492,8 +3485,6 @@ fn work_pressed(state: &str) -> Option<(&'static str, bool, &'static [&'static s
     match state {
         "menu" => Some(("morning", true, &[])),
         "cancel" | "cancelling" => Some(("morning", true, &["down", "enter"])),
-        "bots" => Some(("bots", false, &[])),
-        "bot-saving" => Some(("bots", false, &["down", "enter"])),
         _ => None,
     }
 }
@@ -3503,7 +3494,6 @@ fn bot_work_states(page: &gpui::Entity<BotsView>, slug: &str, cx: &mut gpui::App
         page.show_tab(if settings { "settings" } else { "work" }, cx);
         match state {
             "cancelling" => std::mem::forget(page.hold_read("bot_mira/stop")),
-            "bot-saving" => std::mem::forget(page.hold_read("bot_mira/sources")),
             _ => {}
         }
         if matches!(state, "all" | "all-foot" | "older-failed") {

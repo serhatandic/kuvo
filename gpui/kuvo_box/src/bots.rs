@@ -1138,14 +1138,17 @@ impl BoxClient {
             kuvo_protocol::bot_page::short(&mut said, None);
             said["sections"][0]["rest"] = kuvo_protocol::bot_page::left_out(&said["sections"][0], listed.unwrap_or_default());
         }
+        // COMPAT(2027-06-25): a computer from before 0.8.0-beta.104 has a row and a menu of the bots it takes work from.
+        if let Some(sections) = said["sections"].as_array_mut() {
+            sections.retain(|section| section["id"] != "choices");
+            for rows in sections.iter_mut().filter_map(|section| section["rows"].as_array_mut()) {
+                rows.retain(|row| row["kind"] != "bots");
+            }
+        }
         let page: BotPage = crate::client::read_value(&request, &said)?;
         if page.bot.id != id {
             return Err(Error::BadAnswer("The computer answered for another bot.".into()));
         }
         Ok(page)
-    }
-
-    pub fn bot_source(&self, bot: &str, id: &str, add: bool) -> Result<()> {
-        self.done(&Request::post(format!("kuvo/bots/{}/sources", crate::paths::segment(bot)), json!({"id":id,"add":add})))
     }
 }

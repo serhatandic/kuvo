@@ -170,7 +170,7 @@ fn in_group(n: usize, minutes: f64) -> Vec<Value> {
     let (id, name) = GROUPS[n];
     vec![
         json!({ "type": "user", "id": format!("bc_g{n}"), "time": { "created": at(minutes) }, "text": "[Group Chat] As leader, frame the points.",
-            "metadata": { "kuvo": { "person": false, "informationOnly": true, "note": { "from": "Group Chat", "line": name }, "groupTurn": { "groupChat": { "host": "keyA", "id": format!("group_chat_{id}") }, "name": name, "kind": "plan" } } } }),
+            "metadata": { "kuvo": { "person": false, "note": { "from": "Group Chat", "line": name }, "groupTurn": { "groupChat": { "host": "keyA", "id": format!("group_chat_{id}") }, "name": name, "kind": "plan" } } } }),
         bot(&format!("bc_h{n}"), minutes - 0.2, vec![read("t1", "notes/plan.md"), words("I framed the points.")]),
         over(&format!("bc_o{n}"), minutes - 0.5),
     ]
