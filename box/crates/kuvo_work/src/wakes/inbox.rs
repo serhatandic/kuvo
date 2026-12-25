@@ -81,7 +81,7 @@ pub(crate) fn cancel_requested(folder: &Path, key: &str) -> io::Result<bool> {
     Ok(false)
 }
 
-pub(super) fn cancel(folder: &Path, key: &str) -> io::Result<()> {
+pub(crate) fn cancel(folder: &Path, key: &str) -> io::Result<()> {
     if !letters(key) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid wake-up ID"));
     }

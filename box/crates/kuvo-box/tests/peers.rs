@@ -4593,8 +4593,16 @@ async fn read_marks_project_then_everything_clears_sessions_subagents_bots_and_g
         let bots = request(&record, "GET", "kuvo/bots", None, true).await.1;
         assert_eq!(bots_now(&bots, "bot_one"), "done");
         assert_eq!(bots_now(&bots, "bot_two"), "done");
-        let group = request(&record, "GET", "kuvo/groups", None, true).await.1;
-        assert_eq!(group["groups"][0]["unread"], true, "{group}");
+        // (Its chat from 0.7.2, as one of today's.)
+        let team = async || {
+            loop {
+                let list = request(&record, "GET", "kuvo/group_chats", None, true).await.1;
+                if let Some(chat) = list["groupChats"].get(0) { break chat.clone(); }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let chat = team().await;
+        assert_eq!((&chat["groupChat"]["id"], &chat["name"], &chat["unread"]), (&json!("group_chat_grpteam"), &json!("Team"), &json!(true)), "{chat}");
         let project = request(&record, "POST", "kuvo/sessions/read?project=%2Fscratch%2Fone", Some(json!({})), true).await;
         assert_eq!(project, (200, json!({"read":3})));
         let (_, info) = request(&record, "GET", "kuvo/info", None, true).await;
@@ -4613,7 +4621,7 @@ async fn read_marks_project_then_everything_clears_sessions_subagents_bots_and_g
         let bots = request(&record, "GET", "kuvo/bots", None, true).await.1;
         assert_eq!(bots_now(&bots, "bot_one"), "idle");
         assert_eq!(bots_now(&bots, "bot_two"), "done");
-        assert_eq!(request(&record, "GET", "kuvo/groups", None, true).await.1["groups"][0]["unread"], true);
+        assert_eq!(team().await["unread"], true);
         assert_eq!(request(&record, "POST", "kuvo/sessions/read", None, true).await, (200, json!({"read":4})));
         loop {
             take(&mut facts, next_line(&mut states).await);
@@ -4622,7 +4630,7 @@ async fn read_marks_project_then_everything_clears_sessions_subagents_bots_and_g
         let bots = request(&record, "GET", "kuvo/bots", None, true).await.1;
         assert_eq!(bots_now(&bots, "bot_one"), "idle");
         assert_eq!(bots_now(&bots, "bot_two"), "idle");
-        assert_eq!(request(&record, "GET", "kuvo/groups", None, true).await.1["groups"][0]["unread"], false);
+        assert_eq!(team().await["unread"], false);
         assert_eq!(request(&record, "POST", "kuvo/sessions/read", None, true).await, (200, json!({"read":0})));
     }).await.expect("all dots clear");
 }

@@ -160,12 +160,14 @@ before any group chat opens, each [becomes one of today’s](../../box/crates/ku
 once. `grp_x` is `group_chat_grpx` from then on, also where a pin names it.
 
 - `group_chats/earlier/<old id>.json` keeps `files` (size and time of both old files), `name`, the IDs
-  of the `messages` that came along, and `meeting`. It’s written last. The chat’s own optional `brought` has the IDs of
-  its last addition, so a start cut off in between adds nothing twice.
+  of the `messages` that came along, `meeting`, and `pin_left` where the pins couldn’t be changed yet. It’s written
+  last. The chat’s own optional `brought` has the IDs that no note may have yet, so a start cut off in between
+  adds nothing twice.
 - A chat that’s gone while its note is there was deleted, and stays deleted.
 - Messages written after going back to an earlier Kuvo are added at the end at the next start,
   known by their own IDs. In a chat deleted here they bring the whole chat back.
-- Its meeting is put in a bot’s schedule once the update can no longer be gone back from.
+- Its meeting is put in a bot’s schedule once the update can no longer be gone back from. Another one planned
+  after going back takes its place.
 - What bots did step by step is not carried. It stays in the old files.
 
 - The host supplies `groupChat:{host,id}`, `creator`, leader bot ID, `name`, optional
