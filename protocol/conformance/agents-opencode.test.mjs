@@ -10,6 +10,7 @@ import { after, before, beforeEach, describe, test } from "node:test";
 import { stopFixtureHolders } from "./claude.mjs";
 import { boxBinary, isolatedEnv, localRelay, privateHome, releasedStart, request, scratch, startBox, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
 import { openApp } from "./app-settings.mjs";
+import { saveSettings, settingsOf } from "./settings-store.mjs";
 import { feedOf, first, rest, wordsGrow } from "./agent-feed.mjs";
 import { installOpenCode, openCodeEnv, openCodeConfig, STAND_IN, standInModel, standInSettings, opencodePid, opencodeExitDump, keptOpenCode, assertOpenCodeStopped } from "./opencode-model.mjs";
 
@@ -412,16 +413,16 @@ describe("OpenCode conversations", { skip }, () => {
     assert.ok(asked.includes("saved it in the Vault as “Runbook”") && !asked.includes(text));
   });
 
-  test("OpenCode weighs call_tool as the tool it runs in Ask First", { timeout: 90000 }, async () => {
+  test("OpenCode weighs call_tool as the tool it runs in Ask First", { timeout: 90000 }, async t => {
     const id = await begin({ approval: "askFirst" });
     const header = path.join(home, "agents/sessions", id, "session.json");
     const saved = JSON.parse(fs.readFileSync(header, "utf8"));
-    saved.permissions = [...saved.permissions ?? [],
-      { action: "kuvo_kuvo_help", resource: "*", effect: "deny" },
-      { action: "kuvo_call_tool", resource: "*", effect: "ask" },
-      { action: "kuvo_list_projects", resource: "*", effect: "ask" },
-      { action: "kuvo_list_models", resource: "*", effect: "ask" }];
+    // (Its own Never, as one its lead gave it is kept, and what you're always asked about.)
+    saved.metadata.kuvo.held = [{ action: "kuvo_kuvo_help", resource: "*", effect: "deny" }];
     write(header, JSON.stringify(saved));
+    const before = settingsOf(home);
+    t.after(() => saveSettings(home, before));
+    saveSettings(home, { ...before, permissions: ["kuvo_call_tool", "kuvo_list_projects", "kuvo_list_models"].map(action => ({ action, resource: "*", effect: "ask" })) });
     const through = (name, args = {}) => ({ tools: [{ name: "kuvo_call_tool", args: { name, arguments: args } }] });
     script.push(through("kuvo_help", { question: "What is a bot?" }), through("list_projects"),
       through("list_models"), through("list_projects"), { text: "Weighed them." });
