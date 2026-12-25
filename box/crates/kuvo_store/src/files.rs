@@ -482,14 +482,24 @@ pub fn sync_parent(file: &Path) -> io::Result<()> {
 /// Seal existing directories as well as new ones. An existing name is not
 /// proof that an earlier writer completed its publication barrier.
 /// On Unix an unreadable ancestor is a refusal, not a successful barrier.
+/// One above the save's own that this process settled, and that is unchanged
+/// since, is on the disk already: most saves change no name up there.
 fn sync_ancestry(folder: &Path) -> io::Result<()> {
     let absolute = std::path::absolute(folder)?;
     let real = absolute.canonicalize()?;
-    let mut synced = std::collections::BTreeSet::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut synced = Vec::new();
     let mut branch = |root: &Path| -> io::Result<()> {
         for ancestor in root.ancestors() {
-            if synced.insert(ancestor.to_owned()) {
+            if seen.insert(ancestor.to_owned()) {
+                let stamp = settled::stamp(ancestor);
+                if *ancestor != *real && stamp.as_ref().is_some_and(|stamp| settled::unchanged(ancestor, stamp)) {
+                    #[cfg(test)]
+                    power::note(|| power::Step::Kept(ancestor.to_owned()));
+                    continue;
+                }
                 hand_over_names(ancestor)?;
+                synced.push((ancestor.to_owned(), stamp));
             }
         }
         Ok(())
@@ -502,7 +512,51 @@ fn sync_ancestry(folder: &Path) -> io::Result<()> {
             branch(&ancestor.canonicalize()?)?;
         }
     }
-    settle(synced.iter().map(PathBuf::as_path))
+    settle(synced.iter().map(|(folder, _)| folder.as_path()))?;
+    settled::note(synced);
+    Ok(())
+}
+
+/// The folders this process settled, as they were just before.
+mod settled {
+    use super::platform::{self, FileStamp};
+    use std::{
+        collections::HashMap,
+        path::{Path, PathBuf},
+        sync::{LazyLock, Mutex, PoisonError},
+        time::SystemTime,
+    };
+
+    /// (Those above the saves' own folders, so a few. Starting over only settles them once more.)
+    const MOST: usize = 512;
+    static FOLDERS: LazyLock<Mutex<HashMap<PathBuf, FileStamp>>> = LazyLock::new(Mutex::default);
+
+    /// A folder as it is, where a name changed in it from here on would show: none for one that
+    /// changed a moment ago, as a second change can carry the same time.
+    pub(super) fn stamp(folder: &Path) -> Option<FileStamp> {
+        // (Windows has no flush of a folder to save.)
+        if cfg!(windows) {
+            return None;
+        }
+        let now = SystemTime::now();
+        platform::file_stamp(folder).ok().filter(|stamp| stamp.predates_scan(now))
+    }
+
+    pub(super) fn unchanged(folder: &Path, stamp: &FileStamp) -> bool {
+        FOLDERS.lock().unwrap_or_else(PoisonError::into_inner).get(folder) == Some(stamp)
+    }
+
+    pub(super) fn note(folders: Vec<(PathBuf, Option<FileStamp>)>) {
+        let mut kept = FOLDERS.lock().unwrap_or_else(PoisonError::into_inner);
+        for (folder, stamp) in folders {
+            if let Some(stamp) = stamp {
+                if kept.len() >= MOST {
+                    kept.clear();
+                }
+                kept.insert(folder, stamp);
+            }
+        }
+    }
 }
 
 /// Re-seal either the current file or its absence, for a no-op retry.
@@ -995,7 +1049,9 @@ mod durability_scenarios {
         #[cfg(unix)]
         {
             let steps = power::record(|| append(21));
-            assert!(folder.ancestors().all(|folder| steps.contains(&power::Step::Names(folder.to_owned()))));
+            // (Those above it can be on the disk already, settled as it was first sealed.)
+            assert!(steps.contains(&power::Step::Names(folder.clone())));
+            assert!(folder.ancestors().all(|folder| [power::Step::Names(folder.to_owned()), power::Step::Kept(folder.to_owned())].iter().any(|step| steps.contains(step))));
             assert_eq!(steps.last().map(power::Step::settles), Some(true));
         }
         #[cfg(not(unix))]
@@ -1024,7 +1080,7 @@ mod durability_scenarios {
         fs::rename(&folder, root.join("moved")).unwrap();
         fs::create_dir(&folder).unwrap();
         for _ in 0..2 {
-            fail("directory", &root);
+            fail("directory", &root.join("sessions"));
             assert!(open().is_err());
         }
         drop(open().unwrap());
@@ -1099,6 +1155,37 @@ mod durability_scenarios {
         assert_eq!(steps.last().map(power::Step::settles), Some(true));
     }
 
+    /// The folders above a save's own are settled once, and again once a name in one changed.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_unchanged_since_it_was_settled_isnt_settled_again() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let file = root.join("run/record");
+        let save = |bytes: &[u8]| power::record(|| write_atomic(&file, bytes).unwrap());
+        // (A folder that changed a moment ago is settled each time: its time can't tell yet.)
+        let aged = || std::thread::sleep(std::time::Duration::from_millis(50));
+        fs::create_dir(root.join("run")).unwrap();
+        aged();
+        fail("directory", &root);
+        assert!(write_atomic(&file, b"0").is_err());
+        let first = save(b"1");
+        assert!(first.contains(&power::Step::Names(root.clone())), "a save that failed settled nothing");
+        let second = save(b"2");
+        assert!(second.contains(&power::Step::Kept(root.clone())) && !second.contains(&power::Step::Names(root.clone())));
+        assert!(second.contains(&power::Step::Names(root.join("run"))));
+        power::check_each_is_needed(&second, &file, Some(b"1"), Some(b"2"));
+
+        // The folder itself, moved away and put back by someone who settled nothing.
+        fs::rename(root.join("run"), root.join("away")).unwrap();
+        fs::rename(root.join("away"), root.join("run")).unwrap();
+        aged();
+        let third = save(b"3");
+        assert!(third.contains(&power::Step::Names(root.clone())));
+        power::check(&third, &file, Some(b"2"), Some(b"3")).unwrap();
+        assert!(save(b"4").contains(&power::Step::Kept(root)));
+    }
+
     /// A save that waits for nothing may be lost, and even leave half a file.
     #[cfg(unix)]
     #[test]
@@ -1163,7 +1250,7 @@ mod durability_scenarios {
         let file = root.join("run/log.jsonl");
         let mut offset = 0;
         append_journal_line(&file, &mut offset, b"first\n").unwrap();
-        fail("directory", &root);
+        fail("directory", &root.join("run"));
         assert!(append_journal_line(&file, &mut offset, b"second\n").is_err());
         assert_eq!(offset, 6);
         append_journal_line(&file, &mut offset, b"second\n").unwrap();
