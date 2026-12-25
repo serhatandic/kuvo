@@ -2,7 +2,7 @@
 // `move_session` moves a conversation to another of them once the person said yes on a card, in
 // Full Access too. Real: the boxes, their relay link, moves, tools and cards. Stand-ins: the
 // scripted Antigravity each conversation runs on, and for the older computer a released box
-// (KUVO_CONFORMANCE_PREVIOUS_BOX_BIN).
+// (0.8.0-beta.102, the last such: KUVO_CONFORMANCE_BETA102_BOX_BIN).
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -16,7 +16,7 @@ import { transcript } from "./claude.mjs";
 
 const app = { "x-kuvo-from": "app" };
 const everything = [{ action: "*", resource: "*", effect: "allow" }];
-const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+const previous = process.env.KUVO_CONFORMANCE_BETA102_BOX_BIN;
 const kept = (box, id) => fs.existsSync(path.join(box.home, "agents/sessions", id, "session.json"));
 
 /** Studio, whose agents ask, and Lab, joined through a relay; Spare is in the setup and out of reach. */
@@ -179,7 +179,7 @@ test("a restart while its own move waits for its turn loses nothing: it goes onc
   await until(() => !fs.readdirSync(path.join(studio.home, "run/proposals")).some(name => name.startsWith("prp_")), logs, 30000);
 });
 
-test("a session on a computer whose Kuvo is older is refused in plain words", { timeout: 180000, skip: !previous && "Supply a released executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN." }, async t => {
+test("a session on a computer whose Kuvo is older is refused in plain words", { timeout: 180000, skip: !previous && "Supply 0.8.0-beta.102's executable in KUVO_CONFORMANCE_BETA102_BOX_BIN." }, async t => {
   const { tool, cards, logs } = await computers(t, { older: previous });
   let said;
   await until(async () => (said = (await tool("move_session", { session: "ses_build", computer: "Studio" })).text).includes("ses_build") === false, () => said + logs(), 30000);

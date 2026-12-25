@@ -1061,10 +1061,11 @@ test("a bot's job on an older computer, which would put any in place without ask
   assert.deepEqual([(await kept()).job, (await kept()).jobDetails], [line, jobDetails]);
 });
 
-// (A release from before agents made bots: 0.8.0-beta.66.)
-test("an older computer can't make a bot from here: the agent hears so in words, and of New Bot", { timeout: 240000, skip: !older && "no previous release (KUVO_CONFORMANCE_PREVIOUS_BOX_BIN)" }, async t => {
+// (A release from before agents made bots: 0.8.0-beta.102, the last.)
+const before = process.env.KUVO_CONFORMANCE_BETA102_BOX_BIN;
+test("an older computer can't make a bot from here: the agent hears so in words, and of New Bot", { timeout: 240000, skip: !before && "no 0.8.0-beta.102 (KUVO_CONFORMANCE_BETA102_BOX_BIN)" }, async t => {
   const d = await desk(t);
-  const { ask } = await add(d, "Attic", boxBinary(older));
+  const { ask } = await add(d, "Attic", boxBinary(before));
   // (Once its own list has come: it's the older release that can't, not one that's still unheard.)
   await until(async () => (await d.agent(["list_models", { computer: "Attic" }]))[0].isError === false, "Attic never answered.", 90000, 500);
   const [refused] = await d.agent(propose({ computer: "Attic" }));

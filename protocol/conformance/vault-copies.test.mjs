@@ -388,10 +388,10 @@ test("joined computers keep independent sealed copies, local-only items stay put
 // Before vault.run a main gives new items to My Bots. A choice of nobody
 // must travel intact or be refused before adding anything, including imports.
 test("an older main computer respects who may use new and imported items or refuses them", {
-  skip: !process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN, timeout: 180000,
+  skip: !process.env.KUVO_CONFORMANCE_BETA66_BOX_BIN, timeout: 180000,
 }, async t => {
   const fixture = await bench(t);
-  const main = await fixture.computer("Main", boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN));
+  const main = await fixture.computer("Main", boxBinary(process.env.KUVO_CONFORMANCE_BETA66_BOX_BIN));
   const primary = main.connect(await main.start().ready());
   main.key = (await primary("GET", "kuvo/setup")).json.you.key;
   // Import needs a confirmed catalogue, even on an otherwise empty member.

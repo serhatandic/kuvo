@@ -4867,7 +4867,8 @@ test('OpenCode hosted usage prices the shared billed corpus and keeps known chan
   const priorBad=fs.readFileSync(bad);await resident.stop();write(bad,'a database unreadable on restart');
   resident=box.start();call=box.connect(await resident.ready());await refresh();
   await until(async()=>JSON.stringify(normalize((await read()).totals.opencode))===JSON.stringify(normalize(first.totals.opencode)),'Kept hosted spend did not survive unreadable channel at restart');
-  const db=new DatabaseSync(good);db.prepare('INSERT INTO session_message VALUES (?,?,?,?,?,?,?)').run('m-new','s2','assistant',99,today-86400000,today-86400000,JSON.stringify({model:{providerID:'opencode-go',id:'glm-5.2'},cost:1,tokens:{input:10}}));db.close();
+  // (As OpenCode does, it waits while the box reads.)
+  const db=new DatabaseSync(good);db.exec('PRAGMA busy_timeout=5000');db.prepare('INSERT INTO session_message VALUES (?,?,?,?,?,?,?)').run('m-new','s2','assistant',99,today-86400000,today-86400000,JSON.stringify({model:{providerID:'opencode-go',id:'glm-5.2'},cost:1,tokens:{input:10}}));db.close();
   const sum=data=>data.totals.opencode.reduce((n,d)=>n+d.cost,0);await refresh();await until(async()=>Math.abs(sum(await read())-sum(first)-1)<1e-12,'The readable channel update was blocked by an unreadable one');
   await resident.stop();write(bad,priorBad);resident=box.start();call=box.connect(await resident.ready());await refresh();
   await until(async()=>Math.abs(sum(await read())-sum(first)-1)<1e-12,'Recovered channel changed the total');

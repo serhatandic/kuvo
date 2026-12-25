@@ -1000,9 +1000,9 @@ impl Owner {
             let renewal = Rotation { own, relay: rotation, config };
             // Held bot changes are sealed with the old relay secret.
             // Keep them readable until they can move with the setup.
-            let _held = kuvo_store::locks::StaleLock::take(
-                &self.files.path("run/.bots-held.lock"), Duration::from_secs(10),
-            ).ok_or(Error::Conflict)?;
+            let _held = kuvo_store::locks::try_file_lock(
+                &self.files.path("run").join(kuvo_store::locks::HELD_EDITS),
+            ).map_err(|_| Error::Conflict)?;
             if self.files.names("run/bots-held")?.iter().any(|name| name.starts_with("bot_") && name.ends_with(".json")) {
                 return Err(installer::desktop::unmovable());
             }

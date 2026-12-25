@@ -27,6 +27,8 @@ use std::{
 };
 use tokio::sync::{Notify, mpsc, oneshot};
 
+#[path = "inbox/now.rs"]
+mod now;
 #[path = "inbox/queue.rs"]
 mod queue;
 #[path = "inbox/reads.rs"]
@@ -1052,8 +1054,9 @@ async fn a_stop_for_a_busy_conversation_stops_its_turn_at_once() {
     let id = case.create("ses_lock_stop");
     case.send(&id, "work", Delivery::Steer).await;
     until("its turn", || case.runs().len() == 1).await;
-    let first = case.send(&id, "first", Delivery::Queue).await;
-    case.runs.advance_line(id.clone(), first, true).await.unwrap();
+    // (Another agent's: the person's own would have stopped it.)
+    let first = case.hears(&id, "first", Delivery::Queue).await;
+    case.runs.advance_line_retry(id.clone(), first, true, false).await.unwrap();
     assert!(case.inbox(&id).await[0].send_now, "sent now");
     let mut events = case.runs.events();
     let runs = case.runs.clone();
@@ -1316,11 +1319,9 @@ async fn send_now_starts_the_message_you_picked_then_the_rest_in_line() {
         .advance_line(id.clone(), picked, true)
         .await
         .unwrap();
-    assert_eq!(case.runs(), ["first"]);
-    case.release(Outcome::Succeeded);
     case.settled(&id, 3).await;
     assert_eq!(case.runs(), ["first", "third", "second"]);
-    assert_eq!(case.rows(&id).await.iter().find(|row| row["type"] == "idle").unwrap()["outcome"], "succeeded");
+    assert_eq!(case.rows(&id).await.iter().find(|row| row["type"] == "idle").unwrap()["reason"], "superseded");
     assert!(case.inbox(&id).await.is_empty());
 }
 

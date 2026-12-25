@@ -4,7 +4,7 @@ use crate::queue::{saved::ACT, store::{Error, Store}};
 use kuvo_store::{
     files,
     format::{Fields, ObjectFormat},
-    locks::{OnBusy, StaleLock},
+    locks::file_lock_within,
     messages::{Messages, done::{self, Claim, OWNER}},
     work_queue::{self, change},
 };
@@ -348,12 +348,7 @@ pub(in crate::queue) fn forget_receipt(store: &Store, peer: &str, act: &ReceiptR
 /// Reads the receipts kept in a file, and saves what `make` changed before it answers. One that
 /// can't be read refuses, as nothing says then whether a request was made already.
 fn in_receipts<T>(store: &Store, make: impl FnOnce(&mut Fields) -> Result<T, Error>) -> Result<T, Error> {
-    let _lock = StaleLock::acquire(
-        &store.root.join(".acted.lock"),
-        Duration::from_secs(10),
-        Duration::from_secs(3),
-        OnBusy::Refuse,
-    )?;
+    let _lock = file_lock_within(&store.root.join(".acted-edit.lock"), Duration::from_secs(3))?;
     let file = store.root.join("acted.json");
     let before = RECEIPTS.read(&file)?.map(|record| record.fields).unwrap_or_default();
     let mut entries = before.clone();

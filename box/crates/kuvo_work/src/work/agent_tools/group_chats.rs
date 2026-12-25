@@ -4,6 +4,7 @@ use super::{Said, Work, refused, said};
 use crate::group_chats::*;
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 
 impl Work {
     /// The resident owns the service, which can itself hold a voice adapter.
@@ -156,12 +157,12 @@ impl Work {
         }
     }
 
-    async fn group_chat_decline(&self, args: &Map<String, Value>, session: Option<&str>) -> Reply<()> {
+    async fn group_chat_decline(&self, args: &Map<String, Value>, session: Option<&str>, cancel: &CancellationToken) -> Reply<()> {
         let none = || GroupChatError::Refused("This works in a turn that has a group chat’s assignment.".into());
         let service = self.group_chats.get().and_then(std::sync::Weak::upgrade).ok_or(GroupChatError::Unsupported)?;
         let engine = self.list.engine();
         let input = Value::Object(args.clone());
-        let active = engine.active_tool(session.ok_or_else(none)?, "group_chat_decline", &input).await.ok_or_else(none)?;
+        let active = engine.active_tool_soon(session.ok_or_else(none)?, "group_chat_decline", &input, cancel).await.ok_or_else(none)?;
         let prompts = engine.turn_prompts(&active.root).await.ok_or_else(none)?;
         let part = prompts.iter().find_map(|row| {
             serde_json::from_value::<GroupChatAssignment>(row["metadata"]["kuvo"]["groupChatPart"].clone()).ok()
@@ -213,14 +214,15 @@ impl Work {
         name: &str,
         args: &Map<String, Value>,
         session: Option<&str>,
+        cancel: &CancellationToken,
     ) -> Said {
         if name == "group_chat_decline" {
-            return match self.group_chat_decline(args, session).await {
+            return match self.group_chat_decline(args, session, cancel).await {
                 Ok(()) => said("The leader hears it. Do none of the work, and end your turn."),
                 Err(error) => refused(error.to_string()),
             };
         }
-        let result = self.group_chat_call(name, args, session).await;
+        let result = self.group_chat_call(name, args, session, cancel).await;
         match result {
             Ok(receipt) => match &receipt.outcome {
                 ToolOutcome::Refused { reason, .. } => refused(reason),
@@ -242,13 +244,14 @@ impl Work {
         name: &str,
         args: &Map<String, Value>,
         session: Option<&str>,
+        cancel: &CancellationToken,
     ) -> Reply<ToolReceipt> {
         let service = self
             .group_chats
             .get()
             .and_then(std::sync::Weak::upgrade)
             .ok_or(GroupChatError::Unsupported)?;
-        let mut call = self.bind_group_chat_call(name, args, session).await?;
+        let mut call = self.bind_group_chat_call(name, args, session, cancel).await?;
         let picks = match &mut call.tool {
             GroupChatTool::GroupChatOpen(open) => open.members.iter_mut().collect::<Vec<_>>(),
             GroupChatTool::GroupChatAdd(add) => add
@@ -289,6 +292,7 @@ impl Work {
         name: &str,
         args: &Map<String, Value>,
         session: Option<&str>,
+        cancel: &CancellationToken,
     ) -> Reply<ToolCall> {
         let denied = || GroupChatError::NoTurn;
         let session = session.ok_or_else(denied)?;
@@ -296,7 +300,7 @@ impl Work {
         let input = Value::Object(args.clone());
         let mut tool: GroupChatTool = serde_json::from_value(json!({"name": name, "arguments": from_agent(input.clone())}))?;
         let active = engine
-            .active_tool(session, name, &input)
+            .active_tool_soon(session, name, &input, cancel)
             .await
             .ok_or_else(denied)?;
         let (row, step) = active.call.ok_or_else(denied)?;

@@ -40,6 +40,14 @@ impl ByState {
     }
 }
 
+impl ByState {
+    /// Whether the agent takes nothing partway through its run: whatever is sent meanwhile is
+    /// queued for after it.
+    pub fn only_queues(&self) -> bool {
+        self.running.menu.iter().any(|action| action.id == "queue")
+    }
+}
+
 /// What's offered on a message of yours on its way, before a list has it, as its box says it
 /// beforehand (`kuvo/info`'s `sendingOffer`): what its row will offer, and where it'll be drawn.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

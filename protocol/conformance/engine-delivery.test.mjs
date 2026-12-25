@@ -276,6 +276,9 @@ test("Steer and Send Now changed on drafts waiting for their away computer reach
   const first = { id: "msg_beforeMode", text: "Already delivered", message: {} };
   assert.equal((await two.primary("POST", `${route}?computer=${two.key}`, first, headers)).status, 202);
   await reached(two.owner.agents, first.text, "The first message never reached the agent.");
+  // (Stopped before what it answered was saved, its agent starts over and is told what came before:
+  // these words again. That turn ends, so what's sent now goes after it.)
+  two.owner.agents.forget(first.text);
   await two.stopOwner();
   const queued = [];
   for (const mode of ["steer", "now"]) {

@@ -14,15 +14,18 @@ fn action(id: &str, title: &str, tooltip: Option<&str>) -> Value {
 }
 
 /// A waiting message's actions in each state, and where it's drawn (`shownIn`): over the composer,
-/// or in the conversation, for the agent's next step.
-pub(crate) fn item(row: &mut Value) {
+/// or in the conversation, for the agent's next step. `steers`: its agent reads one at its next
+/// step; others read it when they finish.
+pub(crate) fn item(row: &mut Value, steers: bool) {
+    let taken_mid_turn = steers;
     let on_box = row["on"] == "box";
     let queued = row["delivery"] != "steer";
     let held = row["held"] == true;
     let yours = row["from"].is_null();
     // Taken into the run for its next step (steered), in the agent's own line.
     let steered = !queued && !on_box;
-    let steers = queued && !on_box;
+    // (Where nothing is taken before the run ends, there's nothing to steer it into.)
+    let steers = queued && !on_box && taken_mid_turn;
     let menu = |steer: bool| {
         let mut menu = Vec::new();
         if steer {
@@ -44,7 +47,7 @@ pub(crate) fn item(row: &mut Value) {
     };
     let mut running = json!({ "go": go, "menu": menu(steers) });
     if steered {
-        running["line"] = json!("At its next step");
+        running["line"] = json!(if taken_mid_turn { "At its next step" } else { "When it finishes" });
     }
     let idle = json!({ "go": action("now", "Send Now", Some("Send it now")), "menu": menu(false) });
     // (Said by what's offered, not as a field: an older box refuses a queue with one it doesn't know.)
@@ -64,7 +67,7 @@ pub(crate) fn item(row: &mut Value) {
 /// (`kuvo/info`'s `sendingOffer`), so nothing is asked as a message is sent.
 pub fn sending_offer() -> Value {
     let mut row = json!({ "from": null, "on": "engine", "delivery": "queue", "held": false });
-    item(&mut row);
+    item(&mut row, true);
     json!({ "actions": row["actions"], "shownIn": row["shownIn"] })
 }
 
@@ -75,7 +78,11 @@ pub(crate) const PAUSED: &str = "Queue paused";
 /// nothing else (`line`), and offers Resume, while nothing runs. `unseen`: all it holds isn't listed
 /// (what others told a bot). A client draws a queue with nothing listed only where that's said: as
 /// its `line`, or at a usage limit, which has a line of its own, in the `bar`.
-pub(crate) fn bar(shown: &mut Value, unseen: bool) {
+///
+/// Where the agent takes nothing at its next step (`steers`), the running state's `menu` offers
+/// `queue`: whatever is sent meanwhile waits for the run to end.
+/// (Not a field of its own: an older box refuses a queue with one it doesn't know.)
+pub(crate) fn bar(shown: &mut Value, unseen: bool, steers: bool) {
     let mut idle = json!({});
     let unseen = unseen && shown["paused"] == true;
     if unseen && shown["line"].is_null() {
@@ -96,7 +103,10 @@ pub(crate) fn bar(shown: &mut Value, unseen: bool) {
             action("resume", "Resume", Some("Send the waiting messages, one after another"))
         };
     }
-    shown["bar"] = json!({ "running": {}, "idle": idle });
+    let running = if steers { json!({}) } else {
+        json!({ "menu": [action("queue", "Queue for After This Run", None)] })
+    };
+    shown["bar"] = json!({ "running": running, "idle": idle });
 }
 
 #[cfg(test)]
@@ -105,7 +115,7 @@ mod tests {
 
     fn acted(row: Value) -> Value {
         let mut row = row;
-        super::item(&mut row);
+        super::item(&mut row, true);
         row
     }
     fn ids(state: &Value) -> Vec<&str> {
@@ -124,6 +134,23 @@ mod tests {
         assert_eq!((&actions["idle"]["go"]["id"], &actions["idle"]["go"]["title"]), (&json!("now"), &json!("Send Now")));
         assert_eq!(ids(&actions["idle"]), ["now", "edit", "remove"]);
         assert_eq!(row["shownIn"], "composer");
+    }
+
+    // An agent that takes nothing partway through its turn: no words promise its next step.
+    #[test]
+    fn an_agent_that_takes_nothing_meanwhile_reads_it_when_it_finishes() {
+        for delivery in ["queue", "steer"] {
+            let mut row = json!({ "id": "m1", "from": null, "on": "engine", "delivery": delivery, "held": false });
+            super::item(&mut row, false);
+            assert!(!row.to_string().contains("next step"), "{row}");
+            assert_eq!((&row["actions"]["running"]["go"]["id"], ids(&row["actions"]["running"])), (&json!("now"), vec!["now", "edit", "remove"]));
+            assert_eq!(row["actions"]["running"]["line"], if delivery == "steer" { json!("When it finishes") } else { Value::Null });
+        }
+        for steers in [true, false] {
+            let mut shown = json!({ "paused": false });
+            super::bar(&mut shown, false, steers);
+            assert_eq!(shown["bar"]["running"]["menu"][0]["id"], if steers { Value::Null } else { json!("queue") });
+        }
     }
 
     // On its way, a message is offered exactly what its row offers once it's listed: nothing
@@ -168,20 +195,20 @@ mod tests {
     #[test]
     fn a_paused_queue_says_so_and_offers_resume_while_nothing_runs() {
         let mut paused = json!({ "paused": true, "held": [] });
-        super::bar(&mut paused, false);
+        super::bar(&mut paused, false, true);
         assert_eq!(paused["bar"]["idle"]["line"], "Queue paused");
         assert_eq!(paused["bar"]["idle"]["go"]["id"], "resume");
         assert_eq!(paused["bar"]["running"], json!({}));
         // (Held at a limit, its line says why: no second line.)
         let mut limited = json!({ "paused": true, "held": [], "line": "Waiting for the limit." });
-        super::bar(&mut limited, false);
+        super::bar(&mut limited, false, true);
         assert!(limited["bar"]["idle"]["line"].is_null());
         // (At a usage limit, all of them go now.)
         let mut held = json!({ "paused": true, "held": [], "line": "Waiting for the limit.", "limit": { "goesOn": "reset" } });
-        super::bar(&mut held, false);
+        super::bar(&mut held, false, true);
         assert_eq!((&held["bar"]["idle"]["go"]["id"], &held["bar"]["idle"]["go"]["title"]), (&json!("resume"), &json!("Send All Now")));
         let mut going = json!({ "paused": false, "held": [] });
-        super::bar(&mut going, false);
+        super::bar(&mut going, false, true);
         assert_eq!(going["bar"], json!({ "running": {}, "idle": {} }));
     }
 
@@ -195,11 +222,11 @@ mod tests {
             (json!({ "paused": true, "items": [], "line": "Waiting for the limit.", "limit": limit }), "Waiting for the limit.", json!("Queue paused")),
         ] {
             let mut shown = held;
-            super::bar(&mut shown, true);
+            super::bar(&mut shown, true, true);
             assert_eq!((&shown["line"], &shown["bar"]["idle"]["line"], &shown["bar"]["idle"]["go"]["id"]), (&json!(line), &over, &json!("resume")));
         }
         let mut going = json!({ "paused": false, "items": [] });
-        super::bar(&mut going, true);
+        super::bar(&mut going, true, true);
         assert_eq!((&going["line"], &going["bar"]), (&Value::Null, &json!({ "running": {}, "idle": {} })));
     }
 }

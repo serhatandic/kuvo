@@ -8,6 +8,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - What an agent asks Kuvo to do, here or on another of your computers, isn't done twice after a restart, a crash or an update in the middle of it, however late it's asked again. Where Kuvo can't note it first, like on a full disk, it does nothing and says why. The thousands of small files this took before are now in one database, those of the Vault too, so moving a conversation from a computer that has done much begins sooner.
+- **Send Now** stops what the agent is doing and gives it your message right away again, with every coding agent, also while a command runs for minutes. In earlier betas it waited for the step, or on Antigravity for the whole answer. The conversation doesn’t say “Stopped” for it, and what else waits goes after it.
+- With an agent that can’t take a message partway through its answer (Antigravity), Return and the send button queue your message for after the run, in the order you wrote them, and the menu beside it offers just **Queue for After This Run** and **Send Now**. Kuvo used to promise “At its next step”. A message that waits there offers **Send Now** instead of Steer.
+- What waits in a conversation that was stopped goes in the order it came once it goes on, and what you or an agent queue after that goes behind it. One message its agent may already have no longer keeps all the others waiting. An agent that resumes a session is told whether its first message went, or what it still waits for.
 - Uninstalling Kuvo in a terminal on Linux waits for a Kuvo that takes long to look through its worktrees. After a minute it took it as not running and removed it, and your other computers kept showing that computer. It says what takes so long now, and if Kuvo runs but doesn’t answer, it removes nothing and says how to stop it.
 - Kuvo looks at several worktrees at once, so removing Kuvo, or its list of worktrees, takes much less time where there are hundreds.
 - An agent that stops, starts or answers a session on another computer hears how it went once. Now and then it was told twice.
@@ -31,6 +34,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Rename or delete a group chat: right-click it, or press **⋯** beside its title. Deleting takes its messages and results. Its bots and sessions keep their own conversations.
 - An agent’s answer that’s very long (over 256 KB) no longer keeps a group chat from opening: the chat shows its beginning, and all of it comes with it as a file.
 - On Linux, Kuvo needs two to five times less of the processor while many conversations are at work, and gets through them faster.
+- What an agent posts in a group chat is no longer refused now and then with “Kuvo couldn’t confirm whose answer it is”. On a busy computer its call could arrive a moment before Kuvo had saved the step it belongs to.
+- A subagent’s last words are kept when Kuvo stops or updates before they’re saved. On a slow or busy disk they could be lost, and the subagent showed as interrupted.
+- Changes made just after Kuvo crashed or was cut off are saved at once: to projects, the vault, a bot on another computer, a conversation’s title or a move. For ten seconds they could be refused, and a conversation’s could take over a minute.
+- A question or approval that comes just after Kuvo crashed or was cut off always gets its notification. Those of the first ten seconds could be lost, and then showed only in the sidebar.
 - A group chat is saved piece by piece, however long it is: one with thousands of messages wrote all of itself again for each new one. If a single message or chat can’t be read, all others still open.
 - A long group chat opens at its latest messages, and earlier ones load as you scroll back. Following one on another computer sends only what changed.
 - When a group chat on another computer doesn’t open, it says why: that computer isn’t connected, didn’t answer or couldn’t open it.
