@@ -120,10 +120,10 @@ pub(super) fn complete(database: &Database, place: &str, wake: &Wake, delivery: 
     })
 }
 
-/// Said: false, as it's to be tried again.
-fn undelivered(place: &Place, error: &Unreachable) -> bool {
+/// Said: it's to be tried again.
+fn undelivered(place: &Place, error: &Unreachable) -> Went {
     eprintln!("A wake-up of {} couldn't be sent, and is tried again: {error}", place.id);
-    false
+    Went::Failed
 }
 
 /// How a place stands once its conversation is looked at.
@@ -133,6 +133,14 @@ enum Settled {
     Stops,
     /// It's its bot's or its parent's now.
     HandedOver,
+}
+
+/// What became of one that was due.
+enum Went {
+    Settled,
+    Failed,
+    /// Its last one is still being asked about.
+    Waits,
 }
 
 pub(crate) struct Round<'a, R: Reach> {
@@ -195,7 +203,8 @@ impl<R: Reach> Round<'_, R> {
         whole
     }
 
-    /// False where what it had is another's now, which this round may have passed already.
+    /// False where what it had is another's now, which this round may have passed already, or one that
+    /// has just come due waits for an answer that comes at any moment.
     async fn place(&self, place: &Place, session: &str) -> Kept<bool> {
         if place.hold.is_some() && (place.moving() || !matches!(self.settle(place, true).await?, Settled::GoesOn)) {
             return Ok(true);
@@ -213,9 +222,14 @@ impl<R: Reach> Round<'_, R> {
             Settled::Stops => return Ok(true),
             Settled::HandedOver => return Ok(false),
         }
-        let mut failed = false;
+        let (mut failed, mut soon) = (false, false);
         for wake in wakes.iter().filter(|wake| wake.due.is_some_and(|due| due <= self.now)) {
-            failed |= !self.send(place, session, wake).await?;
+            match self.send(place, session, wake).await? {
+                Went::Settled => {}
+                Went::Failed => failed = true,
+                // (An agent that doesn't answer is waited for at the usual pace.)
+                Went::Waits => soon |= wake.due.is_some_and(|due| self.now - due < super::ROUND.as_secs() as i64),
+            }
         }
         let retry = failed.then(|| {
             let wait = place.retry.map_or(5, |(_, wait)| (wait * 2).min(1_800));
@@ -224,7 +238,7 @@ impl<R: Reach> Round<'_, R> {
         if retry != place.retry {
             self.change(place, |place| place.retry = retry)?;
         }
-        Ok(true)
+        Ok(!soon)
     }
 
     /// Changes `place` as it's kept now, where that changes anything. One held or let go since it was
@@ -244,15 +258,15 @@ impl<R: Reach> Round<'_, R> {
         })
     }
 
-    /// Sends `wake`, in its turn, as it's kept by then. False where it couldn't go.
-    async fn send(&self, place: &Place, session: &str, wake: &Wake) -> Kept<bool> {
+    /// Sends `wake`, in its turn, as it's kept by then.
+    async fn send(&self, place: &Place, session: &str, wake: &Wake) -> Kept<Went> {
         let _turn = self.turn.lock().await;
         let database = &self.places.database;
         let now = database.read(|tables| {
             let held = tables.place(&place.id)?.is_none_or(|place| place.hold.is_some());
             Ok::<_, kuvo_store::sqlite::Error>(tables.wake(&place.id, &wake.letters)?.filter(|now| !held && now.name == wake.name).zip(Some(tables.last_sent(&place.id, &wake.letters)?)))
         })?;
-        let Some((wake, last)) = now.filter(|_| self.places.stays(place, session)) else { return Ok(true) };
+        let Some((wake, last)) = now.filter(|_| self.places.stays(place, session)) else { return Ok(Went::Settled) };
         // (A repeating one whose last still waits there goes with that one.)
         let mut waits = None;
         if wake.repeat.is_some() && let Some(last) = last {
@@ -261,7 +275,7 @@ impl<R: Reach> Round<'_, R> {
                 Ok(Some(false)) => {}
                 // (Its last was cut off, and its agent is being asked whether it had it: it stays
                 // due, and holds up none of the others.)
-                Ok(None) => return Ok(true),
+                Ok(None) => return Ok(Went::Waits),
                 Err(error) => return Ok(undelivered(place, &error)),
             }
         }
@@ -269,7 +283,7 @@ impl<R: Reach> Round<'_, R> {
             Some(last) => (last.delivery, last.session),
             None => {
                 kuvo_telemetry::origins::mark(session, kuvo_telemetry::catalog::StartedBy::WakeUp);
-                let Some(recipient) = mark_sending(database, &place.id, &wake, session)? else { return Ok(true) };
+                let Some(recipient) = mark_sending(database, &place.id, &wake, session)? else { return Ok(Went::Settled) };
                 let kind = if wake.repeat.as_deref().and_then(listing::every).is_some() {
                     kuvo_telemetry::catalog::RoutineKind::Repeating
                 } else {
@@ -286,7 +300,7 @@ impl<R: Reach> Round<'_, R> {
         };
         let next = next_of(&self.places.folder(place), &wake, self.now);
         complete(database, &place.id, &wake, delivery, recipient, next)?;
-        Ok(true)
+        Ok(Went::Settled)
     }
 
     /// A conversation's own place as its engine has the conversation now: one that's gone goes to
