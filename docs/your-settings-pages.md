@@ -35,7 +35,7 @@ of those here. All paths are in `gpui/kuvo/src`.
 7. **Agents**: a setting an agent may change too gets its row in `yours/agents.rs` (named as on the
    page: a test compares them) and in `ROWS` of `box/crates/kuvo_services/src/settings/app.rs`, which
    decides that it may. One that isn't there stays only the person's.
-8. **Changelog**: a line under Unreleased.
+8. **Every change**: a line under Unreleased in `docs/every-change.md`.
 
 
 ## Automatic session archiving

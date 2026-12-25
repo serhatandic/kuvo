@@ -2,13 +2,46 @@
 
 CLAUDE.md points here. See `CONTRIBUTING.md` for build and changelog instructions. Tags and public publication only on the user's word.
 
-## Changes in the Updates menu
+## What's new
 
-For each release, including betas, pick two changes from the changelog diff since the previous release. Add the full release version and a short title and sentence for each change to `changes` in `box/crates/kuvo_protocol/src/update_menu.rs` before building. The menu omits picks for versions it does not know.
+`CHANGELOG.md` has one short section for each version. The app's What's New page, the changelog and the release on GitHub all show it, so it's written once. One person writes it before the release, from what `docs/every-change.md` gathered under Unreleased. Then rename Unreleased there to the version, for a full release.
+
+- A line goes in only if someone on the last full release would notice it. Say in one sentence what they can do now. Leave out problems only a beta had.
+- Betas use the section of the version they lead to, and it may grow with each.
+- With keys, name every system's: `⌘K (Ctrl+K on Windows and Linux)`. The app shows its own.
+
+```markdown
+## 0.8.4 - 2027-02-09
+
+A sentence to start with, if it needs one. A release with nothing to tell says only “Nothing you’d notice.”
+
+### Moved
+
+- Usage → Insights
+- Saved passwords → Settings › Vault: Bring them over there.
+
+What went, in a few sentences.
+
+### New
+
+- **Files in group chats.** Drop a file into a group chat and every bot in it can read it.
+
+### Also
+
+- Archiving a session no longer scrolls the list.
+```
+
+The date is the day it's published. Many lines under Also stand in groups (`#### Bots`). What each part does:
+
+- **Moved** makes it a big release: the page opens by itself, once, at the first start after the update. Use it only when things people know have a new place or are gone.
+- **New** shows a small note, once. Five at most.
+- **Also** and a start alone show nothing by themselves.
+
+`node scripts/release-notes.mjs check <version>` says what's missing or too long. `release.sh` runs it before it builds and stops there, for betas too. A new place under Moved needs its line in `opens` of `box/crates/kuvo_protocol/src/news.rs`, so its row opens it.
 
 ## Ship from the Mini
 
-Use the owner's Terminal with the login Keychain unlocked. Finish the changelog and menu picks first. Use a clean checkout of the release commit. The lead needs approval to put its exact tree on public main. Leave the version tag to the publisher.
+Use the owner's Terminal with the login Keychain unlocked. Finish what's new first. Use a clean checkout of the release commit. The lead needs approval to put its exact tree on public main. Leave the version tag to the publisher.
 
 ```sh
 scripts/release.sh ship 0.8.0-beta.101
