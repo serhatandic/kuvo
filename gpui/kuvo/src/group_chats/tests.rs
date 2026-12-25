@@ -1140,6 +1140,8 @@ struct Fed {
     messages: u64,
     followers: BTreeMap<u64, (u64, mpsc::Sender<String>)>,
     opened: u64,
+    /// How often it was asked for while it couldn't be given.
+    refused: u32,
 }
 impl Fed {
     /// What `asked` is answered with, and after which message that begins.
@@ -1207,6 +1209,7 @@ impl Transport for Feeding {
         let (tell, told) = mpsc::channel();
         let mut fed = self.0.lock().unwrap();
         if let Some(why) = fed.away {
+            fed.refused += 1;
             tell.send(json!({ "message": why }).to_string()).unwrap();
             return Ok(Stream { status: 503, content_type: Some("application/json".into()), reader: Box::new(Pieces::lines(told)), closer: Closer::new(|| {}) });
         }
@@ -1239,7 +1242,7 @@ fn a_chat_of_more_than_a_hundred_messages_goes_on_showing_new_ones(cx: &mut Test
     cx.executor().allow_parking();
     let host = Host::new();
     let detail = host.state.lock().unwrap().detail.clone();
-    let feed = Feeding(Arc::new(Mutex::new(Fed { detail, newest: false, away: None, messages: 101, followers: BTreeMap::new(), opened: 0 })), host);
+    let feed = Feeding(Arc::new(Mutex::new(Fed { detail, newest: false, away: None, messages: 101, followers: BTreeMap::new(), opened: 0, refused: 0 })), host);
     let client = BoxClient::new(feed.clone());
     let group_chat = serde_json::from_value(json!({"host":"keyA","id":"group_chat_search"})).unwrap();
     let data = cx.new(|_| super::projection::Projection::new(client, group_chat, true, true));
@@ -1269,7 +1272,7 @@ fn a_long_chat_opens_at_its_end_and_reads_back_page_by_page(cx: &mut TestAppCont
     cx.executor().allow_parking();
     let host = Host::new();
     let detail = host.state.lock().unwrap().detail.clone();
-    let feed = Feeding(Arc::new(Mutex::new(Fed { detail, newest: true, away: Some("Studio isn’t connected. This opens once it’s back."), messages: 1_000, followers: BTreeMap::new(), opened: 0 })), host);
+    let feed = Feeding(Arc::new(Mutex::new(Fed { detail, newest: true, away: Some("Studio isn’t connected. This opens once it’s back."), messages: 1_000, followers: BTreeMap::new(), opened: 0, refused: 0 })), host);
     let client = BoxClient::new(feed.clone());
     let group_chat = serde_json::from_value(json!({"host":"keyA","id":"group_chat_search"})).unwrap();
     let data = cx.new(|_| super::projection::Projection::new(client, group_chat, true, true));
@@ -1304,6 +1307,71 @@ fn a_long_chat_opens_at_its_end_and_reads_back_page_by_page(cx: &mut TestAppCont
     until(cx, "the last page again", &|data| data.ready && said(data) == (1_951..=2_000).collect::<Vec<_>>());
     data.update(cx, |data, cx| data.read_earlier(cx));
     until(cx, "back from there", &|data| said(data).first() == Some(&1_901));
+}
+
+/// Each time may go over the relay: less and less often, and at once when its computer is back.
+#[gpui::test]
+fn a_chat_that_cant_be_opened_is_asked_for_less_and_less_often(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let host = Host::new();
+    let detail = host.state.lock().unwrap().detail.clone();
+    let feed = Feeding(Arc::new(Mutex::new(Fed { detail, newest: true, away: Some("Studio is connected but didn’t answer. Try again."), messages: 10, followers: BTreeMap::new(), opened: 0, refused: 0 })), host);
+    let client = BoxClient::new(feed.clone());
+    let group_chat = serde_json::from_value(json!({"host":"keyA","id":"group_chat_search"})).unwrap();
+    let data = cx.new(|_| super::projection::Projection::new(client, group_chat, true, true));
+    data.update(cx, |data, cx| data.read(cx));
+    let refused = || feed.0.lock().unwrap().refused;
+    // How often it was asked for once it waits and nothing asks any more.
+    let waits = |cx: &mut TestAppContext, more_than: u32| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            cx.run_until_parked();
+            if refused() > more_than && data.read_with(cx, |data, _| data.waits) {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                return refused();
+            }
+            assert!(std::time::Instant::now() < end, "it isn't asked for again");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let passes = |cx: &mut TestAppContext, seconds: u64| {
+        cx.executor().advance_clock(std::time::Duration::from_secs(seconds));
+        cx.run_until_parked();
+    };
+    let stays = |cx: &mut TestAppContext, asked: u32| {
+        // (Longer than a box takes to open what's followed again.)
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        assert_eq!(refused(), asked, "asked for while it should wait");
+    };
+    data.update(cx, |data, cx| data.computer_is(true, cx));
+    let mut asked = waits(cx, 0);
+    for wait in [5, 10, 20, 40, 60, 60] {
+        passes(cx, wait - 1);
+        stays(cx, asked);
+        passes(cx, 1);
+        asked = waits(cx, asked);
+    }
+    // Told again that it's connected, it goes on waiting. Gone and back, it's asked at once, and then as at first.
+    data.update(cx, |data, cx| data.computer_is(true, cx));
+    stays(cx, asked);
+    data.update(cx, |data, cx| data.computer_is(false, cx));
+    data.update(cx, |data, cx| data.computer_is(true, cx));
+    asked = waits(cx, asked);
+    passes(cx, 5);
+    waits(cx, asked);
+    feed.0.lock().unwrap().away = None;
+    passes(cx, 10);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !data.read_with(cx, |data, _| data.ready) {
+        cx.run_until_parked();
+        assert!(std::time::Instant::now() < end, "it doesn't open");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // Open, it's nobody's to ask for again.
+    data.update(cx, |data, cx| data.computer_is(false, cx));
+    data.update(cx, |data, cx| data.computer_is(true, cx));
+    assert!(data.read_with(cx, |data, _| data.ready));
 }
 
 #[gpui::test]

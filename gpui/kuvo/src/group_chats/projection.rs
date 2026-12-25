@@ -2,8 +2,11 @@
 //! updates the header and receipts without replacing any public messages.
 use super::*;
 
-/// How long until a chat whose computer couldn't give it is asked for again.
-const AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long until a chat its computer couldn't give is asked for again, after `tries` in a row: each
+/// may go over the relay, for something that may never go away.
+fn again(tries: u32) -> std::time::Duration {
+    std::time::Duration::from_secs((5 << tries.min(4)).min(60))
+}
 
 pub(super) struct Projection {
     pub group_chat: Reference,
@@ -20,6 +23,10 @@ pub(super) struct Projection {
     start: u64,
     through: u64,
     task: Option<Task<()>>,
+    /// Waits to be asked for again.
+    pub waits: bool,
+    /// Whether its computer is connected, once that's known.
+    connected: Option<bool>,
     /// The page before those, on its way, or why it couldn't be read.
     earlier: Option<Task<()>>,
     pub earlier_failed: Option<String>,
@@ -40,18 +47,29 @@ impl Projection {
             start: 0,
             through: 0,
             task: None,
+            waits: false,
+            connected: None,
             earlier: None,
             earlier_failed: None,
         }
     }
     pub fn pause(&mut self, cx: &mut Context<Self>) {
         self.task = None;
+        self.waits = false;
         self.ready = false;
         cx.notify();
+    }
+    /// Whether its computer is connected now. As it comes back, a chat that waits is asked for at once.
+    pub fn computer_is(&mut self, connected: bool, cx: &mut Context<Self>) {
+        let was = self.connected.replace(connected);
+        if self.waits && connected && was == Some(false) {
+            self.read(cx);
+        }
     }
     pub fn read(&mut self, cx: &mut Context<Self>) {
         self.problem = None;
         self.ready = false;
+        self.waits = false;
         cx.notify();
         let (client, group_chat, mut after) = (self.client.clone(), self.group_chat.clone(), self.through);
         if !self.live {
@@ -73,6 +91,7 @@ impl Projection {
             }
         }
         self.task = Some(cx.spawn(async move |this, cx| {
+            let mut tries = 0;
             loop {
                 let feed = client.follow_group_chat(&group_chat, after);
                 let mut sequence = None;
@@ -81,11 +100,21 @@ impl Projection {
                         Ok(Some(d)) if sequence.is_none_or(|n: u64| n.checked_add(1) == d.sequence.as_u64()) => d,
                         Err(e) => {
                             let away = matches!(&e, kuvo_box::Error::Refused(refusal) if refusal.status == 503);
-                            if this.update(cx, |v, cx| v.fail(e.to_string(), cx)).is_err() || !away {
+                            let failed = this.update(cx, |v, cx| {
+                                v.waits = away;
+                                v.fail(e.to_string(), cx);
+                            });
+                            if failed.is_err() || !away {
                                 return;
                             }
-                            // (Its computer may be back by then: it opens without being asked to.)
-                            cx.background_executor().timer(AGAIN).await;
+                            // (Followed on, its box would go on asking at its own pace.)
+                            drop(feed);
+                            // (It may be able to by then: it opens without being asked to.)
+                            cx.background_executor().timer(again(tries)).await;
+                            tries += 1;
+                            if this.update(cx, |v, _| v.waits = false).is_err() {
+                                return;
+                            }
                             break;
                         }
                         _ => {
@@ -97,7 +126,7 @@ impl Projection {
                             break;
                         }
                     };
-                    sequence = detail.sequence.as_u64();
+                    (sequence, tries) = (detail.sequence.as_u64(), 0);
                     let mut paged = false;
                     loop {
                         match this.update(cx, |v, cx| (v.take(detail, cx), v.through)) {
@@ -222,6 +251,7 @@ impl Projection {
             self.ready = !more;
         }
         self.problem = None;
+        self.waits = false;
         cx.notify();
         Ok(more.then_some(self.through))
     }
