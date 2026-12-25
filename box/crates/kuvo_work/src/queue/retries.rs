@@ -1,8 +1,7 @@
 //! A periodic Work Queue round that finds the queue busy tries again every few seconds. Each try
-//! used to log a line: a long lock hold (the one-time switch to per-item files) left forty of
-//! them (#5580). Now the first busy try in a row is logged, the rest are counted, and one line
-//! says when the queue was free again; a streak past ten minutes is logged once more, as a lock
-//! that may be stuck.
+//! used to log a line: a long lock hold left forty of them (#5580). Now the first busy try in a row
+//! is logged, the rest are counted, and one line says when the queue was free again; a streak past
+//! ten minutes is logged once more, as a lock that may be stuck.
 
 use super::store::Error;
 
@@ -21,9 +20,9 @@ struct Streak {
     warned: bool,
 }
 
-/// What only waits for the queue's writer: tried again, it goes through.
+/// What only waits for its turn: tried again, it goes through.
 pub(super) fn busy(error: &Error) -> bool {
-    matches!(error, Error::Busy | Error::Transition)
+    matches!(error, Error::Busy)
 }
 
 impl Retries {
@@ -77,25 +76,17 @@ impl Retries {
 mod tests {
     use super::*;
     use crate::queue::{items, store::Store};
-    use std::time::Duration;
 
-    /// The queue's writer lock held by another program (this one's own writers take their turn).
-    fn held_elsewhere(queue: &Store) -> kuvo_store::locks::OwnedLock {
-        // (A queue made here first, as one another program then holds.)
-        drop(items::lock_queue_wait(queue, Duration::ZERO).unwrap());
-        kuvo_store::locks::OwnedLock::acquire(&queue.root.join(".lock"), Duration::ZERO).unwrap()
-    }
-
-    /// A real "busy": the queue's writer lock held by another, tried with no wait.
+    /// A real "busy": another's turn, tried with no wait.
     fn busy_error(queue: &Store) -> Error {
-        items::lock_queue_wait(queue, Duration::ZERO).err().expect("the queue is held")
+        items::lock_queue_by(queue, false, std::panic::Location::caller()).err().expect("the queue is held")
     }
 
     #[test]
     fn a_streak_of_busy_rounds_logs_one_line_then_one_summary() {
         let home = tempfile::tempdir().unwrap();
         let queue = Store::new(home.path());
-        let held = held_elsewhere(&queue);
+        let held = items::lock_queue(&queue).unwrap();
         let mut copies = Retries::new("Work Queue copies");
         let mut lines = Vec::new();
         // Forty rounds five seconds apart, as on the computer that logged each one.
@@ -103,7 +94,6 @@ mod tests {
             lines.extend(copies.failed(&busy_error(&queue), 1_000 + round * 5_000));
         }
         drop(held);
-        drop(items::lock_queue_wait(&queue, Duration::ZERO).unwrap());
         lines.extend(copies.succeeded(1_000 + 40 * 5_000));
         assert_eq!(lines, [
             "Work Queue copies: The Work Queue is busy. Try again in a moment. (Trying again quietly till it's free.)",
@@ -111,22 +101,8 @@ mod tests {
         ]);
         // A round that goes through with no streak, and a new streak, each start afresh.
         assert_eq!(copies.succeeded(300_000), None);
-        assert!(copies.failed(&Error::Transition, 301_000).is_some());
+        assert!(copies.failed(&Error::Busy, 301_000).is_some());
         assert_eq!(copies.succeeded(302_000).as_deref(), Some("Work Queue copies: no longer busy after 1 try over 1 s."));
-    }
-
-    #[tokio::test]
-    async fn a_round_finds_a_held_queue_busy_and_any_other_fault_as_itself() {
-        let home = tempfile::tempdir().unwrap();
-        let queue = Store::new(home.path());
-        let held = held_elsewhere(&queue);
-        let error = items::lock_for_round(queue.clone()).await.err().expect("the queue is held");
-        assert!(busy(&error), "{error}");
-        drop(held);
-        // A queue a newer Kuvo Code wrote is no busy lock: its error is logged each time.
-        kuvo_store::files::write_atomic(&queue.root.join("model.json"), br#"{"formatVersion":99,"model":9}"#).unwrap();
-        let error = items::lock_for_round(queue).await.err().expect("a newer queue");
-        assert!(!busy(&error), "{error}");
     }
 
     #[test]
@@ -149,7 +125,7 @@ mod tests {
     fn other_failures_are_each_logged_and_leave_the_streak_alone() {
         let mut copies = Retries::new("Work Queue copies");
         assert!(copies.failed(&Error::Busy, 0).is_some());
-        let other = Error::Migration("A file can't be read.".into());
+        let other = Error::Io(std::io::Error::other("A file can't be read."));
         assert_eq!(copies.failed(&other, 5_000).as_deref(), Some("Work Queue copies: A file can't be read."));
         assert_eq!(copies.failed(&other, 10_000).as_deref(), Some("Work Queue copies: A file can't be read."));
         assert_eq!(copies.failed(&Error::Busy, 15_000), None);

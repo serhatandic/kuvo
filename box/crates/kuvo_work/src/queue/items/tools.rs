@@ -215,22 +215,32 @@ impl Writer {
         if let Some(answer) = self.tool_to_main(name, &args, &caller, operation.as_deref()).await? {
             return Ok(answer);
         }
+        // (Before what it names is looked up: that can be gone since.)
+        if let Some(operation) = operation.clone() {
+            let store = self.store.clone();
+            let kept = tokio::task::spawn_blocking(move || {
+                receipt::kept_answer(&store, &store.shared_items().map_err(storage_refusal)?, &operation)
+            }).await.map_err(internal)??;
+            if let Some(answer) = kept {
+                return Ok(answer);
+            }
+        }
         match name {
             "queue_add" => {
-                let links = self.resolve_links(relate::Links::of(&args, true)?).await?;
-                let who = actor(&caller);
+                let links = self.resolve_links(relate::Links::of(&args, true)?, actor(&caller)).await?;
                 // (An issue's item goes by the issue's own title: say so where one was given.)
                 let titled = args.get("issue").is_some()
                     && args["title"].as_str().is_some_and(|title| !title.trim().is_empty());
                 // (Unlabelled, it's in none of the labels' rows: said, with the labels there are.)
                 let unlabelled = args["labels"].as_array().is_none_or(|labels| labels.is_empty());
-                let (answer, id) = if args.get("issue").is_some() {
-                    self.add_issue(args, caller, operation).await?
+                let mut answer = if args.get("issue").is_some() {
+                    self.add_issue(args, caller, operation, links).await?
                 } else {
-                    self.add_ordinary(args, caller, operation).await?
+                    self.add_ordinary(args, caller, operation, links).await?
                 };
-                let linked = self.apply_links(id, links, who).await?;
-                let mut answer = with_links(answer, &linked);
+                if answer["isError"] == true {
+                    return Ok(answer);
+                }
                 if titled && let Some(text) = answer["text"].as_str() {
                     answer["text"] = format!("{text} It goes by the issue's own title, not the one you gave.").into();
                 }
@@ -246,7 +256,7 @@ impl Writer {
             "queue_update" => {
                 let links = relate::Links::of(&args, false)?;
                 if links.is_empty() {
-                    return self.update_words(args, caller, operation).await;
+                    return self.update_words(args, caller, operation, Default::default()).await;
                 }
                 let target = &self.reads.tool_target(self.tool_item_reference(&args["item"])?).await?;
                 let name = read::item_name(target);
@@ -256,15 +266,9 @@ impl Writer {
                     )));
                 }
                 let id = target["id"].as_str().unwrap_or_default().to_owned();
-                let links = self.resolve_links(links).await?;
-                let who = actor(&caller);
+                let links = self.resolve_links(links, actor(&caller)).await?;
                 if relate::Links::only(&args) {
-                    let linked = self.apply_links(id, links, who).await?;
-                    return Ok(said(if linked.is_empty() {
-                        format!("{name} is linked so already.")
-                    } else {
-                        format!("{name} is {linked} now.")
-                    }));
+                    return self.only_links(id, name, links, operation).await;
                 }
                 let mut fields = args;
                 if let Some(fields) = fields.as_object_mut() {
@@ -272,9 +276,7 @@ impl Writer {
                         fields.remove(key);
                     }
                 }
-                let answer = self.update_words(fields, caller, operation).await?;
-                let linked = self.apply_links(id, links, who).await?;
-                Ok(with_links(answer, &linked))
+                self.update_words(fields, caller, operation, links).await
             }
             "queue_list" => {
                 let owner = self.tool_owner(&caller, false)?;
@@ -359,13 +361,14 @@ impl Writer {
         }
     }
 
-    /// Adds a GitHub issue or pull request as an item, and says so; and its id.
+    /// Adds a GitHub issue or pull request as an item, with its links, and says so.
     async fn add_issue(
         &self,
         args: Value,
         caller: ActiveTool,
         operation: Option<String>,
-    ) -> Result<(Value, String), Refusal> {
+        links: relate::LinkChange,
+    ) -> Result<Value, Refusal> {
         let owner = self.tool_owner(&caller, true)?;
         self.admit_async(&owner).await?;
         let issue = self.issue_for(&args["issue"], &owner, None).await?;
@@ -385,10 +388,10 @@ impl Writer {
         let added = tokio::task::spawn_blocking(move || {
             let _guard = guard;
             let now = kuvo_store::now_ms();
-            let (all, compaction) = writer.changes(now)?;
-            if let Some((answer, id)) = operation.as_deref().map(|operation| receipt::kept(&writer.store, &all, operation)).transpose()?.flatten() {
-                compaction.finish(&writer, now)?;
-                return Ok::<_, Refusal>(IssueAdd::Replay { answer, id });
+            let (all, compaction) = writer.changes()?;
+            if let Some(answer) = operation.as_deref().map(|operation| receipt::kept_answer(&writer.store, &all, operation)).transpose()?.flatten() {
+                compaction.finish(&writer)?;
+                return Ok::<_, Refusal>(IssueAdd::Replay(answer));
             }
             writer.admit(&owner)?;
             writer.refuse_issue(&all, &issue.source_key, issue.source["id"].as_str(), &owner, None)?;
@@ -444,17 +447,16 @@ impl Writer {
                 _ => "",
             };
             let answer = json!({"text":format!("Added {reference} \"{title}\" ({seen_words} on GitHub) as {where_}{working_words}. Refer to it as {reference}. Its title and description are GitHub's, and it's Done once it's closed there{merged}.{ignored}"),"isError":false});
-            if let Some(operation) = operation {
-                row["toolReplies"] = json!({operation:answer});
-            }
+            keep_reply(&mut row, operation.clone(), &answer);
             let item = Item::read(&owner, &row).expect("new GitHub queue item");
             row["mentionIndex"] = json!(Index::rebuild(&writer.refs.mentions, &item, &all, None));
-            let mut document = writer.read_owner(&owner, now)?;
-            document.items.push(row);
             published.commit();
-            document.save(&writer.store).map_err(storage_refusal)?;
-            compaction.finish(&writer, now)?;
-            Ok::<_, Refusal>(IssueAdd::New { answer, id })
+            let mut changes = replace::Changes::default();
+            changes.put(&owner, row);
+            writer.store.change(|| {
+                writer.save(changes, compaction)?;
+                Ok::<_, Refusal>(IssueAdd::New(writer.link_added(&id, &links, operation.as_deref(), answer)?))
+            })
         }).await.map_err(internal)??;
         Ok(added.finished())
     }
@@ -549,20 +551,20 @@ impl Writer {
 }
 
 enum IssueAdd {
-    New { answer: Value, id: String },
-    Replay { answer: Value, id: String },
+    New(Value),
+    Replay(Value),
 }
 
 impl IssueAdd {
-    fn finished(self) -> (Value, String) {
+    fn finished(self) -> Value {
         match self {
-            Self::New { answer, id } => {
+            Self::New(answer) => {
                 kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
                     feature: Some(kuvo_telemetry::catalog::Feature::WorkQueueAdded),
                 });
-                (answer, id)
+                answer
             }
-            Self::Replay { answer, id } => (answer, id),
+            Self::Replay(answer) => answer,
         }
     }
 }
@@ -805,14 +807,14 @@ mod tests {
         };
         let answer = json!({"text":"Added gh:o/r#1 \"Title\" (open on GitHub) as Todo.","isError":false});
         assert_eq!(
-            IssueAdd::Replay { answer: answer.clone(), id: "wqi_one".into() }.finished(),
-            (answer.clone(), "wqi_one".to_owned())
+            IssueAdd::Replay(answer.clone()).finished(),
+            answer.clone()
         );
         analytics.flush().await;
         assert_eq!(added(), 0);
         assert_eq!(
-            IssueAdd::New { answer: answer.clone(), id: "wqi_two".into() }.finished(),
-            (answer, "wqi_two".to_owned())
+            IssueAdd::New(answer.clone()).finished(),
+            answer
         );
         analytics.flush().await;
         assert_eq!(added(), 1);

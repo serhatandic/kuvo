@@ -222,6 +222,21 @@ acknowledged base. With `line.setup-lists-revision`, an activity heartbeat confi
 that base with `setupListsAt`. Only an exact match renews it. Earlier delta readers
 still get an empty delta each minute, and whole-list readers still get full copies.
 
+A box that just started doesn't know what the others kept. With `line.setup-lists-check` it asks
+instead of sending everything: `setupListsCheck` has a digest of each section in `parts`, and in
+`rows` one for each group of sessions (a session's group is the first four bytes of its ID's
+SHA-256, big-endian, modulo the number of groups). The answer `setupListsHas` names the revision
+kept (`base`), the `parts` and `groups` that differ, and each session kept in those groups with its
+digest. Nothing different: `base` is the acknowledged revision. Otherwise a `setupListsDelta` on
+`base` follows. A box that kept nothing, or too much of whose copy differs, answers
+`setupListsAck: 0` and gets a full copy, as does one that doesn't answer within a minute.
+
+`agents` is what a box announces of itself. With `line.agents-delta`, a change to it goes as
+`agentsDelta`: `base`, `at`, and `delta` in the form of `line.copy-deltas`, over the announcement's
+compact JSON without its `at`. The minute's heartbeat has its revision in `agentsAt`. A box without
+that revision asks for it whole with `ask: "agentsFull"`, naming the one it has in `agentsHas`.
+Others get the whole announcement at each change, and every ten minutes.
+
 With `line.activity-revisions`, the minute heartbeat can also confirm unchanged activity
 (`activity.same`), archives (`archiveAt`), notices (`noticeAt`) and merged bell decisions
 (`noticeMarksAt`). A receiver missing a revision asks for copies. The same heartbeat can
@@ -343,6 +358,12 @@ every older one. The inventory is in [stored formats](../docs/architecture/store
 - Peer mail keeps the Noise prologue. The JSON inside carries `formatVersion: 1`; with none, it's
   the original body, same shape. A box drops mail of a version it doesn't know before dispatch,
   without acknowledging it, and logs it.
+- To a peer with `line.mail-bytes`, an envelope with base64 texts of 512 characters or more may carry
+  them as bytes: a zero byte, the length of the JSON (4 bytes, big endian), the JSON
+  `{mail, bytes: [[pointer, alphabet, length], …]}` and the bytes, one after the other. `mail` is
+  the envelope with those texts empty, `pointer` a JSON pointer into it, `alphabet` 0 for base64
+  and 1 for base64url without padding. Read back it's the same envelope to the letter, and what
+  fits is measured without it.
 - Routes: the desktop sends `x-kuvo-route-version: 1`, and replies say `routeVersion`. A request
   with no version gets the original shapes. A request for an unknown version gets
   `400 {code: "unsupportedFormatVersion"}`, and an unknown stored format found before the reply
@@ -408,7 +429,10 @@ One **main computer** (`primary`) signs who is in the setup, and every other com
 goes down on any box. The setup's id is `set_` followed by 16 random bytes. The first box you set up
 on its own makes epoch 1. See [membership](../docs/architecture/membership-lifecycle.md).
 
-- **Lease.** The main holds a 60-second relay lease (`POST /setup-lease`) and renews it every 10 s.
+- **Lease.** The main holds a 60-second relay lease (`POST /setup-lease`) and renews it every 40 s.
+  It tells each member that's there (`lease-changed`), which then needn't read the lease itself: a
+  member reads it as it connects, when it hears of another grant, and once the main has said nothing
+  for the length of a lease. The main's word never lets a member claim or lead.
   When the lease expires, an always-on enrolled computer may claim it at once; others wait one more
   minute. The new holder signs the next epoch's certificate from the accepted snapshot. A transfer
   starts when the previous lease expires, which fences the old holder out. Without a fresh lease,
@@ -579,6 +603,11 @@ delivered once.
   newer snapshot from a current peer, and stamps each row with its computer, reach and actions.
   Its `bots` give each bot's state now, counting that bot's sessions on every computer, and are
   mailed again when it changes, whether or not a conversation is open. Live reads of another computer's conversation (`sessionFollow`) are leased, for reads only.
+  Between two with `line.peer-conversation.together`, `open.together` leaves each follow's own `keep`
+  and `beat` out: every 30 seconds one `sessionFollows` with `keep` (the IDs followed there) is
+  answered with `serves` (each ID and how many of its parts have gone, null for one that's over). A
+  follower with fewer parts, or that gets no answer to two, opens again; the owner ends what nobody
+  kept for 75 seconds.
 - **Agents mail** (`agents`: `at`, `list`, `features`, `setup`, `computer`, `owns`, `moved`, `zone`)
   goes out on each change and every ten minutes. It carries the box's bots and its 40 latest
   sessions. `owns` holds 6-character hash prefixes of up to 5,000 record ids: that's how any
@@ -2083,8 +2112,15 @@ What a client must know that the routes don't say.
   numbers already counted here; `pendingComputers` names the parts still awaited. `settling` says newer
   numbers of this computer's own are being counted, and `madeAt` when the ones given were, if that
   count was whole. `behindComputers` names others whose latest may be
-  missing: `away` (out of reach), `older` (its version doesn't send usage) or silent for an hour, with `at`, when all of theirs last came, where
-  known. `unpriced` and `partial` on totals and rows count calls with no known price, and calls whose
+  missing: `away` (out of reach), `cutOff` (this computer reaches none of them), `older` (its version doesn't send usage) or silent, with `at`, when all of theirs last came, where
+  known, and `computerNotes` says the same in words, a line each, for the page to show. Between two boxes with
+  `line.usage-on-demand` usage isn't sent unasked: looking at Insights (this route, `plan_limits` with what was used)
+  asks the others, every 15 seconds while it's looked at, and otherwise each is asked once a day.
+  `updatingComputers` (`id`, `name`, `at`) are those whose latest is on its way: ask again shortly,
+  and show the numbers as being updated. After 30 seconds without an answer they're in `behindComputers`. For 30 seconds after this computer starts,
+  connects or loses its connection nobody is said to be behind but for its version. `insights/overview`, `sessions` and `detail` have both too. A `pull`
+  for the accounts' hours too (`GET …/kuvo/usage`) has `usage`: `{digest, fallbackRevision}` of the
+  copy kept. Other boxes are sent each change, and heartbeats, as before. `unpriced` and `partial` on totals and rows count calls with no known price, and calls whose
   agent doesn't give all their tokens. Peers sync
   usage records (`insights` mail), and each computer prices them with its own catalog. A `pull` with
   `packed: true` may be answered by a page whose `packed` replaces `records`: the same list, zlib

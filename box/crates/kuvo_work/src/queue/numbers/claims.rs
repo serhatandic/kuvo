@@ -39,34 +39,11 @@ pub(in crate::queue) fn runs(numbers: Vec<u64>) -> Vec<[u64; 2]> {
 
 impl Numbers {
     pub async fn used(&self) -> Result<Vec<[u64; 2]>, Error> {
-        let path = self.file.clone();
-        tokio::task::spawn_blocking(move || {
-            LEDGER
-                .read(&path)
-                .map(|record| ranges(record.as_ref().and_then(|record| record.fields.get("used"))))
-                .map_err(Error::from)
-        })
-        .await
-        .map_err(io::Error::other)?
+        self.ledger(|ledger| ranges(ledger.get("used"))).await
     }
 
     pub(crate) async fn asking_claims(&self) -> Result<Vec<[u64; 2]>, Error> {
-        let path = self.file.clone();
-        tokio::task::spawn_blocking(move || {
-            LEDGER
-                .read(&path)
-                .map(|record| {
-                    ranges(
-                        record
-                            .as_ref()
-                            .and_then(|record| record.fields.get("asking"))
-                            .and_then(|ask| ask.get("claims")),
-                    )
-                })
-                .map_err(Error::from)
-        })
-        .await
-        .map_err(io::Error::other)?
+        self.ledger(|ledger| ranges(ledger.get("asking").and_then(|ask| ask.get("claims")))).await
     }
 
     pub async fn claim(

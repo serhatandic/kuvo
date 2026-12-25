@@ -1,0 +1,510 @@
+//! Two computers' lists over one relay that can lose a message, a connection or a whole computer:
+//! whatever happens, each ends up with what the other has, and what didn't change isn't sent again.
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex, atomic::{AtomicI64, Ordering}},
+    time::Duration,
+};
+
+use futures_util::{SinkExt, StreamExt, stream::SplitSink};
+use kuvo_peers::{
+    directory::{Member, Roster},
+    lists::Local,
+    session::ComputerKind,
+    setup_lists::ResidentPeers,
+};
+use kuvo_wire::{frames, keys::{Address, Host, address_of}, mail::Envelope};
+use serde_json::{Value, json};
+use tokio::net::TcpStream;
+use tokio_tungstenite::{WebSocketStream, tungstenite::Message as Ws};
+
+#[path = "support/relay.rs"]
+mod support;
+use support::{PEER_KEY, RUST_KEY, TestRelay, public};
+
+const KEYS: [[u8; 32]; 2] = [RUST_KEY, PEER_KEY];
+const SECRETS: [[u8; 32]; 2] = [[21; 32], [22; 32]];
+const NAMES: [&str; 2] = ["Studio", "Lab"];
+type Sink = SplitSink<WebSocketStream<TcpStream>, Ws>;
+type Lose = Box<dyn FnMut(usize, &Envelope) -> bool + Send>;
+
+struct Sent {
+    from: usize,
+    mail: Envelope,
+    bytes: usize,
+}
+
+struct Link {
+    sinks: [tokio::sync::Mutex<Option<Sink>>; 2],
+    sent: Mutex<Vec<Sent>>,
+    lose: Mutex<Lose>,
+}
+
+struct Two {
+    homes: [tempfile::TempDir; 2],
+    residents: [Option<ResidentPeers>; 2],
+    links: [Option<tokio::task::JoinHandle<()>>; 2],
+    link: Arc<Link>,
+    clock: Arc<AtomicI64>,
+}
+
+fn address(side: usize) -> Address {
+    address_of(&SECRETS[side])
+}
+
+impl Two {
+    async fn start() -> Self {
+        let mut two = Self {
+            homes: [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()],
+            residents: [None, None],
+            links: [None, None],
+            link: Arc::new(Link { sinks: Default::default(), sent: Mutex::default(), lose: Mutex::new(Box::new(|_, _| false)) }),
+            clock: Arc::new(AtomicI64::new(1_000_000)),
+        };
+        two.starts(0).await;
+        two.starts(1).await;
+        two
+    }
+
+    async fn starts(&mut self, side: usize) {
+        let other = 1 - side;
+        let (relay, wire, _) = TestRelay::welcome(|config| {
+            config.secret = SECRETS[side];
+            config.key = KEYS[side];
+            config.grants = HashMap::new();
+            config.peers = vec![Host { key: public(KEYS[other]), address: address(other) }];
+        }).await;
+        let (sink, mut stream) = wire.0.split();
+        *self.link.sinks[side].lock().await = Some(sink);
+        let link = self.link.clone();
+        self.links[side] = Some(tokio::spawn(async move {
+            while let Some(Ok(message)) = stream.next().await {
+                let Ws::Binary(bytes) = message else { continue };
+                if bytes[0] == 0 {
+                    say(&link, side, vec![0]).await;
+                    continue;
+                }
+                if bytes[1..17] == address(side) {
+                    say(&link, side, bytes.to_vec()).await;
+                    continue;
+                }
+                assert_eq!(bytes[1..17], address(other));
+                let (_, _, body) = frames::read_frame(&bytes[17..]).unwrap();
+                let mail = Envelope::open(body, &KEYS[other], &public(KEYS[side])).unwrap();
+                let lost = (link.lose.lock().unwrap())(side, &mail);
+                link.sent.lock().unwrap().push(Sent { from: side, mail, bytes: bytes.len() });
+                if !lost && !say(&link, other, [&[2][..], &address(side), &bytes[17..]].concat()).await {
+                    say(&link, side, [&[3][..], &address(other)].concat()).await;
+                }
+            }
+        }));
+        let clock = self.clock.clone();
+        let member = |side: usize| Member {
+            id: None, key: public(KEYS[side]), address: Some(address(side)), name: NAMES[side].into(), kind: ComputerKind::Machine,
+        };
+        self.residents[side] = Some(ResidentPeers::start(self.homes[side].path(), Roster {
+            here: Some(public(KEYS[side])), main: Some(public(KEYS[0])), name: NAMES[side].into(), members: vec![member(other)],
+        }, Some(relay), None, Arc::new(move || clock.load(Ordering::SeqCst))).await.unwrap());
+    }
+
+    async fn stops(&mut self, side: usize) {
+        self.residents[side] = None;
+        self.link.sinks[side].lock().await.take();
+        self.links[side].take().unwrap().abort();
+        self.passes(5_000);
+    }
+
+    fn at(&self, side: usize) -> &ResidentPeers {
+        self.residents[side].as_ref().unwrap()
+    }
+
+    fn lose(&self, lose: impl FnMut(usize, &Envelope) -> bool + Send + 'static) {
+        *self.link.lose.lock().unwrap() = Box::new(lose);
+    }
+
+    /// Until nothing is said for a moment. What was: by whom, about what, and how large.
+    async fn settled(&self) -> Vec<(usize, String, usize)> {
+        let mut before = usize::MAX;
+        loop {
+            let now = self.link.sent.lock().unwrap().len();
+            if now == before {
+                break;
+            }
+            before = now;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        self.link.sent.lock().unwrap().drain(..).flat_map(|sent| {
+            let bytes = sent.bytes;
+            sent.mail.0.keys().filter(|key| *key != "at").map(|key| (sent.from, key.clone(), bytes)).collect::<Vec<_>>()
+        }).collect()
+    }
+
+    async fn minutes(&self, minutes: usize) -> Vec<(usize, String, usize)> {
+        let mut said = vec![];
+        for _ in 0..minutes {
+            for _ in 0..2 {
+                self.clock.fetch_add(30_000, Ordering::SeqCst);
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_secs(30)).await;
+                tokio::time::resume();
+                said.extend(self.settled().await);
+            }
+        }
+        said
+    }
+
+    fn passes(&self, ms: i64) {
+        self.clock.fetch_add(ms, Ordering::SeqCst);
+    }
+
+    /// Whether the other computer has all this one last told, its sessions and its announcement.
+    fn has(&self, side: usize, local: &Local) -> Result<(), String> {
+        let told = local.publication().unwrap();
+        let view = self.at(1 - side).reader().view();
+        let has = view.peer_sessions(&public(KEYS[side])).map(<[_]>::to_vec).unwrap_or_default();
+        if has != told.sessions {
+            return Err(format!("{} has {} of {} sessions", NAMES[1 - side], has.iter().filter(|row| told.sessions.contains(row)).count(), told.sessions.len()));
+        }
+        let said = view.announcement(&kuvo_wire::keys::encode(&public(KEYS[side]))).ok_or("no announcement")?;
+        let mut newest: Vec<_> = told.sessions.iter().map(|row| (row.facts.updated.as_i64().unwrap(), row.facts.title.clone())).collect();
+        newest.sort_by_key(|row| std::cmp::Reverse(row.0));
+        let first = json!(said.list.first());
+        if first["name"] != json!(newest[0].1) {
+            return Err(format!("it announces {first}, not {:?}", newest[0]));
+        }
+        Ok(())
+    }
+
+    fn whole_lists(&self, side: usize) -> PathBuf {
+        self.homes[side].path().join("run/peers")
+    }
+}
+
+async fn say(link: &Link, side: usize, bytes: Vec<u8>) -> bool {
+    match link.sinks[side].lock().await.as_mut() {
+        Some(sink) => sink.send(Ws::Binary(bytes.into())).await.is_ok(),
+        None => false,
+    }
+}
+
+fn session(n: usize, updated: usize, title: &str) -> Value {
+    json!({"facts":{"kind":"project","directory":format!("/work/{}", n % 7),"created":1,"updated":updated,"title":title},"place":"bridge"})
+}
+
+/// 300 sessions of `name`, each change on top.
+fn lists(name: &str, seq: usize, changes: &[(usize, Option<&str>)]) -> Local {
+    let mut sessions: serde_json::Map<String, Value> = (0..300)
+        .map(|n| (format!("ses_{name}{n:04}"), session(n, n + 1, &format!("Conversation {n} about the release"))))
+        .collect();
+    for (at, (n, title)) in changes.iter().enumerate() {
+        let id = format!("ses_{name}{n:04}");
+        match title {
+            Some(title) => { sessions.insert(id, session(*n, 1_000 + at, title)); }
+            None => { sessions.shift_remove(&id); }
+        }
+    }
+    Local {
+        list: Some(serde_json::from_value(json!({"epoch":"e","seq":seq,"projects":{},"gone":{},"needsYou":[],"sessions":sessions})).unwrap()),
+        bots: Some(Default::default()),
+        ..Default::default()
+    }
+}
+
+fn kinds<'a>(said: &'a [(usize, String, usize)], from: usize, kind: &str) -> Vec<&'a (usize, String, usize)> {
+    said.iter().filter(|(by, about, _)| *by == from && about == kind).collect()
+}
+fn whole(said: &[(usize, String, usize)]) -> usize {
+    said.iter().filter(|(_, about, _)| about == "setupLists" || about == "agents").count()
+}
+
+async fn both() -> (Two, Local, Local) {
+    let two = Two::start().await;
+    let (studio, lab) = (lists("studio", 1, &[]), lists("lab", 1, &[]));
+    two.at(0).local(studio.clone()).await;
+    two.at(1).local(lab.clone()).await;
+    two.settled().await;
+    // (The first round can precede the other's announcement.)
+    two.minutes(1).await;
+    two.has(0, &studio).unwrap();
+    two.has(1, &lab).unwrap();
+    (two, studio, lab)
+}
+
+#[tokio::test]
+async fn a_restart_sends_only_what_changed_meanwhile() {
+    let (mut two, studio, lab) = both().await;
+    // Nothing changed: neither the main's lists nor its announcement's sessions go again.
+    two.stops(0).await;
+    two.starts(0).await;
+    two.at(0).local(studio.clone()).await;
+    let said = two.settled().await;
+    two.has(0, &studio).unwrap();
+    two.has(1, &lab).unwrap();
+    assert_eq!(kinds(&said, 0, "setupLists").len() + kinds(&said, 0, "setupListsDelta").len(), 0, "{said:?}");
+    assert!(!kinds(&said, 0, "setupListsCheck").is_empty(), "{said:?}");
+
+    // While it was off: one renamed, one new, one gone.
+    two.stops(0).await;
+    let studio = lists("studio", 2, &[(5, Some("Renamed while it was off")), (17, None), (900, Some("Begun while it was off"))]);
+    two.starts(0).await;
+    two.at(0).local(studio.clone()).await;
+    let said = two.settled().await;
+    two.has(0, &studio).unwrap();
+    assert!(kinds(&said, 0, "setupLists").is_empty(), "{said:?}");
+    let lists: usize = said.iter().filter(|(_, about, _)| about.starts_with("setupLists")).map(|(.., bytes)| bytes).sum();
+    assert!(lists < 12_000, "{lists} bytes for three changes: {said:?}");
+
+    // The other one starts again: it kept what it had.
+    two.stops(1).await;
+    two.starts(1).await;
+    two.at(1).local(lab.clone()).await;
+    let said = two.settled().await;
+    two.has(0, &studio).unwrap();
+    two.has(1, &lab).unwrap();
+    assert!(!said.iter().any(|(_, about, _)| about == "setupLists"), "{said:?}");
+
+    // Both at once, with nothing kept of the main's on the other side: that comes whole.
+    two.stops(0).await;
+    two.stops(1).await;
+    std::fs::remove_dir_all(two.whole_lists(1)).unwrap();
+    two.starts(0).await;
+    two.starts(1).await;
+    two.at(0).local(studio.clone()).await;
+    two.at(1).local(lab.clone()).await;
+    two.settled().await;
+    two.minutes(2).await;
+    two.has(0, &studio).unwrap();
+    two.has(1, &lab).unwrap();
+}
+
+#[tokio::test]
+async fn a_lost_change_is_made_good_within_minutes_and_a_quiet_hour_sends_nothing_whole() {
+    let (two, _, lab) = both().await;
+    let quiet = two.minutes(25).await;
+    assert_eq!(whole(&quiet), 0, "{quiet:?}");
+    // Each says one thing a minute.
+    let messages = quiet.iter().filter(|(by, about, _)| *by == 0 && about == "activity").count();
+    assert!((24..=26).contains(&messages), "{messages}");
+
+    // A change costs what changed.
+    let studio = lists("studio", 2, &[(5, Some("At work"))]);
+    two.at(0).local(studio.clone()).await;
+    let said = two.settled().await;
+    two.has(0, &studio).unwrap();
+    assert_eq!(whole(&said), 0, "{said:?}");
+    let bytes: usize = kinds(&said, 0, "agentsDelta").iter().map(|(.., bytes)| bytes).sum();
+    assert!(bytes > 0 && bytes < 4_000, "{said:?}");
+
+    for lost in [&["setupListsDelta"][..], &["agentsDelta"], &["setupListsDelta", "agentsDelta"], &["setupListsAck"]] {
+        let title = format!("Lost: {lost:?}");
+        two.lose(move |_, mail| lost.iter().any(|field| mail.0.contains_key(*field)));
+        let studio = lists("studio", 3, &[(5, Some(&title))]);
+        two.at(0).local(studio.clone()).await;
+        two.settled().await;
+        two.lose(|_, _| false);
+        two.minutes(3).await;
+        two.has(0, &studio).unwrap_or_else(|error| panic!("{lost:?}: {error}"));
+    }
+    two.has(1, &lab).unwrap();
+}
+
+#[tokio::test]
+async fn changes_on_both_at_once_and_during_the_check_after_a_restart_all_arrive() {
+    let (mut two, ..) = both().await;
+    for round in 0..4 {
+        let title = format!("Round {round}");
+        // The check is on its way, or its answer, or what it brought, as each changes again.
+        two.stops(0).await;
+        let lost = ["", "setupListsCheck", "setupListsHas", "setupListsDelta"][round];
+        two.lose(move |_, mail| !lost.is_empty() && mail.0.contains_key(lost));
+        two.starts(0).await;
+        two.at(0).local(lists("studio", 5, &[(round, Some(&title))])).await;
+        let studio = lists("studio", 6, &[(round, Some(&title)), (30 + round, Some("Changed again")), (60, None)]);
+        let lab = lists("lab", 6, &[(round, Some(&title)), (90, None)]);
+        tokio::join!(two.at(0).local(studio.clone()), two.at(1).local(lab.clone()));
+        two.settled().await;
+        two.lose(|_, _| false);
+        two.minutes(4).await;
+        two.has(0, &studio).unwrap_or_else(|error| panic!("{lost:?}: {error}"));
+        two.has(1, &lab).unwrap_or_else(|error| panic!("{lost:?}: {error}"));
+    }
+}
+
+#[tokio::test]
+async fn a_computer_back_after_hours_gets_what_changed() {
+    let (mut two, _, lab) = both().await;
+    two.stops(1).await;
+    let mut studio = None;
+    for n in 0..5 {
+        let title = format!("Changed while Lab was away, {n}");
+        let lists = lists("studio", 10 + n, &[(n, Some(&title))]);
+        two.at(0).local(lists.clone()).await;
+        studio = Some(lists);
+        two.minutes(1).await;
+    }
+    two.passes(5 * 3_600_000);
+    two.starts(1).await;
+    two.at(1).local(lab.clone()).await;
+    let mut said = two.settled().await;
+    said.extend(two.minutes(2).await);
+    two.has(0, studio.as_ref().unwrap()).unwrap();
+    two.has(1, &lab).unwrap();
+    assert!(!said.iter().any(|(_, about, _)| about == "setupLists"), "{said:?}");
+}
+
+/// A turn's events on one computer, and those of its conversation another follows.
+struct Followed {
+    says: tokio::sync::broadcast::Sender<Value>,
+    from: kuvo_server::Dispatcher,
+    _owner: kuvo_server::Dispatcher,
+    _serves: Option<tokio::task::JoinHandle<()>>,
+}
+
+async fn followed(two: &Two) -> Followed {
+    use kuvo_peers::{devices::Devices, ownership::{Handle, SetupState}, session_follow};
+    let (says, _) = tokio::sync::broadcast::channel(4096);
+    let mut built = vec![];
+    let mut serves = None;
+    for side in [1, 0] {
+        let at = two.at(side);
+        let devices = Devices::load(two.homes[side].path(), NAMES[side].into(), ComputerKind::Machine).await.unwrap().devices;
+        let owners = Handle::new(at.reader(), at.relay_handle(), devices.clone(), SetupState::default);
+        let mut routes = kuvo_server::Registry::new();
+        let events = says.clone();
+        routes.register::<kuvo_protocol::routes::get_kuvo_agents_api_event::Spec, _, _>(kuvo_server::Access::Any, move |_| {
+            let connected = futures_util::stream::once(async { json!({"type":"server.connected","data":{}}) });
+            let events = futures_util::stream::unfold(events.subscribe(), |mut events| async move { Some((events.recv().await.ok()?, events)) });
+            let body = connected.chain(events).map(|event| Ok(bytes::Bytes::from(format!("data: {event}\n\n"))));
+            async { Ok(kuvo_server::RouteReply::stream::<200>("text/event-stream", body)) }
+        });
+        let follows = session_follow::Follows::new(at.reader(), at.relay_handle(), at.reach_again());
+        kuvo_peers::routes::register(&mut routes, at.reader(), devices, follows, Default::default, None, None, None);
+        let dispatcher = routes.build(Default::default());
+        if side == 1 {
+            serves = session_follow::serve(at.reader(), at.relay_handle().unwrap(), dispatcher.downgrade(), owners);
+        }
+        built.push(dispatcher);
+    }
+    Followed { says, from: built.pop().unwrap(), _owner: built.pop().unwrap(), _serves: serves }
+}
+
+impl Followed {
+    /// The events of Lab's conversation `n` as Studio hears them, until the follow is over.
+    async fn follow(&self, n: usize) -> tokio::sync::mpsc::UnboundedReceiver<Value> {
+        use kuvo_server::{Caller, DispatchRequest, LocalOrigin, Transport};
+        let answer = self.from.dispatch(DispatchRequest {
+            method: http::Method::GET,
+            path: format!("kuvo/peer-session/{}/ses_lab{n:04}/events", kuvo_wire::keys::encode(&public(KEYS[1]))),
+            headers: Default::default(),
+            body: Default::default(),
+            caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+        }, Default::default()).await;
+        let status = answer.status;
+        let mut body = http_body_util::BodyStream::new(answer.body);
+        assert_eq!(status, http::StatusCode::OK, "{:?}", body.next().await);
+        let (heard, hears) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(Ok(frame)) = body.next().await {
+                for event in String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap().lines().filter_map(|line| line.strip_prefix("data: ")) {
+                    let _ = heard.send(serde_json::from_str(event).unwrap());
+                }
+            }
+        });
+        hears
+    }
+
+    fn says(&self, n: usize, kind: &str, delta: &str) {
+        self.says.send(json!({"type":kind,"data":{"sessionID":format!("ses_lab{n:04}"),"delta":delta}})).unwrap();
+    }
+}
+
+async fn hears(events: &mut tokio::sync::mpsc::UnboundedReceiver<Value>) -> Option<Value> {
+    tokio::time::timeout(Duration::from_secs(5), events.recv()).await.expect("nothing came")
+}
+
+#[tokio::test]
+async fn an_agents_words_reach_another_computer_twice_a_second_each_in_its_place() {
+    let (two, _, _) = both().await;
+    let followed = followed(&two).await;
+    let mut events = followed.follow(1).await;
+    assert_eq!(hears(&mut events).await.unwrap()["type"], "server.connected");
+    two.settled().await;
+    let mut said = String::new();
+    for n in 0..100 {
+        let word = format!("word {n} ");
+        followed.says(1, "session.text.delta", &word);
+        said += &word;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // What isn't words goes at once, after the words before it.
+    followed.says(1, "session.step.ended", "");
+    let mut heard = String::new();
+    loop {
+        let event = hears(&mut events).await.unwrap();
+        match event["type"].as_str().unwrap() {
+            "session.text.delta" => heard += event["data"]["delta"].as_str().unwrap(),
+            "session.step.ended" => break,
+            _ => {}
+        }
+    }
+    assert_eq!(heard, said);
+    let mails = two.settled().await;
+    let parts = kinds(&mails, 1, "sessionFollow").len();
+    assert!((4..=8).contains(&parts), "{parts} for two seconds of words");
+}
+
+#[tokio::test]
+async fn all_thats_followed_on_a_computer_is_kept_with_one_message_and_a_lost_one_shows() {
+    let (two, _, _) = both().await;
+    let followed = followed(&two).await;
+    let mut one = followed.follow(1).await;
+    let mut other = followed.follow(2).await;
+    for events in [&mut one, &mut other] {
+        assert_eq!(hears(events).await.unwrap()["type"], "server.connected");
+    }
+    two.settled().await;
+    let quiet = two.minutes(5).await;
+    assert_eq!(kinds(&quiet, 0, "sessionFollows").len(), 10, "{quiet:?}");
+    assert_eq!(kinds(&quiet, 1, "sessionFollows").len(), 10);
+    assert!(!quiet.iter().any(|(_, about, _)| about == "sessionFollow"), "{quiet:?}");
+    for events in [&mut one, &mut other] {
+        for _ in 0..10 {
+            assert_eq!(hears(events).await.expect("still followed")["type"], "server.heartbeat");
+        }
+    }
+
+    // A word is lost: it says so within half a minute, and what's opened again misses nothing more.
+    let mut lost = false;
+    two.lose(move |from, mail| from == 1 && mail.0.contains_key("sessionFollow") && !std::mem::replace(&mut lost, true));
+    followed.says(1, "session.text.delta", "lost");
+    two.settled().await;
+    two.minutes(1).await;
+    assert_eq!(hears(&mut one).await, None);
+    followed.says(2, "session.text.delta", "still here");
+    loop {
+        let event = hears(&mut other).await.expect("the other goes on");
+        if event["type"] == "session.text.delta" { break; }
+    }
+    let mut again = followed.follow(1).await;
+    assert_eq!(hears(&mut again).await.unwrap()["type"], "server.connected");
+
+    // Closed here, it isn't kept there; with nothing followed nothing is said.
+    drop((again, other));
+    drop(followed);
+    two.settled().await;
+    let after = two.minutes(3).await;
+    assert!(kinds(&after, 0, "sessionFollows").len() <= 6, "{after:?}");
+}
+
+#[tokio::test]
+async fn a_follow_ends_when_its_computer_stops_answering() {
+    let (two, _, _) = both().await;
+    let followed = followed(&two).await;
+    let mut events = followed.follow(1).await;
+    assert_eq!(hears(&mut events).await.unwrap()["type"], "server.connected");
+    // Its connection stands and nothing comes: as from a computer that hangs.
+    two.lose(|from, _| from == 1);
+    two.minutes(2).await;
+    assert_eq!(hears(&mut events).await, None);
+}

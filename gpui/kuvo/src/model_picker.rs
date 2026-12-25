@@ -2082,6 +2082,8 @@ impl Render for ModelPicker {
         let rows = if self.notice.is_some() { 0 } else { self.rows.len() };
         let signed_out = self.signed_out_line(cx);
         let ahead = self.ahead().min(rows);
+        // (Those over the list are among the rows the picker is tall for.)
+        let list_height = list_height - scaled(px(ahead as f32 * ROW));
         let over = (ahead > 0).then(|| div().flex().flex_col().px(popover::CARD_INSET).pt(popover::CARD_INSET).children(self.rows_in(0..ahead, cx)));
         let list = if rows == 0 && signed_out.is_some() {
             // (Its line says it: nothing more where the models would be.)

@@ -463,6 +463,7 @@ impl SetupHandle {
 
 struct SetupLink {
     sender: relay::Sender,
+    relay: relay::RelayHandle,
     events: broadcast::Receiver<Arc<relay::RelayEvent>>,
 }
 
@@ -726,6 +727,10 @@ struct Owner {
     /// main refused as out of date is sent again only once that copy has changed.
     primary_report_base: Option<String>,
     primary_bot_dirty: bool,
+    /// When a removal is next told, either way, and how often it has been since anything was heard.
+    next_unlink: Instant,
+    unlink_tries: u32,
+    unlink_back: Option<Instant>,
 }
 
 impl Owner {

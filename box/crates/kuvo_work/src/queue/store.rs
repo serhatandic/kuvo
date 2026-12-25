@@ -1,20 +1,20 @@
-use super::{copies::files::{Folder, Pending}, memory, migration, status};
+use super::{saved::{Place, Saved}, status};
 use kuvo_store::{
-    files,
-    format::{self, Fields, ObjectFormat},
+    format::{self, Fields},
+    locks::{LINE_LIMIT, Turn},
+    sqlite,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
+    time::Duration,
 };
 use thiserror::Error;
 
-pub(super) const QUEUE: ObjectFormat = ObjectFormat::additive("Work Queue owner file");
-pub(super) const LABELS: ObjectFormat = ObjectFormat::additive("Work Queue labels");
 pub(super) const COLORS: [&str; 10] = [
     "coral", "orange", "amber", "lime", "mint", "sky", "indigo", "violet", "pink", "graphite",
 ];
@@ -25,88 +25,60 @@ pub(super) enum Error {
     Format(#[from] format::Error),
     #[error(transparent)]
     Io(#[from] io::Error),
-    #[error("{0}")]
-    Migration(String),
-    #[error("The Work Queue is still updating its copy. Try again in a moment.")]
-    Transition,
+    #[error("The Work Queue can't be read or saved: {0}")]
+    Database(sqlite::Error),
     #[error("The Work Queue is still starting.")]
     Starting,
     #[error("The Work Queue is busy. Try again in a moment.")]
     Busy,
 }
 
-#[cfg(test)]
-pub(super) fn exclusive(
-    path: &Path,
-    wait: std::time::Duration,
-) -> io::Result<kuvo_store::locks::OwnedLock> {
-    kuvo_store::locks::OwnedLock::acquire(path, wait).map_err(|error| {
-        if error.kind() == io::ErrorKind::WouldBlock {
-            return io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "Kuvo Code is updating its link. Try again in a moment.",
-            );
+impl From<sqlite::Error> for Error {
+    fn from(error: sqlite::Error) -> Self {
+        match error {
+            sqlite::Error::Format(error) => Self::Format(error),
+            sqlite::Error::ReadLease(error) => Self::Io(error),
+            error if error.busy() => Self::Busy,
+            error => Self::Database(error),
         }
-        error
-    })
+    }
 }
 
-/// The queue's writer lock (`.lock`), held while its files are changed. One held a second or more
-/// is logged with what held it, for how long and how many queue files it read meanwhile.
+/// The turn of one that changes the queue: from the items it's planned from to the change saved.
+/// One held a second or more is logged with what held it and for how long.
 #[must_use]
 pub(crate) struct QueueLock {
-    file: Option<kuvo_store::locks::LineLock>,
-    root: PathBuf,
-    hold: u64,
+    turn: Option<Turn>,
     since: std::time::Instant,
     by: &'static std::panic::Location<'static>,
-    reads: u64,
 }
 
 impl QueueLock {
+    #[cfg(test)]
     #[track_caller]
-    pub(super) fn take(root: &Path, wait: std::time::Duration) -> io::Result<Self> {
-        Self::take_by(root, wait, std::panic::Location::caller())
+    pub(super) fn take(root: &Path) -> io::Result<Self> {
+        Self::take_by(root, true, std::panic::Location::caller())
     }
 
-    pub(super) fn take_by(root: &Path, wait: std::time::Duration, by: &'static std::panic::Location<'static>) -> io::Result<Self> {
-        memory::catch_up(root);
-        let file = kuvo_store::locks::LineLock::acquire(&root.join(".lock"), wait).map_err(|error| {
-            if error.kind() == io::ErrorKind::WouldBlock {
-                return io::Error::new(io::ErrorKind::WouldBlock, "Kuvo Code is updating its link. Try again in a moment.");
-            }
-            error
-        })?;
-        let hold = memory::hold(root);
-        Ok(Self {
-            file: Some(file),
-            root: root.to_owned(),
-            hold,
-            since: std::time::Instant::now(),
-            by,
-            reads: reads(),
-        })
+    /// Waits behind the ones that asked before it. Without `waits`: only if no one has it.
+    pub(super) fn take_by(root: &Path, waits: bool, by: &'static std::panic::Location<'static>) -> io::Result<Self> {
+        let turn = Turn::take(&root.join(".turn"), if waits { LINE_LIMIT } else { Duration::ZERO })?;
+        Ok(Self { turn: Some(turn), since: std::time::Instant::now(), by })
     }
 }
 
 impl Drop for QueueLock {
     fn drop(&mut self) {
-        let notify = memory::release(&self.root, self.hold);
         let held = self.since.elapsed();
-        let files_read = reads().saturating_sub(self.reads);
-        drop(self.file.take());
-        if notify {
-            notify_readers();
-        }
+        drop(self.turn.take());
         if held >= *LONG_HOLD {
             eprintln!(
-                "{} Work Queue: held for {:.3} s by {}:{} ({} queue files read meanwhile).",
+                "{} Work Queue: held for {:.3} s by {}:{}.",
                 // Round the full timestamp (not truncated milliseconds) for the diagnostic log.
                 jiff::Timestamp::now().round(jiff::Unit::Millisecond).unwrap_or_else(|_| jiff::Timestamp::now()),
                 held.as_secs_f64(),
                 self.by.file(),
                 self.by.line(),
-                files_read,
             );
         }
     }
@@ -114,35 +86,19 @@ impl Drop for QueueLock {
 
 /// How long a hold is before it's logged: a second (every hold, with `KUVO_TEST_QUEUE_HOLDS` set,
 /// for a test that measures them).
-static LONG_HOLD: std::sync::LazyLock<std::time::Duration> = std::sync::LazyLock::new(|| {
+static LONG_HOLD: std::sync::LazyLock<Duration> = std::sync::LazyLock::new(|| {
     if std::env::var_os("KUVO_TEST_QUEUE_HOLDS").is_some() {
-        std::time::Duration::ZERO
+        Duration::ZERO
     } else {
-        std::time::Duration::from_secs(1)
+        Duration::from_secs(1)
     }
 });
-
-/// Queue files (owner headers and items) this program read from disk.
-static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-pub(super) fn reads() -> u64 {
-    READS.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// A queue file is read from disk.
-pub(super) fn read_one() {
-    READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-}
 
 #[derive(Clone)]
 pub(super) struct Store {
     pub root: PathBuf,
+    pub(super) saved: Arc<Saved>,
     startup: tokio::sync::watch::Sender<Startup>,
-    /// A read crossing an authority rename must not mix the two snapshots.
-    transition_epoch: Arc<std::sync::atomic::AtomicU64>,
-    /// The pending transition's journal as last read, with the journals written or taken away in
-    /// this process and its file's stamp then (`stable_read`).
-    journal: Arc<Mutex<Option<(u64, files::FileStamp, Arc<PendingRead>)>>>,
 }
 
 /// Ordinary readers may use a standalone Store immediately; the resident opens its store
@@ -155,77 +111,10 @@ enum Startup {
     Unsupported { family: String, found: String, current: u32 },
 }
 
-/// A pending journal as reads take it: what it makes of the queue, and each folder's items read
-/// under it, once. (Nothing else writes the files it leaves alone while it's pending: every queue
-/// writer holds the queue's lock and finishes a pending journal before it writes.)
-pub(super) struct PendingRead {
-    pending: Pending,
-    own: std::sync::OnceLock<Items>,
-    copy: std::sync::OnceLock<Items>,
-}
-
-impl PendingRead {
-    /// A folder's items under this journal, read the first time they're asked for.
-    fn folder(
-        once: &std::sync::OnceLock<Items>,
-        read: impl FnOnce() -> Result<Items, Error>,
-    ) -> Result<Items, Error> {
-        if let Some(items) = once.get() {
-            return Ok(items.clone());
-        }
-        let items = read()?;
-        Ok(once.get_or_init(|| items).clone())
-    }
-}
-
-/// Readers briefly sample the journal on either side of a read. Only a
-/// retry holds the turn throughout, to guarantee progress even when
-/// transitions follow one another without a gap.
-static JOURNAL_TURN: std::sync::RwLock<()> = std::sync::RwLock::new(());
-
-/// The journals written or taken away in this process: with a journal's file stamp, which
-/// journal a read took (a stamp alone can repeat, in an inode just freed within one clock tick).
-static JOURNALS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Held while a transition's journal is written or taken away.
-pub(super) fn journal_turn() -> std::sync::RwLockWriteGuard<'static, ()> {
-    let turn = JOURNAL_TURN.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-    JOURNALS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-    turn
-}
-
-/// A transition's journal, for a read.
-enum Journal {
-    /// None pending.
-    Clear,
-    /// One pending, and what it makes of the queue (which journal, to see it's still the one).
-    Pending((u64, files::FileStamp), Arc<PendingRead>),
-    /// One being replaced, or that can't be read: wait for it.
-    Unsettled,
-}
-
-pub(super) struct TransitionGuard<'a>(&'a std::sync::atomic::AtomicU64);
-impl Drop for TransitionGuard<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-    }
-}
-
-/// Counts what `WRITTEN` told of.
-static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 impl Store {
     pub fn new(home: &Path) -> Self {
-        Self::at(home.join("run").join("work-queue"))
-    }
-
-    pub fn at(root: PathBuf) -> Self {
-        Self {
-            root,
-            startup: tokio::sync::watch::channel(Startup::Ready).0,
-            transition_epoch: Arc::default(),
-            journal: Arc::default(),
-        }
+        let root = home.join("run").join("work-queue");
+        Self { saved: Saved::of(&root), root, startup: tokio::sync::watch::channel(Startup::Ready).0 }
     }
 
     pub(super) fn deferred(home: &Path) -> Self {
@@ -250,47 +139,23 @@ impl Store {
         self.check_ready()
     }
 
-    /// Read the authoritative rows before admitting queue handlers. A future item-file
-    /// format holds this service closed, not the other services on this computer.
+    /// Reads the queue before its handlers are admitted. One saved by a later version holds this
+    /// service closed, not the other services on this computer.
     pub(super) async fn load(&self, stopping: tokio_util::sync::CancellationToken) {
+        // (Kuvo that's just being replaced can still be saving its last change.)
         let loaded = loop {
+            let store = self.clone();
+            let loaded = tokio::task::spawn_blocking(move || store.open()).await;
             if stopping.is_cancelled() { return; }
-            let (store, cancel) = (self.clone(), stopping.clone());
-            let loaded = tokio::task::spawn_blocking(move || {
-                match migration::try_at_start(&store.root) {
-                    Err(error @ (Error::Busy | Error::Format(format::Error::Unsupported { .. }))) => return Err(error),
-                    Err(error) => eprintln!("Work Queue: its items couldn't be moved over to statuses yet ({error}): tried again on read."),
-                    Ok(()) => {}
-                }
-                if cancel.is_cancelled() { return Ok(()); }
-                store.stable_read(|pending| store.read_shared_items(pending))?;
-                // A member's copy is replaceable: an unreadable copy must not
-                // pin its queue closed after the main sends a valid one.
-                if !cancel.is_cancelled() {
-                    if let Err(error) = store.stable_read(|pending| store.read_copy_items(pending)) {
-                        eprintln!("Work Queue copy unavailable on startup: {error}");
-                    }
-                }
-                Ok(())
-            }).await;
-            if matches!(loaded, Ok(Err(Error::Busy))) {
-                tokio::select! {
-                    () = stopping.cancelled() => return,
-                    () = kuvo_os::timer_fires::sleep(kuvo_os::timer_fires::Timer::WorkQueueExchange, std::time::Duration::from_millis(250)) => {},
-                }
-                continue;
-            }
-            break loaded;
+            if !matches!(&loaded, Ok(Err(Error::Busy))) { break loaded; }
         };
-        if stopping.is_cancelled() { return; }
         let state = match loaded {
             Ok(Err(Error::Format(format::Error::Unsupported { family, found, current }))) => {
-                eprintln!("Work Queue unavailable on startup: {} format version {found} is unsupported", family);
+                eprintln!("Work Queue unavailable on startup: {family} format version {found} is unsupported");
                 Startup::Unsupported { family, found, current }
             }
             Ok(Err(error)) => {
-                // Unreadable owners are refused by each read and write, and can be
-                // repaired without a restart, as before.
+                // Each read and write is refused while it can't be read, and tries it again.
                 eprintln!("Work Queue unavailable on startup: {error}");
                 Startup::Ready
             }
@@ -303,110 +168,32 @@ impl Store {
         self.startup.send_replace(state);
     }
 
-    /// The items this computer keeps itself, as saved: on the main (or a computer alone), the whole
-    /// queue. What its writers change; everything else reads `items`. Shared with every reader
-    /// (`memory`), and made again only after a queue file changed.
+    /// The items this computer keeps itself: on the main (or a computer alone), the whole queue.
+    /// What its writers change; everything else reads `items`.
     pub(crate) fn shared_items(&self) -> Result<Items, Error> {
         self.check_ready()?;
-        self.migrate_for_read()?;
-        self.stable_read(|pending| self.read_shared_items(pending))
-    }
-
-    /// A publisher needs a completed edit. An in-flight journal can still
-    /// be unwound on a refused local write and must never be mailed.
-    pub(super) fn committed_items(&self) -> Result<Items, Error> {
-        self.check_ready()?;
-        // Readers can show the original rows after a failed migration.
-        // Writers must report that failure before planning or admitting an edit.
-        migration::migrate(&self.root)?;
-        self.stable_read(|pending| {
-            if pending.is_some() {
-                return Err(Error::Transition);
-            }
-            self.read_shared_items(None)
-        })
-    }
-
-    /// (Before a read, not during one: it may wait for the queue's lock.)
-    fn migrate_for_read(&self) -> Result<(), Error> {
-        match migration::migrate(&self.root) {
-            Err(error @ Error::Format(format::Error::Unsupported { .. })) => return Err(error),
-            Err(error) => eprintln!(
-                "Work Queue: its items couldn't be moved over to statuses yet ({error}): shown as they are, and tried again."
-            ),
-            Ok(()) => {}
-        }
-        Ok(())
-    }
-
-    fn read_shared_items(&self, pending: Option<&PendingRead>) -> Result<Items, Error> {
-        let view = pending.and_then(|read| Some((read, read.pending.own.as_ref()?)));
-        // COMPAT(2027-03-11): (A computer whose own items went to the main keeps their files where they were, set
-        // aside: read no more here, and found as they were by an older version.)
-        // (A main taking over reads its whole queue from the journal, its moved one included.)
-        // Goes when supported upgrades, restores and rollbacks no longer need the old records.
-        if !matches!(view, Some((_, Folder::Exactly(_)))) && super::items::moved_path(self).exists() {
-            return Ok(Arc::new(Vec::new()));
-        }
-        let queues = self.own_queues();
-        match view {
-            Some((read, view)) => PendingRead::folder(&read.own, || Self::pending_items(&queues, view, false)),
-            None => Ok(memory::view(&queues)?.all.clone()),
-        }
-    }
-
-    fn own_queues(&self) -> PathBuf {
-        self.root.join("queues")
+        Ok(self.view()?.items(&Place::Own))
     }
 
     /// The read copy of the main computer's items (`copies`), each marked `on_main`: none on the
     /// main itself, or where there's no main that keeps the queue.
     pub(crate) fn copy_items(&self) -> Result<Items, Error> {
         self.check_ready()?;
-        self.stable_read(|pending| self.read_copy_items(pending))
-    }
-
-    /// As committed, without the overlay of the member's own unmerged work.
-    /// The caller holds the writer lock and has recovered any journal.
-    pub(super) fn copy_view(&self) -> Result<memory::View, Error> {
-        memory::view(&super::copies::files::copy_queues(self))
-    }
-
-    fn read_copy_items(&self, read: Option<&PendingRead>) -> Result<Items, Error> {
-        let queues = super::copies::files::copy_queues(self);
-        let copy = match read.and_then(|read| Some((read, read.pending.copy.as_ref()?))) {
-            Some((read, view)) => PendingRead::folder(&read.copy, || Self::pending_items(&queues, view, true))?,
-            None => memory::view(&queues)?.all.clone(),
-        };
-        let pending = read.map(|read| &read.pending);
-        match std::fs::symlink_metadata(self.root.join("copy-merges")) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(copy),
-            Err(error) => return Err(error.into()),
-            Ok(_) => {}
-        }
-        // (What the journal leaves: its mark, and an earlier main's rows the main took out gone.)
-        let mark = match pending.and_then(|pending| pending.mark.clone()) {
-            Some(mark) => mark,
-            None => super::copies::files::checked_mark(self)?,
-        };
-        let Some(mark) = mark else { return Ok(copy) };
-        let gone = pending.map_or(&[][..], |pending| &pending.gone[..]);
-        let mut pending = super::copies::files::pending_merges(self, &mark.setup)?;
-        pending.retain(|row| !row.id().is_some_and(|id| gone.iter().any(|gone| gone == id)));
+        let view = self.view()?;
+        let copy = view.items(&Place::Copy);
+        let Some(mark) = view.state::<super::copies::files::Mark>(kuvo_store::work_queue::state::COPY)? else { return Ok(copy) };
+        let pending = view.items(&Place::Merge(mark.setup));
         if pending.is_empty() { return Ok(copy) }
         let mut items = copy.as_ref().clone();
         let mut positions: HashMap<String, usize> = items.iter().enumerate().map(|(i, item)| (item.id.clone(), i)).collect();
-        for row in pending {
-            let Some(mut item) = Item::read(&row.owner, &row.item) else { continue };
-            item.on_main = true;
-            let item = Arc::new(item);
+        for item in pending.iter() {
             if let Some(index) = positions.get(&item.id).copied() {
-                if changed_at(&item) > changed_at(&items[index]) {
-                    items[index] = item;
+                if changed_at(item) > changed_at(&items[index]) {
+                    items[index] = item.clone();
                 }
             } else {
                 positions.insert(item.id.clone(), items.len());
-                items.push(item);
+                items.push(item.clone());
             }
         }
         Ok(Arc::new(items))
@@ -416,14 +203,8 @@ impl Store {
     /// (with its own items, until they've moved there), and the changes waiting for the main shown
     /// on them. Lists, `queue_list`, `queue_show` and every lookup read this.
     pub fn items(&self) -> Result<Items, Error> {
-        self.check_ready()?;
-        self.migrate_for_read()?;
-        self.stable_read(|pending| self.read_items(pending))
-    }
-
-    fn read_items(&self, pending: Option<&PendingRead>) -> Result<Items, Error> {
-        let own = self.read_shared_items(pending)?;
-        let copy = self.read_copy_items(pending)?;
+        let own = self.shared_items()?;
+        let copy = self.copy_items()?;
         let mut all = if copy.is_empty() {
             own
         } else if own.is_empty() {
@@ -447,216 +228,10 @@ impl Store {
         Ok(all)
     }
 
-    /// What `items` puts together, before the changes that wait for the main are shown on it: its
-    /// own items and the copy, each the same list until a file of it changed. Named without being
-    /// held: the store changes a list in place as long as no one holds it, and an allocation stays
-    /// while it's named, so its address isn't another's. None while a change is being written.
-    pub(super) fn kept_lists(&self) -> Result<Option<[std::sync::Weak<Vec<Arc<Item>>>; 2]>, Error> {
-        self.check_ready()?;
-        self.migrate_for_read()?;
-        self.stable_read(|pending| {
-            if pending.is_some() {
-                return Ok(None);
-            }
-            // (Those that went to the main are read no more: `read_shared_items`.)
-            let own = if super::items::moved_path(self).exists() {
-                std::sync::Weak::new()
-            } else {
-                Arc::downgrade(&memory::view(&self.own_queues())?.all)
-            };
-            Ok(Some([own, Arc::downgrade(&self.copy_view()?.all)]))
-        })
-    }
-
-    pub(super) fn transition_guard(&self) -> TransitionGuard<'_> {
-        self.transition_epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        TransitionGuard(&self.transition_epoch)
-    }
-
-    // The durable journal fences interrupted writes; this per-store epoch
-    // catches a live transition that starts and finishes during a read.
-    //
-    // A read never waits on a transition being written (#5567: a member's first copy of a large
-    // queue refused every read for half a minute). A journal is the transition's commit point,
-    // replayed after any crash, so a read while one is pending shows what it makes of the queue:
-    // the files it doesn't touch, and its own rows for the ones it does. It reads the same
-    // whether the transition is half way or not begun, and the same as once it's done.
-    fn stable_read<T>(&self, mut read: impl FnMut(Option<&PendingRead>) -> Result<T, Error>) -> Result<T, Error> {
-        use std::time::Duration;
-        // (Only the time spent waiting counts: a read of a large queue may itself take a while.)
-        let mut waited = Duration::ZERO;
-        let mut retry = false;
-        let turn = || JOURNAL_TURN.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-        loop {
-            let reading = turn();
-            let generation = JOURNALS.load(std::sync::atomic::Ordering::Acquire);
-            let before = self.transition_epoch.load(std::sync::atomic::Ordering::Acquire);
-            let read_as = match self.journal()? {
-                Journal::Clear if before % 2 == 0 => Some(None),
-                Journal::Pending(which, pending) => Some(Some((which, pending))),
-                _ => None,
-            };
-            if let Some(read_as) = read_as {
-                // Do not make a member holding the writer lock wait for a
-                // large queue view to finish. Check the generation even
-                // when there was no journal at either endpoint.
-                let protected = retry.then_some(reading);
-                let value = read(read_as.as_ref().map(|(_, pending)| pending.as_ref()));
-                let _reading = protected.unwrap_or_else(turn);
-                // (The same journal throughout, or none: else a transition began or ended meanwhile.)
-                let now = self.journal_stamp()?.map(|stamp| (JOURNALS.load(std::sync::atomic::Ordering::Acquire), stamp));
-                if generation == JOURNALS.load(std::sync::atomic::Ordering::Acquire)
-                    && now == read_as.map(|(which, _)| which)
-                    && before == self.transition_epoch.load(std::sync::atomic::Ordering::Acquire) {
-                    return value;
-                }
-                if !retry {
-                    retry = true;
-                    continue;
-                }
-            } else {
-                drop(reading);
-            }
-            if waited >= Duration::from_millis(250) {
-                return Err(Error::Transition);
-            }
-            // (Only the moment a transition starts or ends, or one written by another process.)
-            // A journal which cannot be read is still a refusal, never empty.
-            std::thread::sleep(Duration::from_millis(5));
-            waited += Duration::from_millis(5);
-        }
-    }
-
-    fn journal_stamp(&self) -> Result<Option<files::FileStamp>, Error> {
-        Ok(files::file_stamp(&super::copies::files::transition_path(self))?)
-    }
-
-    /// The pending transition's journal, read once for each one written.
-    fn journal(&self) -> Result<Journal, Error> {
-        let journals = JOURNALS.load(std::sync::atomic::Ordering::Acquire);
-        let Some(stamp) = self.journal_stamp()? else {
-            *self.journal.lock().expect("Work Queue journal") = None;
-            return Ok(Journal::Clear);
-        };
-        if let Some((kept_journals, kept, pending)) = &*self.journal.lock().expect("Work Queue journal")
-            && (*kept_journals, kept) == (journals, &stamp)
-        {
-            return Ok(Journal::Pending((journals, stamp), pending.clone()));
-        }
-        let Some(bytes) = files::read(&super::copies::files::transition_path(self))? else {
-            return Ok(Journal::Unsettled);
-        };
-        if self.journal_stamp()?.as_ref() != Some(&stamp) {
-            return Ok(Journal::Unsettled);
-        }
-        let Ok(pending) = super::copies::files::pending_of(&bytes) else {
-            return Ok(Journal::Unsettled);
-        };
-        let pending = Arc::new(PendingRead { pending, own: Default::default(), copy: Default::default() });
-        *self.journal.lock().expect("Work Queue journal") = Some((journals, stamp.clone(), pending.clone()));
-        Ok(Journal::Pending((journals, stamp), pending))
-    }
-
-    /// Whether no ID is in two of this computer's own queues; none if they can't be read just now.
-    pub(crate) fn own_ids_unique(&self) -> Option<bool> {
-        memory::view(&self.own_queues()).ok().map(|view| view.unique)
-    }
-
-    pub(super) fn headers_complete(&self) -> bool {
-        memory::view(&self.own_queues()).is_ok_and(|view| view.headers_complete)
-    }
-
-    /// Each queue's items once a pending journal is applied, in the order its files will be read
-    /// then. The files it rewrites aren't read (they may be half way there): its rows are.
-    /// (Not kept with the folder: its files change as it's written. `PendingRead` keeps it for the
-    /// journal.)
-    fn pending_items(queues: &Path, pending: &Folder, on_main: bool) -> Result<Items, Error> {
-        let read = |owner: &str, rows: &[Value]| rows.iter().filter_map(|row| {
-            let mut item = Item::read(owner, row)?;
-            item.on_main = on_main;
-            Some(Arc::new(item))
-        }).collect::<Vec<_>>();
-        let all = |owners: BTreeMap<String, Vec<Arc<Item>>>| Arc::new(winners(owners.into_values().flatten()));
-        let mut owners: BTreeMap<String, Vec<Arc<Item>>> = BTreeMap::new();
-        if let Folder::Exactly(rows) = pending {
-            owners.extend(rows.iter().filter(|(_, rows)| !rows.is_empty()).map(|(owner, rows)| (owner.clone(), read(owner, rows))));
-            return Ok(all(owners));
-        }
-        let touched = |owner: &str| -> Option<BTreeSet<String>> {
-            let Folder::Patched(patches) = pending else { return None };
-            let patch = patches.get(owner)?;
-            Some(patch.put.iter().filter_map(|row| row["id"].as_str()).map(str::to_owned)
-                .chain(patch.remove.iter().cloned()).collect())
-        };
-        for file in super::storage::owner_paths(queue_files_kept(queues)?)? {
-            let Some(owner) = file.file_stem().and_then(|name| name.to_str()).filter(|name| owner_id(name)) else {
-                continue;
-            };
-            if matches!(pending, Folder::Owners(changes) if changes.contains_key(owner)) {
-                continue;
-            }
-            let skip = touched(owner).unwrap_or_default();
-            let Some(rows) = super::storage::owner_rows_except(&file, owner, &skip)? else {
-                continue;
-            };
-            // COMPAT(2027-03-11): (A legacy file's own rows: its item files are all made new.)
-            // Goes when supported upgrades, restores and rollbacks no longer need the old records.
-            let items = rows.iter()
-                .filter(|row| !row.value["id"].as_str().is_some_and(|id| skip.contains(id)))
-                .filter_map(|row| row.item(owner).cloned())
-                .collect();
-            owners.insert(owner.to_owned(), items);
-        }
-        match pending {
-            Folder::Owners(changes) => {
-                for (owner, rows) in changes {
-                    if !rows.is_empty() {
-                        owners.insert(owner.clone(), read(owner, rows));
-                    }
-                }
-            }
-            Folder::Patched(patches) => {
-                for (owner, patch) in patches {
-                    // (A queue with no header and nothing put gets none.)
-                    if patch.put.is_empty() && !owners.contains_key(owner) {
-                        continue;
-                    }
-                    let items = owners.entry(owner.clone()).or_default();
-                    items.extend(read(owner, &patch.put));
-                    // (One file per item, read in the order of their names.)
-                    items.sort_by(|a, b| a.id.cmp(&b.id));
-                }
-            }
-            Folder::Exactly(_) => {}
-        }
-        Ok(all(owners))
-    }
 }
 
 /// Every item of a view, shared with its other readers: one that's to be changed is copied first.
 pub(super) type Items = Arc<Vec<Arc<Item>>>;
-
-/// The items to show of these rows, in their queues' order: the first of an ID in a queue, and the
-/// last changed of one in two queues.
-pub(super) fn winners(rows: impl IntoIterator<Item = Arc<Item>>) -> Vec<Arc<Item>> {
-    let mut items: Vec<Option<Arc<Item>>> = Vec::new();
-    let mut positions: HashMap<String, usize> = HashMap::new();
-    let mut seen = HashSet::new();
-    for item in rows {
-        if !seen.insert((item.owner.clone(), item.id.clone())) {
-            continue;
-        }
-        if let Some(&index) = positions.get(&item.id) {
-            if items[index].as_ref().is_some_and(|other| other.updated.at > item.updated.at) {
-                continue;
-            }
-            items[index] = None;
-        }
-        positions.insert(item.id.clone(), items.len());
-        items.push(Some(item));
-    }
-    items.into_iter().flatten().collect()
-}
 
 /// A row's stable fingerprint, unlike DefaultHasher, even across new builds.
 pub(super) fn fingerprint(owner: &str, item: &impl Serialize) -> String {
@@ -978,8 +553,6 @@ impl Item {
     }
 }
 
-pub(super) fn valid_item(value: &Value) -> bool { Item::identity(value).is_some() }
-
 pub(super) fn positive_integer(value: &Value) -> Option<f64> {
     value
         .as_f64()
@@ -1048,85 +621,17 @@ pub(super) fn limit(text: &str, units: usize) -> String {
         .collect()
 }
 
-pub(super) fn queue_files(folder: &Path) -> Vec<PathBuf> {
-    queue_files_checked(folder).unwrap_or_default()
-}
-
-/// A queue folder's files (`queues`, `copy/queues`), as kept in memory (`memory`).
-pub(super) fn queue_files_kept(folder: &Path) -> Result<Vec<PathBuf>, Error> {
-    memory::list(folder)
-}
-
-pub(super) fn queue_files_checked(folder: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut names = files::list_checked(folder)?;
-    names.retain(|name| name.to_str().is_some_and(|name| name.ends_with(".json")));
-    names.sort();
-    Ok(names.into_iter().map(|name| folder.join(name)).collect())
-}
-
-/// An owner document is authoritative. Malformed and temporarily unreadable
-/// files both stay in place; neither constitutes permission to start an empty queue.
-pub(super) fn read_owner_fields(path: &Path, owner: &str) -> Result<Option<Fields>, Error> {
-    super::storage::read_owner(path, owner)
-}
-
-pub(super) fn read(path: &Path, schema: ObjectFormat) -> Result<Option<Fields>, Error> {
-    match schema.read(path) {
-        Ok(record) => Ok(record.map(|record| record.fields)),
-        Err(error @ format::Error::Unsupported { .. }) => Err(error.into()),
-        Err(_) => Ok(None),
-    }
-}
-
-pub(super) fn write(path: &Path, schema: ObjectFormat, fields: Fields) -> io::Result<()> {
-    let written = files::write_atomic(path, &serde_json::to_vec(&schema.encode(fields))?);
-    wrote_files([path]);
-    written
-}
-
-/// Each Work Queue write this program made, as it's made: for what follows the queue, the copy of
-/// the main's and what waits for it included (#5340).
+/// Counts the changes saved in this program, as each is.
 static WRITTEN: std::sync::LazyLock<tokio::sync::watch::Sender<u64>> =
     std::sync::LazyLock::new(|| tokio::sync::watch::channel(0).0);
 
-/// The queue files at `paths` were written or removed here: read again (`memory`).
-pub(super) fn wrote_files<'a>(paths: impl IntoIterator<Item = &'a Path>) {
-    let mut paths = paths.into_iter().peekable();
-    let Some(&first) = paths.peek() else {
-        return;
-    };
-    memory::written(paths);
-    wrote_state(first);
+/// A change was saved: told once each, to what follows the queue, the copy of the main's and what
+/// waits for it included (#5340).
+pub(super) fn notify_readers() {
+    WRITTEN.send_modify(|count| *count = count.wrapping_add(1));
 }
 
-/// A file of the queue's beside its items (a journal, a mark) is written here.
-pub(super) fn wrote_state(path: &Path) {
-    if !memory::defer_notice(path) {
-        notify_readers();
-    }
-}
-
-fn notify_readers() {
-    let count = WRITES.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
-    WRITTEN.send_replace(count);
-}
-
-/// Another program changed the queue's files, and they're read here now: for what follows the queue
-/// by its own files' notices, which can come before that.
-static OUTSIDE: std::sync::LazyLock<tokio::sync::watch::Sender<()>> =
-    std::sync::LazyLock::new(|| tokio::sync::watch::channel(()).0);
-
-pub(super) fn changed_outside() {
-    OUTSIDE.send_replace(());
-    notify_readers();
-}
-
-/// Told after another program's change is noticed (`changed_outside`).
-pub(super) fn outside_changes() -> tokio::sync::watch::Receiver<()> {
-    OUTSIDE.subscribe()
-}
-
-/// Told after each committed batch of Work Queue writes in this process.
+/// Told after each change saved in this program.
 pub(super) fn writes() -> tokio::sync::watch::Receiver<u64> {
     WRITTEN.subscribe()
 }
@@ -1134,32 +639,6 @@ pub(super) fn writes() -> tokio::sync::watch::Receiver<u64> {
 #[cfg(test)]
 mod costs {
     use super::*;
-
-    #[test]
-    fn a_member_writes_while_a_reader_builds_its_view() {
-        let home = tempfile::tempdir().unwrap();
-        let store = Store::new(home.path());
-        let mut reads = 0;
-        let result = std::thread::scope(|scope| {
-            store
-                .stable_read(|_| {
-                    reads += 1;
-                    if reads == 1 {
-                        let (sent, received) = std::sync::mpsc::channel();
-                        scope.spawn(move || {
-                            let _turn = journal_turn();
-                            let _ = sent.send(());
-                        });
-                        received
-                            .recv_timeout(std::time::Duration::from_secs(2))
-                            .expect("the journal must not wait for an unrelated view");
-                    }
-                    Ok(reads)
-                })
-                .unwrap()
-        });
-        assert!(result > 1, "a read crossing a journal change must retry");
-    }
 
     /// What the in-memory steps of a change cost at a queue's sizes: run by hand.
     #[test]
@@ -1180,13 +659,13 @@ mod costs {
                     "created":{"at":1,"by":&user}, "updated":{"at":1,"by":&user},
                 })
             }).collect();
-            let bytes: Vec<Vec<u8>> = rows.iter().map(|row| serde_json::to_vec(&json!({"formatVersion":1,"owner":"usr_you","items":[row]})).unwrap()).collect();
+            let bytes: Vec<Vec<u8>> = rows.iter().map(|row| serde_json::to_vec(row).unwrap()).collect();
             let time = |what: &str, work: &mut dyn FnMut()| {
                 let started = std::time::Instant::now();
                 for _ in 0..5 { work(); }
                 eprintln!("{count:>5} items: {what:<28} {:>8.2} ms", started.elapsed().as_secs_f64() * 1e3 / 5.0);
             };
-            time("parse every file", &mut || { std::hint::black_box(bytes.iter().map(|b| serde_json::from_slice::<Value>(b).unwrap()).count()); });
+            time("parse every row", &mut || { std::hint::black_box(bytes.iter().map(|b| serde_json::from_slice::<Value>(b).unwrap()).count()); });
             let items: Vec<Item> = rows.iter().filter_map(|row| Item::read("usr_you", row)).collect();
             time("Item::read of every row", &mut || { std::hint::black_box(rows.iter().filter_map(|row| Item::read("usr_you", row)).count()); });
             time("clone every row", &mut || { std::hint::black_box(rows.clone()); });

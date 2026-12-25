@@ -257,8 +257,8 @@ filesystem polling fallback is not an application timer.
   after the final peer is removed; that removal first confirms the roster at the relay, and a missing
   confirmation keeps the fence. With members the main renews twenty seconds before expiry; change mail
   prompts a read, and a missed hint or older main is recovered at expiry.
-- **Work Queue exchange, remote work, moves, delivery:** recover once at startup, then wake on file,
-  store, route and relay changes, with retry and expiry deadlines only while such work exists. An
+- **Work Queue exchange, remote work, moves, delivery:** recover once at startup, then wake on a
+  saved change, route and relay changes, with retry and expiry deadlines only while such work exists. An
   unchanged acknowledged snapshot is never retold. Remote work reads no OpenCode with no peers and keeps
   the last good rows if it is unavailable. A move part's acknowledgement advances the current window at
   once; peer move notices have a one-minute deadline only while moves are active; a destination known away

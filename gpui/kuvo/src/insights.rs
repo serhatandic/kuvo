@@ -150,6 +150,19 @@ struct Summary {
     /// When the box last counted its usage, where it says.
     #[serde(default, rename = "countedAt")]
     counted_at: Option<f64>,
+    /// The other computers whose latest usage is on its way.
+    #[serde(default, rename = "updatingComputers")]
+    updating_computers: Vec<serde::de::IgnoredAny>,
+    /// Which computers' latest isn't in it, and how old theirs is: a line each, in the box's words.
+    #[serde(default, rename = "computerNotes")]
+    computer_notes: Vec<String>,
+}
+
+impl Summary {
+    /// Newer figures are on their way: the box's own, or another computer's.
+    fn updating(&self) -> bool {
+        self.as_of.is_some() || !self.updating_computers.is_empty()
+    }
 }
 
 /// What the screen is narrowed to: a row clicked (by its kind and id, drawn as it was), or a usage
@@ -415,8 +428,8 @@ impl InsightsView {
                         // (A handful at most: three periods, and what was narrowed to lately.)
                         if this.kept.len() >= 24 { this.kept.clear(); }
                         this.kept.insert(query.clone(), summary.clone());
-                        // (The box's last, while it reads it afresh: asked again soon.)
-                        let waiting = summary.as_of.is_some();
+                        // (The last there is, while the latest is on its way: asked again soon.)
+                        let waiting = summary.updating();
                         if waiting && !this.waiting && this.visible { this.waiting = true; this.keep_reading(cx); }
                         this.waiting = waiting;
                         this.summary = Some(summary);
@@ -507,7 +520,7 @@ impl InsightsView {
         // (Quiet, beside the periods: what's below is another's, read afresh for this one now.)
         let refreshing = self.refreshing.is_some();
         let updating = !refreshing && self.summary.as_ref().is_some_and(|summary| summary.state != "loading"
-            && (self.reading || self.waiting || summary.as_of.is_some() || self.shown_for.as_ref().is_some_and(|(shown, _)| *shown != self.query())));
+            && (self.reading || self.waiting || summary.updating() || self.shown_for.as_ref().is_some_and(|(shown, _)| *shown != self.query())));
         // (When the box last counted what's shown, as it says; quiet, and not while "Updating…" is.)
         let counted = self.summary.as_ref().filter(|_| !updating).and_then(|summary| summary.counted_at).map(|at| {
             let now = self.now.unwrap_or_else(crate::time::now_ms);
@@ -521,7 +534,8 @@ impl InsightsView {
         let refresh = figures.then(|| Button::icon_only("insights-refresh", IconName::Refresh, "Refresh").ghost().quiet().size(ButtonSize::Small)
             .icon_size(IconSize::XSmall).loading(refreshing)
             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))));
-        div().flex().items_center().justify_between().gap(space::S4)
+        let notes = self.summary.as_ref().filter(|summary| summary.state != "loading").map(|summary| summary.computer_notes.clone()).unwrap_or_default();
+        let bar = div().flex().items_center().justify_between().gap(space::S4)
             .child(div().flex_1().min_w_0().flex().child(place))
             .child(div().flex_none().flex().items_center().gap(space::S2)
                 .when(updating, |d| d.child(div().debug_selector(|| "insights-updating-mark".into()).flex().items_center().gap(space::S1_5)
@@ -532,7 +546,10 @@ impl InsightsView {
                     .text_ui(TypeSize::Caption).text_color(c.text_muted).whitespace_nowrap()
                     .child(div().debug_selector({ let words = words.clone(); move || format!("insights-counted-{words}") }).child(words))))
                 .children(refresh)
-                .children(figures.then_some(periods)))
+                .children(figures.then_some(periods)));
+        div().flex().flex_col().gap(space::S3).child(bar)
+            .children((!notes.is_empty()).then(|| div().debug_selector(|| "insights-computers".into()).flex().flex_col().gap(space::S1)
+                .children(notes.into_iter().enumerate().map(|(i, words)| kuvo_ui::CouldntLoad::new(SharedString::from(format!("insights-computers-{i}")), words).note()))))
             .into_any_element()
     }
 
