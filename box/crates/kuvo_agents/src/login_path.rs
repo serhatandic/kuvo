@@ -71,29 +71,23 @@ pub async fn refresh(box_home: &std::path::Path) {
             eprintln!("The agents' opencode command couldn't be kept: {error}");
         }
     }).await;
-    if cfg!(windows) && !keep_wake(box_home).await {
-        // (Nothing waits for it. The one before speaks to this version too, which reads the words.)
+    if cfg!(windows) && let Err(error) = keep_wake(box_home).await {
+        // (Another program, like a virus scanner, holds the one before. Nothing waits for it: that one
+        // speaks to this version too, which reads the words.)
+        eprintln!("The agents' kuvo-wake is still the one before, and is tried again: {error}");
         let home = box_home.to_owned();
         tokio::spawn(async move {
-            while !keep_wake(&home).await {
+            while keep_wake(&home).await.is_err() {
                 tokio::time::sleep(Duration::from_secs(10)).await;
             }
+            eprintln!("The agents' kuvo-wake is this version's now.");
         });
     }
 }
 
-/// Whether the agents' `kuvo-wake` is this version's. Not while another program, like a virus scanner,
-/// holds the one before.
-async fn keep_wake(home: &Path) -> bool {
+async fn keep_wake(home: &Path) -> std::io::Result<()> {
     let home = home.to_owned();
-    match tokio::task::spawn_blocking(move || from_agents::keep_wake(&home)).await {
-        Ok(Ok(())) => true,
-        Ok(Err(error)) => {
-            eprintln!("The agents' kuvo-wake is still the one before, and is tried again: {error}");
-            false
-        }
-        Err(_) => true,
-    }
+    tokio::task::spawn_blocking(move || from_agents::keep_wake(&home)).await?
 }
 
 /// The environment an agent starts with: the shell's, and its PATH as agents have it.
