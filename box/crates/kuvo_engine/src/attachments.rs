@@ -297,7 +297,7 @@ pub(crate) async fn aside(engine: &Engine, session: &str, mut files: Vec<Value>)
     let folder = engine.home.join("attachments").join(session);
     for file in &mut files {
         let Some((mime, bytes)) = inline(file) else { continue };
-        let saved = save(&folder, file["name"].as_str().unwrap_or_default(), &bytes).await;
+        let saved = save(&engine.home, &folder, file["name"].as_str().unwrap_or_default(), &bytes).await;
         if let Some(light) = saved.and_then(|path| inline_at(&path, &mime, file["name"].as_str())) {
             *file = light;
         }
