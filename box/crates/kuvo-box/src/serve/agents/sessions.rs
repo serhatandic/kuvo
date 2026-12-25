@@ -1402,7 +1402,7 @@ pub(crate) fn register(
             };
             Ok(RouteReply::json::<200>(transcript::Status200 {
                 data,
-                cursor: Cursor { next },
+                cursor: Cursor { more: next.is_some().then_some(true), next },
                 project,
             }))
         }
