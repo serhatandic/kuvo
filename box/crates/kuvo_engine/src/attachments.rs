@@ -191,6 +191,7 @@ impl Engine {
         let (from, to) = (from.to_owned(), to.to_owned());
         tokio::task::spawn_blocking(move || {
             let _change = kuvo_store::attachment_changes::begin();
+            to.parent().map_or(Ok(()), std::fs::create_dir_all)?;
             kuvo_store::files::replace_synced(&from, &to)
         })
         .await

@@ -32,6 +32,9 @@ impl Engine {
 struct Kept {
     id: String,
     size: u64,
+    /// Its kind, where it was given with the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mime: Option<String>,
 }
 
 fn kept(file: &Value) -> Option<Kept> {
@@ -90,10 +93,11 @@ pub(super) async fn keep(store: &Path, key: &str, draft: &mut Value, name: &str,
                 continue;
             }
             let id = hex::encode(Sha256::digest(&bytes));
+            let mime = uri.strip_prefix("data:").and_then(|rest| rest.split_once(';')).map(|(mime, _)| mime.to_owned());
             let path = folder.join(&id).join(attachment_name(&said));
             std::fs::create_dir_all(folder.join(&id)).and_then(|()| kuvo_store::files::write_atomic(&path, &bytes)).map_err(store_error)?;
             let uri = url::Url::from_file_path(&path).map(String::from).unwrap_or_default();
-            *file = json!({"uri": uri, "name": said, "kept": Kept { id, size }});
+            *file = json!({"uri": uri, "name": said, "kept": Kept { id, size, mime }});
         }
         if inline > OLDER_MOST {
             return Err(refused(format!("{name} needs a newer Kuvo to take files over 5 MB. Update it there and send this again. Nothing was sent.")));
@@ -149,11 +153,12 @@ pub(super) fn waits(draft: &Value) -> bool {
 
 /// The files of a message taken back or opened to edit, with their bytes: what's kept goes.
 pub(super) async fn given_back(files: &mut [Value]) -> Result<(), Refusal> {
-    for file in files.iter_mut().filter(|file| kept(file).is_some()) {
+    for file in files {
+        let Some(kept) = kept(file) else { continue };
         let unread = || Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "Its files couldn’t be read just now. Try again.");
         let path = file["uri"].as_str().and_then(local).ok_or_else(unread)?;
         let bytes = tokio::fs::read(&path).await.map_err(|_| unread())?;
-        let mime = picture_mime(&bytes).unwrap_or("application/octet-stream");
+        let mime = kept.mime.as_deref().or(picture_mime(&bytes)).unwrap_or("application/octet-stream");
         *file = json!({"uri": format!("data:{mime};base64,{}", STANDARD.encode(bytes)), "name": file["name"]});
     }
     Ok(())
