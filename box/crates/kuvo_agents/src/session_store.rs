@@ -754,6 +754,53 @@ impl SessionStore {
         .await?
     }
 
+    /// The conversation's messages as `message_page` reads them, oldest first and one at a time: a
+    /// long one is never in memory whole, and one kept as an older release's array stays that.
+    /// `quiet`: on a thread that yields to other work. None: there's no such conversation.
+    pub async fn visit_messages(
+        &self,
+        id: &str,
+        quiet: bool,
+        mut visit: impl FnMut(Value) + Send + 'static,
+    ) -> io::Result<Option<()>> {
+        let settling = || io::Error::new(ErrorKind::WouldBlock, "A message edit is being settled.");
+        if self.edit_pending(id) {
+            return Err(settling());
+        }
+        self.prepare(id).await;
+        let Some(folder) = self.folder(id) else {
+            return Ok(None);
+        };
+        let id = id.to_owned();
+        let read = move || {
+            if conversation_header(&folder, &id)?.is_none() {
+                return Ok(None);
+            }
+            let mut each = |mut message: Value| {
+                close_ended_thinking(&mut message);
+                crate::codex::read_kept_reply(&mut message);
+                visit(message);
+            };
+            let db = folder.join(TRANSCRIPT);
+            if db.try_exists()? {
+                let db = sqlite::open_agent_index(&db, Duration::from_secs(1)).map_err(io::Error::other)?;
+                let mut rows = db.prepare("SELECT body FROM message ORDER BY position").map_err(io::Error::other)?;
+                let mut rows = rows.query([]).map_err(io::Error::other)?;
+                while let Some(row) = rows.next().map_err(io::Error::other)? {
+                    let body = row.get_ref(0).map_err(io::Error::other)?;
+                    each(serde_json::from_str(body.as_str().map_err(io::Error::other)?)?);
+                }
+            } else {
+                visit_legacy_retention(&folder, &mut |rows: &[Value]| rows.iter().cloned().for_each(&mut each))?;
+            }
+            if edit_resend::pending(&folder) {
+                return Err(settling());
+            }
+            Ok(Some(()))
+        };
+        kuvo_os::threads::off_runtime(quiet, read).await?
+    }
+
     /// Save `provider`'s vendor state into its slot only while the session
     /// still exists. A late native frame after deletion must never recreate
     /// its previous session folder. The inbox and other agents' slots stay.
@@ -2595,6 +2642,36 @@ mod tests {
         let page = store.message_page("ses_moving", None, 2, MessageOrder::NewestFirst).await.unwrap().unwrap();
         let ids: Vec<_> = page.messages.iter().map(|row| row["id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["msg_new", "msg_49"]);
+    }
+
+    #[tokio::test]
+    async fn messages_visited_one_at_a_time_are_those_its_pages_have() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("ses_visited");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("session.json"), br#"{"id":"ses_visited"}"#).unwrap();
+        // (One with thinking that ended long ago, which its pages close.)
+        let mut rows: Vec<_> = (0..150).map(|n| json!({"id": format!("msg_{n:03}"), "type": "user", "text": format!("Message {n} ☕ \"quoted\"")})).collect();
+        rows.push(json!({"id": "msg_last", "type": "assistant", "time": {"created": 1, "completed": 2}, "content": [
+            {"type": "reasoning", "text": "Hm.", "time": {"created": 1}}, {"type": "text", "text": "Done."}]}));
+        fs::write(folder.join("messages.json"), serde_json::to_vec(&rows).unwrap()).unwrap();
+        let store = SessionStore::new(temp.path().to_owned());
+        let visited = async |quiet| {
+            let all = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let each = all.clone();
+            store.visit_messages("ses_visited", quiet, move |row| each.lock().unwrap().push(row)).await.unwrap().unwrap();
+            std::mem::take(&mut *all.lock().unwrap())
+        };
+        let array = visited(true).await;
+        assert!(folder.join("messages.json").exists(), "a search moved it");
+        let pages = store.message_page("ses_visited", None, 200, MessageOrder::OldestFirst).await.unwrap().unwrap().messages;
+        assert_eq!(pages.len(), 151);
+        assert_eq!(array, pages);
+        assert!(folder.join(TRANSCRIPT).exists());
+        for quiet in [false, true] {
+            assert_eq!(visited(quiet).await, pages);
+        }
+        assert!(store.visit_messages("ses_unknown", false, |_| {}).await.unwrap().is_none());
     }
 
     // On the box's runtime, its blocking pool capped (`kuvo_os::threads`): more busy conversations

@@ -539,6 +539,63 @@ fn its_box_is_asked_once_for_a_pause_in_typing(cx: &mut TestAppContext) {
     assert_eq!(stand_in.searched(), (3, 2), "nothing once it's closed");
 }
 
+/// A computer that hasn't read all its conversations yet is asked again until it has: what was
+/// found stays, what it finds later goes under it, and nothing found isn't the last word before.
+#[gpui::test]
+fn a_computer_still_reading_its_conversations_is_asked_again(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let stand_in = sample();
+    stand_in.set_search_incomplete(&["hetzner"]);
+    let client = BoxClient::new(stand_in.clone());
+    let window = cx.add_window(move |window, cx| Workspace::new(client, true, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(1200.), px(900.)));
+    let (typed, first) = (std::time::Duration::from_millis(300), std::time::Duration::from_secs(2));
+    until(cx, |cx| workspace.read_with(cx, |workspace, _| workspace.listing().is_read()));
+    workspace.update_in(cx, |workspace, _, cx| workspace.skip_first_run(cx));
+    keyboard_at_the_start(&workspace, cx);
+    keys(cx, "cmd-k");
+    cx.simulate_input("zircon");
+    cx.executor().advance_clock(typed);
+    until(cx, |cx| shown(cx, "search-nothing") && shown(cx, "search-looking"));
+    assert_eq!(stand_in.searched().1, 1);
+    // It read the one that has it, not yet the rest; then asking fails once.
+    stand_in.add_bots_session("ses_zircon", "Later", "bot_mira", Some("website"), NOW, "The zircon notes.");
+    until(cx, |cx| workspace.read_with(cx, |workspace, _| workspace.listing().facts("ses_zircon").is_some()));
+    cx.executor().advance_clock(first);
+    until(cx, |cx| shown(cx, "search-said/ses_zircon"));
+    assert!(shown(cx, "search-looking") && !shown(cx, "search-nothing"));
+    stand_in.set_search_fails(true);
+    cx.executor().advance_clock(first * 2);
+    until(cx, |_| stand_in.searched().1 == 3);
+    assert!(shown(cx, "search-said/ses_zircon") && shown(cx, "search-looking") && !shown(cx, "search-failed"));
+    stand_in.set_search_fails(false);
+    // Try Again for the Work Queue doesn't end that.
+    stand_in.set_names_fail(true);
+    cx.simulate_input(" n");
+    cx.executor().advance_clock(typed);
+    until(cx, |cx| shown(cx, "search-queue-failed") && shown(cx, "search-looking"));
+    assert_eq!(stand_in.searched().1, 4);
+    stand_in.set_names_fail(false);
+    click(cx, "search-queue-failed-action");
+    cx.executor().advance_clock(typed);
+    until(cx, |cx| !shown(cx, "search-queue-failed") && stand_in.searched().1 == 5);
+    stand_in.set_search_incomplete(&[]);
+    cx.run_until_parked();
+    cx.executor().advance_clock(first);
+    until(cx, |cx| !shown(cx, "search-looking"));
+    assert!(shown(cx, "search-said/ses_zircon"));
+    assert_eq!(stand_in.searched().1, 6);
+    cx.executor().advance_clock(first * 20);
+    cx.run_until_parked();
+    assert_eq!(stand_in.searched().1, 6, "nothing more once all is read");
+}
+
 fn until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     loop {

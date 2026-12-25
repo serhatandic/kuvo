@@ -300,75 +300,22 @@ impl OpenCodeHistory {
         let Some(database) = self.database_of(id).await? else { return Ok(None); };
         let id = id.to_owned();
         tokio::task::spawn_blocking(move || {
-            let Some(db) = open(&database)? else {
-                return Ok(None);
-            };
-            // A single read snapshot covers message envelopes and split parts.
-            let db = db.unchecked_transaction().map_err(io::Error::other)?;
-            let known = db
-                .query_row("SELECT 1 FROM session_v2 WHERE id = ?1", [&id], |_| Ok(()))
-                .optional()
-                .map_err(io::Error::other)?;
-            if known.is_none() {
-                return Ok(None);
-            }
-            // 2.4.4 writes assistant content to session_part. The upstream
-            // history reader joins it in ordinal order before inline content,
-            // which an older engine may have appended to a split message.
-            let split = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_part')",
-                [],
-                |row| row.get::<_, bool>(0),
-            ).map_err(io::Error::other)?;
-            let mut parts: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-            if split {
-                let mut query = db.prepare(
-                    "SELECT message_id, type, data FROM session_part WHERE session_id = ?1 ORDER BY message_id, ordinal",
-                ).map_err(io::Error::other)?;
-                let rows = query.query_map([&id], |row| Ok((
-                    row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
-                ))).map_err(io::Error::other)?;
-                for row in rows {
-                    let (message, kind, data) = row.map_err(io::Error::other)?;
-                    let mut part: Map<String, Value> = serde_json::from_str(&data)?;
-                    part.insert("type".into(), kind.into());
-                    parts.entry(message).or_default().push(Value::Object(part));
-                }
-            }
-            let mut query = db
-                .prepare(
-                    "SELECT id, type, data FROM session_message WHERE session_id = ?1 ORDER BY seq",
-                )
-                .map_err(io::Error::other)?;
-            let rows = query
-                .query_map([&id], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                    ))
-                })
-                .map_err(io::Error::other)?
-                .filter_map(Result::ok)
-                .filter_map(|(id, kind, data)| {
-                    // (Its row is the message without its ID and type.)
-                    let Ok(Value::Object(mut row)) = serde_json::from_str::<Value>(&data) else {
-                        return None;
-                    };
-                    if kind == "assistant" && let Some(mut split) = parts.remove(&id) {
-                        if let Some(Value::Array(inline)) = row.remove("content") {
-                            split.extend(inline);
-                        }
-                        row.insert("content".into(), Value::Array(split));
-                    }
-                    row.insert("id".into(), id.into());
-                    row.insert("type".into(), kind.into());
-                    Some(Value::Object(row))
-                })
-                .collect();
-            Ok(Some(rows))
+            let mut rows = Vec::new();
+            Ok(visit_transcript(&database, &id, &mut |row| rows.push(row))?.map(|()| rows))
         })
         .await?
+    }
+
+    /// The same rows, one at a time. `quiet`: on a thread that yields to other work.
+    pub async fn visit_transcript(
+        &self,
+        id: &str,
+        quiet: bool,
+        mut visit: impl FnMut(Value) + Send + 'static,
+    ) -> io::Result<Option<()>> {
+        let Some(database) = self.database_of(id).await? else { return Ok(None); };
+        let id = id.to_owned();
+        kuvo_os::threads::off_runtime(quiet, move || visit_transcript(&database, &id, &mut visit)).await?
     }
 
     /// The transcript for retention must be complete, not a best-effort search result.
@@ -516,6 +463,66 @@ impl OpenCodeHistory {
             .await?;
         Ok(true)
     }
+}
+
+fn visit_transcript(database: &Path, id: &str, visit: &mut dyn FnMut(Value)) -> io::Result<Option<()>> {
+    let Some(db) = open(database)? else {
+        return Ok(None);
+    };
+    // A single read snapshot covers message envelopes and split parts.
+    let db = db.unchecked_transaction().map_err(io::Error::other)?;
+    let known = db
+        .query_row("SELECT 1 FROM session_v2 WHERE id = ?1", [id], |_| Ok(()))
+        .optional()
+        .map_err(io::Error::other)?;
+    if known.is_none() {
+        return Ok(None);
+    }
+    // 2.4.4 writes assistant content to session_part. The upstream
+    // history reader joins it in ordinal order before inline content,
+    // which an older engine may have appended to a split message.
+    let split = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_part')",
+        [],
+        |row| row.get::<_, bool>(0),
+    ).map_err(io::Error::other)?;
+    let mut parts: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    if split {
+        let mut query = db.prepare(
+            "SELECT message_id, type, data FROM session_part WHERE session_id = ?1 ORDER BY message_id, ordinal",
+        ).map_err(io::Error::other)?;
+        let rows = query.query_map([id], |row| Ok((
+            row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
+        ))).map_err(io::Error::other)?;
+        for row in rows {
+            let (message, kind, data) = row.map_err(io::Error::other)?;
+            let mut part: Map<String, Value> = serde_json::from_str(&data)?;
+            part.insert("type".into(), kind.into());
+            parts.entry(message).or_default().push(Value::Object(part));
+        }
+    }
+    let mut query = db
+        .prepare(
+            "SELECT id, type, data FROM session_message WHERE session_id = ?1 ORDER BY seq",
+        )
+        .map_err(io::Error::other)?;
+    let rows = query
+        .query_map([id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))
+        .map_err(io::Error::other)?;
+    for (id, kind, data) in rows.filter_map(Result::ok) {
+        // (Its row is the message without its ID and type.)
+        let Ok(Value::Object(mut row)) = serde_json::from_str::<Value>(&data) else { continue };
+        if kind == "assistant" && let Some(mut split) = parts.remove(&id) {
+            if let Some(Value::Array(inline)) = row.remove("content") {
+                split.extend(inline);
+            }
+            row.insert("content".into(), Value::Array(split));
+        }
+        row.insert("id".into(), id.into());
+        row.insert("type".into(), kind.into());
+        visit(Value::Object(row));
+    }
+    Ok(Some(()))
 }
 
 /// Whether the journal alone says `id` is ours: one removed never is, one it lists is. Any other

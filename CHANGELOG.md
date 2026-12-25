@@ -14,6 +14,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Commands, MCP servers and formatters that an OpenCode session starts no longer get the key to Kuvo’s tools.
 - A session with OpenCode no longer shows as working for hours on a command that never ran. What OpenCode asks before it runs a command always reaches you, also when it goes on by itself after a command it left running, and your messages no longer wait behind it unseen.
 - Kuvo tells you about a session whose agent has gone quiet also while a command it left running still runs, and about a command an OpenCode session waits on that never started.
+- Searching your conversations answers in about a second also the first time, instead of taking minutes with thousands of them. While a computer is still reading its conversations the search says so, and shows what it finds as it goes. A deleted conversation’s words are gone from what the search keeps right away.
 - Kuvo no longer keeps a processor core busy on a computer with many old worktrees.
 - On Linux, Kuvo no longer keeps processor cores busy reading your accounts over and over.
 - Kuvo no longer leaves dozens of small `kuvo-box` processes behind: a folder where nothing has happened for five minutes is let go in OpenCode, which frees its memory too, and is back with your next message.

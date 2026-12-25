@@ -45,6 +45,7 @@ mod raw_prompts;
 mod read;
 mod receipt_index;
 mod search;
+mod search_words;
 mod send;
 mod send_result;
 mod session_list;
@@ -103,7 +104,7 @@ pub use agent_sessions::{
     AgentLinePrompt, AgentListedRow, AgentListingRead, AgentPrompt, NotHeard,
     AgentSessionPatch,
     AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,
-    HeardUntil, LineGate, NewAgentSession, PlanLimitContext, TurnEnds, TurnEndsRead,
+    HeardUntil, LineGate, MessageVisitor, NewAgentSession, PlanLimitContext, TurnEnds, TurnEndsRead,
 };
 pub use sessions::SIDE_OF;
 pub use attachments::{attachment_name, shared_attachment};
@@ -129,7 +130,7 @@ pub use ownership::{
 };
 pub use submissions::intent as submission_intent;
 pub use search::{
-    PeerSearch, SearchAvailability, SearchComputer, SearchPeer, SearchPeers, SearchResult, words_around,
+    PeerSearch, SearchAvailability, SearchComputer, SearchFound, SearchPeer, SearchPeers, SearchResult, words_around,
 };
 pub use session_list::{
     Beside,

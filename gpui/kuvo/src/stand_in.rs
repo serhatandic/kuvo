@@ -5812,14 +5812,18 @@ impl StandIn {
                     }
                 }
                 results.sort_by(|a, b| b.0.total_cmp(&a.0));
-                let away: Vec<Value> = state.search.away.iter().map(|name| json!({ "id": name, "name": name })).collect();
-                answer(200, json!({ "results": results.into_iter().map(|(_, result)| result).collect::<Vec<_>>(), "awayComputers": [], "unavailableComputers": away }))
+                let named = |names: &[String]| names.iter().map(|name| json!({ "id": name, "name": name })).collect::<Vec<_>>();
+                let (away, incomplete) = (named(&state.search.away), named(&state.search.incomplete));
+                answer(200, json!({ "results": results.into_iter().map(|(_, result)| result).collect::<Vec<_>>(), "awayComputers": [], "unavailableComputers": away, "incompleteComputers": incomplete }))
             }
             // (The Work Queue's items, from this box's own copy.)
             ("GET", ["kuvo", "setup", "find"]) => {
                 let said = |name: &str| query(path, name).map(decoded).map(|said| said.replace('+', " ")).unwrap_or_default();
                 let ids: Vec<String> = said("ids").split(',').filter(|id| !id.is_empty()).map(str::to_owned).collect();
                 state.search.asked.0 += 1;
+                if state.search.names_fail {
+                    return answer(503, json!({ "message": "The Work Queue couldn’t be read." }));
+                }
                 answer(200, state.search.find(said("q").trim(), &ids, state.queue.items()))
             }
             ("GET", ["kuvo", "sessions", "models"]) if state.models_fail => answer(503, json!({ "message": "The engine isn't answering." })),
