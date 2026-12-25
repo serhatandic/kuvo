@@ -147,6 +147,9 @@ pub fn open_agent_index(path: &Path, busy: Duration) -> Result<AgentIndex, Error
                 Error::ReadLease(error)
             }
         })?;
+    if path.try_exists().unwrap_or(false) {
+        let _ = restrict(path);
+    }
     // The connection drops before the lease, including on error paths.
     let connection = open_index(path, busy)?;
     Ok(AgentIndex {

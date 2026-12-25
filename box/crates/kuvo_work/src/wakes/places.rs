@@ -72,6 +72,10 @@ impl Places {
             return Ok(None);
         }
         let bot = names(&self.bots).into_iter().find(|id| text(&self.bots.join(id).join("session")).trim() == session);
+        if bot.is_none() {
+            // (It may be a bot's.)
+            self.read(from_files::bots_known)?;
+        }
         let id = bot.as_deref().unwrap_or(session);
         let kept = self.read_of(id, |tables| tables.place(id))?;
         Ok(kept.or_else(|| bot.map(|id| Place { id, ..Place::default() })).filter(|place| self.stays(place, session)))
@@ -137,11 +141,11 @@ impl Scheduled {
         Self { changes: places.database.changes(), places }
     }
 
-    /// How many there are now; none where they can't be read. What's asked last is what
+    /// How many there are now; none where some can't be read. What's asked last is what
     /// [`Self::changed`] follows.
     pub fn count(&mut self) -> Option<usize> {
         self.changes.borrow_and_update();
-        self.places.waiting().ok().map(|(wakes, watches)| wakes + watches)
+        self.places.read(from_files::all_known).and_then(|()| self.places.waiting()).ok().map(|(wakes, watches)| wakes + watches)
     }
 
     pub async fn changed(&mut self) {

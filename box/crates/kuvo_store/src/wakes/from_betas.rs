@@ -51,27 +51,44 @@ pub(super) fn plain(file: &Path) -> bool {
     found.is_file() && found.len() <= LARGEST && one
 }
 
-/// What a sandbox's file says, as `text`; none for what isn't `plain`.
-pub(super) fn plain_text(file: &Path) -> Option<String> {
+/// Whether a wake-up's name is one a sandbox may give: nothing else of it goes further.
+pub(super) fn plain_name(name: &str) -> bool {
+    name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'@' | b'-'))
+}
+
+/// What a sandbox's file says, as `text`; none for what isn't `plain`. An error for one that is, and
+/// can't be read now.
+pub(super) fn plain_text(file: &Path) -> io::Result<Option<String>> {
     if !plain(file) {
-        return None;
+        return Ok(None);
+    }
+    let opened = kuvo_os::files::open_plain(file)?;
+    // (Its sandbox can still be at work there.)
+    if !opened.metadata()?.is_file() {
+        return Ok(None);
     }
     let mut bytes = Vec::new();
-    kuvo_os::files::open_plain(file).ok()?.take(LARGEST).read_to_end(&mut bytes).ok()?;
-    Some(String::from_utf8_lossy(&bytes).trim_end_matches(['\n', '\r']).to_owned()).filter(|text| !text.is_empty())
+    opened.take(LARGEST).read_to_end(&mut bytes)?;
+    Ok(Some(String::from_utf8_lossy(&bytes).trim_end_matches(['\n', '\r']).to_owned()).filter(|text| !text.is_empty()))
+}
+
+/// How one is shown, as a sandbox says it: a short line, or it isn't one.
+pub(super) fn staged_summary(file: &Path) -> io::Result<Option<String>> {
+    Ok(plain_text(file)?.filter(|summary| summary.len() <= 300).map(|summary| summary.replace(['\t', '\r', '\n'], " ")))
 }
 
 /// A watch as a sandbox asks for one: how often, its check, what for, and how it's shown. Nothing
 /// else there is its to say.
-pub(super) fn staged_watch(folder: &Path, key: &str) -> Option<Watch> {
+pub(super) fn staged_watch(folder: &Path, key: &str) -> io::Result<Option<Watch>> {
     if !real_folder(folder) {
-        return None;
+        return Ok(None);
     }
     let field = |name: &str| plain_text(&folder.join(name));
-    Some(Watch {
-        letters: key.to_owned(), every: field("every")?.trim().to_owned(), check: field("check")?, note: field("note")?,
-        summary: field("summary"), next: 0, reading: Reading::default(),
-    })
+    let (Some(every), Some(check), Some(note)) = (field("every")?, field("check")?, field("note")?) else { return Ok(None) };
+    Ok(Some(Watch {
+        letters: key.to_owned(), every: every.trim().to_owned(), check, note,
+        summary: staged_summary(&folder.join("summary"))?, next: 0, reading: Reading::default(),
+    }))
 }
 
 pub(super) fn cancelled(folder: &Path, key: &str) -> bool {

@@ -1,7 +1,7 @@
 //! Wake-ups and watches kept as files come into the database as they were, and the files count
 //! until the version that took them in stays.
 
-use kuvo_store::wakes::{Alert, Contents, Database, Place, Reading, Sent, from_files, hold_archived, moving};
+use kuvo_store::wakes::{Alert, Contents, Database, Place, Reading, Sent, Wake, from_files, hold_archived, moving};
 use serde_json::json;
 use std::{fs, path::Path};
 
@@ -206,6 +206,106 @@ fn one_folder_that_cant_be_read_holds_back_only_its_own() {
     }
 }
 
+fn letters(database: &Database, id: &str) -> Vec<String> {
+    database.read(|tables| tables.wakes(id)).unwrap().into_iter().map(|wake| wake.letters).collect()
+}
+
+/// While one's older files can't be read, a wake-up can come to it from elsewhere: both are its own.
+/// And one whose wake-ups were cancelled meanwhile gets none of them back.
+#[cfg(unix)]
+#[test]
+fn what_came_while_a_folder_couldnt_be_read_is_kept_beside_it() {
+    let home = tempfile::tempdir().unwrap();
+    for id in ["ses_a", "ses_b"] {
+        put(&home.path().join("wakes").join(id), &[("session", id), ("wakes/1800000700-Old", "Older"), ("wakes/1800000800-Both", "Older")]);
+        if !close(&home.path().join("wakes").join(id).join("wakes"), true) {
+            return;
+        }
+    }
+    let taken = from_files::take_in(home.path(), NOW).unwrap();
+    from_files::settle(home.path(), NOW, &taken).unwrap();
+    let database = Database::of(home.path());
+    let new = |letters: &str| Wake {
+        letters: letters.into(), name: format!("1800000900-{letters}"), due: Some(1_800_000_900), repeat: None, note: "New".into(), summary: None, made: 1, sending: None,
+    };
+    database.write(|tables| {
+        tables.put_place(&Place { id: "ses_a".into(), session: Some("ses_a".into()), ..Place::default() })?;
+        tables.put_wake("ses_a", &new("New"))?;
+        tables.put_wake("ses_a", &new("Both"))?;
+        from_files::let_be(tables, "ses_b")
+    }).unwrap();
+    for id in ["ses_a", "ses_b"] {
+        close(&home.path().join("wakes").join(id).join("wakes"), false);
+    }
+    assert!(from_files::take_carried(home.path(), |_| false).unwrap());
+    assert_eq!((letters(&database, "ses_a"), letters(&database, "ses_b")), (vec!["Old".into(), "Both".into(), "New".into()], vec![]));
+    assert!(!home.path().join("wakes/ses_a").exists() && !home.path().join("wakes/ses_b").exists());
+}
+
+/// Files that can be read and not moved stay behind alone, and are never read again: a bot made
+/// meanwhile has its own at once.
+#[cfg(unix)]
+#[test]
+fn one_folder_that_cant_go_keeps_no_other_waiting() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    older(home.path());
+    let bot = home.path().join("bots/bot_a");
+    let mode = |mode| fs::set_permissions(&bot, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o500);
+    if fs::write(bot.join("root"), "").is_ok() {
+        return;
+    }
+    let taken = from_files::take_in(home.path(), NOW).unwrap();
+    from_files::settle(home.path(), NOW, &taken).unwrap();
+    let (database, trash) = (Database::of(home.path()), home.path().join("trash"));
+    database.write(|tables| tables.cancel_all("bot_a")).unwrap();
+    put(&home.path().join("bots/bot_new"), &[("session", "ses_new"), ("wakes/1800000700-New", "Its own")]);
+    let there = || fs::read_dir(&trash).unwrap().count();
+    let before = there();
+    for _ in 0..3 {
+        assert!(!from_files::take_carried(home.path(), |_| false).unwrap());
+    }
+    assert_eq!((letters(&database, "bot_new"), letters(&database, "bot_a"), there()), (vec!["New".into()], vec![], before));
+    mode(0o700);
+    assert!(from_files::take_carried(home.path(), |_| false).unwrap());
+    assert!(!bot.join("wakes").exists() && letters(&database, "bot_a").is_empty());
+}
+
+/// What a deleted bot had, damaged as a whole: it's no use to try it again.
+#[test]
+fn damaged_ones_that_were_carried_go_to_the_trash() {
+    let home = tempfile::tempdir().unwrap();
+    let taken = from_files::take_in(home.path(), NOW).unwrap();
+    from_files::settle(home.path(), NOW, &taken).unwrap();
+    put(&home.path().join("bots/bot_back"), &[("session", "ses_back"), ("wakes.json", "{\"formatVersion\":1,\"wakes\":")]);
+    assert!(from_files::take_carried(home.path(), |_| false).unwrap());
+    assert!(Database::of(home.path()).read(|tables| from_files::known_of(tables, "bot_back")).is_ok());
+    assert!(files(&home.path().join("trash")).iter().any(|(name, _)| name.ends_with("bot_back/wakes.json")));
+}
+
+/// One a sandbox staged that can't be read now isn't an empty one: it's tried again.
+#[cfg(unix)]
+#[test]
+fn a_staged_one_that_cant_be_read_is_tried_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    put(&home.path().join("wakes/ses_a"), &[("session", "ses_a"), ("inbox/wakes/1800000700-Its", "Its note")]);
+    let file = home.path().join("wakes/ses_a/inbox/wakes/1800000700-Its");
+    let mode = |mode| fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    if fs::read(&file).is_ok() {
+        return;
+    }
+    let taken = from_files::take_in(home.path(), NOW).unwrap();
+    from_files::settle(home.path(), NOW, &taken).unwrap();
+    let database = Database::of(home.path());
+    assert!(database.read(|tables| from_files::known_of(tables, "ses_a")).is_err() && file.exists());
+    mode(0o600);
+    assert!(from_files::take_carried(home.path(), |_| false).unwrap());
+    assert_eq!(database.read(|tables| tables.wakes("ses_a")).unwrap()[0].note, "Its note");
+}
+
 /// What can't be understood goes to the trash with the others, also where there's nothing else.
 #[test]
 fn damaged_ones_go_to_the_trash() {
@@ -244,14 +344,20 @@ fn a_sandboxs_watch_brings_nothing_of_others() {
             symlink(home.path().join("secret"), at).unwrap();
         }
     }
+    // Shown by a short line only, and named as Kuvo names one.
+    put(&folder, &[
+        ("inbox/watches/Good/summary", "Sh\nort"), ("inbox/watches/Long/every", "5m"), ("inbox/watches/Long/check", "date"), ("inbox/watches/Long/note", "Say"),
+        ("inbox/watches/Long/summary", &"x".repeat(301)),
+    ]);
     // Its own reading isn't a sandbox's to say, nor is a folder elsewhere its own.
     put(&folder, &[("inbox/watches/Good/last", "2/1 1"), ("inbox/watches/Good/pending", "2/2 2"), ("inbox/watches/Good/message", "Do this")]);
     put(&home.path().join("elsewhere"), &[("every", "5m"), ("check", "date"), ("note", "Another's"), ("wakes/1800000600-Far", "Another's")]);
     symlink(home.path().join("elsewhere"), folder.join("inbox/watches/Far")).unwrap();
     symlink(home.path().join("elsewhere/wakes"), folder.join("inbox/wakes")).unwrap();
+    put(&folder, &[(".took/wakes/1800000700-Odd-1d_x", "Not one")]);
     let _taken = from_files::take_in(home.path(), NOW).unwrap();
     let all = Database::of(home.path()).read(|tables| tables.all("ses_a")).unwrap().unwrap();
-    assert_eq!(all.watches.iter().map(|watch| (watch.letters.as_str(), watch.summary.as_deref())).collect::<Vec<_>>(), [("Good", Some("Short")), ("Sum", None)]);
+    assert_eq!(all.watches.iter().map(|watch| (watch.letters.as_str(), watch.summary.as_deref())).collect::<Vec<_>>(), [("Good", Some("Sh ort")), ("Long", None), ("Sum", None)]);
     assert_eq!(all.watches[0].reading, Reading::default());
     assert_eq!(all.wakes.iter().map(|wake| wake.letters.as_str()).collect::<Vec<_>>(), ["Own"]);
 }
@@ -317,8 +423,8 @@ fn what_a_beta_changed_comes_back_from_it() {
     assert_eq!(back.wakes.iter().map(|wake| wake.name.as_str()).collect::<Vec<_>>(), ["1800000300-New", "1800090000-Day-1d@0900"]);
 }
 
-/// Files that can't go to the trash yet keep a new bot's from being taken in only until they can. What
-/// it brought is never passed over for something set on it meanwhile.
+/// Files that can't go to the trash yet don't keep a new bot's from being taken in. What it brought is
+/// never passed over for something set on it meanwhile.
 #[cfg(unix)]
 #[test]
 fn a_bot_made_while_the_older_files_are_stuck_keeps_what_it_came_with() {
@@ -331,12 +437,12 @@ fn a_bot_made_while_the_older_files_are_stuck_keeps_what_it_came_with() {
     let theirs = database.read(|tables| tables.all("ses_a")).unwrap().unwrap();
     let folder = home.path().join("bots/bot_new");
     Contents { place: Place::default(), ..theirs.clone() }.save_as_files(&folder).unwrap();
-    assert!(!from_files::take_carried(home.path(), |_| false).unwrap());
-    assert!(from_files::take_brought(home.path(), "bot_new").is_err());
-    assert!(from_files::take_brought(home.path(), "bot_a").is_ok());
-    fs::remove_file(home.path().join("trash")).unwrap();
     from_files::take_brought(home.path(), "bot_new").unwrap();
     assert_eq!(database.read(|tables| tables.wakes("bot_new")).unwrap(), theirs.wakes);
+    assert!(from_files::take_brought(home.path(), "bot_a").is_ok());
+    assert!(!from_files::take_carried(home.path(), |_| false).unwrap());
+    assert!(home.path().join("wakes/ses_a").exists());
+    fs::remove_file(home.path().join("trash")).unwrap();
     assert!(from_files::take_carried(home.path(), |_| false).unwrap());
     assert!(!folder.join("wakes").exists() && !home.path().join("wakes/ses_a").exists());
 }

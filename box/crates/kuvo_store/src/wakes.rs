@@ -181,7 +181,13 @@ impl Contents {
 
     /// What `save` left in `folder`, for `id`.
     fn saved_in(folder: &Path, id: &str) -> io::Result<Option<Self>> {
-        let Some(kept) = CARRIED_FORMAT.read(&folder.join(CARRIED)).map_err(io::Error::other)? else { return Ok(None) };
+        let kept = CARRIED_FORMAT.read(&folder.join(CARRIED)).map_err(|error| match &error {
+            // (`InvalidData`: what's there says nothing, however often it's read.)
+            crate::format::Error::Unreadable { source, .. } if source.downcast_ref::<io::Error>().is_none_or(|source| source.kind() == io::ErrorKind::InvalidData) =>
+                io::Error::new(io::ErrorKind::InvalidData, error),
+            _ => io::Error::other(error),
+        })?;
+        let Some(kept) = kept else { return Ok(None) };
         let mut all: Self = serde_json::from_value(kept.fields.into())?;
         all.place.id = id.to_owned();
         Ok(Some(all))

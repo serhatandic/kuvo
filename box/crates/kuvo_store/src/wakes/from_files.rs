@@ -25,6 +25,8 @@ const AWAY: &str = "away";
 /// `state`'s list (JSON) of those whose files couldn't be read yet: by ID, or a whole `ROOTS` folder
 /// (`bots/`). They have no place in the database until then.
 const UNREAD: &str = "unread";
+/// The same of those whose files count no more and couldn't go to the trash yet: they're never read.
+const LEFT: &str = "left";
 /// Where the files are, and whether they're bots'.
 const ROOTS: [(&str, bool); 2] = [("bots", true), ("wakes", false)];
 /// How long what's in the trash stays there.
@@ -73,6 +75,7 @@ pub fn take_in(home: &Path, now_ms: i64) -> Result<TakenIn, sqlite::Error> {
         return Ok(TakenIn(()));
     }
     let (mut taken, mut unread) = (Vec::new(), BTreeSet::new());
+    let left = Database::of(home).read(|tables| listed_in(tables, LEFT))?;
     let mut hold_back = |id: String, error: &io::Error| {
         say_unread(&id, error);
         unread.insert(id);
@@ -83,7 +86,7 @@ pub fn take_in(home: &Path, now_ms: i64) -> Result<TakenIn, sqlite::Error> {
             hold_back(whole(root), &error);
             Vec::new()
         });
-        for id in ids {
+        for id in ids.into_iter().filter(|id| !left.contains(id)) {
             match look(&folder.join(&id), &id, bot) {
                 Ok(found) => {
                     found.say_damaged(&id);
@@ -99,7 +102,7 @@ pub fn take_in(home: &Path, now_ms: i64) -> Result<TakenIn, sqlite::Error> {
         }
         taken.iter().try_for_each(|all| tables.put_all(all))?;
         tables.forget_sent(now_ms - TRASH.as_millis() as i64)?;
-        put_unread(tables, &unread)?;
+        change(tables, UNREAD, |now| *now = unread)?;
         tables.put_state(FILES, TRIED)
     })?;
     Ok(TakenIn(()))
@@ -110,18 +113,31 @@ fn whole(root: &str) -> String {
     format!("{root}/")
 }
 
-fn unread(tables: &Tables<'_>) -> Result<BTreeSet<String>, sqlite::Error> {
-    Ok(tables.state(UNREAD)?.map(|kept| serde_json::from_str(&kept)).transpose().map_err(io::Error::from)?.unwrap_or_default())
+fn listed_in(tables: &Tables<'_>, list: &str) -> Result<BTreeSet<String>, sqlite::Error> {
+    Ok(tables.state(list)?.map(|kept| serde_json::from_str(&kept)).transpose().map_err(io::Error::from)?.unwrap_or_default())
 }
 
-fn put_unread(tables: &Tables<'_>, unread: &BTreeSet<String>) -> Result<(), sqlite::Error> {
-    tables.put_state(UNREAD, &serde_json::to_string(unread).map_err(io::Error::from)?)
+/// Changes a list, where that changes anything.
+fn change(tables: &Tables<'_>, list: &str, change: impl FnOnce(&mut BTreeSet<String>)) -> Result<(), sqlite::Error> {
+    let before = listed_in(tables, list)?;
+    let mut now = before.clone();
+    change(&mut now);
+    if now == before { Ok(()) } else { tables.put_state(list, &serde_json::to_string(&now).map_err(io::Error::from)?) }
 }
 
-/// What came for `id` is kept: what's still in its older files is no longer waited for.
+/// What's kept for `id` is all there is: what's in its older files is no longer waited for.
 pub fn superseded(tables: &Tables<'_>, id: &str) -> Result<(), sqlite::Error> {
-    let mut unread = unread(tables)?;
-    if unread.remove(id) { put_unread(tables, &unread) } else { Ok(()) }
+    change(tables, UNREAD, |unread| { unread.remove(id); })
+}
+
+/// The files of `id` that couldn't be read yet are never taken in: they only go to the trash, once
+/// they can. (What it had was cancelled.)
+pub fn let_be(tables: &Tables<'_>, id: &str) -> Result<(), sqlite::Error> {
+    if known_of(tables, id).is_ok() {
+        return Ok(());
+    }
+    superseded(tables, id)?;
+    change(tables, LEFT, |left| { left.insert(id.to_owned()); })
 }
 
 /// All that a home's older files have.
@@ -142,9 +158,7 @@ pub fn saved(home: &Path) -> Result<Vec<Contents>, sqlite::Error> {
         if counted(tables)? {
             return Ok::<_, sqlite::Error>(None);
         }
-        if !unread(tables)?.is_empty() {
-            return Err(not_read());
-        }
+        all_known(tables)?;
         tables.places()?.iter().filter_map(|place| tables.all(&place.id).transpose()).collect::<Result<Vec<_>, _>>().map(Some)
     })?;
     Ok(kept.flatten().map_or_else(|| found(home), Ok)?)
@@ -158,17 +172,24 @@ pub fn settle(home: &Path, now_ms: i64, _: &TakenIn) -> Result<(), sqlite::Error
     cleared(home, now_ms).map(drop)
 }
 
-/// Whether the files that no longer count are in the trash. What can't go there yet goes the next time.
+/// Whether the files that no longer count are in the trash, but for those that can't go there yet
+/// (`LEFT`).
 fn cleared(home: &Path, now_ms: i64) -> Result<bool, sqlite::Error> {
     let database = Database::of(home);
     if database.read(|tables| tables.state(FILES))?.as_deref() == Some(AWAY) {
         return Ok(true);
     }
-    if let Err(error) = put_away(home, now_ms) {
-        say(format!("The older files of the wake-ups couldn't go to the trash yet: {error}"));
-        return Ok(false);
-    }
-    database.write(|tables| tables.put_state(FILES, AWAY))?;
+    let left = match put_away(home, now_ms) {
+        Ok(left) => left,
+        Err(error) => {
+            say(format!("The older files of the wake-ups couldn't go to the trash yet: {error}"));
+            return Ok(false);
+        }
+    };
+    database.write(|tables| {
+        change(tables, LEFT, |now| *now = left)?;
+        tables.put_state(FILES, AWAY)
+    })?;
     Ok(true)
 }
 
@@ -185,7 +206,7 @@ fn counted(tables: &Tables<'_>) -> Result<bool, sqlite::Error> {
 /// couldn't be read yet.
 pub(super) fn let_go(tables: &Tables<'_>, home: &Path, id: &str) -> Result<(), sqlite::Error> {
     let paused = home.join("wakes").join(id).join("paused");
-    if (counted(tables)? || unread(tables)?.contains(id)) && Path::new(id).file_name() == Some(id.as_ref())
+    if (counted(tables)? || listed_in(tables, UNREAD)?.contains(id)) && Path::new(id).file_name() == Some(id.as_ref())
         && files::read(&paused)?.is_some_and(|hold| matches!(hold.trim_ascii(), b"archived" | b""))
     {
         files::remove_file_synced(&paused)?;
@@ -201,9 +222,21 @@ pub fn known(tables: &Tables<'_>) -> Result<(), sqlite::Error> {
 /// The same for those of the bot or conversation `id`.
 pub fn known_of(tables: &Tables<'_>, id: &str) -> Result<(), sqlite::Error> {
     known(tables)?;
-    let unread = unread(tables)?;
+    let unread = listed_in(tables, UNREAD)?;
     let root = ROOTS[usize::from(id.starts_with("ses_"))].0;
     if unread.contains(id) || unread.contains(&whole(root)) { Err(not_read()) } else { Ok(()) }
+}
+
+/// The same for whose a bot's conversation is: an error while the bots can't be listed.
+pub fn bots_known(tables: &Tables<'_>) -> Result<(), sqlite::Error> {
+    known(tables)?;
+    if listed_in(tables, UNREAD)?.contains(&whole(ROOTS[0].0)) { Err(not_read()) } else { Ok(()) }
+}
+
+/// The same for everyone's.
+pub fn all_known(tables: &Tables<'_>) -> Result<(), sqlite::Error> {
+    known(tables)?;
+    if listed_in(tables, UNREAD)?.is_empty() { Ok(()) } else { Err(not_read()) }
 }
 
 fn not_read() -> sqlite::Error {
@@ -218,51 +251,68 @@ pub fn take_carried(home: &Path, leaves: impl Fn(&str) -> bool) -> Result<bool, 
     let stay = tried(home)?;
     let away = stay || cleared(home, crate::now_ms())?;
     let database = Database::of(home);
-    let before = database.read(unread)?;
-    let (mut left, mut gone) = (BTreeSet::new(), true);
+    let (mut held, left) = database.read(|tables| Ok::<_, sqlite::Error>((listed_in(tables, UNREAD)?, listed_in(tables, LEFT)?)))?;
+    let mut all = away;
     for (root, bot) in ROOTS {
         let folder = home.join(root);
         let ids = match listed(&folder) {
             Ok(ids) => ids,
             Err(error) => {
                 say_unread(&whole(root), &error);
-                left.insert(whole(root));
+                all = false;
                 continue;
             }
         };
+        if held.contains(&whole(root)) {
+            // From now on each is on its own.
+            held = database.write(|tables| {
+                change(tables, UNREAD, |unread| {
+                    unread.remove(&whole(root));
+                    unread.extend(ids.iter().filter(|id| !left.contains(*id)).cloned());
+                })?;
+                listed_in(tables, UNREAD)
+            })?;
+        }
+        let its = |id: &str| !id.ends_with('/') && id.starts_with("ses_") != bot;
+        let gone = |id: &String| its(id) && !ids.contains(id);
+        if held.iter().chain(&left).any(gone) {
+            database.write(|tables| {
+                change(tables, UNREAD, |unread| unread.retain(|id| !gone(id)))?;
+                change(tables, LEFT, |left| left.retain(|id| !gone(id)))
+            })?;
+        }
         for id in ids {
             let from = folder.join(&id);
-            let held = before.contains(&id) || before.contains(&whole(root));
+            if left.contains(&id) {
+                if !stay {
+                    let there = set_aside(home, &from, &id, bot).is_err();
+                    all &= !there;
+                    if !there {
+                        database.write(|tables| change(tables, LEFT, |left| { left.remove(&id); }))?;
+                    }
+                }
+                continue;
+            }
+            let held = held.contains(&id);
             // (Until the files that were taken in are away, others there may be theirs.)
             let brought = away && if bot { brings(&from) } else { !stay && id.starts_with("ses_") };
             if !held && !brought {
                 continue;
             }
             if bot && leaves(&id) {
-                if held {
-                    left.insert(id);
-                }
+                all &= !held;
                 continue;
             }
-            match take_one(home, &from, &id, Taking { bot, stay, held }) {
-                Ok(done) => gone &= done,
-                Err(error) => {
-                    say_unread(&id, &error.into());
-                    left.insert(id);
+            if let Err(error) = take_one(home, &from, &id, Taking { bot, stay, held }) {
+                say_unread(&id, &error.into());
+                all = false;
+                if !held {
+                    database.write(|tables| change(tables, UNREAD, |unread| { unread.insert(id); }))?;
                 }
             }
         }
     }
-    if left != before {
-        database.write(|tables| {
-            // (Another may have done the same meanwhile.)
-            let mut now = unread(tables)?;
-            now.retain(|id| !before.contains(id));
-            now.extend(left.iter().cloned());
-            put_unread(tables, &now)
-        })?;
-    }
-    Ok(away && gone && left.is_empty())
+    Ok(all)
 }
 
 /// Takes in what the folder of the bot `id` brought, before anything else is kept for it: an error
@@ -296,39 +346,62 @@ struct Taking {
     held: bool,
 }
 
-/// Whether its files are gone from there too, where they don't `stay`.
-fn take_one(home: &Path, folder: &Path, id: &str, how: Taking) -> Result<bool, sqlite::Error> {
+fn take_one(home: &Path, folder: &Path, id: &str, how: Taking) -> Result<(), sqlite::Error> {
     let database = Database::of(home);
     // (One that has a place already: left by a move that was given up as Kuvo ended.)
     let mut place = database.read(|tables| tables.place(id))?;
     let mut keep = how.held || place.is_some();
-    if place.is_none() {
-        let found = match Contents::saved_in(folder, id)? {
-            Some(all) => Found { all: Some(all), ..Found::default() },
-            None => look(folder, id, how.bot)?,
+    if how.held || place.is_none() {
+        let found = match Contents::saved_in(folder, id) {
+            Ok(Some(all)) => Found { all: Some(all), ..Found::default() },
+            Ok(None) => look(folder, id, how.bot)?,
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => Found { damaged: vec![CARRIED.into()], ..Found::default() },
+            Err(error) => return Err(error.into()),
         };
         found.say_damaged(id);
         keep |= !found.damaged.is_empty();
-        if let Some(all) = found.all {
-            // (Another may have taken them in meanwhile, and their files with them.)
-            place = database.write(|tables| match tables.place(id)? {
-                None => tables.put_all(&all).map(|()| None),
-                place => Ok(place),
+        if how.held || found.all.is_some() {
+            place = database.write(|tables| {
+                let place = tables.place(id)?;
+                match (&place, &found.all) {
+                    // (Another may have taken them in meanwhile, and their files with them.)
+                    (None, Some(all)) => tables.put_all(all)?,
+                    // (Set since, while these couldn't be read: they're all its own.)
+                    (Some(_), Some(all)) if listed_in(tables, UNREAD)?.contains(id) => add(tables, all)?,
+                    _ => {}
+                }
+                superseded(tables, id)?;
+                Ok::<_, sqlite::Error>(place)
             })?;
         }
     }
     if how.stay || place.is_some_and(|place| place.moving()) {
-        return Ok(true);
+        return Ok(());
     }
     let gone = match (keep, how.bot) {
         (true, bot) => set_aside(home, folder, id, bot),
         (false, true) => Contents::leave(folder),
         (false, false) => files::remove_tree_synced(folder),
     };
-    if let Err(error) = &gone {
-        say(format!("The older files of the wake-ups of {id} couldn't go yet: {error}"));
+    if let Err(error) = gone {
+        say(format!("The older files of the wake-ups of {id} couldn't go to the trash yet: {error}"));
+        database.write(|tables| change(tables, LEFT, |left| { left.insert(id.to_owned()); }))?;
     }
-    Ok(gone.is_ok())
+    Ok(())
+}
+
+/// What `all` has that its place doesn't.
+fn add(tables: &Tables<'_>, all: &Contents) -> Result<(), sqlite::Error> {
+    let id = &all.place.id;
+    let mut there = BTreeSet::new();
+    for letters in all.wakes.iter().map(|wake| &wake.letters).chain(all.watches.iter().map(|watch| &watch.letters)).chain(all.sent.iter().map(|sent| &sent.letters)) {
+        if tables.named(id, letters)? {
+            there.insert(letters);
+        }
+    }
+    all.wakes.iter().filter(|wake| !there.contains(&wake.letters)).try_for_each(|wake| tables.put_wake(id, wake))?;
+    all.watches.iter().filter(|watch| !there.contains(&watch.letters)).try_for_each(|watch| tables.put_watch(id, watch))?;
+    all.sent.iter().filter(|sent| !there.contains(&sent.letters)).try_for_each(|sent| tables.put_sent(id, sent))
 }
 
 /// The files `folder` has of them go to the trash as they are.
@@ -349,7 +422,14 @@ fn trash(home: &Path, at: i64) -> PathBuf {
 
 fn away(from: &Path, to: &Path) -> io::Result<()> {
     files::create_private_dirs(files::parent(to)?)?;
-    files::replace_synced(from, to)
+    files::replace_synced(from, to).inspect_err(|_| {
+        // (It's tried again and again: no empty folder stays of each time.)
+        for folder in to.ancestors().skip(1).take_while(|folder| !folder.ends_with("trash")) {
+            if fs::remove_dir(folder).is_err() {
+                break;
+            }
+        }
+    })
 }
 
 pub(super) fn remove(folder: &Path) -> io::Result<()> {
@@ -363,36 +443,33 @@ pub(super) fn remove(folder: &Path) -> io::Result<()> {
     })
 }
 
-fn put_away(home: &Path, now_ms: i64) -> io::Result<()> {
+fn put_away(home: &Path, now_ms: i64) -> io::Result<BTreeSet<String>> {
     let trash = trash(home, now_ms);
-    let (taken, unread) = Database::of(home).read(|tables| Ok::<_, sqlite::Error>((tables.places()?, unread(tables)?)))?;
-    // (One that can't go doesn't keep the others there.)
-    let mut stays = Ok(());
+    let (taken, unread, mut left) = Database::of(home)
+        .read(|tables| Ok::<_, sqlite::Error>((tables.places()?, listed_in(tables, UNREAD)?, listed_in(tables, LEFT)?)))?;
     for (root, bot) in ROOTS {
         if unread.contains(&whole(root)) {
             continue;
         }
         for id in listed(&home.join(root))? {
+            // (A bot that came since brings its own: `take_carried`.)
+            if unread.contains(&id) || bot && !left.contains(&id) && !taken.iter().any(|place| place.id == id) {
+                continue;
+            }
             let (folder, to) = (home.join(root).join(&id), trash.join(root).join(&id));
-            if unread.contains(&id) {
-                continue;
-            }
-            if !bot {
-                stays = stays.and(away(&folder, &to));
-                continue;
-            }
-            // (One that came since brings its own: `take_carried`.)
-            if !taken.iter().any(|place| place.id == id) {
-                continue;
-            }
-            for part in OF_A_BOT {
-                if fs::symlink_metadata(folder.join(part)).is_ok() {
-                    stays = stays.and(away(&folder.join(part), &to.join(part)));
-                }
+            let went = if bot {
+                OF_A_BOT.iter().filter(|part| fs::symlink_metadata(folder.join(part)).is_ok())
+                    .try_for_each(|part| away(&folder.join(part), &to.join(part)))
+            } else {
+                away(&folder, &to)
+            };
+            if let Err(error) = went {
+                say(format!("The older files of the wake-ups of {id} couldn't go to the trash yet: {error}"));
+                left.insert(id);
             }
         }
     }
-    stays
+    Ok(left)
 }
 
 /// What's at `path`, links followed; none where nothing is.
@@ -490,14 +567,14 @@ fn look(folder: &Path, id: &str, bot: bool) -> io::Result<Found> {
         let stage = root != folder;
         let [wakes, watches, summaries] = ["wakes", "watches", "summaries"].map(|part| root.join(part));
         let is_there = |part: &Path| !stage || from_betas::real_folder(part);
-        let read = |file: &Path| if stage { Ok(from_betas::plain_text(file)) } else { text(file) };
+        let read = |file: &Path| if stage { from_betas::plain_text(file) } else { text(file) };
         for name in if is_there(&wakes) { names(&wakes)? } else { Vec::new() } {
             let file = wakes.join(&name);
             let key = parsed(&name).map_or("", |parsed| parsed.1);
             if letters(key) && (known.contains(key) || from_betas::cancelled(folder, key)) {
                 continue;
             }
-            let whole = if stage { from_betas::plain(&file) && letters(key) } else { kind(&file)?.is_some_and(|kind| kind.is_file()) };
+            let whole = if stage { from_betas::plain(&file) && letters(key) && from_betas::plain_name(&name) } else { kind(&file)?.is_some_and(|kind| kind.is_file()) };
             if !whole || parsed(&name).is_none() {
                 damaged.push(unclear("wake-up", key));
                 continue;
@@ -513,7 +590,11 @@ fn look(folder: &Path, id: &str, bot: bool) -> io::Result<Found> {
                 due: (repeat != Some(BACK) || due != WHEN_BACK).then_some(due),
                 repeat: repeat.map(str::to_owned),
                 note: read(&file)?.unwrap_or_default(),
-                summary: if is_there(&summaries) { read(&summaries.join(&key))? } else { None },
+                summary: match is_there(&summaries) {
+                    true if stage => from_betas::staged_summary(&summaries.join(&key))?,
+                    true => text(&summaries.join(&key))?,
+                    false => None,
+                },
                 made: written(&file),
                 sending: text(&folder.join(".delivering").join(&name))?,
                 letters: key.clone(),
@@ -527,7 +608,7 @@ fn look(folder: &Path, id: &str, bot: bool) -> io::Result<Found> {
             }
             let folder = watches.join(&key);
             let found = match letters(&key) {
-                true if stage => from_betas::staged_watch(&folder, &key),
+                true if stage => from_betas::staged_watch(&folder, &key)?,
                 true if kind(&folder)?.is_some_and(|kind| kind.is_dir()) => watch(&folder, &key)?,
                 _ => None,
             };

@@ -75,12 +75,14 @@ impl Work {
         if !session_id(session) {
             return;
         }
-        if let Err(error) = wakes::Database::of(&self.home).write(|tables| tables.cancel_all(session)) {
+        if let Err(error) = wakes::Database::of(&self.home).write(|tables| {
+            tables.cancel_all(session)?;
+            wakes::from_files::let_be(tables, session)
+        }) {
             eprintln!("Kuvo could not cancel the wake-ups of {session}: {error}");
         }
-        // (Those the version before finds, should it come back, and those that couldn't be read yet.)
-        let unread = || wakes::Database::of(&self.home).read(|tables| wakes::from_files::known_of(tables, session)).is_err();
-        if wakes::from_files::tried(&self.home).unwrap_or(true) || unread() {
+        // (Those the version before finds, should it come back.)
+        if wakes::from_files::tried(&self.home).unwrap_or(true) {
             for kind in ["wakes", "watches"] {
                 let _ = std::fs::remove_dir_all(self.home.join("wakes").join(session).join(kind));
             }
