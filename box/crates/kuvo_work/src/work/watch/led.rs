@@ -105,8 +105,8 @@ fn resumed_line(title: &str, Resumed { waited, unconfirmed, first }: Resumed) ->
     };
     match unconfirmed {
         0 => {}
-        1 => line += " One sent earlier isn't confirmed: its agent may have it, so only the user can send it again.",
-        more => line += &format!(" {more} sent earlier aren't confirmed: its agent may have them, so only the user can send them again."),
+        1 => line += " One sent earlier isn't confirmed: its agent may have it, so it doesn't go again by itself. read_conversation shows whether it's there; if not, send it again.",
+        more => line += &format!(" {more} sent earlier aren't confirmed: its agent may have them, so they don't go again by themselves. read_conversation shows which are there; send again those that aren't."),
     }
     line
 }
