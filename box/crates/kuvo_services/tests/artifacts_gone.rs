@@ -21,8 +21,8 @@ use serde_json::{Value, json};
 struct Conversations(BTreeMap<&'static str, Option<Value>>);
 
 impl AttachmentSource for Conversations {
-    fn conversations(&self) -> AttachmentRead<'_, BTreeSet<String>> {
-        Box::pin(async { Ok(self.0.keys().map(|id| (*id).to_owned()).collect()) })
+    fn conversations(&self) -> AttachmentRead<'_, BTreeMap<String, Option<String>>> {
+        Box::pin(async { Ok(self.0.keys().map(|id| ((*id).to_owned(), None)).collect()) })
     }
     fn transcript<'a>(&'a self, session: &'a str, mut visit: AttachmentVisitor) -> AttachmentRead<'a, ()> {
         Box::pin(async move {

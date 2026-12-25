@@ -1,7 +1,7 @@
 use kuvo_os::files as platform;
 use std::{
     fs::{self, Metadata},
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 #[cfg(test)]
@@ -347,6 +347,40 @@ pub fn write_generated_new(
     .map_err(|error| at("generating new file", path, error))
 }
 
+/// `write_secret` as a clone of the first of `like` that holds `bytes`, where the disk can.
+pub(crate) fn write_like(path: &Path, bytes: &[u8], like: impl Iterator<Item = PathBuf>) -> io::Result<()> {
+    let same_size = |file: &PathBuf| fs::symlink_metadata(file).is_ok_and(|found| found.is_file() && found.len() == bytes.len() as u64);
+    private_folder(parent(path)?)?;
+    let _change = crate::attachment_changes::publishing(path, bytes);
+    publish_draft(path, None, platform::replace, |folder| {
+        for from in like.filter(same_size) {
+            // (The clone is what's read: the other can change meanwhile.)
+            if let Ok(mut clone) = draft().make_in(folder, |draft| platform::clone_file(&from, draft))
+                && holds(clone.as_file_mut(), bytes).unwrap_or(false)
+            {
+                return Ok(clone);
+            }
+        }
+        let mut whole = draft().tempfile_in(folder)?;
+        platform::private_file(whole.as_file())?;
+        whole.write_all(bytes)?;
+        Ok(whole)
+    })
+    .map_err(|error| at("replacing", path, error))
+}
+
+fn holds(file: &mut fs::File, bytes: &[u8]) -> io::Result<bool> {
+    let mut found = Vec::with_capacity(bytes.len() + 1);
+    file.take(bytes.len() as u64 + 1).read_to_end(&mut found)?;
+    Ok(found == bytes)
+}
+
+fn draft() -> tempfile::Builder<'static, 'static> {
+    let mut draft = tempfile::Builder::new();
+    draft.prefix(DRAFT_PREFIX);
+    draft
+}
+
 fn publish_prepared(
     path: &Path,
     through: Option<&Path>,
@@ -354,17 +388,27 @@ fn publish_prepared(
     prepare: impl FnOnce(&fs::File) -> io::Result<()>,
     generate: impl FnOnce(&mut fs::File) -> io::Result<()>,
 ) -> io::Result<()> {
+    publish_draft(path, through, operation, |folder| {
+        let mut temp = draft().tempfile_in(folder)?;
+        prepare(temp.as_file())?;
+        generate(temp.as_file_mut())?;
+        Ok(temp)
+    })
+}
+
+fn publish_draft(
+    path: &Path,
+    through: Option<&Path>,
+    operation: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    make: impl FnOnce(&Path) -> io::Result<tempfile::NamedTempFile>,
+) -> io::Result<()> {
     crate::fence::check()?;
     let folder = parent(path)?;
     if let Some(through) = through {
         check_ancestor(folder, through)?;
     }
     platform::private_dirs(folder)?;
-    let mut temp = tempfile::Builder::new()
-        .prefix(DRAFT_PREFIX)
-        .tempfile_in(folder)?;
-    prepare(temp.as_file())?;
-    generate(temp.as_file_mut())?;
+    let mut temp = make(folder)?;
     temp.flush()?;
     cut("file", path)?;
     settle_file(temp.as_file(), temp.path())?;

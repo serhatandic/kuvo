@@ -235,11 +235,11 @@ impl Composer {
         let (edited, shown_words, shown_files) = (id.clone(), words.clone(), self.attached.clone());
         let super::Target::Session { id: session, .. } = self.target.clone() else { return };
         let (client, delivery) = (self.client.clone(), self.delivery_box.clone());
-        let (paths, here, pasted) = (self.attached.clone(), client.here(), crate::pasted::folder(cx));
+        let (paths, pasted) = (self.attached.clone(), crate::pasted::folder(cx));
         let names = self.sent_names(&paths);
         cx.notify();
         let work = move || {
-            let files = kuvo_box::parts::carried(&paths, here, &|path| path.starts_with(&pasted)).map_err(|why| NotEdited::Failed(kuvo_box::Error::BadAnswer(why)))?;
+            let files = delivery.files(&paths, &client, &|path| path.starts_with(&pasted)).map_err(|why| NotEdited::Failed(kuvo_box::Error::BadAnswer(why)))?;
             let files = super::names::named_files(files, &paths, &names);
             // (A draft still waiting at this computer is edited there; one its conversation has, in
             // its queue.)

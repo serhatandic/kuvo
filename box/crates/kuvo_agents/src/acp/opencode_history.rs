@@ -242,13 +242,18 @@ impl OpenCodeHistory {
     }
 
     /// An exhaustive read for retention: unreadable rows or metadata cannot look like
-    /// deleted conversations. Do not start OpenCode to inspect the old database.
+    /// deleted conversations. `stamp` changes with its rows. Do not start OpenCode to inspect the old database.
     pub async fn retention_headers(&self) -> io::Result<Vec<Map<String, Value>>> {
         let (database, scope) = self.view(true).await?;
         tokio::task::spawn_blocking(move || {
             let Some(db) = open_for_retention(&database)? else {
                 return Ok(Vec::new());
             };
+            // (None for one that's being written, and in a database from before one of these.)
+            let settled = kuvo_store::now_ms() - 2000;
+            let mut stamps = ["session_message", "session_part"].map(|table| {
+                db.prepare(&format!("SELECT count(*) || '.' || ifnull(sum(time_updated), 0), ifnull(max(time_updated), 0) FROM {table} WHERE session_id = ?1")).ok()
+            });
             let mut query = db.prepare("SELECT id, parent_id, metadata FROM session_v2")
                 .map_err(io::Error::other)?;
             let mut rows = query.query([]).map_err(io::Error::other)?;
@@ -265,6 +270,13 @@ impl OpenCodeHistory {
                 }
                 if let Some(metadata) = metadata {
                     header.insert("metadata".into(), serde_json::from_str(&metadata)?);
+                }
+                let stamp: Option<Vec<String>> = stamps.iter_mut().map(|stamp| {
+                    let (stamp, last): (String, i64) = stamp.as_mut()?.query_row([header["id"].as_str()], |row| Ok((row.get(0)?, row.get(1)?))).ok()?;
+                    (last < settled).then_some(stamp)
+                }).collect();
+                if let Some(stamp) = stamp {
+                    header.insert("stamp".into(), stamp.join(" ").into());
                 }
                 headers.push(header);
             }
