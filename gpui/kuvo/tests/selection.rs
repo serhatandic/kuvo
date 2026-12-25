@@ -568,18 +568,19 @@ fn selection_find_counts_each_hit_wraps_and_closes(cx: &mut TestAppContext) {
     clicks(at(&view, "r79", &[0], "Last", false, cx), 1, cx);
     cx.simulate_keystrokes("cmd-f h i t");
     cx.run_until_parked();
+    // The newest first; ↵ goes further back and round, ⇧↵ to a newer one and round.
+    assert!(cx.debug_bounds("find-3-of-3").is_some());
+    assert!(at(&view, "r79", &[0], "hit", false, cx).y < px(600.));
+    cx.simulate_keystrokes("enter");
+    assert!(cx.debug_bounds("find-2-of-3").is_some());
+    cx.simulate_keystrokes("enter");
     assert!(cx.debug_bounds("find-1-of-3").is_some());
     let top = at(&view, "r0", &[0], "hit", false, cx);
     assert!(top.y >= cx.debug_bounds("conversation-find").unwrap().bottom());
     cx.simulate_keystrokes("enter");
-    assert!(cx.debug_bounds("find-2-of-3").is_some());
-    cx.simulate_keystrokes("enter");
     assert!(cx.debug_bounds("find-3-of-3").is_some());
-    assert!(at(&view, "r79", &[0], "hit", false, cx).y < px(600.));
-    cx.simulate_keystrokes("enter");
-    assert!(cx.debug_bounds("find-1-of-3").is_some());
     cx.simulate_keystrokes("shift-enter");
-    assert!(cx.debug_bounds("find-3-of-3").is_some());
+    assert!(cx.debug_bounds("find-1-of-3").is_some());
     cx.simulate_keystrokes("escape");
     assert!(cx.debug_bounds("conversation-find").is_none());
 }
