@@ -172,7 +172,7 @@ fn followed(mut rx: watch::Receiver<Arc<GroupChatDetail>>, lines: Option<Arc<dyn
 
 fn refusal(error: GroupChatError) -> Refusal {
     let status = match error {
-        GroupChatError::Refused(_) => StatusCode::BAD_REQUEST,
+        GroupChatError::Refused(_) | GroupChatError::NoTurn => StatusCode::BAD_REQUEST,
         GroupChatError::Conflict | GroupChatError::Held => StatusCode::CONFLICT,
         GroupChatError::Missing => StatusCode::NOT_FOUND,
         GroupChatError::Unavailable(_) | GroupChatError::Unsupported => StatusCode::SERVICE_UNAVAILABLE,

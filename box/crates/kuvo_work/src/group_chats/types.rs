@@ -56,6 +56,17 @@ pub struct Miss {
     pub member: Option<MemberId>,
     pub how: Settlement,
     pub message: u64,
+    /// It answered and Kuvo couldn't post that: it can be asked again at once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub again: bool,
+}
+
+/// An answer that couldn't be posted, until the leader's next turn has it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    pub member: MemberId,
+    pub why: String,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -387,6 +398,9 @@ pub struct GroupChat {
     pub scopes: Vec<u64>,
     /// Questions the leader gave to someone who hasn't joined yet.
     pub reserved: Vec<Reserved>,
+    /// Answers that couldn't be posted, for the leader's next turn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unposted: Vec<Kept>,
     /// Something new happened that the leader hasn't had a turn for.
     pub leader_due: bool,
     /// The leader's turns in a row in which nobody answered and nothing else came in. One whose

@@ -214,7 +214,7 @@ impl GroupChat {
             std::mem::take(&mut self.reserved).into_iter().partition(|r| r.member == *member);
         self.reserved = kept;
         for r in &gone {
-            rules::miss(self, &r.needs, member, how);
+            rules::miss(self, &r.needs, member, how, false);
             self.leader_due = true;
         }
         self.asked.retain_mut(|a| {
@@ -230,7 +230,7 @@ impl GroupChat {
         let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.reserved).into_iter().partition(which);
         self.reserved = kept;
         for r in gone {
-            rules::miss(self, &r.needs, &r.member, Settlement::Skipped);
+            rules::miss(self, &r.needs, &r.member, Settlement::Skipped, false);
             let text = format!("The chat went on without {}.", self.name_of(&r.member));
             self.post(MessageKind::Notice, Some(r.member), text);
         }
@@ -316,7 +316,7 @@ impl GroupChat {
     fn go_on(&mut self, waiting: &str) -> Reply<()> {
         if let Some(g) = self.grant.as_ref().filter(|g| g.key.grant == waiting) {
             require(g.key.member != self.leader_id(), "Choose who leads instead.")?;
-            return self.settle(&g.key.clone(), Settlement::Skipped);
+            return self.settle(&g.key.clone(), Settlement::Skipped, None);
         }
         let joining = self.joining()
             .find(|m| m.admission.operation == waiting)
@@ -536,7 +536,7 @@ impl GroupChat {
             }
             let text = format!("{} is unavailable.", self.name_of(&r.member));
             self.post(MessageKind::Notice, Some(r.member.clone()), text);
-            rules::miss(self, &r.needs, &r.member, Settlement::Unavailable);
+            rules::miss(self, &r.needs, &r.member, Settlement::Unavailable, false);
             self.leader_due = true;
         }
         // Whoever you asked answers before the leader goes on, also when they're still joining.
@@ -562,6 +562,10 @@ impl GroupChat {
                     question.push_str(&format!("\n{} — {} (message {})", b.id, b.text, b.message));
                 }
             }
+            for kept in &self.unposted {
+                let name = self.name_of(&kept.member);
+                question.push_str(&format!("\n{name} answered, and it couldn’t be posted: {} Nobody else has read it. Say what matters of it, or ask {name} again. It wrote:\n{}", kept.why, kept.text));
+            }
             self.alone += 1;
             if self.alone == ALONE {
                 question.push_str("\nNobody has answered for a while. Write the result now with what there is. You get no other turn until something new comes in.");
@@ -569,6 +573,7 @@ impl GroupChat {
             let leader = self.leader_id();
             self.leader_due = false;
             if self.grant(host, leader.clone(), kind, question, choices, self.grant_id(), None, false) {
+                self.unposted.clear();
                 return;
             }
             self.asked.clear();
@@ -644,7 +649,7 @@ impl GroupChat {
         self.member(&g.key.member).map_or(0, |m| m.read_through).max(g.through)
     }
 
-    fn settle(&mut self, key: &GrantKey, outcome: Settlement) -> Reply<()> {
+    fn settle(&mut self, key: &GrantKey, outcome: Settlement, unposted: Option<Unposted>) -> Reply<()> {
         if !self.grant.as_ref().is_some_and(|g| g.key == *key) {
             return Ok(());
         }
@@ -664,18 +669,27 @@ impl GroupChat {
             self.settle_down(RestReason::Result, Some(key.member.clone()));
             return Ok(());
         }
+        // (Only where it ended by itself. Stopped, or gone on without, that's what happened.)
+        let unposted = unposted.filter(|_| matches!(outcome, Settlement::NoReply | Settlement::Failed));
+        let name = self.name_of(&key.member);
+        let not_posted = unposted.as_ref().map(|u| format!("{name}’s answer couldn’t be posted: {}", u.why));
         if matches!(g.kind, GrantKind::Speak | GrantKind::Mention) {
-            let name = self.name_of(&key.member);
             let text = match outcome {
+                _ if not_posted.is_some() => not_posted.unwrap_or_default(),
                 Settlement::NoReply => format!("{name} didn’t leave a public reply."),
                 Settlement::Cancelled => format!("{name} stopped."),
                 Settlement::Skipped => format!("You went on without {name}."),
                 Settlement::Unavailable | Settlement::Failed => format!("{name} couldn’t reply."),
             };
-            rules::miss(self, &g.needs, &key.member, outcome);
+            let text_of_it = unposted.and_then(|u| Some(Kept { member: key.member.clone(), text: u.text?, why: u.why }));
+            rules::miss(self, &g.needs, &key.member, outcome, text_of_it.is_some());
+            self.unposted.extend(text_of_it);
             self.post(MessageKind::Notice, Some(key.member.clone()), text);
             self.leader_due = true;
             return Ok(());
+        }
+        if let Some(text) = not_posted {
+            self.post(MessageKind::Notice, Some(key.member.clone()), text);
         }
         // The plan and its questions stay. Nobody asks the leader again by itself.
         self.dealt_with(&g);
@@ -1304,7 +1318,7 @@ impl GroupChat {
                     r.reason = d.reason;
                     self.admitted(r)?;
                 }
-                Effect::Prompt(g) => self.settle(&g.key, Settlement::Failed)?,
+                Effect::Prompt(g) => self.settle(&g.key, Settlement::Failed, None)?,
                 Effect::Observe(w) => self.evidence(&w.operation, CheckOutcome::Lost),
                 Effect::Task(id) => {
                     let mut task = self.task(&id).ok_or(GroupChatError::Conflict)?.1.clone();
@@ -1343,7 +1357,7 @@ impl GroupChat {
                 match other {
                     Command::Admitted(r) => self.admitted(r)?,
                     Command::Delivered { key, through } => self.delivered(&key, through)?,
-                    Command::Settled { key, outcome } => self.settle(&key, outcome)?,
+                    Command::Settled { key, outcome, unposted } => self.settle(&key, outcome, unposted)?,
                     Command::Limited { key, n, limit } => {
                         if self.grant.as_ref().is_some_and(|g| g.key == key)
                             && self.limited.as_ref().is_none_or(|l| l.grant != key.grant || l.n < n)
@@ -1406,6 +1420,7 @@ pub(super) fn new(group_chat: GroupChatRef, c: &Command, now: u64) -> Reply<Grou
         purpose: None,
         asked_of: None,
         wishes: vec![],
+        unposted: vec![],
         created_at: now,
         updated_at: now,
         revision: 0,

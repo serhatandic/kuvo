@@ -1254,7 +1254,7 @@ async fn a_turn_ends_even_when_its_member_moved_to_another_computer_meanwhile() 
             reader.changed().await.unwrap();
         }
         // Atlas says how the turn ended that it had.
-        let settle = GroupChatMail { kuvo: 1, delivery: "ended".into(), body: MailKind::Settle { key: neon.key.clone(), outcome: Settlement::NoReply } };
+        let settle = GroupChatMail { kuvo: 1, delivery: "ended".into(), body: MailKind::Settle { key: neon.key.clone(), outcome: Settlement::NoReply, unposted: None } };
         assert!(still(&neon).await);
         let mut chat = a.script.watch(&neon.key.group_chat).unwrap();
         a.group_chats.receive(atlas, settle).await.unwrap();
@@ -1295,7 +1295,7 @@ async fn an_answer_kept_while_its_host_was_away_arrives_before_the_end_of_its_tu
             operation: "say".into(), member: neon, computer: atlas, conversation: "ses_neon".into(), prompt: grant.key.prompt.clone(), grant: Some(grant.key.clone()),
             work_source: None, tool: serde_json::from_value(json!({"name":"group_chat_say","arguments":{"text":"It’s ready."}})).unwrap(),
         };
-        for (delivery, body) in [("1_end", MailKind::Settle { key: grant.key.clone(), outcome: Settlement::NoReply }), ("2_say", MailKind::Action { call })] {
+        for (delivery, body) in [("1_end", MailKind::Settle { key: grant.key.clone(), outcome: Settlement::NoReply, unposted: None }), ("2_say", MailKind::Action { call })] {
             let mail = GroupChatMail { kuvo: 1, delivery: delivery.into(), body };
             b.script.store.save_journal(&PeerJournal { kuvo: 2, peer: studio.clone(), direction: Direction::Outgoing, mail, digest: delivery.into(), acknowledged: false, unsent: false }).unwrap();
         }

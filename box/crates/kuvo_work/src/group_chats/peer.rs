@@ -565,7 +565,7 @@ impl GroupChats {
                     && matches!(computer, Err(GroupChatError::Missing))
                 {
                     // It left, so it never says how that turn went.
-                    let settled = Command::Settled { key: grant.key.clone(), outcome: Settlement::Unavailable };
+                    let settled = Command::Settled { key: grant.key.clone(), outcome: Settlement::Unavailable, unposted: None };
                     if group_chats.submit(grant.key.group_chat.clone(), settled).await.is_ok() {
                         let _ = group_chats.mark_sent(&key);
                         break;
@@ -634,11 +634,10 @@ impl GroupChats {
                         MailKind::Result { member, .. } => group_chats.require_owner(member, &peer),
                         _ => Ok(()),
                     };
-                    if allowed.is_ok() {
-                        match group_chats.with_lead(&key, &mail).await {
-                            Ok(mail) => drop(group_chats.send(&peer, &mail).await),
-                            Err(error) => eprintln!("A group chat's new session can't start on its computer yet: {error}"),
-                        }
+                    if allowed.is_ok()
+                        && let Ok(mail) = group_chats.with_lead(&key, &mail).await
+                    {
+                        let _ = group_chats.send(&peer, &mail).await;
                     }
                     next = Some(tokio::time::Instant::now() + delay);
                     delay = (delay * 2).min(MAX_RETRY);
@@ -797,15 +796,20 @@ impl GroupChats {
                 group_chats.0.network.book.lock().unwrap().following.remove(&id);
                 return;
             };
+            // (That it can't be read any more changes nothing about how the turn ended.)
+            let unposted = match outcome {
+                Settlement::NoReply | Settlement::Failed => voice.unposted(key.clone()).await.ok().flatten(),
+                _ => None,
+            };
             if key.group_chat.host == group_chats.here() {
                 let _ = group_chats
-                    .submit(key.group_chat.clone(), Command::Settled { key, outcome })
+                    .submit(key.group_chat.clone(), Command::Settled { key, outcome, unposted })
                     .await;
             } else {
                 let _ = group_chats.enqueue(
                     key.group_chat.host.clone(),
                     id.clone(),
-                    MailKind::Settle { key, outcome },
+                    MailKind::Settle { key, outcome, unposted },
                 );
             }
             group_chats.0.network.book.lock().unwrap().following.remove(&id);
@@ -1141,6 +1145,7 @@ impl GroupChats {
                         Command::Settled {
                             key: grant.key.clone(),
                             outcome: Settlement::Unavailable,
+                            unposted: None,
                         },
                     )
                     .await?;
@@ -1253,12 +1258,13 @@ impl GroupChats {
                 Ok(ack)
             }
             // (The turn was given to that computer, even if the member has moved since.)
-            Settle { key, outcome } if key.computer == sender && key.group_chat.host == self.here() => {
+            Settle { key, outcome, unposted } if key.computer == sender && key.group_chat.host == self.here() => {
                 self.submit(
                     key.group_chat.clone(),
                     Command::Settled {
                         key: key.clone(),
                         outcome: *outcome,
+                        unposted: unposted.clone(),
                     },
                 )
                 .await?;

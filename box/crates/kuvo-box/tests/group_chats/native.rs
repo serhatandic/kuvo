@@ -671,7 +671,12 @@ impl Machine {
         result
     }
     async fn joined(&self, r: &GroupChatRef) {
-        self.wait_saved(r, |chat| chat.members.iter().all(|m| m.admission.status == Admission::Joined)).await;
+        let every = self.wait_saved(r, |chat| chat.members.iter().all(|m| matches!(m.admission.status, Admission::Joined | Admission::Failed)));
+        let Ok(chat) = timeout(Duration::from_secs(20), every).await else {
+            let chat = self.saved(r);
+            panic!("never joined: {:?} {:?}", chat.members, chat.outbox)
+        };
+        assert!(chat.members.iter().all(|m| m.admission.status == Admission::Joined), "{:?}", chat.members);
     }
     /// Everyone was told the result, and nothing of it is still on its way.
     async fn delivered(&self, r: &GroupChatRef) -> GroupChat {

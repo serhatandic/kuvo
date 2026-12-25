@@ -279,7 +279,7 @@ impl Work {
                 ToolOutcome::Refused { reason, .. } => refused(reason),
                 _ => said(json!(receipt).to_string()),
             },
-            Err(error) => refused(error.to_string()),
+            Err(error) => refused(crate::group_chats::unposted::error(name, &error)),
         }
     }
 
@@ -336,8 +336,7 @@ impl Work {
         args: &Map<String, Value>,
         session: Option<&str>,
     ) -> Reply<ToolCall> {
-        let denied =
-            || GroupChatError::Refused("This call needs the conversation's current turn.".into());
+        let denied = || GroupChatError::NoTurn;
         let session = session.ok_or_else(denied)?;
         let engine = self.list.engine();
         let input = Value::Object(args.clone());

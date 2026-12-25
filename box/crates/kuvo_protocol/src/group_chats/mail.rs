@@ -71,6 +71,16 @@ pub enum Settlement {
     Skipped,
 }
 
+/// An answer the member wrote in that turn that the chat never got. `why` in plain words, for
+/// everyone. `text`: what it wrote, for the leader, unless the call was really refused (by a block,
+/// a permission or the chat's rules).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unposted {
+    pub why: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
 fn version<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<u32, D::Error> {
     match u32::deserialize(reader)? {
         1 => Ok(1),
@@ -222,6 +232,9 @@ pub enum MailKind {
     Settle {
         key: GrantKey,
         outcome: Settlement,
+        // A released computer reads the rest: that the member left no reply.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unposted: Option<Unposted>,
     },
     // That conversation stopped at its usage limit and goes on by itself, or went on. `n` counts
     // them for one turn: an older one says nothing any more.

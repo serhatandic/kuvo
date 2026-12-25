@@ -275,6 +275,29 @@ impl Voice for GroupChatVoice {
         Box::pin(self.settle(key))
     }
 
+    fn unposted(&self, key: GrantKey) -> Pending<'_, Option<Unposted>> {
+        Box::pin(async move {
+            let source = self.engine.agent_source().ok_or(GroupChatError::Unsupported)?;
+            let (mut rows, mut cursor, mut over) = (Vec::new(), key.prompt.clone(), false);
+            loop {
+                let page = source.after(&key.conversation, &cursor, 128).await?;
+                let more = page.len() == 128;
+                // (One that went on after a limit is the same turn: only what the person or anyone
+                // else wrote since is another.)
+                let ends = page.iter().position(|row| {
+                    let another = over && row["type"] == "user" && !kuvo_engine::group_turn::goes_on(row);
+                    over |= row["type"] == "idle";
+                    another
+                });
+                cursor = page.last().and_then(|row| row["id"].as_str()).unwrap_or_default().to_owned();
+                rows.extend(page.into_iter().take(ends.unwrap_or(usize::MAX)));
+                if ends.is_some() || !more {
+                    return Ok(unposted::of_turn(&rows));
+                }
+            }
+        })
+    }
+
     fn limited(&self, key: GrantKey, was: Option<Limit>) -> Pending<'_, Option<Limit>> {
         Box::pin(async move {
             let bots = self.engine.work_engine();
@@ -765,6 +788,50 @@ mod tests {
             json!({"type":"idle","id":"idl_you","outcome":"succeeded","time":{"created":10}}),
         ]).await.unwrap();
         assert_eq!(follow(other).await.unwrap().unwrap(), Settlement::Failed);
+    }
+
+    #[tokio::test]
+    async fn an_answer_kuvo_couldnt_place_is_read_from_that_turn_alone() {
+        let (_root, _peers, work, _agent, store) = setup().await;
+        let voice = work.group_chat_voice();
+        let computer = work.group_chat_computer().unwrap();
+        let key = GrantKey {
+            group_chat: GroupChatRef { host: computer.clone(), id: "group_chat_test".parse().unwrap() },
+            revision: 1,
+            grant: "speak".into(),
+            member: MemberId::Session("ses_existing".into()),
+            computer,
+            conversation: "ses_existing".into(),
+            prompt: "msg_speak".into(),
+        };
+        let say = |text: &str, at: u64, heard: &str| {
+            let mut row = step("group_chat_say", &json!({"text":text}), at);
+            row["content"][0]["state"]["status"] = "error".into();
+            row["content"][0]["state"]["error"] = json!({"type":"tool","message":heard});
+            row
+        };
+        // No step makes the call: the agent hears it isn't in the chat.
+        let Err(refused) = work.bind_group_chat_call("group_chat_say", json!({"text":"Ready."}).as_object().unwrap(), Some("ses_existing")).await else {
+            panic!("a call no step makes was taken")
+        };
+        let heard = unposted::error("group_chat_say", &refused);
+        store.write_messages("ses_existing", vec![
+            json!({"type":"user","id":key.prompt,"time":{"created":2},"metadata":{"kuvo":{"groupChatGrant":key,"informationOnly":true}}}),
+            say("Ready.", 3, &heard),
+            json!({"type":"user","id":"msg_aside","text":"Be brief","time":{"created":4}}),
+            say("Ready, in short.", 5, &heard),
+            json!({"type":"idle","id":"idl_speak","outcome":"succeeded","time":{"created":6}}),
+            json!({"type":"user","id":"msg_you","text":"Something else","time":{"created":7}}),
+            say("Not for this turn.", 8, &heard),
+        ]).await.unwrap();
+        assert_eq!(voice.unposted(key.clone()).await.unwrap(), Some(Unposted { why: unposted::WHOSE.into(), text: Some("Ready, in short.".into()) }));
+        let quiet = GrantKey { prompt: "msg_none".into(), ..key };
+        store.write_messages("ses_existing", vec![
+            json!({"type":"idle","id":"idl_you","outcome":"succeeded","time":{"created":9}}),
+            json!({"type":"user","id":"msg_none","time":{"created":10}}),
+            json!({"type":"idle","id":"idl_none","outcome":"succeeded","time":{"created":11}}),
+        ]).await.unwrap();
+        assert_eq!(voice.unposted(quiet).await.unwrap(), None);
     }
 
     // At its plan's limit, or at a cap of yours: until you stop it, or it's deleted.

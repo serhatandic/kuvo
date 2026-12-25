@@ -35,6 +35,7 @@ pub use reports::ReportPort;
 
 use super::{Work, watch::tools::Said};
 use crate::bots::here::BotHere;
+use crate::group_chats::unposted;
 
 /// The tools, by name.
 pub const AGENT_TOOLS: &[&str] = &[
@@ -890,10 +891,12 @@ impl kuvo_services::browser::tools::ToolApproval for Work {
                 .await;
             match approved {
                 Ok(kuvo_engine::ToolApproved::Yes(_)) if !cancel.is_cancelled() => Ok(()),
-                Ok(kuvo_engine::ToolApproved::NotRunning) =>
-                    Err(format!("Only a conversation's own tool call can run {name}, and this one isn't running in it.")),
+                Ok(kuvo_engine::ToolApproved::NotRunning) => {
+                    let why = format!("Only a conversation's own tool call can run {name}, and this one isn't running in it.");
+                    Err(unposted::not_taken(name, unposted::WHOSE, &why))
+                }
                 Ok(_) => Err(format!("The conversation's permissions don't allow {name}.")),
-                Err(error) => Err(format!("Kuvo couldn't ask about {name}: {error}")),
+                Err(error) => Err(unposted::not_taken(name, unposted::AWAY, &format!("Kuvo couldn't ask about {name}: {error}"))),
             }
         })
     }

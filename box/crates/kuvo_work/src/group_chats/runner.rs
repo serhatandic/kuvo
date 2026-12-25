@@ -639,7 +639,7 @@ mod tests {
             self.send(self.client("send", json!({"operation":operation,"text":text,"mentions":mentions}))).await;
         }
         async fn settle(&self, outcome: Settlement) {
-            self.send(Command::Settled { key: self.grant().key, outcome }).await;
+            self.send(Command::Settled { key: self.grant().key, outcome, unposted: None }).await;
         }
         fn prompts(&self) -> usize {
             self.group_chat().outbox.iter().filter(|d| matches!(d.effect, Effect::Prompt(_))).count()
@@ -852,6 +852,35 @@ mod tests {
         s.act("group_chat_finish", json!({"summary":"No review","decided":[],"open":[]})).await;
         s.closed(EndKind::Open);
         assert_eq!(s.group_chat().result().unwrap().open[0].missing.as_deref(), Some("Reviewer"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_that_couldnt_be_posted_says_why_and_reaches_the_leader() {
+        let lost = |text: Option<&str>, why: &str| Some(Unposted { why: why.into(), text: text.map(str::to_owned) });
+        for (text, why) in [(Some("Ready, but for the icon."), unposted::WHOSE), (None, "Its permissions don’t allow it.")] {
+            let mut s = Script::new();
+            s.open(json!([{"session":"review"}])).await;
+            s.plan(json!([{"id":"b","role":"Reviewer","essential":true}])).await;
+            s.ask("review", &need("b")).await;
+            s.send(Command::Settled { key: s.grant().key, outcome: Settlement::NoReply, unposted: lost(text, why) }).await;
+            let said = s.group_chat().messages.last().unwrap().text.clone();
+            assert!(said.ends_with(&format!("’s answer couldn’t be posted: {why}")), "{said}");
+            // The leader's next turn has the answer, also after a restart, and only that turn.
+            s.restart().await;
+            let leader = s.grant();
+            assert_eq!(leader.key.member, MemberId::Bot("lead".into()));
+            assert_eq!(leader.question.contains("Ready, but for the icon."), text.is_some(), "{}", leader.question);
+            let again = json!({"point":"p","member":{"session":"review"},"question":"Once more?","needs":[need("b")]});
+            if text.is_none() {
+                // Refused for real: that member isn't asked the same again by itself.
+                s.refused("group_chat_floor", again).await;
+                continue;
+            }
+            s.act("group_chat_floor", again).await;
+            assert_eq!(s.grant().key.member, MemberId::Session("review".into()));
+            s.act("group_chat_say", json!({"text":"Ready."})).await;
+            assert!(!s.grant().question.contains("Ready, but for the icon."));
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -1345,7 +1374,7 @@ mod tests {
         assert_eq!(led.messages.last().unwrap().text, "You made extra the leader.");
         assert_eq!((s.grant().kind, s.grant().key.member), (GrantKind::Plan, MemberId::Bot("extra".into())));
         // Its own computer was away and still said it: whoever leads now stays.
-        s.send(Command::Settled { key: old.key.clone(), outcome: Settlement::Failed }).await;
+        s.send(Command::Settled { key: old.key.clone(), outcome: Settlement::Failed, unposted: None }).await;
         s.send(s.client("lead", json!({"operation":"twice","leader":"lead","waiting":old.key.grant}))).await;
         assert_eq!(s.group_chat().leader, "extra");
 
@@ -1572,7 +1601,7 @@ mod tests {
             assert_eq!((opening.kind, opening.key.prompt.as_str()), (GrantKind::Plan, "home"));
             s.restart().await;
             assert_eq!(s.grant(), opening);
-            let end = Command::Settled { key: opening.key, outcome: Settlement::NoReply };
+            let end = Command::Settled { key: opening.key, outcome: Settlement::NoReply, unposted: None };
             let lead = MemberId::Bot("lead".into());
             let plan = json!({"points":[{"id":"p","question":"Ready?","sources":sources()}]});
             if here {
@@ -1971,6 +2000,7 @@ mod tests {
         s.send(Command::Settled {
             key: grant.key,
             outcome: Settlement::Failed,
+            unposted: None,
         })
         .await;
         let page = discussion::prompt_page(&s.group_chat(), &s.grant());
