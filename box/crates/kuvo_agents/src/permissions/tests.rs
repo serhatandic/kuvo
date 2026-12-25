@@ -419,6 +419,15 @@ fn a_skill_denied_for_every_project_and_allowed_in_this_one_is_not_off() {
     assert_eq!(held, [is("notes", Effect::Ask), is("deploy", Effect::Deny), is("review", Effect::Ask), is("draft", Effect::Deny)]);
 }
 
+/// An agent told that it's never allowed would refuse what a later rule allows of it.
+#[test]
+fn what_a_later_block_allows_some_of_is_for_the_box_to_say() {
+    let rule = |line: &str, effect| Rule::new("shell", line, effect);
+    let policy = Policy::new("/work".into(), Some(vec![rule("*", Effect::Deny), rule("git status *", Effect::Allow), rule("rm *", Effect::Deny)]));
+    let held = turn::held(&policy).into_iter().map(|rule| (rule.resource, rule.effect)).collect::<Vec<_>>();
+    assert_eq!(held, [("*".to_owned(), Effect::Ask), ("rm *".to_owned(), Effect::Deny)]);
+}
+
 #[test]
 fn what_you_said_to_ask_about_is_asked_wherever_it_stands_in_a_command() {
     let own = [("shell", "git push *", "allow"), ("shell", "*--force*", "ask"), ("shell", "npm *", "ask"), ("shell", "npm test *", "allow")];

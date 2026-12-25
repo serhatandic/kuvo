@@ -9,9 +9,17 @@
 //! server isn't used until that has run (`Inner::withhold`).
 //!
 //! **What a project may not allow.** An agent's own rules come after everyone's in OpenCode, Kuvo's
-//! too, and a project can give them: `agents.build.permissions`, or a subagent of its own. So what
-//! one is allowed by those is asked about all the same.
-//! Your own subagents, which Kuvo names (`yours`), keep the rules Kuvo gives them, from `OWN` on.
+//! too, and a project can give them: `agents.build.permissions`, or a subagent of its own. OpenCode
+//! also keeps what was once always allowed, for the whole project. So the plugin looks at each thing
+//! OpenCode is about to do or to ask about:
+//! - What the conversation never allows is refused. Its rules are read as they are now, so a rule
+//!   made since counts for its subagents and for a server that runs on.
+//! - What was allowed by rules that came after Kuvo's is asked about where Kuvo's say so. So is
+//!   everything of a kind some of which is never allowed: only the box knows all a command runs, and
+//!   which file a path is.
+//! - Your own subagents, which Kuvo names (`yours`), keep the rules Kuvo gives them.
+//!
+//! Kuvo marks where its rules begin and end (`mark`), with a word made for each server.
 
 use std::{io, path::Path};
 
@@ -28,39 +36,60 @@ const NAMES: [&str; 5] = [
 const ID: &str = "kuvo-code.withheld";
 const PLACE: &str = "run/agents/opencode-plugin";
 
-/// Where Kuvo's rules for a subagent of yours begin: a project can have given one of its name some.
-const OWN: &str = "kuvo_own";
-
 const TEXT: &str = r#"// Kuvo writes this: changes here don't last.
 const asks = ASKS
-const covers = (pattern, action) => new RegExp("^" + pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$").test(action)
+const kinds = { write: "edit", patch: "edit", bash: "shell" }
+// As OpenCode matches them (Wildcard.match). Loosely: capitals count for nothing.
+const covers = (pattern, text, loose) => {
+  let words = pattern.replaceAll("\\", "/").replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")
+  if (words.endsWith(" .*")) words = words.slice(0, -3) + "( .*)?"
+  return new RegExp("^" + words + "$", loose || process.platform === "win32" ? "si" : "s").test(text.replaceAll("\\", "/"))
+}
+const last = (rules, action, resource, loose) => rules.findLast((rule) => covers(rule.action, action, loose) && covers(rule.resource, resource, loose))?.effect
 export default {
   id: "PLUGIN",
   setup: async (ctx) => {
     for (const name of NAMES) delete process.env[name]
-    const yours = ctx.options?.yours ?? []
-    // Whether rules that came after Kuvo's, and that Kuvo didn't give it, let the agent do it.
-    const letIn = async (agentID, action) => {
+    const { yours = [], mark } = ctx.options ?? {}
+    // The rules of the conversation it's for: a subagent's session keeps those of when it was made.
+    const conversation = async (sessionID) => {
+      const first = await ctx.session.get({ sessionID })
+      let session = first
+      while (session.parentID) session = await ctx.session.get({ sessionID: session.parentID })
+      return { agent: first.agent, held: session.permissions ?? [] }
+    }
+    const judge = async ({ sessionID, agent, action, resources, effect }) => {
+      const { agent: usual, held } = await conversation(sessionID)
+      if (resources.some((resource) => last(held, action, resource, process.platform !== "linux") === "deny")) return "deny"
+      if (effect !== "allow") return effect
+      const agentID = agent ?? usual
       const rules = (await ctx.agent.get({ agentID })).data.permissions
-      const said = rules.findIndex((rule) => rule.action === asks[0] && rule.resource === "*" && rule.effect === "ask")
-      const own = yours.includes(agentID) ? rules.findLastIndex((rule) => rule.action === "OWN") : rules.length
-      return rules.some((rule, at) => at > said && at < own && rule.effect === "allow" && covers(rule.action, action))
+      const marks = rules.flatMap((rule, at) => (rule.action === mark ? [at] : []))
+      if (marks.length < 2) return asks.includes(action) ? "ask" : effect
+      const own = yours.includes(agentID) ? rules.slice(marks.at(-1)) : []
+      if (own.length && resources.every((resource) => last(own, action, resource) === "allow")) return effect
+      const others = rules.slice(marks[1], rules.length - own.length).some((rule) => rule.effect === "allow" && covers(rule.action, action, true))
+      const kind = (action) => kinds[action] ?? action
+      const some = held.some((rule) => rule.effect === "deny" && covers(kind(rule.action), kind(action), true))
+      const said = () => resources.some((resource) => last(rules.slice(...marks), action, resource, true) === "ask")
+      return (asks.includes(action) ? others || some : others && said()) ? "ask" : effect
     }
     await ctx.permission.hook("evaluate", async (event) => {
-      if (event.effect !== "allow" || !asks.includes(event.action)) return
-      if (!event.agent || (await letIn(event.agent, event.action).catch(() => true))) event.effect = "ask"
+      if (event.effect === "deny") return
+      event.effect = await judge(event).catch(() => (asks.includes(event.action) ? "ask" : event.effect))
+      if (event.effect === "deny") event.message = REFUSED
     })
   },
 }
 "#;
 
 /// Writes the plugin, and gives it as the server's settings name it (OpenCode takes a folder), with
-/// your subagents that have rules of their own in `config`.
-pub(super) fn plugin(home: &Path, config: &mut Value) -> io::Result<Value> {
+/// your subagents that have rules of their own in `config`: they begin at `mark`.
+pub(super) fn plugin(home: &Path, config: &mut Value, mark: &str) -> io::Result<Value> {
     let mut yours = Vec::new();
     for (name, agent) in config.get_mut("agents").and_then(Value::as_object_mut).into_iter().flatten() {
         if let Some(rules) = agent.get_mut("permissions").and_then(Value::as_array_mut) {
-            rules.insert(0, json!({"action": OWN, "resource": "*", "effect": "ask"}));
+            rules.insert(0, marked(mark));
             yours.push(name);
         }
     }
@@ -68,9 +97,10 @@ pub(super) fn plugin(home: &Path, config: &mut Value) -> io::Result<Value> {
     kuvo_store::files::create_private_dirs(&folder)?;
     let names = serde_json::to_string(&NAMES)?;
     let asks = serde_json::to_string(&super::ASKS.map(|(action, _)| action))?;
+    let refused = serde_json::to_string(crate::permissions::NOT_ALLOWED)?;
     for (name, text) in [
         ("package.json", r#"{"name":"kuvo-code-withheld","type":"module","main":"./index.js","exports":{".":"./index.js","./server":"./index.js"}}"#.to_owned()),
-        ("index.js", TEXT.replace("PLUGIN", ID).replace("OWN", OWN).replace("NAMES", &names).replace("ASKS", &asks)),
+        ("index.js", TEXT.replace("PLUGIN", ID).replace("NAMES", &names).replace("ASKS", &asks).replace("REFUSED", &refused)),
     ] {
         let file = folder.join(name);
         // (A running server watches it: only what changed is written.)
@@ -80,7 +110,12 @@ pub(super) fn plugin(home: &Path, config: &mut Value) -> io::Result<Value> {
     }
     let address = reqwest::Url::from_file_path(&folder).map(String::from)
         .map_err(|()| io::Error::other("The folder of Kuvo's plugin has no address."))?;
-    Ok(json!({"package": address, "options": {"yours": yours}}))
+    Ok(json!({"package": address, "options": {"yours": yours, "mark": mark}}))
+}
+
+/// A rule for nothing, where rules of Kuvo's begin or end.
+pub(super) fn marked(mark: &str) -> Value {
+    json!({"action": mark, "resource": "*", "effect": "ask"})
 }
 
 /// Whether it has run, from the server's list of plugins: none while it's still loading.
@@ -105,13 +140,13 @@ mod tests {
     fn its_plugin_is_named_by_its_folder_and_known_once_it_ran() {
         let home = tempfile::Builder::new().prefix("a home").tempdir().unwrap();
         let mut config = json!({"agents": {"helper": {"permissions": [{"action": "*", "resource": "*", "effect": "allow"}]}, "other": {}}});
-        let given = plugin(home.path(), &mut config).unwrap();
-        assert_eq!(config["agents"]["helper"]["permissions"][0]["action"], OWN);
-        assert_eq!(given["options"], json!({"yours": ["helper"]}));
+        let given = plugin(home.path(), &mut config, "kuvo_1").unwrap();
+        assert_eq!(config["agents"]["helper"]["permissions"][0]["action"], "kuvo_1");
+        assert_eq!(given["options"], json!({"yours": ["helper"], "mark": "kuvo_1"}));
         let named = given["package"].as_str().unwrap();
         assert_eq!(reqwest::Url::parse(named).unwrap().to_file_path().unwrap(), home.path().join(PLACE));
         let text = std::fs::read_to_string(home.path().join(PLACE).join("index.js")).unwrap();
-        assert!(text.contains(&format!("id: \"{ID}\"")) && !["PLUGIN", "OWN", "NAMES", "ASKS"].iter().any(|word| text.contains(word)), "{text}");
+        assert!(text.contains(&format!("id: \"{ID}\"")) && !["PLUGIN", "NAMES", "ASKS", "REFUSED"].iter().any(|word| text.contains(word)), "{text}");
         assert_eq!(text.matches(ID).count(), 1, "{text}");
         assert!(NAMES.iter().chain(super::super::ASKS.iter().map(|(action, _)| action)).all(|name| text.contains(&format!("\"{name}\""))));
         let list = |own: Value| json!({"data": [{"id": "opencode.agent", "source": "builtin", "state": {"status": "active"}}, own]});

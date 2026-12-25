@@ -164,21 +164,25 @@ impl TurnRules {
     }
 }
 
-/// The rules that aren't "allow". A skill denied by its name and allowed by a later rule isn't off:
-/// it's one to ask the box about.
+/// The rules that aren't "allow". One that never allows what a later rule does allow some of isn't
+/// the last word: it's one to ask the box about.
 pub(super) fn held(policy: &Policy) -> Vec<Rule> {
     let off = |name: &str| {
         let denied = |effect| effect == Some(Effect::Deny);
         denied(strictest(policy.blocks.iter().flatten(), "skill", &[name]))
             || denied(strictest(policy.agent_rules.iter().chain(&policy.session_rules), "skill", &[name]))
     };
+    let excepted = |rule: &Rule, later: &[Rule]| later.iter().any(|allows| allows.effect == Effect::Allow
+        && kuvo_store::agent_rules::meet(&allows.action, &rule.action) && kuvo_store::agent_rules::meet(&allows.resource, &rule.resource));
     let mut held = Vec::new();
-    for rule in policy.blocks.iter().flatten().chain(&policy.session_rules).filter(|rule| rule.effect != Effect::Allow) {
-        let mut rule = rule.clone();
-        if rule.action == "skill" && rule.effect == Effect::Deny && !off(&rule.resource) {
-            rule.effect = Effect::Ask;
+    for rules in [policy.blocks.as_deref().unwrap_or_default(), &policy.session_rules] {
+        for (at, rule) in rules.iter().enumerate().filter(|(_, rule)| rule.effect != Effect::Allow) {
+            let mut rule = rule.clone();
+            if rule.effect == Effect::Deny && (rule.action == "skill" && !off(&rule.resource) || excepted(&rule, &rules[at + 1..])) {
+                rule.effect = Effect::Ask;
+            }
+            held.push(rule);
         }
-        held.push(rule);
     }
     held
 }

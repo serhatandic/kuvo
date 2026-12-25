@@ -5,9 +5,9 @@
 //! project's. Linux allows 131,072 bytes for one variable, Windows 32,767 characters. So what
 //! can grow without end isn't in it:
 //!
-//! - **Your rules.** OpenCode is told what's never allowed and what else to ask about. What's
-//!   allowed is the box's to say when it asks: told of it too, OpenCode went by the last rule that
-//!   fits, and did unasked what another rule never allows.
+//! - **Your rules.** OpenCode is told what's never allowed, last, as it goes by the last rule that
+//!   fits. What's allowed of what it always asks about (`super::ASKS`) is the box's to say when it
+//!   asks: told of it too, OpenCode did unasked what another rule never allows.
 //! - **A subagent's instructions.** Each is a file of its own that the settings name (`{file:…}`),
 //!   which OpenCode reads again for every folder it opens. So they stay for as long as the server runs.
 
@@ -22,25 +22,33 @@ const TEXTS: &str = "texts";
 /// under what one variable holds, with room for the rest of them.
 const ROOM: usize = if cfg!(windows) { 24_000 } else { 96_000 };
 
-/// `config` as the server is given it: its rules, and its subagents' instructions in files in
-/// `folder`.
-pub(super) fn settings(config: Value, folder: &Path) -> io::Result<String> {
-    within(config, folder, ROOM)
+/// `config` as the server is given it: its rules between two of `mark` (`withheld`), and its
+/// subagents' instructions in files in `folder`.
+pub(super) fn settings(config: Value, folder: &Path, mark: &str) -> io::Result<String> {
+    within(config, folder, mark, ROOM)
 }
 
-fn within(mut config: Value, folder: &Path, room: usize) -> io::Result<String> {
+fn within(mut config: Value, folder: &Path, mark: &str, room: usize) -> io::Result<String> {
     texts_in_files(&mut config, folder)?;
-    let Some(rules) = config["permissions"].as_array().map(|rules| told(rules)) else {
-        return Ok(config.to_string());
-    };
+    let rules = config.get("permissions").and_then(Value::as_array).map(|rules| told(rules)).unwrap_or_default();
     subagents_ask(&mut config, &rules);
-    config["permissions"] = json!(rules);
+    let marked = |rules: &[Value]| {
+        let mark = super::withheld::marked(mark);
+        std::iter::once(&mark).chain(rules).chain([&mark]).cloned().collect::<Value>()
+    };
+    config["permissions"] = marked(&rules);
     let whole = config.to_string();
     if whole.len() <= room {
         return Ok(whole);
     }
-    config["permissions"] = json!(shortest(&rules));
+    config["permissions"] = marked(&shortest(&rules));
     Ok(config.to_string())
+}
+
+/// What tells your rules from others, none where you have none.
+pub(super) fn fingerprint(rules: &Value) -> Option<String> {
+    let rules = rules.as_array().filter(|rules| !rules.is_empty())?;
+    Some(hex::encode(&Sha256::digest(json!(rules).to_string())[..8]))
 }
 
 fn everything(rule: &Value) -> bool {
@@ -56,22 +64,25 @@ fn asked_anyway(rule: &Value) -> bool {
 fn told(rules: &[Value]) -> Vec<Value> {
     let effect = |rule: &Value| rule["effect"].as_str().unwrap_or_default().to_owned();
     let (denied, others): (Vec<&Value>, Vec<&Value>) = rules.iter().partition(|rule| kuvo_store::agent_rules::denies(&effect(rule)));
-    others.into_iter().filter(|rule| effect(rule) == "ask" && !asked_anyway(rule)).cloned()
+    let allows = |rule: &Value| effect(rule) == "allow" && !super::ASKS.iter().any(|(action, _)| is_for(rule, action));
+    others.into_iter().filter(|rule| allows(rule) || effect(rule) == "ask" && !asked_anyway(rule)).cloned()
         .chain(denied.into_iter().map(|rule| json!({"action": rule["action"], "resource": rule["resource"], "effect": "deny"})))
         .collect()
 }
 
-/// The same without what the box says no to when it's asked: before what OpenCode always asks about,
-/// and before every file it reads, where a rule is for some of them.
+/// The same without what's allowed, and what the box says no to when it's asked: before what OpenCode
+/// always asks about, and before every file it reads, where a rule is for some of them.
 fn shortest(told: &[Value]) -> Vec<Value> {
-    let reads = told.iter().any(|rule| rule["action"] == "read" && !everything(rule));
+    let held = || told.iter().filter(|rule| rule["effect"] != "allow");
+    let reads = held().any(|rule| rule["action"] == "read" && !everything(rule));
     reads.then(|| json!({"action": "read", "resource": "*", "effect": "ask"})).into_iter()
-        .chain(told.iter().filter(|rule| everything(rule) || !asked_anyway(rule) && rule["action"] != "read").cloned())
+        .chain(held().filter(|rule| everything(rule) || !asked_anyway(rule) && rule["action"] != "read").cloned())
         .collect()
 }
 
 /// A subagent's own rules come after yours in OpenCode: where one allows some of what a rule of yours
-/// never does, it's asked about, and the box answers.
+/// never does, the box is asked, which knows all a command runs. (It doesn't know this rule: what
+/// it can't refuse is asked of you, as in the conversation itself.)
 fn subagents_ask(config: &mut Value, told: &[Value]) {
     let never: Vec<Vec<(&str, &str)>> = super::ASKS.iter().map(|(action, _)| {
         told.iter().filter(|rule| rule["effect"] == "deny" && is_for(rule, action)).filter_map(|rule| Some((*action, rule["resource"].as_str()?))).collect()
@@ -197,18 +208,19 @@ mod tests {
                 (format!("helper-{at}"), json!({"description": format!("Looks up part {at}, and says what it found there"), "mode": "subagent", "system": system.trim()}))
             }).collect();
             let config = json!({"permission": {"shell": "ask"}, "permissions": rules, "agents": agents});
-            let told = within(config, &folder, room).unwrap();
+            let told = within(config, &folder, "kuvo_1", room).unwrap();
             assert!("OPENCODE_CONFIG_CONTENT=".len() + told.encode_utf16().count() < limit, "{} characters", told.len());
             let read = read(&told);
             assert_eq!(read["agents"], json!(agents));
             let told = read["permissions"].as_array().unwrap();
-            assert_eq!(told, &[rule("read", "*", "ask"), rule("skill", "release", "deny"), rule("webfetch", "*", "deny")]);
+            assert_eq!(told, &[rule("kuvo_1", "*", "ask"), rule("read", "*", "ask"), rule("skill", "release", "deny"), rule("webfetch", "*", "deny"), rule("kuvo_1", "*", "ask")]);
             forget(&folder);
             assert!(!folder.join(TEXTS).exists());
         }
     }
 
-    /// OpenCode goes by the last rule that fits: what's never allowed is last, and what's allowed isn't told.
+    /// OpenCode goes by the last rule that fits: what's never allowed is last, and what's allowed of
+    /// what it always asks about isn't told.
     #[test]
     fn it_is_told_what_is_never_allowed_and_what_to_ask_about() {
         let rules = [
@@ -218,8 +230,10 @@ mod tests {
             rule("shell", "git *", "ask"),
             rule("new_tool", "*", "ask"),
             rule("*", "*", "allow"),
+            rule("shell *", "*", "allow"),
+            rule("new_tool", "looks", "allow"),
         ];
-        assert_eq!(told(&rules), [rule("new_tool", "*", "ask"), rule("shell", "git push --force*", "deny"), rule("read", "*.pem", "deny")]);
+        assert_eq!(told(&rules), [rule("new_tool", "*", "ask"), rule("new_tool", "looks", "allow"), rule("shell", "git push --force*", "deny"), rule("read", "*.pem", "deny")]);
     }
 
     /// OpenCode puts a subagent's own rules after yours: they allow it nothing you never allow.
@@ -228,7 +242,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let of = |rules: &[Value], own: Value| {
             let config = json!({"permissions": rules, "agents": {"helper": {"permissions": [own]}}});
-            let told: Value = serde_json::from_str(&within(config, home.path(), ROOM).unwrap()).unwrap();
+            let told: Value = serde_json::from_str(&within(config, home.path(), "kuvo_1", ROOM).unwrap()).unwrap();
             told["agents"]["helper"]["permissions"].clone()
         };
         let never = [rule("shell", "rm *", "deny")];
@@ -248,7 +262,8 @@ mod tests {
         let long = "words ".repeat(100);
         for text in [format!("{long}{{file:/notes.md}}"), format!("{long}{{env:NAME}}"), long.clone(), "Short.".into()] {
             let config = json!({"agents": {"helper": {"system": text}}});
-            assert_eq!(within(config.clone(), home.path(), ROOM).unwrap(), config.to_string());
+            let told: Value = serde_json::from_str(&within(config.clone(), home.path(), "kuvo_1", ROOM).unwrap()).unwrap();
+            assert_eq!(told["agents"], config["agents"]);
         }
         assert!(!home.path().join(TEXTS).exists());
     }

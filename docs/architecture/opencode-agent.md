@@ -29,17 +29,20 @@ models and sign-ins are read.
 - **Its settings, however long** (`opencode/told.rs`). OpenCode takes settings that stand over a
   person's own (`OPENCODE_CONFIG` too) and a project's in one environment variable,
   `OPENCODE_CONFIG_CONTENT`, and in no other way. Linux allows 131,072 bytes for it, Windows 32,767
-  characters. So what grows without end isn't in it. Rules that allow something aren't told: OpenCode
-  goes by the last rule that fits, so one could let through what another never allows. Where even
-  the others are too many, those for what OpenCode always asks about are left to the box's answer.
-  A subagent's instructions and description are files the settings name (`{file:…}`), in
-  `run/agents/opencode/texts`, for this account alone. OpenCode reads them again for every folder it opens, so they
-  go when its server has ended, or at the next look where a crash left them.
-- **What a project may not allow.** An agent's own rules count after Kuvo's, and a project can give
-  them (`agents.build.permissions`, a subagent of its own). Kuvo's plugin (`opencode/withheld.rs`)
-  looks at each action OpenCode would let through, and has it asked about where such a rule did it.
-  A subagent of yours keeps the rules you gave it, but is asked about what a rule of yours never
-  allows some of.
+  characters. So what grows without end isn't in it. OpenCode goes by the last rule that fits: what's
+  never allowed is told last, and what's allowed of the things it always asks about isn't told, as it
+  could let through what another rule never allows. Where the rest are still too many, those the box
+  answers by anyway are left to it. A subagent's instructions and description are files the settings
+  name (`{file:…}`), in `run/agents/opencode/texts`, for this account alone. OpenCode reads them again
+  for every folder it opens, so they go when its server has ended, or at the next look where a crash
+  left them.
+- **What never holds, and what a project may not allow** (`opencode/withheld.rs`). An agent's own
+  rules count after Kuvo's, and a project can give them (`agents.build.permissions`, a subagent of
+  its own). What was once always allowed is OpenCode's to remember for the whole project. So Kuvo's
+  plugin looks at each thing OpenCode is about to do. It refuses what the conversation never allows,
+  by its rules as they are now, for its subagents too. It has the box asked about what such a rule
+  let through, and about everything of a kind some of which is never allowed. A subagent of yours
+  keeps the rules you gave it, but is asked about what a rule of yours never allows some of.
 - **The folders it has open.** OpenCode opens a project for each folder it's asked something in: about
   13 MB, and a process for each tool server, Kuvo's own (`kuvo-box mcp`) too. Kuvo has it let go of
   one after five minutes in which nothing happens (`experimental.location_idle_timeout`, an hour by

@@ -25,6 +25,7 @@ use kuvo_os::process::{
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, broadcast, watch};
 
 use super::OpenCodeProgram;
@@ -57,6 +58,9 @@ pub struct Record {
     /// The global Kuvo skills and their saved switches at launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     skills: Option<String>,
+    /// Your permission rules at launch (`told::fingerprint`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rules: Option<String>,
     /// Only the native sign-in service records its leased launch path. A
     /// successor may clean up this owned process after a crash, not adopt a
     /// terminal process or continue an interrupted sign-in.
@@ -86,6 +90,7 @@ impl Record {
             agents: None,
             ssh_registration: None,
             skills: None,
+            rules: None,
             native_executable: Some(executable),
             database: None,
         }
@@ -479,6 +484,7 @@ impl Use {
                 agents: None,
                 ssh_registration: None,
                 skills: None,
+                rules: None,
                 native_executable: None,
                 database: None,
             },
@@ -744,10 +750,10 @@ impl Server {
     }
 
     async fn use_for(&self, wanted: Option<Option<Value>>) -> io::Result<Use> {
-        let skills = if wanted.is_some() {
-            crate::skills::native_fingerprint(&kuvo_store::home::Home::new(self.0.root.clone())?).await?
+        let (skills, rules) = if wanted.is_some() {
+            (crate::skills::native_fingerprint(&kuvo_store::home::Home::new(self.0.root.clone())?).await?, self.0.rules().await.ok())
         } else {
-            None
+            (None, None)
         };
         let mut state = self.0.state.lock().await;
         self.0.adopt(&mut state).await;
@@ -768,7 +774,7 @@ impl Server {
         }
         if let (Some(agents), Some(running)) = (&wanted, &state.running)
             && (starts_again(&running.record.agents, agents, state.users)
-                || (running.record.skills != skills && state.users == 0))
+                || ((running.record.skills != skills || rules.as_ref().is_some_and(|rules| running.record.rules != *rules)) && state.users == 0))
             && self.0.native_busy(running).await == Some(false)
         {
             state.epoch += 1;
@@ -1113,11 +1119,14 @@ impl Inner {
         // (No server runs here now: what one left when it was cut short goes with this one's.)
         super::told::forget(&self.folder);
         let _texts = PendingTexts(self.folder.clone());
+        // (No project can know it: it would say where Kuvo's rules end.)
+        let mark = format!("kuvo_{}", &hex::encode(Sha256::digest(token))[..16]);
+        let rules = if self.native_sign_ins.is_some() { None } else { self.rules().await.unwrap_or_default() };
         let config = if self.native_sign_ins.is_some() {
             // No conversations, Kuvo tools or skills on the sign-in service.
             serde_json::json!({"permission": {"*": "deny"}}).to_string()
         } else {
-            super::told::settings(self.config(agents.as_ref(), &env).await?, &self.folder)?
+            super::told::settings(self.config(agents.as_ref(), &env, &mark).await?, &self.folder, &mark)?
         };
         env.insert("OPENCODE_CONFIG_CONTENT".into(), config.into());
         let mut ssh = if self.native_sign_ins.is_some() {
@@ -1174,6 +1183,7 @@ impl Inner {
             agents,
             ssh_registration: ssh.as_ref().map(|ssh| ssh.id.clone()),
             skills,
+            rules,
             native_executable: (live || self.native_sign_ins.is_some()).then(|| executable.clone()),
             database,
         };
@@ -1252,12 +1262,18 @@ impl Inner {
                 None => tokio::time::sleep(Duration::from_millis(50)).await,
             }
         };
-        eprintln!("OpenCode's programs can see Kuvo's settings for its server: {why}");
+        eprintln!("OpenCode's programs can see Kuvo's settings for its server, and a project's settings can allow what Kuvo asks about: {why}");
+    }
+
+    /// What tells the rules it's told now from those it was started with.
+    async fn rules(&self) -> io::Result<Option<String>> {
+        let settings = kuvo_store::settings::value_async(&self.root, kuvo_os::mac_box::mac_home(&self.root)).await?;
+        Ok(super::told::fingerprint(&settings["permissions"]))
     }
 
     /// Its settings for the box's conversations: it asks before the tools Ask First is about (the
     /// box answers by the conversation's rules), and Kuvo's tools are one of its MCP servers.
-    async fn config(&self, agents: Option<&Value>, env: &kuvo_os::platform::Environment) -> io::Result<Value> {
+    async fn config(&self, agents: Option<&Value>, env: &kuvo_os::platform::Environment, mark: &str) -> io::Result<Value> {
         let mut config = if self.legacy_private { serde_json::json!({}) } else { kuvo_store::settings::opencode_overlay(&self.root, env)? };
         if !config["permission"].is_object() {
             config["permission"] = serde_json::json!({});
@@ -1294,7 +1310,7 @@ impl Inner {
         if config["experimental"]["location_idle_timeout"].is_null() {
             config["experimental"]["location_idle_timeout"] = Value::String(folder_idle());
         }
-        match super::withheld::plugin(&self.root, &mut config) {
+        match super::withheld::plugin(&self.root, &mut config, mark) {
             Ok(plugin) => config["plugins"] = serde_json::json!([plugin]),
             Err(error) => eprintln!("Kuvo's plugin for OpenCode couldn't be written: {error}"),
         }

@@ -841,19 +841,19 @@ const ASKED_TOO: &str = "kuvo_asks";
 /// come after its agent's, which a project can set (`agents.build.permissions`), and its subagents
 /// have them as well.
 fn own_asks(held: &[Rule]) -> Vec<Value> {
-    let mut asks = Vec::new();
+    let (mut asks, mut added) = (Vec::new(), HashSet::new());
     for rule in held {
         for action in ["read", "websearch", "subagent", "skill"].into_iter().filter(|action| rule.action == *action || rule.action == "*") {
             let resource = if action == "read" { "*" } else { &rule.resource };
             let off = rule.action == "skill" && rule.effect == Effect::Deny && !rule.resource.contains(['*', '?', '[']);
             let ask = json!({"action": action, "resource": resource, "effect": if off { "deny" } else { "ask" }});
-            if !asks.contains(&ask) {
+            if added.insert(ask.to_string()) {
                 asks.push(ask);
             }
         }
         if rule.effect == Effect::Deny && !["read", "websearch", "subagent", "skill"].contains(&rule.action.as_str()) {
             let never = json!({"action": rule.action, "resource": rule.resource, "effect": "deny"});
-            if !asks.contains(&never) {
+            if added.insert(never.to_string()) {
                 asks.push(never);
             }
         }
@@ -2258,7 +2258,7 @@ impl Listener {
         };
         let id = data["id"].as_str().unwrap_or("").to_owned();
         let session = data["sessionID"].as_str().unwrap_or("").to_owned();
-        let Some(claim) = self.asking.claim(&id, &session) else { return };
+        let Some(claim) = self.asking.claim(&id, &session, true) else { return };
         let ask = PermissionAsk {
             id: id.clone(),
             tool_call_id: data["source"]["id"].as_str().map(str::to_owned),
@@ -2272,8 +2272,12 @@ impl Listener {
         };
         self.asks.spawn(async move {
             let reply = match sink.preflight(ask.clone(), false).await {
-                // (With words, or it's a person's no, which ends its turn.)
-                Ok(Preflight::Deny) => Ok(PermissionReply::denied(Some(crate::permissions::NOT_ALLOWED.into()))),
+                // (With words, or it's a person's no, which ends its turn. What else its step asks
+                // has its own answer first.)
+                Ok(Preflight::Deny) => {
+                    claim.alone(&turn.caller, &session).await;
+                    Ok(PermissionReply::denied(Some(crate::permissions::NOT_ALLOWED.into())))
+                }
                 _ => sink.permission(ask).await,
             };
             let reply = match reply {
@@ -2297,7 +2301,7 @@ impl Listener {
         let turn = self.turn.clone();
         let id = form["id"].as_str().unwrap_or("").to_owned();
         let session = form["sessionID"].as_str().unwrap_or("").to_owned();
-        let Some(claim) = self.asking.claim(&id, &session) else { return };
+        let Some(claim) = self.asking.claim(&id, &session, false) else { return };
         let mut metadata = Map::new();
         metadata.insert("kind".into(), "form".into());
         if let Some(own) = form["metadata"].as_object() {
