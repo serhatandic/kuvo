@@ -2734,12 +2734,12 @@ test("a moved conversation's submitted-message receipt stays with its original i
   assert.ok(there.agents.sent("session/prompt").length === 0);
 });
 
-test("a cold move receipt index resumes its bounded scan after a restart", {
+test("a conversation moves at the first try from a computer that has done much and goes on writing receipts", {
   timeout: 90000,
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("move-receipt-index"), there = await computer("move-index-destination");
-  const { main, member } = seedPeerSetup(here.home, relay.url);
+  const { member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const setup = readJSON(path.join(here.home, "run/link.json")).setup.id;
   const session = "ses_indexedMove", directory = path.join(here.home, "chats");
@@ -2747,16 +2747,16 @@ test("a cold move receipt index resumes its bounded scan after a restart", {
   here.agents.seed(session, { title: "Indexed chat", directory });
   const key = value => createHash("sha256").update(JSON.stringify(value)).digest("base64url");
   const store = path.join(here.home, "run/owned-data/mutations");
-  for (let index = 0; index < 135; index++) {
-    write(path.join(store, key(["unrelated", index]) + ".json"), JSON.stringify({ digest: "d".repeat(43) }));
-  }
+  let written = 0;
+  const receipt = () => write(path.join(store, key(["unrelated", written++]) + ".json"), JSON.stringify({ digest: "d".repeat(43) }));
+  while (written < 3000) receipt();
   const message = "msg_beforeIndexedMove";
   const shadow = key(["typed-draft", setup, session, message]);
   const fence = { formatVersion: 1, digest: "scoped:" + "C".repeat(43), draftReplayFence: { setup, session, id: message } };
   write(path.join(store, shadow + ".json"), JSON.stringify(fence));
-  let source = here.start();
+  const source = here.start();
   const destination = there.start();
-  let [original] = await Promise.all([source.ready(), destination.ready()]);
+  const [original] = await Promise.all([source.ready(), destination.ready()]);
   await readyToMove(original, session, member);
   const start = () => request(original, "POST", "kuvo/moves", { kind: "chat", id: session, to: member.key, receipt: true });
   const settled = async id => {
@@ -2765,22 +2765,12 @@ test("a cold move receipt index resumes its bounded scan after a restart", {
     assert.equal(receipt.status, 200, receipt.text);
     return receipt.json;
   };
+  const goesOn = setInterval(receipt, 250);
+  t.after(() => clearInterval(goesOn));
   const first = await start();
   assert.equal(first.status, 202, first.text);
   const outcome = await settled(first.json.move.id);
-  assert.equal(outcome.state, "failed", JSON.stringify(outcome));
-  assert.ok(hasAgentSession(here, session));
-  assert.ok(!hasAgentSession(there, session));
-
-  await source.stop();
-  await until(() => !relay.has(Buffer.from(main.address, "base64url")), "The old source did not disconnect");
-  source = here.start();
-  original = await source.ready();
-  await readyToMove(original, session, member);
-  const retry = await start();
-  assert.equal(retry.status, 202, retry.text);
-  const retried = await settled(retry.json.move.id);
-  assert.equal(retried.state, "done", JSON.stringify(retried));
+  assert.equal(outcome.state, "done", JSON.stringify(outcome));
   assert.deepEqual(readJSON(path.join(there.home, "run/owned-data/mutations", shadow + ".json")), fence);
 });
 

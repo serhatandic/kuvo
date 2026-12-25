@@ -613,11 +613,18 @@ impl Driver {
         if let Some(at) = self.check_trash(&view, &rows).await? {
             earlier(&mut next, at);
         }
-        if let Err(error) = self.forward_evidence.warm(&self.reader.run) {
+        let (mut index, run) = (std::mem::take(&mut self.forward_evidence), self.reader.run.clone());
+        let (index, warmed) = tokio::task::spawn_blocking(move || {
+            let warmed = index.warm(&run);
+            (index, warmed)
+        })
+        .await?;
+        self.forward_evidence = index;
+        if let Err(error) = warmed {
             eprintln!("Indexing move receipt evidence: {error}");
             earlier(&mut next, Instant::now() + Duration::from_secs(1));
         } else if self.forward_evidence.is_warming() {
-            earlier(&mut next, Instant::now() + Duration::from_secs(1));
+            earlier(&mut next, Instant::now() + Duration::from_millis(200));
         }
         for mut row in rows {
             if row.lane && self.agents.get().is_none()

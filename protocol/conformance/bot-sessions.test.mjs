@@ -253,7 +253,10 @@ describe("ask notifications", () => {
     assert.deepEqual((await notices("question")).filter(id => id === left), [left]);
     assert.equal((await cards(left)).length, 1);
     assert.equal((await cards(h.bot.session)).filter(each => each.shown.in?.session === left).length, 1);
-    assert.equal(h.claude.kept(h.bot.session).filter(row => row.type === "user" && row.text?.includes("[Session asks]") && row.text.includes(`(address ${left})`)).length, 1);
+    // (Other news can stand in the same message, such as its finish, and what another session asks anew.)
+    const heard = h.claude.kept(h.bot.session).filter(row => row.type === "user"
+      && row.text?.split("\n").some(line => line.startsWith("[Session asks]") && line.includes(`(address ${left})`)));
+    assert.equal(heard.length, 1, `The bot was told more than once: ${JSON.stringify(heard)}`);
   });
 
   test("what's asked while the bot is held at a usage limit is the user's", async () => {

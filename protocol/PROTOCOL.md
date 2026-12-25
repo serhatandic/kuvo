@@ -720,6 +720,13 @@ agent's `settings_read` and `settings_change` of the page `app`.
   says it, so the box says it only where it’s asked; to another computer, only where that one has
   `group_chats.created` too. The detail route still accepts
   any saved group chat link. Use the detail revision for actions.
+  With `group_chats.newest`, `&newest=1` (on the detail and its events) begins at the last page, up to
+  50 messages or 64 KB, where more than that came after `after`; `page.after` says where it begins.
+  `&before=<n>` (on the detail) is the page that ends before message `n`, with only its own `results`.
+  With `newest`, `results` has only the latest one and those `asks` is about.
+  A chat’s computer from before answers both with the first page after `after`.
+  Between computers, a `read` with `changes: true` is answered with `changed`: the detail `whole`
+  first, then only what differs from the frame before (`delta`, as in `line.copy-deltas`).
   Every group chat takes messages, also at rest. `results` lists each result, oldest first, and
   `result` is the latest one. In `page`, a result is its leader's message (`kind` `result`): its
   `text` holds the conclusion, what happens now, what's still open and what's the person's call. `rest` says why nothing goes on.

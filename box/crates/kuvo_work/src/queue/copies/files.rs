@@ -90,10 +90,11 @@ pub fn main_items(store: &Store) -> Result<Option<(MainMark, store::Items)>, Err
 
 /// Items as rows of the queue, as saved.
 pub fn item_rows(items: &[Arc<store::Item>]) -> Vec<Row> {
-    items
-        .iter()
-        .map(|item| Row { owner: item.owner.clone(), item: Value::Object((*item.saved).clone()) })
-        .collect()
+    items.iter().map(|item| row_of(item)).collect()
+}
+
+fn row_of(item: &store::Item) -> Row {
+    Row { owner: item.owner.clone(), item: Value::Object((*item.saved).clone()) }
 }
 
 fn rows(store: &Store, place: &Place) -> Result<Vec<Row>, Error> {
@@ -103,6 +104,13 @@ fn rows(store: &Store, place: &Place) -> Result<Vec<Row>, Error> {
 /// This computer's own items, as saved: on the main, the whole queue.
 pub fn own_rows(store: &Store) -> Result<Vec<Row>, Error> {
     rows(store, &Place::Own)
+}
+
+/// Of this computer's own items those that are `wanted`, as saved. The others aren't copied: with
+/// much history, a second copy of the whole queue is what a start needs most memory for.
+pub fn own_rows_where(store: &Store, wanted: impl Fn(&store::Item) -> bool) -> Result<Vec<Row>, Error> {
+    let items = store.view()?.items(&Place::Own);
+    Ok(items.iter().filter(|item| wanted(item)).map(|item| row_of(item)).collect())
 }
 
 /// The read copy, as saved.

@@ -57,6 +57,16 @@ fn get(port: u16, password: &str, route: &str) -> Value {
     serde_json::from_str(body).unwrap()
 }
 
+/// The program's own check, which a release runs on each system too.
+#[test]
+fn the_box_turns_off_sqlites_memory_count_before_it_uses_sqlite() {
+    let (_scratch, home) = scratch();
+    let output = box_command(&home).arg("selftest").output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout, b"ok\n");
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+}
+
 fn start(home: &Path, relay: Option<&str>) -> (Server, Value) {
     let mut command = box_command(home);
     if let Some(relay) = relay {
