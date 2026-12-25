@@ -9,6 +9,7 @@ Kuvo runs coding agents, with any model, on all of a user's computers. Every com
 **Where code goes**
 - **A box decides, a client draws (strict).** All logic that isn't drawing goes in `box/`, never in a client. Logic already in a client: don't extend it; move it or list it. If something can't be on the box, ask first.
 - **Equal computers, one setup (strict).** Each box works with no client and talks to the others through the relay. One is the main computer, which decides what they share; another takes over when it's away. Lists merge across computers, rows name their computer, "Runs on" picks where work starts.
+- **Send and save only what changed (strict).** One change never sends or rewrites a whole item, list or file. It goes only to a computer that needs it, and nothing goes when nothing changed. Whatever is kept has a limit or an end. A new or changed message between computers comes with its bytes, counted with thousands of rows and a long history, and a test that holds them (`relay-traffic.md`).
 - **Versions mix.** A newer box works with released ones. Each computer updates itself: never locked, nothing manual.
 - **Idiomatic Rust:** real types, `Result` errors, ownership for resources, tasks and channels, one seam per platform.
 - **Footprint contained (strict).** Kuvo writes only in its own folders (`~/.kuvo-code`), gone when they're deleted. Tests and demos use folders of their own; developer builds and staging go under `~/.kuvo-code-build/`.
