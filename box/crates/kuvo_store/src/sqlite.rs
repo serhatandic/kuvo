@@ -43,6 +43,15 @@ impl Error {
         let (Self::Open { source, .. } | Self::Sql(source)) = self else { return false };
         source.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
     }
+
+    /// There was no room on the disk.
+    pub fn full(&self) -> bool {
+        match self {
+            Self::Open { source, .. } | Self::Sql(source) => source.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull),
+            Self::ReadLease(error) => error.kind() == io::ErrorKind::StorageFull,
+            _ => false,
+        }
+    }
 }
 
 pub fn open_index(path: &Path, busy: Duration) -> Result<Connection, Error> {

@@ -1,7 +1,7 @@
 //! Wake-ups and watches kept as files come into the database as they were, and the files count
 //! until the version that took them in stays.
 
-use kuvo_store::wakes::{Alert, Database, Reading, Sent, from_files};
+use kuvo_store::wakes::{Alert, Contents, Database, Place, Reading, Sent, from_files, moving};
 use serde_json::json;
 use std::{fs, path::Path};
 
@@ -57,6 +57,8 @@ fn older(home: &Path) {
 fn those_of_a_released_version_come_along() {
     let home = tempfile::tempdir().unwrap();
     older(home.path());
+    // Held as it moved, before it had any.
+    put(&home.path().join("wakes/ses_moves"), &[("paused", "moving:mov_a")]);
     let _taken = from_files::take_in(home.path(), NOW).unwrap();
     let database = Database::of(home.path());
     let of = |id: &str| database.read(|tables| tables.all(id)).unwrap();
@@ -76,6 +78,8 @@ fn those_of_a_released_version_come_along() {
     let bot = of("bot_a").unwrap();
     assert_eq!((bot.place.session, bot.place.hold.as_deref(), bot.wakes[0].letters.as_str()), (None, Some(""), "Bot"));
     assert_eq!(of("ses_none"), None, "an archived conversation without any");
+    let moves = of("ses_moves").unwrap().place;
+    assert_eq!((moves.session.as_deref(), moves.hold.as_deref()), (Some("ses_moves"), Some("moving:mov_a")));
 }
 
 #[test]
@@ -162,6 +166,10 @@ fn one_folder_that_cant_be_read_takes_in_none() {
     may(0o700);
     assert_eq!(Database::of(home.path()).read(|tables| tables.places()).unwrap(), []);
     assert!(from_files::tried(home.path()).unwrap());
+    // It isn't that there are none.
+    assert!(Database::of(home.path()).read(|tables| from_files::known(tables)).is_err());
+    assert!(moving(home.path(), "bot_a"), "nothing is changed in it until that's known");
+    assert_eq!(from_files::saved(home.path()).unwrap().len(), 2);
     let _taken = from_files::take_in(home.path(), NOW).unwrap();
     assert_eq!(Database::of(home.path()).read(|tables| tables.places()).unwrap().len(), 2);
 }
@@ -196,20 +204,74 @@ fn a_folder_brings_its_own_with_it() {
     older(made.path());
     let theirs = from_files::read(&made.path().join("wakes/ses_a"), "bot_b", true).unwrap().unwrap();
     let (new, old) = (home.path().join("bots/bot_b"), home.path().join("bots/bot_c"));
-    theirs.save_for_betas(&new).unwrap();
-    theirs.save_for_betas(&old).unwrap();
-    fs::remove_file(old.join("wakes.json")).unwrap();
-    assert!(!from_files::take_carried(home.path(), |_| true).unwrap());
-    assert!(from_files::take_carried(home.path(), |_| false).unwrap());
+    theirs.save(&new).unwrap();
+    theirs.save_as_files(&old).unwrap();
+    assert!(!old.join("wakes.json").exists());
     let database = Database::of(home.path());
+    from_files::take_carried(home.path(), |_| true).unwrap();
+    assert_eq!(database.read(|tables| tables.places()).unwrap(), []);
+    from_files::take_carried(home.path(), |_| false).unwrap();
     for id in ["bot_b", "bot_c"] {
-        let mut all = database.read(|tables| tables.all(id)).unwrap().unwrap();
+        let all = database.read(|tables| tables.all(id)).unwrap().unwrap();
         assert_eq!(all.place.id, id);
-        for (wake, was) in all.wakes.iter_mut().zip(&theirs.wakes) {
-            wake.made = was.made; // (A file's own time.)
-        }
         assert_eq!((&all.wakes, &all.watches), (&theirs.wakes, &theirs.watches), "{id}");
     }
     assert_eq!(files(home.path()), []);
+}
+
+/// There and back through a beta, which cancels one, sets another and moves a third on: what comes
+/// back is what the beta left.
+#[test]
+fn what_a_beta_changed_comes_back_from_it() {
+    let made = tempfile::tempdir().unwrap();
+    older(made.path());
+    let theirs = from_files::read(&made.path().join("wakes/ses_a"), "bot_b", true).unwrap().unwrap();
+    let folder = made.path().join("there");
+    theirs.save_as_files(&folder).unwrap();
+    fs::remove_file(folder.join("wakes/1799999990-Once")).unwrap();
+    fs::rename(folder.join("wakes/1800003600-Day-1d@0900"), folder.join("wakes/1800090000-Day-1d@0900")).unwrap();
+    write(&folder.join("wakes/1800000300-New"), "Set there");
+    let back = Contents::carried(&folder, "bot_b").unwrap().unwrap();
+    assert_eq!(back.wakes.iter().map(|wake| wake.name.as_str()).collect::<Vec<_>>(), ["1800000300-New", "1800090000-Day-1d@0900"]);
+}
+
+/// Files that can't go to the trash yet keep a new bot's from being taken in only until they can. What
+/// it brought is never passed over for something set on it meanwhile.
+#[cfg(unix)]
+#[test]
+fn a_bot_made_while_the_older_files_are_stuck_keeps_what_it_came_with() {
+    let home = tempfile::tempdir().unwrap();
+    older(home.path());
+    write(&home.path().join("trash"), "in the way");
+    let taken = from_files::take_in(home.path(), NOW).unwrap();
+    from_files::settle(home.path(), NOW, &taken).unwrap();
+    let database = Database::of(home.path());
+    let theirs = database.read(|tables| tables.all("ses_a")).unwrap().unwrap();
+    let folder = home.path().join("bots/bot_new");
+    Contents { place: Place::default(), ..theirs.clone() }.save_as_files(&folder).unwrap();
     assert!(!from_files::take_carried(home.path(), |_| false).unwrap());
+    assert!(from_files::take_brought(home.path(), "bot_new").is_err());
+    assert!(from_files::take_brought(home.path(), "bot_a").is_ok());
+    fs::remove_file(home.path().join("trash")).unwrap();
+    from_files::take_brought(home.path(), "bot_new").unwrap();
+    assert_eq!(database.read(|tables| tables.wakes("bot_new")).unwrap(), theirs.wakes);
+    assert!(from_files::take_carried(home.path(), |_| false).unwrap());
+    assert!(!folder.join("wakes").exists() && !home.path().join("wakes/ses_a").exists());
+}
+
+/// A bot made while a version is on trial has what it came with at once, and so has the version before.
+#[test]
+fn a_bot_made_on_trial_brings_its_own_and_keeps_the_files() {
+    let home = tempfile::tempdir().unwrap();
+    older(home.path());
+    let _taken = from_files::take_in(home.path(), NOW).unwrap();
+    let database = Database::of(home.path());
+    let theirs = database.read(|tables| tables.all("ses_a")).unwrap().unwrap();
+    Contents { place: Place::default(), ..theirs.clone() }.save_as_files(&home.path().join("bots/bot_new")).unwrap();
+    let before = files(home.path());
+    for _ in 0..2 {
+        assert!(from_files::take_carried(home.path(), |_| false).unwrap());
+        assert_eq!(database.read(|tables| tables.wakes("bot_new")).unwrap(), theirs.wakes);
+        assert_eq!(files(home.path()), before);
+    }
 }

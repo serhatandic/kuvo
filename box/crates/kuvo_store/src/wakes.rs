@@ -28,7 +28,6 @@ const STEPS: &[sqlite::Step] = &[|db| {
             place TEXT NOT NULL, letters TEXT NOT NULL, name TEXT NOT NULL, due INTEGER, repeat TEXT,
             note TEXT NOT NULL, summary TEXT, made INTEGER NOT NULL, sending TEXT,
             PRIMARY KEY (place, letters)) WITHOUT ROWID;
-         CREATE INDEX wake_due ON wake (due);
          CREATE TABLE watch (
             place TEXT NOT NULL, letters TEXT NOT NULL, every TEXT NOT NULL, checks TEXT NOT NULL,
             note TEXT NOT NULL, summary TEXT, next INTEGER NOT NULL, reading TEXT NOT NULL,
@@ -157,8 +156,8 @@ pub struct Contents {
     pub sent: Vec<Sent>,
 }
 
-/// All of one place's in a folder that goes elsewhere or came from there: a bot's as it's made,
-/// moved or deleted, a conversation's as it's moved or ended.
+/// All of one place's in a folder that goes elsewhere or came from there: a deleted bot's, or that of
+/// a conversation that ended.
 pub const CARRIED: &str = "wakes.json";
 const CARRIED_FORMAT: ObjectFormat = ObjectFormat::additive("Wake-ups carried in a folder");
 
@@ -169,9 +168,9 @@ impl Contents {
         files::write_atomic_through(&folder.join(CARRIED), &serde_json::to_vec(&CARRIED_FORMAT.encode(fields))?, folder)
     }
 
-    /// As `save`, with the older files a beta reads beside it.
-    pub fn save_for_betas(&self, folder: &Path) -> io::Result<()> {
-        self.save(folder)?;
+    /// As `save`, but as the older files: for a move, or a bot just made. A beta changes only those,
+    /// so there's no other copy beside them that it would leave as it was.
+    pub fn save_as_files(&self, folder: &Path) -> io::Result<()> {
         from_betas::write(folder, self)
     }
 
@@ -205,6 +204,13 @@ impl sqlite::Schema for Wakes {
 }
 
 pub type Database = sqlite::Database<Wakes>;
+
+/// Whether the bot or conversation `id` is on its way to another computer: also where that can't be
+/// read, as nothing is to change in it then.
+pub fn moving(home: &Path, id: &str) -> bool {
+    let place = Database::of(home).read(|tables| from_files::known(tables).and_then(|()| tables.place(id)));
+    !place.is_ok_and(|place| !place.is_some_and(|place| place.moving()))
+}
 
 pub struct Tables<'a>(&'a Connection);
 
@@ -303,7 +309,16 @@ impl Tables<'_> {
 
     /// Everything of `id`'s goes.
     pub fn remove_place(&self, id: &str) -> Kept<()> {
-        for table in ["place WHERE id", "wake WHERE place", "watch WHERE place", "sent WHERE place"] {
+        self.delete(&["place WHERE id", "wake WHERE place", "watch WHERE place", "sent WHERE place"], id)
+    }
+
+    /// `id`'s wake-ups and watches are cancelled.
+    pub fn cancel_all(&self, id: &str) -> Kept<()> {
+        self.delete(&["wake WHERE place", "watch WHERE place"], id)
+    }
+
+    fn delete(&self, tables: &[&str], id: &str) -> Kept<()> {
+        for table in tables {
             self.0.prepare_cached(&format!("DELETE FROM {table} = ?1"))?.execute([id])?;
         }
         Ok(())
@@ -364,6 +379,17 @@ impl Tables<'_> {
     /// Whether it was there.
     pub fn remove_watch(&self, place: &str, letters: &str) -> Kept<bool> {
         Ok(self.0.prepare_cached("DELETE FROM watch WHERE place = ?1 AND letters = ?2")?.execute([place, letters])? > 0)
+    }
+
+    /// When the soonest of `place`'s wake-ups is due.
+    pub fn next_due(&self, place: &str) -> Kept<Option<i64>> {
+        Ok(self.0.prepare_cached("SELECT min(due) FROM wake WHERE place = ?1")?.query_row([place], |row| row.get(0))?)
+    }
+
+    /// How many wake-ups and watches `place` has.
+    pub fn count(&self, place: &str) -> Kept<(usize, usize)> {
+        Ok(self.0.prepare_cached("SELECT (SELECT count(*) FROM wake WHERE place = ?1), (SELECT count(*) FROM watch WHERE place = ?1)")?
+            .query_row([place], |row| Ok((row.get(0)?, row.get(1)?)))?)
     }
 
     /// Whether `letters` name something of `place`'s, or did lately.

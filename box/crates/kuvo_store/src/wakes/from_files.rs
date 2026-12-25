@@ -9,12 +9,12 @@
 
 use std::{collections::BTreeSet, fs, io, path::Path, time::UNIX_EPOCH};
 
-use super::{Alert, CARRIED, Contents, Database, Place, Reading, Wake, Watch, from_betas};
+use super::{Alert, CARRIED, Contents, Database, Place, Reading, Tables, Wake, Watch, from_betas};
 use crate::{at_computer::BACK, files, sqlite};
 use kuvo_protocol::display_words::WHEN_BACK;
 
 /// `state`'s record of the files: `TRIED` while they're the ones that count, `TAKEN` once they
-/// aren't, `AWAY` once they're in the trash too.
+/// aren't, `AWAY` once they're in the trash too. Empty where they couldn't be read.
 const FILES: &str = "files";
 const TRIED: &str = "tried";
 const TAKEN: &str = "taken";
@@ -26,6 +26,7 @@ const OF_A_BOT: [&str; 11] =
     ["wakes", "watches", "summaries", "paused", ".retry", ".cancelled", ".occurrences", ".delivering", "inbox", ".taking", ".took"];
 
 /// The files were taken in, by this process: they may be put away.
+#[derive(Clone, Copy, Debug)]
 #[must_use]
 pub struct TakenIn(());
 
@@ -35,13 +36,15 @@ pub fn take_in(home: &Path, now_ms: i64) -> Result<TakenIn, sqlite::Error> {
     if !tried(home)? {
         return Ok(TakenIn(()));
     }
-    let mut found = Vec::new();
-    for (root, bot) in [("bots", true), ("wakes", false)] {
-        for id in listed(&home.join(root))? {
-            found.extend(read(&home.join(root).join(&id), &id, bot)?);
+    let database = Database::of(home);
+    let found = match found(home) {
+        Ok(found) => found,
+        Err(error) => {
+            database.write(|tables| tables.put_state(FILES, ""))?;
+            return Err(error.into());
         }
-    }
-    Database::of(home).write(|tables| {
+    };
+    database.write(|tables| {
         for place in tables.places()? {
             tables.remove_place(&place.id)?;
         }
@@ -52,22 +55,48 @@ pub fn take_in(home: &Path, now_ms: i64) -> Result<TakenIn, sqlite::Error> {
     Ok(TakenIn(()))
 }
 
-/// This version stays: from now on only the database counts.
-pub fn settle(home: &Path, now_ms: i64, _: &TakenIn) -> Result<(), sqlite::Error> {
-    let database = Database::of(home);
-    let state = database.read(|tables| tables.state(FILES))?;
-    if state.as_deref() == Some(AWAY) {
-        return Ok(());
-    }
-    database.write(|tables| tables.put_state(FILES, TAKEN))?;
-    // (What can't go to the trash now goes at the next start.)
-    match put_away(home, now_ms) {
-        Ok(()) => database.write(|tables| tables.put_state(FILES, AWAY)),
-        Err(error) => {
-            eprintln!("The older files of the wake-ups couldn't go to the trash yet: {error}");
-            Ok(())
+/// All that a home's older files have.
+fn found(home: &Path) -> io::Result<Vec<Contents>> {
+    let mut found = Vec::new();
+    for (root, bot) in [("bots", true), ("wakes", false)] {
+        for id in listed(&home.join(root))? {
+            found.extend(read(&home.join(root).join(&id), &id, bot)?);
         }
     }
+    Ok(found)
+}
+
+/// What a home keeps, as it was last saved: by its files, where those are the ones that count.
+pub fn saved(home: &Path) -> Result<Vec<Contents>, sqlite::Error> {
+    let kept = Database::saved(home, |tables| {
+        if !matches!(tables.state(FILES)?.as_deref(), Some(TAKEN | AWAY)) {
+            return Ok::<_, sqlite::Error>(None);
+        }
+        tables.places()?.iter().filter_map(|place| tables.all(&place.id).transpose()).collect::<Result<Vec<_>, _>>().map(Some)
+    })?;
+    Ok(kept.flatten().map_or_else(|| found(home), Ok)?)
+}
+
+/// This version stays: from now on only the database counts.
+pub fn settle(home: &Path, now_ms: i64, _: &TakenIn) -> Result<(), sqlite::Error> {
+    if tried(home)? {
+        Database::of(home).write(|tables| tables.put_state(FILES, TAKEN))?;
+    }
+    cleared(home, now_ms).map(drop)
+}
+
+/// Whether the files that no longer count are in the trash. What can't go there yet goes the next time.
+fn cleared(home: &Path, now_ms: i64) -> Result<bool, sqlite::Error> {
+    let database = Database::of(home);
+    if database.read(|tables| tables.state(FILES))?.as_deref() == Some(AWAY) {
+        return Ok(true);
+    }
+    if let Err(error) = put_away(home, now_ms) {
+        eprintln!("The older files of the wake-ups couldn't go to the trash yet: {error}");
+        return Ok(false);
+    }
+    database.write(|tables| tables.put_state(FILES, AWAY))?;
+    Ok(true)
 }
 
 /// Whether the files may still be the ones that count.
@@ -75,33 +104,74 @@ pub fn tried(home: &Path) -> Result<bool, sqlite::Error> {
     Ok(!matches!(Database::of(home).read(|tables| tables.state(FILES))?.as_deref(), Some(TAKEN | AWAY)))
 }
 
-/// What bots' folders brought with them (`Contents::carried`): one just made, or put back from the
-/// trash. `leaves`: a bot whose folder isn't looked at now. Whether there was any.
+/// An error until they were taken in: nothing is known of them, which isn't that there are none.
+pub fn known(tables: &Tables<'_>) -> Result<(), sqlite::Error> {
+    match tables.state(FILES)?.is_none_or(|state| state.is_empty()) {
+        true => Err(io::Error::other("the files of the version before couldn't be read yet. That's tried again by itself.").into()),
+        false => Ok(()),
+    }
+}
+
+/// What folders brought with them (`Contents::carried`): a bot's as it was just made or put back from
+/// the trash, or an older home's that was moved here. `leaves`: a bot not looked at now. False where
+/// some couldn't be taken in yet.
 pub fn take_carried(home: &Path, leaves: impl Fn(&str) -> bool) -> Result<bool, sqlite::Error> {
-    let database = Database::of(home);
-    if database.read(|tables| tables.state(FILES))?.as_deref() != Some(AWAY) {
+    // (On trial, those of a bot made meanwhile are shown, and stay for the version before.)
+    let stay = tried(home)?;
+    if !stay && !cleared(home, crate::now_ms())? {
         return Ok(false);
     }
-    let mut any = false;
-    for id in listed(&home.join("bots"))? {
-        let folder = home.join("bots").join(&id);
-        if ![CARRIED].iter().chain(&OF_A_BOT).any(|part| fs::symlink_metadata(folder.join(part)).is_ok()) || leaves(&id) {
+    let (database, mut whole) = (Database::of(home), true);
+    for (root, bot) in [("bots", true), ("wakes", false)] {
+        if stay && !bot {
             continue;
         }
-        match database.read(|tables| tables.place(&id))? {
-            Some(place) if place.moving() => continue,
-            // (Left by a move that was given up as Kuvo ended.)
-            Some(_) => {}
-            None => {
-                if let Some(all) = Contents::carried(&folder, &id)? {
-                    database.write(|tables| tables.put_all(&all))?;
-                }
+        for id in listed(&home.join(root))? {
+            let folder = home.join(root).join(&id);
+            if !bot && !id.starts_with("ses_") || bot && (!brings(&folder) || leaves(&id)) {
+                continue;
+            }
+            if let Err(error) = take_one(&database, &folder, &id, stay) {
+                eprintln!("The wake-ups that came with {id} couldn't be taken in yet: {error}");
+                whole = false;
             }
         }
-        Contents::leave(&folder)?;
-        any = true;
     }
-    Ok(any)
+    Ok(whole)
+}
+
+/// Takes in what the folder of the bot `id` brought, before anything else is kept for it: an error
+/// where that can't be yet.
+pub fn take_brought(home: &Path, id: &str) -> Result<(), sqlite::Error> {
+    let folder = home.join("bots").join(id);
+    if Database::of(home).read(|tables| tables.place(id))?.is_some() || !brings(&folder) || take_carried(home, |other| other != id)? && !brings(&folder) {
+        return Ok(());
+    }
+    Err(io::Error::other("those the bot came with couldn't be read yet. That's tried again by itself.").into())
+}
+
+fn brings(folder: &Path) -> bool {
+    [CARRIED].iter().chain(&OF_A_BOT).any(|part| fs::symlink_metadata(folder.join(part)).is_ok())
+}
+
+fn take_one(database: &Database, folder: &Path, id: &str, stay: bool) -> Result<(), sqlite::Error> {
+    match database.read(|tables| tables.place(id))? {
+        Some(place) if place.moving() => return Ok(()),
+        // (Left by a move that was given up as Kuvo ended.)
+        Some(_) => {}
+        None => {
+            if let Some(all) = Contents::carried(folder, id)? {
+                database.write(|tables| tables.put_all(&all))?;
+            }
+        }
+    }
+    if stay {
+        return Ok(());
+    }
+    if id.starts_with("ses_") {
+        return Ok(files::remove_tree_synced(folder)?);
+    }
+    Ok(Contents::leave(folder)?)
 }
 
 pub(super) fn remove(folder: &Path) -> io::Result<()> {
@@ -121,7 +191,12 @@ fn put_away(home: &Path, now_ms: i64) -> io::Result<()> {
         files::create_private_dirs(files::parent(to)?)?;
         files::replace_synced(from, to)
     };
+    let taken = Database::of(home).read(|tables| tables.places()).map_err(io::Error::other)?;
     for id in listed(&home.join("bots"))? {
+        // (One that came since brings its own: `take_carried`.)
+        if !taken.iter().any(|place| place.id == id) {
+            continue;
+        }
         let folder = home.join("bots").join(&id);
         for part in OF_A_BOT {
             if fs::symlink_metadata(folder.join(part)).is_ok() {
@@ -201,12 +276,14 @@ pub(super) fn parsed(name: &str) -> Option<(i64, &str, Option<&str>)> {
 
 /// All a bot's or a conversation's folder has of them; none where it has nothing to keep.
 pub fn read(folder: &Path, id: &str, bot: bool) -> io::Result<Option<Contents>> {
-    let session = text(&folder.join("session"))?.map(|session| session.trim().to_owned());
+    let hold = files::read(&folder.join("paused"))?.map(|hold| String::from_utf8_lossy(&hold).trim().to_owned());
+    // (A conversation held before it had any, as while it moves, has no `session` there yet.)
+    let session = text(&folder.join("session"))?.map(|session| session.trim().to_owned())
+        .or_else(|| (hold.is_some() && id.starts_with("ses_")).then(|| id.to_owned()));
     if !bot && session.is_none() {
         return Ok(None);
     }
     let to = session.clone().unwrap_or_default();
-    let hold = files::read(&folder.join("paused"))?.map(|hold| String::from_utf8_lossy(&hold).trim().to_owned());
     let retry = text(&folder.join(".retry"))?.unwrap_or_default();
     let mut retry = retry.split_whitespace().map_while(|number| number.parse().ok());
     let place = Place {
