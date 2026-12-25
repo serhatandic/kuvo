@@ -1,5 +1,6 @@
 //! What you attach in a group chat, opened by its members on both computers.
 use super::*;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::path::PathBuf;
 
 const PICTURE: &[u8] = b"\x89PNG\r\n\x1a\nmap";
@@ -83,7 +84,9 @@ async fn members_on_both_computers_open_a_file_and_a_picture() {
             machine.has(session, &said[1], "map.png", PICTURE);
             // The picture goes with the message, and the note names both.
             assert_eq!(row["files"].as_array().unwrap().len(), 1, "{row}");
-            assert!(row["files"][0]["uri"].as_str().unwrap().starts_with("data:image/png;base64,"));
+            // (As it's handed over: its agent reads the bytes from the copy here.)
+            let (kind, bytes) = kuvo_store::message_files::inline_bytes(&row["files"][0]).expect("carried inline").unwrap();
+            assert_eq!((kind, STANDARD.decode(bytes).unwrap().as_slice()), ("image/png", PICTURE));
             let note = row["text"].as_str().unwrap().split_once("<attached-files>").unwrap().1;
             assert!(said.iter().all(|path| note.contains(path)), "{note}");
             let read = machine.call(session, "group_chat_read", json!({"groupChat":r})).await;
