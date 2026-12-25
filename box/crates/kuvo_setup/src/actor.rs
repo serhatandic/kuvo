@@ -776,6 +776,18 @@ impl Owner {
         writable(&self.link, self.own()?, &self.lease)
     }
 
+    /// Whether `next` is something this computer signs as the main one of several, which counts
+    /// only under its lease.
+    fn signs_as_main(&self, next: &Link) -> bool {
+        let (Ok(setup), Ok(after), Ok(roster)) = (self.link.setup(), next.setup(), self.link.member_list()) else { return false };
+        let signed = |link: &Link| link.shared.iter().map(|(kind, entry)| (*kind, entry.sequence)).collect::<HashMap<_, _>>();
+        setup.role == Role::Primary && after.role == Role::Primary && setup.position == after.position
+            && roster.boxes.len() > 1
+            && !installer_pending(&self.link)
+            && !["macRotation", "setupMerge", "localWipe"].iter().any(|field| self.link.extra.get(*field).is_some_and(|value| !value.is_null()))
+            && signed(&self.link) != signed(next)
+    }
+
     async fn commit(&mut self, next: Link) -> Result<(), Error> {
         self.commit_link(next, None).await
     }
@@ -847,7 +859,12 @@ impl Owner {
                 .member_list()
                 .is_ok_and(|roster| roster.devices().next().is_none());
         let before = self.link.clone();
+        let leads = self.signs_as_main(&next).then(|| self.lease.current()).flatten();
         let (written, subagents_dirty) = tokio::task::spawn_blocking(move || {
+            // (Asked at the last moment: the computer may have slept since the change began.)
+            if leads.is_some_and(|lease| lease.holder().is_none()) {
+                return Err(Error::Fenced);
+            }
             update_link(&files, &before, &mut next, kind)?;
             if position_changed && let Err(error) = subagents::prepare_scope(&files, &next) {
                 eprintln!("keeping local subagents: {error}");

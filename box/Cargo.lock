@@ -2021,6 +2021,7 @@ dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
  "flate2",
+ "futures-util",
  "getrandom 0.3.4",
  "ghash 0.5.1",
  "hex",
@@ -2049,6 +2050,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-tungstenite",
  "uuid",
  "windows-sys 0.61.2",
 ]
