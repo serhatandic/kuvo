@@ -97,6 +97,33 @@ impl Follow<ConversationUpdate> {
             wants.earlier();
         }
     }
+
+    /// Reads the conversation beside this follow, once that has found where it is.
+    pub fn reader(&self) -> Option<messages::Reader> {
+        self.wants.as_ref()?.reader.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// Puts `stretch` ahead of the newest messages, which it was read on to: the conversation that
+    /// follows has them all. (Nothing, where they don't meet any more.)
+    pub fn join(&self, stretch: messages::Conversation) {
+        if let Some(wants) = &self.wants {
+            wants.change(|wanted| wanted.join = Some(Box::new(stretch)));
+        }
+    }
+
+    /// Lets go of the messages well before `message`.
+    pub fn keep_from(&self, message: &str) {
+        if let Some(wants) = &self.wants {
+            wants.change(|wanted| wanted.keep = Some(message.to_owned()));
+        }
+    }
+
+    /// Says the conversation as it is now again.
+    pub fn say_again(&self) {
+        if let Some(wants) = &self.wants {
+            wants.change(|wanted| wanted.say = true);
+        }
+    }
 }
 
 impl<T> Follow<T> {
@@ -174,10 +201,16 @@ impl Stop {
 struct Wants {
     state: Mutex<Wanted>,
     woken: Condvar,
+    /// Where it was found.
+    reader: Mutex<Option<messages::Reader>>,
 }
 
 #[derive(Default)]
 struct Wanted {
+    /// A stretch to go on from, the first message to keep those near of, and to say it all again.
+    join: Option<Box<Conversation>>,
+    keep: Option<String>,
+    say: bool,
     again: bool,
     check_turn: bool,
     earlier: bool,
@@ -230,7 +263,7 @@ impl Wants {
                 return None;
             }
             let due = wanted.due.is_some_and(|due| Instant::now() >= due);
-            if wanted.again || wanted.earlier || due || wanted.check_turn {
+            if wanted.again || wanted.earlier || due || wanted.check_turn || wanted.join.is_some() || wanted.keep.is_some() || wanted.say {
                 let asked = (wanted.again || due, wanted.earlier, wanted.check_turn);
                 wanted.check_turn = false;
                 (wanted.again, wanted.earlier) = (false, false);
@@ -847,6 +880,31 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
     }
 }
 
+/// What it holds made more, by a stretch that meets it, or less.
+fn held(shown: &Mutex<Shown>, latest: &ConversationUpdates, wants: &Wants) {
+    let (join, keep, mut changed) = {
+        let mut wanted = wants.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        (wanted.join.take(), wanted.keep.take(), std::mem::take(&mut wanted.say))
+    };
+    let mut now = shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(stretch) = join.filter(|stretch| stretch.meets(&now.conversation)) {
+        let Conversation { mut messages, earlier, .. } = *stretch;
+        // (One that starts among them has nothing more to say.)
+        if messages.first().is_some_and(|first| !now.conversation.has(first.id())) {
+            messages.reverse();
+            now.conversation.earlier = None;
+            now.conversation.take_earlier(messages, earlier);
+        }
+        changed = true;
+    }
+    if let Some((first, last)) = keep.zip(now.conversation.messages.last().map(|last| last.id().to_owned())) {
+        changed |= now.conversation.keep_near(&first, &last);
+    }
+    if changed {
+        latest.put(ConversationUpdate::Conversation(now.conversation.clone()));
+    }
+}
+
 /// Reads the messages before those shown, and puts them ahead.
 fn read_earlier(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>, latest: &ConversationUpdates) {
     let (session, place, cursor) = {
@@ -908,6 +966,7 @@ fn reader(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown
         if stop.is_stopped() {
             return;
         }
+        held(shown, latest, wants);
         if earlier {
             read_earlier(client, location, shown, latest);
         }
@@ -1064,6 +1123,14 @@ fn follow_conversation(client: BoxClient, session: String, computer: Option<&str
         None => {}
     }
     let shown = Arc::new(Mutex::new(Shown { conversation, during: None, reconnecting: None, parts, live: false, unheard: false, moved: false, page: None }));
+    let newest = shown.clone();
+    *wants.reader.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(messages::Reader {
+        client: client.clone(),
+        location: location.clone(),
+        place,
+        session: session.clone(),
+        newest: Arc::new(move || newest.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).conversation.clone()),
+    });
     // Opened with its page: shown now. (Read again at once, below, once its events are watched:
     // what came between its page and then, and whether it still runs, are in that read.)
     if let Some(opened) = opened {

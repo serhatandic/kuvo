@@ -128,20 +128,13 @@ impl AgentSessionSource for Agent {
         })
     }
 
-    fn select_model<'a>(&'a self, id: &'a str, model: Value, said: Option<String>) -> AgentCall<'a, bool> {
+    fn switch_model<'a>(&'a self, id: &'a str, model: Value, said: Option<String>) -> AgentCall<'a, Option<Option<SwitchWaits>>> {
         Box::pin(async move {
             let mut sessions = self.sessions.lock().unwrap();
-            let Some(header) = sessions.get_mut(id) else { return Ok(false) };
+            let Some(header) = sessions.get_mut(id) else { return Ok(None) };
             header.insert("model".into(), model);
             self.switched.lock().unwrap().extend(said.map(|said| (id.to_owned(), said)));
-            Ok(true)
-        })
-    }
-
-    fn switch_model<'a>(&'a self, id: &'a str, model: Value, said: String) -> AgentCall<'a, Option<Option<SwitchWaits>>> {
-        Box::pin(async move {
-            let here = self.select_model(id, model, Some(said)).await?;
-            Ok(here.then(|| self.running.borrow().contains(id).then(|| *self.waits.lock().unwrap())))
+            Ok(Some(self.running.borrow().contains(id).then(|| *self.waits.lock().unwrap())))
         })
     }
 

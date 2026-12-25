@@ -53,7 +53,7 @@ pub struct HandedRetry {
     pub turn: String,
     /// The last row of the turn, written once its process was confirmed gone.
     pub after: String,
-    /// The model it ran on, whatever was picked for the next turn since.
+    /// The model it ran on, whatever was picked since.
     pub model: ModelRef,
     /// The approvals you gave for the rest of it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -392,7 +392,12 @@ impl Service {
                 }
                 continue;
             };
-            input.model.provider = adopted.provider.to_string();
+            // (One of OpenCode's models keeps its own provider: it runs on OpenCode's one account.)
+            if adopted.provider.kind != crate::accounts::AgentKind::OpenCode
+                || Provider::of_model(&input.model.provider).as_ref() != Some(&adopted.provider)
+            {
+                input.model.provider = adopted.provider.to_string();
+            }
             let conversation = state.conversation(&session);
             conversation.recovered = Some(adopted);
             self.spawn_start(state, session.clone(), input, policy, None, None, replay_from);

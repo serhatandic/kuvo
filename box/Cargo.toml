@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/kuvo_protocol",
     "crates/kuvo_wire",
+    "crates/kuvo_words",
     "crates/kuvo_os",
     "crates/kuvo_store",
     "crates/kuvo_move",

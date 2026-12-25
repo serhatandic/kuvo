@@ -593,16 +593,17 @@ fn until_told<T: 'static>(cx: &mut VisualTestContext, entity: &Entity<T>, done: 
 }
 
 #[gpui::test]
-fn selection_find_reads_every_page_and_reaches_the_oldest_message(cx: &mut TestAppContext) {
+fn selection_find_reaches_the_oldest_message_without_reading_every_page(cx: &mut TestAppContext) {
     let (view, stand_in, cx) = live_history(cx);
-    let earlier = || stand_in.seen_at("GET", "api/session/ses_lighthouse/message").into_iter().filter(|seen| seen.path.contains("cursor=")).count();
-    assert_eq!(earlier(), 0, "its newest page only, so far");
-    let read = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.entries().iter().any(|entry| entry.key() == "msg_h036a"));
-    assert!(!read(cx), "the one before the oldest read isn't");
+    let asked = |what: &str| stand_in.seen_at("GET", "api/session/ses_lighthouse/message").into_iter().filter(|seen| seen.path.contains(what)).count();
+    let read = |cx: &mut VisualTestContext, key: &str| view.read_with(cx, |view, _| view.entries().iter().any(|entry| entry.key() == key));
+    assert!(!read(cx, "msg_h036a"), "the one before the oldest read isn't");
     cx.simulate_keystrokes("cmd-f i m a g e s");
     assert!(cx.debug_bounds("conversation-find").is_some());
-    until_told(cx, &view, |cx| cx.debug_bounds("find-1-of-24").is_some());
-    assert!(read(cx));
-    assert!(earlier() >= 2);
+    until_told(cx, &view, |cx| cx.debug_bounds("find-24-of-24").is_some());
+    // From the newest on round to the oldest.
+    cx.simulate_keystrokes("shift-enter");
+    until_told(cx, &view, |cx| cx.debug_bounds("find-1-of-24").is_some() && read(cx, "msg_h000a"));
     assert!(view.read_with(cx, |view, _| view.selection().point_for(&kuvo_ui::selection::UnitId::new("msg_h000a", &[0]), 12).is_some()));
+    assert_eq!(asked("around="), 1, "read round it");
 }

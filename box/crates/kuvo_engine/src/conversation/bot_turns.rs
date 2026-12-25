@@ -103,6 +103,25 @@ pub(crate) fn leave_whats_shown(rows: &mut Vec<Value>) {
     }
 }
 
+/// Leaves of a bot's rows what its page does (`mark`). `rows`: whole turns of it, oldest first, as a
+/// page has them.
+pub(crate) fn leave_whats_theirs(rows: &mut Vec<Value>) {
+    let order: Vec<usize> = (0..rows.len()).collect();
+    mark(rows, &order, &[], &[], true);
+}
+
+/// Those of `rows` (as `leave_whats_theirs` has them) in a group chat's turn, whose words are said
+/// there.
+pub(crate) fn of_groups(rows: &[Value]) -> std::collections::HashSet<String> {
+    let all: Vec<&Value> = rows.iter().collect();
+    let mut found = std::collections::HashSet::new();
+    for (start, end, _) in whole_turns(&all) {
+        let turn = &all[start..=end];
+        found.extend((0..turn.len()).filter(|at| group_at(turn, *at).is_some()).map(|at| id(turn[at]).to_owned()));
+    }
+    found
+}
+
 /// Leaves only `parts` of a step's, each from there in its words on. (The rest keep their places,
 /// empty: a client knows a part by where it is.)
 fn only(row: &mut Value, parts: &[(usize, usize)]) {

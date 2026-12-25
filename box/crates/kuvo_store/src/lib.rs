@@ -24,6 +24,7 @@ pub mod message_files;
 pub mod moving;
 pub mod starting;
 pub mod message_origin;
+pub mod message_scan;
 pub mod format;
 pub mod home;
 pub mod insight_rollup;
