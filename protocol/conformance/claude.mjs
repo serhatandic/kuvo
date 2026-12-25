@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { standInClaude } from "./stand-ins/claude-stand-in.mjs";
 import assert from "node:assert/strict";
 import {
-  boxBinary, boxCommand, isolatedEnv, launch, localRelay, privateHome, readJSON, request, scratch,
+  boxBinary, boxCommand, isolatedEnv, keptRows, launch, localRelay, privateHome, readJSON, request, scratch,
   releasedStart, startBox, typescriptRuntime, until, write,
 } from "./adapter.mjs";
 
@@ -334,6 +334,7 @@ export async function scriptedClaude(fixture = {}) {
       assert.equal(answer.status, 200, answer.text);
     },
     rows: id => transcript(listener, claude.route(id)),
+    kept: id => keptRows(home, id),
     async idles(id, count = 1, why = "The Claude turn never ended.") {
       let rows = [];
       return until(async () => {

@@ -30,7 +30,9 @@ pub fn run(home: &Home) -> Outcome {
     let removing = hold(home)?;
     #[cfg(unix)]
     let keeper = shell_kept::here(home).then(|| shell_kept::keeper(home));
-    let result = remove(home, &job);
+    // (Its places are read while its folder is there to say them.)
+    let removed = Places::for_home(home.root());
+    let result = removed.as_ref().map_err(|error| io::Error::other(error.to_string())).and_then(|places| remove(home, &job, places.clone()));
     // (Windows: this copy of the worker beside the folder goes once it has exited.)
     #[cfg(windows)]
     leaving::forget_worker(job.choice == leaving::Choice::All && result.is_ok());
@@ -51,6 +53,10 @@ pub fn run(home: &Home) -> Outcome {
                 drop(removing);
                 let places = Places::for_account()?;
                 places.after_the_app(job.choice)?;
+                #[cfg(target_os = "macos")]
+                if let Ok(places) = &removed {
+                    places.after_the_mac_app(job.choice)?;
+                }
                 places.forget_noted();
             }
             Ok(ExitCode::SUCCESS)
@@ -78,6 +84,34 @@ pub fn run(home: &Home) -> Outcome {
     }
 }
 
+/// How long the worker has to end: a folder with a lot in it takes a while to erase.
+#[cfg(target_os = "macos")]
+const REMOVING: Duration = Duration::from_secs(600);
+
+/// `kuvo-box removal-ended`: waits for the removal that this Mac's Kuvo handed over before it stopped, and
+/// says how it ended to its app, which goes to the Trash last.
+#[cfg(target_os = "macos")]
+pub fn ended(choice: leaving::Choice) -> ExitCode {
+    let ended = Places::for_account().and_then(|places| {
+        let left = places.wait_ended(choice, REMOVING)?;
+        let shown = kuvo_services::config::shown_root(&places.home);
+        Ok((!left.is_empty()).then(|| {
+            let done = match choice {
+                leaving::Choice::Keep => format!("Your sessions and bots stay in {shown}."),
+                leaving::Choice::All => "Everything else Kuvo kept on this Mac is gone.".to_owned(),
+            };
+            format!("{done} {}", left.join(" "))
+        }))
+    });
+    let (answer, code) = match ended {
+        Ok(None) => (serde_json::json!({"result": "done"}), ExitCode::SUCCESS),
+        Ok(Some(line)) => (serde_json::json!({"result": "done", "line": line}), ExitCode::SUCCESS),
+        Err(error) => (serde_json::json!({"result": "failed", "message": error.to_string()}), ExitCode::FAILURE),
+    };
+    println!("{answer}");
+    code
+}
+
 /// The removal's mark, held. (Whoever looks whether one is under way holds it for a moment.)
 #[cfg(unix)]
 fn hold(home: &Home) -> io::Result<kuvo_store::locks::FileLock> {
@@ -90,9 +124,8 @@ fn hold(home: &Home) -> io::Result<kuvo_store::locks::FileLock> {
     }
 }
 
-fn remove(home: &Home, job: &Job) -> io::Result<leaving::Report> {
-    #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut places = Places::for_home(home.root())?;
+#[cfg_attr(not(unix), allow(unused_mut))]
+fn remove(home: &Home, job: &Job, mut places: Places) -> io::Result<leaving::Report> {
     // (No install puts the app back while it's being taken away.)
     #[cfg(windows)]
     let _changing = places.changing();

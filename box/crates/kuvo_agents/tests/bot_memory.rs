@@ -287,10 +287,12 @@ impl Case {
         };
         let message = format!("msg_test{:08}", total + 1);
         let turns = self.with(|script| script.prompts.len());
+        let mut input = Input::new(message, text.into(), Vec::new(), Delivery::Steer);
+        kuvo_store::message_origin::mark_person(&mut input.metadata, true);
         self.runs
             .prompt(
                 id.into(),
-                Input::new(message, text.into(), Vec::new(), Delivery::Steer),
+                input,
                 None,
             )
             .await

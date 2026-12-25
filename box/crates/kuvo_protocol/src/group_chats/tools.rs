@@ -180,7 +180,10 @@ pub struct Assignment {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Finish {
+    /// The conclusion. With `next` and what `open` asks the person, it's what they read.
     pub summary: String,
+    /// What happens now.
+    pub next: Option<String>,
     pub decided: Vec<Decision>,
     pub open: Vec<OpenPoint>,
     #[serde(default)]

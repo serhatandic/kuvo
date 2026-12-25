@@ -3,9 +3,8 @@ use super::*;
 use http::StatusCode;
 use kuvo_protocol::routes::*;
 use kuvo_server::{Access, JsonLine, Refusal, Registry, RouteCall, RouteReply};
-use futures_util::{StreamExt, future::BoxFuture, stream::BoxStream};
-use serde_json::Value;
-use kuvo_engine::{GroupActivity as Doing, GroupPost};
+use futures_util::{StreamExt, stream::BoxStream};
+use kuvo_engine::GroupActivity as Doing;
 use std::time::Duration;
 use tokio::time::Instant;
 use view::{WaitingFor, Why};
@@ -17,19 +16,9 @@ const JUST_BEGAN: Duration = Duration::from_secs(10);
 pub trait Lines: Send + Sync {
     /// What `conversation` does for `prompt` now, then its changes.
     fn doing(&self, conversation: String, prompt: String) -> BoxStream<'static, Doing>;
-
-    /// What `conversation` did in the turn that posted `post` to the group chat `chat`.
-    fn steps(&self, _conversation: String, _chat: String, _post: GroupPost) -> BoxFuture<'static, std::io::Result<Option<Vec<Value>>>> {
-        Box::pin(async { Ok(None) })
-    }
 }
 
 impl Lines for kuvo_engine::Engine {
-    fn steps(&self, conversation: String, chat: String, post: GroupPost) -> BoxFuture<'static, std::io::Result<Option<Vec<Value>>>> {
-        let engine = self.clone();
-        Box::pin(async move { engine.group_steps(&conversation, &chat, &post).await })
-    }
-
     fn doing(&self, conversation: String, prompt: String) -> BoxStream<'static, Doing> {
         let engine = self.clone();
         async_stream::stream! {
@@ -356,27 +345,6 @@ pub fn register_resident(
             }))
         }
     });
-    let steps = lines.clone();
-    routes.register::<get_kuvo_sessions_id_group_steps::Spec, _, _>(Access::Any, move |call| {
-        let steps = steps.clone();
-        async move {
-            let query = call.request.path.split_once('?').map_or("", |(_, query)| query);
-            let asked = |name: &str| url::form_urlencoded::parse(query.as_bytes()).find_map(|(key, value)| (key == name).then(|| value.into_owned()));
-            let post = asked("result").map(GroupPost::Result).or_else(|| Some(GroupPost::Message(asked("sequence")?.parse().ok()?)));
-            let (Some(session), Some(chat), Some(post)) = (call.param("id"), asked("groupChat"), post) else {
-                return Err(Refusal::new(StatusCode::BAD_REQUEST, "Check the group chat link."));
-            };
-            let read = match steps {
-                Some(steps) => steps.steps(session.to_owned(), chat, post).await,
-                None => Ok(None),
-            };
-            match read {
-                Ok(Some(data)) => Ok(RouteReply::json::<200>(get_kuvo_sessions_id_group_steps::Status200 { data })),
-                Ok(None) => Err(Refusal::new(StatusCode::NOT_FOUND, "Its steps aren’t there any more.")),
-                Err(_) => Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "Couldn’t read its steps.")),
-            }
-        }
-    });
     let (source, said, own) = (service.clone(), lines.clone(), here.clone());
     routes.register::<get_kuvo_group_chats_id::Spec, _, _>(Access::Any, move |call| {
         let (source, said, own) = (source.clone(), said.clone(), own.clone());
@@ -413,7 +381,7 @@ pub fn register_resident(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     /// What each conversation does, as the test says it.
     struct Said(watch::Sender<Value>);

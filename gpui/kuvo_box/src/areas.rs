@@ -76,7 +76,7 @@ impl ComputerRemoval {
 }
 
 /// Removing Kuvo from a computer, as its own box describes it (`GET kuvo/removal`, #5111): the
-/// sheet's words, its two choices (never one picked for you), the uncommitted work that All Data
+/// sheet's words, its two choices (the first one picked), the uncommitted work that All Data
 /// would delete, and what's said once each is done. `state`: a removal is under way there;
 /// `problem`: one stopped, in the box's words; `why`: it can't be removed from there at all.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
@@ -95,8 +95,9 @@ pub struct RemovalSheet {
     pub discard: Option<String>,
     pub button: String,
     pub done: RemovalDone,
+    /// What's said once it's done, where a Mac's app was seen to go to the Trash with it.
     #[serde(default)]
-    pub app: Option<String>,
+    pub trash: Option<RemovalTrash>,
     #[serde(default)]
     pub why: Option<String>,
     #[serde(default)]
@@ -130,6 +131,12 @@ pub struct UncommittedTree {
 pub struct RemovalDone {
     pub keep: RemovalWords,
     pub all: RemovalWords,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct RemovalTrash {
+    pub keep: String,
+    pub all: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]

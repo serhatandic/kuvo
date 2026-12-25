@@ -96,7 +96,7 @@ pub use agent_models::{
     AgentCatalog, AgentModel, AgentModelSource, CapInForce, CatalogRead, EarlyVersion, ModelAccount, PlanAccount, PlanCap,
     PlanMeter, PlanReading,
 };
-pub use conversation::group_steps::GroupPost;
+pub use conversation::bot_turns::LiveTurn;
 pub use conversation::activity::{ActivityChanges, GroupActivity, EVENT as ACTIVITY_CHANGED};
 pub use agent_sessions::{
     AgentAsk, AgentCall, AgentDecided, AgentEdit, AgentEvent, AgentEventHub, AgentEvents, AgentLineEdit,
@@ -147,7 +147,7 @@ pub use typed::from_persons_app;
 pub use transcript::{TranscriptError, TranscriptScope, folded};
 pub use waiting::{PeerWaiting, QueueItems, queue_count_from_files, queue_item_waits};
 pub use bot_port::BotEngine;
-pub use wake_port::{BoxMessage, LateAnswer, Delivered as WakeDelivered, SESSION_NEWS_FROM, Unreachable, WAKE_MARKER, WakeEngine, routine_at};
+pub use wake_port::{BoxMessage, LateAnswer, Delivered as WakeDelivered, SESSION_NEWS_FROM, SessionNews, Unreachable, WAKE_MARKER, WakeEngine, routine_at};
 pub use worktree_notes::{WorktreeConversation, WorktreeGit, WorktreeUse, mark, new_mark, set_mark};
 
 impl Engine {

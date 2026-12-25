@@ -466,7 +466,7 @@ impl Navigation {
         };
         let extra: &[&str] = match (file, function) {
             ("computers.rs", "page_items" | "row" | "quiet_actions") => &["{computer}"],
-            ("computers_manage.rs", "remove_sheet" | "remove_last_sheet" | "unlink_away_sheet") => &["{computer}", "Remove…"],
+            ("computers_manage.rs", "remove_sheet" | "unlink_away_sheet") => &["{computer}", "Remove…"],
             ("computers_manage.rs", "head") => &["{computer}"],
             ("computers_setup_code.rs", _) => &["Add a Computer…"],
             ("sidebar.rs", "project_menu") => &["{project}", "Project actions"],
@@ -604,6 +604,9 @@ impl Scanner<'_> {
             && matches!(label.as_str(), "Unlink…" | "Remove…")
         {
             keywords.push("remove computer from setup".into());
+        }
+        if self.source.ends_with("/settings_pages/computer.rs") && label == "Remove Kuvo" {
+            keywords.push("uninstall remove unlink this only computer from my setup".into());
         }
         // Some labels are platform-specific facts supplied at runtime rather than cfg branches.
         if label == "Show in Finder" || label == "Open System Settings" {

@@ -34,7 +34,7 @@ fn an_addressed_send_and_a_saved_proposal_use_the_same_bodies_over_peer_mail() {
 }
 
 #[test]
-fn a_saved_result_and_its_pending_note_survive_detail_and_event_decoding() {
+fn a_saved_result_survives_detail_and_event_decoding() {
     let bytes = include_bytes!("group_chats/detail.json");
     for path in [
         "kuvo/group_chats/group_chat_search?host=keyA",
@@ -47,10 +47,6 @@ fn a_saved_result_and_its_pending_note_survive_detail_and_event_decoding() {
     let page = detail.page.unwrap();
     let result = detail.result.unwrap();
     assert_eq!(page.messages[0].result_id.as_ref(), Some(&result.id));
-    assert_eq!(
-        serde_json::to_value(result.note.unwrap().status).unwrap(),
-        "pending"
-    );
     assert!(detail.actions.send);
     // What it asks the person comes in the shapes every conversation's asks have.
     let asks = serde_json::to_value(detail.asks.unwrap()).unwrap();

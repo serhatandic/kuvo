@@ -18,6 +18,30 @@ pub(crate) const WAKE_FROM: &str = "Wake-up";
 /// Who the news of a conversation's sessions is from, as its queue shows it.
 pub const SESSION_NEWS_FROM: &str = "Its sessions";
 
+/// What the box's work knows of news of sessions that comes from another computer.
+pub trait SessionNews: Send + Sync {
+    /// What `text`, for `starter` here, is: its `metadata.kuvo` as news from here has it.
+    fn read<'a>(&'a self, starter: &'a str, text: &'a str) -> std::pin::Pin<Box<dyn Future<Output = Value> + Send + 'a>>;
+}
+
+impl crate::Engine {
+    pub fn attach_session_news(&self, news: std::sync::Arc<dyn SessionNews>) {
+        let _ = self.session_news.set(news);
+    }
+
+    /// Adds to a letter's `metadata.kuvo`, news of `starter`'s sessions, what it is.
+    pub async fn read_session_news(&self, starter: &str, text: &str, kuvo: &mut Value) {
+        let Some(news) = self.session_news.get() else { return };
+        let read = news.read(starter, text).await;
+        if read["sessions"].as_array().is_some_and(|sessions| !sessions.is_empty()) {
+            kuvo["note"]["sessions"] = read["sessions"].clone();
+        }
+        if read["answersYou"] == true {
+            kuvo["answersYou"] = json!(true);
+        }
+    }
+}
+
 pub use kuvo_store::message_origin::routine_at;
 
 /// Why a conversation couldn't be asked or written to now; a later round tries again.
@@ -260,6 +284,9 @@ impl WakeEngine {
 
     async fn deliver_wake(&self, session: &str, occurrence: &str, note: &str, summary: Option<&str>, routine: bool, deferred: bool) -> Result<Delivered, Unreachable> {
         let mut metadata = json!({ "kuvo": { "wake": { "occurrence": occurrence } } });
+        if kuvo_store::bot_words::for_itself(note) {
+            metadata["kuvo"]["wake"]["for"] = json!("bot");
+        }
         if routine {
             metadata["kuvo"]["routineAt"] = json!(routine_at());
         }
@@ -319,7 +346,7 @@ impl WakeEngine {
 
     /// Leaves in the conversation that nobody answered what it asked, with the card as it was. No
     /// work depends on it, so its agent isn't woken.
-    pub async fn keep_unanswered(&self, left: LateAnswer<'_>) -> Result<(), Unreachable> {
+    pub async fn keep_unanswered(&self, left: &LateAnswer<'_>) -> Result<(), Unreachable> {
         // (Gone with everything in it: there's nowhere to say it.)
         let Some(source) = self.theirs(left.session).await? else { return Ok(()) };
         let _turn = self.engine.turn(left.session).await;
@@ -336,6 +363,25 @@ impl WakeEngine {
         source.keep_line(left.session, &left.message(), left.line.to_owned(), json!({ "kuvo": kuvo })).await
             .map(|_| ())
             .map_err(|error| Unreachable(error.to_string()))
+    }
+
+    /// Has the agent read what came of what it did with the next message it gets, whoever sends
+    /// that. It begins no turn of its own.
+    pub async fn tell_with_next(&self, answer: &LateAnswer<'_>) -> Result<Delivered, Unreachable> {
+        self.tell(answer.session, BoxMessage {
+            id: format!("{}next", answer.message()),
+            text: answer.told.to_owned(),
+            metadata: Some(json!({ "kuvo": {
+                "person": false,
+                "note": { "from": WAKE_FROM, "line": answer.line },
+                "routineAt": kuvo_store::now_ms_u64(), "routineDeferred": true, "withNext": true,
+                "wake": { "occurrence": format!("undone:{}", answer.ask) },
+            } })),
+            from: WAKE_FROM,
+            words: answer.line,
+            steer: false,
+            files: vec![],
+        }).await
     }
 
     /// Sends the box's own message to a conversation, waiting on the box (shown from `from`, in
