@@ -2,6 +2,9 @@
 //! updates the header and receipts without replacing any public messages.
 use super::*;
 
+/// How long until a chat whose computer couldn't give it is asked for again.
+const AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub(super) struct Projection {
     pub group_chat: Reference,
     pub detail: Option<GroupChatDetail>,
@@ -13,8 +16,13 @@ pub(super) struct Projection {
     client: BoxClient,
     live: bool,
     transcript: bool,
+    /// Its messages from the one after `start` to `through`. (Zero: from its first one.)
+    start: u64,
     through: u64,
     task: Option<Task<()>>,
+    /// The page before those, on its way, or why it couldn't be read.
+    earlier: Option<Task<()>>,
+    pub earlier_failed: Option<String>,
 }
 
 impl Projection {
@@ -29,8 +37,11 @@ impl Projection {
             messages: vec![],
             problem: None,
             ready: false,
+            start: 0,
             through: 0,
             task: None,
+            earlier: None,
+            earlier_failed: None,
         }
     }
     pub fn pause(&mut self, cx: &mut Context<Self>) {
@@ -69,8 +80,13 @@ impl Projection {
                     let mut detail = match feed.next().await {
                         Ok(Some(d)) if sequence.is_none_or(|n: u64| n.checked_add(1) == d.sequence.as_u64()) => d,
                         Err(e) => {
-                            this.update(cx, |v, cx| v.fail(e.to_string(), cx)).ok();
-                            return;
+                            let away = matches!(&e, kuvo_box::Error::Refused(refusal) if refusal.status == 503);
+                            if this.update(cx, |v, cx| v.fail(e.to_string(), cx)).is_err() || !away {
+                                return;
+                            }
+                            // (Its computer may be back by then: it opens without being asked to.)
+                            cx.background_executor().timer(AGAIN).await;
+                            break;
                         }
                         _ => {
                             this.update(cx, |v, cx| {
@@ -113,6 +129,45 @@ impl Projection {
             }
         }));
     }
+    /// Whether there are messages before those read.
+    pub fn has_earlier(&self) -> bool {
+        self.start > 0
+    }
+    /// Reads the page before those read, unless it's on its way or couldn't be.
+    pub fn read_earlier(&mut self, cx: &mut Context<Self>) {
+        if self.start == 0 || self.earlier.is_some() || self.earlier_failed.is_some() {
+            return;
+        }
+        let (client, group_chat, start) = (self.client.clone(), self.group_chat.clone(), self.start);
+        let page = cx.background_executor().spawn(async move { client.group_chat_before(&group_chat, start + 1) });
+        self.earlier = Some(cx.spawn(async move |this, cx| {
+            let page = page.await;
+            this.update(cx, |v, cx| {
+                v.earlier = None;
+                // (It began at its last page again meanwhile: what's before that is asked for as it's scrolled to.)
+                if v.start == start {
+                    v.earlier_failed = page.map_err(|error| error.to_string()).and_then(|detail| v.take_earlier(detail)).err();
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+    pub fn try_earlier_again(&mut self, cx: &mut Context<Self>) {
+        self.earlier_failed = None;
+        self.read_earlier(cx);
+        cx.notify();
+    }
+    fn take_earlier(&mut self, detail: GroupChatDetail) -> Result<(), String> {
+        let page = detail.page.filter(|page| page.through.as_u64() == Some(self.start)).ok_or("Couldn’t confirm the earlier messages.")?;
+        let after = page.after.as_u64().filter(|after| *after < self.start).ok_or("Couldn’t confirm the earlier messages.")?;
+        if !page.messages.iter().map(|m| m.sequence.as_u64()).eq((after + 1..=self.start).map(Some)) {
+            return Err("Couldn’t confirm the earlier messages.".into());
+        }
+        self.messages.splice(..0, page.messages);
+        self.start = after;
+        Ok(())
+    }
     fn fail(&mut self, why: String, cx: &mut Context<Self>) {
         self.problem = Some(why);
         self.ready = false;
@@ -129,8 +184,15 @@ impl Projection {
         {
             let start = page.after.as_u64().ok_or_else(invalid)?;
             let end = page.through.as_u64().ok_or_else(invalid)?;
-            if start > self.through || end < start || (page.more && start == end) {
+            if end < start || (page.more && start == end) {
                 return Err(invalid());
+            }
+            // More than a page came since: it goes on from the last one, and what's before is read
+            // as it's scrolled to.
+            if start > self.through {
+                self.messages.clear();
+                (self.start, self.through) = (start, start);
+                (self.earlier, self.earlier_failed) = (None, None);
             }
             for message in page.messages {
                 let seq = message.sequence.as_u64().ok_or_else(invalid)?;

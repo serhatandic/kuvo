@@ -13,12 +13,14 @@ const RECENT: usize = 32;
 enum Page {
     Directory,
     Older(GroupChatId),
-    Detail(GroupChatRef, u64),
+    Detail(GroupChatRef, Reading),
 }
 type Topic = (String, Page);
 struct Feed {
     token: String,
     latest: Option<MailKind>,
+    /// The last frame of a group chat as its host sent it, for what changes in it.
+    frame: Vec<u8>,
     users: usize,
     connected: bool,
 }
@@ -270,7 +272,7 @@ impl GroupChats {
     pub(super) async fn details(
         &self,
         group_chat: GroupChatRef,
-        after: u64,
+        reading: Reading,
         for_client: bool,
     ) -> Reply<watch::Receiver<Arc<GroupChatDetail>>> {
         let mut reader = self.0.reader.clone();
@@ -278,6 +280,8 @@ impl GroupChats {
             let mut rx = self.0.actor.watch(&group_chat)?;
             let mut deliveries = self.delivery_changes();
             let weak = Arc::downgrade(&self.0);
+            // (Where it begins stays, however much is said from here on.)
+            let after = view::starts(&rx.borrow(), reading);
             let project = move |chat: &GroupChat, reader: &kuvo_peers::setup_lists::Reader| {
                 let group_chats = GroupChats(weak.upgrade().ok_or(GroupChatError::Unsupported)?);
                 let facts = view::Facts {
@@ -285,7 +289,14 @@ impl GroupChats {
                     zone: group_chats.0.native.as_ref().map_or_else(jiff::tz::TimeZone::system, |n| n.zone()),
                     arrived: chat.grant.as_ref().is_some_and(|grant| group_chats.arrived(grant)),
                 };
-                let mut detail = view::detail(chat, reader, after, &facts)?;
+                let mut detail = view::detail(chat, reader, after, reading.before, &facts)?;
+                if let Some(page) = detail.page.as_ref().filter(|_| reading.before.is_some()) {
+                    detail.results.retain(|result| page.messages.iter().any(|m| m.result_id.as_ref() == Some(&result.id)));
+                } else if reading.newest {
+                    let asks = serde_json::to_string(&detail.asks)?;
+                    let last = detail.result.as_ref().map(|result| result.id.clone());
+                    detail.results.retain(|result| last.as_ref() == Some(&result.id) || asks.contains(&result.id));
+                }
                 if for_client {
                     recent(&mut detail.deliveries);
                     view::detail_faces(&mut detail, reader);
@@ -328,7 +339,7 @@ impl GroupChats {
             });
             return Ok(out);
         }
-        let topic = (group_chat.host.clone(), Page::Detail(group_chat.clone(), after));
+        let topic = (group_chat.host.clone(), Page::Detail(group_chat.clone(), reading));
         let mut changed = self.0.news.changed.subscribe();
         let mut deliveries = self.delivery_changes();
         let guard = self.subscribe(topic.clone())?;
@@ -433,6 +444,7 @@ impl GroupChats {
                     users: 1,
                     token: token()?,
                     latest: None,
+                    frame: vec![],
                     connected: false,
                 },
             );
@@ -470,9 +482,12 @@ impl GroupChats {
                     } else if retry.is_none() {
                         active = Some(feed.token.clone());
                         let body = match &topic.1 {
-                            Page::Detail(group_chat, after) => MailKind::Read {
+                            Page::Detail(group_chat, reading) => MailKind::Read {
                                 group_chat: group_chat.clone(),
-                                after: *after,
+                                after: reading.after,
+                                newest: reading.newest,
+                                before: reading.before,
+                                changes: true,
                             },
                             Page::Directory => directory(empty()),
                             Page::Older(before) => MailKind::Older {
@@ -538,6 +553,23 @@ impl GroupChats {
                 return Ok(true);
             };
             let mut body = mail.body.clone();
+            if let MailKind::Changed { request, whole, delta } = &body {
+                if request != subscription || !matches!(topic, Page::Detail(..)) {
+                    return Err(GroupChatError::Conflict);
+                }
+                let frame = match (whole, delta) {
+                    (Some(whole), _) => Some(serde_json::to_vec(whole)?),
+                    (None, Some(delta)) => kuvo_peers::copy_delta::apply(&feed.frame, delta.clone()),
+                    (None, None) => None,
+                };
+                let Some(frame) = frame else {
+                    self.resnapshot(sender, feed)?;
+                    return Ok(true);
+                };
+                let detail = serde_json::json!({ "kind": "detail", "request": request, "detail": serde_json::from_slice::<serde_json::Value>(&frame)? });
+                body = serde_json::from_value(detail)?;
+                feed.frame = frame;
+            }
             match (&mut body, topic) {
                 (MailKind::Directory { list, .. }, Page::Directory | Page::Older(_)) => {
                     if list
@@ -579,7 +611,7 @@ impl GroupChats {
                         list.group_chats = rows.into_values().collect();
                     }
                 }
-                (MailKind::Detail { request, detail }, Page::Detail(group_chat, after))
+                (MailKind::Detail { request, detail }, Page::Detail(group_chat, reading))
                     if request == subscription
                         && view::reference(&detail.summary.group_chat)? == *group_chat =>
                 {
@@ -598,7 +630,13 @@ impl GroupChats {
                     let Some(page) = detail.page.as_mut() else {
                         return Err(GroupChatError::Conflict);
                     };
-                    if page.after.as_u64() != Some(*after) {
+                    // (Where the last page begins, its host says with the first frame.)
+                    let begins = !feed.connected && detail.sequence.as_u64() == Some(1) && match (reading.before, page.after.as_u64(), page.through.as_u64()) {
+                        (Some(before), Some(after), Some(through)) => after <= through && through < before,
+                        (None, Some(after), _) => reading.newest && after >= reading.after,
+                        _ => false,
+                    };
+                    if !begins && (reading.before.is_some() || page.after.as_u64() != Some(reading.after)) {
                         if let Some(old) = prior
                             && old.through == page.after
                         {
@@ -648,8 +686,8 @@ impl GroupChats {
             {
                 None
             }
-            MailKind::Read { group_chat, after } if group_chat.host == self.here() => {
-                Some((group_chat.clone(), *after))
+            MailKind::Read { group_chat, after, newest, before, changes } if group_chat.host == self.here() => {
+                Some((group_chat.clone(), Reading { after: *after, newest: *newest, before: *before }, *changes))
             }
             _ => return Err(GroupChatError::Conflict),
         };
@@ -699,15 +737,18 @@ impl GroupChats {
         format!("{} couldn’t open this group chat.", self.0.reader.view().roster.local().name)
     }
 
-    async fn serve_watch(&self, peer: &str, id: &str, target: Option<(GroupChatRef, u64)>) -> Reply<()> {
+    async fn serve_watch(&self, peer: &str, id: &str, target: Option<(GroupChatRef, Reading, bool)>) -> Reply<()> {
         let mut reader = self.0.reader.clone();
         let mut changed = self.0.news.changed.subscribe();
         let mut previous = None;
         let mut sequence = 0u64;
         let mut cursor = None;
         let mut dirty = true;
+        let once = target.as_ref().is_some_and(|(_, reading, _)| reading.before.is_some());
+        let changes = target.as_ref().is_some_and(|(.., changes)| *changes);
+        let mut frame = None;
         let mut detail = match target {
-            Some((group_chat, after)) => Some(self.details(group_chat, after, false).await),
+            Some((group_chat, reading, _)) => Some(self.details(group_chat, reading, false).await),
             None => None,
         };
         loop {
@@ -763,9 +804,13 @@ impl GroupChats {
                     if !self.takes_files(peer) {
                         self.show_without_files(&mut detail);
                     }
-                    Some(MailKind::Detail {
-                        request: id.into(),
-                        detail,
+                    Some(if changes {
+                        let now = serde_json::to_value(&detail)?;
+                        let bytes = serde_json::to_vec(&now)?;
+                        let delta = frame.replace(bytes.clone()).and_then(|last| kuvo_peers::copy_delta::between(&last, &bytes));
+                        MailKind::Changed { request: id.into(), whole: delta.is_none().then_some(now), delta }
+                    } else {
+                        MailKind::Detail { request: id.into(), detail }
                     })
                 }
                 Some(Err(e)) => Some(MailKind::Refused {
@@ -786,6 +831,7 @@ impl GroupChats {
             }
             match &mut detail {
                 Some(Err(_)) => break,
+                Some(Ok(_)) if once => break,
                 Some(Ok(rx)) => {
                     tokio::select! {r=rx.changed()=>{if r.is_err(){break}dirty=true},r=reader.changed()=>if r.is_err(){break}}
                 }

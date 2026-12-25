@@ -814,7 +814,7 @@ async fn brainstorm_across_models_leaves_nothing_but_its_turns_in_each_conversat
         }
         assert_eq!(result.summary,"Index titles and tags.");
         assert!(a.agent.recent(UNUSED,10).await.unwrap().iter().all(|m|m["type"]!="user"));
-        assert_eq!(b.group_chats.detail(r.clone(),0).await.unwrap().borrow().summary.state,GroupChatState::Resting);
+        assert_eq!(b.group_chats.detail(r.clone(), 0.into()).await.unwrap().borrow().summary.state,GroupChatState::Resting);
         relay.abort()
     }).await.unwrap()
 }
@@ -962,7 +962,7 @@ fn the_bot_you_asked_tells_you_the_first_result_once_even_after_another_leads() 
         assert_eq!(a.saved(&r).asked_of, Some(MemberId::Bot("bot_ivy".into())));
         a.complete(LEAD).await;
         let turn = a.take(LEAD).await;
-        let waiting = a.group_chats.detail(r.clone(), 0).await.unwrap().borrow().waiting.clone().unwrap();
+        let waiting = a.group_chats.detail(r.clone(), 0.into()).await.unwrap().borrow().waiting.clone().unwrap();
         assert!(waiting.leads);
         let lead = json!({"action":"lead","body":{"operation":"lead","groupChat":r,"leader":"bot_expert","waiting":waiting.id}});
         a.group_chats.client(a.here(), serde_json::from_value(lead).unwrap()).await.unwrap();
@@ -1119,7 +1119,7 @@ fn design_critique_recovers_draft_and_prompt_then_a_mention_follows_the_leaders_
     });
     let (home, original) = run_cold(async {
         let mut a = Machine::boot(home, true, false).await.0;
-        let waiting = a.group_chats.detail(r.clone(), 0).await.unwrap();
+        let waiting = a.group_chats.detail(r.clone(), 0.into()).await.unwrap();
         assert_eq!(waiting.borrow().summary.state, GroupChatState::AwaitingPurpose);
         let leader = waiting.borrow().members[0].person.clone();
         assert_eq!(serde_json::to_value(&leader.look).unwrap(), json!({"color":"sky","shape":"round","face":"calm"}));
@@ -1215,7 +1215,7 @@ async fn release_waits_for_the_durable_feed_event_and_does_not_publish() {
 
 impl Machine {
     async fn wait_saved(&self, r: &GroupChatRef, done: impl Fn(&GroupChat) -> bool) -> GroupChat {
-        let mut feed = self.group_chats.detail(r.clone(), 0).await.unwrap();
+        let mut feed = self.group_chats.detail(r.clone(), 0.into()).await.unwrap();
         loop {
             feed.borrow_and_update();
             let group_chat = self.saved(r);
@@ -1796,6 +1796,65 @@ fn a_group_chat_that_does_not_open_elsewhere_says_what_is_wrong() {
     });
 }
 
+/// From another computer, a long group chat opens at its last page, whatever came before it.
+#[test]
+fn a_long_group_chat_opens_elsewhere_at_its_end() {
+    let (home, r) = run_cold(async {
+        let mut a = Machine::boot(tempfile::tempdir().unwrap(), true, false).await.0;
+        let r = a.open("Name it", json!([{"session":BUILD}])).await;
+        a.finish("Undo").await;
+        a.complete(LEAD).await;
+        a.delivered(&r).await;
+        (a.home, r)
+    });
+    let store = Store::new(home.path());
+    let mut chat = store.load(&r.id).unwrap();
+    let (last, mut line) = (chat.revision, chat.messages[0].clone());
+    let from = chat.messages.last().unwrap().sequence;
+    for n in from + 1..=2_000 {
+        (line.sequence, line.text) = (n, format!("Note {n}"));
+        chat.messages.push(line.clone());
+    }
+    chat.revision += 1;
+    store.save(&chat, Some(last)).unwrap();
+    run_cold_within(LONG, async {
+        let link = watch::channel(true).0;
+        let (a, one) = Machine::boot(home, true, true).await;
+        let (b, two) = Machine::boot(tempfile::tempdir().unwrap(), false, true).await;
+        let bridge = forward_while(one.unwrap(), two.unwrap(), link.subscribe());
+        tokio::join!(a.ready(), b.ready());
+        let page = |detail: &GroupChatDetail| {
+            let page = detail.page.as_ref().unwrap();
+            let said = page.messages.iter().map(|m| m.sequence.as_u64().unwrap()).collect::<Vec<_>>();
+            let (after, through) = (page.after.as_u64().unwrap(), page.through.as_u64().unwrap());
+            assert_eq!(said, (after + 1..=through).collect::<Vec<_>>());
+            assert!(!page.more);
+            (after, through)
+        };
+        let newest = |after| Reading { after, newest: true, before: None };
+        let mut open = b.group_chats.detail(r.clone(), newest(0)).await.unwrap();
+        assert_eq!(page(&open.borrow_and_update()), (1_950, 2_000));
+        a.send(&r, "One more", json!([])).await;
+        while page(&open.borrow_and_update()).1 == 2_000 {
+            open.changed().await.unwrap();
+        }
+        assert_eq!(page(&open.borrow()).0, 1_950, "only what's new was added");
+
+        // The page before that, and the first one.
+        for (before, expected) in [(1_951, (1_900, 1_950)), (20, (0, 19))] {
+            let earlier = b.group_chats.detail(r.clone(), Reading { before: Some(before), ..Reading::default() }).await.unwrap();
+            assert_eq!(page(&earlier.borrow()), expected);
+        }
+        // What little came since is all it gets. After more than a page, it's the last page again.
+        let all = open.borrow().page.as_ref().unwrap().through.as_u64().unwrap();
+        assert_eq!(page(&b.group_chats.detail(r.clone(), newest(1_990)).await.unwrap().borrow()), (1_990, all));
+        assert_eq!(page(&b.group_chats.detail(r.clone(), newest(900)).await.unwrap().borrow()), (all - 50, all));
+        // On its own computer it's the same.
+        assert_eq!(page(&a.group_chats.detail(r.clone(), newest(0)).await.unwrap().borrow()), (all - 50, all));
+        bridge.abort();
+    });
+}
+
 #[tokio::test]
 async fn work_waits_for_a_computer_that_was_away_when_its_turn_came() {
     timeout(LONG, async {
@@ -1907,7 +1966,7 @@ async fn a_message_from_before_you_stopped_the_chat_never_starts_it_again() {
         let (mut a, b, relay) = machines_on(link.subscribe()).await;
         let r = a.open("Is it ready?", json!([{"session":BUILD}])).await;
         a.take(LEAD).await;
-        let mut chat = b.group_chats.detail(r.clone(), 0).await.unwrap();
+        let mut chat = b.group_chats.detail(r.clone(), 0.into()).await.unwrap();
         link.send_replace(false);
         for (what, mut body) in [("send", json!({"operation":"words","text":"And the date?"})), ("stop", json!({"operation":"stop"}))] {
             body["groupChat"] = json!(r);
@@ -2183,7 +2242,7 @@ impl Machine {
     }
     /// The rows of the newest result's card: whose, and what they say.
     async fn rows(&self, r: &GroupChatRef) -> Vec<(String, String)> {
-        let d = self.group_chats.detail(r.clone(), 0).await.unwrap().borrow().clone();
+        let d = self.group_chats.detail(r.clone(), 0.into()).await.unwrap().borrow().clone();
         let name = |id: &Value| d.members.iter().find(|m| json!(m.person.member) == *id).unwrap().person.name.clone();
         d.result.as_ref().unwrap().tasks.iter().map(|t| (name(&json!(t.member)), t.words.clone())).collect()
     }
@@ -2511,7 +2570,7 @@ async fn work_you_asked_for_starts_by_itself_on_any_computer() {
         a.complete(BUILD).await;
         // You hear of it once, when it's done.
         a.told().await;
-        assert!(a.group_chats.detail(r, 0).await.unwrap().borrow().asks.iter().flatten().next().is_none());
+        assert!(a.group_chats.detail(r, 0.into()).await.unwrap().borrow().asks.iter().flatten().next().is_none());
         relay.abort();
     })
     .await
@@ -2737,7 +2796,7 @@ async fn stopping_the_chat_stops_what_hasnt_begun() {
         a.complete(BUILD).await;
         a.wait_saved(&r, |chat| chat.tasks().next().unwrap().status == TaskStatus::Completed).await;
         later(&a, 1).await;
-        assert!(a.group_chats.detail(r.clone(), 0).await.unwrap().borrow().actions.stop);
+        assert!(a.group_chats.detail(r.clone(), 0.into()).await.unwrap().borrow().actions.stop);
         let body = json!({"groupChat":r,"operation":"stop"});
         request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/stop", r.id), Some(body), 200).await;
         assert_eq!(a.rows(&r).await, rows(&[("Builder", "Done"), ("Neon", "Cancelled"), ("Unused", "Not started")]));

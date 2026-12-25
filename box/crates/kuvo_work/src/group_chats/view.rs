@@ -540,25 +540,42 @@ fn result(
     })
 }
 
+/// How many of `messages` are a page, by their number and their size as they're sent.
+fn fits<'a>(messages: impl Iterator<Item = &'a Message>, most: usize, most_bytes: usize) -> usize {
+    let mut bytes = 0;
+    messages
+        .take(most)
+        .take_while(|m| {
+            let first = bytes == 0;
+            bytes += serde_json::to_vec(m).map_or(most_bytes, |sent| sent.len());
+            first || bytes <= most_bytes
+        })
+        .count()
+}
+
 /// Bound both the number and size of rows. The cursor names the last row
 /// actually sent, including when a new speaker has a long backlog.
 pub fn page(group_chat: &GroupChat, after: u64) -> (&[Message], bool) {
     let start = group_chat.messages.partition_point(|m| m.sequence <= after);
     let rest = &group_chat.messages[start..];
-    let mut bytes = 0;
-    let count = rest
-        .iter()
-        .take(100)
-        .take_while(|m| {
-            let first = bytes == 0;
-            bytes += m.text.len() + 128;
-            first || bytes <= 192 * 1024
-        })
-        .count();
+    let count = fits(rest.iter(), 100, 192 * 1024);
     (&rest[..count], count < rest.len())
 }
 
-pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64, facts: &Facts) -> Reply<GroupChatDetail> {
+/// The message after which `reading` begins, as the chat is now.
+pub(super) fn starts(group_chat: &GroupChat, reading: Reading) -> u64 {
+    if !reading.newest && reading.before.is_none() {
+        return reading.after;
+    }
+    let end = reading.before.map_or(group_chat.messages.len(), |before| group_chat.messages.partition_point(|m| m.sequence < before));
+    let said = &group_chat.messages[..end];
+    let first = said.len() - fits(said.iter().rev(), 50, 64 * 1024);
+    let start = first.checked_sub(1).map_or(0, |last| said[last].sequence);
+    if reading.before.is_some() { start } else { start.max(reading.after) }
+}
+
+/// With the messages after `after`, up to the one before `before`.
+pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64, before: Option<u64>, facts: &Facts) -> Reply<GroupChatDetail> {
     let computers = computers(reader);
     let lookup = |key: &str, name: Option<&String>| {
         computers
@@ -627,7 +644,10 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64, facts: &Facts
             })
         })
         .collect();
-    let (rows, more) = page(group_chat, after);
+    let (mut rows, mut more) = page(group_chat, after);
+    if let Some(before) = before {
+        (rows, more) = (&rows[..rows.partition_point(|m| m.sequence < before)], false);
+    }
     let messages = rows
         .iter()
         .map(|m| Line {
