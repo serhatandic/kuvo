@@ -273,11 +273,6 @@ impl Approvals {
         }).map(|on| if on { Approval::FullAccess } else { self.default_approval() })
     }
 
-    /// What one would work with, before it's made.
-    pub fn of_new_bot(&self) -> Approval {
-        if self.kept().get("fullAccess") == Some(&Value::Bool(false)) { self.default_approval() } else { Approval::FullAccess }
-    }
-
     /// When this box first kept approvals for new conversations (kept the first time it's asked).
     pub fn since(&self) -> std::io::Result<f64> {
         if let Some(since) = self.kept().get("since").and_then(Value::as_f64) {

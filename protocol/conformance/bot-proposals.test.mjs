@@ -145,7 +145,6 @@ test("an agent on full access can't make or delete a bot: only the person's Crea
   assert.deepEqual([told?.title, told?.now], ["Told each time", "Look at the board"], "what it's told each time, before the person says yes");
   assert.deepEqual([by(card.proposal.changes, "personality").now, by(card.proposal.changes, "personality").more], ["Personality: Pragmatist", true]);
   assert.match(by(card.proposal.changes, "model").now, /^Uses your Antigravity account with /);
-  assert.deepEqual([by(card.proposal.changes, "approval").now, by(card.proposal.changes, "approval").more ?? false], ["Works without asking you at each step (Full Access)", false], "said before it exists");
   assert.equal(card.proposal.edit, undefined, "its texts are changed where they're read");
 
   // Nothing an agent has makes it: its tools, the routes, or the card's own answer. (`answer_ask`
@@ -248,16 +247,14 @@ test("Chief and new bots work with Full Access, the sessions they start too, and
   assert.equal(made.status, 201, made.text);
   assert.deepEqual(access(made.json.bot.session), ["fullAccess", "fullAccess"]);
 
-  // Off in Settings: they ask first, and a bot made then does from the start. Its card says nothing of it.
+  // Off in Settings: they ask first, and a bot made then does from the start.
   const off = await d.call("PATCH", "kuvo/approval", { fullAccess: false }, app, 30000);
   assert.equal(off.status, 200, off.text);
   for (const id of [chief.session, made.json.bot.session]) {
     await until(() => access(id)[1] === "askFirst" && asks(id).includes("shell"), () => `Still ${access(id)}`, 30000);
   }
   await d.agent(propose({ name: "Quiet" }));
-  const card = await d.card();
-  assert.equal(by(card.proposal.changes, "approval"), undefined);
-  assert.equal((await d.yes(card)).status, 200);
+  assert.equal((await d.yes(await d.card())).status, 200);
   const quiet = (await d.call("GET", "kuvo/bots", undefined, app)).json.bots.find(bot => bot.name === "Quiet");
   assert.deepEqual(access(quiet.session), ["askFirst", "askFirst"]);
 });

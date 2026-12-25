@@ -157,7 +157,6 @@ fn a_new_bot_has_full_access_and_your_own_sessions_start_as_before() {
     // Nobody chose yet: making one confirms it here, and a session of yours still asks first.
     let (home, approvals) = machine(None);
     approvals.since().unwrap();
-    assert_eq!(approvals.of_new_bot(), Approval::FullAccess);
     assert!(!approvals.full_access_allowed(), "only looked at");
     assert_eq!(approvals.for_new_bot().unwrap(), Approval::FullAccess);
     assert_eq!(approvals.effective(Approval::FullAccess).0, Approval::FullAccess);
@@ -173,7 +172,7 @@ fn a_new_bot_has_full_access_and_your_own_sessions_start_as_before() {
     approvals.for_new_bot().unwrap();
     assert_eq!((approvals.default_approval(), approvals.start().unwrap().here()), (Approval::AcceptEdits, "acceptEdits"), "your own sessions start as you chose");
     approvals.change_access(Some(false), None).unwrap();
-    assert_eq!((approvals.of_new_bot(), approvals.for_new_bot().unwrap()), (Approval::AcceptEdits, Approval::AcceptEdits));
+    assert_eq!(approvals.for_new_bot().unwrap(), Approval::AcceptEdits);
     assert_eq!(approvals.effective(Approval::FullAccess).0, Approval::AskFirst);
 }
 
