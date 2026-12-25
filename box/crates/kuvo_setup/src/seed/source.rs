@@ -71,11 +71,6 @@ impl Selection {
         digest(&self.0)
     }
 
-    pub(crate) fn ssh_hash(&self) -> [u8; 32] {
-        let mut ids = self.0.clone();
-        ids.sort_unstable();
-        kuvo_wire::json::digest(&json!(ids))
-    }
 }
 
 #[derive(Serialize)]
@@ -228,39 +223,6 @@ fn encode_seed(seed: Value) -> Result<Vec<u8>, (u16, &'static str)> {
     Ok(seed)
 }
 
-pub(crate) struct SshSeed {
-    pub settings: Vec<u8>,
-    pub sign_ins: Vec<u8>,
-    pub renewing: usize,
-}
-
-pub(crate) async fn capture_ssh(
-    files: &Files,
-    selection: &Selection,
-) -> Result<SshSeed, (u16, &'static str)> {
-    let (keys, credentials, renewing) = if selection.empty() {
-        (Map::new(), Vec::new(), 0)
-    } else {
-        let inventory = Inventory::read(files).await;
-        let renewing = inventory
-            .accounts
-            .as_ref()
-            .map_or(0, |accounts| accounts.renewing);
-        let (keys, credentials) = inventory.selected(files, selection)?;
-        (keys, credentials, renewing)
-    };
-    let (settings, integrations) = starting_settings(files, &keys);
-    let settings = encode_seed(
-        json!({"formatVersion": 1, "settings": settings, "keys": keys, "integrations": integrations, "openCodeSignIns": !credentials.is_empty()}),
-    )?;
-    let sign_ins = encode_seed(json!({"formatVersion": 1, "credentials": credentials}))?;
-    Ok(SshSeed {
-        settings,
-        sign_ins,
-        renewing,
-    })
-}
-
 fn safe_key_names(files: &Files) -> io::Result<Vec<Key>> {
     if host_keys(files) {
         return Err(io::Error::other("keys require the host store"));
@@ -375,127 +337,6 @@ fn safe_integration(id: &str) -> bool {
         && id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-}
-
-fn list(value: &Value) -> &[Value] {
-    value["data"]
-        .as_array()
-        .or_else(|| value.as_array())
-        .map_or(&[], Vec::as_slice)
-}
-
-fn starting_settings(
-    files: &Files,
-    selected: &Map<String, Value>,
-) -> (Map<String, Value>, Vec<Value>) {
-    let original = files
-        .read::<Value>(SETTINGS)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let mut settings = Map::new();
-    if let Some(model) = original["model"].as_str().filter(|model| safe_model(model)) {
-        settings.insert("model".into(), json!(model));
-    }
-    let servers = configured_servers(&original);
-    let mcp_catalog = files
-        .read_carried::<Value>("mcp-catalog.json")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let mac_only = list(&mcp_catalog["macOnly"]);
-    let mut kept: Map<String, Value> = servers
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(name, _)| !mac_only.iter().any(|entry| entry.as_str() == Some(name)))
-        .filter_map(|(name, entry)| {
-            local_server(entry, selected).map(|config| (name.clone(), config))
-        })
-        .collect();
-    let mut integrations = Vec::new();
-    for entry in selected_integrations(files, selected) {
-        let Some(id) = entry["id"].as_str() else {
-            continue;
-        };
-        if !servers[id].is_object() {
-            continue;
-        }
-        let disabled = servers[id]["disabled"] == true;
-        if !kept.contains_key(id)
-            && let Some(mut config) = entry["settings"].as_object().cloned()
-        {
-            if disabled {
-                config.insert("disabled".into(), json!(true));
-            }
-            kept.insert(id.into(), Value::Object(config));
-        }
-        if kept.contains_key(id) {
-            integrations.push(if disabled {
-                json!({"id": id, "disabled": true})
-            } else {
-                json!({"id": id})
-            });
-        }
-    }
-    if !kept.is_empty() {
-        settings.insert("mcp".into(), Value::Object(kept));
-    }
-    (settings, integrations)
-}
-
-fn safe_model(model: &str) -> bool {
-    fn name(byte: u8) -> bool {
-        byte.is_ascii_alphanumeric() || b"_.-".contains(&byte)
-    }
-    model.split_once('/').is_some_and(|(provider, model)| {
-        !provider.is_empty()
-            && provider.bytes().all(name)
-            && (1..=150).contains(&model.len())
-            && model.bytes().all(|byte| name(byte) || byte == b':')
-    })
-}
-
-fn local_server(entry: &Value, selected: &Map<String, Value>) -> Option<Value> {
-    let command = entry["command"]
-        .as_array()
-        .filter(|command| command.len() == 1)?;
-    if entry["type"] != "local"
-        || !command[0].as_str().is_some_and(|name| {
-            (1..=100).contains(&name.len())
-                && name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
-        })
-    {
-        return None;
-    }
-    let environment = entry["environment"]
-        .as_object()
-        .filter(|env| !env.is_empty())?;
-    let env: Option<Map<String, Value>> = environment
-        .iter()
-        .map(|(name, text)| {
-            let name_ok = (1..=100).contains(&name.len())
-                && name.as_bytes()[0].is_ascii_uppercase()
-                && name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_');
-            let reference = text.as_str()?.strip_prefix("{file:")?.strip_suffix('}')?;
-            let (folder, key) = reference.rsplit_once('/')?;
-            (name_ok && !folder.contains(['{', '}']) && selected.contains_key(key)).then(|| {
-                (
-                    name.clone(),
-                    json!(format!("{{file:~/.kuvo-code/box/keys/{key}}}")),
-                )
-            })
-        })
-        .collect();
-    let mut config = json!({"type": "local", "command": command, "environment": env?});
-    if entry["disabled"] == true {
-        config["disabled"] = json!(true);
-    }
-    Some(config)
 }
 
 fn configured_servers(settings: &Value) -> &Value {

@@ -730,7 +730,7 @@ pub async fn run(
         analytics::follow(analytics.clone(), setup_routes.clone())
     });
     setup_routes.register_management(&mut routes, Some(work_queue.record_edits()));
-    setup.handle().register_ssh(&mut routes, home);
+    setup.handle().register_add_page(&mut routes);
     let worktrees = kuvo_services::git::Worktrees::new(engine.clone(), home.to_owned());
     let archives = kuvo_services::settings::register(
         &mut routes,
