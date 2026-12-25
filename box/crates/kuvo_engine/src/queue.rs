@@ -1560,8 +1560,10 @@ pub(crate) async fn led_queue(engine: &Engine, session: &str, resume: bool) -> R
     if !resume {
         return Ok(LedQueue::Paused(waited.len()));
     }
-    let unconfirmed = waited.iter().filter(|id| waiting.iter().any(|row| row.id == **id && row.is_given())).count();
     let under_way = is_running(engine, target, session).await.map_err(queue_failed)?;
+    // (While the stopped turn hasn't ended, the message it began with is its agent's too.)
+    let given = |row: &Inbox| row.is_given() || under_way && row.preparing;
+    let unconfirmed = waited.iter().filter(|id| waiting.iter().any(|row| row.id == **id && given(row))).count();
     resume_on(engine, target, session).await?;
     let first = match queue.next(&waiting) {
         _ if under_way => FirstWaiting::AfterTurn,
