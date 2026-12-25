@@ -12,6 +12,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - The Work Queue is saved more safely and with less work for your disk. A change to an item, with its links and history, is saved whole or not at all, even if your computer goes off in the middle of it, and it’s never made twice.
 - What a session asks the bot or session that started it no longer asks you too. You see it, and hear of it once, when its starter gives it to you, ends its turn without an answer, or can’t run. In the session itself you can always see and answer it.
 - A bot’s work can be read again while the bot itself is at work.
+- The skills of a bot you bring over from another app work with every coding agent, stay that bot’s own and move with it.
 - What waits over the message box is one block now: a folded question is its first line, and your waiting messages follow, all with the same height and edges.
 - A question never takes more than about half the chat. A long one scrolls inside its card, and its choices and buttons stay in sight.
 - The temporary files your coding agents leave in Kuvo's folder go once nothing in them has changed for two weeks. What a running agent uses, a session works in, or holds a Git repository stays.
