@@ -404,6 +404,11 @@ impl SessionStore {
         let current_agent = provider.clone();
         let prompt = prompt.to_owned();
         let session = id.to_owned();
+        // (One whose start was cut short left its row, and still goes by itself.)
+        let waiting = self.line(id).await?.unwrap_or_default().into_iter()
+            .filter(|input| (input.starts.is_some() || input.start_state.is_some()) && input.id != prompt)
+            .map(|input| input.id)
+            .collect::<Vec<_>>();
         let Some((rows, at, has_prompt, prefix)) = self
             .mutate_existing_with(id, move |folder| {
                 let header = read_header(folder, &session)?.ok_or(io::ErrorKind::NotFound)?;
@@ -451,19 +456,13 @@ impl SessionStore {
                 } else {
                     None
                 };
-                // (One whose start was cut short left its row, and still goes by itself.)
-                let waiting: Vec<_> = list(agent.get("inbox").unwrap_or(&Value::Null))
-                    .filter(|input| !input["starts"].is_null() || !input["startState"].is_null())
-                    .filter_map(|input| input["id"].as_str())
-                    .filter(|id| *id != prompt)
-                    .collect();
                 let start = prefix.as_ref().map(|(id, _)| id.as_str()).or(seen.as_deref());
                 let mut waits = false;
                 let rows = after(folder, start)?
                     .into_iter()
                     .filter(|row| {
                         let its_end = std::mem::take(&mut waits) && row["type"] == "idle";
-                        waits = row["id"].as_str().is_some_and(|id| waiting.contains(&id));
+                        waits = row["id"].as_str().is_some_and(|id| waiting.iter().any(|waiting| waiting == id));
                         !its_end && !waits && !steers.contains(&row["id"])
                     })
                     .collect::<Vec<_>>();

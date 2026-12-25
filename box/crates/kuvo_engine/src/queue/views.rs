@@ -94,7 +94,7 @@ impl Views {
                 let result = async {
                     let queue = home.queues.get(&session).await.ok()?;
                     let inbox = super::inbox(&home, place.target(), &session).await.ok()?;
-                    super::with_items(&home, place.target(), &session, queue, &inbox)
+                    super::with_items(&home, &session, queue, &inbox)
                         .await
                         .ok()
                         .map(Arc::new)

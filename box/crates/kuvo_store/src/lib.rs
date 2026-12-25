@@ -12,6 +12,8 @@ pub mod credentials;
 #[cfg(all(unix, debug_assertions))]
 pub mod debug_timer_report;
 #[cfg(debug_assertions)]
+pub mod test_queue;
+#[cfg(debug_assertions)]
 pub mod test_stop;
 pub mod declarations;
 pub mod diff;
@@ -21,6 +23,7 @@ pub mod files;
 pub mod folders;
 pub mod plan_refusal;
 pub mod message_files;
+pub mod messages;
 pub mod moving;
 pub mod starting;
 pub mod message_origin;

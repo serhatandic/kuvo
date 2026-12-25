@@ -211,11 +211,9 @@ async fn fixture(agent: Arc<Agent>, mut queues: Value) -> Fixture {
         for item in queue["waiting"].as_array_mut().unwrap() {
             let id = format!("{}{}", item["id"].as_str().unwrap(), session.trim_start_matches("ses_"));
             item["id"] = json!(id);
-            let prompt = json!({ "id": id, "text": item["text"], "delivery": "queue", "formatVersion": 1 });
-            write(home.path(), &format!("run/waiting/{id}.json"), &prompt.to_string());
         }
+        kuvo_store::test_queue::save(home.path(), session, queue.clone());
     }
-    write(home.path(), "run/queues.json", &queues.to_string());
     write(home.path(), &format!("bots/{BOT}/bot.json"), &json!({ "kuvo": 1, "id": BOT, "name": "Mira" }).to_string());
     write(home.path(), &format!("bots/{BOT}/session"), LEAD);
     write(home.path(), &format!("bots/{BOT}/via"), "bridge");
@@ -259,8 +257,7 @@ impl Fixture {
     }
 
     fn queue(&self, session: &str) -> Value {
-        let queues: Value = serde_json::from_slice(&std::fs::read(self.home.path().join("run/queues.json")).unwrap()).unwrap();
-        queues[session].clone()
+        kuvo_store::test_queue::saved(self.home.path(), session)
     }
 
     /// How list_sessions says the lead's sessions stand.
@@ -284,7 +281,7 @@ fn at_limit(reset: u64, waits: bool) -> Value {
     } else {
         json!([])
     };
-    json!({ "paused": true, "held": [], "waiting": waiting, "formatVersion": 1,
+    json!({ "paused": true, "held": [], "waiting": waiting,
         "limitStop": { "message": "Usage limit reached.", "provider": "claude-code", "model": "opus", "resetsAt": reset, "stoppedAt": reset - 60_000 } })
 }
 
@@ -367,7 +364,7 @@ async fn a_stopped_bot_keeps_its_wake_ups_and_watches() {
 
 fn paused(by_user: bool, texts: &[&str]) -> Value {
     let waiting: Vec<Value> = texts.iter().enumerate().map(|(n, text)| json!({ "id": format!("msg_{n}"), "text": text, "words": text, "delivery": "queue", "at": now_ms_u64() })).collect();
-    let mut queue = json!({ "paused": true, "held": [], "waiting": waiting, "formatVersion": 1 });
+    let mut queue = json!({ "paused": true, "held": [], "waiting": waiting });
     queue["heldBy"] = json!(if by_user { "person" } else { "lead" });
     queue
 }

@@ -170,6 +170,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - On Linux, Kuvo now notices when a session arrives with its whole folder and marks its worktree in use.
 - Help › Keyboard Shortcuts lists the right and left arrow shortcuts for showing and hiding sub-sessions in the sidebar.
 - Vault has its own page in Settings. You can add an item while activity from another computer is still loading. If that computer disconnects, its activity loads when it returns. Settings keeps what’s ready on screen and fills in the rest as it arrives.
+- Many messages waiting for a computer that's off no longer keep you from sending to your other computers.
 
 - Updating a project copied from another computer no longer replaces your own files there, like a local `.env` that a new commit starts to track. The copy stays as it was, says which file is in the way, and updates once you’ve moved it and try again.
 - A file you delete on one computer without committing that goes from the project’s copy on another computer too. It used to come back there.

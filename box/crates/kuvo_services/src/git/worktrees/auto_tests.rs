@@ -74,7 +74,10 @@ async fn storage_keeps_checked_trees_as_the_session_list_moves() {
         assert!(ready, "back to checking at {tick}");
         assert_eq!(rows[0].stands, Stands::Done);
         if tick > 60 && (tick - 61) % 10 == 0 {
-            tokio::time::timeout(Duration::from_secs(1), completed.changed()).await.unwrap().unwrap();
+            // (What waits is read on a thread of its own, which a paused clock doesn't wait for.)
+            tokio::time::resume();
+            tokio::time::timeout(Duration::from_secs(10), completed.changed()).await.unwrap().unwrap();
+            tokio::time::pause();
             let (fresh, ready) = here.owner.for_storage(catalog).unwrap();
             assert!(ready);
             assert_eq!(fresh[0].unused.is_none(), (tick - 61) / 10 % 2 == 0);

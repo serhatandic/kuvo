@@ -14,6 +14,7 @@ import {
 } from "./claude.mjs";
 import { provider, scriptedCodex, seedCodexAuth, seedCodexSession, standInCodex } from "./codex.mjs";
 import { setWakes } from "./wakes.mjs";
+import { savedLine } from "./line.mjs";
 import { choose } from "./settings-store.mjs";
 
 const headers = { "x-kuvo-from": "app" };
@@ -894,10 +895,9 @@ describe("Codex, more of what it does", () => {
       delivery: "queue", metadata: { kuvo: { routineAt: Date.now(), note: { sessions: ["ses_worker"] } } },
     });
     setWakes(box.codex.home, id, { wakes: { [Math.floor(Date.now() / 1000) - 5 + "-Build1"]: wake } });
-    const agent = path.join(box.codex.home, "agents/sessions", id, "agent.json");
     await until(() => {
-      const { inbox = [] } = JSON.parse(fs.readFileSync(agent, "utf8"));
-      return [wake, report].every(text => inbox.some(input => input.text.includes(text) && input.metadata.kuvo.routineAt <= Date.now()));
+      const waits = savedLine(box.codex.home, id);
+      return [wake, report].every(text => waits.some(input => input.text.includes(text) && input.metadata.kuvo.routineAt <= Date.now()));
     }, "The wake and report did not both queue.", 15000);
     assert.equal(heard("turn/steer").length, 0);
     assert.equal(heard("turn/start", report).length, 0);
@@ -2740,14 +2740,12 @@ test("a restored unreadable queue still settles its uncertain handoff", {
         steerReceipt: { provider, receipt: { thread: native, turn, message } } }] }));
     const rows = await until(async () => {
       const rows = await codex.rows(id);
-      const inbox = JSON.parse(fs.readFileSync(file(codex), "utf8")).inbox;
-      return rows.some(row => row.id === message) && inbox.length === 0 && rows;
+      return rows.some(row => row.id === message) && savedLine(codex.home, id).length === 0 && rows;
     }, "the restored uncertain handoff was not settled", 8000);
     assert.equal(rows.filter(row => row.id === message).length, 1);
     assert.equal(rows.find(row => row.id === message).text, "Already taken.");
     assert.equal(codex.sent("turn/start").length, 0, "the message was sent again");
     assert.equal(codex.sent("turn/steer").length, 0);
-    assert.deepEqual(JSON.parse(fs.readFileSync(file(codex), "utf8")).inbox, []);
   }, codex => {
     codex.seed(id, { state: { codexThread: native } });
     write(file(codex), JSON.stringify({ threads: { [provider]: { state: { codexThread: native } } }, inbox: [{}] }));

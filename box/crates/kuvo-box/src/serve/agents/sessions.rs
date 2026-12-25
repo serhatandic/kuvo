@@ -1196,15 +1196,6 @@ impl AgentSessionSource for Inventory {
         })
     }
 
-    fn hold_line<'a>(
-        &'a self,
-        id: &'a str,
-        held: Vec<String>,
-        in_turn: bool,
-    ) -> AgentCall<'a, bool> {
-        Box::pin(self.store.hold_line(id, held, in_turn))
-    }
-
     fn after<'a>(&'a self, id: &'a str, message: &'a str, limit: u32) -> AgentCall<'a, Vec<Value>> {
         Box::pin(async move {
             let page = self
@@ -1689,7 +1680,10 @@ fn feed_events(runs: &SessionRuns, store: SessionStore) -> AgentEventHub {
                         }
                     }
                     Ok(event) => {
-                        let (session, kind, data) = event.engine_words();
+                        let (session, kind, mut data) = event.engine_words();
+                        if let Some(turn) = event.ended() {
+                            data["turn"] = turn.into();
+                        }
                         let sequence = event.sequence();
                         words.send(AgentEvent { session: session.to_owned(), kind, data, sequence });
                     }

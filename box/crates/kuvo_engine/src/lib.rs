@@ -45,6 +45,7 @@ mod raw_prompts;
 mod read;
 mod receipt_index;
 mod find;
+mod receipts;
 mod search;
 mod search_words;
 mod send;
@@ -52,7 +53,6 @@ mod send_result;
 mod session_list;
 mod session_move;
 mod sessions;
-mod short_receipts;
 mod start_session;
 mod submissions;
 mod transcript;
@@ -213,7 +213,7 @@ impl Engine {
                 Ok(RouteReply::json::<202>(restart::Status202 {}))
             }
         });
-        short_receipts::start(self);
+        receipts::take_in(self);
         list
     }
 }

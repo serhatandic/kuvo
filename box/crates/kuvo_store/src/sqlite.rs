@@ -54,6 +54,26 @@ impl Error {
     }
 }
 
+/// With what's wrong in a way every caller knows: no room left, busy, or damaged.
+impl From<Error> for io::Error {
+    fn from(error: Error) -> Self {
+        let error = match error {
+            Error::ReadLease(error) => return error,
+            error => error,
+        };
+        let kind = match &error {
+            Error::Sql(source) | Error::Open { source, .. } => match source.sqlite_error_code() {
+                Some(rusqlite::ErrorCode::DiskFull) => io::ErrorKind::StorageFull,
+                Some(rusqlite::ErrorCode::DatabaseBusy) => io::ErrorKind::WouldBlock,
+                _ if is_damaged(source) => io::ErrorKind::InvalidData,
+                _ => io::ErrorKind::Other,
+            },
+            _ => io::ErrorKind::Other,
+        };
+        Self::new(kind, error)
+    }
+}
+
 /// Turns off SQLite's count of the memory it uses, for this whole process. Nothing here reads that
 /// count or sets a limit on it, and keeping it takes one lock, shared by every connection, on each
 /// allocation: with many conversations at work the threads mostly wait for each other there.

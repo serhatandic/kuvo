@@ -664,18 +664,6 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async move { self.set_delivery(id, item, false).await.map(|()| now) })
     }
 
-    /// What the box holds in the conversation's line (a Stop held them): none of them starts
-    /// until it's let go. `in_turn`: the box hands what's queued over in its own order, so after
-    /// a turn only what's steered starts by itself.
-    fn hold_line<'a>(
-        &'a self,
-        _id: &'a str,
-        _held: Vec<String>,
-        _in_turn: bool,
-    ) -> AgentCall<'a, bool> {
-        Box::pin(async { Ok(false) })
-    }
-
     /// What the agents' line asks before it goes on by itself after a turn (`LineGate`).
     fn use_line_gate(&self, _gate: LineGate) {}
 
@@ -895,7 +883,6 @@ impl crate::Engine {
         let events = source.events();
         let lines = source.line_changes();
         source.use_folders(self.folders.clone());
-        let _ = self.queues.agents.set(source.clone());
         let _ = self.agent_sessions.0.set(source.clone());
         if let Some(events) = events {
             let (ask, asks) = tokio::sync::mpsc::unbounded_channel();

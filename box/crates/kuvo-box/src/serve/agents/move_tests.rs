@@ -261,14 +261,7 @@ async fn a_saved_local_note_waits_for_agents_to_attach_without_spending_a_retry(
         seed(home.path(), session, "Paused conversation", None, true);
         // Keep the note in the real conversation queue, without starting a
         // coding agent. The recipient's paused state survives resident startup.
-        files::write_atomic(
-            &run.join("queues.json"),
-            &serde_json::to_vec(&json!({(session):{
-                "formatVersion":1, "paused":true, "userPaused":true,
-            }}))
-            .unwrap(),
-        )
-        .unwrap();
+        kuvo_store::test_queue::save(home.path(), session, json!({ "paused": true, "userPaused": true }));
         let sending = run.join("outbox/sending");
         let local = sending.join("ltr_startupNote.json");
         let write_letter = |file: &Path, value: Value| {
