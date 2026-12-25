@@ -186,6 +186,9 @@ fn listed(all: &Contents, zone: &TimeZone) -> String {
 pub struct WakeResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     wake_at: Option<i64>,
+    /// The wake-up or watch it set, by its ID, to be canceled if its message is taken back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) set: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cancel_summary: Option<String>,
     /// What `bot_change` did, with its Undo, or the bot `bot_propose` suggested.
@@ -222,6 +225,7 @@ impl Wakes {
                     return Err("Add a note for yourself: what to do when they're back.".into());
                 }
                 let (id, again) = self.add_for_return(session, summary, &note).await.map_err(said)?;
+                result.set = (!again).then(|| id.clone());
                 Ok(if again {
                     format!("Your note was added to the wake-up you already have for that ({id}).")
                 } else {
@@ -239,6 +243,7 @@ impl Wakes {
                 let wake = self.add_wake(session, due, every.as_deref(), summary, &note, || Ok(())).await.map_err(said)?;
                 let due = wake.due.unwrap_or(due);
                 result.wake_at = due.checked_mul(1000);
+                result.set = Some(wake.name.clone());
                 let then = every.as_deref()
                     .map(|every| format!(", then every {} until canceled", every.split('@').next().unwrap_or_default()))
                     .unwrap_or_default();
@@ -256,6 +261,7 @@ impl Wakes {
                     return Err("Add a note for yourself: what to do when it changes.".into());
                 }
                 let letters = self.add_watch(session, &every, &check, summary, &note).await.map_err(said)?;
+                result.set = Some(letters.clone());
                 Ok(format!(
                     "Watching ({letters}): every {every} the check runs, without you, and when what it prints changes (not the first time), you wake up with the new output. Cancel it with: {} {letters}",
                     names.cancel

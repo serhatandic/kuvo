@@ -131,7 +131,7 @@ impl Wakes {
 
     /// `change` to what `session` has, in its turn: a bot's if it's a bot's, else its own, made with
     /// its first where `new`. `allowed`: whether whoever asked still may, once it's their turn.
-    async fn change<T>(&self, session: &str, new: bool, allowed: impl Fn() -> Result<(), Not>, change: impl FnOnce(&Tables<'_>, &Place) -> Result<T, Not>) -> Result<T, Not> {
+    pub(super) async fn change<T>(&self, session: &str, new: bool, allowed: impl Fn() -> Result<(), Not>, change: impl FnOnce(&Tables<'_>, &Place) -> Result<T, Not>) -> Result<T, Not> {
         let places = self.places();
         let place = match places.place_of(session)? {
             Some(place) => place,

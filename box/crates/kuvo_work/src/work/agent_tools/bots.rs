@@ -836,8 +836,16 @@ impl Work {
         let caller = self.asking(&answer.session).await;
         // (In place of the one they saw.)
         let was: Value = serde_json::from_str(&answer.base).map_err(|_| conflict(GONE.into()))?;
-        let given = Map::from_iter([("bot".into(), json!(id)), ("was".into(), was), ("now".into(), payload["now"].clone())]);
+        let given = Map::from_iter([("bot".into(), json!(id)), ("was".into(), was.clone()), ("now".into(), payload["now"].clone())]);
         self.bots_do(found.there.as_ref(), caller.as_ref(), "replace", given).await.map_err(|failed| conflict(failed.why))?;
+        // (Going back to before it brings the job back, as for one changed without asking.)
+        if let (Some(caller), Some((proposals, _))) = (&caller, &self.proposing) {
+            let kept = proposals.done_at_once(asker(caller), AtOnce {
+                kind: KIND, title: found.name.clone(), words: String::new(), line: None, look: None, undo: "Undo", show: None, changes: Vec::new(), open: None,
+                payload: json!({ "bot": id, "name": found.name, "was": { "job": was }, "now": { "job": payload["now"] }, "session": caller.session }),
+            });
+            if let Err(why) = kept { eprintln!("{why}"); }
+        }
         let (name, clears) = (found.name, job_text(&payload["now"]).is_empty());
         let own = caller.as_ref().and_then(|caller| caller.bot.as_ref()).is_some_and(|bot| bot.id == id);
         let whose = if own { "your job".to_owned() } else { format!("the job of the bot {name}") };
@@ -1266,12 +1274,17 @@ impl Work {
         }.into())
     }
 
-    async fn undo_change(&self, payload: &Value) -> Result<Done, Refusal> {
-        let no = |why: String| Refusal::new(StatusCode::CONFLICT, why);
-        let id = payload["bot"].as_str().unwrap_or_default();
-        let found = self.bot_named(Some(id), None).map_err(|_| Refusal::new(StatusCode::NOT_FOUND, "That bot isn’t there any more."))?;
+    /// The bot a change is taken back of, who changed it, and what its computer answered.
+    async fn way_back(&self, payload: &Value) -> Result<(Found, Option<Caller>, Value), Refusal> {
+        let found = self.bot_named(payload["bot"].as_str(), None).map_err(|_| Refusal::new(StatusCode::NOT_FOUND, "That bot isn’t there any more."))?;
         let caller = self.asking(payload["session"].as_str().unwrap_or_default()).await;
-        let done = self.take_back(found.there.as_ref(), caller.as_ref(), payload).await.map_err(|failed| no(failed.why))?;
+        let done = self.take_back(found.there.as_ref(), caller.as_ref(), payload).await.map_err(|failed| Refusal::new(StatusCode::CONFLICT, failed.why))?;
+        Ok((found, caller, done))
+    }
+
+    async fn undo_change(&self, payload: &Value) -> Result<Done, Refusal> {
+        let id = payload["bot"].as_str().unwrap_or_default();
+        let (found, caller, done) = self.way_back(payload).await?;
         let name = done["name"].as_str().unwrap_or(&found.name).to_owned();
         if payload["now"].get("job").is_some() {
             let own = caller.as_ref().and_then(|caller| caller.bot.as_ref()).is_some_and(|bot| bot.id == id);
@@ -1379,6 +1392,30 @@ impl ProposalKind for BotProposals {
 
     fn undo<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<Done, Refusal>> {
         Box::pin(self.0.undo_change(payload))
+    }
+
+    fn with_message<'a>(&'a self, payload: &'a Value, back: bool, _left: Option<&'a Value>) -> Later<'a, Result<Option<Value>, Refusal>> {
+        Box::pin(async move {
+            let mut wanted = payload.clone();
+            if !back {
+                wanted["was"] = payload["now"].clone();
+                wanted["now"] = payload["was"].clone();
+            }
+            self.0.way_back(&wanted).await.map(|(_, _, done)| (done["already"] != true).then_some(Value::Null))
+        })
+    }
+
+    fn here(&self, payload: &Value) -> bool {
+        self.0.bot_named(payload["bot"].as_str(), None).is_ok_and(|found| found.there.is_none())
+    }
+
+    fn thing(&self, payload: &Value) -> Option<String> {
+        let name = payload["name"].as_str()?;
+        let (field, _) = payload["was"].as_object()?.iter().next()?;
+        Some(match field.as_str() {
+            "paused" => format!("whether {name} is paused"),
+            field => format!("{name}’s {field}"),
+        })
     }
 
     fn offers_enabled(&self) -> bool {

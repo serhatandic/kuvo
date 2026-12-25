@@ -33,6 +33,8 @@ mod metadata;
 mod native_earlier;
 pub(crate) mod native_delete;
 mod native_owned;
+mod own_changes;
+pub use own_changes::{Going, Memory, MemoryFile, OwnChanges, Rewinding, Stands};
 pub use metadata::can_move_project;
 mod pictures;
 mod projection;
@@ -156,6 +158,12 @@ pub struct SessionStore {
     ask_book: std::sync::Arc<std::sync::OnceLock<crate::live_asks::LiveAsks>>,
     child_settings: tokio::sync::watch::Sender<Option<crate::permissions::turn::Settings>>,
     snapshots: crate::snapshots::Snapshots,
+    /// Who takes back what an agent changed outside its folder, once the box has it.
+    own: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn OwnChanges>>>,
+    /// The conversations whose agents' own changes are still to be settled as Kuvo starts.
+    unsettled: std::sync::Arc<tokio::sync::watch::Sender<std::collections::BTreeSet<String>>>,
+    /// Each conversation's own line for what takes its messages back (`rewinding`).
+    rewinding: own_changes::Lines,
     /// What the agents keep going besides each conversation's turn, given to each thread.
     background: crate::background::Background,
     /// Where agents offer turns they began on its own, given to each thread.
@@ -199,6 +207,9 @@ impl SessionStore {
             ask_book: Default::default(),
             child_settings: tokio::sync::watch::channel(None).0,
             snapshots: crate::snapshots::Snapshots::new(snapshot_root),
+            own: Default::default(),
+            unsettled: Default::default(),
+            rewinding: Default::default(),
             background: crate::background::Background::default(),
             own_turns: crate::session::OwnTurns::deferred(),
             reads: Default::default(),

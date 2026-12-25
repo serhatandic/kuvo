@@ -426,6 +426,8 @@ pub async fn run(
         |(runtime, _)| runtime.sessions().clone(),
     );
     let saved_sessions = sessions.clone();
+    let unsettled = kuvo_work::work::unsettled(home);
+    sessions.expect_settled(unsettled.clone());
     tokio::spawn(sessions.clone().settle_arrays());
     // OpenCode's conversations from before it was a coding agent here, read from its database.
     let opencode_history = kuvo_agents::acp::opencode_history::OpenCodeHistory::new(
@@ -1074,6 +1076,12 @@ pub async fn run(
     work.propose_moves();
     let agent_settings = archives.for_agents(app_settings);
     agent_settings.register(&proposals);
+    if let Some((runs, _)) = &agent_handover {
+        let own = kuvo_work::work::OwnUndo::new(home, saved_sessions.clone(), proposals.clone(), wakes.clone());
+        runs.use_own_changes(Arc::new(own.clone()));
+        // (Its turns wait for it, and nothing else does.)
+        tokio::spawn(async move { own.recover(unsettled).await });
+    }
     work.attach_agent_settings(agent_settings.clone());
     work.follow_settings_cards();
     bots.set_notices(work.notices.clone());

@@ -462,6 +462,10 @@ impl Bots {
         if was.iter().any(|(field, was)| state.fields.get(field).is_none_or(|is| is != was && is != &now[field])) {
             return no(409, format!("{name} has been changed since, so this can’t be undone. Change it on its page."));
         }
+        // (Said, so what's done again later is only what this took back.)
+        if was.iter().all(|(field, was)| state.fields.get(field) == Some(was)) {
+            return Ok(json!({ "name": name, "already": true }));
+        }
         let mut patch = was;
         let paused = patch.remove("paused").and_then(|paused| paused.as_bool());
         // (One that had no model can't be given none.)

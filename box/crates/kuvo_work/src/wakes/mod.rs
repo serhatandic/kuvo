@@ -13,6 +13,7 @@ pub mod folder;
 pub mod listing;
 mod places;
 mod routes;
+mod undone;
 pub mod verbs;
 
 use kuvo_os::{timer_fires::{self, Timer}, watch::{FileSet, WatchHub}};
@@ -30,6 +31,7 @@ use tokio::{sync::watch, task::JoinHandle};
 
 pub use fire::now;
 pub use places::{Places, Scheduled};
+pub(crate) use undone::Canceled;
 
 /// What these routes answer whole.
 pub const FEATURES: &[&str] = &["wakes", "wakes.edit", "wakes.events"];

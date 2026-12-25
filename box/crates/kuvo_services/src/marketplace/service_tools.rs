@@ -504,6 +504,14 @@ impl ProposalKind for ServiceProposals {
         })
     }
 
+    fn with_message<'a>(&'a self, payload: &'a Value, back: bool, _left: Option<&'a Value>) -> Later<'a, Result<Option<Value>, Refusal>> {
+        Box::pin(async move {
+            let Act::TurnOff { id, .. } = act_of(payload).map_err(conflict)? else { return Err(conflict("This can't be undone any more.")) };
+            if self.0.is_off(&id) == Some(!back) { return Ok(None); }
+            self.0.switch(&id, None, back).await.map(|_| Some(Value::Null)).map_err(refusal)
+        })
+    }
+
     fn past(&self, payload: &Value) -> Option<String> {
         let Act::TurnOff { id, .. } = act_of(payload).ok()? else { return None };
         if self.0.missing(&id) { return Some("Removed since".into()); }
