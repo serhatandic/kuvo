@@ -663,10 +663,34 @@ impl ResumeChild {
         turn: String,
         background: bool,
     ) -> io::Result<ChildTurn> {
-        Self::start_for_replay(store, feed, id, turn, background, false).await
+        Self::begin(store, feed, id, turn, background, false).await
     }
 
+    /// Takes a child up again from what its agent sends once more after the box stopped.
     pub(crate) async fn start_for_replay(
+        store: SessionStore,
+        feed: Option<Feed>,
+        id: &str,
+        turn: String,
+        background: bool,
+        gap: bool,
+    ) -> io::Result<ChildTurn> {
+        // (Its end was saved after all, right before the box stopped: what's replayed is there.)
+        if store.turn_messages(id, format!("msg_{turn}_")).await?.iter().any(|row| row["type"] == "idle") {
+            return Ok(ChildTurn {
+                id: id.to_owned(),
+                turn: String::new(),
+                store,
+                feed,
+                writes: None,
+                permissions: Default::default(),
+                save_failure: Default::default(),
+            });
+        }
+        Self::begin(store, feed, id, turn, background, gap).await
+    }
+
+    async fn begin(
         store: SessionStore,
         feed: Option<Feed>,
         id: &str,
@@ -691,18 +715,6 @@ impl ResumeChild {
             variant: fields["model"]["variant"].as_str().map(str::to_owned),
         };
         let prior = store.turn_messages(id, format!("msg_{turn}_")).await?;
-        // (Its end was saved after all, right before the box stopped: what's replayed is there.)
-        if prior.iter().any(|row| row["type"] == "idle") {
-            return Ok(ChildTurn {
-                id: id.to_owned(),
-                turn: String::new(),
-                store,
-                feed,
-                writes: None,
-                permissions: Default::default(),
-                save_failure: Default::default(),
-            });
-        }
         let kind = if prior.is_empty() && !gap {
             TurnKind::AgentStarted
         } else {
