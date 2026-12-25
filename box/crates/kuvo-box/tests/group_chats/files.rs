@@ -8,7 +8,8 @@ const PICTURE: &[u8] = b"\x89PNG\r\n\x1a\nmap";
 fn attached(row: &Value) -> Vec<String> {
     let text = row["text"].as_str().unwrap();
     let page = text.split_once("Public context: ").unwrap().1;
-    let page: ReadPage = serde_json::Deserializer::from_str(page).into_iter().next().unwrap().unwrap();
+    let page: Value = serde_json::Deserializer::from_str(page).into_iter().next().unwrap().unwrap();
+    let page: ReadPage = serde_json::from_value(from_what_agents_read(page)).unwrap();
     page.messages.into_iter().flat_map(|m| m.attachments).collect()
 }
 
@@ -86,7 +87,7 @@ async fn members_on_both_computers_open_a_file_and_a_picture() {
             assert!(row["files"][0]["uri"].as_str().unwrap().starts_with("data:image/png;base64,"));
             let note = row["text"].as_str().unwrap().split_once("<attached-files>").unwrap().1;
             assert!(said.iter().all(|path| note.contains(path)), "{note}");
-            let read = machine.call(session, "group_chat_read", json!({"groupChat":r})).await;
+            let read = machine.call(session, "group_chat_read", json!({"group_chat":r})).await;
             let ToolOutcome::Read { page } = read.outcome else { panic!() };
             assert_eq!(page.messages.into_iter().flat_map(|m| m.attachments).collect::<Vec<_>>(), said);
             machine.call(session, "group_chat_say", json!({"text":"Read it."})).await;
@@ -182,7 +183,7 @@ async fn a_members_copy_stays_when_the_same_file_comes_again() {
         let said = attached(&b.take(NEON).await);
         std::fs::write(&said[0], b"edited").unwrap();
         a.attach(&r, "And this.", json!([{"session":NEON}]), &[&second], 200).await;
-        let read = b.call(NEON, "group_chat_read", json!({"groupChat":r})).await;
+        let read = b.call(NEON, "group_chat_read", json!({"group_chat":r})).await;
         let ToolOutcome::Read { page } = read.outcome else { panic!() };
         let now: Vec<_> = page.messages.into_iter().flat_map(|m| m.attachments).collect();
         assert_eq!(now[0], said[0]);
@@ -210,7 +211,7 @@ async fn a_file_that_is_gone_is_said_to_its_member_and_to_you_once() {
         assert!(said[0].starts_with("Booking.pdf can’t be opened: it was removed or changed on Studio."), "{said:?}");
         // It's still asked, with your words.
         assert!(row["text"].as_str().unwrap().contains("Look."));
-        b.call(NEON, "group_chat_read", json!({"groupChat":r})).await;
+        b.call(NEON, "group_chat_read", json!({"group_chat":r})).await;
         let chat = a.wait_saved(&r, |chat| !notices(chat).is_empty()).await;
         assert_eq!(notices(&chat), ["Neon couldn’t open Booking.pdf: it was removed or changed on Studio."]);
         b.call(NEON, "group_chat_say", json!({"text":"I can’t open it."})).await;
@@ -249,7 +250,7 @@ async fn a_file_on_a_computer_that_is_off_comes_when_its_member_reads_again() {
         assert_eq!(notices(&a.saved(&r)), ["Builder couldn’t open Booking.pdf: Atlas is off or offline."]);
         link.send_replace(true);
         a.hears().await;
-        let read = a.call(BUILD, "group_chat_read", json!({"groupChat":r})).await;
+        let read = a.call(BUILD, "group_chat_read", json!({"group_chat":r})).await;
         let ToolOutcome::Read { page } = read.outcome else { panic!() };
         let said: Vec<_> = page.messages.into_iter().flat_map(|m| m.attachments).collect();
         a.has(BUILD, &said[0], "Booking.pdf", b"%PDF booking");
@@ -298,7 +299,7 @@ async fn a_long_answer_is_cut_and_comes_whole_as_a_file_and_a_long_message_isnt_
         // (So long a message is a page of its own.)
         let (mut said, mut after, mut more) = (vec![], 0, true);
         while more {
-            let read = b.call(NEON, "group_chat_read", json!({"groupChat":r,"after":after})).await;
+            let read = b.call(NEON, "group_chat_read", json!({"group_chat":r,"after":after})).await;
             let ToolOutcome::Read { page } = read.outcome else { panic!() };
             assert!(page.through > after);
             (after, more) = (page.through, page.more);

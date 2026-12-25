@@ -500,7 +500,7 @@ impl Work {
             ));
         }
         if given("approval").is_some_and(|approval| Approval::of(approval).is_none()) {
-            return refused("approval is askFirst, acceptEdits, auto or fullAccess.");
+            return refused("approval is askFirst, acceptEdits or fullAccess.");
         }
         // (A folder here means nothing there.)
         if args.get("chat") != Some(&Value::Bool(true))

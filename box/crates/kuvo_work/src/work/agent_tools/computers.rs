@@ -321,7 +321,7 @@ impl Work {
             declined: format!("“{title}” wasn’t moved to {to_name}."),
             declined_words: "Not moved".into(),
             quiet: false,
-            reason: text(args, "reason").map(kuvo_agents::redact_credentials),
+            reason: text(args, "why").map(kuvo_agents::redact_credentials),
             payload,
         };
         let after = if own_move {

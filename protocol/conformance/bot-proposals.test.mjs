@@ -124,8 +124,8 @@ async function desk(t, { ready = () => {} } = {}) {
 
 test("an agent on full access can't make or delete a bot: only the person's Create does, once, and it starts on its job", { timeout: 240000 }, async t => {
   const d = await desk(t);
-  const wakes = [{ when: "2026-01-05T09:00", every: "weekdays", note: "Look at the board" }];
-  const [asked] = await d.agent(propose({ wakes, personality: "pragmatist" }));
+  const wake_ups = [{ when: "2026-01-05T09:00", every: "weekdays", note: "Look at the board" }];
+  const [asked] = await d.agent(propose({ wake_ups, personality: "pragmatist" }));
   assert.equal(asked.isError, false, asked.text);
   assert.match(asked.text, /^Asked the user/);
   assert.match(asked.text, /New Bot/, "for an app that can't show the card");
@@ -158,7 +158,7 @@ test("an agent on full access can't make or delete a bot: only the person's Crea
   assert.equal((await d.card(CHILD)).id, childs.id, "it still waits for the person");
   assert.deepEqual(d.bots(), []);
   const model = { providerID: "antigravity", id: (await d.call("GET", "kuvo/models/offered", undefined, app)).json.models[0].id };
-  await d.agent(propose({ wakes, personality: "pragmatist", answer: "once", create: true, do: "make" }));
+  await d.agent(propose({ wake_ups, personality: "pragmatist", answer: "once", create: true, do: "make" }));
   card = await d.card();
   const yes = { answer: "once", version: card.proposal.version };
   for (const headers of [{}, { "x-kuvo-from": "agent" }]) {
@@ -169,7 +169,7 @@ test("an agent on full access can't make or delete a bot: only the person's Crea
   assert.deepEqual(d.bots(), []);
 
   // Renamed by the agent: the same card and face. It waits through a restart.
-  const [renamed] = await d.agent(propose({ wakes, name: "Ranger", replaces: "Scout" }));
+  const [renamed] = await d.agent(propose({ wake_ups, name: "Ranger", replaces: "Scout" }));
   assert.match(renamed.text, /in place of the one you proposed before/);
   const newer = await d.card();
   assert.deepEqual([newer.id, newer.title, newer.proposal.look], [card.id, "Ranger", card.proposal.look]);
@@ -293,7 +293,7 @@ test("a Create cut short after the person changed the card finishes that bot, an
 
 test("Create waits while the agent reads what the person wrote; the card then says what's different", { timeout: 180000 }, async t => {
   const d = await desk(t);
-  await d.agent(propose({ wakes: [{ when: "2026-01-05T09:00", every: "1w", note: "Look at the board" }] }));
+  await d.agent(propose({ wake_ups: [{ when: "2026-01-05T09:00", every: "1w", note: "Look at the board" }] }));
   const card = await d.card();
   assert.equal(card.proposal.holds, undefined);
   assert.match(card.shown.note, /say so below/);
@@ -303,7 +303,7 @@ test("Create waits while the agent reads what the person wrote; the card then sa
   d.box.agents.script("Make it Fridays", [
     { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "One moment." } } },
     { until: "reads-on" },
-    ...calling("call_fridays", "bot_propose", { name: "Scout", job: "Only read the board.", wakes: [{ when: "2026-01-09T16:00", every: "1w", note: "Look at the board" }] }),
+    ...calling("call_fridays", "bot_propose", { name: "Scout", job: "Only read the board.", wake_ups: [{ when: "2026-01-09T16:00", every: "1w", note: "Look at the board" }] }),
     { until: "turn-over" },
   ]);
   const wrote = await d.call("POST", `kuvo/agents/api/session/${SESSION}/prompt`, { id: "msg_fridays", text: "Make it Fridays, and shorter" }, app, 45000);
@@ -375,7 +375,7 @@ test("turned down, no bot is made and the agent is told; edited on the card, tha
 });
 
 const TEAM = [
-  { name: "Scout", job: JOB, wakes: [{ when: "2026-01-05T09:00", every: "weekdays", note: "Look at the board" }] },
+  { name: "Scout", job: JOB, wake_ups: [{ when: "2026-01-05T09:00", every: "weekdays", note: "Look at the board" }] },
   { name: "Harbor", job: "# Dependencies\n\nRead what each new version changes." },
   { name: "Lagoon", job: "Answer what people ask about the release." },
 ];
@@ -765,7 +765,7 @@ test("a job a bot changed while the person edits it is asked about by the bot's 
 
 test("a bot is changed and paused at once, and the person can undo it until something else changes it", { timeout: 240000 }, async t => {
   const d = await desk(t);
-  await d.agent(propose({ wakes: [{ when: "+1d", every: "1d", note: "Look" }] }));
+  await d.agent(propose({ wake_ups: [{ when: "+1d", every: "1d", note: "Look" }] }));
   assert.equal((await d.yes(await d.card())).status, 200);
   await d.record("Created.");
   const [id] = d.bots();
