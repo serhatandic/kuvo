@@ -13,7 +13,8 @@ cd "$(dirname "$0")/.."
 real=${1:-}
 work=$(mktemp -d "${TMPDIR:-/tmp}/kuvo-install.XXXXXXXX")
 server=
-trap 'status=$?; set +e; [[ -z "$server" ]] || kill "$server"; ((status == 0)) || { echo "--- the last thing said:"; cat "$work/said"; }; rm -rf -- "$work"' EXIT
+disk=
+trap 'status=$?; set +e; [[ -z "$disk" ]] || hdiutil detach -quiet "$disk"; [[ -z "$server" ]] || kill "$server"; ((status == 0)) || { echo "--- the last thing said:"; cat "$work/said"; }; rm -rf -- "$work"' EXIT
 fail() { echo "FAILED: $*" >&2; exit 1; }
 step() { printf '  %s\n' "$*"; }
 site=$work/site tools=$work/tools
@@ -101,6 +102,13 @@ fresh; bundle "$work/home/Desktop/My Kuvo.app" 0.8.0; mkdir -p "$work/home/.kuvo
 run 0 good; opened "$work/home/Desktop/My Kuvo.app"; [[ -z "$(ls -A "$work/Applications")" ]] || fail 'a second one was installed'; step 'where it says it is'
 fresh; bundle "$work/Applications/Kuvo.app" 1.0 com.example.other; run 1 good; said 'something else at'; [[ $(version_of "$work/Applications/Kuvo.app") == 1.0 ]] || fail 'it was changed'; step 'another app of that name stays'
 
+fresh; mkdir "$work/image"; bundle "$work/image/Kuvo.app" 0.8.0; hdiutil create -quiet -fs HFS+ -srcfolder "$work/image" "$work/image.dmg"
+disk="$work/a disk"; mkdir "$disk"; hdiutil attach -quiet -nobrowse -readonly -mountpoint "$disk" "$work/image.dmg"
+mkdir -p "$work/home/.kuvo-code/app" "$work/open"; (cd "$disk" && printf %s "$(pwd -P)/Kuvo.app") > "$work/home/.kuvo-code/app/where"
+printf '#!/bin/sh\n[ "$1" = -axww ] || exec /bin/ps "$@"\necho "$(cat "$HOME/.kuvo-code/app/where")/Contents/MacOS/kuvo"\n' > "$work/open/ps"; chmod +x "$work/open/ps"
+TOOLS=$work/open run 1 good; said 'Quit it, then run this again'; nothing_installed
+run 0 good; said 'Kuvo 9.9.9 is installed'; opened "$work/Applications/Kuvo.app"; hdiutil detach -quiet "$disk"; disk=; step 'one on its disk image isn’t installed yet'
+
 echo 'A download that isn’t what was published installs nothing'
 fresh
 run 1 byte; said 'isn’t the file Kuvo published'; nothing_installed; step 'one byte changed'
@@ -117,6 +125,12 @@ busy=0; environment sh -s -- < "$work/install-good.sh" > "$work/busy" 2>&1 || bu
 [[ $busy == 1 ]] && grep -q 'being installed here already' "$work/busy" || fail 'a second one went on'
 ended=0; kill -INT -- "-$(cat "$work/group")"; wait "$stopping" 2>/dev/null || ended=$?
 [[ $ended == 130 && ! -e "$work/home/.kuvo-code-install" ]] || fail "stopped, it ended with $ended"; nothing_installed; step 'Ctrl-C leaves nothing, and a second one waits its turn'
+# (As it's put in Applications, where that's a copy to another disk.)
+mkdir "$work/moving"; printf '#!/bin/sh\nmkdir -p "$2/Contents"\nkill -INT "$PPID"\nsleep 1\n' > "$work/moving/mv"; chmod +x "$work/moving/mv"
+fresh; TOOLS=$work/moving run 130 good; nothing_installed; step 'stopped as it’s put in Applications'
+mkdir "$work/late"; printf '#!/bin/sh\ncase "$2" in */Kuvo.app) mkdir -p "$2/Contents"; echo theirs > "$2/Contents/theirs" ;; esac\nexec /bin/mv "$@"\n' > "$work/late/mv"; chmod +x "$work/late/mv"
+fresh; TOOLS=$work/late run 1 good; said 'meanwhile'; [[ "$(cd "$work/Applications" && find . | sort | tr '\n' ' ')" == '. ./Kuvo.app ./Kuvo.app/Contents ./Kuvo.app/Contents/theirs ' ]] || fail 'another account’s was changed'; step 'one another account put there at that moment stays'
+fresh
 rm -f "$site/asked"; length=$(wc -c < "$work/install-good.sh")
 for at in $(seq 1 1499 "$length") $(seq $((length - 40)) $((length - 2))); do head -c "$at" "$work/install-good.sh" | environment sh -s -- > "$work/said" 2>&1 || true; done
 nothing_installed; [[ ! -e "$site/asked" ]] || fail 'cut short, the script downloaded something'; step 'a script that’s cut short runs nothing'

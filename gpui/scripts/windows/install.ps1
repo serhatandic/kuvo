@@ -112,7 +112,8 @@
         [IO.File]::Move($part, $program)
 
         Write-Host "Opening Kuvo's setup. It goes on in its own window."
-        try { $running = Start-Process -FilePath $program -PassThru } catch { Stop-Here "Windows didn't open Kuvo's setup, so nothing was installed. It says: $($_.Exception.Message)" }
+        # (From the account's own folder: 5.1 takes a [ in the window's folder for a pattern, and fails.)
+        try { $running = Start-Process -FilePath $program -WorkingDirectory $env:USERPROFILE -PassThru } catch { Stop-Here "Windows didn't open Kuvo's setup, so nothing was installed. It says: $($_.Exception.Message)" }
         # (Not -Wait: that waits for Kuvo too, which the setup opens.)
         while (-not $running.WaitForExit(200)) { }
         $global:LASTEXITCODE = 0

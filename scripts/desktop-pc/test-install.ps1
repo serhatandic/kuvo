@@ -71,7 +71,8 @@ function Get-ItemProperty([string]$Path) {
     elseif ($Path -like '*Session Manager\Environment') { @{ PROCESSOR_ARCHITECTURE = $pc.processor } }
     else { throw "The script asked for $Path" }
 }
-function Start-Process([string]$FilePath, [switch]$PassThru) {
+function Start-Process([string]$FilePath, [string]$WorkingDirectory, [switch]$PassThru) {
+    if ($WorkingDirectory -cne "$env:USERPROFILE") { throw "It opens in $WorkingDirectory" }
     if ($pc.refuses) { throw 'An Application Control policy has blocked this file.' }
     $pc.opened += @("$(Split-Path -Leaf $FilePath) $(Sum ([IO.File]::ReadAllBytes($FilePath)))")
     $ended = New-Object PSObject

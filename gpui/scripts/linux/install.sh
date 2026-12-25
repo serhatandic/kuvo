@@ -228,6 +228,13 @@ kuvo_mac_fits() {
     [ "${here%%.*}" -ge "${needs%%.*}" ] || stop "Kuvo needs macOS ${needs%.0} or later, and this Mac has $here. Update macOS, then run this again."
 }
 
+# Whether the app at $1 is only passing: on a disk that can't be written to, or moved there by macOS.
+kuvo_mac_passing() {
+    case "$1" in */AppTranslocation/*) return 0 ;; esac
+    disk=$(df -P "$1" | sed -n '2s/.*% *\(\/.*\)$/\1/p')
+    [ -n "$disk" ] && mount | grep -F " on $disk (" | grep -q '[(,] *read-only[,)]'
+}
+
 # The app on a Mac: downloaded, checked with Apple's own tools, and put in Applications. A Kuvo that's
 # there is never touched, whatever its version: it updates itself, and may be at work.
 kuvo_mac() {
@@ -236,6 +243,11 @@ kuvo_mac() {
     [ ! -f "$HOME/.kuvo-code/app/where" ] || read -r noted <"$HOME/.kuvo-code/app/where" || :
     for there in "$noted" "$apps/Kuvo.app" "$HOME/Applications/Kuvo.app" "$apps/Kuvo Code.app" "$HOME/Applications/Kuvo Code.app"; do
         [ -n "$there" ] && [ -e "$there" ] || continue
+        # (One opened from its disk image, or where macOS keeps it apart, isn't installed, and can't update itself.)
+        if [ "$there" = "$noted" ] && kuvo_mac_passing "$there"; then
+            ! ps -axww -o comm= | grep -qF "$there/" || stop "Kuvo is open from its disk image or a download, and isn’t installed yet. Quit it, then run this again. $nothing"
+            continue
+        fi
         [ "$(plutil -extract CFBundleIdentifier raw -o - "$there/Contents/Info.plist" 2>/dev/null)" = run.kuvo.code ] ||
             stop "There’s something else at $there, so nothing was installed. Move it or rename it, then run this again."
         say "Kuvo $(plutil -extract CFBundleShortVersionString raw -o - "$there/Contents/Info.plist") is on this Mac already, in ${there%/*}. It updates itself, so nothing was changed. Opening it…"
@@ -245,7 +257,7 @@ kuvo_mac() {
     if [ ! -w "$apps" ]; then
         # (An account that isn't an administrator's has an Applications folder of its own.)
         apps=$HOME/Applications
-        mkdir -p "$apps" && [ -w "$apps" ] || stop "Kuvo couldn’t be put in $apps, as this account can’t write there. $nothing"
+        [ ! -e "$apps" ] || [ -w "$apps" ] || stop "Kuvo couldn’t be put in $apps, as this account can’t write there. $nothing"
     fi
     download
     app=$work/Kuvo.app
@@ -256,10 +268,22 @@ kuvo_mac() {
         codesign --verify -R="anchor apple generic and certificate leaf[subject.OU] = \"$team\" and identifier \"run.kuvo.code\"" "$app" 2>/dev/null || stop "$refused"
         spctl --assess --type execute "$app" 2>/dev/null || stop "$refused"
     fi
-    [ ! -e "$apps/Kuvo.app" ] || stop "Kuvo was put in $apps meanwhile, so this left it as it is."
-    if ! mv "$app" "$apps/Kuvo.app"; then
-        rm -rf -- "$apps/Kuvo.app"
-        stop "Kuvo couldn’t be put in $apps. $nothing"
+    # Beside its place first, as that's a copy where Applications is on another disk: what's stopped in
+    # the middle never has the app's name, and goes.
+    mkdir -p "$apps" || stop "Kuvo couldn’t make the folder $apps. $nothing"
+    for left in "$apps"/.Kuvo.app.installing-*; do
+        [ ! -O "$left" ] || rm -rf -- "$left"
+    done
+    placing=$apps/.Kuvo.app.installing-$$
+    trap 'rm -rf -- "$work" "$placing"' EXIT
+    mv "$app" "$placing" || stop "Kuvo couldn’t be put in $apps. $nothing"
+    meanwhile="Kuvo was put in $apps meanwhile, so this left it as it is."
+    [ ! -e "$apps/Kuvo.app" ] || stop "$meanwhile"
+    mv "$placing" "$apps/Kuvo.app" || stop "Kuvo couldn’t be put in $apps. $nothing"
+    # (One that came there in that very moment: mv put this one inside it.)
+    if [ -e "$apps/Kuvo.app/${placing##*/}" ]; then
+        rm -rf -- "$apps/Kuvo.app/${placing##*/}"
+        stop "$meanwhile"
     fi
     say "Kuvo $version is installed in $apps. Opening it…"
     open "$apps/Kuvo.app" || stop "It couldn’t be opened by itself. Open Kuvo from $apps."
