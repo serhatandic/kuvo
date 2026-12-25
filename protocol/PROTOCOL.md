@@ -254,7 +254,7 @@ With `line.activity-revisions`, the minute heartbeat can also confirm unchanged 
 (`activity.same`), archives (`archiveAt`), notices (`noticeAt`) and merged bell decisions
 (`noticeMarksAt`). A receiver missing a revision asks for copies. The same heartbeat can
 check a signed document inventory (`docs.same`) and the main computer’s Work Queue
-position (`workQueue.copyAt` with `check`). Older readers keep their separate exchanges.
+(`workQueue.check`). Older readers keep their separate exchanges.
 Client topics are unchanged.
 
 With `models.told`, a computer's models travel apart from its lists, whose `catalog` stays empty.
@@ -376,7 +376,8 @@ every older one. The inventory is in [stored formats](../docs/architecture/store
   `{mail, bytes: [[pointer, alphabet, length], …]}` and the bytes, one after the other. `mail` is
   the envelope with those texts empty, `pointer` a JSON pointer into it, `alphabet` 0 for base64
   and 1 for base64url without padding. Read back it's the same envelope to the letter, and what
-  fits is measured without it.
+  fits is measured without it. To a peer with `line.mail-packed`, that envelope (with bytes or
+  without) may go deflated behind a byte 1, where that's less.
 - Routes: the desktop sends `x-kuvo-route-version: 1`, and replies say `routeVersion`. A request
   with no version gets the original shapes. A request for an unknown version gets
   `400 {code: "unsupportedFormatVersion"}`, and an unknown stored format found before the reply

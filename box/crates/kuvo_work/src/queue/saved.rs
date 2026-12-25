@@ -5,7 +5,7 @@
 //! that made it, and the main's count of it go to disk together, and only then into the view.
 
 use super::{
-    copies::{files::{MainMark, Row}, waiting::{self, Waiting}},
+    copies::{files::{MainMark, Mark, Row}, steps::{self, Diff}, waiting::{self, Waiting}},
     store::{self, Error, Item, Items, Store},
 };
 use kuvo_store::{
@@ -165,7 +165,7 @@ impl View {
                 self.set_waiting(all);
             }
             Step::Change { kind: change::OUTCOME, .. } => self.outcomes = Arc::new(0),
-            Step::Change { .. } | Step::Fence { .. } | Step::Receipt { .. } | Step::Made { .. } | Step::MadeBefore(_) | Step::ActsUntil(_) | Step::AnswersBefore(_) => {}
+            Step::Change { .. } | Step::Fence { .. } | Step::Receipt { .. } | Step::Made { .. } | Step::MadeBefore(_) | Step::Counted { .. } | Step::ActsUntil(_) | Step::AnswersBefore(_) => {}
         }
         Ok(())
     }
@@ -198,6 +198,8 @@ enum Step {
     Receipt { kind: &'static str, id: String, receipt: Option<Receipt> },
     Made { id: String, made: Made },
     MadeBefore(i64),
+    /// A change of the main's queue, for the computers that lack it: from this check on.
+    Counted { before: String, diff: Diff },
     ActsUntil(i64),
     AnswersBefore(i64),
 }
@@ -227,6 +229,7 @@ impl Step {
                 tables.remove_receipts_before(ADDED, *at)?;
                 tables.remove_made_before(*at)
             }
+            Self::Counted { before, diff } => tables.put_step(before, &diff.check, &serde_json::to_value(diff).map_err(io::Error::other)?),
             Self::ActsUntil(now) => tables.remove_receipts_before(ACT, *now),
             Self::AnswersBefore(at) => tables.let_answers_go(TOOL, *at),
         }
@@ -234,7 +237,7 @@ impl Step {
 
     /// Whether what follows the queue has to look again. (No list shows a receipt.)
     fn told(&self) -> bool {
-        !matches!(self, Self::Receipt { .. } | Self::Made { .. } | Self::MadeBefore(_) | Self::Fence { .. } | Self::ActsUntil(_) | Self::AnswersBefore(_))
+        !matches!(self, Self::Receipt { .. } | Self::Made { .. } | Self::MadeBefore(_) | Self::Counted { .. } | Self::Fence { .. } | Self::ActsUntil(_) | Self::AnswersBefore(_))
     }
 }
 
@@ -307,10 +310,13 @@ impl Saved {
         let before = self.view()?;
         let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
         let before = self.view.read().unwrap_or_else(PoisonError::into_inner).clone().unwrap_or(before);
-        steps.extend(counted(&before, &steps)?);
         let mut view = (*before).clone();
         for step in &steps {
             view.apply(step)?;
+        }
+        for step in counted(&before, &view, &steps, |id| Ok(self.database.read(|tables| tables.made(id))?.is_some()))? {
+            view.apply(&step)?;
+            steps.push(step);
         }
         self.database.write(|tables| steps.iter().try_for_each(|step| step.save(tables)))?;
         *self.view.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(view));
@@ -324,18 +330,49 @@ impl Saved {
     }
 }
 
-/// A change of the main's own items is counted with it, where the count goes on from what the
-/// others follow (`copies`).
-fn counted(before: &View, steps: &[Step]) -> Result<Option<Step>, Error> {
-    let changes = steps.iter().any(|step| matches!(step, Step::Items { place: Place::Own, put, gone } if !(put.is_empty() && gone.is_empty())));
-    if !changes || steps.iter().any(|step| matches!(step, Step::State { name, .. } if name == state::MAIN)) {
-        return Ok(None);
+/// A change of the main's own items is counted with it, and kept for the computers that lack it: what
+/// it changed, and what others asked for by it that isn't `known` yet. So is another computer taking
+/// the queue over, from what the others hold: its copy, or its own from before.
+fn counted(before: &View, after: &View, steps: &[Step], known: impl Fn(&str) -> Result<bool, Error>) -> Result<Vec<Step>, Error> {
+    let changes = steps.iter().any(|step| matches!(step, Step::Items { place: Place::Own, .. } | Step::Made { .. }));
+    let marks = steps.iter().any(|step| matches!(step, Step::State { name, .. } if name == state::MAIN));
+    if !changes && !marks {
+        return Ok(Vec::new());
     }
-    let Some(mut mark) = before.state::<MainMark>(state::MAIN)?.filter(|mark| mark.ready && mark.known.is_some()) else {
-        return Ok(None);
+    let Some(mut mark) = after.state::<MainMark>(state::MAIN)?.filter(|mark| mark.ready) else {
+        return Ok(Vec::new());
     };
-    mark.seq += 1;
-    Ok(Some(Step::State { name: state::MAIN.into(), value: Some(Arc::new(serde_json::to_value(mark).map_err(io::Error::other)?)) }))
+    let was = before.state::<MainMark>(state::MAIN)?.filter(|was| was.setup == mark.setup);
+    let copy = before.state::<Mark>(state::COPY)?.filter(|copy| copy.setup == mark.setup);
+    let from = match (was, copy) {
+        (Some(was), _) if was.ready && was.term == mark.term => Some((&before.own, was.position(), was.checked(&before.own))),
+        (_, Some(copy)) => Some((&before.copy, copy.position(), copy.checked(&before.copy))),
+        (Some(was), None) => Some((&before.own, was.position(), was.checked(&before.own))),
+        (None, None) => None,
+    };
+    let mark_of = |mark: &MainMark| -> Result<Step, Error> {
+        Ok(Step::State { name: state::MAIN.into(), value: Some(Arc::new(serde_json::to_value(mark).map_err(io::Error::other)?)) })
+    };
+    let Some((items, position, check)) = from else {
+        // The first of its setup: no one follows it yet.
+        mark.check = steps::check_of(&after.own, mark.position());
+        return Ok(vec![mark_of(&mark)?]);
+    };
+    let mut made = BTreeMap::<String, Vec<String>>::new();
+    for step in steps {
+        if let Step::Made { id, made: Made { item, .. } } = step
+            && !known(id)? && !made.get(item).is_some_and(|all| all.contains(id))
+        {
+            made.entry(item.clone()).or_default().push(id.clone());
+        }
+    }
+    // (A new main counts on past every place the others are at in its term.)
+    let at = (mark.term, mark.seq.max(position.1) + 1);
+    let Some(diff) = steps::between(items, &after.own, &made, &check, position, at) else {
+        return Ok(Vec::new());
+    };
+    (mark.seq, mark.check) = (at.1, diff.check.clone());
+    Ok(vec![mark_of(&mark)?, Step::Counted { before: check, diff }])
 }
 
 /// Puts the thread's change back as it was where a part of it fails or panics.
@@ -582,6 +619,25 @@ impl Store {
             }
             self.step(Step::Made { id: id.into(), made })
         })
+    }
+
+    /// Keeps a change of the main's that this computer took in, for whichever is the main later.
+    pub(super) fn put_step(&self, before: String, diff: &Diff) -> Result<(), Error> {
+        self.step(Step::Counted { before, diff: diff.clone() })
+    }
+
+    /// The main's changes since its queue was at `check`, oldest first. None: that's not known here.
+    pub(super) fn steps_since(&self, check: &str) -> Result<Option<Vec<Value>>, Error> {
+        self.check_ready()?;
+        Ok(self.saved.database.read(|tables| tables.steps_since(check))?)
+    }
+
+    /// The queue and those changes, of one moment. (Not within a change.)
+    pub(super) fn view_and_steps(&self, check: &str) -> Result<(Arc<View>, Option<Vec<Value>>), Error> {
+        self.view()?;
+        let _saving = self.saved.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        let view = self.saved.view.read().unwrap_or_else(PoisonError::into_inner).clone().ok_or(Error::Busy)?;
+        Ok((view, self.saved.database.read(|tables| tables.steps_since(check))?))
     }
 
     pub(super) fn forget_made_before(&self, at: i64) -> Result<(), Error> {

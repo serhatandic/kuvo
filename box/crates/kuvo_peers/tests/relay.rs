@@ -513,7 +513,7 @@ async fn a_file_goes_as_bytes_only_to_a_computer_that_reads_them() {
     let other = Host { key: public([23; 32]), address: [7; 16] };
     let (mut relay, mut wire) = TestRelay::connect_with(|config| config.peers.push(other.clone())).await;
     let peer = Host { key: public(PEER_KEY), address: PEER_ADDRESS };
-    relay.handle().takes_bytes(peer.key, true);
+    relay.handle().takes_bytes(peer.key, Some(kuvo_peers::relay::Reads::Bytes));
     let file: Vec<u8> = (0..30_000u32).map(|n| (n.wrapping_mul(n) >> 5) as u8).collect();
     let mail = Envelope(json!({"at": 5, "move": {"op": "part", "i": 0, "d": keys::encode(&file)}}).as_object().unwrap().clone());
     for (to, key, bytes) in [(peer, PEER_KEY, 30_000..30_400), (other, [23; 32], 40_000..40_400)] {
@@ -3274,7 +3274,7 @@ mod reconnect {
             wire.send(mail(copies.clone())).await;
             resident.reader().confirm_documents(Some("revision".into()));
             resident.reader().confirm_queue(Some(kuvo_peers::setup_lists::QueueRevision {
-                setup: "setup".into(), term: 2, seq: 9, members: [public(PEER_KEY)].into(),
+                check: "checked".into(), members: [public(PEER_KEY)].into(),
             }));
             for _ in 0..2 {
                 minute(&mut wire, &clock).await;
@@ -3288,7 +3288,7 @@ mod reconnect {
                         && fields.get("noticeCopy").is_none() && fields.get("ask").is_none(), "{fields}");
                     assert_eq!(fields["activity"], json!({"same":copies["activity"]["at"]}), "{fields}");
                     assert_eq!(fields["docs"], json!({"same":"revision"}));
-                    assert_eq!(fields["workQueue"]["copyAt"], json!({"setup":"setup","term":2,"seq":9,"check":true}));
+                    assert_eq!(fields["workQueue"], json!({"check":"checked"}));
                     assert_eq!(fields["archiveAt"], copies["archiveCopy"]["at"]);
                     assert_eq!(fields["noticeAt"], copies["noticeCopy"]["at"]);
                     assert_eq!(fields["noticeMarksAt"], copies["noticeMarks"]["at"]);

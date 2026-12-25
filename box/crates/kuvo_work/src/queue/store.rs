@@ -259,16 +259,6 @@ impl Store {
 /// Every item of a view, shared with its other readers: one that's to be changed is copied first.
 pub(super) type Items = Arc<Vec<Arc<Item>>>;
 
-/// A row's stable fingerprint, unlike DefaultHasher, even across new builds.
-pub(super) fn fingerprint(owner: &str, item: &impl Serialize) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(owner.as_bytes());
-    hasher.update([0]);
-    hasher.update(serde_json::to_vec(item).expect("serializing a saved JSON item"));
-    kuvo_wire::keys::encode(&hasher.finalize())
-}
-
 /// When an item last changed: its last edit, or its deletion.
 pub(super) fn changed_at(item: &Item) -> f64 {
     item.updated.at.max(item.removed.as_ref().map_or(0.0, |removed| removed.at))
@@ -349,10 +339,10 @@ pub(super) struct Item {
     pub on_main: bool,
     /// A change made here waits for the main to take it (`copies::waiting`).
     pub waiting: bool,
-    /// Its fingerprint (`fingerprint`), made once for the saved fields it was read with (named
+    /// Its digest, made once for the saved fields it was read with (named
     /// by their address) and shared with each copy of it. (Only the store's own lists are
-    /// fingerprinted, and they're never changed: a copy changed to be written isn't.)
-    pub(super) digest: Arc<std::sync::OnceLock<(usize, String)>>,
+    /// hashed, and they're never changed: a copy changed to be written isn't.)
+    pub(super) digest: Arc<std::sync::OnceLock<(usize, [u8; 32])>>,
 }
 
 impl Item {
@@ -551,17 +541,17 @@ impl Item {
         Value::Object(saved)
     }
 
-    /// Its fingerprint as the main counts it for its copies (`copies::publish`): made once for
-    /// the fields it was read with, again for a copy whose fields were changed since.
-    pub(super) fn digest(&self) -> String {
+    /// What its fields and whose it is come to, whatever order they're kept in: made once for the
+    /// fields it was read with, again for a copy whose fields were changed since.
+    pub(super) fn digest(&self) -> [u8; 32] {
         let fields = Arc::as_ptr(&self.saved) as usize;
         if let Some((made, digest)) = self.digest.get()
             && *made == fields
         {
-            return digest.clone();
+            return *digest;
         }
-        let digest = fingerprint(&self.owner, &*self.saved);
-        let _ = self.digest.set((fields, digest.clone()));
+        let digest = kuvo_wire::json::digest(&super::copies::steps::document(&self.owner, &self.saved));
+        let _ = self.digest.set((fields, digest));
         digest
     }
 
@@ -731,7 +721,7 @@ mod costs {
             time("clone every row", &mut || { std::hint::black_box(rows.clone()); });
             time("clone every Item", &mut || { std::hint::black_box(items.clone()); });
             time("compare every row", &mut || { std::hint::black_box(rows == rows.clone()); });
-            time("hash every item", &mut || { std::hint::black_box(items.iter().map(|item| fingerprint(&item.owner, &*item.saved)).count()); });
+            time("hash every item", &mut || { std::hint::black_box(items.iter().map(|item| kuvo_wire::json::digest(&super::super::copies::steps::document(&item.owner, &item.saved))).count()); });
         }
     }
 }

@@ -395,8 +395,9 @@ impl Writer {
             return false;
         };
         let body = json!({"item":reference,"task":task,"starter":starter,"session":session});
-        if self.forward.main_call(main, computer, "link", body, act_id(&id)).await.is_err() {
-            eprintln!("Work Queue: a started session couldn't be linked on the main computer.");
+        match self.forward.main_call(main, computer, "link", body, act_id(&id)).await {
+            Ok((_, check)) => { self.copies.has(main, check).await; }
+            Err(_) => eprintln!("Work Queue: a started session couldn't be linked on the main computer."),
         }
         true
     }
@@ -453,8 +454,12 @@ impl Writer {
         let mut main_answered = false;
         if !behind {
             match self.forward.main_call(main, computer.clone(), kind.item(), act.clone(), act_id(&id)).await {
-                Ok(reply) if reply.status == 503 => main_answered = true,
-                Ok(reply) => return answer(reply, &kind),
+                Ok((reply, _)) if reply.status == 503 => main_answered = true,
+                Ok((reply, check)) => {
+                    let here = self.copies.has(main, check).await;
+                    let value = answer(reply, &kind)?;
+                    return if value["named"].is_object() { self.answered_item(&value["named"], here, &name).await } else { Ok(value) };
+                }
                 Err(error) => {
                     let reply = error.reply();
                     if reply.status != StatusCode::SERVICE_UNAVAILABLE {
@@ -530,12 +535,7 @@ impl Writer {
             Kind::Route => {
                 let writer = self.clone();
                 let item = entry.shown.item.clone();
-                blocking(move || {
-                    let seen = writer.store.items()?;
-                    let assignees = Assignees::read(&writer.store);
-                    Ok(seen.iter().find(|row| row.id == item).map(|row| view::mutation(row, &assignees)).unwrap_or(Value::Null))
-                })
-                .await
+                blocking(move || Ok(writer.shown_item(&item)?.unwrap_or(Value::Null))).await
             }
         }
     }
@@ -578,7 +578,15 @@ impl Writer {
             self.session_computers.lock().unwrap_or_else(|error| error.into_inner()).insert(session.to_owned(), sender.to_owned());
         }
         match act.item.as_str() {
-            "route" => self.member_route(body, tools::Once::Sent(act.id)).await,
+            "route" => {
+                let mut reply = self.member_route(body, tools::Once::Sent(act.id)).await;
+                let gets_changes = kuvo_wire::keys::decode_exact(sender)
+                    .is_some_and(|key| self.peers.view().advertises(&key, copies::STEPS));
+                if gets_changes && reply.status == 200 {
+                    self.name_item(&mut reply.value).await;
+                }
+                reply
+            }
             "tool" => self.member_tool(body, operation).await,
             "link" => {
                 let (Some(session), true) = (body["session"].as_str().filter(|id| store::session_id(id)), body["task"].is_string()) else {
@@ -586,7 +594,6 @@ impl Writer {
                 };
                 let item = Some(&body["item"]).filter(|item| !item.is_null());
                 StartLink::new(self.clone()).link(item, body["task"].as_str().unwrap_or_default(), body["starter"].clone(), session).await;
-                self.copies.confirm().await;
                 Reply { status: 200, value: json!({}) }
             }
             _ => Reply { status: 400, value: json!({"message":"That isn't a Work Queue write."}) },
@@ -682,8 +689,35 @@ impl Writer {
                 _ => return Reply { status: 503, value: json!({"message":"The Work Queue couldn't confirm the new item yet."}) },
             }
         }
-        self.copies.confirm().await;
         Reply { status: 200, value }
+    }
+
+    /// The app's answer is the item, which the computer that asked has with the change itself: it's
+    /// named, with what the answer says beyond it.
+    async fn name_item(&self, value: &mut Value) {
+        let Some(id) = value["item"]["id"].as_str().filter(|id| store::item_id(id)).map(str::to_owned) else { return };
+        let writer = self.clone();
+        let shown = blocking(move || Ok(writer.shown_item(&id)?.map(|item| (id, item)))).await;
+        if let Ok(Some((id, item))) = shown {
+            let more = kuvo_peers::copies::patch::between(&item, value);
+            *value = json!({"named":{"id":id}});
+            if let Some(more) = more { value["named"]["more"] = more; }
+        }
+    }
+
+    /// An item as the app's changes answer with it.
+    fn shown_item(&self, id: &str) -> Result<Option<Value>, Error> {
+        let seen = self.store.items()?;
+        Ok(seen.iter().find(|item| item.id == id).map(|item| view::mutation(item, &Assignees::read(&self.store))))
+    }
+
+    /// The main's answer named by `name_item`, once its change is here.
+    async fn answered_item(&self, named: &Value, here: bool, main: &str) -> Result<Value, Refusal> {
+        let (writer, id) = (self.clone(), named["id"].as_str().unwrap_or_default().to_owned());
+        let item = if here { blocking(move || Ok(writer.shown_item(&id)?)).await? } else { None };
+        let whole = item.and_then(|item| if named["more"].is_null() { Some(item) } else { kuvo_peers::copies::patch::apply(Some(&item), &named["more"]) });
+        whole.ok_or_else(|| Refusal::json(StatusCode::SERVICE_UNAVAILABLE,
+            json!({"message":format!("{main} saved it, and this computer's list hasn't got it yet. Look again in a moment."),"sent":true})))
     }
 
     /// Sends what waited for the main, in order, once it's back. A refused one is told to the
@@ -757,7 +791,11 @@ impl Writer {
                         continue;
                     }
                     match self.forward.main_call(*main, computer.clone(), kind.item(), entry.act.clone(), act_id(&entry.id)).await {
-                        Ok(reply) => reply,
+                        Ok((reply, check)) => {
+                            // (What was asked for shows as it's in the copy from here on.)
+                            if reply.status == 200 && !self.copies.has(*main, check).await { return Ok(()); }
+                            reply
+                        }
                         // (An entry too big for peer mail can never be sent: refuse it like any
                         // other permanent refusal, keeping the copy and telling its conversation.)
                         Err(error) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => {
@@ -771,15 +809,17 @@ impl Writer {
                     }
                 }
                 None if too_old(&act_id(&entry.id)) => Reply { status: 409, value: json!({"message":TOO_OLD}) },
-                None => match kind {
-                    Kind::Route => self.member_route(entry.act.clone(), tools::Once::Sent(act_id(&entry.id))).await,
-                    Kind::Tool => {
-                        let operation = self.made_under(&entry);
-                        let reply = self.member_tool(entry.act.clone(), operation).await;
-                        self.copies.confirm().await;
-                        reply
-                    }
-                },
+                None => {
+                    let reply = match kind {
+                        Kind::Route => self.member_route(entry.act.clone(), tools::Once::Sent(act_id(&entry.id))).await,
+                        Kind::Tool => {
+                            let operation = self.made_under(&entry);
+                            self.member_tool(entry.act.clone(), operation).await
+                        }
+                    };
+                    self.copies.confirm().await;
+                    reply
+                }
             };
             // Made, refused for good, or (the main busy or not sure) tried again.
             let refusal = match reply.status {

@@ -5880,22 +5880,10 @@ async fn a_main_taking_the_queue_over_again_in_its_term_counts_on_and_its_member
     }).await.expect("the member followed a main that took the queue over again in its term");
 }
 
-/// How a main starts again with its member at the very position it counts, or counts next.
-#[derive(Clone, Copy, PartialEq)]
-enum Restarted {
-    /// It knows no computer that follows its count: that renews every copy once, at the member's
-    /// position.
-    NoneKnown,
-    /// The same, with the member at the position its saved count is at.
-    AtItsCount,
-    /// It renewed the whole copy with the member away, then started again.
-    Twice,
-}
-
-/// A main starts again in its term with its member at the position the main counts, left there with
-/// other rows by an earlier count. The member says it holds it, and is neither taken at its word nor
-/// left behind: the main counts past it, and it takes the whole queue and the changes after.
-async fn a_member_left_at_a_restarted_mains_count_follows_it(restarted: Restarted) {
+/// A main starts again in its term with its member's copy holding other rows, at the position the
+/// main counts or one further. The member's check says so, whatever its position: it takes the
+/// whole queue, the main counts nothing for it, and the changes after go on.
+async fn a_member_with_other_rows_takes_the_restarted_mains(ahead: u64) {
     time::timeout(HUNG, async {
         let scratch = tempfile::tempdir().unwrap();
         let main = scratch.path().join("main");
@@ -5936,53 +5924,35 @@ async fn a_member_left_at_a_restarted_mains_count_follows_it(restarted: Restarte
         queue::put_items(&member, queue::COPY, "usr_you", &json!([missed]));
         let mut mark = copy_mark(&member);
         assert_eq!(mark["seq"].as_u64(), Some(before));
-        let left_at = if restarted == Restarted::AtItsCount { before } else { before + 1 };
-        mark["seq"] = left_at.into();
+        mark["seq"] = (before + ahead).into();
+        // (What it says it holds goes by its rows.)
+        mark.as_object_mut().unwrap().remove("check");
         queue::put_state(&member, queue::state::COPY, &mark);
-        let mut counted = main_mark(&main);
-        assert!(counted.as_object_mut().unwrap().remove("known").is_some(), "{counted}");
-        queue::put_state(&main, queue::state::MAIN, &counted);
-        if restarted == Restarted::Twice {
-            let (mut alone, _) = start(&main).await;
-            while main_mark(&main)["seq"] != left_at {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-            alone.kill().await.unwrap();
-        }
         let (_b_process, b) = start(&member).await;
         shown_on(b.clone(), "Missed changes").await;
         let (_a_process, a) = start(&main).await;
         // (Though it may have asked just before the main counted on, not only when the main says a
         // minute later where it is.)
         time::timeout(Duration::from_secs(40), shown_on(b.clone(), "On the main")).await.expect("asked again soon");
-        // Past the member's position, once.
-        assert_eq!(main_mark(&main)["seq"], left_at + 1);
-        assert_eq!(copy_mark(&member)["seq"], left_at + 1);
-        // The main's saved count names it now, so its next start has nothing to send again.
-        assert_eq!(main_mark(&main)["known"], json!([encode(&public(2))]));
+        assert_eq!(main_mark(&main)["seq"], before);
+        assert_eq!((&copy_mark(&member)["seq"], &copy_mark(&member)["check"]), (&json!(before), &main_mark(&main)["check"]));
         // And the changes after go on as ever.
         let (code, edited) = request(&a, "PATCH", &item, Some(json!({"title":"Afterwards"})), true).await;
         assert_eq!(code, 200, "{edited}");
         shown_on(b.clone(), "Afterwards").await;
-    }).await.expect("the member left at the restarted main's count took its queue");
+    }).await.expect("the member with other rows took the restarted main's");
 }
 
 #[tokio::test]
-async fn a_member_one_change_ahead_of_a_main_that_knows_none_gets_the_whole_queue() {
+async fn a_member_with_other_rows_at_the_mains_position_takes_its_queue() {
     let _turn = beside_others().await;
-    a_member_left_at_a_restarted_mains_count_follows_it(Restarted::NoneKnown).await;
+    a_member_with_other_rows_takes_the_restarted_mains(0).await;
 }
 
 #[tokio::test]
-async fn a_member_left_at_the_saved_count_of_a_main_that_knows_none_gets_the_whole_queue() {
+async fn a_member_with_other_rows_past_the_mains_position_takes_its_queue() {
     let _turn = beside_others().await;
-    a_member_left_at_a_restarted_mains_count_follows_it(Restarted::AtItsCount).await;
-}
-
-#[tokio::test]
-async fn a_member_left_at_the_count_of_a_main_started_twice_gets_the_whole_queue() {
-    let _turn = beside_others().await;
-    a_member_left_at_a_restarted_mains_count_follows_it(Restarted::Twice).await;
+    a_member_with_other_rows_takes_the_restarted_mains(1).await;
 }
 
 // A's routes must act on B's own projects, not on matching paths in A's list.
@@ -6940,24 +6910,34 @@ async fn concurrent_adds_keep_their_receipts_while_an_old_deletion_expires() {
     assert!(queue::item(home.path(), queue::OWN, &ids[1]).unwrap().get("relations").is_none());
 }
 
-/// A member can be idle while the relay still delivers old pages, copies
-/// it already holds, or deltas from beyond its position. Only a completed
+/// The check of the main's queue after a change of one item, as `queue::copies::steps` makes it.
+fn check_after(before: &str, at: [u64; 2], id: &str, now: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(before);
+    hash.update(json!(at).to_string());
+    hash.update(json!([id, []]).to_string());
+    hash.update(kuvo_wire::json::digest(now));
+    encode(&hash.finalize()[..8])
+}
+
+/// A member can be idle while the relay still delivers old pages, changes
+/// it already holds, or changes from beyond its position. Only a completed
 /// change can require a writer turn. Exercise the actual member subscriber.
 #[tokio::test]
 async fn an_idle_member_never_locks_for_repeated_or_incomplete_copies() {
     let _turn = beside_others().await;
-    async fn send(main: &Relay, copy: Value) {
-        for frame in kuvo_peers::work_queue_mails(json!({"copy":copy}), system_clock()).unwrap() {
+    async fn send(main: &Relay, queue: Value) {
+        for frame in kuvo_peers::work_queue_mails(queue, system_clock()).unwrap() {
             main.sender.mail(host(2), frame).await.unwrap();
         }
     }
-    async fn held(main: &mut Relay) -> u64 {
+    async fn said(main: &mut Relay, name: &str) -> Value {
         loop {
             if let Event::Mail { envelope, .. } = main.events.recv().await.unwrap()
-                && let Some(queue) = envelope.0.get("workQueue")
-                && let Some(seq) = queue["copyHeld"]["seq"].as_u64()
+                && let Some(said) = envelope.0.get("workQueue").and_then(|queue| queue.get(name))
             {
-                return seq;
+                return said.clone();
             }
         }
     }
@@ -6976,55 +6956,47 @@ async fn an_idle_member_never_locks_for_repeated_or_incomplete_copies() {
         let ids = generated_queue(&source, count, 0, 0);
         let mut rows: Vec<_> = ids.iter().map(|id| queue::item(&source, queue::OWN, id).unwrap()).collect();
         let setup = format!("set_{}", encode(&[1; 16]));
-        queue::put_state(&home, queue::state::COPY, &json!({"setup":setup,"main":encode(&public(1)),"term":1,"seq":7}));
+        queue::put_state(&home, queue::state::COPY, &json!({"setup":setup,"main":encode(&public(1)),"term":1,"seq":7,"check":"AAAAAAAAAAA"}));
         queue::put_items(&home, queue::COPY, "usr_you", &json!(rows));
         let mut main = connecting_client(&url, 1, vec![host(2)]).await;
         let (_process, member) = start_logged(&home, &log).await;
         while !matches!(main.events.recv().await.unwrap(), Event::Mail { .. }) {}
         let item = format!("kuvo/work-queue/items/{}", ids[0]);
         get_after_loading(&member, &item, true, "The Work Queue is still starting.").await;
-        let delta =
-            |seq, base, rows: Value| json!({"setup":setup,"term":1,"seq":seq,"base":base,"rows":rows,"gone":[]});
-        send(&main, delta(7, 6, json!([]))).await;
-        assert_eq!(held(&mut main).await, 7);
-        // The activity check replaces a separate question. Only a member
-        // further on in this term should report a position back to the main.
-        for seq in [7, 6] {
-            let check = json!({"at":system_clock(),"activity":{"same":12},
-                "workQueue":{"copyAt":{"setup":setup,"term":1,"seq":seq,"check":true}}});
-            main.sender.mail(host(2), Envelope(check.as_object().unwrap().clone())).await.unwrap();
+        let at = "AAAAAAAAAAA";
+        send(&main, json!({"check":at,"hold":true})).await;
+        assert_eq!(said(&mut main, "held").await, at);
+        // The check goes with the activity too, and one that's here isn't answered.
+        let check = json!({"at":system_clock(),"activity":{"same":12},"workQueue":{"check":at}});
+        main.sender.mail(host(2), Envelope(check.as_object().unwrap().clone())).await.unwrap();
+        send(&main, json!({"copyState":{"setup":setup,"term":2}})).await;
+        loop {
+            let Event::Mail { envelope, .. } = main.events.recv().await.unwrap() else { continue };
+            let Some(queue) = envelope.0.get("workQueue") else { continue };
+            assert!(queue.get("ask").is_none(), "{queue}");
+            let Some(has) = queue.get("copyHas") else { continue };
+            assert_eq!(has, &json!({"setup":setup,"term":2,"has":{"term":1,"seq":7},"check":at}));
+            break;
         }
-        for frame in kuvo_peers::work_queue_mails(json!({"copyState":{"setup":setup,"term":2}}), system_clock()).unwrap() {
-            main.sender.mail(host(2), frame).await.unwrap();
-        }
-        for term in [1, 2] {
-            loop {
-                if let Event::Mail { envelope, .. } = main.events.recv().await.unwrap()
-                    && let Some(has) = envelope.0.get("workQueue").and_then(|q| q.get("copyHas"))
-                {
-                    assert_eq!(has, &json!({"setup":setup,"term":term,"has":{"term":1,"seq":7}}));
-                    break;
-                }
-            }
-        }
+        rows[0]["title"] = "Received".into();
+        rows[0]["owner"] = "usr_you".into();
+        let next = check_after(at, [1, 8], &ids[0], &rows[0]);
+        let beyond = json!({"items":[[ids[0], {"title":"Later"}]],"check":"BBBBBBBBBBB"});
+        send(&main, json!({"steps":[beyond]})).await;
+        assert_eq!(said(&mut main, "ask").await, at, "it lacks one before it, and asks once");
         let from = fs::metadata(&log).unwrap().len() as usize;
         for _ in 0..12 {
-            send(
-                &main,
-                json!({"setup":setup,"term":1,"seq":10,"page":0,"of":3,"rows":[]}),
-            )
-            .await;
-            send(&main, delta(9, 8, json!([]))).await;
-            send(&main, delta(7, 6, json!([]))).await;
-            assert_eq!(held(&mut main).await, 7);
+            send(&main, json!({"queue":{"at":[1,10],"check":"BBBBBBBBBBB","page":0,"of":3,"rows":[]}})).await;
+            send(&main, json!({"steps":[beyond]})).await;
+            send(&main, json!({"check":at,"hold":true})).await;
+            assert_eq!(said(&mut main, "held").await, at);
         }
         let idle = held_by(&log, from);
         let from = fs::metadata(&log).unwrap().len() as usize;
-        rows[0]["title"] = "Received".into();
-        let changed = json!([{"owner":"usr_you","item":rows[0]}]);
-        send(&main, delta(8, 7, changed)).await;
-        assert_eq!(held(&mut main).await, 8);
+        send(&main, json!({"steps":[{"items":[[ids[0], {"title":"Received"}]],"check":next}],"from":at,"hold":true})).await;
+        assert_eq!(said(&mut main, "held").await, next.as_str());
         assert_eq!(copy_mark(&home)["seq"], 8);
+        assert_eq!(copy_mark(&home)["check"], next.as_str());
         let (code, reply) = request(&member, "GET", &item, None, true).await;
         assert_eq!(code, 200, "{reply}");
         assert_eq!(reply["item"]["title"], "Received");

@@ -17,7 +17,7 @@ import { seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";
 import { editItem, forgetActs, refuseSaves, removeItem, saveChange, saveItems, saveOlderItems, saveState, savedChanges, savedFence, savedItem, savedItems,
-  savedReceipt, savedReceipts, savedRows, savedState, saveReceipt } from "./queue-store.mjs";
+  savedReceipt, savedReceipts, savedRows, savedState, saveReceipt, waitAgain } from "./queue-store.mjs";
 
 function seedSessions(computer, ...sessions) {
   for (const session of sessions) {
@@ -1429,7 +1429,8 @@ test("notes edited and deleted by their author on a member and by the user on ei
   const addedReceipts = savedReceipts(queueRoot(lab), "tool").filter(id => !beforeReceipts.includes(id));
   assert.equal(addedReceipts.length, 1);
   saveReceipt(queueRoot(lab), "tool", addedReceipts[0]);
-  assert.deepEqual(await tool(editor, "queue_update", { delete_note: 1 }, "delete-first-note"), deletion);
+  assert.deepEqual(await tool(editor, "queue_update", { delete_note: 1 }, "delete-first-note"),
+    { isError: false, text: 'This was done already: #1 "Notes" is Todo.' });
   assert.equal((await detail(main)).events.filter(event => event.kind === "note-deleted").length, 1);
   const note = row.notes[0];
   assert.equal(note.number, 2);
@@ -1818,11 +1819,10 @@ test("the main changing hands loses no confirmed Work Queue change, and the old 
   assert.equal(ownRows(studio).length, 0);
 });
 
-// A member that holds the main's queue further on in its count than the main (an earlier release's
-// main counted from 0 again as it took the queue over a second time in its term) takes nothing from
-// it until the main counts past it. Once only the main is of this release, it does: the member,
-// still on the release before (KUVO_LEAD_BIN, this build by default), gets the whole queue, and its
-// changes after.
+// A member may hold a queue the main never had, further on in its count (an earlier release's main
+// counted from 0 again as it took the queue over a second time in its term). It gets the whole
+// queue, and the main's changes after: also one still on the release before (KUVO_LEAD_BIN, this
+// build by default).
 const leadFile = process.env.KUVO_LEAD_BIN || process.env.KUVO_BOX_BIN;
 test("a member further on in the main's count than the main gets the whole queue and the main's changes after", {
   timeout: 240000,
@@ -1839,12 +1839,11 @@ test("a member further on in the main's count than the main gets the whole queue
   await labProcess.stop();
   const mark = savedState(queueRoot(lab), "copy");
   assert.deepEqual([mark.main, mark.term], [studioKey, mainMark.term]);
-  saveState(queueRoot(lab), "copy", { ...mark, seq: 2329 });
+  saveState(queueRoot(lab), "copy", { ...mark, seq: 2329, ...(mark.check && { check: "AAAAAAAAAAA" }) });
+  editItem(queueRoot(lab), first.json.item.id, row => { row.title = "Never on Studio"; }, "copy");
   const member = await connectQueue(lab, await lab.start().ready());
-  // Studio, asking where Lab stands (as Lab is back, or within the minute), counts past it, and Lab
-  // takes the whole queue.
-  await until(() => savedState(queueRoot(lab), "copy").seq > 2329 && savedState(queueRoot(studio), "main").seq > 2329,
-    "Studio never counted past Lab.", 90000, 100);
+  await until(() => copyRows(lab).find(row => row.id === first.json.item.id)?.title === "Before the gap",
+    "Lab never got Studio's queue.", 90000, 100);
   const next = await main("POST", items, { operation: "studio-after-the-gap", title: "After the gap" }, app);
   assert.equal(next.status, 200, next.text);
   await until(() => copyRows(lab).some(row => row.id === next.json.item.id), "Lab's copy did not take Studio's next item.", 30000, 100);
@@ -1928,7 +1927,7 @@ test("a main that isn't ready takes each deferred Work Queue write once even if 
   forgetActs(queueRoot(studio));
   available = refuseSaves(queueRoot(studio), "receipt", "NEW.kind = 'act'");
   await labProcess.stop();
-  for (const [id, record] of writes) saveChange(queueRoot(lab), "to-main", id, record);
+  for (const [id, record] of writes) waitAgain(queueRoot(lab), id, record);
   const again = await connectQueue(lab, await lab.start().ready());
   const during = (await again("GET", route)).json.item;
   const listed = (await again("GET", "kuvo/work-queue?owner=all")).json.items;
@@ -1971,7 +1970,7 @@ test("a member keeps write receipts bounded while old and recent retries leave l
     assert.equal(toMain(lab).length, 1);
     const [[id, record]] = toMain(lab);
     await drain();
-    return () => saveChange(queueRoot(lab), "to-main", id, record);
+    return () => waitAgain(queueRoot(lab), id, record);
   };
   const first = await comment();
   const size = () => Buffer.byteLength(JSON.stringify(copy()));
@@ -5435,7 +5434,9 @@ test("a member's Work Queue answers reads and writes while its copy of 1,200 ite
 // 3 KB each (with `older`, saved as an older version saved them: with no mention indexes); Lab, its
 // member, has no copy yet. Every packet the relay gives Lab from Studio is counted: the whole queue
 // goes in parts of 40,000 bytes, a change of one item in one small packet.
-async function mainOfTwelveHundred(t, { body = () => "Work details. ".repeat(200), older = false } = {}) {
+/** 2,800 letters that stay as many on their way: mail is packed. */
+const unpacked = index => Array.from({ length: 65 }, (_, part) => createHash("sha256").update(`${index} ${part}`).digest("base64url")).join("");
+async function mainOfTwelveHundred(t, { body = unpacked, older = false } = {}) {
   const { computer, relay, leases } = await bench(t);
   const studio = await computer("Studio"), lab = await computer("Lab");
   const { main, member } = seedPeerSetup(studio.home, relay.url);
@@ -5456,7 +5457,7 @@ async function mainOfTwelveHundred(t, { body = () => "Work details. ".repeat(200
     packets.push({ at: performance.now(), bytes: payload.length });
     return false;
   });
-  const parts = () => packets.filter(packet => packet.bytes >= 30000);
+  const parts = () => packets.filter(packet => packet.bytes >= 20000);
   // (Each request names itself if it fails.)
   const named = (name, call) => async (method, route, ...rest) => {
     const started = performance.now();

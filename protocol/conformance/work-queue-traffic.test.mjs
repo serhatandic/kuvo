@@ -1,0 +1,200 @@
+// What the Work Queue costs the relay: a change costs what it changes and a little more, the same
+// for any item in any queue, and what changes nothing costs nothing. Real: the computers, their link and the queue. Stand-ins: the relay, which
+// counts what each computer sends to which, and the scripted Antigravity. With
+// KUVO_CONFORMANCE_PREVIOUS_BOX_BIN, also with a computer on that release.
+import assert from "node:assert/strict";
+import { existsSync, readdirSync } from "node:fs";
+import path from "node:path";
+import { createInterface } from "node:readline";
+import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
+import { boxBinary, until } from "./adapter.mjs";
+import { bench } from "./bench.mjs";
+import { seedPeerSetup } from "./peer-fixture.mjs";
+import { forgetActs, savedChanges, savedReceipts, savedRows, savedState, savedSteps, saveItems } from "./queue-store.mjs";
+
+const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+const root = box => path.join(box.home, "run", "work-queue");
+const stamp = { at: 1, by: { user: true } }, session = "ses_LabWorker";
+const item = (n, more = {}) => ({ id: "wqi_" + String(n).padStart(20, "0"), owner: "usr_you", title: "Made up " + n, number: n, order: n, status: "todo",
+  created: stamp, updated: stamp, events: [], notes: [], sessions: [{ session, since: 1, onIt: true }], ...more });
+
+/** Studio, the main with `items`, Lab with the session that works on them, and `others`. */
+async function setUp(t, items, { others = [], away = [], member } = {}) {
+  const { computer, relay, leases } = await bench(t, { agents: true });
+  const names = ["Studio", "Lab", ...others, ...away], boxes = {}, address = {}, keys = {}, sent = [];
+  for (const [index, name] of names.entries()) {
+    const box = boxes[name] = await computer(name);
+    seedPeerSetup(box.home, relay.url, index + 1, names.length, undefined, {}, ({ boxes }) => boxes.forEach((row, n) => {
+      row.name = names[n];
+      address[names[n]] = Buffer.from(row.address, "base64url");
+      keys[names[n]] = row.key;
+    }));
+  }
+  const who = address => names.find(name => address.equals(addresses[name])), addresses = address;
+  for (const to of names) relay.intercept(null, address[to], packet => { sent.push({ from: who(packet.from), to, bytes: packet.payload.length }); return false; });
+  boxes.Lab.agents.seed(session, { title: "Worker" });
+  saveItems(root(boxes.Studio), "usr_you", items);
+  const runs = Object.fromEntries(names.filter(name => !away.includes(name)).map(name =>
+    [name, boxes[name].start(name === "Lab" && member ? boxBinary(member) : undefined, { KUVO_TEST_RELAY_TRAFFIC: "1" })]));
+  for (const [name, run] of Object.entries(runs)) createInterface({ input: run.child.stderr }).on("line", line => {
+    // (Requests about the Marketplace, the Library and more go the same way, on their own time.)
+    const [, bytes] = line.match(/^relay-frame workQueue\.(?!ownership|computers|marketplace|library)\S+ (\d+)/) ?? [];
+    if (bytes) queueSaid.push({ from: name, bytes: Number(bytes) });
+  });
+  const logs = () => Object.entries(runs).map(([name, run]) => `${name}\n${run.log().slice(-3000)}`).join("\n");
+  const ask = Object.fromEntries(await Promise.all(Object.entries(runs).map(async ([name, run]) => [name, boxes[name].connect(await run.ready())])));
+  const copies = Object.keys(runs).slice(1);
+  /** Every copy is what the main has. */
+  const level = () => {
+    let other;
+    return until(() => {
+      const main = savedRows(root(boxes.Studio));
+      other = copies.map(name => [name, savedRows(root(boxes[name]), "copy")]).filter(([, rows]) => !isDeepStrictEqual(rows, main)).map(([name, rows]) => {
+        const at = main.findIndex((row, at) => !isDeepStrictEqual(row, rows[at]));
+        return `${name} has ${rows.length} of ${main.length}: ${JSON.stringify(rows[at])?.slice(0, 900)}\nand not ${JSON.stringify(main[at])?.slice(0, 900)}`;
+      });
+      return !other.length;
+    }, () => `A copy isn't what the main has. ${other.join("\n")}\n${logs()}`, 60000, 100);
+  };
+  await level();
+  await until(async () => (await ask.Lab("GET", "kuvo/computers")).json.computers.some(row => row.name === "Studio" && row.features?.includes("work-queue.lifecycle")),
+    "Lab never heard what Studio takes.", 45000, 100);
+  /** Until nothing much was said for two seconds. */
+  const quiet = async () => { for (let from = -1; sent.length - from > 2;) { from = sent.length; await delay(2000); } };
+  return { boxes, runs, relay, leases, keys, address, ask, sent, level, quiet, logs, rows: () => savedRows(root(boxes.Studio)).map(row => row.json) };
+}
+
+/** What `boxes` say of the queue to each other, each message with who said it. */
+const queueSaid = [];
+
+const letters = "abcdefghijklmnopqrstuvwxyz ";
+/** Words that don't pack to nothing, the same for each run. */
+const words = (n, size) => { let at = n * 7919 + 13; return Array.from({ length: size }, () => letters[(at = (at * 48271) % 2147483647) % letters.length]).join(""); };
+const history = n => ({
+  notes: Array.from({ length: n }, (_, at) => ({ id: "note-" + at, number: at + 1, ...stamp, text: words(at, 80) })), noteSequence: n,
+  // (An item keeps its last 50.)
+  events: Array.from({ length: Math.min(n, 50) }, (_, at) => ({ at: at + 1, by: stamp.by, kind: "edited", fields: ["title"] })),
+});
+
+/** What the same few changes cost, by what's said for each: in a queue of `many`, the item with `past` notes and events. */
+async function costs(t, many, past) {
+  const others = Array.from({ length: many - 1 }, (_, n) => item(n + 2, { sessions: [], ...history(1) }));
+  const { boxes, ask, quiet, level, logs } = await setUp(t, [item(1, { sessions: [], ...history(past) }), ...others], { others: ["Spare"], away: ["Attic"] });
+  const app = { "x-kuvo-from": "app" }, cost = {};
+  const measure = async (what, act) => {
+    await quiet();
+    queueSaid.length = 0;
+    const before = savedSteps(root(boxes.Studio)).length;
+    const answer = await act();
+    assert.ok(answer.status < 300, `${what}: ${answer.status} ${answer.text?.slice(0, 300)}\n${logs()}`);
+    await level();
+    await delay(1500);
+    cost[what] = queueSaid.map(row => `${row.from} ${row.bytes}`);
+    cost[what].bytes = queueSaid.reduce((sum, row) => sum + row.bytes, 0);
+    cost[what].steps = JSON.stringify(savedSteps(root(boxes.Studio)).slice(before)).slice(0, 700);
+  };
+  const edit = (name, n, fields) => ask[name]("PATCH", "kuvo/work-queue/items/1", { operation: "op-" + n, ...fields }, app);
+  // (An item that was changed before has what its mentions are looked up by. A made-up one gets it now.)
+  await measure("the first change", () => edit("Studio", 0, { priority: "high" }));
+  delete cost["the first change"];
+  await measure("nothing", async () => { await delay(5000); return { status: 200 }; });
+  await measure("a read", () => ask.Lab("GET", "kuvo/work-queue?owner=all&counts=1", undefined, app));
+  await measure("a status", () => edit("Studio", 1, { status: "done" }));
+  await measure("the same status again", () => edit("Studio", 2, { status: "done" }));
+  await measure("the same edit sent again", () => edit("Studio", 1, { status: "done" }));
+  await measure("a description of 1,500", () => edit("Studio", 3, { body: words(1, 1500) }));
+  await measure("a word in it", () => edit("Studio", 4, { body: words(1, 700) + " changed " + words(1, 1500).slice(700) }));
+  await measure("a comment of 600", () => edit("Studio", 5, { comment: { text: words(2, 600) } }));
+  await measure("a status asked for on another computer", () => edit("Lab", 6, { status: "todo" }));
+  t.diagnostic(`${many} items, ${past} notes: ` + Object.entries(cost).map(([what, said]) => `${what}: ${said.bytes} (${said.join(", ")}) for ${said.steps}`).join("\n"));
+  return cost;
+}
+
+test("what's said for a change is the change and a little more, whatever the item and the queue have, and nothing where nothing changed", { timeout: 300000 }, async t => {
+  const small = await costs(t, 10, 0);
+  const large = await costs(t, 3000, 2000);
+  for (const cost of [small, large]) {
+    for (const what of ["nothing", "a read", "the same status again", "the same edit sent again"]) assert.deepEqual([...cost[what]], [], what);
+    // (Each of the two computers there is told, and one says that it holds it. The one that's away is sent nothing.)
+    for (const [what, own] of [["a status", 0], ["a description of 1,500", 1500], ["a word in it", 9], ["a comment of 600", 600]]) {
+      assert.ok(cost[what].bytes <= 2 * (own + 330) + 130, `${what}: ${cost[what].bytes} bytes, ${cost[what].join(", ")}, for ${cost[what].steps}`);
+      assert.equal(cost[what].length, 3, `${what}: ${cost[what].join(", ")}`);
+    }
+    // (Asked, answered with the change, and the third computer is told. The one that asked holds it: nobody has to say so.)
+    const asked = cost["a status asked for on another computer"];
+    assert.equal(asked.length, 3, asked.join(", "));
+    assert.ok(asked.bytes <= 3 * 330, `${asked.bytes} bytes, ${asked.join(", ")}`);
+  }
+  for (const [what, said] of Object.entries(large))
+    assert.ok(Math.abs(said.bytes - small[what].bytes) <= 40, `${what}: ${small[what].bytes} bytes in a small queue, ${said.bytes} in a large one`);
+});
+
+const waits = box => {
+  const folder = name => { const at = path.join(root(box), name); return existsSync(at) ? readdirSync(at).filter(name => name.endsWith(".json")) : []; };
+  return existsSync(path.join(root(box), "queue.db")) ? [...savedChanges(root(box), "to-main"), ...savedChanges(root(box), "forward")] : [...folder("to-main"), ...folder("forward")];
+};
+for (const [name, member] of [["another computer", undefined], ["a computer on the release before", previous]]) {
+  test(`a turn's start and end from ${name} whose answers are lost are sent again and change nothing twice`, {
+    timeout: 240000, skip: name !== "another computer" && !previous && "Supply a released executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.",
+  }, async t => {
+    const { boxes, relay, address, level, rows, logs } = await setUp(t, [item(1), item(2, { status: "in-progress" })], { member });
+    const { Studio, Lab } = boxes, acts = () => savedReceipts(root(Studio), "act").length;
+    for (const [act, running, status] of [["holdTurn", true, "in-progress"], ["finishTurn", false, "todo"]]) {
+      const hears = relay.pause(address.Studio, address.Lab);
+      await Lab.agents[act](session);
+      const taken = () => rows().filter(row => row.sessions[0].activeTurn?.running === running);
+      await until(() => taken().length, () => "Studio never took the turn.\n" + logs(), 60000, 50);
+      await delay(1000);
+      const first = taken();
+      assert.equal(first[0].number, 1);
+      // Studio took it, and nothing but the item says so.
+      forgetActs(root(Studio));
+      hears();
+      await until(() => acts() && taken().length === 2 && !waits(Lab).length, () => `Lab still waits: ${JSON.stringify(waits(Lab))}\n${logs()}`, 90000, 100);
+      await level();
+      assert.deepEqual(rows()[0], first[0], "The turn was noted twice.");
+      assert.deepEqual(rows().map(row => [row.status, row.toolReplies]), [[status, undefined], ["in-progress", undefined]]);
+    }
+    assert.deepEqual(rows()[0].events.map(event => [event.kind, event.from, event.to]), [["moved", "todo", "in-progress"], ["moved", "in-progress", "todo"]]);
+    const shown = (await savedRows(root(Lab), "copy")).map(row => row.json.status);
+    assert.deepEqual(shown, ["todo", "in-progress"]);
+  });
+}
+
+// Studio makes a change that Lab asked for, and is killed before Lab hears of it: Spare, the main
+// from then on, has it already, or never got it. Lab sends it again either way.
+for (const passedOn of [true, false]) {
+  test(`a change whose main is gone before its answer is made once: ${passedOn ? "the next main has it already" : "nobody else had it"}`, { timeout: 240000 }, async t => {
+    const { boxes, runs, leases, keys, relay, address, ask, logs } = await setUp(t, [item(1, { sessions: [] })], { others: ["Spare"] });
+    const { Studio, Lab, Spare } = boxes, app = { "x-kuvo-from": "app" };
+    const notes = (name, place) => savedRows(root(boxes[name]), place).flatMap(row => row.json.notes.map(note => note.text));
+    await until(() => leases.lease?.holder === keys.Studio, "Studio never took its lease.\n" + logs(), 60000, 50);
+    const deaf = [relay.pause(address.Studio, address.Lab), ...passedOn ? [] : [relay.pause(address.Studio, address.Spare)]];
+    const asked = ask.Lab("PATCH", "kuvo/work-queue/items/1", { operation: "op-gone", comment: { text: "Said once" } }, app);
+    await until(() => notes("Studio").length && (!passedOn || notes("Spare", "copy").length), () => "The change never got there.\n" + logs(), 60000, 20);
+    assert.equal(notes("Spare", "copy").length, passedOn ? 1 : 0);
+    runs.Studio.child.kill("SIGKILL");
+    await runs.Studio.exited;
+    deaf.forEach(hears => hears());
+    const claims = leases.disconnect(keys.Lab);  // (Only Spare can take over.)
+    leases.advance(125000);
+    await until(() => savedState(root(Spare), "main")?.ready, () => "Spare never took over.\n" + logs(), 90000, 50);
+    claims();
+    const answer = await asked;
+    assert.ok(answer.status < 300, `${answer.status} ${answer.text}\n${logs()}`);
+    const settled = (copies) => until(() => !waits(Lab).length && notes("Spare").length && copies.every(name => isDeepStrictEqual(savedRows(root(boxes[name]), "copy"), savedRows(root(Spare)))),
+      () => `The computers don't have the same: ${JSON.stringify([notes("Spare"), ...copies.map(name => notes(name, "copy")), waits(Lab)])}\n${logs()}`, 90000, 100);
+    await settled(["Lab"]);
+    assert.deepEqual(notes("Spare"), ["Said once"]);
+    // Studio comes back with what it had.
+    const back = await Studio.start().ready();
+    await settled(["Lab", "Studio"]);
+    assert.deepEqual([notes("Spare"), savedRows(root(Studio)).length], [["Said once"], 0]);
+    const next = await Studio.connect(back)("PATCH", "kuvo/work-queue/items/1", { operation: "op-after", status: "done" }, app);
+    assert.equal(next.status, 200, next.text);
+    await settled(["Lab", "Studio"]);
+    assert.equal(savedRows(root(Spare))[0].json.status, "done");
+  });
+}

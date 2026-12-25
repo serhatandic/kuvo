@@ -98,7 +98,7 @@ async fn an_open_list_is_built_once_for_a_change_and_only_what_it_sends() {
         }
         let (_queue, routes, _kept) = served(folder.path()).await;
         let routes = routes.build(LineTiming::default());
-        let mark = |seq| copies::Mark { setup: "set_test".into(), main: "main".into(), term: 1, seq };
+        let mark = |seq| copies::Mark { setup: "set_test".into(), main: "main".into(), term: 1, seq, check: String::new() };
         let copied = |rows: Vec<Value>| rows.into_iter().map(|item| copies::Row::new("usr_you", item)).collect();
         if member {
             // (This computer is the main of its own setup, which puts a copy away as it takes over:

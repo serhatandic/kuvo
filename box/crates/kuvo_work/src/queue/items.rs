@@ -198,7 +198,7 @@ pub(super) fn register(
             let created = here
                 .create(&call.request.headers, body, local_work_queue_app(&call.request.caller))
                 .await?;
-            here.copies.confirm().await;
+            here.confirm(call.extension::<tools::Once>()).await;
             typed(created)
         }
     });
@@ -229,7 +229,7 @@ pub(super) fn register(
             }
             here.summary_refusal(&name).await?;
             let answer = here.change(name, Removal::Delete, call.extension::<tools::Once>().cloned()).await?;
-            here.copies.confirm().await;
+            here.confirm(call.extension::<tools::Once>()).await;
             typed(answer)
         }
     });
@@ -246,7 +246,7 @@ pub(super) fn register(
             }
             here.summary_refusal(&name).await?;
             let answer = here.change(name, Removal::Restore, call.extension::<tools::Once>().cloned()).await?;
-            here.copies.confirm().await;
+            here.confirm(call.extension::<tools::Once>()).await;
             typed(answer)
         }
     });
@@ -586,6 +586,14 @@ impl Writer {
         Ok(next)
     }
 
+    /// Waits until another computer holds a change made here. One that another computer asked for is
+    /// held by that one, with its answer (`Copies::reply`).
+    async fn confirm(&self, once: Option<&tools::Once>) {
+        if !matches!(once, Some(tools::Once::Sent(_))) {
+            self.copies.confirm().await;
+        }
+    }
+
     async fn received(
         &self,
         relay: &RelayHandle,
@@ -641,28 +649,24 @@ impl Writer {
         }
         if queue.get("scopedAct").is_none()
             && self.forward.admits(*key)
-            && let Some(act) = queue.get("act").and_then(Act::parse)
+            && let Some(act) = Act::from_mail(envelope)
         {
             if act.area.as_deref() == Some(MAIN_AREA) {
-                // (Made off the exchange: the main's answer waits for another computer to hold the
-                // change, which this loop takes in. A resend while it's being made is left
+                // (Made off the exchange, which goes on meanwhile. A resend while it's being made is left
                 // unanswered: the sender waits for the first's answer.)
                 let running = format!("{by} {}", act.id);
                 if !self.main_acts.lock().unwrap_or_else(|error| error.into_inner()).insert(running.clone()) {
                     return Ok(());
                 }
-                let (writer, relay, peer, by) = (self.clone(), relay.clone(), peer.clone(), by.clone());
+                let (writer, peer, by) = (self.clone(), peer.clone(), by.clone());
+                let answering = self.copies.answering(*key);
                 tokio::spawn(async move {
                     let id = act.id.clone();
                     let answer = writer.respond_to_act(&by, act, now, None).await.unwrap_or_else(|error| {
                         eprintln!("Work Queue write from another computer: {error}");
                         super::acts::records::Reply { status: 503, value: json!({"message":"The main computer couldn't save that. Try again in a moment."}) }
                     });
-                    if let Some(mails) = kuvo_peers::work_queue_mails(json!({"acted":{"id":id,"status":answer.status,"value":answer.value}}), now) {
-                        for mail in mails {
-                            let _ = relay.sender.mail(peer.clone(), mail).await;
-                        }
-                    }
+                    writer.copies.reply(answering, peer, json!({"id":id,"status":answer.status,"value":answer.value})).await;
                     writer.main_acts.lock().unwrap_or_else(|error| error.into_inner()).remove(&running);
                 });
                 return Ok(());
@@ -1306,7 +1310,7 @@ fn beside_the_queue(mail: &Value) -> bool {
     if queue.as_object().is_none_or(|asked| asked.len() != 1) {
         return false;
     }
-    let act = queue.get("act").and_then(Act::parse).or_else(|| queue.get("scopedAct").and_then(Given::read).map(|given| given.act));
+    let act = Act::from_mail(mail).or_else(|| queue.get("scopedAct").and_then(Given::read).map(|given| given.act));
     act.is_some_and(|act| act.kept() == Kept::Files)
 }
 

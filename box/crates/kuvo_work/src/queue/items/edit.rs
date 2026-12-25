@@ -1,7 +1,8 @@
 use super::*;
 use super::tools::Once;
 use crate::queue::{github::Seen, mentions::Index};
-use kuvo_protocol::routes::patch_kuvo_work_queue_items_item as patch;
+use kuvo_peers::copies::patch;
+use kuvo_protocol::routes::patch_kuvo_work_queue_items_item as edited;
 
 pub(super) fn can_prepare(fields: &Value, staged: &Staged) -> bool {
     staged.is_empty() && ["before", "after", "remove", "assignee", "labels", "_kuvoLifecycle"]
@@ -11,7 +12,7 @@ pub(super) fn can_prepare(fields: &Value, staged: &Staged) -> bool {
 impl Writer {
     pub(super) fn register_edits(&self, registry: &mut Registry) {
         let writer = self.clone();
-        registry.register::<patch::Spec, _, _>(Access::Any, move |call| {
+        registry.register::<edited::Spec, _, _>(Access::Any, move |call| {
             let writer = writer.clone();
             let reference = super::super::routes::decode(call.param("item"));
             async move {
@@ -41,7 +42,7 @@ impl Writer {
                 writer.summary_refusal(&reference).await?;
                 let local = local_work_queue_app(&call.request.caller);
                 let answer = writer.edit(reference, fields, local, call.extension::<Once>().cloned()).await?;
-                writer.copies.confirm().await;
+                writer.confirm(call.extension::<Once>()).await;
                 typed(answer)
             }
         });
@@ -462,6 +463,15 @@ impl Writer {
             row.as_object_mut()
                 .expect("queue item")
                 .remove("mentionLinks");
+        }
+        // (One that changes nothing is no change: the item stays as it was, also when it was changed
+        // last and by whom.)
+        let saved = Value::Object((*item.saved).clone());
+        let stamp = std::mem::replace(&mut row["updated"], saved["updated"].clone());
+        if patch::between(&saved, &row).is_none() {
+            row = saved;
+        } else {
+            row["updated"] = stamp;
         }
         let parsed = Item::read(destination, &row).expect("changed queue item");
         let mut answer = view::mutation(&parsed, people);

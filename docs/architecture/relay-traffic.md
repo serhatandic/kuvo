@@ -114,6 +114,14 @@ An app open here or there changes none of this, nor does an agent at work that n
 - **What changes together goes together.** A turn that begins changes its session, its bot, what's
   at work and the announcement one after another. They wait a quarter of a second for each other and
   go as one message (`publish.rs`, `GATHERS`). A group chat's changes wait the same way (`news.rs`).
+- **The Work Queue goes as what changed, once.** The main sends each change as the parts of the item
+  that changed (`patch.rs`, `steps.rs`), and only to computers that are there. Its size is that
+  change's own, whatever the item's history and however long the queue, and a save that changes nothing
+  says nothing. Each change ends in a check of eight bytes made of the one before it: two computers
+  with the same check have the same queue, so that check is all that's compared, in `activity` and
+  after a reconnect. A computer that was away gets what it lacks out of the last 2,000 changes (4 MB)
+  kept, and only behind those the whole queue in pages. `work-queue-traffic.test.mjs` holds these rules.
+- **Mail about the Work Queue is packed** where that's shorter (`line.mail-packed`, `kuvo_wire::mail`).
 - **Usage on demand.** It goes while somebody looks, and once a day (`usage-readings.md`).
 - **One message keeps all that's followed on a computer**, every 30 seconds, and an agent's words go
   at most twice a second (`session_follow.rs`).

@@ -50,9 +50,9 @@ impl Writer {
                 })
                 .await
                 .map_err(internal)??;
-                let once = call.extension::<super::tools::Once>().cloned();
-                let answer = writer.import(owner, parsed, json!({"user":true}), once).await?;
-                writer.copies.confirm().await;
+                let once = call.extension::<super::tools::Once>();
+                let answer = writer.import(owner, parsed, json!({"user":true}), once.cloned()).await?;
+                writer.confirm(once).await;
                 typed(answer)
             }
         });

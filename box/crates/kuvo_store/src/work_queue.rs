@@ -26,6 +26,13 @@ pub const OWN: &str = "own";
 /// The copy of the main computer's items.
 pub const COPY: &str = "copy";
 
+/// How many of the main's last changes are kept, and how much of them at most: a computer that lacks
+/// more than that gets the whole list.
+const STEPS_KEPT: i64 = 2_000;
+const STEP_BYTES: i64 = 4_000_000;
+/// How many go in before those too many are taken out.
+const STEPS_TRIMMED: i64 = 32;
+
 const STEPS: &[fn(&Connection) -> rusqlite::Result<()>] = &[|db| {
     db.execute_batch(
         "CREATE TABLE item (
@@ -42,6 +49,8 @@ const STEPS: &[fn(&Connection) -> rusqlite::Result<()>] = &[|db| {
          CREATE TABLE made (
             id TEXT PRIMARY KEY, item TEXT NOT NULL, answer TEXT, at INTEGER NOT NULL) WITHOUT ROWID;
          CREATE INDEX made_at ON made (at);
+         CREATE TABLE step (n INTEGER PRIMARY KEY, mark TEXT NOT NULL, json TEXT);
+         CREATE INDEX step_mark ON step (mark);
          CREATE TABLE fence (
             kind TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL,
             PRIMARY KEY (kind, id)) WITHOUT ROWID;
@@ -68,7 +77,7 @@ pub mod state {
     pub const NUMBERS: &str = "numbers";
     /// How far this computer's copy goes, and of whose list.
     pub const COPY: &str = "copy";
-    /// How far the main counted its own changes, and which computers follow that count.
+    /// How far the main counted its own changes.
     pub const MAIN: &str = "main";
     /// This computer's own items went to the main.
     pub const MOVED: &str = "moved";
@@ -267,6 +276,36 @@ impl Tables<'_> {
     pub fn remove_made_before(&self, at: i64) -> Result<(), sqlite::Error> {
         self.0.prepare_cached("DELETE FROM made WHERE at < ?1")?.execute([at])?;
         Ok(())
+    }
+
+    /// Keeps a change of the list, which brought it from `before` to `mark`. Where the last one kept
+    /// didn't bring it to `before`, those kept lead nowhere: they go.
+    pub fn put_step(&self, before: &str, mark: &str, json: &Value) -> Result<(), sqlite::Error> {
+        let last: Option<String> = self.0.prepare_cached("SELECT mark FROM step ORDER BY n DESC LIMIT 1")?.query_row([], |row| row.get(0)).optional()?;
+        let mut put = self.0.prepare_cached("INSERT INTO step (mark, json) VALUES (?1, ?2)")?;
+        if last.as_deref() != Some(before) {
+            self.0.prepare_cached("DELETE FROM step")?.execute([])?;
+            put.execute(params![before, None::<String>])?;
+        }
+        let n = put.insert(params![mark, text(json)?])?;
+        if n % STEPS_TRIMMED == 0 {
+            // (The oldest one left is where a computer can go on from: its own change isn't needed.)
+            self.0.prepare_cached(
+                "DELETE FROM step WHERE n < (SELECT min(n) FROM (
+                    SELECT n, row_number() OVER newest AS kept, sum(length(json)) OVER newest AS bytes FROM step WINDOW newest AS (ORDER BY n DESC)
+                 ) WHERE kept = 1 OR (kept <= ?1 AND coalesce(bytes, 0) <= ?2))",
+            )?.execute([STEPS_KEPT, STEP_BYTES])?;
+        }
+        Ok(())
+    }
+
+    /// The changes since the list was at `mark`, oldest first. None: that's not known here.
+    pub fn steps_since(&self, mark: &str) -> Result<Option<Vec<Value>>, sqlite::Error> {
+        let Some(n) = self.0.prepare_cached("SELECT n FROM step WHERE mark = ?1 ORDER BY n DESC LIMIT 1")?
+            .query_row([mark], |row| row.get::<_, i64>(0)).optional()? else { return Ok(None) };
+        let mut query = self.0.prepare_cached("SELECT json FROM step WHERE n > ?1 ORDER BY n")?;
+        let steps = query.query_map([n], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+        steps.iter().map(|json| parsed(json, "change")).collect::<Result<_, _>>().map(Some)
     }
 
     pub fn fence(&self, kind: Fence, id: &str) -> Result<Option<Value>, sqlite::Error> {
@@ -477,6 +516,30 @@ mod tests {
         let kept = |id: &str| database.read(|tables| tables.receipt("tool", id)).unwrap();
         assert_eq!(kept("old"), Some(Receipt { digest: "same".into(), answer: None, at: Some(10) }));
         assert_eq!(kept("new"), Some(receipt(30)));
+    }
+
+    /// Each change is kept with where the list was after it, so a computer gets exactly those it
+    /// lacks. What's kept has an end, and starts again where the list came to be in another way.
+    #[test]
+    fn the_changes_since_a_place_are_all_there_or_none_are() {
+        let home = tempfile::tempdir().unwrap();
+        let database = Database::at(home.path().join("queue.db"));
+        let since = |mark: &str| database.read(|tables| tables.steps_since(mark)).unwrap()
+            .map(|steps| steps.iter().map(|step| step["n"].as_i64().unwrap()).collect::<Vec<_>>());
+        let put = |before: i64, n: i64, long: usize| database.write(|tables| {
+            tables.put_step(&before.to_string(), &n.to_string(), &json!({"n":n,"text":"a".repeat(long)}))
+        }).unwrap();
+        assert_eq!(since("0"), None);
+        (1..=3).for_each(|n| put(n - 1, n, 1));
+        assert_eq!((since("0"), since("2"), since("3")), (Some(vec![1, 2, 3]), Some(vec![3]), Some(vec![])));
+        put(9, 10, 1);
+        assert_eq!((since("3"), since("9"), since("10")), (None, Some(vec![10]), Some(vec![])), "the whole list came in between");
+        (11..=2_400).for_each(|n| put(n - 1, n, 1));
+        assert_eq!(since("9"), None, "too long ago");
+        assert_eq!(since("500").unwrap().len(), 1_900);
+        (2_401..=2_440).for_each(|n| put(n - 1, n, 500_000));
+        assert_eq!(since("2400"), None, "too much");
+        assert_eq!(since("2436").unwrap().len(), 4);
     }
 
     #[test]
