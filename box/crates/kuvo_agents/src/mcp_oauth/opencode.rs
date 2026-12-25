@@ -1,10 +1,11 @@
 //! Sign-ins OpenCode made before the box signed in to MCP servers itself, read from its database
-//! (read only; OpenCode isn't started): taken once, so nobody signs in again. Its credential's
+//! (read only; OpenCode isn't started): taken once, all of them, so nobody signs in again. Its credential's
 //! value: `{type: "oauth", access, refresh, expires (ms, 0 for none), metadata: {serverUrl, scope,
 //! client: {client_id, client_secret}}}`.
 
 use serde_json::Value;
 use std::{
+    io,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -19,22 +20,36 @@ pub fn database(home: &Path) -> PathBuf {
         .join("opencode.db")
 }
 
-/// The active sign-in OpenCode keeps for `integration`, as the box keeps one, made at
-/// `from_open_code` (when OpenCode last made or renewed it).
-pub fn sign_in(home: &Path, integration: &str, server: &str) -> Option<Grant> {
-    let database = database(home);
-    if !database.is_file() {
-        return None;
+/// Every active MCP sign-in in `database`, by its integration, as the box keeps one, made at
+/// `from_open_code` (when OpenCode last made or renewed it). None without that database.
+pub fn sign_ins(database: &Path) -> io::Result<Vec<(String, Grant)>> {
+    if !database.try_exists()? {
+        return Ok(Vec::new());
     }
-    let connection = kuvo_store::sqlite::open_index(&database, Duration::from_secs(2)).ok()?;
-    let (value, updated): (String, i64) = connection
-        .query_row(
-            "SELECT value, time_updated FROM credential WHERE integration_id = ?1 AND active = 1 ORDER BY time_updated DESC LIMIT 1",
-            [integration],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .ok()?;
-    let value: Value = serde_json::from_str(&value).ok()?;
+    let connection = kuvo_store::sqlite::open_index(database, Duration::from_secs(2)).map_err(io::Error::other)?;
+    let has: bool = connection
+        .query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='credential')", [], |row| row.get(0))
+        .map_err(io::Error::other)?;
+    if !has {
+        return Ok(Vec::new());
+    }
+    let mut query = connection
+        .prepare("SELECT integration_id, value, time_updated FROM credential WHERE integration_id LIKE 'mcp~_%' ESCAPE '~' AND active = 1 ORDER BY time_updated")
+        .map_err(io::Error::other)?;
+    let rows = query
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)))
+        .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+        .map_err(io::Error::other)?;
+    Ok(rows.into_iter().filter_map(|(integration, value, updated)| Some((integration, grant(&value, updated)?))).collect())
+}
+
+/// Whether a sign-in OpenCode kept is one the box can take over.
+pub(crate) fn is_oauth(value: &str) -> bool {
+    grant(value, 0).is_some()
+}
+
+fn grant(value: &str, updated: i64) -> Option<Grant> {
+    let value: Value = serde_json::from_str(value).ok()?;
     if value["type"] != "oauth" {
         return None;
     }
@@ -43,7 +58,7 @@ pub fn sign_in(home: &Path, integration: &str, server: &str) -> Option<Grant> {
     let updated = updated.max(0) as u64;
     let client = &value["metadata"]["client"];
     Some(Grant {
-        server: text(&value["metadata"]["serverUrl"]).unwrap_or_else(|| server.to_owned()),
+        server: text(&value["metadata"]["serverUrl"]).unwrap_or_default(),
         access,
         refresh: text(&value["refresh"]),
         expires: value["expires"].as_f64().filter(|at| *at > 0.0).map(|at| at as u64),
@@ -54,28 +69,4 @@ pub fn sign_in(home: &Path, integration: &str, server: &str) -> Option<Grant> {
         signed_at: updated,
         from_open_code: Some(updated),
     })
-}
-
-/// A migration must not mistake a failed read of the agent's credential database
-/// for an absent credential. No tokens are loaded for this presence check.
-pub(super) fn may_have_active_sign_in(home: &Path, integration: &str) -> bool {
-    let database = database(home);
-    match database.try_exists() {
-        Ok(false) => return false,
-        Err(_) => return true,
-        Ok(true) => {}
-    }
-    let Ok(connection) = kuvo_store::sqlite::open_index(&database, Duration::from_secs(2)) else { return true };
-    let has_table = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='credential')",
-        [], |row| row.get::<_, bool>(0)
-    );
-    match has_table {
-        Ok(false) => false,
-        Ok(true) => connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM credential WHERE integration_id=?1 AND active=1)",
-            [integration], |row| row.get::<_, bool>(0)
-        ).unwrap_or(true),
-        Err(_) => true,
-    }
 }

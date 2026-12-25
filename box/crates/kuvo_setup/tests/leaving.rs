@@ -122,6 +122,11 @@ fn a_test_removal_refuses_the_real_home_folder() {
 fn keep_data_signs_out_and_keeps_the_folder_for_a_reinstall() {
     let scratch = Scratch::new();
     let home = scratch.home();
+    let databases = ["data/opencode/opencode.db", "data/opencode-migration/private.db", "data/opencode-migration/kept.db"].map(|file| home.join(file));
+    fs::create_dir_all(home.join("data/opencode-migration")).unwrap();
+    for database in &databases {
+        rusqlite::Connection::open(database).unwrap().execute_batch("CREATE TABLE credential(value TEXT); INSERT INTO credential VALUES('made up')").unwrap();
+    }
     let startup = std::cell::Cell::new(false);
     let report = leaving::finish(&scratch.places(Platform::Mac), Choice::Keep, None, &mut startup_noted(&startup)).unwrap();
 
@@ -142,6 +147,10 @@ fn keep_data_signs_out_and_keeps_the_folder_for_a_reinstall() {
         "integrations",
     ] {
         assert!(!home.join(gone).exists(), "{gone} is signed out");
+    }
+    for database in &databases {
+        let left: i64 = rusqlite::Connection::open(database).unwrap().query_row("SELECT count(*) FROM credential", [], |row| row.get(0)).unwrap();
+        assert_eq!(left, 0, "{}", database.display());
     }
     // Outside it: the Keychain's item for the Claude Code account Kuvo added (named after its
     // folder in Kuvo's), never the one Claude Code shares with the terminal; no agent's sign-out

@@ -74,6 +74,12 @@ fn clear_in(files: &Files, mac_helper: bool) -> io::Result<()> {
             clear_engine(&entry.path())?;
         }
     }
+    // (OpenCode's old databases, and what's kept of them, have sign-ins too.)
+    for entry in entries(&root, &root.join("data/opencode-migration"))? {
+        if entry.file_type()?.is_file() && entry.path().extension().is_some_and(|kind| kind == "db") {
+            clear_engine(&entry.path())?;
+        }
+    }
     let agents = root.join("agents");
     for each in kuvo_store::secret_places::AGENTS_WITH_SIGN_INS.iter().copied() {
         let folder = agents.join(each);

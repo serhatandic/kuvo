@@ -1,15 +1,16 @@
 //! Your sign-ins to MCP servers on the web, made and kept by the box itself: discovery, a client
 //! registered, PKCE in your browser, the code exchanged and the tokens refreshed here (`oauth`),
 //! kept in the box's store (`store`). The tools relay adds a valid token to each agent's calls, so
-//! no agent signs in on its own, and OpenCode isn't started for any of it. A sign-in OpenCode made
-//! before is taken from its database the first time it's needed (`opencode`), or again where
-//! OpenCode made a newer one since.
+//! no agent signs in on its own, and OpenCode isn't started for any of it. The sign-ins OpenCode
+//! made before are all taken from Kuvo's old database of it as the first is needed after a start
+//! (`opencode`), and once more before that database goes (`opencode::old_store`).
 //!
 //! A sign-in is named for its server's name and address (`sign_ins::integration_id`), as
 //! OpenCode named it, so one set up again at another address is another.
 
 mod oauth;
 mod opencode;
+pub(crate) use opencode::is_oauth;
 pub mod store;
 
 pub use oauth::{Discovered, OAuthError, Tokens, random, CLIENT_NAME, registration_body};
@@ -154,6 +155,8 @@ pub struct McpSignIns {
     /// each last couldn't be refreshed.
     turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     failed: Mutex<HashMap<String, Instant>>,
+    /// Whether OpenCode's old sign-ins were taken in since this started.
+    taken: Mutex<bool>,
 }
 
 impl McpSignIns {
@@ -172,32 +175,55 @@ impl McpSignIns {
     }
 
     pub fn with_store(home: &Path, store: Arc<dyn SignInStore>) -> Arc<Self> {
-        Arc::new(Self { home: home.to_owned(), store, turns: Mutex::default(), failed: Mutex::default() })
+        Arc::new(Self { home: home.to_owned(), store, turns: Mutex::default(), failed: Mutex::default(), taken: Mutex::default() })
     }
 
     fn turn(&self, integration: &str) -> Arc<tokio::sync::Mutex<()>> {
         self.turns.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).entry(integration.to_owned()).or_default().clone()
     }
 
-    /// The sign-in kept for `integration`: OpenCode's where it made a newer one (or the box has
-    /// none), taken into the box's store.
+    /// COMPAT(2027-03-11): Takes every MCP sign-in in OpenCode's old `database` that's newer than the
+    /// box's own (or that it has none for) into the box's store.
+    /// Goes when no supported upgrade comes from a release whose OpenCode signed in for it.
+    pub(crate) fn take_from(&self, database: &Path) -> std::io::Result<()> {
+        for (integration, theirs) in opencode::sign_ins(database)? {
+            if !self.keeps(&integration, i64::try_from(theirs.signed_at).ok()) {
+                self.store.put(&integration, &theirs)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the box's store has `integration`'s sign-in as it was at `updated` (ms) or later. (One
+    /// you ended counts: it's not to come back.)
+    pub(crate) fn keeps(&self, integration: &str, updated: Option<i64>) -> bool {
+        let updated = updated.and_then(|at| u64::try_from(at).ok()).unwrap_or(0);
+        self.store.get(integration).ok().flatten().is_some_and(|ours| ours.signed_at.max(ours.from_open_code.unwrap_or(0)) >= updated)
+    }
+
+    /// Whether OpenCode's old sign-ins are in the box's store: taken once, as they're first needed.
+    fn taken(&self) -> bool {
+        let mut taken = self.taken.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !*taken {
+            match self.take_from(&opencode::database(&self.home)) {
+                Ok(()) => *taken = true,
+                Err(error) => eprintln!("Kuvo couldn't take over OpenCode's MCP sign-ins: {error}"),
+            }
+        }
+        *taken
+    }
+
+    /// The sign-in kept for `integration`.
     pub fn grant(&self, integration: &str, server: &str) -> Option<Grant> {
-        let kept = match self.store.get(integration) {
+        self.taken();
+        match self.store.get(integration) {
+            // (An old one may not say whose it is.)
+            Ok(Some(kept)) if kept.server.is_empty() => Some(Grant { server: server.to_owned(), ..kept }),
             Ok(kept) => kept,
             Err(error) => {
                 eprintln!("Kuvo couldn't read its MCP sign-ins: {error}");
-                return None;
+                None
             }
-        };
-        let newer = opencode::sign_in(&self.home, integration, server).filter(|theirs| kept.as_ref().is_none_or(|ours| theirs.signed_at > ours.signed_at.max(ours.from_open_code.unwrap_or(0))));
-        match newer {
-            Some(theirs) => {
-                if let Err(error) = self.store.put(integration, &theirs) {
-                    eprintln!("Kuvo couldn't keep an MCP sign-in: {error}");
-                }
-                Some(theirs)
-            }
-            None => kept,
         }
     }
 
@@ -205,11 +231,7 @@ impl McpSignIns {
     /// Unknown or unreadable credentials count as present: never retire them
     /// automatically in favor of a new shared app.
     pub fn may_have_sign_in(&self, integration: &str) -> bool {
-        match self.store.get(integration) {
-            Ok(grant) => grant.is_some_and(|g| g.usable() || g.refresh.is_some())
-                || opencode::may_have_active_sign_in(&self.home, integration),
-            Err(_) => true,
-        }
+        !self.taken() || self.store.get(integration).map_or(true, |grant| grant.is_some_and(|g| g.usable() || g.refresh.is_some()))
     }
 
     /// When you last signed in to `integration` (or it was refreshed), where it's signed in.
@@ -370,8 +392,8 @@ impl McpSignIns {
     pub async fn forget(self: &Arc<Self>, integration: &str, server: &str) {
         let turn = self.turn(integration);
         let _turn = turn.lock().await;
-        let (this, name, at) = (self.clone(), integration.to_owned(), server.to_owned());
-        let had = tokio::task::spawn_blocking(move || this.store.get(&name).ok().flatten().is_some() || opencode::sign_in(&this.home, &name, &at).is_some()).await.unwrap_or(true);
+        let (this, name) = (self.clone(), integration.to_owned());
+        let had = tokio::task::spawn_blocking(move || !this.taken() || this.store.get(&name).ok().flatten().is_some()).await.unwrap_or(true);
         let gone = had.then(|| Grant { server: server.to_owned(), signed_at: now_ms(), ..Grant::default() });
         if let Err(error) = self.write(integration, gone).await {
             eprintln!("Kuvo couldn't forget an MCP sign-in: {error}");

@@ -127,7 +127,13 @@ background command's prefix from its `agents` flag. The app never calls `kuvo/en
   handled by its adapter. Accounts asks the local OpenCode server for its providers. Disconnect
   removes a provider’s credentials through that server and checks the result. OpenCode imports
   its older `auth.json` only once, so Disconnect also removes that provider’s saved sign-in
-  from the native file. It leaves the private migration source alone. The model
+  from the native file. It leaves the private migration source alone, until that goes
+  (`opencode/old_store.rs`): once the move is complete, no update is on trial and no old program
+  runs, the old database and the move's two copies are compared with the native one, conversation by
+  conversation and message by message, and removed. What the native one lacks (a conversation that
+  differs, saved permissions, sign-ins the move left behind) is first written to one small private
+  file, `data/opencode-migration/kept.db`, and read back. Nothing reads that file. The native
+  database is only ever read there. The model
   list stays `kuvo/models/offered`, merged from each agent's catalog (`AgentModelSource`,
   `kuvo_engine/src/agent_models.rs`). OpenCode's catalog is a cache the adapter writes whenever
   OpenCode runs, from `session/new`'s model choices and after a sign-in. On a computer where it
@@ -137,8 +143,8 @@ background command's prefix from its `agents` flag. The app never calls `kuvo/en
   OAuth for a remote MCP server is the box's own (`kuvo_agents::mcp_oauth`): discovery, client
   registration, PKCE, the code exchange and refresh, with the tokens in `keys/mcp-oauth.json`
   (0600, behind a store interface the vault can take over). The tools relay adds them to every
-  agent's calls, OpenCode's too. A sign-in OpenCode made earlier is taken from its database the
-  first time it's needed, or again where OpenCode made a newer one. A client set up in the settings
+  agent's calls, OpenCode's too. The sign-ins OpenCode made earlier are taken from Kuvo's old
+  database of it as the first is needed after a start, and once more before that database goes. A client set up in the settings
   file returns to OpenCode's address (`127.0.0.1:19876/mcp/oauth/callback`), which such clients
   were registered with.
 - **Bun.** Grok Build downloads its own small pinned Bun on first set-up or use (SHA-256 checked,
