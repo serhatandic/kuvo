@@ -9,7 +9,7 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http::{HeaderMap, Method};
 use kuvo_server::{DispatchRequest, LocalOrigin, Transport};
-use kuvo_store::message_files::{inline_at, inline_bytes};
+use kuvo_store::{kuvo_updates::on_trial, message_files::{inline_at, inline_bytes}};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::fs;
@@ -39,6 +39,8 @@ impl Attachments {
         aside: bool,
     ) -> Self {
         let mut kept = Self::default();
+        // (An update on trial can go back to a version that reads the bytes only in the message.)
+        let aside = aside && !on_trial(&engine.home);
         let mut input = None;
         let mut folder = engine.home.join("attachments");
         if session_folder(session) {
@@ -85,6 +87,7 @@ impl Attachments {
     /// too, together within what one message may hold. Each one's path is said.
     pub async fn here(engine: &Engine, session: &str, paths: Vec<PathBuf>) -> Self {
         let mut kept = Self::default();
+        let aside = !on_trial(&engine.home);
         let mut input = None;
         let mut room = MODEL_BYTES as u64;
         for path in paths {
@@ -100,7 +103,8 @@ impl Attachments {
                 if accepts_input(input.as_ref().and_then(Option::as_deref), "image") {
                     room -= bytes.len() as u64;
                     let name = path.file_name().map(|name| name.to_string_lossy());
-                    kept.files.push(inline_at(&path, mime, name.as_deref()).unwrap_or_else(|| serde_json::json!({
+                    let light = Some(&path).filter(|_| aside).and_then(|path| inline_at(path, mime, name.as_deref()));
+                    kept.files.push(light.unwrap_or_else(|| serde_json::json!({
                         "uri": format!("data:{mime};base64,{}", STANDARD.encode(bytes)),
                         "name": name,
                     })));
@@ -282,6 +286,9 @@ pub(crate) async fn raw(engine: &Engine, request: &DispatchRequest) -> Option<Ve
 /// `files` that wait here from now on, the bytes of those carried inline kept in the conversation's
 /// folder. One that can't be kept there stays as it is.
 pub(crate) async fn aside(engine: &Engine, session: &str, mut files: Vec<Value>) -> Vec<Value> {
+    if on_trial(&engine.home) {
+        return files;
+    }
     let folder = engine.home.join("attachments").join(session);
     for file in &mut files {
         let Some((mime, bytes)) = inline(file) else { continue };
