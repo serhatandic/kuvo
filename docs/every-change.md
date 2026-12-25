@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- If you put your main computer back from a backup, what you changed since then stays: passwords, logins you removed, who may use one, pauses and your setup’s settings. Your other computers give it all back. Before, the older ones could come back on every computer.
+- A password you changed while your main computer was away is no longer lost where the next main computer had an older Vault.
 - The Vault holds tens of thousands of logins, and all your computers have them. Each login is saved by itself, so bringing over a whole password manager takes seconds, not minutes, and adding or changing one stays quick.
 - You can bring over a password manager’s export also where you have several computers and the Vault is still empty.
 - A login you add while your main computer can’t take it, like in the middle of an update, stays on that computer and goes to the others as soon as it can. If another login has its name by then, it gets the computer’s name behind it.

@@ -472,6 +472,14 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   and references the pages of earlier operation outcomes. New kinds must keep a positive,
   increasing `sequence` and a `value` on each entry. Outcomes keep their unique operation ID,
   `kind`, `epoch`, `sequence`, `baseRevision` (sequence minus one), `proposal` and `status`.
+- **A main put back to an earlier day** (from a backup, in the same epoch) signs values from before those
+  its members have. A member takes none of them: where one is older than its own, differs under the same
+  `sequence`, or went another way since (the main's `outcomes` name another operation for the sequence it
+  has), it gives the main its last `setup-shared` document back, which the main itself signed. The main
+  checks that, takes each value that's further on than its own, signs its own above those that aren't, and
+  its Vault list as a branch. Nothing goes while no main is behind. A main on an older version does
+  nothing with it: the member asks five times at most, further and further apart. The Marketplace's list
+  isn't in it.
 - **Reading newer kinds.** Checkpoints, `setup-shared` replicas and the saved link keep the
   full JSON of unfamiliar entries and outcomes, even if fields are missing or have changed
   shape. An unknown status also makes an outcome opaque, even for a known kind. Its ID
