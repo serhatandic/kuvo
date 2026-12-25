@@ -218,6 +218,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             "GET kuvo/sessions/list"
             | "GET kuvo/sessions/list/events"
             | "GET kuvo/setup/sessions/list/events" => {
+                // Its own ID, that stays when its folder moves: missing from a computer that doesn't
+                // give projects one yet, and for a folder that isn't listed as a project.
+                add(answer, &["projects", "*"], "id", r#""string""#)?;
                 add(answer, &["projects", "*"], "folders", r#"{"list":"string"}"#)?;
                 // At work by the box's one rule (#5606, #5751), said on every row.
                 add(answer, &["sessions", "*"], "atWork", r#""bool""#)?;
@@ -240,6 +243,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 add(answer, &["projects", "*"], "displayName", r#""string""#)?;
             }
             "GET kuvo/setup/sessions/events" => {
+                add(answer, &["projects", "*", "facts"], "id", r#""string""#)?;
                 add(answer, &["projects", "*", "facts"], "folders", r#"{"list":"string"}"#)?;
                 add(answer, &["sessions", "*", "facts"], "atWork", r#""bool""#)?;
                 add(answer, &["projects", "*", "facts"], "displayName", r#""string""#)?;

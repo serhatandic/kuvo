@@ -8,11 +8,16 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - What waits in a conversation that was stopped goes in the order it came once it goes on, and what you or an agent queue after that goes behind it. One message its agent may already have no longer keeps all the others waiting. An agent that resumes a session is told whether its first message went, or what it still waits for.
+- The files and changes of a session on a Windows computer open from your other computers too. And on Windows and Mac, a folder written with other capital letters, like `C:\App` and `C:\app`, no longer becomes a second project.
+- Find in a conversation answers at once, however long the conversation is and whichever computer it’s on. It covers everything back to the very first message, starts at the newest match and says exactly how many there are. **Esc** takes you back to where you were reading.
+- Going to an old message, from Find, a link or a search, opens it right away, without reading everything after it first. You can read on from there both ways, and the arrow button takes you to the newest.
+- A very long conversation takes far less memory in the app.
 - Settings are saved together in one place, so a change is kept whole or, if it can't be saved, says so. In the first minutes after this update, a change to Full Access, how sessions start or whether your other computers may start work here asks you to try again a little later: if the update had to be taken back, it would be lost.
 - Deleting a Grok Build conversation or bot deletes everything Grok Build kept of it on that computer too, its subagents’ conversations and long command output included. A Grok Build conversation from before this update goes on with a fresh agent that’s given the conversation so far.
 - Chief stays your main bot whatever you ask of it. What it’s for is Kuvo’s now, and a request can’t replace it: its **Job** page shows it, with what you added under it. A Chief that lost its role to a request has it back.
 - A bot takes what you ask as a task and keeps its job. It adds to its job only what should hold from now on, and asks you on a card before another job takes the place of its own.
 - When a bot or another session puts a session that’s working on another model, it finishes the step it’s at and goes on with the same work there by itself. It used to end its whole turn on the old model first. It waits for its subagents, a question to you and a summary under way. Grok Build can’t be moved in the middle of its work: its next turn is on the new model.
+- Picking another model, effort, account or coding agent for a session or bot that’s working does the same: it takes over right after the current step, and the work goes on by itself. It used to count from your next message.
 - The line about such a switch is short (“Kuvo Foreman switched to Opus 5.6 · Low”) and never runs out of the chat, also in a narrow window.
 - **Unlink + wipe** of a computer without the app finishes on your main computer too when a file there can’t be deleted. It stayed “pending” for good. The rest is erased, and the next Kuvo installed there tries that file again.
 - Group chats from earlier versions are today’s group chats now, with their bots and messages. They rest until you write in them. A planned meeting is in a bot’s schedule from then on.

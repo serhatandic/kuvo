@@ -51,6 +51,8 @@ pub type AgentListingRead<'a> =
 
 pub type AgentCall<'a, T> = Pin<Box<dyn Future<Output = io::Result<T>> + Send + 'a>>;
 pub type MessageVisitor = Box<dyn FnMut(Value) + Send>;
+
+pub use kuvo_store::message_scan::{MessageScan, Scanned};
 /// Told whether conversations go as that's decided (`delete_idle`), before any of them is removed.
 /// Dropped untold, they stay.
 pub type AgentDecided = Box<dyn FnOnce(bool) + Send + Sync>;
@@ -616,17 +618,17 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
-    /// The conversation put on `model` from its next turn, as a client's picker does; `said`, a line
-    /// it shows of who did. False when it isn't here.
-    fn select_model<'a>(&'a self, _id: &'a str, _model: Value, _said: Option<String>) -> AgentCall<'a, bool> {
+    /// The conversation given `model` for its next turn, where it names none yet. False when it
+    /// isn't here.
+    fn select_model<'a>(&'a self, _id: &'a str, _model: Value) -> AgentCall<'a, bool> {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
-    /// The conversation put on `model` by its lead, with `said` as the line it shows of it: a turn
-    /// under way goes on there once the step it's at is done. Whether it's here, and what its turn
-    /// does first (none with no turn under way).
-    fn switch_model<'a>(&'a self, id: &'a str, model: Value, said: String) -> AgentCall<'a, Option<Option<SwitchWaits>>> {
-        Box::pin(async move { Ok(self.select_model(id, model, Some(said)).await?.then_some(Some(SwitchWaits::Turn))) })
+    /// The conversation put on `model`: a turn under way goes on there once the step it's at is
+    /// done. `said`: a line it shows of who did, where it wasn't its person. Whether it's here, and
+    /// what its turn does first (none with no turn under way).
+    fn switch_model<'a>(&'a self, _id: &'a str, _model: Value, _said: Option<String>) -> AgentCall<'a, Option<Option<SwitchWaits>>> {
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
     /// What waits in the conversation's line, as the engine lists its inbox,
@@ -784,6 +786,11 @@ pub trait AgentSessionSource: Send + Sync {
     /// `quiet`: nobody waits for it, so it yields to other work. `None` for one not here.
     fn visit_messages<'a>(&'a self, id: &'a str, _quiet: bool, mut visit: MessageVisitor) -> AgentCall<'a, Option<()>> {
         Box::pin(async move { Ok(self.transcript(id).await?.map(|messages| messages.into_iter().for_each(&mut visit))) })
+    }
+
+    /// Has `scan` read its transcript, as `scanned` says. `None` for one not here.
+    fn scan_messages<'a>(&'a self, _id: &'a str, _scanned: Scanned, _scan: Arc<dyn MessageScan>) -> AgentCall<'a, Option<()>> {
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
     /// The conversations' line and turn events, in the engine's words.

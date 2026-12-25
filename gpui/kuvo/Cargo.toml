@@ -12,6 +12,7 @@ gpui.workspace = true
 gpui_platform.workspace = true
 kuvo_ui.workspace = true
 kuvo_box = { path = "../kuvo_box" }
+kuvo_words = { path = "../../box/crates/kuvo_words" }
 # The app as it's installed on Windows: its links, and the launcher that opens its versions.
 kuvo_installed_app = { path = "../../box/crates/kuvo_installed_app" }
 # The box's route contract, that the stand-in is held to (`stand_in::contract`).

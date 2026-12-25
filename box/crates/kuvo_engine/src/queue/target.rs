@@ -148,7 +148,7 @@ impl Target<'_> {
         if header.as_ref().is_some_and(|header| !named(header))
             && let Some(model) = crate::start_session::starting_model(engine).await
         {
-            self.0.select_model(session, model, None).await.map_err(answered)?;
+            self.0.select_model(session, model).await.map_err(answered)?;
         }
         self.0
             .put_in_line(
