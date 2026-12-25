@@ -571,13 +571,13 @@ mod tests {
         kept.start().unwrap();
         let following = tokio::spawn(follow_others(home.path().to_owned()));
         let mut told = changes(home.path(), &[SETTINGS]);
-        let other = Connection::open(home.path().join(FILE)).unwrap();
-        // (Again and again: when the other one starts to look can't be seen from here.)
+        // (Again and again: when the other one starts to look can't be seen from here. Each time as a command
+        // does it: a Mac tells of what's written once its writer closes the file.)
         let mut nth = 0;
         while tokio::time::timeout(Duration::from_millis(200), told.changed()).await.is_err() {
             nth += 1;
             assert!(nth < 100, "never told");
-            other.execute("INSERT OR REPLACE INTO setting VALUES ('settings', 'model', ?1)", [nth]).unwrap();
+            Connection::open(home.path().join(FILE)).unwrap().execute("INSERT OR REPLACE INTO setting VALUES ('settings', 'model', ?1)", [nth]).unwrap();
         }
         following.abort();
     }
