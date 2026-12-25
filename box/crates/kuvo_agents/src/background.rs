@@ -5,7 +5,7 @@
 //! `run/work/background.json`, which the work routes read.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
@@ -95,6 +95,8 @@ pub struct CommandProcess {
     pub started: Option<u64>,
     /// Its agent tells what the command prints while it runs, so no new output means none.
     pub follows_output: bool,
+    /// Its agent never started it, and asks nothing about it.
+    pub unstarted: bool,
 }
 
 /// A subagent or task at work, since when (ms).
@@ -149,6 +151,8 @@ struct State {
     /// Each session's tasks, by the agent thread that keeps them.
     tasks: HashMap<String, SessionTasks>,
     children: HashMap<String, ChildWork>,
+    /// Each session's steps whose command its agent never started.
+    unstarted: HashMap<String, HashSet<String>>,
 }
 
 /// Finished tasks whose results still need delivery keep their holder and conversation
@@ -348,6 +352,21 @@ impl Background {
     pub async fn printed(&self, id: &str) -> Option<Printed> {
         let source = self.read(|state| state.commands.get(id).map(|kept| kept.source.clone()))?;
         Some(source.output().await)
+    }
+
+    /// The steps of `session` whose command its agent never started, with nothing asked about
+    /// them, as it last said.
+    pub fn set_unstarted(&self, session: &str, calls: HashSet<String>) {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if calls.is_empty() {
+            state.unstarted.remove(session);
+        } else {
+            state.unstarted.insert(session.to_owned(), calls);
+        }
+    }
+
+    pub(crate) fn is_unstarted(&self, session: &str, call: &str) -> bool {
+        self.read(|state| state.unstarted.get(session).is_some_and(|calls| calls.contains(call)))
     }
 
     /// What its agent says of the command's process.

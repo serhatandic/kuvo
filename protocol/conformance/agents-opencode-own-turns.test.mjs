@@ -13,7 +13,7 @@ import { openCodeEnv, openCodeProgram } from "./opencode-model.mjs";
 const binary = boxBinary();
 const skip = process.platform === "win32" && "The scripted OpenCode stand-in uses a Unix executable shell launcher.";
 
-async function scripted(check, extra = {}, model = {providerID: "opencode-agent", id: "default"}) {
+async function scripted(check, extra = {}, model = {providerID: "opencode-agent", id: "default"}, settings = {}) {
   const root = fs.realpathSync(scratch()), home = path.join(root, "box"), work = path.join(root, "work");
   privateHome(home);
   fs.mkdirSync(work, {recursive: true});
@@ -23,7 +23,7 @@ async function scripted(check, extra = {}, model = {providerID: "opencode-agent"
   const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
   write(openCodeProgram(root, home), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} ${quote(log)} "$@"\n`, {mode: 0o755});
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
-  write(path.join(home, "box/opencode.json"), "{}");
+  write(path.join(home, "box/opencode.json"), JSON.stringify(settings));
   const heard = kind => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)) : [])
     .filter(row => !kind || row.kind === kind);
   const server = () => JSON.parse(fs.readFileSync(path.join(home, "run/agents/opencode/server.json"), "utf8"));
@@ -134,12 +134,10 @@ for (const wake of [true, false]) {
 }
 
 test("OpenCode receives tool decisions and web search consent on their original requests", {skip, timeout: 90000}, async () => {
-  await scripted(async ({call, route, home, session, heard, waits, send, ended, asks, shell}) => {
-    const header = path.join(home, "agents/sessions", session, "session.json");
-    const saved = JSON.parse(fs.readFileSync(header, "utf8"));
-    const actions = ["websearch", "new_tool"];
-    saved.permissions = [...saved.permissions ?? [], ...actions.map(action => ({action, resource: "*", effect: "ask"}))];
-    write(header, JSON.stringify(saved));
+  const actions = ["websearch", "new_tool"];
+  // (In Settings: the box makes a conversation's own rules from those again whenever it starts.)
+  const permissions = actions.map(action => ({action, resource: "*", effect: "ask"}));
+  await scripted(async ({call, route, session, heard, waits, send, ended, asks, shell}) => {
     await send("msg_first");
     let turns = 1;
     await ended(turns);
@@ -174,7 +172,7 @@ test("OpenCode receives tool decisions and web search consent on their original 
       {kind: "form", method: "POST", op: "form/frm_search/reply", body: {answer: {choice: "allow"}}},
       {kind: "form", method: "DELETE", op: "form/frm_other", body: {}},
     ]);
-  });
+  }, {}, undefined, {permissions});
 });
 
 test("an ended command's turn shows with its ask and its tool, and the wake after it goes once", {skip, timeout: 90000}, async () => {
@@ -280,4 +278,94 @@ test("Stop ends an ended command's turn and the next one, until the next wake", 
     assert.ok(JSON.stringify(all).includes("The build passed."));
     assert.equal(stopped(), 2);
   });
+});
+
+// A turn left under way (`.hold`) that leaves a command running, then ends.
+async function leavesACommand({log, heard, waits, send, ended, native, shell, session}) {
+  write(log + ".hold", "");
+  await send("msg_first");
+  await waits(() => heard("prompt").length === 1, "The first message never arrived.");
+  await shell("left", {});
+  await native(`/${session}/fixture-end`, {words: "It runs."});
+  await ended(1);
+}
+
+test("a run whose first step comes late after its command's end stays the only one, and asks", {skip, timeout: 90000}, async () => {
+  await scripted(async context => {
+    const {call, route, heard, waits, ended, asks, shell} = context;
+    await leavesACommand(context);
+    // OpenCode goes on at once, and its model takes a while to begin.
+    await shell("ended", {report: "msg_ended", ask: "per_late", words: "The build passed.", delay: 3000});
+    const [ask] = await waits(async () => {
+      const open = await asks();
+      return open.length && open;
+    }, "Its request never reached the conversation.", 15000);
+    const answered = await call("POST", `${route}/asks/${encodeURIComponent(ask.id)}`, {answer: "once"});
+    assert.ok(answered.status < 300, answered.text);
+    const done = await ended(2);
+    assert.deepEqual(heard("permission"), [{kind: "permission", id: "per_late", decision: "once"}]);
+    assert.equal(byItself(done).length, 1, JSON.stringify(done));
+    assert.equal(heard("prompt").length, 1, "Kuvo began a second run for the same command.");
+    assert.ok(JSON.stringify(done).includes("The build passed."));
+  });
+});
+
+test("an ask a feed gap hid is shown once, however often it's read, and its answer gets there", {skip, timeout: 90000}, async () => {
+  await scripted(async ({call, route, log, session, heard, waits, send, ended, asks, native}) => {
+    write(log + ".hold", "");
+    await send("msg_first");
+    await waits(() => heard("prompt").length === 1, "The first message never arrived.");
+    await native(`/${session}/fixture-ask`, {ask: "per_hidden", gap: true, stale: true, failures: 2});
+    const first = await waits(async () => {
+      const open = await asks();
+      return open.length && open;
+    }, "The hidden request never reached the conversation.", 15000);
+    assert.equal(first.length, 1);
+    // Read again after another gap, it's still the one card.
+    await native(`/${session}/fixture-drop-feed`);
+    await new Promise(resolve => setTimeout(resolve, 4000));
+    assert.deepEqual((await asks()).map(ask => ask.id), [first[0].id]);
+    const answered = await call("POST", `${route}/asks/${encodeURIComponent(first[0].id)}`, {answer: "once"});
+    assert.ok(answered.status < 300, answered.text);
+    await waits(() => heard("permission").length, "Its answer never got there.");
+    // OpenCode still lists it as it's read once more: it's answered, and stays so.
+    await native(`/${session}/fixture-drop-feed`);
+    await new Promise(resolve => setTimeout(resolve, 4000));
+    assert.deepEqual(await asks(), []);
+    assert.deepEqual(heard("permission-failed").map(row => row.decision), ["once", "once"]);
+    assert.deepEqual(heard("permission"), [{kind: "permission", id: "per_hidden", decision: "once"}]);
+    await native(`/${session}/fixture-end`, {words: "Done."});
+    await ended(1);
+  });
+});
+
+test("a message behind a run nobody follows shows what that run asks, and none of what it does", {skip, timeout: 90000}, async () => {
+  await scripted(async context => {
+    const {call, route, heard, rows, waits, send, ended, asks, shell} = context;
+    await leavesACommand(context);
+    // The feed breaks as the run begins, so no turn of Kuvo's follows it.
+    await shell("ended", {report: "msg_ended", ask: "per_older", words: "The older run's words.", gap: true});
+    await send("msg_next", "now");
+    const [ask] = await waits(async () => {
+      const open = await asks();
+      return open.length && open;
+    }, "The older run's request never reached the conversation.", 15000);
+    // Longer than an unstarted message is waited for: the card stays while it waits for you.
+    await new Promise(resolve => setTimeout(resolve, 5000));
+    assert.deepEqual((await asks()).map(each => each.id), [ask.id]);
+    assert.deepEqual(heard("interrupt"), []);
+    const answered = await call("POST", `${route}/asks/${encodeURIComponent(ask.id)}`, {answer: "reject"});
+    assert.ok(answered.status < 300, answered.text);
+    await waits(() => heard("permission").length, "Its answer never got there.");
+    await waits(async () => JSON.stringify(await rows()).includes("Answered."), "The message behind it never ran.");
+    const done = await waits(async () => {
+      const all = await rows();
+      return all.at(-1)?.type === "idle" && all;
+    }, "Its turn never ended.");
+    assert.deepEqual(heard("permission"), [{kind: "permission", id: "per_older", decision: "reject"}]);
+    assert.equal(prompts(heard, "msg_next"), 1);
+    assert.ok(!JSON.stringify(done).includes("The older run's words."), JSON.stringify(done));
+    assert.ok(outcomes(done).every(outcome => outcome === "succeeded"), JSON.stringify(outcomes(done)));
+    assert.deepEqual(await asks(), []);
+  }, {KUVO_TEST_TURN_START_MS: "3000"});
 });
