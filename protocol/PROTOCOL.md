@@ -472,6 +472,14 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   and references the pages of earlier operation outcomes. New kinds must keep a positive,
   increasing `sequence` and a `value` on each entry. Outcomes keep their unique operation ID,
   `kind`, `epoch`, `sequence`, `baseRevision` (sequence minus one), `proposal` and `status`.
+- **Who can lead.** The relay says who holds the lease and nothing more: that it's a computer of this
+  setup is for the setup's own lists to say. A computer takes a certificate, and with it a new main,
+  only where its own list names that computer with the signing key that signed it. One that was off
+  while a computer was added, which leads now, finds the way there from what it knows: a checkpoint's
+  `introduced` carries the `peers` documents that named an added computer, each signed by the main of
+  its time (the last 16, 32 KB at most). Such a list counts where a computer known so far signed it as
+  its main. Where neither names it, the computer follows nobody new, keeps what it has, and removes and
+  erases nothing.
 - **Reading newer kinds.** Checkpoints, `setup-shared` replicas and the saved link keep the
   full JSON of unfamiliar entries and outcomes, even if fields are missing or have changed
   shape. An unknown status also makes an outcome opaque, even for a known kind. Its ID
