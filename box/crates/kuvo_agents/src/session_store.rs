@@ -2078,6 +2078,10 @@ fn write_messages_waiting(
         .then(|| tempfile::tempdir_in(folder))
         .transpose()?;
     // (A long array takes a while: a write meanwhile waits for it, `lock_conversation`.)
+    // (Only taken in, it's as old as the conversation: an unfinished turn is judged by it.)
+    let used = (staging.is_some() && rows.is_empty())
+        .then(|| fs::metadata(folder.join("messages.json")).and_then(|about| about.modified()).ok())
+        .flatten();
     let _moving = (staging.is_some() && folder.join("messages.json").try_exists()?).then(|| MOVING_IN.begin(folder));
     let file = staging
         .as_ref()
@@ -2188,7 +2192,8 @@ fn write_messages_waiting(
             .map_err(io::Error::other)?;
         drop(db);
         files::write_generated_new(&destination, |target| {
-            io::copy(&mut fs::File::open(file)?, target).map(|_| ())
+            io::copy(&mut fs::File::open(file)?, target)?;
+            used.map_or(Ok(()), |used| target.set_modified(used))
         })?;
     }
     drop(rewriting);

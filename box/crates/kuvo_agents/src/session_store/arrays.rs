@@ -12,11 +12,11 @@ use kuvo_store::kuvo_updates::on_trial;
 /// After the box starts, and again while an update is on trial or the battery is spared.
 const FIRST: Duration = Duration::from_secs(2 * 60);
 
+/// What a disk keeps free beside a conversation taken in: with less, that waits.
+const ROOM: u64 = 1 << 30;
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Settled {
-    /// It's in its database now. The array goes the next time: a reader that just found no database
-    /// may be about to open it.
-    TakenIn,
     /// Its database has all of it: the array is gone.
     Gone,
     /// This many of its messages aren't in the database as they were: the array stays.
@@ -36,84 +36,86 @@ impl SessionStore {
         timer_fires::sleep(Timer::TranscriptArraysRest, FIRST).await;
         let root = self.root.clone();
         let listed = tokio::task::spawn_blocking(move || with_arrays(&root)).await.map_err(io::Error::other).flatten();
-        let ids = match listed {
-            Ok(ids) => ids,
+        let arrays = match listed {
+            Ok(arrays) => arrays,
             Err(error) => return eprintln!("Kuvo couldn't look for older transcripts: {error}"),
         };
-        for id in ids {
-            loop {
+        for (id, size) in arrays {
+            // Taken in first. The array goes only after a rest: a reader that found no database just
+            // before may be about to open it.
+            for checked in [false, true] {
                 while not_now(&home) {
                     timer_fires::sleep(Timer::TranscriptArraysRest, FIRST).await;
                 }
+                if kuvo_os::platform::available_space(&home).is_ok_and(|free| free < ROOM + 3 * size) {
+                    return eprintln!("Older transcripts stay as they are for now: the disk is almost full.");
+                }
                 let began = Instant::now();
-                let settled = self.settle_array(&id).await;
-                match &settled {
+                let done = if checked {
+                    self.settle_array(&id).await
+                } else {
+                    self.take_in_array(&id).await.map(|_| None)
+                };
+                let rest = (began.elapsed() * 20).clamp(Duration::from_millis(250), Duration::from_secs(60));
+                timer_fires::sleep(Timer::TranscriptArraysRest, rest).await;
+                match done {
                     Ok(Some(Settled::Differs(count))) => eprintln!("The older transcript of {id} stays: {count} of its messages differ."),
                     Ok(_) => {}
                     Err(error) => {
                         eprintln!("Kuvo couldn't take in the older transcript of {id}: {error}");
-                        if disk_full(error) {
-                            return;
-                        }
+                        break;
                     }
-                }
-                let rest = (began.elapsed() * 20).clamp(Duration::from_millis(250), Duration::from_secs(60));
-                timer_fires::sleep(Timer::TranscriptArraysRest, rest).await;
-                if !matches!(settled, Ok(Some(Settled::TakenIn))) {
-                    break;
                 }
             }
         }
     }
 
-    pub(super) async fn settle_array(&self, id: &str) -> io::Result<Option<Settled>> {
+    async fn take_in_array(&self, id: &str) -> io::Result<bool> {
+        let (session, attachments) = (id.to_owned(), self.attachments());
+        self.mutate_existing(id, move |folder| take_in(folder, &session, attachments.as_deref())).await
+    }
+
+    async fn settle_array(&self, id: &str) -> io::Result<Option<Settled>> {
         let (session, attachments) = (id.to_owned(), self.attachments());
         self.mutate_existing_with(id, move |folder| settle(folder, &session, attachments.as_deref())).await.map(Option::flatten)
     }
 }
 
-fn with_arrays(root: &Path) -> io::Result<Vec<String>> {
+/// The conversations with an array, and its size.
+fn with_arrays(root: &Path) -> io::Result<Vec<(String, u64)>> {
     let entries = match fs::read_dir(root) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         entries => entries?,
     };
-    let mut ids = Vec::new();
+    let mut arrays = Vec::new();
     for entry in entries {
         let entry = entry?;
         if let Some(id) = entry.file_name().to_str().filter(|id| valid_id(id))
-            && entry.path().join("messages.json").is_file()
+            && let Ok(about) = fs::metadata(entry.path().join("messages.json"))
         {
-            ids.push(id.to_owned());
+            arrays.push((id.to_owned(), about.len()));
         }
     }
-    Ok(ids)
+    Ok(arrays)
 }
 
-fn disk_full(error: &io::Error) -> bool {
-    matches!(error.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded | ErrorKind::ReadOnlyFilesystem)
-        || error
-            .get_ref()
-            .and_then(|error| error.downcast_ref::<rusqlite::Error>())
-            .is_some_and(|error| error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull))
+/// Takes the array in `folder`, whose lock is held, into its database, where there's none yet.
+pub(super) fn take_in(folder: &Path, id: &str, attachments: Option<&Path>) -> io::Result<()> {
+    if folder.join(TRANSCRIPT).try_exists()? || !folder.join("messages.json").try_exists()? {
+        return Ok(());
+    }
+    write_messages_retaining(folder, Vec::new(), attachments.map(|path| (path, id)), None)
 }
 
-/// Takes the array in `folder`, whose lock is held, into its database where there's none yet.
-/// Otherwise removes it if the database has all of it. None without an array.
+/// Removes the array in `folder`, whose lock is held, if its database has all of it. None without
+/// both.
 pub(super) fn settle(folder: &Path, id: &str, attachments: Option<&Path>) -> io::Result<Option<Settled>> {
-    let array = folder.join("messages.json");
-    let used = match fs::metadata(&array) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        about => about?.modified()?,
-    };
+    let (array, database) = (folder.join("messages.json"), folder.join(TRANSCRIPT));
+    if !array.try_exists()? || !database.try_exists()? {
+        return Ok(None);
+    }
     // (A write meanwhile waits for it, however long it takes.)
     let _moving = MOVING_IN.begin(folder);
-    let database = folder.join(TRANSCRIPT);
-    if !database.try_exists()? {
-        write_messages_retaining(folder, Vec::new(), attachments.map(|path| (path, id)), None)?;
-        // As old as the conversation: an unfinished turn is judged by it (`recover_snapshots`).
-        fs::File::options().write(true).open(&database)?.set_modified(used)?;
-        return Ok(Some(Settled::TakenIn));
-    }
     let differing = differing(&array, &database, id, attachments)?;
     if differing > 0 {
         return Ok(Some(Settled::Differs(differing)));
@@ -228,7 +230,8 @@ mod tests {
         let computer = computer(&rows()).await;
         let used = std::time::SystemTime::now() - Duration::from_secs(90 * 24 * 60 * 60);
         fs::File::options().write(true).open(computer.array()).unwrap().set_modified(used).unwrap();
-        assert_eq!(computer.store.settle_array(ID).await.unwrap(), Some(Settled::TakenIn));
+        assert_eq!(computer.store.settle_array(ID).await.unwrap(), None, "not before it's taken in");
+        computer.store.take_in_array(ID).await.unwrap();
         assert!(computer.array().exists());
         assert_eq!(computer.store.settle_array(ID).await.unwrap(), Some(Settled::Gone));
         assert!(!computer.array().exists());

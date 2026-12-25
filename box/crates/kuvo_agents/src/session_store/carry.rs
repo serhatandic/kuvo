@@ -1403,13 +1403,18 @@ fn place_now(
                 .map(|_| ())
             })?;
         }
-        // COMPAT(2027-03-11): It comes as an array, and is kept as its database. (Where that can't be
-        // now, the array is read as before, and taken in later.)
+        // COMPAT(2027-03-11): It comes as an array, and is kept as its database. (The array stays
+        // while an update is on trial, or where the database can't be made now: it's read as before
+        // then, and settled later.)
         // Goes with `arrays`.
         let attachments = store.attachments();
-        let settle = || arrays::settle(&destination, &session.id, attachments.as_deref());
-        // (The second time checks it and lets the array go.)
-        if let Err(error) = settle().and_then(|_| settle()) {
+        let settled = arrays::take_in(&destination, &session.id, attachments.as_deref()).and_then(|()| {
+            if store.home().is_some_and(|home| kuvo_store::kuvo_updates::on_trial(&home)) {
+                return Ok(None);
+            }
+            arrays::settle(&destination, &session.id, attachments.as_deref())
+        });
+        if let Err(error) = settled {
             eprintln!("Kuvo couldn't take in the transcript of {}: {error}", session.id);
         }
         // Its header last: that's what lists it, and only a change to it wakes the session list.
@@ -1743,7 +1748,7 @@ mod tests {
     async fn a_moved_conversation_is_listed_only_once_its_messages_are_there() {
         let temp = tempfile::tempdir().unwrap();
         let source = SessionStore::new(temp.path().join("source"));
-        let target = SessionStore::new(temp.path().join("target"));
+        let target = SessionStore::new(temp.path().join("target/agents/sessions"));
         let roster = Roster::default();
         let ids = vec!["ses_root".to_owned()];
         let header = json!({"id":ids[0],"time":{"created":21,"updated":21},"location":{"directory":temp.path().join("old")}});
@@ -1771,7 +1776,12 @@ mod tests {
         undo_now(&target, &temp.path().join("stopped")).unwrap();
         // Whole, it's listed at when it was last used.
         fs::rename(&aside, &messages).unwrap();
+        // (While an update is on trial, the release before may still need the array.)
+        fs::create_dir_all(temp.path().join("target/run")).unwrap();
+        fs::write(temp.path().join("target/run/previous"), "versions/before/bin").unwrap();
         place("whole").unwrap();
+        let folder = target.folder(&ids[0]).unwrap();
+        assert!(folder.join(TRANSCRIPT).exists() && folder.join("messages.json").exists());
         let listed = target.headers().await.unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].fields["time"]["activity"], 2);
