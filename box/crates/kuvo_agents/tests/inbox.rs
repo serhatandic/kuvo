@@ -1974,6 +1974,7 @@ async fn stop_and_resume_while_handing_one_turned_away_after_goes_next() {
         script.mode = Mode::Replies;
         script.gate = None;
     });
+    until("the stop", || case.with(|script| script.stops) == 1).await;
     case.release(Outcome::Interrupted);
     assert!(stopping.await.unwrap().unwrap());
     case.settled(&id, 1).await;
@@ -2028,6 +2029,7 @@ async fn stop_while_handing_one_turned_away_waits_and_send_now_starts_another() 
         script.gate = None;
     });
     gate.notify_one();
+    until("the stop", || case.with(|script| script.stops) == 1).await;
     case.release(Outcome::Interrupted);
     assert!(stopping.await.unwrap().unwrap());
     case.settled(&id, 1).await;
@@ -2070,6 +2072,7 @@ async fn send_now_for_one_cancelled_as_its_handed_starts_nothing_later() {
         script.mode = Mode::Replies;
         script.gate = None;
     });
+    until("the stop", || case.with(|script| script.stops) == 1).await;
     case.release(Outcome::Interrupted);
     assert!(stopping.await.unwrap().unwrap());
     case.settled(&id, 1).await;
