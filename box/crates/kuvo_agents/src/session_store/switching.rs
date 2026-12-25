@@ -12,16 +12,12 @@ use std::io;
 const SWITCHING: &str = "switching";
 
 impl SessionStore {
-    /// `turn` goes on on `model`; none, and it ends on its own.
-    pub(crate) async fn keep_switching(&self, session: &str, turn: &str, model: Option<&ModelRef>) -> io::Result<()> {
-        let kept = model.map(|model| json!({ "turn": turn, "model": model }));
+    /// `turn` goes on on `model`.
+    pub(crate) async fn keep_switching(&self, session: &str, turn: &str, model: &ModelRef) -> io::Result<()> {
+        let kept = json!({ "turn": turn, "model": model });
         self.mutate_existing_with(session, move |folder| {
             let mut agent = read_agent(folder)?;
-            let before = match &kept {
-                Some(kept) => agent.insert(SWITCHING.into(), kept.clone()),
-                None => agent.remove(SWITCHING),
-            };
-            if before != kept {
+            if agent.insert(SWITCHING.into(), kept.clone()).as_ref() != Some(&kept) {
                 files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
             }
             Ok(())
