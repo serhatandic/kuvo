@@ -805,6 +805,11 @@ fn run_cursor_one_off_answers() {
     });
 }
 
+/// (What never comes fails the test here, rather than holding up all others.)
+async fn within_two_minutes(scenario: impl Future<Output = ()>) {
+    tokio::time::timeout(Duration::from_secs(120), scenario).await.expect("something never came");
+}
+
 /// The files under `folder` that have `words` in them.
 fn files_saying(folder: &Path, words: &str) -> Vec<PathBuf> {
     let mut found = Vec::new();
@@ -844,7 +849,7 @@ fn run_cursor_own_folders() {
     for run in 1..=9 {
         fs::write(gate.join(format!("go-{run}")), "").unwrap();
     }
-    tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(async {
+    tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(within_two_minutes(async {
         let home = Home::new(home_path.clone()).unwrap();
         let workdir = home_path.join("work");
         fs::create_dir_all(&workdir).unwrap();
@@ -990,7 +995,7 @@ fn run_cursor_own_folders() {
 
         agent.shutdown().await.unwrap();
         runtime.holders().stop_all().await.unwrap();
-    });
+    }));
 }
 
 #[test]
@@ -999,7 +1004,7 @@ fn run_cursor_removed_mid_turn() {
     let binary = PathBuf::from(env::var_os("KUVO_CURSOR_TEST_BOX").unwrap());
     let home_path = PathBuf::from(env::var_os("KUVO_CURSOR_TEST_HOME").unwrap());
     let gate = PathBuf::from(env::var_os("KUVO_CURSOR_TEST_GATE").unwrap());
-    tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(async {
+    tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(within_two_minutes(async {
         let home = Home::new(home_path.clone()).unwrap();
         let grok = home.root().join("agents/cursor");
         // An account added beside the default one.
@@ -1087,5 +1092,5 @@ fn run_cursor_removed_mid_turn() {
         assert_eq!(files_saying(&grok, "write on"), Vec::<PathBuf>::new());
         assert_eq!(files_saying(&grok, "still writing"), Vec::<PathBuf>::new());
         runtime.holders().stop_all().await.unwrap();
-    });
+    }));
 }

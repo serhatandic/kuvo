@@ -110,7 +110,7 @@ async fn take(home: PathBuf, session: String) -> io::Result<()> {
         return Ok(());
     }
     // (One stopped in the middle of a turn may write a little longer, and make the folder again.)
-    until_stopped(&home, "session", &session).await?;
+    stop_workers(&home, "session", &session).await?;
     kuvo_os::threads::own_thread("grok-build-folder", move || {
         let user = user_folder();
         folders.iter().try_for_each(|(_, folder)| remove(&home, user.as_deref(), &session, folder))
@@ -121,17 +121,28 @@ async fn take(home: PathBuf, session: String) -> io::Result<()> {
 /// How long a worker told to stop may take: its holder ends it by force after 15 seconds.
 const STOPS_WITHIN: Duration = Duration::from_secs(30);
 
-/// Waits until none of Grok Build's workers whose notes have `value` as their `name` runs.
-pub(super) async fn until_stopped(home: &Home, name: &str, value: &str) -> io::Result<()> {
+/// Has each of Grok Build's workers that still runs with `value` as its note `name` stopped, and
+/// waits until it's gone. (One that was closed but ignored it would go on for 15 minutes.)
+pub(super) async fn stop_workers(home: &Home, name: &str, value: &str) -> io::Result<()> {
     let holders = Directory::for_home(home);
+    let mut asked = HashSet::new();
     let stopped = async {
-        while holders.retention_records().await?.iter().any(|record| {
-            let note = |name: &str| record.meta.get(name).and_then(Value::as_str);
-            record.exited.is_none() && note("kind") == Some("cursor") && note(name) == Some(value)
-        }) {
+        loop {
+            let mut left = holders.retention_records().await?;
+            left.retain(|record| {
+                let note = |name: &str| record.meta.get(name).and_then(Value::as_str);
+                record.exited.is_none() && note("kind") == Some("cursor") && note(name) == Some(value)
+            });
+            if left.is_empty() {
+                return Ok(());
+            }
+            for record in left {
+                if asked.insert(record.id.clone()) {
+                    holders.stop(&record)?;
+                }
+            }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        Ok(())
     };
     tokio::time::timeout(STOPS_WITHIN, stopped)
         .await
