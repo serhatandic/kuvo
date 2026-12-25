@@ -17,6 +17,7 @@ use std::{
 use base64::Engine as _;
 use reqwest::Method;
 use serde_json::{Map, Value, json};
+use kuvo_os::watch::{FileSet, WatchHub};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 
 use crate::{
@@ -836,19 +837,30 @@ const ASKED_TOO: &str = "kuvo_asks";
 /// always asks before): it's to ask then, and the box answers by the rules themselves. Before every
 /// file it reads: it knows one only by its path in the folder, a rule may have the full one.
 /// A skill that's switched off is left off: one it may ask for is one its model is told of.
+///
+/// What's never allowed of the tools it always asks before is said here too. A session's own rules
+/// come after its agent's, which a project can set (`agents.build.permissions`), and its subagents
+/// have them as well.
 fn own_asks(held: &[Rule]) -> Vec<Value> {
-    let mut asks = Vec::new();
+    let (mut asks, mut added) = (Vec::new(), HashSet::new());
     for rule in held {
         for action in ["read", "websearch", "subagent", "skill"].into_iter().filter(|action| rule.action == *action || rule.action == "*") {
             let resource = if action == "read" { "*" } else { &rule.resource };
             let off = rule.action == "skill" && rule.effect == Effect::Deny && !rule.resource.contains(['*', '?', '[']);
             let ask = json!({"action": action, "resource": resource, "effect": if off { "deny" } else { "ask" }});
-            if !asks.contains(&ask) {
+            if added.insert(ask.to_string()) {
                 asks.push(ask);
             }
         }
+        let some = rule.action == crate::permissions::SOME_NEVER;
+        if some || rule.effect == Effect::Deny && !["read", "websearch", "subagent", "skill"].contains(&rule.action.as_str()) {
+            let never = json!({"action": rule.action, "resource": rule.resource, "effect": if some { "ask" } else { "deny" }});
+            if added.insert(never.to_string()) {
+                asks.push(never);
+            }
+        }
     }
-    // (OpenCode goes by the last that fits: what's off stays so, whatever is to be asked of others.)
+    // (OpenCode goes by the last that fits: what's never allowed or off stays so, whatever is to be asked of others.)
     asks.sort_by_key(|ask| ask["effect"] == "deny");
     asks
 }
@@ -1200,6 +1212,19 @@ pub(super) fn active_id(active: &Value, session: &str) -> Option<bool> {
 }
 
 impl Listener {
+    /// Its session's rules, as yours are now.
+    async fn hold_now(&mut self) -> io::Result<()> {
+        let held = self.sink.held().await?;
+        let at = format!("api/session/{}", self.native);
+        let info = self.turn.caller.call(Method::GET, &at, None, Some(&self.turn.directory)).await?;
+        let now = info["data"]["permissions"].as_array().map_or(&[][..], Vec::as_slice);
+        let rules = asks_too(now, None, &held);
+        if now != rules.as_slice() {
+            self.turn.caller.call(Method::PATCH, &at, Some(&json!({"permissions": rules})), Some(&self.turn.directory)).await?;
+        }
+        Ok(())
+    }
+
     fn note_sent(&mut self, id: &str) {
         self.sent.insert(id.to_owned());
     }
@@ -1212,6 +1237,8 @@ impl Listener {
         let mut recheck = tokio::time::interval(Duration::from_secs(1));
         recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut printed = self.shells.take_receiver();
+        let mut settings = FileSet::new(WatchHub::default());
+        settings.set_files(vec![self.turn.caller.settings()]);
         // (Commands of a turn taken up are followed from here.)
         let sessions: Vec<String> = std::iter::once(self.native.clone())
             .chain(self.children.keys().cloned())
@@ -1256,6 +1283,12 @@ impl Listener {
                         }
                     }
                     Err(broadcast::error::RecvError::Closed) => break Outcome::AgentExited(None),
+                },
+                // (What you never allow from now on holds in this turn too.)
+                _ = settings.changed() => {
+                    if let Err(error) = self.hold_now().await {
+                        eprintln!("OpenCode wasn't told of your changed permissions in its turn: {error}");
+                    }
                 },
                 // Only while a success may have been followed by another
                 // native run: a delayed response or transient read can clear it.
@@ -2248,7 +2281,7 @@ impl Listener {
         };
         let id = data["id"].as_str().unwrap_or("").to_owned();
         let session = data["sessionID"].as_str().unwrap_or("").to_owned();
-        let Some(claim) = self.asking.claim(&id, &session) else { return };
+        let Some(claim) = self.asking.claim(&id, &session, true) else { return };
         let ask = PermissionAsk {
             id: id.clone(),
             tool_call_id: data["source"]["id"].as_str().map(str::to_owned),
@@ -2262,7 +2295,14 @@ impl Listener {
         };
         self.asks.spawn(async move {
             let reply = match sink.preflight(ask.clone(), false).await {
-                Ok(Preflight::Deny) => Ok(PermissionReply::denied(None)),
+                // (With words, or it's a person's no, which ends its turn. What else its step asks
+                // has its own answer first.)
+                Ok(Preflight::Deny) => {
+                    claim.alone(&turn.caller, &session).await;
+                    Ok(PermissionReply::denied(Some(crate::permissions::NOT_ALLOWED.into())))
+                }
+                // (It's allowed there, but some of its kind never is.)
+                Ok(_) if ask.message.as_deref() == Some(&turn.caller.mark()) && crate::permissions::understood(&ask) => Ok(Decision::Once.into()),
                 _ => sink.permission(ask).await,
             };
             let reply = match reply {
@@ -2286,7 +2326,7 @@ impl Listener {
         let turn = self.turn.clone();
         let id = form["id"].as_str().unwrap_or("").to_owned();
         let session = form["sessionID"].as_str().unwrap_or("").to_owned();
-        let Some(claim) = self.asking.claim(&id, &session) else { return };
+        let Some(claim) = self.asking.claim(&id, &session, false) else { return };
         let mut metadata = Map::new();
         metadata.insert("kind".into(), "form".into());
         if let Some(own) = form["metadata"].as_object() {
@@ -2428,6 +2468,17 @@ mod tests {
         let said = |held: &[Rule]| own_asks(held).iter().map(|ask| (ask["resource"].as_str().unwrap().to_owned(), ask["effect"].as_str().unwrap().to_owned())).collect::<Vec<_>>();
         let is = |resource: &str, effect: &str| (resource.to_owned(), effect.to_owned());
         assert_eq!(said(&[rule("notes", Effect::Deny), rule("deploy", Effect::Ask), rule("team-*", Effect::Deny)]), [is("deploy", "ask"), is("team-*", "ask"), is("notes", "deny")]);
+    }
+
+    /// A session's own rules are the last OpenCode goes by: a project's or a subagent's can't allow
+    /// what you never do. What's to be asked isn't said, as it would let in what they hold back.
+    #[test]
+    fn a_session_is_told_what_is_never_allowed() {
+        let held = [Rule::new("shell", "rm *", Effect::Deny), Rule::new("shell", "git push *", Effect::Ask), Rule::new("read", "*.pem", Effect::Deny)];
+        assert_eq!(own_asks(&held), [
+            json!({"action": "read", "resource": "*", "effect": "ask"}),
+            json!({"action": "shell", "resource": "rm *", "effect": "deny"}),
+        ]);
     }
 
     /// A conversation whose decisions come as told, the next one each time.

@@ -291,10 +291,10 @@ impl Resident {
     async fn command_standing(&self, caller: &Identity, items: &[Item], place: &Where, command: &str) -> Result<std::result::Result<bool, String>> {
         use kuvo_agents::permissions::{ConfigLocation, Standing, command_standing};
         // (A subagent works under its conversation's mode and rules.)
-        let (applied, rules) = self.broker.reader.conduct(&caller.root).await.unwrap_or_default();
+        let (applied, session) = self.broker.reader.conduct(&caller.root).await.unwrap_or_default();
         let location = if self.broker.desktop { ConfigLocation::Desktop } else { ConfigLocation::Machine };
         let folder = caller.folder.as_ref().filter(|folder| folder.is_dir()).unwrap_or(&self.broker.account);
-        let standing = command_standing(&self.broker.home, location, folder, &rules, command).await;
+        let standing = command_standing(&self.broker.home, location, folder, &session, command).await;
         let refused = match standing {
             Ok(Standing::Refused) => "Settings › Permissions don't let this command run.",
             Err(_) => "Kuvo couldn’t check this computer’s permissions for this command, so it didn’t run.",

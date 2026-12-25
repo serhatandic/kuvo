@@ -37,6 +37,7 @@ pub mod rental;
 pub use kuvo_protocol::release_version;
 pub mod sqlite;
 pub mod session_news;
+pub mod session_rules;
 pub mod session_seed;
 pub mod time_labels;
 pub mod kuvo_updates;

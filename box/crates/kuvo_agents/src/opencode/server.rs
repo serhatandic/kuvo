@@ -25,6 +25,7 @@ use kuvo_os::process::{
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, broadcast, watch};
 
 use super::OpenCodeProgram;
@@ -57,6 +58,9 @@ pub struct Record {
     /// The global Kuvo skills and their saved switches at launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     skills: Option<String>,
+    /// Your permission rules at launch (`told::fingerprint`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rules: Option<String>,
     /// Only the native sign-in service records its leased launch path. A
     /// successor may clean up this owned process after a crash, not adopt a
     /// terminal process or continue an interrupted sign-in.
@@ -86,6 +90,7 @@ impl Record {
             agents: None,
             ssh_registration: None,
             skills: None,
+            rules: None,
             native_executable: Some(executable),
             database: None,
         }
@@ -110,6 +115,17 @@ impl Drop for PendingSsh {
     fn drop(&mut self) {
         if !self.keep {
             kuvo_store::vault_ssh::retire(&self.home, &format!("opencode-{}", self.id));
+        }
+    }
+}
+
+/// What a server that didn't start was to read (`told`), gone unless its record says it runs.
+struct PendingTexts(PathBuf);
+
+impl Drop for PendingTexts {
+    fn drop(&mut self) {
+        if !self.0.join("server.json").exists() {
+            super::told::forget(&self.0);
         }
     }
 }
@@ -242,6 +258,10 @@ impl From<Failure> for io::Error {
     fn from(failure: Failure) -> Self {
         io::Error::other(failure.message)
     }
+}
+
+fn mark(password: &str) -> String {
+    format!("kuvo_{}", &hex::encode(Sha256::digest(password))[..16])
 }
 
 /// How long it keeps a folder open in which nothing happens (its own default is an hour).
@@ -404,6 +424,16 @@ pub struct Caller {
 }
 
 impl Caller {
+    /// The file your settings are in.
+    pub fn settings(&self) -> PathBuf {
+        self.inner.root.join(kuvo_store::settings::FILE)
+    }
+
+    /// The word its plugin puts to an ask only the box is to answer (`withheld`).
+    pub(super) fn mark(&self) -> String {
+        mark(&self.record.password)
+    }
+
     /// COMPAT(2027-03-11): A request of its own to one of its routes (an older Mac's, passed through as it sent it).
     /// Goes when all supported peers, clients and rollback releases use the replacement.
     pub fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
@@ -468,6 +498,7 @@ impl Use {
                 agents: None,
                 ssh_registration: None,
                 skills: None,
+                rules: None,
                 native_executable: None,
                 database: None,
             },
@@ -733,10 +764,10 @@ impl Server {
     }
 
     async fn use_for(&self, wanted: Option<Option<Value>>) -> io::Result<Use> {
-        let skills = if wanted.is_some() {
-            crate::skills::native_fingerprint(&kuvo_store::home::Home::new(self.0.root.clone())?).await?
+        let (skills, rules) = if wanted.is_some() {
+            (crate::skills::native_fingerprint(&kuvo_store::home::Home::new(self.0.root.clone())?).await?, self.0.rules().await.ok())
         } else {
-            None
+            (None, None)
         };
         let mut state = self.0.state.lock().await;
         self.0.adopt(&mut state).await;
@@ -757,7 +788,7 @@ impl Server {
         }
         if let (Some(agents), Some(running)) = (&wanted, &state.running)
             && (starts_again(&running.record.agents, agents, state.users)
-                || (running.record.skills != skills && state.users == 0))
+                || ((running.record.skills != skills || rules.as_ref().is_some_and(|rules| running.record.rules != *rules)) && state.users == 0))
             && self.0.native_busy(running).await == Some(false)
         {
             state.epoch += 1;
@@ -939,8 +970,14 @@ impl Inner {
         if self.native_sign_ins.is_some() {
             return;
         }
-        let Ok(bytes) = fs::read(self.record_file()) else {
-            return;
+        let bytes = match fs::read(self.record_file()) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                if error.kind() == io::ErrorKind::NotFound {
+                    super::told::forget(&self.folder);
+                }
+                return;
+            }
         };
         let Ok(record) = serde_json::from_slice::<Record>(&bytes) else {
             let _ = fs::remove_file(self.record_file());
@@ -992,6 +1029,7 @@ impl Inner {
             _ if record.identity().state() == ProcessState::Stale => {
                 retire_ssh(&self.root, &record);
                 let _ = fs::remove_file(self.record_file());
+                super::told::forget(&self.folder);
             }
             _ => {}
         }
@@ -1092,13 +1130,19 @@ impl Inner {
         for key in ["OPENCODE_USERNAME", "OPENCODE_SERVER_USERNAME"] {
             env.insert(key.into(), "opencode".into());
         }
+        // (No server runs here now: what one left when it was cut short goes with this one's.)
+        super::told::forget(&self.folder);
+        let _texts = PendingTexts(self.folder.clone());
+        // (No project can know it: it would say where Kuvo's rules end.)
+        let mark = mark(&password);
+        let rules = if self.native_sign_ins.is_some() { None } else { self.rules().await.unwrap_or_default() };
         let config = if self.native_sign_ins.is_some() {
             // No conversations, Kuvo tools or skills on the sign-in service.
-            serde_json::json!({"permission": {"*": "deny"}})
+            serde_json::json!({"permission": {"*": "deny"}}).to_string()
         } else {
-            self.config(agents.as_ref(), &env).await?
+            super::told::settings(self.config(agents.as_ref(), &env, &mark).await?, &self.folder, &mark)?
         };
-        env.insert("OPENCODE_CONFIG_CONTENT".into(), config.to_string().into());
+        env.insert("OPENCODE_CONFIG_CONTENT".into(), config.into());
         let mut ssh = if self.native_sign_ins.is_some() {
             None
         } else {
@@ -1133,7 +1177,10 @@ impl Inner {
             spawn.args.extend(["--log-level".into(), "none".into()]);
         }
         let record_name = format!("kuvo-opencode-{}", password.trim_start_matches(PASSWORD));
-        let mut child = spawn.spawn_recoverable(&record_name)?;
+        let mut child = spawn.spawn_recoverable(&record_name).map_err(|error| match super::told::too_long(&error) {
+            true => io::Error::new(error.kind(), "OpenCode can't start: Kuvo has more settings for it than this computer can pass on. Turn off some MCP servers or subagents in Settings, then try again."),
+            false => error,
+        })?;
         let identity = child.identity().clone();
         if let Some(ssh) = &ssh {
             let _ = kuvo_store::vault_ssh::register(&self.root, &kuvo_store::vault_ssh::Registration::OpenCode {
@@ -1150,6 +1197,7 @@ impl Inner {
             agents,
             ssh_registration: ssh.as_ref().map(|ssh| ssh.id.clone()),
             skills,
+            rules,
             native_executable: (live || self.native_sign_ins.is_some()).then(|| executable.clone()),
             database,
         };
@@ -1228,12 +1276,18 @@ impl Inner {
                 None => tokio::time::sleep(Duration::from_millis(50)).await,
             }
         };
-        eprintln!("OpenCode's programs can see Kuvo's settings for its server: {why}");
+        eprintln!("OpenCode's programs can see Kuvo's settings for its server, and a project's settings can allow what Kuvo asks about: {why}");
+    }
+
+    /// What tells the rules, and Blocks, it's told now from those it was started with.
+    async fn rules(&self) -> io::Result<Option<String>> {
+        let settings = kuvo_store::settings::value_async(&self.root, kuvo_os::mac_box::mac_home(&self.root)).await?;
+        Ok(super::told::fingerprint([&settings["permissions"], &settings["policies"]]))
     }
 
     /// Its settings for the box's conversations: it asks before the tools Ask First is about (the
     /// box answers by the conversation's rules), and Kuvo's tools are one of its MCP servers.
-    async fn config(&self, agents: Option<&Value>, env: &kuvo_os::platform::Environment) -> io::Result<Value> {
+    async fn config(&self, agents: Option<&Value>, env: &kuvo_os::platform::Environment, mark: &str) -> io::Result<Value> {
         let mut config = if self.legacy_private { serde_json::json!({}) } else { kuvo_store::settings::opencode_overlay(&self.root, env)? };
         if !config["permission"].is_object() {
             config["permission"] = serde_json::json!({});
@@ -1270,7 +1324,7 @@ impl Inner {
         if config["experimental"]["location_idle_timeout"].is_null() {
             config["experimental"]["location_idle_timeout"] = Value::String(folder_idle());
         }
-        match super::withheld::plugin(&self.root) {
+        match super::withheld::plugin(&self.root, &mut config, mark) {
             Ok(plugin) => config["plugins"] = serde_json::json!([plugin]),
             Err(error) => eprintln!("Kuvo's plugin for OpenCode couldn't be written: {error}"),
         }
@@ -1406,6 +1460,7 @@ impl Inner {
         let stopped = matches!(stopped, Ok(Ok(())));
         if stopped {
             let _ = kuvo_store::files::remove_file_synced(&self.record_file());
+            super::told::forget(&self.folder);
         }
         if stopped {
             crate::program_updates::store::sweep_program(&crate::program_updates::store::program_root(&self.root, "opencode"));
@@ -1465,6 +1520,7 @@ impl Inner {
     /// Release a confirmed dead process and notify its turns before a new process can start.
     fn forget_exited(&self, state: &mut State) {
         let _ = fs::remove_file(self.record_file());
+        super::told::forget(&self.folder);
         if let Some(running) = state.running.take() {
             retire_ssh(&self.root, &running.record);
             if let Some(feed) = &running.feed { feed.abort(); }
@@ -1596,7 +1652,11 @@ pub(crate) async fn retire_auxiliary_record(
             return Err(unverified());
         }
     }
-    kuvo_store::files::remove_file_synced(file)
+    kuvo_store::files::remove_file_synced(file)?;
+    if let Some(folder) = file.parent() {
+        super::told::forget(folder);
+    }
+    Ok(())
 }
 
 fn same_file(found: &Path, expected: &Path) -> bool {
