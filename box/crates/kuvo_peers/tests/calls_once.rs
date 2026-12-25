@@ -1,7 +1,7 @@
 // A call from another computer is claimed on disk before it's done, so it's never done twice: not
 // as it comes again, not after a restart on either side, and not where a restart cut it short.
 use kuvo_peers::{calls::*, outbox::Id};
-use kuvo_store::messages::{FILE, FOLDER, Messages, done};
+use kuvo_store::messages::{FILE, FOLDER, Messages, done, set_state};
 use kuvo_wire::mail::Envelope;
 use serde_json::{Value, json};
 use std::{
@@ -146,7 +146,7 @@ async fn nothing_is_done_that_cannot_be_claimed_first() {
 async fn one_from_before_a_damaged_record_is_not_taken_for_new() {
     let home = tempfile::tempdir().unwrap();
     let messages = Messages::of(home.path());
-    messages.change(|db| Ok(db.execute("INSERT INTO damaged (at) VALUES (?1)", [NOW + 1])?)).await.unwrap();
+    messages.change(|db| set_state(db, "damaged", &(NOW + 1).to_string())).await.unwrap();
     let agent = Agent::default();
     let replies = reaches(home.path(), call("cal_beforeTheDamage1", "bots"), &agent).await.unwrap();
     assert!(words(&replies).1);
