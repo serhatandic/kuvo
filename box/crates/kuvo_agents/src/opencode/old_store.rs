@@ -30,11 +30,11 @@ const KEPT_VERSION: i64 = 1;
 const SETTLED: Duration = Duration::from_secs(24 * 60 * 60);
 const BUSY: Duration = Duration::from_secs(5);
 
-/// What OpenCode makes again by itself, what Kuvo wrote there for it (its instructions), and what
+/// What OpenCode makes or fetches again by itself (`kv`: the list of models, each server's tools), what Kuvo wrote there for it (its instructions), and what
 /// only a running program needs.
 const MADE_AGAIN: &[&str] = &[
     "migration", "project_directory", "workspace", "worktree", "event", "event_sequence",
-    "instruction_blob", "instruction_entry", "instruction_state", "job",
+    "instruction_blob", "instruction_entry", "instruction_state", "job", "kv",
 ];
 
 #[derive(Debug, PartialEq, Eq)]
