@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use kuvo_engine::{
     ComputerKey, Engine, PeerSearch, SearchAvailability, SearchComputer, SearchPeer, SearchPeers,
-    SearchResult,
+    SearchFound, SearchResult,
 };
 use kuvo_peers::{
     memory_read::{Answer, Handle, Kind, Read, SEARCH_FEATURE, Standing},
@@ -79,7 +79,8 @@ impl SearchPeers for SetupSearch {
                 && let Some(found) = answer.value.get_mut("results")
                 && let Ok(results) = serde_json::from_value::<Vec<SearchResult>>(found.take())
             {
-                return Ok(results);
+                // (An older one reads all it's missing before it answers.)
+                return Ok(SearchFound { results, incomplete: answer.value["incomplete"] == true });
             }
             Err(availability(self.reads.missed(key)))
         })
@@ -116,14 +117,12 @@ pub(crate) async fn answer(engine: Engine, read: Read) -> Answer {
         .clamp(1., 50.) as usize;
     let brief = body.get("brief").and_then(Value::as_bool) == Some(true);
     match engine.search_conversations(words, limit).await {
-        Ok(results) => Answer {
-            status: 200,
-            value: if brief {
-                json!({"results": results.into_iter().map(SearchResult::brief).collect::<Vec<_>>()})
-            } else {
-                json!({"results": results})
-            },
-        },
+        Ok(SearchFound { mut results, incomplete }) => {
+            if brief {
+                results = results.into_iter().map(SearchResult::brief).collect();
+            }
+            Answer { status: 200, value: json!({"results": results, "incomplete": incomplete}) }
+        }
         Err(refusal) => Answer {
             status: refusal.reply().status.as_u16(),
             value: json!({"message": "This computer's engine didn't answer. Search again in a moment."}),

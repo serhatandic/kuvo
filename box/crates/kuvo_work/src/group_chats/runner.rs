@@ -29,8 +29,7 @@ pub trait Host: Send + Sync {
     fn running(&self, _group_chat: &GroupChat, _wait: &Wait) -> bool {
         false
     }
-    /// Before work is handed out, check the exact saved assignment. For bots require takesWorkFrom
-    /// on the destination. For automatic session work verify the leader's
+    /// Before work is handed out, check the exact saved assignment. For automatic session work verify the leader's
     /// existing task and session lineage independently of the group chat.
     fn allows(&self, _group_chat: &GroupChat, _task: &Task, _mode: work::Start) -> bool {
         false
@@ -1102,7 +1101,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn an_unlisted_bot_keeps_the_whole_split_proposed_even_after_user_start() {
+    async fn a_bot_that_cant_take_its_part_keeps_the_whole_split_proposed_even_after_user_start() {
         let s = Script::new();
         s.open(json!([{"session":"builder"},{"bot":"ops"}])).await;
         s.act("group_chat_finish",json!({"summary":"Review","decided":[],"open":[],"go":true,"assignments":[

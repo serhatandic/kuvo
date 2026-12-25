@@ -276,11 +276,11 @@ async fn a_server_that_turns_down_its_sign_in_is_connected_again_for_the_folder_
 }
 
 /// A server you sign in to that turned its sign-in down for an agent wants signing in (Your Servers
-/// offers it, #5310) until you sign in again (here, in OpenCode, whose newer sign-in the box takes);
+/// offers it, #5310) until you sign in again;
 /// one with its own key doesn't.
 #[tokio::test]
 async fn a_server_that_turns_down_its_sign_in_wants_one_until_you_sign_in_again() {
-    let (home, folder, database) = machine();
+    let (home, folder, _) = machine();
     let host = SettingsServers::new(home.path().to_owned(), Arc::new(Engine::default()));
     host.servers(&folder, false).await;
     assert_eq!(sign_ins::integration_id("linear", "https://linear.example/mcp"), LINEAR);
@@ -289,9 +289,10 @@ async fn a_server_that_turns_down_its_sign_in_wants_one_until_you_sign_in_again(
     host.reconnect(&folder, "marketplace-kept").await;
     assert!(sign_ins::wants_sign_in(home.path(), LINEAR, "https://linear.example/mcp"));
     assert_eq!(sign_ins::turned_down(home.path()).keys().collect::<Vec<_>>(), [LINEAR], "only one you sign in to through OpenCode");
-    // Signed in since, in OpenCode: it doesn't any more.
-    sign_in(&database, "new", now_ms() + 3_600_000.0);
-    rusqlite::Connection::open(&database).unwrap().execute("UPDATE credential SET time_updated = ?1 WHERE id = 'now'", [now_ms() as i64 + 1]).unwrap();
+    // Signed in since: it doesn't any more.
+    use kuvo_agents::mcp_oauth::store::{FileStore, Grant, SignInStore};
+    let grant = Grant { server: "https://linear.example/mcp".into(), access: "new".into(), signed_at: now_ms() as u64 + 1, ..Grant::default() };
+    FileStore::new(home.path()).put(LINEAR, &grant).unwrap();
     assert!(!sign_ins::wants_sign_in(home.path(), LINEAR, "https://linear.example/mcp"));
 }
 

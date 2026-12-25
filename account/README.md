@@ -382,8 +382,7 @@ the whole address when forwarding the request. The account service never stores 
 passes it on. Frame names must be known Kuvo steps, and model names must be `other`,
 on the server's shipped price lists, or a slash-free name
 starting with a known maker's model family (custom providers never carry a model other than
-`other`). Domain checking follows the
-box’s bounded host-label and country-suffix approximation, not a complete public suffix list. No client headers are forwarded.
+`other`). No client headers are forwarded.
 A failed upstream returns 503 (the box will retry); as with any partial upstream delivery,
 a retry may repeat events already accepted. The batch delivery deadline is 10 seconds.
 

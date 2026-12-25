@@ -9,22 +9,6 @@ pub enum Start {
     User,
 }
 
-/// For a bot on this computer. Call on the recipient's owner, even when
-/// the user approved the split. Sessions need separate task evidence.
-pub fn accepts_bot(
-    home: &std::path::Path,
-    leader: &str,
-    recipient: &str,
-    conversation: &str,
-) -> bool {
-    let bots = home.join("bots");
-    crate::bots::here::BotHere::read(&bots, recipient).is_some_and(|bot| {
-        !bot.moving()
-            && bot.session == conversation
-            && kuvo_engine::work_source(&bots, recipient, conversation, leader)
-    })
-}
-
 pub(super) fn proposal(group_chat: &GroupChat, result: &GroupChatResult) -> Reply<Vec<Task>> {
     let mut ids = HashMap::new();
     for (index, a) in result.assignments.iter().enumerate() {

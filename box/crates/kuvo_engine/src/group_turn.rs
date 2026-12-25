@@ -132,8 +132,9 @@ fn from_user(row: &Value) -> bool {
 fn by_user(row: &Value) -> bool {
     let marks = &row["metadata"]["kuvo"];
     row["type"] == "user"
+        // (`informationOnly`: on messages of agents from before 0.8.0-beta.104, and a group chat's parts.)
         && !marks["informationOnly"].is_boolean()
-        && ["news", "groupChatGrant", "groupCard", "note", "wake", "nativeCompletion"]
+        && ["news", "groupChatGrant", "groupChatTask", "groupCard", "note", "wake", "nativeCompletion"]
             .iter().all(|field| marks[*field].is_null())
         && marks["parts"]["mail"].is_null()
         && row["text"].as_str().is_some_and(|text| !kuvo_store::message_origin::has_automated_opening(text))

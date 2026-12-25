@@ -186,9 +186,6 @@ fn register_changes(bots: &Bots, routes: &mut Registry, marketplace: Option<Arc<
         async move {
             let id = bot_of(&call)?;
             let given = body_of(&call);
-            if given.get("takesWorkFrom").is_some() {
-                return Err(Refusal::new(StatusCode::FORBIDDEN,"Use the bot’s page to choose who can give it work."));
-            }
             if given.get("memory").is_some() {
                 if !Access::Desktop.admits(&call.request.caller) {
                     return Err(Refusal::new(StatusCode::FORBIDDEN, "Edit memory on the bot’s page."));

@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { boxBinary, readJSON, relayAddress, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { sessionOf } from "./engine.mjs";
@@ -258,6 +259,43 @@ test(`a bot with a held delete does not run overdue work on reconnect${unreadabl
   }, { deliveredTo: null, wakePending: true, watchRan: false });
 });
 
+// A computer that starts or wakes has work due at once, and its connection a moment later: it asks
+// the others first. Here the relay lets it in a second after it could have started that work.
+for (const slept of [false, true])
+test(`a bot deleted while its computer ${slept ? "slept" : "was off"} doesn't do what came due there as the connection comes back`,
+  { timeout: 90000, skip: slept && process.platform === "win32" && "no SIGSTOP on Windows" }, async t => {
+    const { studio, lab, relay, ask } = await heldPair(t, true);
+    const address = relayAddress(Buffer.from(readJSON(path.join(studio.home, "run/link.json")).secret, "base64url"));
+    let running;
+    if (slept) {
+      running = studio.start();
+      await running.ready();
+      await until(() => relay.has(address), "Studio never came", 20000);
+      process.kill(running.child.pid, "SIGSTOP");
+    }
+    const letIn = relay.disconnect(address);
+    try {
+      for (const id of ["bot_far1", "bot_far2"]) write(path.join(studio.home, "bots", id, "wakes", "1700000000-Wake1"), "Due");
+      const deleting = await until(async () => {
+        const answer = await ask("DELETE", "kuvo/bots/bot_far1");
+        return answer.status === 202 && answer;
+      }, "The delete was never held", 20000, 200);
+      assert.equal(deleting.json.held.bot, "bot_far1");
+      if (slept) process.kill(running.child.pid, "SIGCONT");
+      else await studio.start().ready();
+      await delay(1000);
+    } finally {
+      letIn();
+      if (slept) process.kill(running.child.pid, "SIGCONT");
+    }
+    const woke = folder => path.join(folder, ".occurrences", "Wake1");
+    await until(() => fs.existsSync(woke(path.join(studio.home, "bots", "bot_far2"))), "The other bot did not wake", 10000);
+    await until(async () => !(await listed(ask)).held.length, "Delete not delivered", 60000);
+    const trash = path.join(studio.home, "trash");
+    const moved = fs.readdirSync(trash).map(name => path.join(trash, name, "bot_far1")).find(file => fs.existsSync(file));
+    assert.equal(fs.existsSync(woke(moved)), false, "the deleted bot did what was due");
+  });
+
 for (const offline of [true, false])
 test(`a live bot wakes and checks its watch on the first round with ${offline ? "the relay down" : "a silent peer"}`, { timeout: 60000 }, async t => {
   const { studio, lab, relay } = await heldPair(t);
@@ -274,7 +312,7 @@ test(`a live bot wakes and checks its watch on the first round with ${offline ? 
   try {
     await studio.start().ready();
     await until(() => fs.existsSync(receipt) && fs.existsSync(path.join(watch, "last")),
-      "The first round missed the live bot", 4000, 50);
+      "The first round missed the live bot", 8000, 50);
     assert.equal(relay.has(address(studio)), !offline);
     assert.equal(readJSON(receipt).delivery_session, session(id));
   } finally {

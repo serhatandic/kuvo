@@ -235,8 +235,12 @@ function script(text) {
   if (!fs.existsSync(scriptFile)) return;
   // By its first line, or another (a note the box put ahead of your words).
   const scripts = JSON.parse(fs.readFileSync(scriptFile, "utf8"));
-  const line = text.split("\\n").find(each => Object.hasOwn(scripts, each));
-  return line === undefined ? undefined : scripts[line];
+  // One that ends in … is any line that begins so (one with an id in it).
+  const begun = Object.keys(scripts).filter(each => each.endsWith("…"));
+  for (const line of text.split("\\n")) {
+    const key = Object.hasOwn(scripts, line) ? line : begun.find(each => line.startsWith(each.slice(0, -1)));
+    if (key !== undefined) return scripts[key];
+  }
 }
 async function begin(message) {
   playing = true;

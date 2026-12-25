@@ -9,7 +9,7 @@
 //! - what the person gives: answers to pick ([`AskOption`]), a field, or nothing but the buttons;
 //! - the foot: what an answer does or what came of it, then no, what else there is, and yes.
 //!
-//! Folded, it's one line on the message box ([`AskFold`]). Answered, the same card without its
+//! Folded, it's one row of the block on the message box ([`AskFold`]). Answered, the same card without its
 //! lift is what's left in the conversation, with what came of it in the answers' place.
 //!
 //! It holds no state and knows no kind of ask: its parts, words and buttons are its owner's. The
@@ -39,6 +39,76 @@ pub const LEAD: Pixels = px(28.);
 pub const WAITS: &str = "Waits for you";
 
 type Press = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// What stays of a text that gives way to its answers: about three lines.
+const TEXT_LEAST: Pixels = px(64.);
+/// What the head and the foot take of a card, about.
+const AROUND: Pixels = px(108.);
+
+/// Whether a title is a text to read, which may take more room than its card has.
+pub fn is_long(title: &str) -> bool {
+    title.lines().count() > 3 || title.chars().count() > 300
+}
+
+/// `text`, scrolled in the room it's given, with a fade while there's more. The wheel moves only
+/// it until it's at its end, then what it's in.
+fn scrolled(id: String, text: impl IntoElement, ground: Hsla, window: &mut Window, cx: &mut App) -> gpui::Div {
+    let scroll = window.use_keyed_state(SharedString::from(format!("{id}-scroll")), cx, |_, _| gpui::ScrollHandle::new()).read(cx).clone();
+    let (own, selector) = (scroll.clone(), id.clone());
+    div()
+        .relative()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .id(SharedString::from(id))
+                .debug_selector(move || selector)
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&scroll)
+                .on_scroll(move |event, window, cx| {
+                    let down = event.delta.pixel_delta(window.line_height()).y < px(0.);
+                    let (at, most) = (-own.offset().y, own.max_offset().y);
+                    let moves = if down { at < most } else { at > px(0.) };
+                    if moves {
+                        cx.stop_propagation();
+                    }
+                })
+                .child(text),
+        )
+        .child(ScrollFade::bottom(ground).while_more(scroll))
+}
+
+/// A question and its `answer` in `room`: the question's text takes what the answers leave, and
+/// scrolls there.
+fn asked(id: String, question: SharedString, answer: AnyElement, room: Option<Pixels>, ground: Hsla, window: &mut Window, cx: &mut App) -> gpui::Div {
+    let ink = cx.theme().colors.text;
+    let words = div().pb(space::S1).text_ui(TypeSize::Body).text_color(ink).child(question);
+    let Some(room) = room else { return div().child(words).child(answer) };
+    // (How tall the answers are is known once they were laid out.)
+    let taken = window.use_keyed_state(SharedString::from(format!("{id}-taken")), cx, |_, _| px(0.));
+    let left = (room - *taken.read(cx)).max(TEXT_LEAST);
+    div()
+        .child(scrolled(id, words, ground, window, cx).max_h(left))
+        .child(
+            div().relative().child(answer).child(
+                gpui::canvas(
+                    move |bounds, window, cx| {
+                        if *taken.read(cx) != bounds.size.height {
+                            taken.update(cx, |taken, _| *taken = bounds.size.height);
+                            window.defer(cx, |window, _| window.refresh());
+                        }
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            ),
+        )
+}
 
 /// Who or what asks, at the card's start.
 pub enum AskLead {
@@ -121,6 +191,7 @@ pub struct AskFrame {
     aside: Option<AnyElement>,
     actions: Vec<AnyElement>,
     most: Option<Pixels>,
+    long: bool,
     scroll: Option<gpui::ScrollHandle>,
     lifted: bool,
     focused: bool,
@@ -132,7 +203,7 @@ impl AskFrame {
     pub fn new(id: impl Into<SharedString>, lead: impl Into<AskLead>, title: impl IntoElement) -> Self {
         Self {
             id: id.into(), lead: lead.into(), title: title.into_any_element(), line: None, waits: false, end: Vec::new(),
-            parts: Vec::new(), said: Vec::new(), technical: None, working: None, aside: None, actions: Vec::new(), most: None, scroll: None, lifted: false, focused: false,
+            parts: Vec::new(), said: Vec::new(), technical: None, working: None, aside: None, actions: Vec::new(), most: None, long: false, scroll: None, lifted: false, focused: false,
         }
     }
 
@@ -220,14 +291,20 @@ impl AskFrame {
         self
     }
 
-    /// The tallest its middle is shown: past it, that scrolls, and the head and the answers stay
-    /// in sight.
+    /// The tallest it is, all of it. Past that a long text gives way first and scrolls, so what
+    /// answers it stays in sight; then its middle scrolls. The foot always shows.
     pub fn most_height(mut self, most: Pixels) -> Self {
         self.most = Some(most);
         self
     }
 
-    /// Its owner's hold on that scroll, whose items are the parts in order.
+    /// Its title is a text of its own ([`is_long`]), which can give way to what answers it.
+    pub fn long_title(mut self, long: bool) -> Self {
+        self.long = long;
+        self
+    }
+
+    /// Its owner's hold on the middle's scroll, whose items are the parts in order.
     pub fn scroll(mut self, scroll: &gpui::ScrollHandle) -> Self {
         self.scroll = Some(scroll.clone());
         self
@@ -253,9 +330,13 @@ impl RenderOnce for AskFrame {
         let id = self.id;
         let named = |part: &str| format!("{id}-{part}");
         let waits = self.waits.then(|| waits_mark(named("waits"), cx));
+        let ground = if self.lifted { c.surface } else { c.card };
+        let (most, gives) = (self.most, self.long && self.most.is_some());
+        let title = if gives { scrolled(named("title"), self.title, ground, window, cx).into_any_element() } else { self.title };
         let head = div()
             .flex()
-            .flex_none()
+            // (A long title gives way before the middle does.)
+            .map(|d| if gives { d.flex_shrink(1000.).min_h(TEXT_LEAST + space::S10) } else { d.flex_none() })
             .items_start()
             .gap(px(10.))
             .pl(SIDE)
@@ -266,12 +347,13 @@ impl RenderOnce for AskFrame {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .when(gives, |d| d.self_stretch().min_h_0().flex().flex_col())
                     // (One line alone sits at the middle of its tile.)
                     .when(self.line.is_none(), |d| d.pt(space::S1))
-                    .child(div().w_full().min_w_0().text_ui(TypeSize::Body).medium().text_color(c.text).child(self.title))
+                    .child(div().w_full().min_w_0().when(gives, |d| d.min_h_0().flex().flex_col()).text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
                     .children(self.line.map(|line| {
                         let selector = named("line");
-                        div().debug_selector(move || selector).text_ui(TypeSize::Caption).text_color(c.text_muted).child(line)
+                        div().flex_none().debug_selector(move || selector).text_ui(TypeSize::Caption).text_color(c.text_muted).child(line)
                     })),
             )
             .when(waits.is_some() || !self.end.is_empty(), |d| {
@@ -280,7 +362,8 @@ impl RenderOnce for AskFrame {
         let bands = self.parts.iter().any(|part| matches!(part, Part::Band(_)));
         let ends = self.said.is_empty() && self.working.is_none() && self.aside.is_none() && self.actions.is_empty();
         let count = self.parts.len();
-        let parts = self.parts.into_iter().enumerate().map(|(at, part)| match part {
+        let room = most.map(|most| most - AROUND);
+        let parts: Vec<AnyElement> = self.parts.into_iter().enumerate().map(|(at, part)| match part {
             Part::Plain(part) => div().px(SIDE).pb(space::S3).text_ui(TypeSize::Small).text_color(c.text).child(part).into_any_element(),
             Part::Labelled(label, text) => div()
                 .px(SIDE)
@@ -292,8 +375,7 @@ impl RenderOnce for AskFrame {
             Part::Asked(question, answer) => div()
                 .px(SIDE)
                 .pb(space::S3)
-                .child(div().pb(space::S1).text_ui(TypeSize::Body).text_color(c.text).child(question))
-                .child(answer)
+                .child(asked(format!("{id}-asked-{at}"), question, answer, room, ground, window, cx))
                 .into_any_element(),
             Part::Ruled(text) => div()
                 .px(SIDE)
@@ -308,7 +390,7 @@ impl RenderOnce for AskFrame {
                 .when(at + 1 < count, |d| d.child(Divider::horizontal()))
                 .into_any_element(),
             Part::Row(row) => div().child(Divider::horizontal()).child(row).into_any_element(),
-        });
+        }).collect();
         let body = (count > 0).then(|| {
             let selector = named("body");
             let scroll = self.scroll.unwrap_or_else(|| window.use_keyed_state((gpui::ElementId::from(id.clone()), "body"), cx, |_, _| gpui::ScrollHandle::new()).read(cx).clone());
@@ -324,11 +406,11 @@ impl RenderOnce for AskFrame {
                         .min_h_0()
                         .flex()
                         .flex_col()
-                        .when_some(self.most, |d, most| d.max_h(most).overflow_y_scroll().track_scroll(&scroll))
-                        .children(parts.map(|part| div().flex_none().w_full().min_w_0().child(part))),
+                        .when(most.is_some(), |d| d.overflow_y_scroll().track_scroll(&scroll))
+                        .children(parts.into_iter().map(|part| div().flex_none().w_full().min_w_0().child(part))),
                 )
                 // More than fits: it fades, so nobody says yes without seeing that there's more.
-                .when(self.most.is_some(), |d| d.child(ScrollFade::bottom(if self.lifted { c.surface } else { c.card }).while_more(scroll)))
+                .when(most.is_some(), |d| d.child(ScrollFade::bottom(ground).while_more(scroll)))
         });
         let speaks = !self.said.is_empty() || self.working.is_some();
         // (Beside the quiet way out there's no room for a sentence: it has a line of its own.)
@@ -416,6 +498,7 @@ impl RenderOnce for AskFrame {
             .debug_selector(move || selector)
             .min_w_0()
             .min_h_0()
+            .when_some(most, |d, most| d.max_h(most))
             .flex()
             .flex_col()
             .when(self.lifted, |d| d.bg(c.surface).border_color(c.border_strong).shadow(shadow))
@@ -442,8 +525,8 @@ pub fn waits_mark(selector: String, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// Folded: one line on the message box for everything that waits. Its owner puts it right over
-/// the box, which covers its foot.
+/// Folded: one line for everything that waits, as a row of the block on the message box
+/// ([`crate::OnBox`]).
 #[derive(IntoElement)]
 pub struct AskFold {
     id: SharedString,
@@ -456,9 +539,6 @@ pub struct AskFold {
 }
 
 impl AskFold {
-    /// How far it reaches under the message box.
-    pub const UNDER: Pixels = px(9.);
-
     /// `lead`: a face of 16 px, where it's one.
     pub fn new(id: impl Into<SharedString>, lead: impl Into<AskLead>, title: impl Into<SharedString>) -> Self {
         Self { id: id.into(), lead: lead.into(), title: title.into(), detail: None, waits: false, more: 0, on_click: None }
@@ -504,50 +584,30 @@ impl RenderOnce for AskFold {
         let c = cx.theme().colors.clone();
         let (more, said) = (self.others(), self.spoken());
         let (selector, waits) = (self.id.to_string(), format!("{}-waits", self.id));
-        let (hover, pressed, ring) = (c.hover, c.pressed, c.focus_ring);
-        // (The wash of a hover is see-through: under it, the line keeps its own ground.)
-        div()
-            .mx(SIDE)
-            .mb(-Self::UNDER)
-            .rounded_t(px(10.))
-            .bg(c.sunken)
+        let (hover, pressed, accent) = (c.hover, c.pressed, c.accent);
+        crate::on_box::row()
+            .id(self.id)
+            .debug_selector(move || selector)
+            .role(Role::Button)
+            .aria_label(said)
+            .aria_expanded(false)
+            .tab_index(0)
+            .text_ui(TypeSize::Small)
+            .text_color(c.text)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .active(move |s| s.bg(pressed))
+            .focus_visible(move |s| crate::button::line_focus(s, accent, hover))
+            .when_some(self.on_click, |d, press| d.on_click(move |event, window, cx| press(event, window, cx)))
+            .child(div().flex_none().child(self.lead.small(cx)))
             .child(
-                div()
-                    .id(self.id)
-                    .debug_selector(move || selector)
-                    .role(Role::Button)
-                    .aria_label(said)
-                    .aria_expanded(false)
-                    .tab_index(0)
-                    .w_full()
-                    .h(px(25.) + Self::UNDER)
-                    .pb(Self::UNDER - px(4.))
-                    .pl(px(10.))
-                    .pr(space::S2)
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .rounded_t(px(10.))
-                    .border_1()
-                    .border_b_0()
-                    .border_color(c.border_strong)
-                    .text_ui(TypeSize::Small)
-                    .text_color(c.text)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover))
-                    .active(move |s| s.bg(pressed))
-                    .focus_visible(move |s| s.shadow(focus_ring(ring)))
-                    .when_some(self.on_click, |d, press| d.on_click(move |event, window, cx| press(event, window, cx)))
-                    .child(self.lead.small(cx))
-                    .child(
-                        div().flex_1().min_w_0().flex().gap(space::S1_5)
-                            .child(div().map(|d| if self.detail.is_some() { d.flex_none().max_w_full() } else { d.flex_1().min_w_0() }).truncate().child(self.title))
-                            .children(self.detail.map(|detail| div().flex_1().min_w_0().truncate().text_color(c.text_muted).child(detail))),
-                    )
-                    .when(self.waits, |d| d.child(waits_mark(waits, cx)))
-                    .children(more.map(|more| div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_muted).child(more)))
-                    .child(Icon::new(IconName::ChevronUp).size(IconSize::Nav).color(c.icon)),
+                div().flex_1().min_w_0().flex().gap(space::S1_5)
+                    .child(div().map(|d| if self.detail.is_some() { d.flex_none().max_w_full() } else { d.flex_1().min_w_0() }).truncate().child(self.title))
+                    .children(self.detail.map(|detail| div().flex_1().min_w_0().truncate().text_color(c.text_muted).child(detail))),
             )
+            .when(self.waits, |d| d.child(waits_mark(waits, cx)))
+            .children(more.map(|more| div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_muted).child(more)))
+            .child(div().w(crate::on_box::END).flex_none().flex().justify_center().child(Icon::new(IconName::ChevronUp).size(IconSize::Nav).color(c.icon)))
     }
 }
 
