@@ -72,12 +72,17 @@ pub(crate) fn keep(home: &Path, installed: bool) -> io::Result<()> {
 }
 
 const WAKE: &str = "kuvo-wake";
+/// One that was replaced while it ran starts with this until it's gone.
+const REPLACED: &str = ".replaced-";
 
 /// `kuvo-wake` for the agents on Windows, where `bin` isn't the version in use: this program itself
 /// under that name, so that no shell there reads its words a second time, as cmd does for a script.
 pub(crate) fn keep_wake(home: &Path) -> io::Result<()> {
     let folder = folder(home);
     kuvo_store::files::create_private_dirs(&folder)?;
+    for old in fs::read_dir(&folder)?.flatten().filter(|file| file.file_name().to_string_lossy().starts_with(REPLACED)) {
+        let _ = fs::remove_file(old.path());
+    }
     let own = std::env::current_exe()?;
     let wake = format!("{WAKE}{}", std::env::consts::EXE_SUFFIX);
     for (from, name) in [(own.with_file_name("libunwind.dll"), "libunwind.dll"), (own, wake.as_str())] {
@@ -91,7 +96,17 @@ pub(crate) fn keep_wake(home: &Path) -> io::Result<()> {
         let _ = fs::remove_file(&fresh);
         // (Copied where the home is on a disk that has no links.)
         fs::hard_link(&from, &fresh).or_else(|_| fs::copy(&from, &fresh).map(drop))?;
-        fs::rename(&fresh, &to)?;
+        // A program that runs can be renamed, not replaced: the one there goes aside first.
+        let aside = folder.join(format!("{REPLACED}{}-{name}", kuvo_store::now_ms()));
+        match kuvo_store::files::replace_synced(&to, &aside) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        if let Err(error) = kuvo_store::files::replace_synced(&fresh, &to) {
+            let _ = kuvo_store::files::replace_synced(&aside, &to);
+            return Err(error);
+        }
+        let _ = fs::remove_file(&aside);
     }
     Ok(())
 }
@@ -343,6 +358,52 @@ mod tests {
         keep_wake(home.path()).unwrap();
         assert!(fs::read(&wake).unwrap() == own);
         assert_eq!(started_as_wake(), None, "this process has another name");
+    }
+
+    /// Not a test of its own: what `kuvo-wake` is while an agent waits for it.
+    #[test]
+    #[ignore]
+    fn runs_for_a_while() {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+
+    #[test]
+    fn one_that_runs_or_is_held_is_replaced_as_soon_as_it_can_be() {
+        let home = tempfile::tempdir().unwrap();
+        keep_wake(home.path()).unwrap();
+        let wake = folder(home.path()).join(format!("kuvo-wake{}", std::env::consts::EXE_SUFFIX));
+        let own = std::env::current_exe().unwrap();
+        let stamp = |file: &Path| fs::metadata(file).unwrap().modified().unwrap();
+        // The version before, in the middle of a call.
+        let older = || {
+            fs::remove_file(&wake).unwrap();
+            fs::copy(&own, &wake).unwrap();
+            fs::File::options().write(true).open(&wake).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+        };
+        older();
+        let mut running = std::process::Command::new(&wake).args(["--ignored", "--exact", "opencode::from_agents::tests::runs_for_a_while"])
+            .stdout(std::process::Stdio::null()).spawn().unwrap();
+        keep_wake(home.path()).unwrap();
+        assert_eq!(stamp(&wake), stamp(&own));
+        assert!(running.try_wait().unwrap().is_none(), "the call goes on");
+        running.kill().unwrap();
+        running.wait().unwrap();
+        keep_wake(home.path()).unwrap();
+        let left = || fs::read_dir(folder(home.path())).unwrap().flatten()
+            .filter(|file| file.file_name().to_string_lossy().starts_with('.')).count();
+        assert_eq!(left(), 0, "the one before is gone once its call ended");
+        // One another program holds stays whole, and is replaced once it's let go.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            older();
+            let scanned = fs::File::options().read(true).share_mode(1).open(&wake).unwrap();
+            assert!(keep_wake(home.path()).is_err());
+            assert_eq!(stamp(&wake), std::time::UNIX_EPOCH);
+            drop(scanned);
+            keep_wake(home.path()).unwrap();
+            assert_eq!((stamp(&wake), left()), (stamp(&own), 0));
+        }
     }
 
     #[test]
