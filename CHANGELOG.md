@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Insights moves to its smaller file also on a computer that's never quiet, such as one at work all day or in touch with another. It can hand back hundreds of megabytes, and no usage is lost.
 - On a Mac, Kuvo starts again after you deleted the app, its folder or both by hand, also while part of it was still running. If something stops it from setting up, it says what to do in plain words.
 - A session with OpenCode no longer shows as working for hours on a command that never ran. What OpenCode asks before it runs a command always reaches you, also when it goes on by itself after a command it left running, and your messages no longer wait behind it unseen.
 - Kuvo tells you about a session whose agent has gone quiet also while a command it left running still runs, and about a command an OpenCode session waits on that never started.

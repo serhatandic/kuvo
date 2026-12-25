@@ -154,6 +154,7 @@ impl Service {
         // (Also with no file to read: the usage history is priced by the lists of now.)
         {
             let _gate = self.hold();
+            self.current(&mut db)?;
             self.price_index(&mut db, now)?;
         }
         let mut failed = false;

@@ -81,7 +81,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 /// The index's schema steps; its format version is how many there are.
 const STEPS: [fn(&Connection) -> rusqlite::Result<()>; 1] = [|db| db.execute_batch(SQL)];
 /// COMPAT(2027-03-11): The index from before #5574, its records' bodies whole: an older box reads it. This one moves
-/// it to `INDEX` once, at a quiet time (`keep`), and doesn't write it again.
+/// it to `INDEX` once (`keep`), and doesn't write it again.
 /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 pub(crate) const OLDER_INDEX: &str = "insights.sqlite";
 /// The index, its records' bodies kept without what their columns hold (#5574, `slim`): a new
@@ -179,9 +179,6 @@ pub struct Service {
     hostname: String,
     machine_identity: Arc<std::sync::OnceLock<String>>,
     gate: Arc<Mutex<()>>,
-    // When Insights was last asked for anything (`hold`, or a summary): retention's one-time
-    // rebuild waits for a long quiet.
-    activity: Arc<std::sync::atomic::AtomicI64>,
     caught_up: Arc<std::sync::atomic::AtomicBool>,
     // A read-only scan confirms freshness without making the durable index dirty.
     local_counted: Arc<std::sync::atomic::AtomicI64>,
@@ -240,7 +237,6 @@ impl Service {
             machine_identity: Arc::default(),
             alias: Arc::default(),
             gate: Arc::default(),
-            activity: Arc::default(),
             caught_up: Arc::default(),
             local_counted: Arc::default(),
             observed_stamps: Arc::default(),
@@ -275,15 +271,9 @@ impl Service {
             cursor_busy: Arc::default(),
         }
     }
-    /// The Insights gate, held while the index is read or written. Each hold is Insights activity.
+    /// The Insights gate, held while the index is read or written.
     fn hold(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.touch();
         self.gate.lock().expect("insights gate")
-    }
-    /// Insights was asked for something.
-    fn touch(&self) {
-        self.activity
-            .store(kuvo_store::now_ms(), std::sync::atomic::Ordering::Release);
     }
     pub fn with_directory(mut self, directory: kuvo_peers::setup_lists::Reader) -> Self {
         self.directory = Some(directory);

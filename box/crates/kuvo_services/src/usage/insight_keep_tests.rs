@@ -1,8 +1,9 @@
 //! Insights kept bounded (#5499), on a real index in a scratch home: every view and route answers
 //! the same once usage older than a year is let go, including a turn that began before the cutoff,
 //! and once calls older than the usage history reads are let go, settling their turns (#5574);
-//! a pass stopped after any batch leaves the index whole and a later one finishes it; a pass waits
-//! while a turn runs; and the file is compacted only when enough of a big enough file is free.
+//! a pass stopped at any point leaves the index whole and a later one finishes it; a pass finishes
+//! on a computer that's never quiet, with nothing lost; and the file is compacted only when enough of
+//! a big enough file is free.
 //! The clock is the test's; nothing of ours is a stand-in.
 use super::*;
 use std::sync::atomic::Ordering;
@@ -100,7 +101,7 @@ impl Fixture {
             match self.service.keep_step(self.now, &mut pass, bounds).unwrap() {
                 Step::Done => return steps,
                 Step::Worked => steps += 1,
-                // (As after a long quiet.)
+                // (As once it's read through.)
                 Step::Rebuild => pass.may_rebuild = true,
             }
             assert!(steps < 10_000, "a pass never finished");
@@ -687,10 +688,10 @@ fn the_file_is_compacted_only_when_enough_of_a_big_enough_file_is_free() {
         freed.free
     );
     assert_eq!(fixture.views(), before);
-    // An older index is rebuilt at most once: one whose rebuild was cut short isn't tried again.
+    // One whose rebuild was cut short every time isn't tried for ever.
     let again = fixture_made(true);
     old_usage(&again, 3000, 400);
-    set(&again.db(), REBUILT, &json!(again.now)).unwrap();
+    set(&again.db(), REBUILD_TRIES, &json!(MOST_TRIES)).unwrap();
     again.keep(floor);
     let (_, pages) = file(&again);
     assert!(!pages.incremental && pages.free * 10 > pages.count * 3, "{pages:?}");
@@ -712,182 +713,163 @@ fn fixture_with_old(rows: usize) -> Fixture {
     fixture
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_pass_waits_while_a_turn_runs_and_stops_when_usage_comes_in() {
+/// The index where a box from before #5574 kept it, its records' bodies whole.
+fn make_older(fixture: &Fixture) {
+    make_whole(fixture);
+    fixture.db().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+    let folder = fixture.service.home.join("agents/usage");
+    std::fs::rename(folder.join(INDEX), folder.join(OLDER_INDEX)).unwrap();
+    for suffix in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(folder.join(format!("{INDEX}{suffix}")));
+    }
+    assert_eq!(index_path(&fixture.service.home), folder.join(OLDER_INDEX));
+}
+
+/// Another computer of the person's, in touch with this one.
+fn with_a_peer(service: &Service) {
+    use crate::usage::insight_mail::Scope;
+    service
+        .peer_roster(Scope {
+            setup: Some("fixture-setup".into()),
+            own: Some("first".into()),
+            peers: BTreeMap::from([("second".into(), "Lab".into())]),
+            connected: BTreeSet::from(["second".into()]),
+            ..Default::default()
+        })
+        .unwrap();
+}
+
+/// The `n`th thing a busy computer does: a call of its own counted, and a page of another
+/// computer's usage taken.
+fn at_work(service: &Service, now: i64, n: u64) {
+    use crate::usage::insight_mail::{Mail, Record};
+    let used = OneOff { input: 100 + n, output: 10, cache_read: 7, cache_write: 3 };
+    service
+        .count_one_off("ses_busy", &format!("call-{n}"), "claude-code", "claude-opus-4-6", used, now - 5 * HOUR + n as i64)
+        .unwrap();
+    let record: Record = serde_json::from_value(json!({
+        "key":hash(&json!(["ses_peer_busy",format!("call-{n}")])),"at":now - 4 * HOUR + n as i64,"session":"ses_peer_busy","call":format!("call-{n}"),
+        "computer":"second","provider":"claude-code","model":"claude-opus-4-6","title":"On the Lab","attributed":true,
+        "tokens":{"input":100 + n,"output":50,"cacheRead":500,"cacheWrite5m":2,"cacheWrite1h":0}}))
+    .unwrap();
+    let page = Mail::Page {
+        after: n, next: n + 1, more: false, epoch: "fixture-epoch".into(), reset: false,
+        scanned: Some(now), issues: vec![], records: vec![record],
+    };
+    service.take_page("second", page).unwrap().expect("the page is taken where the last one ended");
+}
+
+/// A computer that's never quiet: it counts usage of its own, takes another computer's, answers
+/// that one and draws its views without a pause, from before the move until after it. The older
+/// index still moves, shrinks and goes, and every number is what a computer that did the same
+/// without moving has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_computer_that_is_never_quiet_moves_its_older_index_and_loses_nothing() {
+    use crate::usage::insight_mail::Cursor;
     let fixture = std::sync::Arc::new(fixture());
-    let before = fixture.views();
-    let old = || fixture.count(&format!("SELECT COUNT(*) FROM event WHERE at<{}", fixture.cutoff() - 3 * HOUR));
-    assert_eq!(old(), 6);
-    // What the computer is doing, each time the pass asks: a turn running, then no turn but
-    // usage still coming in (a new record each time it looks), then quiet.
-    const TURN: u8 = 0;
-    const USAGE: u8 = 1;
-    const QUIET: u8 = 2;
-    let state = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(TURN));
-    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let pass = {
-        let (fixture, state, asked) = (fixture.clone(), state.clone(), asked.clone());
-        tokio::spawn(async move {
-            let service = fixture.service.clone();
-            fixture
-                .service
-                .keep_pass(
-                    &move || {
-                        asked.fetch_add(1, Ordering::SeqCst);
-                        match state.load(Ordering::SeqCst) {
-                            TURN => true,
-                            USAGE => {
-                                service.changed_index();
-                                false
-                            }
-                            _ => false,
-                        }
-                    },
-                    Duration::from_millis(1),
-                    Duration::from_millis(1),
-                    Duration::from_secs(600),
-                    Bounds::default(),
-                )
-                .await
+    old_usage(&fixture, 3000, 30);
+    make_older(&fixture);
+    with_a_peer(&fixture.service);
+    let folder = fixture.service.home.join("agents/usage");
+    let size = std::fs::metadata(folder.join(OLDER_INDEX)).unwrap().len();
+    // The same computer, which never moves.
+    let still = {
+        let home = tempfile::tempdir().unwrap();
+        let usage = home.path().join("agents/usage");
+        std::fs::create_dir_all(&usage).unwrap();
+        std::fs::copy(folder.join(OLDER_INDEX), usage.join(OLDER_INDEX)).unwrap();
+        let service = Service::new(home.path().into(), "Studio".into(), "first".into(), "fixture");
+        for flag in [&service.caught_up, &service.native_ready, &service.engine_ready] {
+            flag.store(true, Ordering::Release);
+        }
+        with_a_peer(&service);
+        Fixture { _home: home, service, now: fixture.now }
+    };
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (began, begun) = tokio::sync::oneshot::channel();
+    let writer = {
+        let (fixture, stop) = (fixture.clone(), stop.clone());
+        tokio::task::spawn_blocking(move || {
+            let mut began = Some(began);
+            // (How much was done with the older index in use, and how much in all.)
+            let (mut older, mut n) = (0, 0);
+            while !stop.load(Ordering::SeqCst) {
+                let before = index_path(&fixture.service.home).ends_with(OLDER_INDEX);
+                at_work(&fixture.service, fixture.now, n);
+                n += 1;
+                older += u64::from(before);
+                if let Some(began) = began.take() {
+                    began.send(()).unwrap();
+                }
+            }
+            (older, n)
         })
     };
-    let asked_at_least = |n: usize| {
-        let asked = asked.clone();
-        async move {
-            while asked.load(Ordering::SeqCst) < n {
-                tokio::time::sleep(Duration::from_millis(1)).await;
+    let asker = {
+        let (fixture, stop) = (fixture.clone(), stop.clone());
+        tokio::task::spawn_blocking(move || {
+            while !stop.load(Ordering::SeqCst) {
+                let from_the_start = Cursor { after: 0, epoch: None };
+                assert!(fixture.service.peer_page("second", from_the_start, true).unwrap().is_some());
+                let ask = [("period", "30"), ("zone", "UTC")].map(|(k, v)| (k.to_string(), v.to_string()));
+                fixture.service.view(ask.into_iter().collect(), View::Overview).unwrap();
             }
-        }
-    };
-    for phase in [TURN, USAGE] {
-        let from = asked.load(Ordering::SeqCst);
-        state.store(phase, Ordering::SeqCst);
-        // (Asked enough times that it has looked at this state more than once.)
-        tokio::time::timeout(Duration::from_secs(60), asked_at_least(from + 20))
-            .await
-            .expect("the pass stopped asking whether it may run");
-        assert_eq!(old(), 6, "let go while {phase}");
-        assert!(!pass.is_finished());
-    }
-    state.store(QUIET, Ordering::SeqCst);
-    tokio::time::timeout(Duration::from_secs(120), pass)
-        .await
-        .expect("the pass never finished once quiet")
-        .unwrap()
-        .unwrap();
-    assert_eq!(old(), 0);
-    assert_eq!(fixture.views(), before);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_older_index_is_rebuilt_only_once_insights_is_left_alone() {
-    let fixture = std::sync::Arc::new(fixture_made(true));
-    old_usage(&fixture, 3000, 400);
-    let before = fixture.views();
-    let asking = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    // Insights is asked for something (a view, say) every millisecond, until it isn't.
-    {
-        let (service, asking) = (fixture.service.clone(), asking.clone());
-        tokio::spawn(async move {
-            while asking.load(Ordering::SeqCst) {
-                service.touch();
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        });
-    }
-    let pass = {
-        let (fixture, asked) = (fixture.clone(), asked.clone());
-        tokio::spawn(async move {
-            fixture
-                .service
-                .keep_pass(
-                    // No turn runs.
-                    &move || {
-                        asked.fetch_add(1, Ordering::SeqCst);
-                        false
-                    },
-                    Duration::from_millis(50),
-                    Duration::from_millis(1),
-                    Duration::from_secs(600),
-                    Bounds {
-                        floor: 1 << 20,
-                        ..Bounds::default()
-                    },
-                )
-                .await
         })
     };
-    // (Not the two records just past the cutoff that hide kept ones.)
-    let old = || fixture.count(&format!("SELECT COUNT(*) FROM event WHERE at<{}", fixture.cutoff() - 3 * HOUR));
-    // The old usage goes all the same...
-    tokio::time::timeout(Duration::from_secs(120), async {
-        while old() > 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the old usage never went");
-    // ...but the rebuild waits.
-    let from = asked.load(Ordering::SeqCst);
-    tokio::time::timeout(Duration::from_secs(60), async {
-        while asked.load(Ordering::SeqCst) < from + 20 {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-    })
-    .await
-    .expect("the pass stopped asking whether it may run");
-    let (_, pages) = file(&fixture);
-    assert!(!pages.incremental && pages.free > 0, "{pages:?}");
-    assert!(!pass.is_finished());
-    // Left alone, it's rebuilt, and hands pages back in steps from then on.
-    asking.store(false, Ordering::SeqCst);
-    tokio::time::timeout(Duration::from_secs(120), pass)
+    begun.await.unwrap();
+    let bounds = Bounds { floor: 1 << 20, ..Bounds::default() };
+    let pass = fixture.service.keep_pass(Duration::from_millis(1), bounds);
+    tokio::time::timeout(Duration::from_secs(300), pass)
         .await
-        .expect("the pass never finished once left alone")
-        .unwrap()
+        .expect("the pass never finished on a busy computer")
         .unwrap();
-    let (_, pages) = file(&fixture);
-    assert!(pages.incremental && pages.free == 0, "{pages:?}");
-    assert_eq!(fixture.views(), before);
+    // (And something after it.)
+    stop.store(true, Ordering::SeqCst);
+    let (older, done) = writer.await.unwrap();
+    asker.await.unwrap();
+    assert!(older > 0 && done > older, "{done} done, {older} before the move");
+    assert_eq!(index_path(&fixture.service.home), folder.join(INDEX));
+    for left in [OLDER_INDEX.to_owned(), format!("{OLDER_INDEX}-wal"), format!("{INDEX}.partial")] {
+        assert!(!folder.join(&left).exists(), "{left} is still there");
+    }
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM event WHERE session='ses_busy'") as u64, done);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM event WHERE session='ses_peer_busy'") as u64, done);
+    for n in 0..done {
+        at_work(&still.service, still.now, n);
+    }
+    assert_eq!(fixture.views(), still.views());
+    fixture.whole();
+    let (kept, pages) = file(&fixture);
+    assert!(kept < size * 2 / 3 && pages.incremental, "{size} → {kept} {pages:?}");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_rebuild_that_never_gets_its_quiet_waits_for_another_day() {
-    let fixture = std::sync::Arc::new(fixture_made(true));
-    old_usage(&fixture, 3000, 400);
-    // Insights is asked for something every millisecond, all day.
-    let asking = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-    {
-        let (service, asking) = (fixture.service.clone(), asking.clone());
-        tokio::spawn(async move {
-            while asking.load(Ordering::SeqCst) {
-                service.touch();
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        });
+/// The box killed (a real process, aborted) in the middle of the move, and of the rebuild after it:
+/// every view reads the same, usage counted then is kept, and the next start finishes it.
+#[test]
+fn a_move_killed_at_any_point_loses_nothing_and_is_finished_by_the_next_start() {
+    for point in ["copied", "moved", "rebuilding", "rebuilt"] {
+        let fixture = fixture();
+        old_usage(&fixture, 1500, 30);
+        make_older(&fixture);
+        let folder = fixture.service.home.join("agents/usage");
+        // (What an earlier copy cut short in the middle left.)
+        std::fs::write(folder.join(format!("{INDEX}.partial")), b"half a copy").unwrap();
+        let size = std::fs::metadata(folder.join(OLDER_INDEX)).unwrap().len();
+        let before = fixture.views();
+        killed_at(point, &fixture);
+        assert_eq!(folder.join(INDEX).exists(), point != "copied", "killed at {point}");
+        assert_eq!(fixture.views(), before, "killed at {point}");
+        // Usage goes on until the next pass.
+        with_a_peer(&fixture.service);
+        at_work(&fixture.service, fixture.now, 0);
+        let before = fixture.views();
+        fixture.keep(Bounds { floor: 1 << 20, ..Bounds::default() });
+        assert_eq!(fixture.views(), before, "finished after a kill at {point}");
+        fixture.whole();
+        assert!(!folder.join(OLDER_INDEX).exists() && !folder.join(format!("{INDEX}.partial")).exists());
+        let (kept, pages) = file(&fixture);
+        assert!(kept < size * 2 / 3 && pages.incremental, "{size} → {kept} after a kill at {point}");
     }
-    let pass = fixture.service.keep_pass(
-        &|| false,
-        Duration::from_millis(50),
-        Duration::from_millis(1),
-        Duration::from_millis(300),
-        Bounds {
-            floor: 1 << 20,
-            ..Bounds::default()
-        },
-    );
-    // The pass ends (the next day's can run), with the old usage gone and no rebuild.
-    tokio::time::timeout(Duration::from_secs(120), pass)
-        .await
-        .expect("the pass waited for its quiet forever")
-        .unwrap();
-    asking.store(false, Ordering::SeqCst);
-    let old = fixture.count(&format!("SELECT COUNT(*) FROM event WHERE at<{}", fixture.cutoff() - 3 * HOUR));
-    assert_eq!(old, 0);
-    let (_, pages) = file(&fixture);
-    assert!(!pages.incremental && pages.free > 0, "{pages:?}");
-    assert_eq!(fixture.count(&format!("SELECT COUNT(*) FROM state WHERE key='{REBUILT}'")), 0);
 }
 
 /// Every record's body as it was written, by key, written back whole (as before #5574), with the
@@ -1006,7 +988,7 @@ fn the_older_index_is_moved_to_its_new_path_once_the_release_is_confirmed_and_a_
     assert_eq!(fixture.count("SELECT COUNT(*) FROM event WHERE body LIKE '%\"key\":0%'"), 0);
     assert!(before != fixture.views());
     // A release that can still be gone back from (on trial, or going back) keeps it bounded as
-    // before, the year let go there, and never moves it, even at a long quiet.
+    // before, the year let go there, and never moves it.
     let run = fixture.service.home.join("run");
     std::fs::create_dir_all(&run).unwrap();
     for marker in ["previous", "keeper-rollback"] {
@@ -1032,7 +1014,7 @@ fn the_older_index_is_moved_to_its_new_path_once_the_release_is_confirmed_and_a_
     written.extend(bodies(&fixture));
     let before_written = fixture.views();
     assert!(written.keys().any(|key| key.contains("while-gone-back")));
-    // Confirmed: it moves at a long quiet, with everything the older index held.
+    // Confirmed: it moves, with everything the older index held.
     fixture.keep(Bounds { floor: 1 << 20, ..Bounds::default() });
     assert_eq!(index_path(&fixture.service.home), folder.join(INDEX));
     assert_eq!(fixture.views(), before_written);
@@ -1222,7 +1204,7 @@ fn a_real_index_shrinks_in_small_steps() {
         steps += 1;
         match step {
             Step::Done => break,
-            // (As after a long quiet.)
+            // (As once it's read through.)
             Step::Rebuild => pass.may_rebuild = true,
             Step::Worked => {}
         }
@@ -1237,6 +1219,20 @@ fn a_real_index_shrinks_in_small_steps() {
 /// Where `fold` can be killed: having read a batch, having let its records go and kept their keys,
 /// having added the first of its rollups, having added them all, and once a batch is committed.
 const KILL_POINTS: [&str; 5] = ["read", "kept", "rollup", "folded", "committed"];
+
+/// A box's pass over the fixture's home, killed at `point`.
+fn killed_at(point: &str, fixture: &Fixture) {
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "usage::insights::keep::tests::keep_until_killed", "--ignored", "--test-threads=1"])
+        .env("INSIGHTS_TEST_KILL_AT", point)
+        .env("INSIGHTS_TEST_KILL_HOME", fixture.service.home.as_os_str())
+        .env("INSIGHTS_TEST_KILL_NOW", fixture.now.to_string())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(!status.success(), "never killed at {point}");
+}
 
 /// The box killed (a real process, aborted) at each point a fold can be at: every view reads the
 /// same, no record is both kept and folded, and a later pass finishes the fold (#5599).
@@ -1258,21 +1254,7 @@ fn fold_killed_at_any_point_counts_each_record_once() {
         };
         let unfolded = old(&fixture);
         assert!(unfolded > 600);
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "usage::insights::keep::tests::fold_until_killed",
-                "--ignored",
-                "--test-threads=1",
-            ])
-            .env("INSIGHTS_TEST_KILL_AT", point)
-            .env("INSIGHTS_TEST_KILL_HOME", fixture.service.home.as_os_str())
-            .env("INSIGHTS_TEST_KILL_NOW", fixture.now.to_string())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap();
-        assert!(!status.success(), "never killed at {point}");
+        killed_at(point, &fixture);
         let folded = fixture.count("SELECT COUNT(*) FROM insight_folded");
         if point == "committed" {
             // (One batch of the child's 50.)
@@ -1300,19 +1282,23 @@ fn fold_killed_at_any_point_counts_each_record_once() {
     }
 }
 
-/// The box `fold_killed_at_any_point_counts_each_record_once` kills: a pass over its home, until
-/// it's killed where it's told to be.
+/// The box `killed_at` kills: a pass over its home, until it's killed where it's told to be.
 #[test]
-#[ignore = "run by fold_killed_at_any_point_counts_each_record_once"]
-fn fold_until_killed() {
+#[ignore = "run by killed_at"]
+fn keep_until_killed() {
     let home = std::path::PathBuf::from(std::env::var("INSIGHTS_TEST_KILL_HOME").unwrap());
     let now: i64 = std::env::var("INSIGHTS_TEST_KILL_NOW").unwrap().parse().unwrap();
     let service = Service::new(home, "Studio".into(), "first".into(), "fixture");
     let mut pass = Pass::default();
     // (Small batches, so the kill lands with more to do.)
-    let bounds = Bounds { batch: 50, ..Bounds::default() };
-    pass.may_rebuild = true;
-    while service.keep_step(now, &mut pass, bounds).unwrap() != Step::Done {}
+    let bounds = Bounds { batch: 50, floor: 1 << 20, ..Bounds::default() };
+    loop {
+        match service.keep_step(now, &mut pass, bounds).unwrap() {
+            Step::Done => break,
+            Step::Rebuild => pass.may_rebuild = true,
+            Step::Worked => {}
+        }
+    }
 }
 
 /// A peer's page sending again what this computer has folded (a reset, say) counts nothing twice;

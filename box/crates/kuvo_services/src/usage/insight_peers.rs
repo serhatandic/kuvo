@@ -183,8 +183,7 @@ impl Service {
         Ok(accounts)
     }
     pub fn history_snapshot(&self, now: i64) -> Result<history_peers::Snapshot> {
-        // (A timed exchange with a peer, not a request: not Insights activity.)
-        let _gate = self.gate.lock().expect("insights gate");
+        let _gate = self.hold();
         let mut db = self.open()?;
         self.price_index(&mut db, now)?;
         Ok(history_peers::Snapshot::new(
@@ -316,8 +315,7 @@ impl Service {
         if !valid_sender(&scope, sender) {
             return Ok(None);
         }
-        // (A timed exchange with a peer, not a request: not Insights activity.)
-        let _gate = self.gate.lock().expect("insights gate");
+        let _gate = self.hold();
         let db = self.open()?;
         Ok(Some(Self::peer_cursor_from(&db, sender, &scope)?))
     }
@@ -326,8 +324,7 @@ impl Service {
         if !valid_sender(&scope, sender) {
             return Ok(None);
         }
-        // (A timed exchange with a peer, not a request: not Insights activity.)
-        let _gate = self.gate.lock().expect("insights gate");
+        let _gate = self.hold();
         let db = self.open()?;
         Ok(get(&db, &format!("served/{sender}"))?.and_then(|v| serde_json::from_value(v).ok()))
     }
