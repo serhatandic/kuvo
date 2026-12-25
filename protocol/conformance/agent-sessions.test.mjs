@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { request, scratch, until, write } from "./adapter.mjs";
 import { generateCurrent } from "./compat/generate.mjs";
 import { withAgentFixture } from "./agent-fixture.mjs";
+import { savedLine } from "./line.mjs";
 
 test("saved agent transcript pages honor order and cursor without reopening the agent",
   { timeout: 60000 }, t => {
@@ -275,7 +276,7 @@ test("the current beta's coding-agent conversation, its waiting message and acco
       const folder = path.join(home, "agents", "sessions", id);
       const agent = JSON.parse(readFileSync(path.join(folder, "agent.json"), "utf8"));
       assert.equal(agent.threads["codex-cli"].state.codexThread, "thr_golden");
-      assert.deepEqual(agent.inbox.map(input => input.id), ["msg_goldeninbox"]);
+      assert.deepEqual(savedLine(home, id).map(input => input.id), ["msg_goldeninbox"]);
       // (The header follows the end's row.)
       const header = await until(() => {
         const saved = JSON.parse(readFileSync(path.join(folder, "session.json"), "utf8"));

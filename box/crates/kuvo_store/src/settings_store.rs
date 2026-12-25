@@ -374,6 +374,22 @@ mod tests {
         assert_eq!(approvals(home.path())["fullAccess"], false);
     }
 
+    /// A new bot has it, also one made in an update's first minutes. Lost by going back, it asks.
+    #[test]
+    fn full_access_nobody_spoke_of_is_confirmed_while_an_update_is_checked() {
+        let confirm = |home: &Path| change_approvals(home, |kept| { kept.entry("fullAccess").or_insert(json!(true)); });
+        for (kept, may) in [(r#"{"last":"acceptEdits"}"#, true), ("{}", true), (r#"{"last":"acceptEdits","fullAccess":false}"#, false)] {
+            let home = tempfile::tempdir().unwrap();
+            put(home.path(), "box/approval.json", kept);
+            put(home.path(), "run/previous", "versions/older/bin");
+            Settings::of(home.path()).start().unwrap();
+            let before = start(home.path()).unwrap();
+            confirm(home.path()).unwrap();
+            assert_eq!((approvals(home.path())["fullAccess"] == true, start(home.path()).unwrap()), (may, before), "{kept}");
+            assert!(change_approvals(home.path(), |kept| { kept.insert("fullAccess".into(), json!(!may)); }).is_err(), "{kept}");
+        }
+    }
+
     #[test]
     fn what_cant_be_read_is_never_nothing_chosen_and_never_written_over() {
         let home = earlier();

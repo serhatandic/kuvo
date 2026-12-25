@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Uninstalling Kuvo in a terminal on Linux waits for a Kuvo that takes long to look through its worktrees. After a minute it took it as not running and removed it, and your other computers kept showing that computer. It says what takes so long now, and if Kuvo runs but doesn’t answer, it removes nothing and says how to stop it.
+- Kuvo looks at several worktrees at once, so removing Kuvo, or its list of worktrees, takes much less time where there are hundreds.
 - The files and changes of a session on a Windows computer open from your other computers too. And on Windows and Mac, a folder written with other capital letters, like `C:\App` and `C:\app`, no longer becomes a second project.
 - Find in a conversation answers at once, however long the conversation is and whichever computer it’s on. It covers everything back to the very first message, starts at the newest match and says exactly how many there are. **Esc** takes you back to where you were reading.
 - Going to an old message, from Find, a link or a search, opens it right away, without reading everything after it first. You can read on from there both ways, and the arrow button takes you to the newest.
@@ -15,7 +17,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Deleting a Grok Build conversation or bot deletes everything Grok Build kept of it on that computer too, its subagents’ conversations and long command output included. A Grok Build conversation from before this update goes on with a fresh agent that’s given the conversation so far.
 - Chief stays your main bot whatever you ask of it. What it’s for is Kuvo’s now, and a request can’t replace it: its **Job** page shows it, with what you added under it. A Chief that lost its role to a request has it back.
 - A bot takes what you ask as a task and keeps its job. It adds to its job only what should hold from now on, and asks you on a card before another job takes the place of its own.
+- Chief and every new bot start with **Full Access**: they work without stopping to ask at each step. The card for a new bot says so before you create it. Bots you already have keep their access, and your own sessions start as you set them. To have bots ask first, turn **Full Access** off in **Settings › Permissions**.
 - When a bot or another session puts a session that’s working on another model, it finishes the step it’s at and goes on with the same work there by itself. It used to end its whole turn on the old model first. It waits for its subagents, a question to you and a summary under way. Grok Build can’t be moved in the middle of its work: its next turn is on the new model.
+- Picking another model, effort, account or coding agent for a session or bot that’s working does the same: it takes over right after the current step, and the work goes on by itself. It used to count from your next message.
 - The line about such a switch is short (“Kuvo Foreman switched to Opus 5.6 · Low”) and never runs out of the chat, also in a narrow window.
 - **Unlink + wipe** of a computer without the app finishes on your main computer too when a file there can’t be deleted. It stayed “pending” for good. The rest is erased, and the next Kuvo installed there tries that file again.
 - Group chats from earlier versions are today’s group chats now, with their bots and messages. They rest until you write in them. A planned meeting is in a bot’s schedule from then on.
@@ -172,6 +176,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - On Linux, Kuvo now notices when a session arrives with its whole folder and marks its worktree in use.
 - Help › Keyboard Shortcuts lists the right and left arrow shortcuts for showing and hiding sub-sessions in the sidebar.
 - Vault has its own page in Settings. You can add an item while activity from another computer is still loading. If that computer disconnects, its activity loads when it returns. Settings keeps what’s ready on screen and fills in the rest as it arrives.
+- Many messages waiting for a computer that's off no longer keep you from sending to your other computers.
 
 - Updating a project copied from another computer no longer replaces your own files there, like a local `.env` that a new commit starts to track. The copy stays as it was, says which file is in the way, and updates once you’ve moved it and try again.
 - A file you delete on one computer without committing that goes from the project’s copy on another computer too. It used to come back there.

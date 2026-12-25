@@ -1567,11 +1567,11 @@ and another ask names its own news. Other computers receive the same Activity fa
   reset or on another model.
 - **Another model for a session.** `switch_model` is the model picker's own change
   (`POST kuvo/agents/api/session/<id>/model`), made by the session's starter, and adds a `system` row
-  to the conversation that says who switched it. A turn under way goes on on the new model once its
+  to the conversation that says who switched it. Whoever makes it, a turn under way goes on on the new model once its
   step is done, as another attempt of the same turn: it doesn't end, so nothing is told of a stop and
-  the queue stays as it is (the picker's own change counts from the next turn). It waits for a
+  the queue stays as it is. (On a box up to 0.8.0-beta.103 it counts from the next turn.) It waits for a
   summary, an open question and what the turn left running; where the agent can't be stopped
-  between steps, it counts from the next turn too, and the answer says so. At rest nothing starts,
+  between steps, it counts from the next turn, and the tool's answer says so. At rest nothing starts,
   except a queue that waits at the old model's usage limit, as with the picker. A usage limit is the model's its turn ran on: a turn that
   ends at one after the switch goes on at once on the new model, and its starter isn't told it paused.
 - **Limits you set** (`atOnce`, `perDay`, `depth`, `tokensPerDay`). Each start is noted before the
@@ -1943,7 +1943,8 @@ What a client must know that the routes don't say.
 - **Approval.** Kept on the box with the conversation: `askFirst`, `acceptEdits`, or
   `fullAccess` (only once confirmed on that computer). A mode picked in a session is that session's alone; how new
   ones start is picked in Settings, for every computer or for one, and Full Access picked there is
-  confirmed on those. It fails closed: Full Access works as Ask
+  confirmed on those. A new bot starts in Full Access, and making it confirms that there, unless it was
+  turned off there. It fails closed: Full Access works as Ask
   First while it isn't confirmed. Auto isn't offered in this version; a conversation saved in Auto
   keeps it and works as Ask First. It stays set to what you picked, and comes back to that once it
   can. A client draws the modes its box offers.

@@ -13,6 +13,7 @@ use super::{
     projects::WORKTREE_RECORDS,
     safe::{self, Intent},
 };
+use futures_util::{StreamExt as _, stream};
 use http::StatusCode;
 use kuvo_engine::{Engine, WorktreeConversation};
 use kuvo_os::timer_fires::{self, Timer};
@@ -26,6 +27,9 @@ use std::{
     time::Duration,
 };
 use tokio::time::Instant;
+
+/// How many worktrees are looked at together: git reads every file of one nobody looked at yet.
+pub(crate) const AT_ONCE: usize = 8;
 
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
 struct Tree {
@@ -679,18 +683,20 @@ impl Owner {
                 .await
                 .map_err(|error| inventory_unknown(&records.worktrees[0], error))?
         };
-        let mut worktrees = Vec::new();
-        for tree in records.worktrees {
+        let rows = &rows;
+        // (Measured one after another: each reads a whole folder, and has a minute for it.)
+        let at_once = if sized { 1 } else { AT_ONCE };
+        let worktrees: Vec<Value> = stream::iter(records.worktrees).map(|tree| async move {
             if raw {
-                worktrees.push(tree.as_told());
-                continue;
+                return tree.as_told();
             }
-            let mut view = tree.view(&rows);
+            let mut view = tree.view(rows);
             if tree.root.exists() {
-                if let Some(value) = dirty(&tree).await {
+                let (dirty, ahead) = tokio::join!(dirty(&tree), ahead(&tree));
+                if let Some(value) = dirty {
                     view["uncommitted"] = json!(value);
                 }
-                if let Some(value) = ahead(&tree).await {
+                if let Some(value) = ahead {
                     view["ahead"] = json!(value);
                 }
                 if sized && let Ok(Ok(sizes)) = tokio::time::timeout(
@@ -703,12 +709,9 @@ impl Owner {
                     view["size"] = json!(size);
                 }
             }
-            worktrees.push(view);
-        }
-        let mut restorable = Vec::new();
-        for saved in &records.restorable {
-            restorable.push(listed_saved(saved).await);
-        }
+            view
+        }).buffered(at_once).collect().await;
+        let restorable: Vec<Value> = stream::iter(&records.restorable).map(listed_saved).buffered(AT_ONCE).collect().await;
         Ok(json!({"worktrees":worktrees,"restorable":restorable}))
     }
 

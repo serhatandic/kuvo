@@ -618,17 +618,17 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
-    /// The conversation put on `model` from its next turn, as a client's picker does; `said`, a line
-    /// it shows of who did. False when it isn't here.
-    fn select_model<'a>(&'a self, _id: &'a str, _model: Value, _said: Option<String>) -> AgentCall<'a, bool> {
+    /// The conversation given `model` for its next turn, where it names none yet. False when it
+    /// isn't here.
+    fn select_model<'a>(&'a self, _id: &'a str, _model: Value) -> AgentCall<'a, bool> {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
-    /// The conversation put on `model` by its lead, with `said` as the line it shows of it: a turn
-    /// under way goes on there once the step it's at is done. Whether it's here, and what its turn
-    /// does first (none with no turn under way).
-    fn switch_model<'a>(&'a self, id: &'a str, model: Value, said: String) -> AgentCall<'a, Option<Option<SwitchWaits>>> {
-        Box::pin(async move { Ok(self.select_model(id, model, Some(said)).await?.then_some(Some(SwitchWaits::Turn))) })
+    /// The conversation put on `model`: a turn under way goes on there once the step it's at is
+    /// done. `said`: a line it shows of who did, where it wasn't its person. Whether it's here, and
+    /// what its turn does first (none with no turn under way).
+    fn switch_model<'a>(&'a self, _id: &'a str, _model: Value, _said: Option<String>) -> AgentCall<'a, Option<Option<SwitchWaits>>> {
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
     /// What waits in the conversation's line, as the engine lists its inbox,
@@ -662,18 +662,6 @@ pub trait AgentSessionSource: Send + Sync {
     /// turn: false where one is under way that goes on, true too while a stopped one still ends.
     fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, now: bool, _retry: bool) -> AgentCall<'a, bool> {
         Box::pin(async move { self.set_delivery(id, item, false).await.map(|()| now) })
-    }
-
-    /// What the box holds in the conversation's line (a Stop held them): none of them starts
-    /// until it's let go. `in_turn`: the box hands what's queued over in its own order, so after
-    /// a turn only what's steered starts by itself.
-    fn hold_line<'a>(
-        &'a self,
-        _id: &'a str,
-        _held: Vec<String>,
-        _in_turn: bool,
-    ) -> AgentCall<'a, bool> {
-        Box::pin(async { Ok(false) })
     }
 
     /// What the agents' line asks before it goes on by itself after a turn (`LineGate`).
@@ -895,7 +883,6 @@ impl crate::Engine {
         let events = source.events();
         let lines = source.line_changes();
         source.use_folders(self.folders.clone());
-        let _ = self.queues.agents.set(source.clone());
         let _ = self.agent_sessions.0.set(source.clone());
         if let Some(events) = events {
             let (ask, asks) = tokio::sync::mpsc::unbounded_channel();

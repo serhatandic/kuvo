@@ -1281,7 +1281,7 @@
     },
     "POST kuvo/agents/api/session/:id/model": {
       "area": "sessions",
-      "description": "A coding-agent conversation's model (with its effort as `variant`) from its next turn."
+      "description": "A coding-agent conversation's model (with its effort as `variant`): a turn under way goes on on it once the step it's at is done."
     },
     "POST kuvo/agents/api/session/:id/agent": {
       "area": "sessions",

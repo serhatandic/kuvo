@@ -337,11 +337,16 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         owner: Authority::Fixed(Owner::SessionComputer),
         conflict: Conflict::OwnerOrder,
         backup: Backup::Storage(&[
+            // (BETA ONLY, the first two: `messages::beta_queue`.)
             Location::bytes("home/run/queues.json"),
             Location::bytes("home/run/waiting/"),
+            Location {
+                snapshot: Snapshot::Sqlite,
+                ..Location::bytes("home/run/messages/messages.db")
+            },
         ]),
         restore: Restore::NeedsFreshApproval,
-        families: &["Conversation metadata and queue"],
+        families: &["Conversation metadata and queue", "Messages"],
         shared: None,
         external: None,
     },
