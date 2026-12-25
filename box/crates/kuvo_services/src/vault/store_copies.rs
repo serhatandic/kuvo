@@ -1,13 +1,16 @@
 //! The setup catalogue is authoritative; this inventory contains usable local
 //! values only. Every installation and retirement uses the vault redo record.
 use super::*;
-use crate::vault::copies::{Catalogue, Edit, PendingGrant, Proposal};
+use crate::vault::copies::{Batch, Catalogue, Closed, Copied, Edit, PendingGrant, Proposal, Returned};
+use kuvo_store::vault_list::At;
+use std::{collections::HashMap, sync::Arc};
 
 #[path = "store_pause.rs"]
 mod pause;
 
 const PENDING: &str = "box/vault/copy-intents-v1";
 const AAD: &str = "kuvo-vault-copy-intent-v1";
+const BATCHES: &str = "box/vault/copy-batches-v1";
 const CATALOGUES_SEEN: &str = "box/vault/catalogues-seen-v1.json";
 const GRANT_PENDING: &str = "box/vault/grant-intents-v1";
 const STILL_WAITING: &str = "A preceding change to this item is still waiting for the main computer.";
@@ -21,12 +24,10 @@ pub(super) struct Fence {
     setup: String,
     listed: BTreeMap<String, Listed>,
     accepted: bool,
-    grants: Vec<Grant>,
     here: String,
-    paused_all: bool,
-    paused_bots: BTreeMap<String, String>,
-    paused_items: BTreeMap<String, String>,
-    pause_versions: BTreeMap<String, String>,
+    catalogue: Arc<Catalogue>,
+    /// The logins that ask first for now, as what changed about them can't be had.
+    closed: Option<Closed>,
 }
 
 impl Vault {
@@ -34,8 +35,14 @@ impl Vault {
         &mut self,
         setup: &str,
         here: &str,
-        catalogue: &Catalogue,
+        catalogue: &Arc<Catalogue>,
+        closed: Option<Closed>,
     ) -> Result<()> {
+        if self.fence.as_ref().is_some_and(|fence| {
+            fence.accepted && fence.setup == setup && fence.here == here && fence.closed == closed && Arc::ptr_eq(&fence.catalogue, catalogue)
+        }) {
+            return Ok(());
+        }
         if self
             .fence
             .as_ref()
@@ -56,12 +63,9 @@ impl Vault {
         self.fence = Some(Fence {
             setup: setup.into(),
             accepted: true,
-            grants: catalogue.grants.clone(),
             here: here.into(),
-            paused_all: catalogue.paused_all,
-            paused_bots: catalogue.paused_bots.clone(),
-            paused_items: catalogue.paused_items.clone(),
-            pause_versions: catalogue.pause_versions.clone(),
+            catalogue: catalogue.clone(),
+            closed,
             listed: catalogue.items.iter().map(|item| {
                 let here_allowed = item.only_on_computer.as_deref().is_none_or(|owner| owner == here);
                 let allowed_revision = item.revision.clone().filter(|_| here_allowed);
@@ -129,12 +133,9 @@ impl Vault {
                 setup: setup.into(),
                 listed: BTreeMap::new(),
                 accepted: false,
-                grants: Vec::new(),
                 here: String::new(),
-                paused_all: false,
-                paused_bots: BTreeMap::new(),
-                paused_items: BTreeMap::new(),
-                pause_versions: BTreeMap::new(),
+                catalogue: Arc::default(),
+                closed: None,
             });
         }
     }
@@ -391,23 +392,15 @@ impl Vault {
 
     pub(super) fn fleet_grants(&mut self, mut grants: Vec<Grant>) -> Result<Vec<Grant>> {
         let items = self.fleet_items()?;
-        let Some(fence) = &self.fence else {
-            grants.retain(|grant| {
-                items
-                    .iter()
-                    .any(|item| item.id == grant.item && self.fleet_visible(item))
-            });
-            return Ok(grants);
-        };
-        grants.retain(|grant| {
-            !items.iter().any(|item| {
-                item.id == grant.item && item.fleet_setup.as_deref() == Some(&fence.setup)
-            }) && items
-                .iter()
-                .any(|item| item.id == grant.item && self.fleet_visible(item))
-        });
+        // (What's usable here, and whether it's the setup's.)
+        let setup = self.fence.as_ref().map(|fence| fence.setup.as_str());
+        let usable: HashMap<&str, bool> = items.iter().filter(|item| self.fleet_visible(item))
+            .map(|item| (item.id.as_str(), setup.is_some() && item.fleet_setup.as_deref() == setup)).collect();
+        grants.retain(|grant| usable.get(grant.item.as_str()) == Some(&false));
+        let Some(fence) = &self.fence else { return Ok(grants) };
         grants.extend(
             fence
+                .catalogue
                 .grants
                 .iter()
                 .filter(|grant| {
@@ -415,13 +408,13 @@ impl Vault {
                         .computer
                         .as_deref()
                         .is_none_or(|computer| computer == fence.here)
-                        && items.iter().any(|item| {
-                            item.id == grant.item
-                                && item.fleet_setup.as_deref() == Some(&fence.setup)
-                                && self.fleet_visible(item)
-                        })
+                        && usable.get(grant.item.as_str()) == Some(&true)
                 })
-                .cloned(),
+                .cloned()
+                .map(|grant| match fence.closed.as_ref().is_some_and(|closed| closed.has(&grant.item)) {
+                    true => Grant { how: How::Ask, ..grant },
+                    false => grant,
+                }),
         );
         Ok(grants)
     }
@@ -434,11 +427,8 @@ impl Vault {
         self.recover_locked()?;
         let local_items: Vec<Item> = self.read_for_change(File::Items)?.unwrap_or_default();
         let mut local: Vec<Grant> = self.read_for_change(File::Grants)?.unwrap_or_default();
-        let managed = |id: &str| {
-            local_items
-                .iter()
-                .any(|item| item.id == id && item.revision.is_some())
-        };
+        let managed: BTreeSet<&str> = local_items.iter().filter(|item| item.revision.is_some()).map(|item| item.id.as_str()).collect();
+        let managed = |id: &str| managed.contains(id);
         let before = serde_json::to_value(&local).map_err(|_| bad_intent())?;
         local.retain(|grant| !managed(&grant.item));
         local.extend(
@@ -553,6 +543,9 @@ impl Vault {
             migrated_name: None,
             grants: Vec::new(),
             chosen,
+            at: None,
+            paused: None,
+            changed: None,
             by,
         })
     }
@@ -561,7 +554,7 @@ impl Vault {
         &mut self,
         setup: &str,
         here: &str,
-        catalogue: &Catalogue,
+        known: bool,
         legacy: &Item,
     ) -> Result<Proposal> {
         if !legacy.can_adopt() {
@@ -570,53 +563,291 @@ impl Vault {
                 "A copy from another setup cannot be brought over.",
             ));
         }
-        let mut item = legacy.clone();
-        let revision = kuvo_wire::keys::encode(&*crypto::random::<16>()?);
-        let old_id = item.id.clone();
-        let values = self.values(&old_id)?;
-        if let Some(secret) = values.get("private_key") {
-            item.ssh_public_key = super::super::ssh_keys::Key::read(secret).and_then(|key| key.public_openssh()).ok();
+        let values = self.values(&legacy.id)?;
+        let grants = if legacy.fleet_setup.is_none() { self.grants()? } else { Vec::new() };
+        let id = if known { items::new_id("v_")? } else { legacy.id.clone() };
+        migration(setup, here, legacy, id, values, grants.iter().filter(|grant| grant.item == legacy.id))
+    }
+
+    /// Many at once, each under its own ID, up to this many bytes of values. One that can't be read
+    /// here isn't among them.
+    pub(in crate::vault) fn prepare_fleet_migrations(&mut self, setup: &str, here: &str, legacy: Vec<Item>, bytes: usize) -> Result<Vec<Proposal>> {
+        let grants = self.grants()?;
+        let mut whose: HashMap<&str, Vec<&Grant>> = HashMap::new();
+        for grant in &grants {
+            whose.entry(&grant.item).or_default().push(grant);
         }
-        if catalogue.items.iter().any(|kept| kept.id == item.id) {
-            item.id = items::new_id("v_")?;
+        let _writer = Writer::acquire(&self.home)?;
+        self.recover_locked()?;
+        let (mut proposals, mut size) = (Vec::new(), 0);
+        for legacy in legacy {
+            let Ok(values) = self.backend_values(&legacy.id) else { continue };
+            if values.keys().ne(legacy.fields.iter()) {
+                continue;
+            }
+            size += 1024 + values.iter().map(|(field, secret)| field.len() + secret.expose().len()).sum::<usize>();
+            if size > bytes && !proposals.is_empty() {
+                break;
+            }
+            let grants = whose.get(legacy.id.as_str()).filter(|_| legacy.fleet_setup.is_none());
+            proposals.push(migration(setup, here, &legacy, legacy.id.clone(), values, grants.into_iter().flatten().copied())?);
         }
-        let grants = if legacy.fleet_setup.is_none() {
-            self.grants()?
-                .into_iter()
-                .filter(|grant| grant.item == old_id)
-                .map(|mut grant| {
-                    grant.item = item.id.clone();
-                    if matches!(grant.who, Who::Project { .. }) {
-                        grant.computer = Some(here.into());
-                    }
-                    grant
-                })
-                .collect()
-        } else {
-            Vec::new()
+        Ok(proposals)
+    }
+
+    /// An item of the setup's this computer keeps, for the main to take again as it was here
+    /// (`before`: over that revision of it). None: this computer hasn't that one's values.
+    pub(in crate::vault) fn prepare_fleet_return(&mut self, setup: &str, here: &str, item: Item, at: Option<At>, before: Option<String>) -> Result<Option<Proposal>> {
+        let (mut made, _) = self.prepare_fleet_returns(setup, here, vec![Returned { item, grants: Vec::new(), paused: None, changed: None }], at, before, 0)?;
+        Ok(made.pop())
+    }
+
+    /// The same for many, up to this many bytes of values; and the IDs of those whose values aren't
+    /// here. Each keeps its revision: its values are the ones here, so there's nothing to keep again.
+    pub(in crate::vault) fn prepare_fleet_returns(&mut self, setup: &str, here: &str, items: Vec<Returned>, at: Option<At>, before: Option<String>, bytes: usize) -> Result<(Vec<Proposal>, Vec<String>)> {
+        let kept: HashMap<String, Option<String>> = self.fleet_items()?.into_iter()
+            .filter(|kept| kept.fleet_setup.as_deref() == Some(setup)).map(|kept| (kept.id, kept.revision)).collect();
+        let _writer = Writer::acquire(&self.home)?;
+        self.recover_locked()?;
+        let (mut made, mut without, mut size) = (Vec::new(), Vec::new(), 0);
+        for Returned { mut item, grants, paused, changed } in items {
+            let id = item.id.clone();
+            let Some(revision) = item.revision.clone().filter(|_| kept.get(&id) == Some(&item.revision)) else {
+                without.push(id);
+                continue;
+            };
+            let Ok(values) = self.backend_values(&id) else {
+                without.push(id);
+                continue;
+            };
+            if values.keys().ne(item.fields.iter()) {
+                without.push(id);
+                continue;
+            }
+            size += 1024 + values.iter().map(|(field, secret)| field.len() + secret.expose().len()).sum::<usize>();
+            if size > bytes && !made.is_empty() {
+                break;
+            }
+            item.local_original = None;
+            let returns = before.is_none();
+            if returns {
+                item.origin = Some(here.into());
+            }
+            made.push(Proposal {
+                inline_key: false,
+                setup: setup.into(),
+                sender: here.into(),
+                id: id.clone(),
+                revision,
+                migrated_from: returns.then_some(id),
+                migrated_name: Some(item.name.clone()),
+                before: before.clone(),
+                chosen: None,
+                at,
+                paused,
+                changed,
+                item: Some(item),
+                values: Some(values),
+                grants,
+                by: "vault-return".into(),
+            });
+        }
+        Ok((made, without))
+    }
+
+    /// Names items here as the setup's list does.
+    pub(in crate::vault) fn rename_fleet(&mut self, mut named: BTreeMap<String, String>) -> Result<()> {
+        if named.is_empty() || !self.made() || self.locked() {
+            return Ok(());
+        }
+        let _writer = Writer::acquire(&self.home)?;
+        self.recover_locked()?;
+        let mut items: Vec<Item> = self.read_for_change(File::Items)?.unwrap_or_default();
+        for item in &mut items {
+            if let Some(name) = named.remove(&item.id) {
+                item.name = name;
+            }
+        }
+        let transaction = Transaction { items: Some(self.plan(File::Items, items)?), ..Default::default() };
+        self.start_transaction(&transaction)
+    }
+
+    /// Many new items on their way to the list, in one file: their only copy until they're kept.
+    pub(in crate::vault) fn keep_batch(&mut self, name: &str, batch: &Batch) -> Result<()> {
+        self.make_for_copy()?;
+        let _writer = Writer::acquire(&self.home)?;
+        self.recover_locked()?;
+        let key = self.require_file_key()?;
+        let mut plain = Zeroizing::new(Vec::new());
+        serde_json::to_writer(&mut *plain, batch).map_err(|_| bad_intent())?;
+        let sealed = crypto::seal(&key, plain, &format!("{AAD}:batch:{name}"))?;
+        files::write_secret(&self.home.join(BATCHES).join(name), sealed.as_bytes())
+            .map_err(|error| Error::disk("Couldn't keep the encrypted vault change.", error))?;
+        super::super::cut("batch kept")
+    }
+
+    /// Clears what writes left that were stopped halfway, at a start: sealed, never read again, and as
+    /// large as an import. Where only the vault writes, under its lock, none of them is under way.
+    /// Whether that's done: not while something else has the lock.
+    pub(in crate::vault) fn sweep_drafts(&self) -> Result<bool> {
+        use std::time::Duration;
+        if !self.home.join("box/vault").exists() {
+            return Ok(true);
+        }
+        let Some(_writer) = Writer::now(&self.home)? else { return Ok(false) };
+        for (folder, age) in [("box/vault/values", Duration::ZERO), (BATCHES, Duration::ZERO), (PENDING, Duration::ZERO), ("box/vault", Duration::from_secs(60))] {
+            files::sweep_drafts(&self.home.join(folder), age).map_err(|error| Error::disk("Couldn't clear what a stopped write left.", error))?;
+        }
+        Ok(true)
+    }
+
+    pub(in crate::vault) fn batches(&mut self) -> Result<Vec<String>> {
+        match std::fs::read_dir(self.home.join(BATCHES)) {
+            Ok(entries) => Ok(entries.filter_map(|entry| entry.ok()?.file_name().into_string().ok()).filter(|name| kuvo_wire::keys::decode_exact::<16>(name).is_some()).collect()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(Error::disk("Couldn't read the vault's pending changes.", error)),
+        }
+    }
+
+    pub(in crate::vault) fn batch(&mut self, name: &str) -> Result<Batch> {
+        let key = self.require_file_key()?;
+        let bytes = files::read(&self.home.join(BATCHES).join(name))
+            .map_err(|error| Error::disk("Couldn't read a kept vault change.", error))?
+            .ok_or_else(bad_intent)?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| bad_intent())?;
+        let plain = crypto::open(&key, text, &format!("{AAD}:batch:{name}")).ok_or_else(bad_intent)?;
+        serde_json::from_slice(&plain).map_err(|_| bad_intent())
+    }
+
+    /// The items of all batches that can be read.
+    pub(in crate::vault) fn in_batches(&mut self) -> Result<BTreeSet<String>> {
+        let names = self.batches()?;
+        Ok(names.iter().filter_map(|name| self.batch(name).ok()).flat_map(|batch| batch.proposals).flat_map(|proposal| [Some(proposal.id), proposal.migrated_from]).flatten().collect())
+    }
+
+    pub(in crate::vault) fn drop_batch(&mut self, name: &str) -> Result<()> {
+        let _writer = Writer::acquire(&self.home)?;
+        files::remove_file_synced(&self.home.join(BATCHES).join(name))
+            .map_err(|error| Error::disk("Couldn't retire the vault change.", error))
+    }
+
+    /// Keeps what the list has of a batch, and lets go of it.
+    pub(in crate::vault) fn settle_batch(&mut self, name: &str, batch: Vec<Proposal>, catalogue: &Catalogue, here: &str) -> Result<()> {
+        let now = super::super::helper::millis();
+        let known = catalogue.by_id();
+        let (mut copies, mut activity, mut brought) = (Vec::new(), Vec::new(), BTreeSet::new());
+        for proposal in batch {
+            let Some(item) = known.get(proposal.id.as_str()).filter(|item| item.revision.as_deref() == Some(&proposal.revision)) else { continue };
+            let Some(values) = proposal.values.filter(|_| item.only_on_computer.as_deref().is_none_or(|owner| owner == here)) else { continue };
+            match &proposal.migrated_name {
+                None => activity.push(Entry::client(Action::Added, Some(item), None, None, proposal.by, now)?),
+                Some(name) if *name != item.name => activity.push(renamed(name, item, proposal.by, now)?),
+                Some(_) => {}
+            }
+            if proposal.sender == here && proposal.migrated_from.as_deref() == Some(&proposal.id) {
+                brought.insert(proposal.id);
+            }
+            copies.push(((*item).clone(), values));
+        }
+        self.install_many(copies, catalogue, activity, &brought, here)?;
+        super::super::cut("batch settled")?;
+        self.drop_batch(name)
+    }
+
+    /// Keeps these of a batch that the setup's main won't take, or that were for a setup this
+    /// computer isn't in any more: as items of its own, for the person to decide about.
+    pub(in crate::vault) fn keep_rest(&mut self, name: &str, ids: &BTreeSet<String>) -> Result<()> {
+        let here: BTreeSet<String> = self.fleet_items()?.into_iter().map(|item| item.id).collect();
+        let mut of: BTreeMap<String, Vec<(Item, Values)>> = BTreeMap::new();
+        for proposal in self.batch(name)?.proposals {
+            if let (Some(item), Some(values), true) = (proposal.item, proposal.values, ids.contains(&proposal.id) && !here.contains(&proposal.id)) {
+                of.entry(proposal.sender).or_default().push((item, values));
+            }
+        }
+        for (sender, copies) in of {
+            self.install_many(copies, &Catalogue::default(), Vec::new(), &BTreeSet::new(), &sender)?;
+        }
+        Ok(())
+    }
+
+    /// Copies of these items, off the front, up to this many bytes of values; one at least.
+    pub(in crate::vault) fn copies_of(&mut self, items: &mut std::collections::VecDeque<Item>, bytes: usize) -> Result<Vec<Copied>> {
+        let kept = self.fleet_items()?;
+        let kept: HashMap<&str, &Item> = kept.iter().map(|item| (item.id.as_str(), item)).collect();
+        let _writer = Writer::acquire(&self.home)?;
+        let (mut copies, mut size) = (Vec::new(), 0);
+        while size < bytes
+            && let Some(item) = items.pop_front()
+        {
+            let Some(here) = kept.get(item.id.as_str()).filter(|here| here.revision == item.revision && here.fleet_setup == item.fleet_setup && here.only_on_computer.is_none()) else { continue };
+            // (One that can't be read here is another computer's to give.)
+            let Ok(values) = self.backend_values(&item.id) else { continue };
+            if values.keys().ne(here.fields.iter()) {
+                continue;
+            }
+            size += 128 + values.iter().map(|(field, secret)| field.len() + secret.expose().len()).sum::<usize>();
+            copies.push(Copied { id: item.id, revision: item.revision.unwrap_or_default(), values });
+        }
+        Ok(copies)
+    }
+
+    /// Keeps these copies, with who the list says may use them, in one write. `brought`: those the
+    /// list took from this computer.
+    pub(in crate::vault) fn install_many(&mut self, copies: Vec<(Item, Values)>, catalogue: &Catalogue, activity: Vec<Entry>, brought: &BTreeSet<String>, here: &str) -> Result<()> {
+        self.make_for_copy()?;
+        let _writer = Writer::acquire(&self.home)?;
+        self.recover_locked()?;
+        let mut current: Vec<Item> = self.read_for_change(File::Items)?.unwrap_or_default();
+        let had_items = !current.is_empty();
+        let mut places: HashMap<String, usize> = current.iter().enumerate().map(|(n, item)| (item.id.clone(), n)).collect();
+        let (mut puts, mut ids) = (Vec::new(), BTreeSet::new());
+        for (mut item, values) in copies {
+            check_id(&item.id)?;
+            if values.keys().ne(item.fields.iter()) || !item.key_matches(&values) {
+                continue;
+            }
+            let place = places.get(&item.id).copied();
+            // (Never over an older item of this computer's own that isn't brought over yet.)
+            if place.is_some_and(|place| current[place].fleet_setup != item.fleet_setup && !brought.contains(&item.id) || current[place].revision == item.revision && current[place].fleet_setup == item.fleet_setup) {
+                continue;
+            }
+            item.local_original = Some(item.origin.as_deref() == Some(here) || item.only_on_computer.as_deref() == Some(here));
+            ids.insert(item.id.clone());
+            puts.push(Put { id: item.id.clone(), values });
+            match place {
+                Some(place) => current[place] = item,
+                None => {
+                    places.insert(item.id.clone(), current.len());
+                    current.push(item);
+                }
+            }
+        }
+        if puts.is_empty() {
+            return Ok(());
+        }
+        let pause = match self.read_for_change::<Pause>(File::Paused)? {
+            Some(_) => None,
+            None if had_items => return Err(Error::refused(409, TAMPERED)),
+            None => Some(self.plan(File::Paused, Pause::default())?),
         };
-        item.fleet_setup = Some(setup.into());
-        item.revision = Some(revision.clone());
-        item.local_original = None;
-        item.origin = Some(here.into());
-        if item.only_on_computer.is_some() {
-            item.only_on_computer = Some(here.into());
-        }
-        Ok(Proposal {
-            inline_key: false,
-            setup: setup.into(),
-            sender: here.into(),
-            id: item.id.clone(),
-            revision,
-            before: None,
-            migrated_from: Some(old_id),
-            migrated_name: Some(legacy.name.clone()),
-            chosen: None,
-            item: Some(item),
-            values: Some(values),
-            grants,
-            by: "vault-migration".into(),
-        })
+        let mut grants: Vec<Grant> = self.read_for_change(File::Grants)?.unwrap_or_default();
+        grants.retain(|grant| !ids.contains(&grant.item));
+        grants.extend(catalogue.grants.iter().filter(|grant| ids.contains(&grant.item)).cloned());
+        let transaction = Transaction {
+            items: Some(self.plan(File::Items, current)?),
+            pause,
+            grants: Some(self.plan(File::Grants, grants)?),
+            values: Some(ValueChange::PutMany(puts)),
+            activity,
+        };
+        self.start_transaction(&transaction)
+    }
+
+    /// Keeps a new item the main can't take, for the person to decide about.
+    pub(in crate::vault) fn keep_unlisted(&mut self, proposal: &Proposal, here: &str) -> Result<()> {
+        let (Some(item), Some(values)) = (&proposal.item, &proposal.values) else { return Ok(()) };
+        let values = values.iter().map(|(name, secret)| (name.clone(), Secret::new(secret.expose().into()))).collect();
+        self.install_fleet_copy(item.clone(), values, None, None, false, here)
     }
 
     pub(in crate::vault) fn settle_fleet_pending(
@@ -647,17 +878,7 @@ impl Vault {
                     .is_some_and(|name| *name != accepted.name);
                 let activity = if proposal.migrated_from.is_some() {
                     if changed {
-                        Some(Entry::client(
-                            Action::Changed,
-                            Some(accepted),
-                            None,
-                            Some(format!(
-                                "Renamed from {} while bringing this computer's vault over.",
-                                proposal.migrated_name.as_ref().unwrap()
-                            )),
-                            proposal.by.clone(),
-                            super::super::helper::millis(),
-                        )?)
+                        Some(renamed(proposal.migrated_name.as_ref().unwrap(), accepted, proposal.by.clone(), super::super::helper::millis())?)
                     } else {
                         None
                     }
@@ -815,6 +1036,52 @@ impl Vault {
     }
 }
 
+fn renamed(from: &str, accepted: &Item, by: String, now: u64) -> Result<Entry> {
+    Entry::client(Action::Changed, Some(accepted), None, Some(format!("Renamed from {from} while bringing this computer's vault over.")), by, now)
+}
+
+/// An item from before this computer had the setup's list, on its way there under `id`.
+fn migration<'a>(setup: &str, here: &str, legacy: &Item, id: String, values: Values, grants: impl Iterator<Item = &'a Grant>) -> Result<Proposal> {
+    let mut item = legacy.clone();
+    let revision = kuvo_wire::keys::encode(&*crypto::random::<16>()?);
+    if let Some(secret) = values.get("private_key") {
+        item.ssh_public_key = super::super::ssh_keys::Key::read(secret).and_then(|key| key.public_openssh()).ok();
+    }
+    let grants = grants.cloned().map(|mut grant| {
+        grant.item = id.clone();
+        if matches!(grant.who, Who::Project { .. }) {
+            grant.computer = Some(here.into());
+        }
+        grant
+    }).collect();
+    item.id.clone_from(&id);
+    item.fleet_setup = Some(setup.into());
+    item.revision = Some(revision.clone());
+    item.local_original = None;
+    item.origin = Some(here.into());
+    if item.only_on_computer.is_some() {
+        item.only_on_computer = Some(here.into());
+    }
+    Ok(Proposal {
+        inline_key: false,
+        setup: setup.into(),
+        sender: here.into(),
+        id,
+        revision,
+        before: None,
+        migrated_from: Some(legacy.id.clone()),
+        migrated_name: Some(legacy.name.clone()),
+        chosen: None,
+        at: None,
+        paused: None,
+        changed: None,
+        item: Some(item),
+        values: Some(values),
+        grants,
+        by: "vault-migration".into(),
+    })
+}
+
 fn bad_intent() -> Error {
     Error::refused(409, "The kept vault copy cannot be verified.")
 }
@@ -885,6 +1152,32 @@ mod scenarios {
         assert_eq!(Grant::chosen_for(&item, Some(&elsewhere), 1, Some("computer-a")).len(), 3);
     }
 
+    /// The computer said it keeps an import until the main is back, and is in another setup by then.
+    #[test]
+    fn a_waiting_import_outlives_the_setup_it_was_for() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open_fixture(fixture.path());
+        vault.make().unwrap();
+        let proposals: Vec<_> = ["Bank", "Shop", "Mail"].into_iter().map(|name| {
+            let given = json!({"kind":"login","name":name,"sites":["fixture.test"],"values":{"password":format!("fixture-{name}")}});
+            vault.prepare_fleet_edit("setup-a", "old-key", &Catalogue::default(), "mac".into(), Edit::Add(given.as_object().unwrap().clone(), None)).unwrap()
+        }).collect();
+        let ids: Vec<String> = proposals.iter().map(|proposal| proposal.id.clone()).collect();
+        let name = kuvo_wire::keys::encode(&*crypto::random::<16>().unwrap());
+        vault.keep_batch(&name, &Batch { mine: true, proposals }).unwrap();
+        // (The second is in the Vault already, as its owner changed it since.)
+        let mut changed = vault.batch(&name).unwrap().proposals[1].item.clone().unwrap();
+        changed.revision = Some(kuvo_wire::keys::encode(&*crypto::random::<16>().unwrap()));
+        vault.install_fleet_copy(changed, BTreeMap::from([("password".into(), Secret::new("newer".into()))]), None, None, false, "old-key").unwrap();
+        vault.keep_rest(&name, &ids[..2].iter().cloned().collect()).unwrap();
+        assert_eq!(vault.batches().unwrap(), [name.clone()], "it's let go of once they're kept");
+        vault.uncertain_fleet("setup-b");
+        let items = vault.items().unwrap();
+        assert!(items.len() == 2 && items.iter().all(Item::can_adopt), "both go to the setup it's in now");
+        assert_eq!(vault.values(&ids[0]).unwrap()["password"].expose(), "fixture-Bank");
+        assert_eq!(vault.values(&ids[1]).unwrap()["password"].expose(), "newer");
+    }
+
     #[test]
     fn loss_of_a_setup_catalogue_never_adopts_a_former_peers_copy() {
         let fixture = tempfile::tempdir().unwrap();
@@ -906,7 +1199,7 @@ mod scenarios {
             ..Default::default()
         };
         vault
-            .set_fleet_fence("setup-a", "here", &catalogue)
+            .set_fleet_fence("setup-a", "here", &Arc::new(catalogue.clone()), None)
             .unwrap();
         for item in [&foreign, &original] {
             vault
@@ -984,7 +1277,7 @@ mod scenarios {
                     ..Default::default()
                 };
                 let deliver = |vault: &mut Vault| {
-                    vault.set_fleet_fence("setup-a", "here", &catalogue)?;
+                    vault.set_fleet_fence("setup-a", "here", &Arc::new(catalogue.clone()), None)?;
                     vault.install_fleet_copy(
                         item.clone(),
                         BTreeMap::from([("password".into(), Secret::new("fixture-secret".into()))]),
@@ -1000,7 +1293,7 @@ mod scenarios {
                     vault
                 };
                 let kept = |vault: &mut Vault| -> Vec<String> {
-                    vault.set_fleet_fence("setup-a", "here", &catalogue).unwrap();
+                    vault.set_fleet_fence("setup-a", "here", &Arc::new(catalogue.clone()), None).unwrap();
                     vault.items().unwrap().into_iter().map(|item| {
                         assert_eq!(vault.values(&item.id).unwrap()["password"].expose(), "fixture-secret",
                             "{way}, killed at {step}: an item listed without its value");
@@ -1036,6 +1329,93 @@ mod scenarios {
             }
         }
     }
+    /// An import's logins are their only copy until they're kept: whatever step it's killed at, the
+    /// next start has all of them, each with its password, or still has the batch to settle.
+    #[test]
+    fn a_batch_killed_at_any_step_is_kept_whole_at_the_next_start() {
+        use super::super::super::cut_at;
+        for step in ["batch kept", "intent kept", "first values", "values", "items", "grants", "activity", "batch settled"] {
+            let home = tempfile::tempdir().unwrap();
+            let mut vault = Vault::open_fixture(home.path());
+            vault.make().unwrap();
+            let proposals: Vec<Proposal> = (0..40).map(|n| {
+                let given = json!({"kind":"login","name":format!("Shop {n}"),"sites":["fixture.test"],"values":{"password":format!("fixture-secret-{n}")}});
+                vault.prepare_fleet_edit("setup-a", "here", &Catalogue::default(), "mac".into(), Edit::Add(given.as_object().unwrap().clone(), None)).unwrap()
+            }).collect();
+            let items: Vec<Item> = proposals.iter().map(|proposal| proposal.item.clone().unwrap()).collect();
+            let grants = items.iter().filter_map(|item| Grant::default_for(item, 1)).collect();
+            // (The list took all but the last.)
+            let catalogue = Catalogue { items: items[..39].to_vec(), grants, ..Default::default() };
+            let name = kuvo_wire::keys::encode(&*crypto::random::<16>().unwrap());
+            vault.set_fleet_fence("setup-a", "here", &Arc::new(catalogue.clone()), None).unwrap();
+            let batch = Batch { mine: true, proposals };
+            cut_at(Some(step));
+            let killed = vault.keep_batch(&name, &batch).and_then(|()| vault.settle_batch(&name, batch.proposals, &catalogue, "here"));
+            cut_at(None);
+            assert!(killed.is_err_and(|error| error.message.contains(step)), "{step} never ran");
+            drop(vault);
+            // (One killed within a write leaves its draft, too.)
+            let drafts = ["values", "copy-batches-v1"].map(|folder| home.path().join("box/vault").join(folder).join(".kuvo-write-fixture"));
+            for draft in &drafts {
+                std::fs::create_dir_all(draft.parent().unwrap()).unwrap();
+                std::fs::write(draft, "sealed").unwrap();
+            }
+
+            let mut vault = Vault::open_fixture(home.path());
+            vault.prime().unwrap();
+            assert!(drafts.iter().all(|draft| !draft.exists()), "{step}");
+            for left in vault.batches().unwrap() {
+                let batch = vault.batch(&left).unwrap().proposals;
+                assert_eq!(batch.len(), 40, "{step}");
+                vault.settle_batch(&left, batch, &catalogue, "here").unwrap();
+            }
+            vault.set_fleet_fence("setup-a", "here", &Arc::new(catalogue.clone()), None).unwrap();
+            assert!(vault.batches().unwrap().is_empty());
+            assert_eq!(vault.items().unwrap().len(), 39, "{step}");
+            for (n, item) in items[..39].iter().enumerate() {
+                assert_eq!(vault.values(&item.id).unwrap()["password"].expose(), format!("fixture-secret-{n}"), "{step}");
+            }
+            assert_eq!(std::fs::read_dir(home.path().join("box/vault/values")).unwrap().count(), 39, "{step}");
+            assert_eq!(std::fs::read_to_string(home.path().join("box/vault/activity.jsonl")).unwrap().lines().count(), 39, "{step}: each told once");
+        }
+    }
+
+    /// An import on a computer alone is one write: killed at any step, the next start has all of it
+    /// or none, each with its password and who may use it.
+    #[test]
+    fn many_added_at_once_are_all_there_or_none_wherever_its_killed() {
+        use super::super::super::cut_at;
+        let given = |n: usize| {
+            let given = json!({"kind":"login","name":format!("Shop {n}"),"sites":["fixture.test"],"values":{"password":format!("fixture-secret-{n}")}});
+            (given.as_object().unwrap().clone(), Some(vec![Choice { who: Who::Bots { bots: true }, how: How::Ask }]))
+        };
+        for step in [None, Some("intent kept"), Some("first values"), Some("values"), Some("items"), Some("grants"), Some("activity")] {
+            let home = tempfile::tempdir().unwrap();
+            let mut vault = Vault::open_fixture(home.path());
+            vault.make().unwrap();
+            let (first, who) = given(3);
+            vault.add_for(first, 1, Some("mac".into()), who.as_deref()).unwrap();
+            cut_at(step);
+            let added = vault.add_many_for((0..40).map(given).collect(), 2, "mac");
+            cut_at(None);
+            match (&added, step) {
+                (Ok(added), None) => assert!(added.iter().enumerate().all(|(n, item)| item.is_ok() == (n != 3)), "a name that's taken is refused by itself"),
+                (added, Some(step)) => assert!(added.as_ref().is_err_and(|error| error.message.contains(step)), "{step} never ran"),
+                _ => panic!("{step:?}"),
+            }
+            drop(vault);
+            let mut vault = Vault::open_fixture(home.path());
+            vault.prime().unwrap();
+            let items = vault.items().unwrap();
+            assert_eq!(items.len(), 40, "{step:?}");
+            assert_eq!(vault.grants().unwrap().iter().filter(|grant| grant.how == How::Ask).count(), 40, "{step:?}");
+            for item in &items {
+                assert_eq!(vault.values(&item.id).unwrap()["password"].expose(), item.name.replace("Shop ", "fixture-secret-"), "{step:?}");
+            }
+            assert_eq!(std::fs::read_to_string(home.path().join("box/vault/activity.jsonl")).unwrap().lines().count(), 40, "{step:?}");
+        }
+    }
+
     #[test]
     fn inline_key_is_never_replayed_after_a_missing_reply() {
         let fixture = tempfile::tempdir().unwrap();
@@ -1078,7 +1458,7 @@ impl Vault {
         item.fleet_setup = Some("setup-a".into());
         item.revision = Some("r1".into());
         let catalogue = Catalogue { items: vec![item.clone()], ..Default::default() };
-        self.set_fleet_fence("setup-a", "here", &catalogue)?;
+        self.set_fleet_fence("setup-a", "here", &Arc::new(catalogue), None)?;
         self.install_fleet_copy(item, values, Some(vec![]), None, false, "here")
     }
 }

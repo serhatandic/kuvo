@@ -617,12 +617,14 @@ pub(crate) enum Command {
     Personalities(preferences::PersonalityChange),
     QueueNumberLease,
     QueueLabelsSave(work_queue::Save),
-    VaultCatalogSave {
+    VaultSave {
+        kind: SharedKind,
         setup: String,
         epoch: u64,
         primary: String,
         source: String,
-        expected: u64,
+        /// The sequences of the catalogue and of the list.
+        expected: (u64, u64),
         value: Value,
     },
     MarketplaceSnapshot(Option<u64>, Value),
@@ -1302,13 +1304,19 @@ impl Owner {
                 Ok(Response::ok(json!(receipt)))
             }
             Command::QueueNumberLease => Ok(Response::ok(json!(self.work_queue_number_lease()))),
-            Command::VaultCatalogSave { setup, epoch, primary, source, expected, value } => {
+            Command::VaultSave { kind, setup, epoch, primary, source, expected, value } => {
                 let position = &self.link.setup()?.position;
                 if position.id != setup || position.epoch != epoch || position.primary != primary
                     || !self.link.member_list()?.boxes.iter().any(|peer| peer.key == source) {
                     return Err(Error::Conflict);
                 }
-                let receipt = self.save(SharedKind::VaultCatalog, value, Some(expected), None).await?;
+                let now = |kind| self.link.shared.get(&kind).map_or(0, |entry| entry.sequence);
+                if (now(SharedKind::VaultCatalog), now(SharedKind::VaultList)) != expected
+                    || kind == SharedKind::VaultCatalog && expected.1 > 0 {
+                    return Err(Error::Conflict);
+                }
+                let of = if kind == SharedKind::VaultList { expected.1 } else { expected.0 };
+                let receipt = self.save(kind, value, Some(of), None).await?;
                 Ok(Response::ok(json!(receipt)))
             }
             Command::MarketplaceSnapshot(after, known) => self.marketplace_snapshot(after, &known),
@@ -1356,6 +1364,7 @@ impl Owner {
         self.can_write()?;
         let mut next = self.link.clone();
         let receipt = next.put(self.own()?, kind, value, expected, operation)?;
+        next.shared.one_vault_list();
         self.commit(next).await?;
         if let Err(error) = self.publish(false).await {
             eprintln!("publishing saved setup values: {error}");

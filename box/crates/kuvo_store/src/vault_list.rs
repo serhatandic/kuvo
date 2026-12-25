@@ -51,7 +51,7 @@ const STEPS: &[fn(&Connection) -> rusqlite::Result<()>] = &[|connection| {
     )
 }];
 
-/// A list's number: which leadership of the setup signed it, and the change it's after. Each is
+/// A list's number: in which main's turn it was signed (the relay's term), and the change it's after. Each is
 /// higher than the one before, also a new main's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct At(pub u64, pub u64);
@@ -84,12 +84,32 @@ impl Row {
         Self { id: id.into(), json: format!(r#"{{"on":{day},"removed":[{},{}]}}"#, at.0, at.1) }
     }
 
+    /// The same where an old main removed it as `made`, which the list only takes now, as `at`.
+    pub fn late_removal(id: &str, made: At, at: At, day: u64) -> Self {
+        if made >= at {
+            return Self::removal(id, at, day);
+        }
+        Self { id: id.into(), json: format!(r#"{{"made":[{},{}],"on":{day},"removed":[{},{}]}}"#, made.0, made.1, at.0, at.1) }
+    }
+
     fn let_go(at: At) -> Self {
         Self { id: LET_GO.into(), json: format!(r#"{{"before":[{},{}]}}"#, at.0, at.1) }
     }
 }
 
-/// When the login of this row was removed, and on which day. None: it wasn't.
+/// The number of the change that made the login of this row what it is, or removed it: of two rows
+/// of one login the higher is the later, whenever the list took them.
+pub fn made(json: &str) -> At {
+    #[derive(Deserialize)]
+    struct Made {
+        made: Option<At>,
+        removed: Option<At>,
+        at: Option<At>,
+    }
+    serde_json::from_str::<Made>(json).ok().and_then(|row| row.made.or(row.removed).or(row.at)).unwrap_or_default()
+}
+
+/// When the list took the removal of the login of this row, and on which day. None: it wasn't.
 pub fn removal(json: &str) -> Option<(At, u64)> {
     #[derive(Deserialize)]
     struct Removal {
@@ -105,6 +125,9 @@ pub fn removal(json: &str) -> Option<(At, u64)> {
 pub struct Missing {
     pub row: Row,
     pub why: Why,
+    /// Whether the list it was in was the last one signed before that, as far as this computer or
+    /// the main knows: nothing came after it that nobody has the rows of.
+    pub last: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -343,6 +366,10 @@ impl VaultList {
         }
         let took = here.as_ref() != Some(signed) && staged.as_ref() == Some(signed);
         let transaction = self.connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(seen) = seen.filter(|seen| seen.at.0 < signed.at.0 && here.as_ref() != Some(seen)) {
+            // (An old main signed that, and its rows never came.)
+            put_state(&transaction, "unseen", &seen.at)?;
+        }
         put_state(&transaction, "signed", signed)?;
         if took {
             let made = apply(&transaction, signed.at)?;
@@ -367,6 +394,7 @@ impl VaultList {
     /// What the list here once said and its main doesn't know of.
     pub fn missing(&self) -> Result<Vec<Missing>, Error> {
         let let_go = self.let_go()?;
+        let back = branches(&self.connection)?.into_iter().filter_map(|(_, _, back)| back).chain(state(&self.connection, "unseen")?).max();
         let mut query = self.connection.prepare_cached("SELECT id, json, listed, epoch, seq FROM missing")?;
         Ok(query.query_map([], |row| {
             let at = At(row.get(3)?, row.get(4)?);
@@ -375,7 +403,7 @@ impl VaultList {
                 false if at < let_go => Why::Unknown,
                 false => Why::Lost,
             };
-            Ok(Missing { row: Row { id: row.get(0)?, json: row.get(1)? }, why })
+            Ok(Missing { row: Row { id: row.get(0)?, json: row.get(1)? }, why, last: back.is_none_or(|back| back <= at) })
         })?.collect::<Result<_, _>>()?)
     }
 
@@ -409,11 +437,7 @@ impl VaultList {
     }
 
     fn let_go(&self) -> Result<At, Error> {
-        #[derive(Deserialize)]
-        struct LetGo {
-            before: At,
-        }
-        self.get(LET_GO)?.map_or(Ok(At::default()), |json| serde_json::from_str::<LetGo>(&json).map(|row| row.before).map_err(|_| damaged("record")))
+        let_go(&self.connection)
     }
 
     /// The removals the main lets go of with its next change, as that change.
@@ -421,7 +445,7 @@ impl VaultList {
         let mut query = self.connection.prepare_cached("SELECT id, epoch, seq, day FROM row WHERE epoch IS NOT NULL ORDER BY epoch DESC, seq DESC, id LIMIT -1 OFFSET ?1")?;
         let old = query.query_map([REMOVALS], |row| Ok((row.get::<_, String>(0)?, At(row.get(1)?, row.get(2)?), row.get::<_, u64>(3)?)))?.collect::<Result<Vec<_>, _>>()?;
         let mut change = Change::default();
-        let mut last = At::default();
+        let mut last = self.let_go()?;
         for (id, at, _) in old.into_iter().filter(|(_, _, day)| day + REMOVAL_DAYS < today) {
             last = last.max(at);
             change.gone.push(id);
@@ -522,6 +546,15 @@ fn parts(connection: &Connection) -> Result<Vec<([u8; 32], u64)>, Error> {
 /// goes back from where that list wasn't the last one signed: nobody had its rows any more.
 type Branch = (At, At, Option<At>);
 
+fn let_go(connection: &Connection) -> Result<At, Error> {
+    #[derive(Deserialize)]
+    struct LetGo {
+        before: At,
+    }
+    let row: Option<String> = connection.prepare_cached("SELECT json FROM row WHERE part = ?1 AND id = ?2")?.query_row(params![part_of(LET_GO), LET_GO], |row| row.get(0)).optional()?;
+    row.map_or(Ok(At::default()), |json| serde_json::from_str::<LetGo>(&json).map(|row| row.before).map_err(|_| damaged("record")))
+}
+
 fn branches(connection: &Connection) -> Result<Vec<Branch>, Error> {
     #[derive(Deserialize)]
     struct Branches {
@@ -543,7 +576,9 @@ fn apply(connection: &Connection, at: At) -> Result<Head, Error> {
             ON CONFLICT (part, id) DO UPDATE SET json = excluded.json, digest = excluded.digest, epoch = excluded.epoch, seq = excluded.seq, day = excluded.day")?;
         let mut old = connection.prepare_cached("SELECT json FROM row WHERE part = ?1 AND id = ?2")?;
         let mut take = connection.prepare_cached("DELETE FROM row WHERE part = ?1 AND id = ?2")?;
-        let mut found = connection.prepare_cached("DELETE FROM missing WHERE id = ?1 AND NOT listed")?;
+        let mut found = connection.prepare_cached("DELETE FROM missing WHERE id = ?1 AND NOT listed AND json = ?2")?;
+        // (In the list again, but not as it was here: that may be the older of the two.)
+        let mut other_found = connection.prepare_cached("UPDATE missing SET listed = 1, epoch = 0, seq = 0 WHERE id = ?1 AND NOT listed")?;
         for (id, json) in &next {
             let part = part_of(id);
             if let Some(old) = old.query_row(params![part, id], |row| row.get::<_, String>(0)).optional()?
@@ -557,7 +592,8 @@ fn apply(connection: &Connection, at: At) -> Result<Head, Error> {
                 Some(json) => {
                     let removed = removal(json);
                     put.execute(params![part, id, json, Sha256::digest(json).as_slice(), removed.map(|(at, _)| at.0), removed.map(|(at, _)| at.1), removed.map(|(_, day)| day)])?;
-                    found.execute([id])?;
+                    found.execute([id, json])?;
+                    other_found.execute([id])?;
                 }
                 None => {
                     take.execute(params![part, id])?;
@@ -567,11 +603,17 @@ fn apply(connection: &Connection, at: At) -> Result<Head, Error> {
     }
     // (Where another main went on from before the list here: what was said here since.)
     let since = branches(connection)?.into_iter().filter(|(new, from, _)| *from < was && was < *new).map(|(_, from, _)| from).min();
+    let let_go = let_go(connection)?;
     let mut missing = connection.prepare_cached("INSERT OR REPLACE INTO missing (id, json, listed, epoch, seq) VALUES (?1, ?2, ?3, ?4, ?5)")?;
+    let mut waits = connection.prepare_cached("SELECT json FROM missing WHERE id = ?1")?;
     for (id, listed, old) in other {
-        let at = if listed { since } else { removal(&old).is_none().then_some(was) };
+        // (A removal the main let go of is no news to it.)
+        let at = if listed { since } else { removal(&old).is_none_or(|(at, _)| at > let_go).then_some(was) };
         if let Some(at) = at {
-            missing.execute(params![id, old, listed, at.0, at.1])?;
+            // (What a main still hasn't heard from here isn't given up for something older.)
+            let later = waits.query_row([id], |row| row.get::<_, String>(0)).optional()?.filter(|waits| made(waits) >= made(&old));
+            let at = if listed && later.is_some() { At::default() } else { at };
+            missing.execute(params![id, later.unwrap_or(old), listed, at.0, at.1])?;
         }
     }
     let mut query = connection.prepare_cached("SELECT id, digest FROM row WHERE part = ?1 ORDER BY id")?;
@@ -722,10 +764,17 @@ mod tests {
         // Its main goes back to a list without the second.
         let back = list.stage(&take(2), at(4), false).unwrap();
         assert_eq!(list.settle(&back).unwrap(), Settled::Took);
-        assert_eq!(list.missing().unwrap(), [Missing { row: row(2, "Shop"), why: Why::Lost }]);
+        assert_eq!(list.missing().unwrap(), [Missing { row: row(2, "Shop"), why: Why::Lost, last: true }]);
         assert!(list.takes(&row(2, "").id, at(2)).unwrap());
-        sign(&mut list, &put([row(2, "Shop")]));
-        assert!(list.missing().unwrap().is_empty());
+        let missing = list.missing().unwrap();
+        sign(&mut list, &put([row(2, "Shop by another")]));
+        assert_eq!(list.missing().unwrap(), [Missing { why: Why::Since(At::default()), ..missing[0].clone() }]);
+        list.told(&[row(2, "").id]).unwrap();
+        let back = list.signed().unwrap().unwrap().at.next(1);
+        let back = list.stage(&take(2), back, false).unwrap();
+        list.settle(&back).unwrap();
+        sign(&mut list, &put([row(2, "Shop by another")]));
+        assert!(list.missing().unwrap().is_empty(), "as it was");
     }
 
     #[test]
@@ -809,15 +858,76 @@ mod tests {
         let mut missing = old.missing().unwrap();
         missing.sort_by(|a, b| a.row.cmp(&b.row));
         assert_eq!(missing, [
-            Missing { row: Row::removal(&row(1, "").id, at(2), 20_000), why: Why::Since(at(1)) },
-            Missing { row: row(2, "Shop by the old one"), why: Why::Since(at(1)) },
+            Missing { row: Row::removal(&row(1, "").id, at(2), 20_000), why: Why::Since(at(1)), last: true },
+            Missing { row: row(2, "Shop by the old one"), why: Why::Since(at(1)), last: true },
             // (The new one's change of it stays: that's for the main to say.)
-            Missing { row: row(3, "Mail"), why: Why::Since(at(1)) },
-            Missing { row: row(5, "Added there"), why: Why::Lost },
+            Missing { row: row(3, "Mail"), why: Why::Since(at(1)), last: true },
+            Missing { row: row(5, "Added there"), why: Why::Lost, last: true },
         ]);
         old.told(&[row(3, "").id, row(2, "").id]).unwrap();
         assert_eq!(old.missing().unwrap().len(), 2);
         assert!(new.missing().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_removal_the_new_main_never_heard_of_is_found_and_so_is_a_signature_nobody_kept() {
+        let (_folder, [mut old, mut desk]) = lists();
+        let first = put([row(1, "Bank")]);
+        for list in [&mut old, &mut desk] {
+            sign(list, &first);
+            sign(list, &put([row(2, "Shop")]));
+        }
+        sign(&mut old, &removed(2, at(3), 20_000));
+        assert_eq!(desk.settle(&old.head().unwrap().unwrap()).unwrap(), Settled::Behind);
+        // Another main never had the second at all, nor heard of what came after.
+        let next = At(1, 1).next(2);
+        for (list, why) in [(&mut old, true), (&mut desk, false)] {
+            let mut change = take(2);
+            change.rows.push(Row { id: BRANCHES.into(), json: r#"{"from":[[[2,2],[1,1],null]]}"#.into() });
+            let head = list.stage(&change, next, false).unwrap();
+            assert_eq!(list.settle(&head).unwrap(), Settled::Took);
+            let missing = list.missing().unwrap();
+            assert_eq!((missing.len(), missing[0].why, missing[0].last), (1, Why::Lost, why));
+            assert_eq!(removal(&missing[0].row.json).is_some(), why);
+        }
+    }
+
+    #[test]
+    fn what_a_main_never_heard_waits_on_when_that_one_goes_too() {
+        let (_folder, [mut list, _]) = lists();
+        let shop = |made: At, name: &str| Row { id: row(2, "").id, json: format!(r#"{{"at":[{},{}],"name":"{name}"}}"#, made.0, made.1) };
+        sign(&mut list, &put([row(1, "Bank")]));
+        sign(&mut list, &put([shop(At(1, 6), "Newer")]));
+        let lose = |list: &mut VaultList| {
+            let next = list.signed().unwrap().unwrap().at.next(1);
+            let head = list.stage(&take(2), next, false).unwrap();
+            assert_eq!(list.settle(&head).unwrap(), Settled::Took);
+        };
+        lose(&mut list);
+        // Another computer brings the older one to the next main, which goes away before it hears.
+        sign(&mut list, &put([shop(At(1, 5), "Older")]));
+        lose(&mut list);
+        assert_eq!(list.missing().unwrap()[0].row, shop(At(1, 6), "Newer"));
+        // (Who may use it changed, not the login itself: what waits stays then, too.)
+        sign(&mut list, &put([shop(At(1, 6), "Wider")]));
+        lose(&mut list);
+        assert_eq!(list.missing().unwrap()[0].row, shop(At(1, 6), "Newer"));
+        sign(&mut list, &put([shop(At(9, 1), "Newest")]));
+        lose(&mut list);
+        assert_eq!(list.missing().unwrap()[0].row, shop(At(9, 1), "Newest"));
+    }
+
+    #[test]
+    fn a_late_removal_is_let_go_of_by_when_the_list_took_it() {
+        let (_folder, [mut list, _]) = lists();
+        sign(&mut list, &put([row(1, "Bank"), row(2, "Shop")]));
+        let late = Row::late_removal(&row(1, "").id, At(0, 6), At(3, 4), 20_000);
+        assert_eq!((removal(&late.json), made(&late.json)), (Some((At(3, 4), 20_000)), At(0, 6)));
+        sign(&mut list, &Change { rows: vec![late, Row::let_go(At(3, 50))], gone: Vec::new() });
+        let all = Change { rows: (10..10 + REMOVALS as usize).map(|n| Row::removal(&row(n, "").id, At(4, 1), 20_000)).collect(), gone: Vec::new() };
+        sign(&mut list, &all);
+        let change = list.letting_go(20_000 + REMOVAL_DAYS + 1).unwrap();
+        assert_eq!((change.gone, change.rows), (vec![row(1, "").id], vec![Row::let_go(At(3, 50))]), "never less than it was");
     }
 
     #[test]

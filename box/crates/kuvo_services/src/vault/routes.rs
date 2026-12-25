@@ -49,7 +49,11 @@ pub struct Resident {
     token_keeper: OnceLock<TokenKeeper>,
     pub(crate) integrations: OnceLock<Weak<crate::marketplace::routes::MarketplaceService>>,
     pub(super) imports: Arc<super::import::Imports>,
+    /// Tells the box's notice history (a title and a body).
+    pub(super) tell: OnceLock<Teller>,
 }
+
+pub type Teller = Arc<dyn Fn(&str, String) + Send + Sync>;
 
 /// Keeps a token another computer sent for integration `app` (its credential `name`), answering
 /// with a status and, when refused, the reason in plain words.
@@ -69,6 +73,10 @@ pub(super) struct Local {
 impl Resident {
     pub fn attach_computers(&self, peers: kuvo_peers::setup_lists::Reader) {
         let _ = self.peers.set(peers);
+    }
+
+    pub fn attach_notices(&self, tell: Teller) {
+        let _ = self.tell.set(tell);
     }
 
     pub(crate) fn computer_name(&self) -> Option<String> {
@@ -170,6 +178,7 @@ impl Resident {
             }),
             broker,
             fleet: OnceLock::new(),
+            tell: OnceLock::new(),
             peers: OnceLock::new(),
             token_keeper: OnceLock::new(),
             integrations: OnceLock::new(),
@@ -256,6 +265,38 @@ impl Resident {
         self.add_local(by, given, chosen).await
     }
 
+    /// Many new items, from an import: in one go where the setup's list takes them so. The answer
+    /// for each, in their order.
+    pub(super) async fn add_many(self: &Arc<Self>, by: String, given: Vec<(Map<String, Value>, Option<Vec<Choice>>)>) -> Vec<Result<super::Item>> {
+        if let Some(fleet) = self.fleet.get().filter(|fleet| fleet.managed() && fleet.batches()) {
+            let count = given.len();
+            return match fleet.add_many(self, by, given).await {
+                Ok(results) => results,
+                Err(error) => (0..count).map(|_| Err(Error::refused(error.status, error.message.clone()))).collect(),
+            };
+        }
+        if self.fleet.get().is_none_or(|fleet| !fleet.managed()) {
+            let count = given.len();
+            let added = self.block(move |local| {
+                if !local.vault.made() {
+                    local.activity.check(&[])?;
+                    local.vault.make()?;
+                }
+                local.require_unlocked()?;
+                local.vault.add_many_for(given, millis(), &by)
+            }).await;
+            self.vault_changed();
+            return added.unwrap_or_else(|error| (0..count).map(|_| Err(Error::refused(error.status, error.message.clone()))).collect());
+        }
+        let mut results = Vec::with_capacity(given.len());
+        for (given, chosen) in given {
+            results.push(self.add_chosen(by.clone(), given, chosen).await.and_then(|reply| {
+                serde_json::from_value(reply["item"].clone()).map_err(|_| Error::refused(503, "it couldn't be verified after saving."))
+            }));
+        }
+        results
+    }
+
     pub(super) async fn add_local(self: &Arc<Self>, by: String, given: Map<String, Value>, chosen: Option<Vec<Choice>>) -> Result<Value> {
         let value = self.block(move |local| {
             if !local.vault.made() {
@@ -312,7 +353,7 @@ impl Resident {
             let (request, verified, id, who) = (&request_, verified_.as_ref(), id_.as_str(), &who_);
             let by = local.client_as(request, verified)?;
             let item = if let Some(catalogue) = resident.fleet.get().map(|fleet| fleet.catalogue()).transpose()?.flatten() {
-                catalogue.items.into_iter().find(|item| item.id == id).or(local.vault.item(id)?)
+                catalogue.items.iter().find(|item| item.id == id).cloned().or(local.vault.item(id)?)
             } else { local.vault.item(id)? }.ok_or_else(missing)?;
             let bot = if let Who::Bot { bot } = who { Some(bot.clone()) } else { None };
             Entry::client(if granted { Action::Granted } else { Action::Ungranted }, Some(&item), bot, said, by, now)
@@ -346,8 +387,15 @@ impl Resident {
             let by = local.client_as(request, verified)?;
             let metadata = if let Some(id) = item {
                 let listed = resident.fleet.get().map(|fleet| fleet.catalogue()).transpose()?.flatten()
-                    .and_then(|catalogue| catalogue.items.into_iter().find(|item| item.id == id));
-                Some(listed.or(local.vault.item(id)?).ok_or_else(missing)?)
+                    .and_then(|catalogue| catalogue.items.iter().find(|item| item.id == id).cloned());
+                let listed = match listed.or(local.vault.item(id)?) {
+                    // (Resuming one the list doesn't have adds it there again.)
+                    None if let Some(fleet) = resident.fleet.get() => {
+                        fleet.unlisted(local.vault.fleet_items()?)?.into_iter().map(|(item, _)| item).find(|item| item.id == id)
+                    }
+                    listed => listed,
+                };
+                Some(listed.ok_or_else(missing)?)
             } else { None };
             Entry::client(if paused { Action::Paused } else { Action::Resumed }, metadata.as_ref(),
                 bot_, None, by, millis())
@@ -670,12 +718,18 @@ impl Resident {
                     if let Some(fleet) = resident.fleet.get() {
                         if list {
                             let available = value["items"].as_array().cloned().unwrap_or_default();
-                            if let Some(items) = fleet.listed(available)? { value["items"] = json!(items); }
+                            let kept = resident.with(|local| if local.vault.locked() { Ok(Vec::new()) } else { local.vault.fleet_items() })?;
+                            let unlisted = fleet.unlisted(kept)?;
+                            if let Some(items) = fleet.listed(available, &unlisted)? { value["items"] = json!(items); }
+                            for (item, why) in unlisted {
+                                value["state"]["pausedItems"][item.id] = json!(why);
+                            }
                         }
                         if (list || grants_list) && let Some(catalogue) = fleet.catalogue()? {
                             let mut grants = value["grants"].as_array().cloned().unwrap_or_default();
-                            grants.retain(|grant| !catalogue.items.iter().any(|item| grant["item"] == item.id));
-                            grants.extend(catalogue.grants.into_iter().map(|grant| serde_json::to_value(grant).expect("grant serializes")));
+                            let listed = catalogue.by_id();
+                            grants.retain(|grant| grant["item"].as_str().is_none_or(|id| !listed.contains_key(id)));
+                            grants.extend(catalogue.grants.iter().map(|grant| serde_json::to_value(grant).expect("grant serializes")));
                             value["grants"] = json!(grants);
                         }
                     }

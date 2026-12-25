@@ -19,6 +19,7 @@ pub(crate) use kuvo_os::files::parent;
 /// Remove the drafts in `folder` that no write has finished for `age`: what a writer killed
 /// mid-write leaves. A draft is never published, so nothing it held is lost. Returns how many went.
 pub fn sweep_drafts(folder: &Path, age: std::time::Duration) -> io::Result<usize> {
+    crate::fence::check()?;
     let mut removed = 0;
     for name in list_checked(folder)? {
         if !is_write_draft(&name) {
@@ -34,9 +35,16 @@ pub fn sweep_drafts(folder: &Path, age: std::time::Duration) -> io::Result<usize
                     .is_some_and(|elapsed| elapsed >= age)
         });
         if abandoned {
-            remove_file_synced(&draft)?;
-            removed += 1;
+            match platform::remove_file(&draft) {
+                Ok(()) => removed += 1,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(at("retiring", &draft, error)),
+            }
         }
+    }
+    // (There may be thousands: the folder is flushed once.)
+    if removed > 0 {
+        sync_ancestry(folder)?;
     }
     Ok(removed)
 }
@@ -553,8 +561,9 @@ pub fn sync_entries(entries: &[(PathBuf, bool)], disk: &Path) -> io::Result<()> 
         power::note(|| if *folder { power::Step::Names(path.clone()) } else { power::Step::Bytes(path.clone(), fs::read(path).unwrap()) });
         Ok(())
     };
-    let threads = std::thread::available_parallelism().map_or(4, |count| count.get().min(16));
-    if entries.len() < 64 || threads < 2 {
+    // (They wait for the disk, not a processor: a small computer has as much from it.)
+    let threads = std::thread::available_parallelism().map_or(8, |count| count.get().clamp(8, 16));
+    if entries.len() < 64 {
         entries.iter().try_for_each(one)?;
     } else {
         let next = AtomicUsize::new(0);

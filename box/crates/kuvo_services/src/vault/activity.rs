@@ -153,6 +153,33 @@ impl Activity {
         Ok(())
     }
 
+    /// The same for many, in one write.
+    pub(super) fn notes_locked(&mut self, entries: &[Entry]) -> Result<()> {
+        let kept = self.read()?;
+        let known: std::collections::HashMap<&str, &Entry> = kept.iter().map(|saved| (saved.id.as_str(), saved)).collect();
+        let mut fresh = Vec::with_capacity(entries.len());
+        for entry in entries {
+            match known.get(entry.id.as_str()) {
+                Some(saved) if *saved != entry => return Err(Error::refused(409, "The vault's kept activity conflicts with its transaction.")),
+                Some(_) => {}
+                None => fresh.push(entry),
+            }
+        }
+        if fresh.is_empty() {
+            return match entries.is_empty() {
+                true => Ok(()),
+                false => kuvo_store::files::seal_file(&self.file).map_err(|error| Error::disk("Couldn't seal the vault's activity.", error)),
+            };
+        }
+        // (The journal takes a line at a time: many come with the file written anew.)
+        let now = fresh.iter().map(|entry| entry.at).max().unwrap_or_default();
+        let mut all = Vec::new();
+        for entry in kept.iter().filter(|saved| now.saturating_sub(saved.at) < RETENTION).chain(fresh) {
+            write_entry(&mut all, entry).expect("vault entries serialize");
+        }
+        kuvo_store::files::write_secret(&self.file, &all).map_err(|error| Error::disk("Couldn't keep the vault's activity.", error))
+    }
+
     /// Refuse malformed complete rows before publishing any mutation intent.
     pub(super) fn check(&self, pending: &[Entry]) -> Result<()> {
         let lines = self.read()?;

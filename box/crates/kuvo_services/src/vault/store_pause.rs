@@ -96,16 +96,16 @@ impl Vault {
         };
         let mut merged = Pause {
             all: Some(
-                fence.paused_all
+                fence.catalogue.paused_all
                     || local.all == Some(true)
-                        && still_local(&local, &fence.pause_versions, &PauseTarget::All),
+                        && still_local(&local, &fence.catalogue.pause_versions, &PauseTarget::All),
             ),
-            bots: Some(fence.paused_bots.clone()),
-            items: Some(fence.paused_items.clone()),
+            bots: Some(fence.catalogue.paused_bots.clone()),
+            items: Some(fence.catalogue.paused_items.clone()),
             observed: None,
         };
         for (id, why) in local.bots.iter().flat_map(|bots| bots.iter()) {
-            if still_local(&local, &fence.pause_versions, &PauseTarget::Bot(id.clone())) {
+            if still_local(&local, &fence.catalogue.pause_versions, &PauseTarget::Bot(id.clone())) {
                 merged
                     .bots
                     .as_mut()
@@ -117,7 +117,7 @@ impl Vault {
         for (id, why) in local.items.iter().flat_map(|items| items.iter()) {
             if still_local(
                 &local,
-                &fence.pause_versions,
+                &fence.catalogue.pause_versions,
                 &PauseTarget::Item(id.clone()),
             ) {
                 merged
@@ -151,7 +151,7 @@ impl Vault {
         let version = self
             .fence
             .as_ref()
-            .and_then(|fence| fence.pause_versions.get(&target.key()))
+            .and_then(|fence| fence.catalogue.pause_versions.get(&target.key()))
             .map(String::as_str);
         apply_local(&mut now, &target, paused, why, version);
         let transaction = Transaction {
@@ -203,7 +203,7 @@ impl Vault {
             let before = local.clone();
             // A later accepted revision may already have been observed by a
             // newer automatic safety pause. Retire only a superseded stamp.
-            if self.fence.as_ref().is_some_and(|fence| fence.accepted && !still_local(&local, &fence.pause_versions, &pending.change.target)) {
+            if self.fence.as_ref().is_some_and(|fence| fence.accepted && !still_local(&local, &fence.catalogue.pause_versions, &pending.change.target)) {
                 apply_local(&mut local, &pending.change.target, false, "", None);
             }
             if local != before {
@@ -262,7 +262,7 @@ mod scenarios {
         let new = kuvo_wire::keys::encode(&[2;16]);
         let target = PauseTarget::Bot("bot_a".into());
         let catalogue = Catalogue { pause_versions: BTreeMap::from([(target.key(),new)]), ..Default::default() };
-        vault.set_fleet_fence("setup", "here", &catalogue).unwrap();
+        vault.set_fleet_fence("setup", "here", &Arc::new(catalogue.clone()), None).unwrap();
         let entry = Entry::client(Action::Paused,None,Some("bot_a".into()),None,"fixture".into(),1).unwrap();
         vault.set_local_pause(target.clone(),true,"Safety pause",entry).unwrap();
         let pending = PendingPause { change: PauseChange { setup:"setup".into(),sender:"here".into(),revision:old,target,paused:false,before:None },activity:Vec::new() };
@@ -280,7 +280,7 @@ mod scenarios {
             pause_versions: BTreeMap::from([("bot:bot_a".into(), "first".into())]),
             ..Default::default()
         };
-        vault.set_fleet_fence("setup", "here", &catalogue).unwrap();
+        vault.set_fleet_fence("setup", "here", &Arc::new(catalogue.clone()), None).unwrap();
         for bot in ["bot_a", "bot_b"] {
             let entry = Entry::client(
                 Action::Paused,
@@ -300,13 +300,13 @@ mod scenarios {
         catalogue
             .pause_versions
             .insert("all".into(), "unrelated".into());
-        vault.set_fleet_fence("setup", "here", &catalogue).unwrap();
+        vault.set_fleet_fence("setup", "here", &Arc::new(catalogue.clone()), None).unwrap();
         vault.reconcile_fleet_pauses(&catalogue).unwrap();
         assert_eq!(vault.effective_pause().unwrap().bots.unwrap().len(), 2);
         catalogue
             .pause_versions
             .insert("bot:bot_a".into(), "later-resume".into());
-        vault.set_fleet_fence("setup", "here", &catalogue).unwrap();
+        vault.set_fleet_fence("setup", "here", &Arc::new(catalogue.clone()), None).unwrap();
         vault.reconcile_fleet_pauses(&catalogue).unwrap();
         let seen = vault.effective_pause().unwrap().bots.unwrap();
         assert!(!seen.contains_key("bot_a"));
@@ -315,7 +315,7 @@ mod scenarios {
         let mut reopened = Vault::open_fixture(home.path());
         reopened.prime().unwrap();
         reopened
-            .set_fleet_fence("setup", "here", &catalogue)
+            .set_fleet_fence("setup", "here", &Arc::new(catalogue.clone()), None)
             .unwrap();
         assert!(reopened.paused_for(Some("bot_a"), None).unwrap().is_none());
         assert!(reopened.paused_for(Some("bot_b"), None).unwrap().is_some());

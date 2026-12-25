@@ -64,6 +64,13 @@ pub(super) enum AuthoritySendError {
     Relay(relay::Error),
 }
 
+/// Where an entry comes among those of its kind. The Vault's list has a number of its own, which goes
+/// on where its entry starts over: with a main that was away as it moved beside the setup.
+fn place(kind: SharedKind, entry: &crate::model::Entry) -> (Option<(u64, u64)>, u64) {
+    let number = (kind == SharedKind::VaultList).then(|| Some((entry.value["at"][0].as_u64()?, entry.value["at"][1].as_u64()?))).flatten();
+    (number, entry.sequence)
+}
+
 fn needs_invite_lease(invite: &crate::installer::Invitation, now: u64, left: &[String]) -> bool {
     invite.live(now)
         && !invite
@@ -507,7 +514,14 @@ impl Owner {
             {
                 shared.insert(SharedKind::MarketplaceInstallations, ours.clone());
             }
+            // (One that was away as the Vault's list moved beside the setup leads without it.)
+            if !shared.contains_key(&SharedKind::VaultList)
+                && let Some(ours) = self.link.shared.get(&SharedKind::VaultList)
+            {
+                shared.insert(SharedKind::VaultList, ours.clone());
+            }
             next.shared = shared;
+            next.shared.one_vault_list();
             if let Some(kept) = kept {
                 next.note_kept_skills(kept);
             }
@@ -1003,8 +1017,8 @@ impl Owner {
             || replica.replica.known.iter().any(|(kind, entry)| {
                 *kind != SharedKind::MarketplaceInstallations
                     && self.link.shared.get(kind).is_some_and(|old| {
-                        old.sequence > entry.sequence
-                            || (old.sequence == entry.sequence && old.value != entry.value)
+                        place(*kind, old) > place(*kind, entry)
+                            || (place(*kind, old) == place(*kind, entry) && old.value != entry.value)
                     })
             })
         {
@@ -1032,10 +1046,11 @@ impl Owner {
                 self.link
                     .shared
                     .get(kind)
-                    .is_none_or(|old| old.sequence < entry.sequence)
+                    .is_none_or(|old| place(*kind, old) < place(*kind, entry))
             })
         {
             next.shared.known.extend(replica.replica.known);
+            next.shared.one_vault_list();
             changed = true;
         }
         if let Some(kept) = kept {
@@ -1251,6 +1266,7 @@ impl Owner {
         use kuvo_peers::setup_lists::{SETUP_CHOICES, SETUP_PRIMARY_BOT, SETUP_USAGE_NOTICES};
         let feature = match kind {
             SharedKind::VaultCatalog => "vault.copies",
+            SharedKind::VaultList => crate::VAULT_LIST_FEATURE,
             SharedKind::SetupAnalytics => crate::ANALYTICS_FEATURE,
             SharedKind::SetupInstructions => super::instructions::FEATURE,
             SharedKind::SetupQueueUse => super::queue_use::FEATURE,

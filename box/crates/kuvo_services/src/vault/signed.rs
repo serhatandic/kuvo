@@ -1,4 +1,5 @@
 use std::{
+    any::Any,
     collections::{BTreeMap, BTreeSet},
     io,
     path::{Path, PathBuf},
@@ -11,6 +12,7 @@ use kuvo_store::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use super::{
@@ -51,6 +53,19 @@ pub struct Signed {
     folder: PathBuf,
     newest: BTreeMap<File, Generation>,
     tampered: BTreeSet<File>,
+    seen: BTreeMap<File, Seen>,
+}
+
+/// What a file held when it was last checked or written here. While its bytes are still those,
+/// they need no checking again: with tens of thousands of items that's most of a change's time.
+struct Seen {
+    bytes: [u8; 32],
+    /// The key it was checked with, as what it signs an empty file with.
+    key: String,
+    r#gen: Generation,
+    /// Of the data as it's signed.
+    digest: String,
+    data: Box<dyn Any + Send + Sync>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -66,6 +81,7 @@ impl Signed {
             folder: home.join("box/vault"),
             newest: BTreeMap::new(),
             tampered: BTreeSet::new(),
+            seen: BTreeMap::new(),
         }
     }
 
@@ -111,7 +127,12 @@ impl Signed {
             .collect()
     }
 
-    pub(crate) fn read<T: DeserializeOwned>(
+    /// The digest of the data that was last read or written (`read_for_change`).
+    pub(crate) fn digest(&self, file: File) -> Option<&str> {
+        self.seen.get(&file).map(|seen| seen.digest.as_str())
+    }
+
+    pub(crate) fn read<T: DeserializeOwned + Clone + Send + Sync + 'static>(
         &mut self,
         file: File,
         key: Option<&Key>,
@@ -120,8 +141,22 @@ impl Signed {
             if self.newest(file).is_some_and(|generation| generation > 0) {
                 self.mark_tampered(file);
             }
+            self.seen.remove(&file);
             return Ok(None);
         };
+        let hash: [u8; 32] = Sha256::digest(&bytes).into();
+        if let (Some(seen), Some(key)) = (self.seen.get(&file), key)
+            && seen.bytes == hash
+            && seen.r#gen >= self.newest(file).unwrap_or_default()
+            && seen.key == signature(key, file, 0, "")
+            && let Some(data) = seen.data.downcast_ref::<T>()
+        {
+            let (data, generation) = (data.clone(), seen.r#gen);
+            self.remember(file, generation);
+            self.tampered.remove(&file);
+            return Ok(Some(data));
+        }
+        self.seen.remove(&file);
         let Some(value) = envelope(file, &bytes)? else {
             self.mark_tampered(file);
             return Ok(None);
@@ -131,15 +166,18 @@ impl Signed {
             self.mark_tampered(file);
             return Ok(None);
         };
-        let signed = signature(key, file, kept.r#gen, &stringify(&kept.data));
+        drop(bytes);
+        let text = stringify(&kept.data);
+        let signed = signature(key, file, kept.r#gen, &text);
         if !bool::from(signed.as_bytes().ct_eq(kept.sig.as_bytes()))
             || kept.r#gen < self.newest(file).unwrap_or_default()
         {
             self.mark_tampered(file);
             return Ok(None);
         }
-        match serde_json::from_value(kept.data) {
+        match serde_json::from_value::<T>(kept.data) {
             Ok(data) => {
+                self.seen.insert(file, Seen { bytes: hash, key: signature(key, file, 0, ""), r#gen: kept.r#gen, digest: digest(&text), data: Box::new(data.clone()) });
                 self.remember(file, kept.r#gen);
                 self.tampered.remove(&file);
                 Ok(Some(data))
@@ -153,7 +191,7 @@ impl Signed {
 
     /// Display can show an empty, tampered roster. A writer must distinguish
     /// missing, invalid and unavailable, and must never use the latter as empty.
-    pub(crate) fn read_for_change<T: DeserializeOwned>(&mut self, file: File, key: &Key) -> Result<Option<T>> {
+    pub(crate) fn read_for_change<T: DeserializeOwned + Clone + Send + Sync + 'static>(&mut self, file: File, key: &Key) -> Result<Option<T>> {
         let result = self.read(file, Some(key))?;
         if self.was_tampered(file) {
             return Err(Error::refused(409, super::TAMPERED));
@@ -163,21 +201,25 @@ impl Signed {
 
     /// Publish the generation selected by a verified redo record. The caller
     /// holds the writer lock and has validated all of its predecessor records.
-    pub(crate) fn publish_generation(
+    pub(crate) fn publish_generation<T: Serialize + Clone + Send + Sync + 'static>(
         &mut self,
         file: File,
         key: &Key,
         generation: Generation,
-        data: &impl Serialize,
+        plan: &T,
     ) -> Result<()> {
-        let data = serde_json::to_value(data)
+        let data = serde_json::to_value(plan)
             .map_err(|_| Error::refused(503, "Couldn't encode the vault's metadata."))?;
-        let sig = signature(key, file, generation, &stringify(&data));
+        let text = stringify(&data);
+        let sig = signature(key, file, generation, &text);
         let kept = serde_json::json!({"v": 2, "gen": generation, "data": data, "sig": sig});
         let mut bytes = serde_json::to_vec_pretty(&kept).expect("vault envelopes serialize");
         bytes.push(b'\n');
+        drop(kept);
+        self.seen.remove(&file);
         files::write_secret(&self.folder.join(file.filename()), &bytes)
             .map_err(|error| Error::disk("Couldn't write the vault's metadata.", error))?;
+        self.seen.insert(file, Seen { bytes: Sha256::digest(&bytes).into(), key: signature(key, file, 0, ""), r#gen: generation, digest: digest(&text), data: Box::new(plan.clone()) });
         self.remember(file, generation);
         self.tampered.remove(&file);
         Ok(())
@@ -229,6 +271,11 @@ pub(super) fn validate_version(
             "{document} format version {version} is unsupported (this build writes {supported})."
         ),
     ))
+}
+
+/// The digest of data as `stringify` writes it.
+pub(super) fn digest(text: &str) -> String {
+    hex::encode(Sha256::digest(text.as_bytes()))
 }
 
 fn signature(key: &Key, file: File, generation: Generation, data: &str) -> String {
@@ -291,14 +338,22 @@ pub(crate) struct Writer {
 
 impl Writer {
     pub(crate) fn acquire(home: &Path) -> Result<Self> {
-        use std::time::Duration;
+        Self::within(home, std::time::Duration::from_secs(3))?
+            .ok_or_else(|| Error::refused(503, "Couldn't lock the vault for writing."))
+    }
+
+    /// The lock where nothing has it now.
+    pub(crate) fn now(home: &Path) -> Result<Option<Self>> {
+        Self::within(home, std::time::Duration::ZERO)
+    }
+
+    fn within(home: &Path, wait: std::time::Duration) -> Result<Option<Self>> {
         let path = home.join("run/.vault.lock");
-        match StaleLock::acquire(&path, Duration::from_secs(10), Duration::from_secs(3), OnBusy::Refuse) {
-            Ok(Some(lock)) => Ok(Self { _lock: lock }),
+        match StaleLock::acquire(&path, std::time::Duration::from_secs(10), wait, OnBusy::Refuse) {
             Err(error) if error.kind() != io::ErrorKind::WouldBlock => {
                 Err(Error::disk("Couldn't lock the vault for writing.", error))
             }
-            _ => Err(Error::refused(503, "Couldn't lock the vault for writing.")),
+            lock => Ok(lock.ok().flatten().map(|lock| Self { _lock: lock })),
         }
     }
 }
