@@ -4247,7 +4247,7 @@ impl State {
         if let Some(waits) = self.queue_waits.get(session) {
             said["waitsForYou"] = waits.clone();
         }
-        if said["bar"].is_null() { waiting::bar(&mut said); }
+        if said["bar"].is_null() { waiting::bar(&mut said, false); }
         if let Some(line) = self.delivery_line(session) {
             said["deliveryLine"] = json!(line);
         }
@@ -5602,7 +5602,7 @@ impl StandIn {
                 // The owner's queue (while it answers), then what still waits here for it.
                 let mut said = state.peers.get(&computer).filter(|peer| !peer.state().down).map(|peer| peer.state().queue_said(session)).unwrap_or_else(|| {
                     let mut said = json!({ "paused": false, "held": [], "items": [] });
-                    waiting::bar(&mut said);
+                    waiting::bar(&mut said, false);
                     said
                 });
                 let mut items = said["items"].as_array().cloned().unwrap_or_default();

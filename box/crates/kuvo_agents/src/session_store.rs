@@ -41,6 +41,7 @@ mod replied;
 mod rewrites;
 mod scan;
 mod snapshot_notes;
+mod switching;
 mod told;
 pub(crate) mod titles;
 mod whose_files;
@@ -1149,7 +1150,12 @@ impl SessionStore {
         self.release_opencode_ownership(id, false).await?;
         let root = self.root.clone();
         let id_owned = id.to_owned();
+        let outputs = self.home().and_then(|home| crate::saved_outputs::folder(&crate::saved_outputs::root(&home), id));
         self.mutate_existing(id, move |folder| {
+            // (What its commands printed: what can't go now goes after its week.)
+            if let Some(outputs) = outputs {
+                let _ = std::fs::remove_dir_all(outputs);
+            }
             // Ambiguous, inaccessible or old native state must never prevent
             // the portable conversation from being deleted.
             if let Err(error) = native_delete::retire(&root, folder, &id_owned) {

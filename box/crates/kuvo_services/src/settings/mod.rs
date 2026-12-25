@@ -107,6 +107,19 @@ impl Section {
         Self::Away,
     ];
 
+    /// Which of this computer's settings its page shows.
+    fn chosen(self) -> &'static [&'static str] {
+        use kuvo_store::settings_store::{AGENT_UPDATES, APPROVAL, NEW_SESSIONS, WORK};
+        match self {
+            Self::NewSessions => &[NEW_SESSIONS],
+            Self::Permissions => &[APPROVAL],
+            Self::Worktrees => &[WORK],
+            Self::Computer => &[WORK, APPROVAL],
+            Self::Updates => &[AGENT_UPDATES],
+            _ => &[],
+        }
+    }
+
     fn id(self) -> &'static str {
         match self {
             Self::Clock => "clock",
@@ -191,17 +204,17 @@ impl Settings {
             Section::Conversations => vec!["box/conversation-compaction.json", kuvo_agents::session_view::BOTS_FILE, kuvo_agents::session_view::SESSIONS_FILE],
             Section::Activity => vec![],
             Section::Away => vec![],
-            Section::Permissions => vec![kuvo_store::new_sessions::APPROVALS, kuvo_store::asked::FILE],
+            Section::Permissions => vec![kuvo_store::asked::FILE],
             Section::Advanced | Section::Accounts | Section::EveryAccount => vec![],
             Section::Updates => updates::FILES.to_vec(),
             Section::Models => vec!["run/engine.json", kuvo_store::subagents::FILE],
             Section::Usage => vec![],
-            Section::NewSessions => vec![kuvo_store::new_sessions::FILE, "run/engine.json"],
+            Section::NewSessions => vec!["run/engine.json"],
             Section::Agents => vec!["run/engine.json", kuvo_store::subagents::FILE],
             Section::Browser => vec!["browser/settings.json"],
-            Section::Worktrees => vec!["box/work.json"],
+            Section::Worktrees => vec![],
             Section::Storage => vec!["box/worktrees.json", "box/projects.json", "run/storage-sizes.json"],
-            Section::Computer => vec!["box/work.json", kuvo_store::new_sessions::APPROVALS, "run/permissions.json"],
+            Section::Computer => vec!["run/permissions.json"],
             Section::Archived => vec!["run/stopped", "run/engine.json"],
             Section::Vault => vec![
                 "box/vault/items.json",
@@ -868,6 +881,7 @@ pub fn register(
             let section = Section::parse(&decoded(call.param("section")))?;
             let mut changed = ctx.settings.changed.subscribe();
             let mut files = FileSet::new(ctx.settings.watches.clone());
+            let mut chosen = kuvo_store::settings_store::changes(section.chosen());
             let mut peer = (everywhere::SHARED.contains(&section) || matches!(section, Section::Archived | Section::Computer | Section::Vault | Section::Away | Section::EveryAccount)).then(|| ctx.settings.peers.clone());
             let mut setup = matches!(section, Section::Clock | Section::Instructions | Section::Activity | Section::Usage | Section::Models | Section::Archived | Section::Computer | Section::Mcp | Section::Away).then(|| ctx.settings.setup.clone());
             let mut sessions = matches!(section, Section::Archived | Section::Worktrees | Section::Storage).then(|| ctx.settings.sessions.clone());
@@ -902,6 +916,7 @@ pub fn register(
                         _ = ctx.cancel.cancelled() => break,
                         result = changed.changed() => if result.is_err() { break; },
                         _ = files.changed() => {},
+                        _ = chosen.changed() => {},
                         _ = watched(&mut engine) => {},
                         _ = watched(&mut vault) => {},
                         _ = watched(&mut asks) => {},

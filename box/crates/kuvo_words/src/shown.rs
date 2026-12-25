@@ -120,7 +120,7 @@ fn step(message: &Value, bot: bool) -> Vec<String> {
     let mut shown = Vec::new();
     for (n, part) in message["content"].as_array().into_iter().flatten().enumerate() {
         match part["type"].as_str() {
-            Some("text") if !marked("limitWords", n) && !(bot && marked("folded", n)) => {
+            Some("text") if !marked("limitWords", n) => {
                 shown.extend(written(&part["text"]).map(markdown::blocks).unwrap_or_default());
             }
             Some("reasoning") if !bot => shown.extend(written(&part["text"]).map(|text| text.trim().to_owned())),

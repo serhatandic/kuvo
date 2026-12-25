@@ -315,7 +315,7 @@ pub async fn make_project(
         None | Some(Value::Null) => None,
         Some(folder) => Some(named_place(folder.as_str(), home)?),
     };
-    let root = settings.projects_folder();
+    let root = settings.projects_folder()?;
     if named.is_none() && root.is_none() {
         return no(
             403,

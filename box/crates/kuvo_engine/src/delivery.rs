@@ -1687,7 +1687,7 @@ impl Delivery {
             queue::snapshot(engine, session, true).await?
         } else {
             let mut shown = json!({"paused":false,"held":[],"items":[]});
-            crate::queue::actions::bar(&mut shown);
+            crate::queue::actions::bar(&mut shown, false);
             shown
         };
         let mut items = match shown["items"].as_array_mut() {

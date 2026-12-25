@@ -68,16 +68,27 @@ pub fn sending_offer() -> Value {
     json!({ "actions": row["actions"], "shownIn": row["shownIn"] })
 }
 
+/// What a held queue says.
+pub(crate) const PAUSED: &str = "Queue paused";
+
 /// What's said over the queue in each state (`bar`): held after Stop, it says so where it says
-/// nothing else (`line`), and offers Resume, while nothing runs.
-pub(crate) fn bar(shown: &mut Value) {
+/// nothing else (`line`), and offers Resume, while nothing runs. `unseen`: all it holds isn't listed
+/// (what others told a bot). A client draws a queue with nothing listed only where that's said: as
+/// its `line`, or at a usage limit, which has a line of its own, in the `bar`.
+pub(crate) fn bar(shown: &mut Value, unseen: bool) {
     let mut idle = json!({});
+    let unseen = unseen && shown["paused"] == true;
+    if unseen && shown["line"].is_null() {
+        shown["line"] = json!(PAUSED);
+    } else if unseen {
+        idle["line"] = json!(PAUSED);
+    }
     // (Held at a usage limit, or waiting for you after one: what waits goes before the limit
     // resets, #5631.)
     let limited = shown["limit"].is_object() || shown["waitsForYou"].is_object();
     if shown["paused"] == true {
         if shown["line"].is_null() {
-            idle["line"] = json!("Queue paused");
+            idle["line"] = json!(PAUSED);
         }
         idle["go"] = if limited {
             action("resume", "Send All Now", Some("Send the waiting messages now, one after another"))
@@ -157,20 +168,38 @@ mod tests {
     #[test]
     fn a_paused_queue_says_so_and_offers_resume_while_nothing_runs() {
         let mut paused = json!({ "paused": true, "held": [] });
-        super::bar(&mut paused);
+        super::bar(&mut paused, false);
         assert_eq!(paused["bar"]["idle"]["line"], "Queue paused");
         assert_eq!(paused["bar"]["idle"]["go"]["id"], "resume");
         assert_eq!(paused["bar"]["running"], json!({}));
         // (Held at a limit, its line says why: no second line.)
         let mut limited = json!({ "paused": true, "held": [], "line": "Waiting for the limit." });
-        super::bar(&mut limited);
+        super::bar(&mut limited, false);
         assert!(limited["bar"]["idle"]["line"].is_null());
         // (At a usage limit, all of them go now.)
         let mut held = json!({ "paused": true, "held": [], "line": "Waiting for the limit.", "limit": { "goesOn": "reset" } });
-        super::bar(&mut held);
+        super::bar(&mut held, false);
         assert_eq!((&held["bar"]["idle"]["go"]["id"], &held["bar"]["idle"]["go"]["title"]), (&json!("resume"), &json!("Send All Now")));
         let mut going = json!({ "paused": false, "held": [] });
-        super::bar(&mut going);
+        super::bar(&mut going, false);
         assert_eq!(going["bar"], json!({ "running": {}, "idle": {} }));
+    }
+
+    // What it holds isn't listed: it says so where a client that draws nothing for an empty queue
+    // looks.
+    #[test]
+    fn a_queue_that_holds_only_whats_unseen_says_its_paused() {
+        let limit = json!({ "goesOn": "reset" });
+        for (held, line, over) in [
+            (json!({ "paused": true, "items": [] }), "Queue paused", Value::Null),
+            (json!({ "paused": true, "items": [], "line": "Waiting for the limit.", "limit": limit }), "Waiting for the limit.", json!("Queue paused")),
+        ] {
+            let mut shown = held;
+            super::bar(&mut shown, true);
+            assert_eq!((&shown["line"], &shown["bar"]["idle"]["line"], &shown["bar"]["idle"]["go"]["id"]), (&json!(line), &over, &json!("resume")));
+        }
+        let mut going = json!({ "paused": false, "items": [] });
+        super::bar(&mut going, true);
+        assert_eq!((&going["line"], &going["bar"]), (&Value::Null, &json!({ "running": {}, "idle": {} })));
     }
 }

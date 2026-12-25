@@ -361,6 +361,25 @@ pub enum AgentAsk {
     PostedQuestion,
 }
 
+/// What a turn under way does before it goes on on the model its session was put on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwitchWaits {
+    /// The step it's at.
+    Step,
+    /// The user's answer to what it asks.
+    Answer,
+    /// The summary its agent makes.
+    Summary,
+    /// This many subagents.
+    Subagents(usize),
+    /// What it left running, which would end with its turn.
+    LeftRunning,
+    /// All of it: only the next turn is on that model.
+    Turn,
+    /// Nothing: it runs on that model.
+    Nothing,
+}
+
 pub trait AgentSessionSource: Send + Sync {
     fn inventory(&self) -> AgentSessionRead<'_>;
 
@@ -603,6 +622,13 @@ pub trait AgentSessionSource: Send + Sync {
     /// it shows of who did. False when it isn't here.
     fn select_model<'a>(&'a self, _id: &'a str, _model: Value, _said: Option<String>) -> AgentCall<'a, bool> {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+    }
+
+    /// The conversation put on `model` by its lead, with `said` as the line it shows of it: a turn
+    /// under way goes on there once the step it's at is done. Whether it's here, and what its turn
+    /// does first (none with no turn under way).
+    fn switch_model<'a>(&'a self, id: &'a str, model: Value, said: String) -> AgentCall<'a, Option<Option<SwitchWaits>>> {
+        Box::pin(async move { Ok(self.select_model(id, model, Some(said)).await?.then_some(Some(SwitchWaits::Turn))) })
     }
 
     /// What waits in the conversation's line, as the engine lists its inbox,
