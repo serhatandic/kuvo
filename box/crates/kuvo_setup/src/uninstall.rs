@@ -472,7 +472,8 @@ pub(crate) fn live_processes(files: &Files) -> Result<Vec<&'static str>, Error> 
         if pid != std::process::id()
             && ProcessIdentity::read(pid)
                 .map_err(|source| at(&files.path(file), source))?
-                .is_some()
+                // (Another program can have the number since.)
+                .is_some_and(|process| record["startIdentity"].as_str().is_none_or(|started| process.start_identity == started))
             && !kuvo_os::process::of_another_account(pid)
         {
             running.push(*role);
