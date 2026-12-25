@@ -549,12 +549,13 @@ fn project<'a>(
     if let Some(updated) = rows.updated {
         project["updated"] = json!(updated);
     }
-    if let Some(name) = projects
-        .iter()
-        .find(|project| project.directory == directory)
-        .and_then(|project| project.name.as_ref())
-    {
-        project["name"] = json!(name);
+    if let Some(listed) = projects.iter().find(|project| project.directory == directory) {
+        if let Some(name) = &listed.name {
+            project["name"] = json!(name);
+        }
+        if let Some(id) = &listed.id {
+            project["id"] = json!(id);
+        }
     }
     if let Some(more) = more {
         project["more"] = more;

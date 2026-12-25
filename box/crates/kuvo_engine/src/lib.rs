@@ -44,6 +44,7 @@ mod queue;
 mod raw_prompts;
 mod read;
 mod receipt_index;
+mod find;
 mod search;
 mod search_words;
 mod send;
@@ -104,8 +105,9 @@ pub use agent_sessions::{
     AgentLinePrompt, AgentListedRow, AgentListingRead, AgentPrompt, NotHeard,
     AgentSessionPatch,
     AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,
-    HeardUntil, LineGate, MessageVisitor, NewAgentSession, PlanLimitContext, TurnEnds, TurnEndsRead,
+    HeardUntil, LineGate, MessageScan, MessageVisitor, Scanned, NewAgentSession, PlanLimitContext, TurnEnds, TurnEndsRead,
 };
+pub use find::{Finding, Found, Place};
 pub use sessions::SIDE_OF;
 pub use attachments::{attachment_name, shared_attachment};
 pub use attachment_retention::{AttachmentRead, AttachmentSource, AttachmentVisitor};
