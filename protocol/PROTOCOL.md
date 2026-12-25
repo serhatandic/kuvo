@@ -676,8 +676,9 @@ agent's `settings_read` and `settings_change` of the page `app`.
   for a session in Ask First.
 - **A page of sessions.** `list_sessions` with `page` (and `all` or `search`) answers
   `{rows, paged: {laid, count, older}}`: only the rows on that page of the lead's whole list,
-  laid out on from `after` (`{pages, filled}`, what the computers before it took), with `laid` for
-  the next one to go on from. Without `page`, or from an earlier release (no `paged`), `rows` are
+  laid out on from `after` (`{pages, filled}`, what the lead's own computer took), with `laid` for
+  where they end. The computers are asked at once, and one that takes over 5 s is listed as it last
+  told. Without `page`, or from an earlier release (no `paged`), `rows` are
   the latest 40 at most.
 - **Starts** (`work.elsewhere.start`) are taken only while that computer allows work from your
   other computers, capped by the lead's approval. A repeat gets the same answer, and a start cut
