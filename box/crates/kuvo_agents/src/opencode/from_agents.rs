@@ -337,7 +337,9 @@ mod tests {
         assert!(!command.exists());
         keep(home.path(), true).unwrap();
         assert!(command.is_file());
-        let person = std::env::join_paths(["/person/bin", "/usr/bin"].map(Path::new)).unwrap();
+        // (On Windows only folders on a drive count.)
+        let folders = if cfg!(windows) { [r"C:\person\bin", r"C:\Windows"] } else { ["/person/bin", "/usr/bin"] };
+        let person = std::env::join_paths(folders.map(Path::new)).unwrap();
         let agents = first(home.path(), &person);
         assert_eq!(std::env::split_paths(&agents).next(), Some(folder(home.path())));
         // Once, also where the box was itself started from an agent's shell.
