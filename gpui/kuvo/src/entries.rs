@@ -98,7 +98,7 @@ pub enum Entry {
     /// `editing`: the composer holds it to change in place (`queue.edit`). `delivery_line`: where it
     /// is while it hasn't left this computer, in its box's words (its queue item's `deliveryLine`).
     /// `pasted`: what was pasted in its words.
-    Outgoing { id: String, words: String, pasted: Vec<Pasted>, files: Vec<Carried>, pictures: Vec<Picture>, failed: Option<String>, waits: bool, held: bool, editing: bool, delivery_line: Option<String>, read: Option<String> },
+    Outgoing { id: String, words: String, pasted: Vec<Pasted>, files: Vec<Carried>, pictures: Vec<Picture>, failed: Option<String>, waits: bool, held: bool, editing: bool, delivery_line: Option<String>, at_end: bool },
 }
 
 /// A turn's steps, as the one row at its end says them.
@@ -371,7 +371,7 @@ impl Entry {
         let waits = waits && outgoing.failed.is_none();
         let revision = if outgoing.failed.is_some() { u64::MAX - 1 } else if waits { u64::MAX - 2 } else { u64::MAX };
         let pasted = outgoing.pasted();
-        (Entry::Outgoing { id: outgoing.id.clone(), words: outgoing.words.clone(), pasted, files, pictures: shown, failed: outgoing.failed.clone(), waits, held: outgoing.held && outgoing.failed.is_none(), editing: false, delivery_line, read: None }, revision)
+        (Entry::Outgoing { id: outgoing.id.clone(), words: outgoing.words.clone(), pasted, files, pictures: shown, failed: outgoing.failed.clone(), waits, held: outgoing.held && outgoing.failed.is_none(), editing: false, delivery_line, at_end: false }, revision)
     }
 }
 
@@ -1042,13 +1042,13 @@ pub fn render(
     });
     let body: AnyElement = match entry {
         Entry::Earlier | Entry::Later => own,
-        Entry::Outgoing { words, pasted, files, failed, waits, held, editing, delivery_line, read, .. } => {
+        Entry::Outgoing { words, pasted, files, failed, waits, held, editing, delivery_line, at_end, .. } => {
             let sel = Selectable::new(selection.clone(), SharedString::from(entry.key().to_owned()), &[]);
             // (Its words with the names written for its files, as the composer drew them; its files
             // as tiles, over them.)
             let sent = kuvo_box::attachments::named(Parts { pasted: pasted.clone(), ..Parts::words(words.clone()) }, files.clone());
             let shown = sent_row(ix, &sent.carried, looks, cx);
-            let state = Waiting { failed: failed.as_deref(), waits: *waits, held: *held, editing: *editing, delivery_line: delivery_line.as_deref(), read: read.as_deref() };
+            let state = Waiting { failed: failed.as_deref(), waits: *waits, held: *held, editing: *editing, delivery_line: delivery_line.as_deref(), at_end: *at_end };
             outgoing(ix, entry.key(), &shown_words(&sent), shown, state, (open, toggle), sel, own, cx)
         }
         Entry::Message(message) => match &**message {
@@ -1810,8 +1810,8 @@ struct Waiting<'a> {
     editing: bool,
     /// Where it is while it hasn't left this computer, in its box's words.
     delivery_line: Option<&'a str>,
-    /// When its agent reads it, where that isn't after its step, in its box's words.
-    read: Option<&'a str>,
+    /// Its agent reads it once it finishes, not after its step.
+    at_end: bool,
 }
 
 /// Yours on its way: your message as it will show, its files as tiles over it, and under it
@@ -1821,7 +1821,7 @@ struct Waiting<'a> {
 /// (said once: then not "Reaches it after this step").
 #[allow(clippy::too_many_arguments)]
 fn outgoing(ix: usize, key: &str, (parts, names): &(Parts, Vec<String>), shown: Option<AnyElement>, state: Waiting, (open, toggle): (&HashSet<Fold>, impl Fn(Fold, &mut App) + Clone + 'static), sel: Selectable, actions: AnyElement, cx: &App) -> AnyElement {
-    let Waiting { failed, waits, held, editing, delivery_line, read } = state;
+    let Waiting { failed, waits, held, editing, delivery_line, at_end } = state;
     let c = &cx.theme().colors;
     let sending = failed.is_none() && !waits && !editing;
     let status = match failed {
@@ -1844,7 +1844,7 @@ fn outgoing(ix: usize, key: &str, (parts, names): &(Parts, Vec<String>), shown: 
             .items_center()
             .gap(space::S2)
             // (Not while it hasn't left this computer: its box's line above says where it is.)
-            .when(delivery_line.is_none(), |d| d.child(div().debug_selector(|| "reaches-after-step".into()).text_ui(TypeSize::Caption).text_color(c.text_faint).child(SharedString::from(read.unwrap_or("Reaches it after this step").to_owned()))))
+            .when(delivery_line.is_none(), |d| d.child(div().debug_selector(|| "reaches-after-step".into()).text_ui(TypeSize::Caption).text_color(c.text_faint).child(if at_end { "Reaches it when it finishes" } else { "Reaches it after this step" })))
             .child(actions)
             .into_any_element()),
         // Still here, its computer not answering: it goes by itself once it does (the composer's

@@ -40,36 +40,11 @@ impl ByState {
     }
 }
 
-/// When the agent reads what's sent while it works, where that isn't its next step, as the box
-/// says it with the queue (`bar.running.menu`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WhileWorking {
-    /// Beside Send in its menu: "When it finishes".
-    pub when: String,
-    /// The same where others wait for after the run, which it goes ahead of.
-    pub first: String,
-    /// Beside Queue for After This Run, which goes behind them.
-    pub last: String,
-    /// On Send, before its keys.
-    pub tooltip: String,
-    /// In the empty message box.
-    pub placeholder: String,
-    /// Under one that waits in the conversation.
-    pub waiting: String,
-    /// Offered on one on its way there, instead of Steer.
-    pub now: Action,
-}
-
 impl ByState {
-    /// None where it's the agent's next step, or the box doesn't say.
-    pub fn while_working(&self) -> Option<WhileWorking> {
-        let said = |id: &str| self.running.menu.iter().find(|action| action.id == id);
-        let steer = said("steer")?;
-        let title = |id: &str| said(id).map(|action| action.title.clone());
-        Some(WhileWorking {
-            when: steer.title.clone(), first: title("first")?, last: title("last")?, tooltip: steer.tooltip.clone()?,
-            placeholder: title("typing")?, waiting: title("waiting")?, now: said("now")?.clone(),
-        })
+    /// Whether the agent takes nothing partway through its run: whatever is sent meanwhile is
+    /// queued for after it.
+    pub fn only_queues(&self) -> bool {
+        self.running.menu.iter().any(|action| action.id == "queue")
     }
 }
 

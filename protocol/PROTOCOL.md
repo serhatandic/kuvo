@@ -862,12 +862,9 @@ every client, and with no client connected.
   nothing else in it, the queue says "Queue paused": as its `line`, or, where a usage limit has that,
   as `bar`'s, and a client draws it with nothing listed. A paused queue's `bar.idle` says
   "Queue paused" (unless the queue's `line` says why) and offers Resume. A refusal's words are its
-  `message`. Where the agent takes nothing partway through its turn, `bar.running.menu` says when it
-  reads what's sent meanwhile, in place of the client's "at its next step": `steer`, Send's words
-  (its `title` in the menu beside Send, its `tooltip` on Send), `first` and `last`, its words and Queue's
-  where others wait for after the run (with none waiting the two are the same, and only Send is offered), `typing`, whose `title` is the
-  message box's placeholder, `waiting`, whose `title` stands under one that waits in the conversation,
-  and `now`, the main action of one on its way there (its row offers no Steer). A box before #5616 says none of these: a client offers Steer while the run goes on,
+  `message`. Where the agent takes nothing partway through its turn, `bar.running.menu`
+  offers `queue`: a client queues whatever is sent meanwhile, and offers no Steer on one on its way
+  there. One steered all the same is read once the run ends. A box before #5616 says none of these: a client offers Steer while the run goes on,
   Send Now on one for the next step or on the box, Send with none, and Resume over a paused queue
   while nothing runs.
 - **Given to the turn under way**: a message the agent has, or is being given, waits in the
