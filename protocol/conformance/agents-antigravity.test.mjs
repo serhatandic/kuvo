@@ -686,7 +686,7 @@ describe("A command Antigravity leaves running", () => {
 
   // (#5776: a message sent meanwhile waited for the command's end, as ACP turns took none partway;
   // `agy` takes another prompt then, answering the one before at once, and goes on with the command.)
-  test("a message sent while it waits on the command, steered or Send Now, is answered at once; the command goes on and its end comes after", { timeout: 120000 }, async () => {
+  test("a message sent while it waits on the command, is answered at once, twice over; the command goes on and its end comes after", { timeout: 120000 }, async () => {
     const id = "ses_agy_steered_meanwhile";
     await withAgy({}, async (acp) => {
       const brain = path.join(acp.home, "agents", "antigravity", "profile", "antigravity-acp", "brain");
@@ -736,16 +736,16 @@ describe("A command Antigravity leaves running", () => {
       await new Promise((done) => setTimeout(done, 2500));
       await going("After the message");
 
-      // Send Now, while it waits again: the same, with nothing stopped.
-      const now = await send("msg_agySentNow", "And 3+3", "now");
+      // Another, while it waits again: the same, with nothing stopped.
+      const now = await send("msg_agySecond", "And 3+3", "steer");
       assert.equal(now.status, 200, now.text);
-      await until(() => prompts("And 3+3").length === 1, "Send Now didn't reach agy.", 8000);
-      await until(async () => texts(await acp.rows(id)).join("").includes("6"), "Its answer to Send Now never showed.", 8000);
-      assert.equal(acp.sent("session/cancel").length, 0, "Send Now stopped it");
+      await until(() => prompts("And 3+3").length === 1, "The second didn't reach agy.", 8000);
+      await until(async () => texts(await acp.rows(id)).join("").includes("6"), "Its answer to the second never showed.", 8000);
+      assert.equal(acp.sent("session/cancel").length, 0, "It was stopped");
       const stepsLater = [...stepsAfter, { type: "USER_INPUT", created_at: new Date().toISOString(), content: "And 3+3" }, { type: "PLANNER_RESPONSE", content: "6" }];
       record(native, stepsLater);
       await new Promise((done) => setTimeout(done, 2500));
-      await going("After Send Now");
+      await going("After the second");
       // Each answer in a row of its own, after its message.
       const all = await acp.rows(id);
       const index = (match) => all.findIndex(match);
