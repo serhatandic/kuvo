@@ -81,37 +81,54 @@ test("a message its agent may have doesn't keep the others waiting after Resume"
   assert.deepEqual((await box.items()).map(item => [item.id, /not confirmed/.test(item.deliveryLine)]), [["msg_unsure", true]]);
 });
 
-test("a hung turn is stopped, and what its lead sent since goes in order once it's resumed", { timeout: 120000 }, async t => {
+test("a hung turn is stopped, and what its lead sent since goes in order once it ends", { timeout: 120000 }, async t => {
   const box = await open(t, "hung", { scripts: { "Work on this": [chunk("Working."), { until: "let-go" }] } });
   await box.send("Work on this");
   await until(() => box.heard().length === 1, "Its turn never began.");
-  t.diagnostic(await box.tool("stop_session", { session }));
-  for (const text of ["First", "Second", "Third"]) t.diagnostic(await box.tool("send_message", { to: session, text }));
-  t.diagnostic(JSON.stringify((await box.items()).map(item => [item.words, item.on, item.delivery, item.held])));
-  t.diagnostic(await box.tool("resume_session", { session }));
-  t.diagnostic(await box.tool("send_message", { to: session, text: "Fourth" }));
+  await box.tool("stop_session", { session });
+  for (const text of ["First", "Second", "Third"]) await box.tool("send_message", { to: session, text });
+  await box.tool("resume_session", { session });
+  await box.tool("send_message", { to: session, text: "Fourth" });
   await delay(3000);
-  t.diagnostic(JSON.stringify([box.heard(), (await box.items()).map(item => [item.words, item.on, item.delivery, item.held])]));
+  assert.deepEqual(box.heard(), ["Work on this"], "None goes while the turn it stopped goes on.");
   box.here.agents.go("let-go");
   await box.hears("Work on this", "First", "Second", "Third", "Fourth");
 });
 
-for (const sender of ["person", "lead"]) {
-  test(`a message a hung turn was being given, sent by the ${sender}`, { timeout: 120000 }, async t => {
-    const box = await open(t, "given-" + sender, { scripts: { "Work on this": [{ until: "let-go" }] } });
-    if (sender === "person") await box.send("Work on this", "now");
-    else t.diagnostic(await box.tool("send_message", { to: session, text: "Work on this" }));
+const uncertain = /not confirmed\. Send Now to retry/;
+
+test("a message a hung turn was being given stays with the person who sent it", { timeout: 120000 }, async t => {
+  const box = await open(t, "given-person", { scripts: { "Work on this": [{ until: "never" }] } });
+  await box.send("Work on this", "now");
+  await until(() => box.heard().length === 1, "Its turn never began.");
+  await box.stop();
+  await until(async () => uncertain.test((await box.items())[0]?.deliveryLine), "It's never said that it may not have arrived.", 60000);
+  const [item, ...more] = await box.items();
+  assert.deepEqual([item.words, item.shownIn, item.actions.idle.menu.map(action => action.id), more], ["Work on this", "composer", ["now", "edit", "remove"], []]);
+  assert.deepEqual(box.heard(), ["Work on this"], "It doesn't go again by itself.");
+});
+
+for (const stops of ["person", "lead"]) {
+  test(`what a lead sent, being given as the ${stops} stops the turn, doesn't go again, and what waits behind it does`, { timeout: 120000 }, async t => {
+    const box = await open(t, "lead-given-" + stops, { scripts: { "Work on this": [chunk("Working."), { until: "done" }], First: [{ until: "never" }] } });
+    await box.send("Work on this");
     await until(() => box.heard().length === 1, "Its turn never began.");
-    t.diagnostic("before: " + JSON.stringify(await box.items()));
-    t.diagnostic(await box.tool("stop_session", { session }));
-    for (const wait of [500, 5000, 25000]) {
-      await delay(wait);
-      t.diagnostic(`after ${wait}: ` + JSON.stringify((await box.items()).map(item => [item.words, item.deliveryLine, item.shownIn, item.held, item.actions?.idle])));
+    for (const text of ["First", "Second"]) await box.tool("send_message", { to: session, text });
+    box.here.agents.go("done");
+    await until(() => box.heard().includes("First"), "The first never went.");
+    if (stops === "person") {
+      await box.stop();
+      await box.resume();
+    } else {
+      await box.tool("stop_session", { session });
+      await delay(1000);
+      // Told while the stopped turn hasn't ended: only the second goes by itself.
+      const told = await box.tool("resume_session", { session });
+      assert.match(told, /its turn hasn't ended yet: the message that waits there goes once it does\. One sent earlier isn't confirmed/);
     }
-    t.diagnostic("rows: " + JSON.stringify((await box.rows()).map(row => [row.type, row.text ?? row.outcome ?? row.error, row.metadata?.kuvo?.person])));
-    t.diagnostic("lead heard: " + JSON.stringify(box.here.agents.inputs().filter(text => !text.includes("Work on this")).map(text => text.slice(-600))));
-    t.diagnostic("read: " + (await box.tool("read_conversation", { of: session })).slice(0, 900));
-    t.diagnostic(await box.tool("resume_session", { session }));
-    t.diagnostic("log: " + box.here.log?.().slice(-1500));
+    await until(() => box.heard().includes("Second"), "The second never went.", 60000);
+    await until(async () => uncertain.test((await box.items())[0]?.deliveryLine), "It's never said that the first may not have arrived.", 60000);
+    assert.equal((await box.items()).length, 1);
+    assert.deepEqual(box.heard(), ["Work on this", "First", "Second"]);
   });
 }
