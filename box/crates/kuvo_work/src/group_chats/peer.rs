@@ -120,7 +120,7 @@ fn reads(body: &MailKind) -> bool {
 }
 
 /// What a turn was given to read, once it's there: nothing asks for that again.
-fn shortened(journal: &PeerJournal) -> Option<PeerJournal> {
+pub(super) fn shortened(journal: &PeerJournal) -> Option<PeerJournal> {
     match &journal.mail.body {
         MailKind::Grant { grant, page } if !page.messages.is_empty() => {
             let page = ReadPage { messages: vec![], ..page.clone() };

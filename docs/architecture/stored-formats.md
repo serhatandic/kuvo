@@ -175,6 +175,14 @@ Each computer keeps its group chats, and its mail about any, in one
   Anything an older one would misread needs a new `user_version`.
 - What an agent read isn’t kept, neither in `receipts` nor in `mail`: an agent that asks again reads again.
 
+The betas before kept each chat and each mail in a file: `group_chats/<id>/group_chat-v2.json` and
+`group_chat.json`, and `peer-v2*/*.json` and `peer/*.json`. As Kuvo starts, what isn’t in the database, or has a
+newer `revision` there, is [written into it](../../box/crates/kuvo_work/src/group_chats/old_files.rs). The files stay,
+so a beta that’s gone back to finds its own. If a chat went on in both, the one with the higher `revision` counts: the
+database’s is kept as `replaced-<revision>.json` in the chat’s folder where the file’s takes its place. One deleted
+in either stays deleted, and its folder goes. So do copies of what an agent read. A chat that couldn’t be taken over
+isn’t taken for missing: mail for it waits.
+
 The host alone writes a chat, before it dispatches anything. A group chat ID starts with
 `group_chat_` and stays paired with the creating computer’s key even when the leader
 moves. No group file or layout step changes.

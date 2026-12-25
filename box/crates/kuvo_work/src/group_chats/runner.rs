@@ -1791,6 +1791,35 @@ mod tests {
         assert_eq!(s.group_chat().tasks().next().unwrap().report.as_deref(), Some("This bot doesn’t take work."));
     }
 
+    // The person pressed it in the version before, and the update came before it arrived.
+    #[tokio::test(start_paused = true)]
+    async fn work_handed_out_just_before_the_update_still_starts_once() {
+        let s = Script::new();
+        let mut old: Value = serde_json::from_str(include_str!("../../tests/group_chats/waiting.json")).unwrap();
+        let builder = json!({"session":"builder"});
+        old["groupChat"] = json!(s.key);
+        old["state"] = "closed".into();
+        old["purpose"] = "Ready?".into();
+        let mut member = old["members"][0].clone();
+        member["spec"] = builder.clone();
+        member["admission"]["member"] = builder.clone();
+        member["admission"]["conversation"] = "ses_builder".into();
+        old["members"].as_array_mut().unwrap().push(member);
+        let work = json!({"member":builder,"task":"Build","dependsOn":[]});
+        old["result"] = json!({"id":"result_old","end":"decided","fallback":false,"summary":"Build.","decided":[],"open":[],"assignments":[work]});
+        old["tasks"] = json!([{"id":"result_old_task_0","assignment":work,"dependsOn":[],"status":"proposed","report":null}]);
+        let file = s.home.path().join("group_chats/group_chat_test/group_chat.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, old.to_string()).unwrap();
+        assert_eq!(old_files::bring(s.home.path(), &store::Store::new(s.home.path())).unwrap(), 0);
+        // Nothing old is asked again by itself.
+        assert!(asked(&s).is_empty());
+        let answer = |operation: &str| s.client("answer", json!({"operation":operation,"ask":"split:result_old","yes":true}));
+        s.send(answer("start")).await;
+        assert_eq!(s.group_chat().tasks().next().unwrap().status, TaskStatus::Pending);
+        assert!(s.actor.submit(s.key.clone(), answer("again"), s.now).await.is_err());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_turn_sent_again_carries_only_what_there_was_when_it_was_given() {
         let s = Script::new();

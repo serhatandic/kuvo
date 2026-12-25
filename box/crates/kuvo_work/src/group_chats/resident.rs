@@ -34,6 +34,8 @@ pub fn open<'a>(
             tell(work, format!("Group chats on {computer} couldn’t be read"),
                 format!("Their file is damaged, so Kuvo began a new one. The damaged one stays until you delete it: {}", aside.display()));
         }
+        let (at, saved) = (home.to_owned(), store.clone());
+        let left = tokio::task::spawn_blocking(move || old_files::bring(&at, &saved)).await.map_err(std::io::Error::other)??;
         let (at, saved, key, name) = (home.to_owned(), store.clone(), host.clone(), computer.clone());
         let _ = tokio::task::spawn_blocking(move || {
             old_groups::OldGroups { home: &at, store: &saved, host: key, computer: name, now: kuvo_store::now_ms() as u64 }.bring();
@@ -62,7 +64,7 @@ pub fn open<'a>(
         let _ = host.chats.set(Arc::downgrade(&group_chats.0));
         let service: Arc<dyn GroupChatService> = group_chats.clone();
         work.attach_group_chats(&service);
-        match group_chats.resume().await? {
+        match group_chats.resume().await? + left {
             0 => {}
             1 => tell(work, format!("A group chat on {computer} couldn’t be opened"), KEPT.into()),
             n => tell(work, format!("{n} group chats on {computer} couldn’t be opened"), KEPT.into()),
@@ -170,6 +172,7 @@ impl Native {
         let home = self.home.clone();
         let cleared = tokio::task::spawn_blocking(move || {
             if let Err(error) = old_groups::call_off_meeting(&home, &id)
+                .and_then(|()| old_files::erase(&home, &id))
                 // (The old one names its conversations: it stays until the last of them is gone.)
                 .and_then(|()| if kept { Ok(()) } else { old_groups::erase(&home, &id) })
             {
