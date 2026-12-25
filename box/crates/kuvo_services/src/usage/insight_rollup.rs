@@ -71,8 +71,7 @@ pub(super) fn folded(db: &Connection, key: &str, supersedes: Option<&str>) -> Re
     })
 }
 
-/// Where a test kills the box (`fold_killed_at_any_point_counts_each_record_once`): nowhere
-/// otherwise.
+/// Where a test kills the box (`killed_at`): nowhere otherwise.
 pub(super) fn kill_point(_at: &str) {
     #[cfg(test)]
     if std::env::var("INSIGHTS_TEST_KILL_AT").is_ok_and(|at| at == _at) {
