@@ -49,6 +49,10 @@ fn main() -> ExitCode {
     kuvo_keeper::build_stamp::retain();
     let _ = PROCESS_STARTED.set(std::time::Instant::now());
     kuvo_os::process::raise_open_files();
+    // SAFETY: nothing has started a thread or opened a database yet.
+    if let Err(error) = unsafe { kuvo_store::sqlite::stop_counting_memory() } {
+        eprintln!("kuvo-box: SQLite goes on counting its memory: {error}");
+    }
     match run() {
         Ok(status) => status,
         Err(error) => {
@@ -163,6 +167,9 @@ fn run() -> Outcome {
         }
         Command::Labels(args) => kuvo_work::label_restore::run(args),
         Command::Selftest => {
+            if kuvo_store::sqlite::counts_memory()? {
+                return Err("SQLite counts its memory: something used it before main turned that off".into());
+            }
             println!("ok");
             Ok(ExitCode::SUCCESS)
         }
