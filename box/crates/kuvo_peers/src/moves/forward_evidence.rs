@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 
 const OWNED: ObjectFormat = ObjectFormat::additive("Owned data");
 const INDEX_FILE: &str = "receipt-index-v1/move-addresses-v4.json";
-/// How long receipts are read at a time, while nobody else can write one.
+/// How long receipts are read at a time.
 const TURN: Duration = Duration::from_millis(200);
 const BETWEEN: Duration = Duration::from_millis(20);
 /// How long a move waits until all of them are read.
@@ -125,10 +125,10 @@ impl Stamp {
 }
 
 impl CandidateIndex {
-    /// Lists the folder again where it changed. Whether it did.
-    fn refresh(&mut self, folder: &Path) -> io::Result<bool> {
+    /// Lists the folder again where it changed, or `whatever` its times say. Whether its records did.
+    fn refresh(&mut self, folder: &Path, whatever: bool) -> io::Result<bool> {
         let revision = Stamp::read(folder)?;
-        if self.revision == revision {
+        if !whatever && self.revision == revision {
             return Ok(false);
         }
         let mut read = BTreeMap::new();
@@ -145,9 +145,10 @@ impl CandidateIndex {
                 None => unread.push_back((key, stamp)),
             }
         }
+        let changed = !unread.is_empty() || !self.read.is_empty();
         (self.read, self.unread, self.revision) = (read, unread, revision);
         self.by_session();
-        Ok(true)
+        Ok(changed)
     }
 
     fn by_session(&mut self) {
@@ -208,10 +209,15 @@ impl Index {
         };
         let root = run.join("owned-data");
         let started = Instant::now();
+        let mut first = true;
         loop {
-            {
+            // (Before the lock: a disk that's slow the first time isn't waited for by whoever writes.)
+            self.advance(&root, std::mem::take(&mut first))?;
+            if !self.warming {
                 let _guard = lock(&root)?;
-                self.advance(&root)?;
+                // Listed once more, whatever the folder's times say: they move in steps, and one
+                // written within the same step as the last listing changes nothing in them.
+                self.advance(&root, true)?;
                 if !self.warming {
                     let packed = pack(&root, setup, sessions, &self.checkpoint)?;
                     // Each result comes from the current receipt. A new record can
@@ -227,7 +233,6 @@ impl Index {
                     "Kuvo Code is still indexing the receipts or can’t read them. Try the move again in a moment.",
                 ));
             }
-            // (Whoever waits to write a receipt gets its turn.)
             std::thread::sleep(BETWEEN);
         }
     }
@@ -242,14 +247,14 @@ impl Index {
             self.loaded = true;
             return Ok(());
         }
-        let _guard = lock(&root)?;
-        self.advance(&root)
+        self.advance(&root, false)
     }
 
     pub(super) fn is_warming(&self) -> bool { self.warming }
 
-    /// One turn of reading, no longer than `TURN`.
-    fn advance(&mut self, root: &Path) -> io::Result<()> {
+    /// One turn of reading, no longer than `TURN`, of what's new since the last (`again`: whatever the
+    /// folders' times say).
+    fn advance(&mut self, root: &Path, again: bool) -> io::Result<()> {
         self.warming = false;
         let cache = root.join(INDEX_FILE);
         if !self.loaded {
@@ -266,8 +271,8 @@ impl Index {
         let mutations = root.join("mutations");
         let submissions = root.join("submissions");
         let until = Instant::now() + TURN;
-        let mut changed = self.checkpoint.mutations.refresh(&mutations)?;
-        changed |= self.checkpoint.submissions.refresh(&submissions)?;
+        let mut changed = self.checkpoint.mutations.refresh(&mutations, again)?;
+        changed |= self.checkpoint.submissions.refresh(&submissions, again)?;
         changed |= self.checkpoint
             .mutations
             .scan(&mutations, until, |key, fields| {
@@ -647,7 +652,7 @@ mod tests {
                 assert!(!index.is_warming());
                 receipt(&root, 2_000);
             }
-            assert!(index.checkpoint.mutations.refresh(&root.join("mutations")).unwrap());
+            assert!(index.checkpoint.mutations.refresh(&root.join("mutations"), false).unwrap());
             assert_eq!(index.checkpoint.mutations.unread.len(), 1, "of {}", index.checkpoint.mutations.read.len());
             assert_eq!(found(&mut index, run.path()), 0);
         }
@@ -660,6 +665,19 @@ mod tests {
         assert_eq!(found(&mut Index::default(), run.path()), 1);
         std::fs::remove_file(record_path(&root.join("mutations"), &key)).unwrap();
         assert_eq!(found(&mut index, run.path()), 0);
+    }
+
+    #[test]
+    fn one_written_as_the_folders_time_stood_still_goes_along() {
+        let run = tempfile::tempdir().unwrap();
+        let folder = run.path().join("owned-data/mutations");
+        receipt(&run.path().join("owned-data"), 1);
+        let mut index = Index::default();
+        assert_eq!(found(&mut index, run.path()), 0);
+        let (key, row) = guarded(true);
+        write(&folder, &key, row);
+        index.checkpoint.mutations.revision = Stamp::read(&folder).unwrap();
+        assert_eq!(found(&mut index, run.path()), 1);
     }
 
     #[test]
