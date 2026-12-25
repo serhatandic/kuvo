@@ -426,7 +426,8 @@ impl<S: Schema> Database<S> {
         Ok(kept.as_mut().expect("just opened"))
     }
 
-    /// Reads a home's as it was last saved, whether or not Kuvo runs there. None: it has none.
+    /// Reads a home's as it was last saved, whether or not Kuvo runs there. None: it has none, or
+    /// it's just being made: its version is 0 until its tables are there, as both are saved together.
     pub fn saved<T, E: From<Error>>(home: &Path, read: impl FnOnce(&S::Tables<'_>) -> Result<T, E>) -> Result<Option<T>, E> {
         let path = home.join(S::FILE);
         if !path.try_exists().map_err(Error::from)? {
@@ -434,7 +435,9 @@ impl<S: Schema> Database<S> {
         }
         let connection = open_index(&path, SCHEMA_BUSY)?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(Error::from)?;
-        format::check_version(S::FAMILY, Some(&Value::from(version)), 1, S::STEPS.len() as u32).map_err(Error::from)?;
+        if format::check_version(S::FAMILY, Some(&Value::from(version)), 1, S::STEPS.len() as u32).map_err(Error::from)? == 0 {
+            return Ok(None);
+        }
         let transaction = connection.unchecked_transaction().map_err(Error::from)?;
         read(&S::tables(&transaction)).map(Some)
     }

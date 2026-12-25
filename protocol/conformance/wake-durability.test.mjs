@@ -19,7 +19,8 @@ async function home(t, name) {
   const folder = path.join(here.home, "wakes", session);
   write(path.join(folder, "session"), session);
   write(path.join(folder, "directory"), here.home);
-  const heard = text => here.agents.prompts().filter(prompt => prompt.includes(text)).length;
+  // (After a turn cut short, the next one also says what was in it, as context: that isn't sent again.)
+  const heard = text => here.agents.prompts().filter(prompt => prompt.split("User message:").at(-1).includes(text)).length;
   return {here, session, folder, heard};
 }
 

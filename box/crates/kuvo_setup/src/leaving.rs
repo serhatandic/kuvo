@@ -65,7 +65,7 @@ const APP_ID: &str = "run.kuvo.code";
 /// The receipts beside the home: an erase's detached folder, and the wipe's earlier ones.
 const RECEIPTS: &str = ".kuvo-code-removal-receipts";
 /// Kuvo's folder there, while it's being deleted; its process's number follows, last.
-const DETACHED: &str = "erase-removal-";
+pub(crate) const DETACHED: &str = "erase-removal-";
 /// The folders of Kuvo's that its own programs run from. (A person may run theirs from a worktree.)
 const PROGRAMS: [&str; 8] = ["bin", "versions", "engine", "rescue", "updater", "browser", "agents", "run"];
 /// How long another program has to let go of Kuvo's folder (`Places::held`).
