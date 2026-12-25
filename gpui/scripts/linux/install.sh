@@ -160,7 +160,7 @@ kuvo_install() {
             mac) file=app-$version-$processor-apple-darwin.zip ;;
         esac
         say "Downloading Kuvo $version ($(megabytes "$bytes") MB)…"
-        got=0
+        got=0 answers=''
         if has curl; then
             case "$from" in https:*) only='=https' ;; *) only='=http' ;; esac
             if [ -t 2 ]; then shown=--progress-bar; else shown=-sS; fi
@@ -171,7 +171,7 @@ kuvo_install() {
                     { fetch || echo $? >"$work/got"; } | cat >"$work/$file" || got=23
                     [ ! -f "$work/got" ] || read -r got <"$work/got"
                     ;;
-                *) fetch --retry 2 -o "$work/$file" || got=$? ;;
+                *) answers=$(fetch --retry 2 -o "$work/$file" -w '%{http_connect} %{http_code}') || got=$? ;;
             esac
         else
             wget -q -T 60 -t 3 -O "$work/$file" "$from/$file" </dev/null || got=$?
@@ -182,6 +182,7 @@ kuvo_install() {
         [ ! -f "$work/$file" ] || there=$(wc -c <"$work/$file" | tr -d ' ')
         if [ "$got" != 0 ] || [ "$there" != "$bytes" ]; then
             case "$(free_here)" in [0-9] | [0-9][0-9] | [0-9][0-9][0-9]) no_space ;; esac
+            case "$answers" in *407*) stop "Your network asks for a sign-in before it lets this through (its proxy does). Sign in there, then run this again. $nothing" ;; esac
             case "$got" in
                 22) stop "$(printf '%s' "$from" | cut -d / -f 3) answered, but didn’t hand out Kuvo’s download. Run this again in a while. $nothing" ;;
                 23) stop "Kuvo’s download couldn’t be written into $work. $nothing" ;;

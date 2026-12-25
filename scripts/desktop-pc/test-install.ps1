@@ -41,6 +41,7 @@ $null = $server.AddScript({
             # (As GitHub hands out a release's files.)
             $answer.ContentType = 'application/octet-stream'
             if ($folder -eq 'gone' -and $name -ne 'install.ps1') { $answer.StatusCode = 404; $answer.Close(); continue }
+            if ($folder -eq 'proxy' -and $name -ne 'install.ps1') { $answer.StatusCode = 407; $answer.Close(); continue }
             if ($folder -eq 'byte' -and $name -ne 'install.ps1') { $data[1500000] = $data[1500000] -bxor 1 }
             if ($folder -eq 'more' -and $name -ne 'install.ps1') { $data += [byte[]](1, 2, 3) }
             $answer.ContentLength64 = $data.Length
@@ -61,7 +62,7 @@ function Written([string]$From) {
     }
     $new
 }
-foreach ($folder in 'good', 'byte', 'more', 'cut', 'gone') { $site.scripts[$folder] = Written "http://localhost:$port/$folder" }
+foreach ($folder in 'good', 'byte', 'more', 'cut', 'gone', 'proxy') { $site.scripts[$folder] = Written "http://localhost:$port/$folder" }
 $site.scripts['offline'] = Written 'http://localhost:9'
 
 # The PC, as Windows would say it is; and what's opened, and said.
@@ -111,6 +112,7 @@ try {
     Run more 1 "isn't the file Kuvo published" ''
     Run cut 1 'cut short' ''
     Run gone 1 "didn't hand out" ''
+    Run proxy 1 'asks for a sign-in' ''
     Run offline 1 'Check that this PC is online' ''
     'ok   a changed, longer, cut or missing download, or no network, opens nothing and leaves nothing'
 

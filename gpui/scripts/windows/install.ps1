@@ -46,6 +46,7 @@
             if (-not (Wait-Task $asked 30)) { Stop-Here $unreachable }
             if ($asked.IsFaulted) {
                 $why = $asked.Exception.InnerException
+                if ("$why" -match '\b407\b') { Stop-Here 'Your network asks for a sign-in before it lets this through (its proxy does). Sign in there, then run this again. Nothing was installed.' }
                 if ($why -is [Net.WebException] -and $why.Response) { Stop-Here "$site answered, but didn't hand out Kuvo's download. Run this again in a while. Nothing was installed." }
                 Stop-Here $unreachable
             }

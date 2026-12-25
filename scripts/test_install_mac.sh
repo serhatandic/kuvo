@@ -14,7 +14,8 @@ real=${1:-}
 work=$(mktemp -d "${TMPDIR:-/tmp}/kuvo-install.XXXXXXXX")
 server=
 disk=
-trap 'status=$?; set +e; [[ -z "$disk" ]] || hdiutil detach -quiet "$disk"; [[ -z "$server" ]] || kill "$server"; ((status == 0)) || { echo "--- the last thing said:"; cat "$work/said"; }; rm -rf -- "$work"' EXIT
+proxy=
+trap 'status=$?; set +e; [[ -z "$disk" ]] || hdiutil detach -quiet "$disk"; for each in $server $proxy; do kill "$each"; done; ((status == 0)) || { echo "--- the last thing said:"; cat "$work/said"; }; rm -rf -- "$work"' EXIT
 fail() { echo "FAILED: $*" >&2; exit 1; }
 step() { printf '  %s\n' "$*"; }
 site=$work/site tools=$work/tools
@@ -70,7 +71,7 @@ fresh() {
     rm -rf "$work/home" "$work/Applications" "$work/opened"
     mkdir -p "$work/home" "$work/Applications"
 }
-environment() { env -i PATH="${TOOLS:+$TOOLS:}$tools:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$work/home" USER="$(id -un)" LANG=en_US.UTF-8 TERM=dumb "$@"; }
+environment() { env -i PATH="${TOOLS:+$TOOLS:}$tools:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$work/home" USER="$(id -un)" LANG=en_US.UTF-8 TERM=dumb ${PROXY:+http_proxy="$PROXY" https_proxy="$PROXY"} "$@"; }
 # (sh is bash here, and dash is on every Mac too.)
 run() {
     local want=$1 which=$2 got=0
@@ -115,6 +116,20 @@ run 1 byte; said 'isn’t the file Kuvo published'; nothing_installed; step 'one
 run 1 cut; said 'The download was cut short'; nothing_installed; step 'cut in the middle'
 run 1 gone; said 'didn’t hand out'; nothing_installed; step 'not there'
 sed "s|127.0.0.1:$port|127.0.0.1:9|" "$work/install-good.sh" > "$work/install-offline.sh"; run 1 offline; said 'Check that this computer is online'; nothing_installed; step 'no network'
+python3 -I - "$work/proxy" <<'PYTHON' & proxy=$!
+import http.server, os, sys
+class Proxy(http.server.BaseHTTPRequestHandler):
+    def do_GET(self): self.send_response(407); self.send_header("Content-Length", "0"); self.end_headers()
+    do_CONNECT = do_GET
+    def log_message(self, *_): pass
+server = http.server.HTTPServer(("127.0.0.1", 0), Proxy)
+open(sys.argv[1] + ".new", "w").write(str(server.server_port)); os.replace(sys.argv[1] + ".new", sys.argv[1])
+server.serve_forever()
+PYTHON
+for _ in {1..50}; do [[ -s "$work/proxy" ]] && break; sleep .1; done
+PROXY=http://127.0.0.1:$(cat "$work/proxy") run 1 good; said 'asks for a sign-in'; nothing_installed
+sed "s|http://127.0.0.1:$port|https://kuvo.invalid|" "$work/install-good.sh" > "$work/install-tunnel.sh"
+PROXY=http://127.0.0.1:$(cat "$work/proxy") run 1 tunnel; said 'asks for a sign-in'; nothing_installed; kill "$proxy"; proxy=; step 'a proxy that asks for a sign-in'
 run 1 altered; said 'macOS doesn’t confirm'; nothing_installed; step 'changed after it was signed'
 run 1 stranger; said 'macOS doesn’t confirm'; nothing_installed; step 'signed, but not by Kuvo'
 
