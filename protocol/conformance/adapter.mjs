@@ -317,7 +317,7 @@ export async function until(check, why, timeout = 10000, interval = 15) {
   for (;;) {
     const result = await check();
     if (result) return result;
-    if (performance.now() >= deadline) throw new Error(typeof why === "function" ? why() : why);
+    if (performance.now() >= deadline) throw new Error(typeof why === "function" ? await why() : why);
     await delay(interval);
   }
 }

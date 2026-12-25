@@ -13,6 +13,7 @@ import { openLine, request, until, withoutPersonLine, write } from "./adapter.mj
 import { offShape } from "./match.mjs";
 import { asksWhich } from "./acp.mjs";
 import { askFirst, canUse, provider, result, scriptedClaude, streams, toolResult } from "./claude.mjs";
+import { savedLine } from "./line.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
@@ -696,8 +697,7 @@ describe("a bot and the sessions it starts", () => {
     claude.go("x1-ends");
     const queue = `kuvo/sessions/${session}/queue`;
     const completion = await until(async () => {
-      const saved = JSON.parse(fs.readFileSync(path.join(claude.home, "agents", "sessions", session, "agent.json")));
-      return saved.inbox?.find(item => item.metadata?.kuvo?.nativeCompletion && item.metadata.kuvo.routineAt <= Date.now());
+      return savedLine(claude.home, session).find(item => item.metadata?.kuvo?.nativeCompletion && item.metadata.kuvo.routineAt <= Date.now());
     }, "The completion never reached the paused queue.", 20000, 100);
     assert.equal((await ask("GET", queue)).json.paused, true);
     assert.equal((await ask("POST", queue + "/resume", {})).json.paused, false);
@@ -1701,7 +1701,7 @@ function idleLead(verdict, window = 45000) {
     await h.turns(2);
     h.watch("Self01", check);
   };
-  h.pending = () => JSON.parse(fs.readFileSync(path.join(h.claude.home, "agents", "sessions", h.bot.session, "agent.json"), "utf8")).inbox ?? [];
+  h.pending = () => savedLine(h.claude.home, h.bot.session);
   h.waiting = (ready, turns = 1) => until(async () => {
     const line = h.pending();
     const users = h.claude.kept(h.bot.session).filter(row => row.type === "user");

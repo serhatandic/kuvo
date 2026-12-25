@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { assertPrompts, firstTold, isolatedEnv, openLine, readJSON, request, until, withoutPersonLine, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { allowFixtureGit, git } from "./engine.mjs";
+import { savedLine, saveLine } from "./line.mjs";
 
 const vectors = JSON.parse(fs.readFileSync(new URL("../vectors/message-parts.json", import.meta.url)));
 
@@ -960,11 +961,9 @@ test("a reordered queue survives an older resident handing every waiting message
   // The interrupted request can appear in the next prompt's context.
   here.agents.forget("Keep busy");
   // Reproduce the earlier resident's handover when the turn can't be carried over.
-  const file = path.join(here.home, "agents/sessions", session, "agent.json");
-  const saved = readJSON(file);
-  assert.deepEqual(saved.inbox.map(item => item.id), ["msg_a", "msg_b", "msg_c"]);
-  for (const item of saved.inbox) Object.assign(item, { held: true, delivery: "steer" });
-  write(file, JSON.stringify(saved));
+  const waits = savedLine(here.home, session);
+  assert.deepEqual(waits.map(item => item.id), ["msg_a", "msg_b", "msg_c"]);
+  saveLine(here.home, session, waits.map(item => ({ ...item, held: true, delivery: "steer" })));
   const after = await here.start().ready();
   await until(() => here.agents.prompts().length >= 4,
     () => "Not every message reached the agent: " + JSON.stringify(here.agents.prompts()), 30000);

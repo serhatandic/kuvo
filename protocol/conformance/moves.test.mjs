@@ -16,6 +16,7 @@ import { sessionOf } from "./engine.mjs";
 import { scriptedCodex, seedCodexSession, standInCodex } from "./codex.mjs";
 import { headers as agentHeaders, claudeEnvironment, seedSession as seedClaudeSession, askFirst, sessionAsks } from "./claude.mjs";
 import { parkedTimers } from "./idle-counter.mjs";
+import { savedLine, saveLine } from "./line.mjs";
 
 test("the move driver parks when there are no transfer journals", { timeout: 30000 }, async t => {
   await parkedTimers(t, ["moves.round"], 3500);
@@ -4641,10 +4642,9 @@ test("a missing or unreadable queued payload leaves the conversation on its sour
   here.agents.seed(child, { title: "Child with queued work", parent: root, directory, updated: Date.now() });
   await readyToMove(resident, root, member);
   const item = { id: "msg_childInbox", text: "Keep the child busy.", delivery: "queue" };
-  const childState = path.join(agentFolder(here), child, "agent.json");
   for (const fault of ["unpaused", "unavailable"]) {
-    const inbox = fault === "unavailable" ? [null] : [item];
-    write(childState, JSON.stringify({ inbox, inboxHeld: [item.id], inboxInTurn: true }));
+    const waits = fault === "unavailable" ? [null] : [item];
+    saveLine(here.home, child, waits, { held: [item.id], inTurn: true });
     frames = [];
     const move = await request(resident, "POST", "kuvo/moves", { kind: "chat", id: root, to: member.key, receipt: true });
     assert.equal(move.status, 202, move.text);
@@ -4656,7 +4656,7 @@ test("a missing or unreadable queued payload leaves the conversation on its sour
     assert.ok(hasAgentSession(here, root));
     assert.ok(hasAgentSession(here, child));
     assert.ok(!hasAgentSession(there, root) && !hasAgentSession(there, child));
-    assert.deepEqual(readJSON(childState).inbox, inbox);
+    assert.deepEqual(savedLine(here.home, child), waits);
   }
 
 });
