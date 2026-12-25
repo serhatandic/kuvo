@@ -477,9 +477,12 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   `sequence`, or went another way since (the main's `outcomes` name another operation for the sequence it
   has), it gives the main its last `setup-shared` document back, which the main itself signed. The main
   checks that, takes each value that's further on than its own, signs its own above those that aren't, and
-  its Vault list as a branch. Nothing goes while no main is behind. A main on an older version does
-  nothing with it: the member asks five times at most, further and further apart. The Marketplace's list
-  isn't in it.
+  its Vault list as a branch. Who is in the setup comes from both: whoever either list removed is out, and
+  whoever either added is in. For that a signed copy's `outcomes` (256) hold the last 8 of every kind.
+  Nothing goes while no main is behind. A main on an older version does nothing with it: the member tells
+  it after 30 seconds, 1, 2 minutes and so on up to 2 hours, and follows it as before once it has told it
+  three times over two minutes and that main's numbers have passed its own. The Marketplace's list isn't
+  in it.
 - **Reading newer kinds.** Checkpoints, `setup-shared` replicas and the saved link keep the
   full JSON of unfamiliar entries and outcomes, even if fields are missing or have changed
   shape. An unknown status also makes an outcome opaque, even for a known kind. Its ID
