@@ -3,9 +3,9 @@
 //! bot says to it is then their answer (`answersYou`), whether or not it says so
 //! (`kuvo_store::bot_turns`).
 
-use std::collections::HashSet;
+use std::{collections::{HashMap, HashSet}, pin::Pin};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use kuvo_store::{bot_turns, own_tools::bare_tool};
 
@@ -14,6 +14,20 @@ use crate::{notices::news::is_bot, work::Work};
 
 /// How far back what the person asked is looked for.
 const LOOK: u32 = 2_000;
+
+/// Reads news of sessions on another computer as news from here is made.
+pub struct NewsElsewhere(pub Work);
+
+impl kuvo_engine::SessionNews for NewsElsewhere {
+    fn read<'a>(&'a self, starter: &'a str, text: &'a str) -> Pin<Box<dyn Future<Output = Value> + Send + 'a>> {
+        Box::pin(async move {
+            let lines: Vec<String> = text.lines().filter(|line| line.starts_with("[Session ")).map(str::to_owned).collect();
+            let mut sessions: Vec<&str> = lines.iter().filter_map(|line| address_in(line)).collect();
+            sessions.dedup();
+            json!({ "sessions": sessions, "answersYou": self.0.answers(starter, &lines).await })
+        })
+    }
+}
 
 impl Work {
     pub(crate) async fn answers(&self, starter: &str, lines: &[String]) -> bool {
@@ -61,10 +75,14 @@ struct Asked<'a> {
 /// Whether `told` holds the last report on something the person asked for in the bot's `rows`
 /// (newest first). `pending`: the sessions with a report still to come, by id and title.
 fn last_to_report(rows: &[Value], told: &[News], pending: &HashSet<String>) -> bool {
+    // (A bot may write to one by its title, and it reports with both.)
+    let lines = rows.iter().filter(|row| row["type"] == "user").flat_map(|row| row["text"].as_str().unwrap_or_default().lines());
+    let known = lines.filter_map(News::of).map(|news| (news.title, news.session));
+    let ids: HashMap<&str, &str> = known.chain(told.iter().map(|news| (news.title, news.session))).collect();
     let mut all: Vec<Asked> = Vec::new();
     // (Oldest first. What comes to a turn under way is in it.)
     for turn in rows.rsplit(|row| row["type"] == "idle") {
-        let gave = given_in(turn);
+        let gave: HashSet<&str> = given_in(turn).into_iter().map(|to| ids.get(to).copied().unwrap_or(to)).collect();
         let news: Vec<&str> = turn.iter().flat_map(|row| row["metadata"]["kuvo"]["note"]["sessions"].as_array()).flatten().filter_map(Value::as_str).collect();
         for asked in &mut all {
             let of: Vec<&str> = news.iter().copied().filter(|session| asked.given.contains(session)).collect();
@@ -72,6 +90,8 @@ fn last_to_report(rows: &[Value], told: &[News], pending: &HashSet<String>) -> b
                 asked.reported.extend(of);
                 asked.given.extend(&gave);
             }
+            // (One that's sent back to work has its report still to come.)
+            asked.reported.retain(|session| !gave.contains(session));
         }
         if turn.iter().any(|row| bot_turns::persons(row) || row["type"] == "user" && bot_turns::owed(&row["metadata"]["kuvo"])) {
             all.push(Asked { given: gave, reported: HashSet::new() });
@@ -143,6 +163,15 @@ mod tests {
         review["metadata"] = json!({ "kuvo": { "startedSessions": { "a": { "session": "ses_3" } } } });
         let on = [vec![idle(), review.clone(), news("ses_1")], turn.to_vec()].concat();
         assert!(told(&on, &[line("Review", "ses_3")], &[]), "what it had done next for the same");
+        let mut again = gave.clone();
+        again["content"].as_array_mut().unwrap().remove(0);
+        again["content"][0]["state"]["input"]["to"] = json!("Relay");
+        let mut first = news("ses_1");
+        first["text"] = json!(line("Relay", "ses_1"));
+        let back = [vec![idle(), again, first], turn.to_vec()].concat();
+        assert!(!told(&back, &[line("Site", "ses_2")], &["ses_1", "Relay"]), "the one sent back still works");
+        let last = [vec![idle(), news("ses_2")], back].concat();
+        assert!(told(&last, &[line("Relay", "ses_1")], &[]), "it was sent back to work, and that was the last");
         let own = [vec![idle(), review, news("ses_9")], turn.to_vec()].concat();
         assert!(!told(&own, &[line("Review", "ses_3")], &[]), "what it did next for something of its own");
     }

@@ -67,6 +67,8 @@ pub struct Engine {
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::SessionWriteForward>>>,
     pub(crate) work_stops:
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::WorkStops>>>,
+    pub(crate) session_news:
+        std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::SessionNews>>>,
     /// The Work Queue's items as its store keeps them, for the waiting count, once attached.
     pub(crate) queue_items:
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::QueueItems>>>,
@@ -137,6 +139,7 @@ impl Engine {
             decision_writer: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
             session_writes: Default::default(),
             work_stops: std::sync::Arc::default(),
+            session_news: std::sync::Arc::default(),
             queue_items: std::sync::Arc::default(),
             group_answers: std::sync::Arc::default(),
             project_places: std::sync::Arc::default(),

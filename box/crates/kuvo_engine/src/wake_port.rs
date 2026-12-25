@@ -18,6 +18,30 @@ pub(crate) const WAKE_FROM: &str = "Wake-up";
 /// Who the news of a conversation's sessions is from, as its queue shows it.
 pub const SESSION_NEWS_FROM: &str = "Its sessions";
 
+/// What the box's work knows of news of sessions that comes from another computer.
+pub trait SessionNews: Send + Sync {
+    /// What `text`, for `starter` here, is: its `metadata.kuvo` as news from here has it.
+    fn read<'a>(&'a self, starter: &'a str, text: &'a str) -> std::pin::Pin<Box<dyn Future<Output = Value> + Send + 'a>>;
+}
+
+impl crate::Engine {
+    pub fn attach_session_news(&self, news: std::sync::Arc<dyn SessionNews>) {
+        let _ = self.session_news.set(news);
+    }
+
+    /// Adds to a letter's `metadata.kuvo`, news of `starter`'s sessions, what it is.
+    pub async fn read_session_news(&self, starter: &str, text: &str, kuvo: &mut Value) {
+        let Some(news) = self.session_news.get() else { return };
+        let read = news.read(starter, text).await;
+        if read["sessions"].as_array().is_some_and(|sessions| !sessions.is_empty()) {
+            kuvo["note"]["sessions"] = read["sessions"].clone();
+        }
+        if read["answersYou"] == true {
+            kuvo["answersYou"] = json!(true);
+        }
+    }
+}
+
 pub use kuvo_store::message_origin::routine_at;
 
 /// Why a conversation couldn't be asked or written to now; a later round tries again.

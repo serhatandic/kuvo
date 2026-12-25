@@ -291,7 +291,7 @@ impl Bots {
         // (One message id for this bot's first work: sent again, it's taken once.)
         let message = format!("msg_{}begin", id.trim_start_matches("bot_"));
         let started = match self.inner.engine.bot_engine() {
-            Some(engine) => engine.agent_prompt(&session, &message, &first).await,
+            Some(engine) => engine.start_job_as(&session, &message, &first).await,
             None => false,
         };
         self.changed();

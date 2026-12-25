@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { boxBinary, isolatedEnv, localRelay, privateHome, request, scratch, startBox, until, write } from "./adapter.mjs";
+import { boxBinary, isolatedEnv, keptRows, localRelay, privateHome, request, scratch, startBox, until, write } from "./adapter.mjs";
 import { providers, scriptedAcp, seedAcpSession } from "./acp.mjs";
 import { answerSessionAsk, canUse, headers, provider as claudeProvider, result, scriptedClaude, sessionAsks, stopFixtureHolders, stopPids, transcript } from "./claude.mjs";
 import { provider as codexProvider, scriptedCodex } from "./codex.mjs";
@@ -140,7 +140,7 @@ for (const [name, agent] of Object.entries(AGENTS)) {
         await box.asks(session);
         const card = await until(async () => (await sessionAsks(listener, session)).find(ask => ask.kind === "question"), "Its question's card never showed.", 30000);
         const ended = await until(async () => {
-          const rows = await transcript(listener, route(session));
+          const rows = keptRows(box.home, session);
           const active = (await request(listener, "GET", "kuvo/agents/api/session/active", undefined, headers)).json?.data?.[session];
           return rows.at(-1)?.type === "idle" && !active && rows.length;
         }, "The turn it asked in never ended.", 30000);
@@ -152,7 +152,7 @@ for (const [name, agent] of Object.entries(AGENTS)) {
         }
         // The turn its answer began, and nothing else.
         const turn = await until(async () => {
-          const rows = (await transcript(listener, route(session))).slice(ended);
+          const rows = keptRows(box.home, session).slice(ended);
           return rows.some(row => row.metadata?.kuvo?.questionAnswer) && rows;
         }, "Its answer never reached the bot.", 30000);
         assert.ok(!turn.some(row => row.type === "idle"), JSON.stringify(turn));
@@ -161,7 +161,7 @@ for (const [name, agent] of Object.entries(AGENTS)) {
         assert.equal(job.isError, by === "lead", `${by}: ${job.text}`);
         if (by === "lead") assert.match(job.text, /^Only the user can change your job/);
         await box.ends();
-        await until(async () => (await transcript(listener, route(session))).at(-1)?.type === "idle", "The answer's turn never ended.", 30000);
+        await until(() => keptRows(box.home, session).at(-1)?.type === "idle", "The answer's turn never ended.", 30000);
       }
     } catch (error) {
       throw new Error(`${error.message}\n${box.log()}`, { cause: error });

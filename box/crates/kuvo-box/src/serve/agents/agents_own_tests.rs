@@ -250,6 +250,9 @@ async fn a_bot_notifies_of_what_is_for_you() {
     }
     assert_eq!(told, [true, true, true, false]);
     assert!(!notices.hear(setup.heard("ses_bot", "session.execution.failed").await.unwrap()), "its own failure");
+    let report = json!({"text": "[Session finished] \"Build\" in app (address ses_1):\nDone.", "metadata": {"kuvo": {"person": false, "note": {"sessions": ["ses_1"]}, "answersYou": true}}});
+    setup.turn_saying("ses_bot", report, "The build works again.").await;
+    assert!(notices.hear(setup.heard("ses_bot", done).await.unwrap()), "the last report on what you asked for");
     setup.turn("ses_bot", typed()).await;
     assert!(notices.hear(setup.heard("ses_bot", done).await.unwrap()));
     assert!(notices.hear(setup.heard("ses_bot", "session.execution.failed").await.unwrap()), "your turn's failure");

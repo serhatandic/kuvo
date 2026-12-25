@@ -555,6 +555,7 @@ impl Work {
         self.placements.attach_engine(self.list.engine().clone());
         let stops = std::sync::Arc::new(watch::Stops(self.clone()));
         self.list.engine().attach_work_stops(stops);
+        self.list.engine().attach_session_news(std::sync::Arc::new(watch::NewsElsewhere(self.clone())));
         let work = self.clone();
         routes.register::<stop_all::Spec, _, _>(Access::Any, move |call| {
             let work = work.clone();

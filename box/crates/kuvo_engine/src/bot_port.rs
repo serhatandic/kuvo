@@ -474,7 +474,12 @@ impl BotEngine {
     /// Start the new bot with the user's job under a normal conversation message id.
     pub async fn start_job(&self, session: &str, text: &str) -> bool {
         let Ok(message) = crate::send::new_id(&self.engine) else { return false };
-        self.prompt_as(session, &message, text, true).await
+        self.start_job_as(session, &message, text).await
+    }
+
+    /// The same, as `message`: sent again, it's taken once.
+    pub async fn start_job_as(&self, session: &str, message: &str, text: &str) -> bool {
+        self.prompt_as(session, message, text, true).await
     }
 
     /// `text` sent into the conversation as `message`, its turn started; whether it got there.

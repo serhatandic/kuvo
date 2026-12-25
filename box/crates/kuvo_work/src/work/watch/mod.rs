@@ -19,6 +19,7 @@ pub mod told;
 pub mod tools;
 pub mod turns;
 
+pub use answers::NewsElsewhere;
 pub use stopping::Stops;
 
 use std::{

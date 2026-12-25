@@ -169,6 +169,18 @@ async fn whats_marked_for_the_person_is_all_that_shows() {
     assert_eq!(two.last().await.2, "One.\n\nTwo.");
 }
 
+/// An answer they wait for that a restart cuts short says so: nothing else would come.
+#[tokio::test]
+async fn an_answer_a_restart_cut_short_says_so() {
+    let mut cut = ended("interrupted");
+    cut["reason"] = json!("restart");
+    for (began, says) in [(owed(news("finished"), "answersYou", json!(true)), Says::Message), (news("finished"), Says::Quiet)] {
+        let chat = chat(true, vec![began, wrote(&[text("Looking at the")]), cut.clone()]);
+        assert_eq!(chat.last().await.0, says);
+        assert_eq!(shown(&chat.whole().await).last().map(String::as_str), (says == Says::Message).then_some("end: interrupted"));
+    }
+}
+
 /// Whoever forgets the mark, nothing that needs the person is lost, and what they'd wait for comes.
 #[tokio::test]
 async fn what_needs_the_person_shows_without_the_mark() {
@@ -208,6 +220,7 @@ async fn what_needs_the_person_shows_without_the_mark() {
         ("a wake-up it set for itself", vec![json!({ "type": "user", "text": "[Wake-up] Check", "metadata": { "kuvo": { "person": false, "wake": { "summary": "Check", "for": "bot" } } } }), done()]),
         ("its command's end", vec![json!({ "type": "user", "text": "[Wake-up] Background command ended.", "metadata": { "kuvo": { "person": false, "wake": { "occurrence": "background-command:1" } } } }), done()]),
         ("a wake-up it had nothing to say to", vec![wake(), wrote(&[text("[note] Nothing new.")])]),
+        ("an undo it's told of with the report", vec![owed(owed(news("finished"), "withNext", json!(true)), "wake", json!({ "occurrence": "undone:prp_a" })), done()]),
         ("a failure it saw to", vec![news("failed"), wrote(&[tool("kuvo_send_message", json!({}))]), done()]),
     ] {
         let chat = chat(true, [rows, vec![ended("succeeded")]].concat());

@@ -55,12 +55,17 @@ pub fn last_words(rows: &[Value], end: usize) -> String {
 }
 
 /// Whether the person asked for what the turn that ended at `end` in `rows` (newest first) says:
-/// they wrote in it, or it tells the result of a group chat they asked for.
+/// they wrote in it, or it tells the result of what they asked for.
 pub fn asked_for(rows: &[Value], end: usize) -> bool {
     let rows: Vec<&Value> = rows.iter().rev().collect();
     let end = rows.len() - 1 - end;
     let (from, _) = start_of(&rows, end);
-    rows[from..=end].iter().any(|row| persons(row))
+    rows[from..=end].iter().any(|row| persons(row) || answers(row))
+}
+
+/// The last report on what the person asked for: what the bot says to it is their answer.
+fn answers(row: &Value) -> bool {
+    came(row) && row["metadata"]["kuvo"]["answersYou"] == true
 }
 
 /// Whether `rows` (newest first) reach back to where the turn that ended at `end` began.
@@ -139,7 +144,9 @@ pub struct Judged {
 /// What a turn's rows are (oldest first, with its end; without one it still runs). `begun`: they
 /// begin where it did; one whose start is out of reach may answer the person, so it's theirs.
 pub fn judged(turn: &[&Value], begun: bool) -> Judged {
-    let failed = turn.last().is_some_and(|row| row["type"] == "idle" && row["outcome"] == "failed");
+    // (An answer they wait for that a restart cut short is as one that failed: they'd wait on.)
+    let failed = turn.last().is_some_and(|row| row["type"] == "idle"
+        && (row["outcome"] == "failed" || matches!(row["reason"].as_str(), Some("restart" | "agent-exit")) && turn.iter().any(|row| answers(row))));
     let mut began = turn.iter().filter(|row| came(row));
     if began.next().is_some_and(|row| groups_turn(row)) && !began.clone().any(|row| yours(row)) {
         let says = if failed { Says::Message } else { Says::Private };
@@ -284,11 +291,12 @@ fn came(row: &Value) -> bool {
 
 /// Whether what a bot says to a message with this mark (`metadata.kuvo`) is owed to the person
 /// though they didn't write it: a report that answers them (`answersYou`), or a wake-up they'd
-/// hear the result of (`wake.for`; one from before it said so is theirs).
+/// hear the result of (`wake.for`; one from before it said so is theirs). (What only goes with the
+/// next message owes nothing.)
 pub fn owed(kuvo: &Value) -> bool {
     let wake = &kuvo["wake"];
     let own = wake["occurrence"].as_str().is_some_and(|occurrence| occurrence.starts_with(BACKGROUND_COMMAND));
-    kuvo["answersYou"] == true || wake.is_object() && !own && wake["for"] != "bot"
+    kuvo["answersYou"] == true || wake.is_object() && kuvo["withNext"] != true && !own && wake["for"] != "bot"
 }
 
 /// Whether a turn the person didn't start owes them its last message, though it isn't marked.
