@@ -139,6 +139,9 @@ pub struct Group {
     /// With no heading of its own, still a card of its own, never part of the one before it.
     #[serde(default)]
     pub apart: bool,
+    /// Whose mark its heading has (a service id): its rows don't repeat it.
+    #[serde(default)]
+    pub mark: Option<String>,
 }
 
 /// Words on a page, after its groups.

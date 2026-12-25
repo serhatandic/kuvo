@@ -25,15 +25,15 @@ const fn shot(state: &'static str) -> Shot {
 
 /// "Add Account…", and in "signed-out" the first account's "Sign In…" and the second's "…".
 const ADD: (f32, f32) = (1093., 92.);
-const SIGN_IN: (f32, f32) = (1100., 222.);
+const SIGN_IN: (f32, f32) = (1082., 231.);
 /// What's in the first's menu.
 const CODEX_ITEM: (f32, f32) = (911., 160.);
 const GROK_BUILD_ITEM: (f32, f32) = (923., 287.);
 /// In "menu" the second account's "…", and what's in its menu.
-const MENU: (f32, f32) = (1126., 258.);
-const SIGN_IN_ON_DEVBOX: (f32, f32) = (933., 322.);
-const RENAME: (f32, f32) = (941., 391.);
-const SIGN_OUT: (f32, f32) = (942., 430.);
+const MENU: (f32, f32) = (1107., 252.);
+const SIGN_IN_ON_DEVBOX: (f32, f32) = (933., 316.);
+const RENAME: (f32, f32) = (941., 385.);
+const SIGN_OUT: (f32, f32) = (942., 424.);
 
 const SHOTS: &[Shot] = &[
     shot("well"),
@@ -51,6 +51,10 @@ const SHOTS: &[Shot] = &[
     shot("agents-down"),
     shot("reading"),
     shot("cant-be-read"),
+    Shot { size: (1280., 1400.), ..shot("five") },
+    Shot { size: (900., 1400.), ..shot("five-narrow") },
+    Shot { size: (1280., 1400.), ..shot("five-long") },
+    Shot { size: (900., 1400.), ..shot("five-long-narrow") },
     shot("one"),
     shot("one-signed-out"),
     shot("first"),
@@ -73,8 +77,43 @@ const SAM: Own = Own { agent: "claude-code", label: None, who: "sam@example.com"
 const WORK: Own = Own { agent: "claude-code", label: Some("Work"), who: "sam@studio.example", plan: Some("Team"), ended: false };
 const CODEX: Own = Own { agent: "codex-cli", label: None, who: "sam@example.com", plan: Some("Plus"), ended: false };
 
+/// Five computers, one of them away and never heard, with twelve accounts between them; `long`: with
+/// names as long as people have.
+fn five(long: bool) -> StandIn {
+    let mac = StandIn::at(Replies::Never, super::NOW);
+    let (devbox, studio) = if long { ("DESKTOP-7Q2M4KFJ1", "Samanthas-MacBook-Pro.local") } else { ("devbox", "studio-mini") };
+    mac.tell_accounts(&[("key_devbox", devbox), ("key_studio", studio), ("key_lab", "lab"), ("key_travel", "travel-laptop")]);
+    let [devbox, studio, lab] = ["key_devbox", "key_studio", "key_lab"].map(|key| mac.peer_box(key).expect("a computer"));
+    let grok = |who| Own { agent: "cursor", who, plan: Some("Plus"), ..SAM };
+    let work = Own { label: Some(if long { "The customer in Rotterdam" } else { "Studio" }), who: if long { "samantha.van.der.meulen@studio.example" } else { WORK.who }, ..WORK };
+    let key = if long { "Shared with the whole team until March" } else { "Personal" };
+    let go = ("opencode-go", "OpenCode Go", "key", &["OpenCode Go"][..]);
+    mac.settings(|settings| {
+        settings.accounts_are(&[SAM, work, CODEX, grok("Default account")], &["opencode-agent"]);
+        settings.providers_are(&[("anthropic", "Anthropic", "key", &["API key"]), ("github-copilot", "GitHub Copilot", "oauth", &["sam-codes"]), ("opencode", "OpenCode", "key", &["API key", "API key"]), go]);
+    });
+    devbox.settings(|settings| {
+        settings.accounts_are(&[Own { ended: true, ..SAM }, CODEX], &["opencode-agent"]);
+        settings.providers_are(&[("opencode", "OpenCode", if long { "key" } else { "oauth" }, &[key]), go]);
+    });
+    studio.settings(|settings| {
+        settings.accounts_are(&[SAM, work, CODEX], &["opencode-agent"]);
+        settings.providers_are(&[("google", "Google", "oauth", &["OAuth"]), ("openai", "OpenAI", "ended", &["OAuth"]), go]);
+    });
+    lab.settings(|settings| {
+        settings.accounts_are(&[SAM, CODEX, grok(SAM.who)], &["opencode-agent"]);
+        settings.providers_are(&[("github-copilot", "GitHub Copilot", "oauth", &["sam-codes"]), ("a-provider-of-ones-own", "Lab Gateway", "key", &["API key"])]);
+    });
+    mac.accounts_stand("key_travel", How::Away(None));
+    mac.accounts_never_told("key_travel");
+    mac
+}
+
 /// This Mac, devbox and studio-mini as `state` has them.
 fn computers(state: &str) -> StandIn {
+    if state.starts_with("five") {
+        return five(state.contains("long"));
+    }
     let mac = StandIn::at(Replies::Never, super::NOW);
     let others: &[(&str, &str)] = if state.starts_with("one") || state.starts_with("first") || state == "add-first" { &[] } else { &[("key_devbox", "devbox"), ("key_studio", "studio-mini")] };
     mac.tell_accounts(others);

@@ -79,6 +79,7 @@ const PICK: &str = r#"{"object":{"title":"string","line?":"string","action":"str
 fn settings_rows(answer: &mut Shape, path: &[&str]) -> Result<(), Box<dyn Error>> {
     let mut within = |more: &[&str], name: &'static str, kind: &str| add(answer, &[path, more].concat(), name, kind);
     within(&["*"], "apart", r#""bool""#)?;
+    within(&["*"], "mark", r#""string""#)?;
     let row = ["*", "rows", "*"];
     let mut on_row = |more: &[&str], name: &'static str, kind: &str| within(&[&row[..], more].concat(), name, kind);
     on_row(&["choices", "*"], "mark", r#""string""#)?;

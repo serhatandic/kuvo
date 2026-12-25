@@ -30,6 +30,12 @@ pub(super) fn opencode_provider_mark(id: &str, selector: String) -> AnyElement {
 }
 
 
+/// The most room the computers an account is on take in its row's margin.
+const PLACES_WIDTH: gpui::Pixels = px(200.);
+/// From how many letters those, and what's beside its name, may be cut: the whole is under the pointer.
+const LONG_PLACES: usize = 24;
+const LONG_CHIP: usize = 20;
+
 impl SettingsView {
     /// The sidebar: the search, this app's topics, then your computers by name, each with how
     /// it's reached; under them, Add a Machine…. While searching, the page shows what's found
@@ -207,7 +213,7 @@ impl SettingsView {
                 div().children(back).child(head).into_any_element()
             }
             // Every group's heading (a group never draws without one: `mod.rs`).
-            Item::Group { label, words } => {
+            Item::Group { label, words, mark } => {
                 // (What's typed in the field under it and isn't saved yet.)
                 let typed = match self.items.get(ix + 1) {
                     Some(Item::Row { row, .. }) if self.can_save(row, cx) => Some((row.key.clone(), matches!(row.control, Control::Field { busy: Some(_), .. }))),
@@ -216,7 +222,8 @@ impl SettingsView {
                 let save = typed.map(|(key, busy)| {
                     Button::new(SharedString::from(format!("{key}-save")), "Save").size(ButtonSize::Row).outlined().disabled(busy).on_click(cx.listener(move |this, _, _, cx| this.save_field(&key, false, cx)))
                 });
-                let head = ListHeader::new(("settings-group", ix), label).selector(format!("settings-group-{ix}")).meta(words);
+                let head = ListHeader::new(("settings-group", ix), label).selector(format!("settings-group-{ix}")).meta(words)
+                    .mark(mark.and_then(|mark| kuvo_ui::icon::Mark::of_service(&mark)));
                 match save {
                     Some(save) => head.end_slot(save),
                     None => head,
@@ -315,11 +322,12 @@ impl SettingsView {
         }
         // An account on all your computers: what's wrong with it where, and that it's ready.
         let everywhere = matches!(account_layout, Some(AccountLayout::Everywhere { .. }));
-        let (chip, ready, troubles) = match &mut account_layout {
-            Some(AccountLayout::Everywhere { chip, ready, troubles }) => (chip.take(), *ready, std::mem::take(troubles)),
-            _ => (None, false, Vec::new()),
+        let (chip, ready, troubles, all_places) = match &mut account_layout {
+            Some(AccountLayout::Everywhere { chip, ready, troubles, all_places }) => (chip.take(), *ready, std::mem::take(troubles), all_places.take()),
+            _ => (None, false, Vec::new(), None),
         };
-        let chip = chip.map(|chip| kuvo_ui::Chip::new(SharedString::from(format!("{key}-chip")), chip).small().pill().quiet());
+        let long_chip = chip.as_ref().is_some_and(|chip| chip.chars().count() > LONG_CHIP);
+        let chip = chip.map(|chip| kuvo_ui::Chip::new(SharedString::from(format!("{key}-chip")), chip.clone()).small().pill().quiet().map(|drawn| if long_chip { drawn.shrinks().tooltip(chip) } else { drawn }));
         let troubles: Vec<AnyElement> = troubles.into_iter().enumerate().map(|(ix, trouble)| {
             let id = format!("{key}-trouble-{ix}");
             let end = match (trouble.push, trouble.why) {
@@ -348,7 +356,7 @@ impl SettingsView {
         // the whole of it in a tooltip.)
         let one_line = matches!(leading, Leading::Icon(_));
         // (A title that says something in words wraps in a narrow window; an item's name is cut.)
-        let says = matches!(leading, Leading::None | Leading::Plain(_) | Leading::Going | Leading::Done | Leading::Failed);
+        let says = !everywhere && matches!(leading, Leading::None | Leading::Plain(_) | Leading::Going | Leading::Done | Leading::Failed);
         let line_id = SharedString::from(format!("{key}-line"));
         let (mark, letter) = (format!("{key}-mark"), format!("{key}-initial"));
         let indent = if matches!(leading, Leading::None) { px(0.) } else { tile };
@@ -359,6 +367,7 @@ impl SettingsView {
                 // A service a newer box names, with no mark here: its first letter.
                 None => div().debug_selector(move || letter).child(initial(&service)).into_any_element(),
             }),
+            Leading::Provider(id) => Some(kuvo_ui::AvatarFrame::new(tile).selector(mark).child(kuvo_ui::icon::Mark::opencode_provider(&id).size(space::S5)).into_any_element()),
             Leading::Initial(name) => Some(div().debug_selector(move || letter).child(initial(&name)).into_any_element()),
             // An integration's picture, on its plate as Marketplace draws it; its first letter
             // until it's read, or where there's none.
@@ -424,7 +433,14 @@ impl SettingsView {
         };
         let aside = aside.map(|words| {
             let selector = format!("{key}-aside");
-            div().debug_selector(move || selector).flex_none().text_ui(if folds.is_some() || everywhere { TypeSize::Small } else { TypeSize::Body }).text_color(c.text_muted).child(words).into_any_element()
+            if everywhere {
+                // (Computers' names can be long: cut here, whole under the pointer.)
+                let whole = SharedString::from(all_places.unwrap_or_else(|| words.clone()));
+                return div().id(SharedString::from(selector.clone())).debug_selector(move || selector).max_w(PLACES_WIDTH).truncate().text_ui(TypeSize::Small).text_color(c.text_muted)
+                    .when(whole != words || words.chars().count() > LONG_PLACES, |d| d.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(whole.clone()).build(cx)))
+                    .child(words).into_any_element();
+            }
+            div().debug_selector(move || selector).flex_none().text_ui(if folds.is_some() { TypeSize::Small } else { TypeSize::Body }).text_color(c.text_muted).child(words).into_any_element()
         }).or_else(|| measuring.then(|| kuvo_ui::LoadingWords::new(format!("{key}-measuring"), "Measuring").into_any_element()));
         // What isn't as usual, quietly, each apart.
         let tags = (!tags.is_empty()).then(|| {
@@ -480,7 +496,8 @@ impl SettingsView {
             drawn = drawn.title_extra(badge);
         }
         if let Some(chip) = chip {
-            drawn = drawn.title_extra(chip);
+            // (A plan or "API key" stays whole; a name someone gave gives way before the title.)
+            drawn = if long_chip { drawn.title_extra_shrinks(chip) } else { drawn.title_extra(chip) };
         }
 
         // Why it can't be changed from here, in the box's words: drawn, never hidden.
@@ -512,7 +529,7 @@ impl SettingsView {
             );
         }
         if let Some(control) = control {
-            if indent == px(0.) {
+            if indent == px(0.) && !everywhere {
                 drawn = drawn.end_under_when_narrow();
             }
             drawn = drawn.end_slot(div().flex_none().max_w(px(360.)).child(control));

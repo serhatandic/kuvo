@@ -222,6 +222,7 @@ pub struct Chip {
     strong: bool,
     solid: bool,
     max_w: Option<Pixels>,
+    shrinks: bool,
     tooltip: Option<SharedString>,
     on_click: Option<ClickHandler>,
     on_remove: Option<RemoveHandler>,
@@ -243,6 +244,7 @@ impl Chip {
             strong: false,
             solid: false,
             max_w: None,
+            shrinks: false,
             tooltip: None,
             on_click: None,
             on_remove: None,
@@ -314,6 +316,13 @@ impl Chip {
         self
     }
 
+    /// It gives way where there's too little room for it and the title beside it, its label
+    /// truncated ([`crate::ListRow::title_extra_shrinks`]).
+    pub fn shrinks(mut self) -> Self {
+        self.shrinks = true;
+        self
+    }
+
     /// Words shown when the pointer rests on it.
     pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
         self.tooltip = Some(tooltip.into());
@@ -378,6 +387,7 @@ impl RenderOnce for Chip {
             .text_color(text)
             .when(self.strong, |d| d.medium())
             .when_some(self.max_w, |d, max_w| d.max_w(max_w).min_w_0())
+            .when(self.shrinks, |d| d.flex_shrink_1().min_w_0())
             .when(self.dot, |d| d.child(StatusDot::new(tone.0)))
             .children(self.icon.map(|i| Icon::new(i).size(IconSize::Nav).color(text)))
             .children(self.leading)

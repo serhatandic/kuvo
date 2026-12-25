@@ -112,16 +112,16 @@ test("each account is on the page once, for three computers, also while one is a
   const attic = await joins(leases, studio, c);
 
   // The same account of two computers is one row; the same agent with a key is another.
-  const both = await shows(studio, "every-account", you, "The account isn't one row for both.", row => row.value.on.length === 2 && row.value.where === "Not on Attic");
+  const both = await shows(studio, "every-account", you, "The account isn't one row for both.", row => row.value.on.length === 2 && row.value.where?.split(", ").length === 2 && !row.value.where.includes("Attic"));
   assert.deepEqual(both.value.on.map(on => on.computer).sort(), [(await studio("GET", "kuvo/setup")).json.you.key, lab.key].sort());
   const key = (await rowsOf(studio, "every-account")).find(row => row.mark === "codex" && row.value?.on?.some(on => on.computer === attic.key));
   assert.ok(key && key.id !== you, "the key is an account of its own");
-  assert.equal(key.value.where, "Only on Attic");
+  assert.equal(key.value.where, "Attic");
   assert.equal(button(both, "signIn@" + attic.key).accountAction.computer, attic.key, "it's signed in there from here");
   // Attic told its accounts, GitHub's too, without starting GitHub CLI: nobody signed in to it there.
   assert.equal(fs.existsSync(c.env.KUVO_TEST_GH_STARTED), false, "GitHub CLI was started");
   // (Lab's own page says the same.)
-  await shows(lab.ask, "every-account", you, "Lab has another page.", row => row.value.where === "Not on Attic");
+  await shows(lab.ask, "every-account", you, "Lab has another page.", row => row.value.where?.split(", ").length === 2 && !row.value.where.includes("Attic"));
   assert.equal(keeps(a.home, "sk-fixture"), false, "Attic's key never comes along");
 
   // Attic away: what's done to its account says that it wasn't. From then on the page says it
@@ -132,7 +132,7 @@ test("each account is on the page once, for three computers, also while one is a
   assert.match(lost.text, /Attic/);
   const away = await shows(studio, "every-account", "away-" + attic.key, "Nothing says that Attic doesn't answer.", Boolean, 120000);
   assert.match(away.title, /^Attic isn’t answering\. This is how it was .+\.$/);
-  assert.equal((await rowOf(studio, "every-account", key.id)).value.where, "Only on Attic");
+  assert.equal((await rowOf(studio, "every-account", key.id)).value.where, "Attic");
   assert.equal(button(await rowOf(studio, "every-account", you), "signIn@" + attic.key).can.why, "Not answering");
 
   // Signed out from here, it is on both that have it.
