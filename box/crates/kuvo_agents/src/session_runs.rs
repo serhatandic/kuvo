@@ -2935,6 +2935,7 @@ impl Service {
         }
         let stopped = matches!(conversation.doing, Doing::Stopping(_));
         let resuming = stopped && conversation.go;
+        let turn = conversation.doing.turn().map(str::to_owned);
         conversation.doing = Doing::Idle;
         if let Some(recovered) = conversation.recovered.take() {
             update::stopped_restoring(&self.restoring, session);
@@ -2970,6 +2971,7 @@ impl Service {
             stopped,
             resuming,
             interrupted_followup,
+            turn,
             sequence,
         });
         let succeeded = !stopped && matches!(outcome, Some(Outcome::Succeeded));

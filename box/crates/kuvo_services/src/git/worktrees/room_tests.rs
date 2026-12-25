@@ -551,10 +551,10 @@ async fn one_in_use_stays_whatever_uses_it() {
         (json!({"paused":true,"limitStop":{"message":"Limit","resetsAt":1}}), "usage limit"),
         (json!({"waiting":[{"id":"msg_1","text":"later","at":1}]}), "A message waits"),
     ] {
-        std::fs::write(here.home.path().join("run/queues.json"), json!({"ses_two":queue}).to_string()).unwrap();
+        kuvo_store::test_queue::save(here.home.path(), "ses_two", queue);
         stays(&here, why).await;
     }
-    std::fs::remove_file(here.home.path().join("run/queues.json")).unwrap();
+    kuvo_store::test_queue::save(here.home.path(), "ses_two", json!({}));
     // A turn, a terminal or a command in one of its folders.
     let inside = here.owner.engine.folders().enter(&here.root.join("web")).await.unwrap();
     stays(&here, "Something works in it.").await;

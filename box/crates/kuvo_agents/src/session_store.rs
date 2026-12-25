@@ -31,7 +31,7 @@ mod line;
 mod listed;
 mod metadata;
 mod native_earlier;
-mod native_delete;
+pub(crate) mod native_delete;
 mod native_owned;
 pub use metadata::can_move_project;
 mod pictures;
@@ -53,7 +53,7 @@ pub(crate) use repair::close_rows;
 pub use metadata::{NewSession, SessionPatch, Viewed};
 
 const FORMAT: ObjectFormat = ObjectFormat::additive("Coding-agent session");
-const TRANSCRIPT: &str = "messages-v1.sqlite";
+pub(crate) const TRANSCRIPT: &str = "messages-v1.sqlite";
 
 /// A folder without a header may still contain the conversation. Only a definite
 /// absence counts, including when the header is damaged or belongs to another ID.
@@ -171,6 +171,7 @@ pub struct SessionStore {
     listed: listed::Listed,
     /// Counts each saved change to any conversation's line, for those listing what waits there.
     lines: tokio::sync::watch::Sender<u64>,
+    kept_lines: line::kept::KeptLines,
     /// Durable transcript writes, for a tool that reaches its MCP server
     /// before the native event stream has projected its running block.
     messages: tokio::sync::watch::Sender<u64>,
@@ -190,6 +191,7 @@ impl SessionStore {
             root.join(".snapshots")
         };
         Self {
+            kept_lines: line::kept::KeptLines::of(&root),
             root,
             ask_book: Default::default(),
             child_settings: tokio::sync::watch::channel(None).0,
@@ -1144,10 +1146,10 @@ impl SessionStore {
         }
         native.await;
         self.release_opencode_ownership(id, false).await?;
-        let root = self.root.clone();
+        let (root, lines) = (self.root.clone(), self.kept_lines.clone());
         let id_owned = id.to_owned();
         let outputs = self.home().and_then(|home| crate::saved_outputs::folder(&crate::saved_outputs::root(&home), id));
-        self.mutate_existing(id, move |folder| {
+        let deleted = self.mutate_existing(id, move |folder| {
             // (What its commands printed: what can't go now goes after its week.)
             if let Some(outputs) = outputs {
                 let _ = std::fs::remove_dir_all(outputs);
@@ -1158,8 +1160,13 @@ impl SessionStore {
                 eprintln!("Could not identify native conversation files for {id_owned}: {error}");
             }
             let _rewriting = rewrites::begin(folder);
+            lines.forget(&id_owned)?;
             sqlite::retire_agent_session(folder)
-        }).await
+        }).await?;
+        if deleted && let Some(home) = self.home() {
+            crate::cursor::folders::let_go(home, id.to_owned());
+        }
+        Ok(deleted)
     }
 
     /// The store's lock on explicit deletions, waited for up to two minutes as before. This
@@ -1275,8 +1282,10 @@ impl SessionStore {
             return Err(io::Error::new(ErrorKind::WouldBlock, "A message edit is being settled."));
         }
         self.release_opencode_ownership(id, true).await?;
-        self.mutate_existing(id, |folder| {
+        let (session, lines) = (id.to_owned(), self.kept_lines.clone());
+        self.mutate_existing(id, move |folder| {
             let _rewriting = rewrites::begin(folder);
+            lines.forget(&session)?;
             sqlite::retire_agent_session(folder)
         }).await
     }
@@ -1491,15 +1500,6 @@ fn validate_agent(agent: &Map<String, Value>) -> Result<(), String> {
             let _: crate::inbox::Input = serde::Deserialize::deserialize(input)
                 .map_err(|error| format!("inbox[{index}]: {error}"))?;
         }
-    }
-    if agent.get("inboxHeld").is_some_and(|value| !strings(value)) {
-        return Err("inboxHeld must be a list of IDs".into());
-    }
-    if agent
-        .get("inboxInTurn")
-        .is_some_and(|value| !value.is_boolean())
-    {
-        return Err("inboxInTurn must be a boolean".into());
     }
     for field in ["cancelledPromptHandoffs", "kuvoInstructions"] {
         if agent.get(field).is_some_and(|value| {

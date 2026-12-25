@@ -3130,12 +3130,7 @@ impl Service {
             Err(_) => {
                 // A wake-up due while the queue can't be read has no timer left: it's looked at
                 // again until it can be.
-                if let Ok(Some(line)) = self.store.line(session).await
-                    && let Some(at) = line.iter().filter_map(Input::routine_at).min()
-                {
-                    let again = kuvo_store::now_ms_u64().saturating_add(UNREAD_QUEUE.as_millis() as u64);
-                    self.arm_routine(state, session, at.max(again));
-                }
+                self.arm_routine(state, session, kuvo_store::now_ms_u64().saturating_add(UNREAD_QUEUE.as_millis() as u64));
                 return;
             }
         };

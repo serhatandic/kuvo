@@ -495,6 +495,8 @@ pub enum InboxEvent {
         stopped: bool,
         resuming: bool,
         interrupted_followup: bool,
+        /// What began it.
+        turn: Option<String>,
         /// Its place in the turns' order (`crate::sequence`), as stamped on its conversation
         /// before this was said.
         sequence: u64,
@@ -521,6 +523,14 @@ impl InboxEvent {
     pub fn sequence(&self) -> Option<u64> {
         match self {
             Self::Ended { sequence, .. } => Some(*sequence),
+            _ => None,
+        }
+    }
+
+    /// The turn it's the end of, by what began it.
+    pub fn ended(&self) -> Option<&str> {
+        match self {
+            Self::Ended { turn, .. } => turn.as_deref(),
             _ => None,
         }
     }

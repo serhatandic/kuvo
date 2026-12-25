@@ -207,6 +207,8 @@ fn the_kuvo_that_runs_as_the_next_update_begins_goes_on_with_its_records() {
     assert_eq!(claim("two"), Claim::New);
     messages.change_blocking(|db| done::answer(db, TOOL, "one", Some("d"), &json!({ "text": "Done." }), 5)).unwrap();
     assert_eq!(row(home, TOOL, "one").unwrap().at, Some(5));
+    // The Kuvo that trial may go back to is this one, which has them in its database.
+    assert!(files(home).is_empty());
 }
 
 #[test]

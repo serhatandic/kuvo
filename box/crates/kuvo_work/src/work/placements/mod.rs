@@ -1933,13 +1933,10 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let path = home.path();
         std::fs::create_dir_all(path.join("box")).unwrap();
-        std::fs::create_dir_all(path.join("run/waiting")).unwrap();
         let placement = json!({"id":"plc_ready", "from":encode(&[7;32]), "name":"app",
             "source":"/app", "directory":path, "state":"ready", "sessions":["ses_held"]});
         std::fs::write(file(path), json!({"formatVersion":1, "placements":[placement]}).to_string()).unwrap();
-        let message = json!({"id":"msg_projectFirst1", "text":"first", "delivery":"queue"});
-        std::fs::write(path.join("run/queues.json"), json!({"ses_held":{"waiting":[message]}}).to_string()).unwrap();
-        std::fs::write(path.join("run/waiting/msg_projectFirst1.json"), message.to_string()).unwrap();
+        kuvo_store::test_queue::save(path, "ses_held", json!({"waiting":[{"id":"msg_projectFirst1", "text":"first"}]}));
         let (sent, mut received) = watch::channel(Vec::new());
         let back = tokio::time::Instant::now() + Duration::from_secs(660);
         let engine = kuvo_engine::Engine::new(path.to_owned(), Default::default()).unwrap()
@@ -1947,8 +1944,15 @@ mod tests {
         let here = placements(path);
         engine.attach_project_places(Arc::new(here.clone()));
         here.attach_engine(engine);
-        tokio::time::timeout(Duration::from_secs(780), received.changed()).await.unwrap().unwrap();
-        assert_eq!(*received.borrow(), ["msg_projectFirst1"]);
+        // (Moved on by hand: by itself it would run on while the queue is read from the disk.)
+        for _ in 0..780 {
+            if received.has_changed().unwrap() {
+                break;
+            }
+            tokio::time::advance(Duration::from_secs(1)).await;
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(*received.borrow_and_update(), ["msg_projectFirst1"]);
     }
 
     /// A pack made here (a `.env` may be in it) is gone a day later, though no other copy is made

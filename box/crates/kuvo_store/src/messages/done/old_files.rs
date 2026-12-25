@@ -1,12 +1,13 @@
 //! The first betas of 0.8.0 kept what was already done in a file each, thousands of them. They're
 //! brought along at the start of each run that finds any, and go once no update is on trial. While
-//! one is, each change here is written there too, just before it's saved: the Kuvo it may go back
-//! to finds its own files, and what was done meanwhile.
+//! the one this Kuvo came with is, each change here is written there too, just before it's saved:
+//! the Kuvo it may go back to finds its own files, and what was done meanwhile. (Messages have
+//! files of their own: `messages::beta_queue`, `receipts::beta_files`.)
 //!
 //! COMPAT(2027-03-11): Goes when no supported upgrade or rollback has a Kuvo that kept these files.
 
 use super::{ANSWERED, CALL, Row, TOOL, find, text};
-use crate::{files, kuvo_updates::on_trial, messages::Messages, sqlite::Error};
+use crate::{files, messages::Messages, sqlite::Error};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -61,13 +62,13 @@ pub(super) fn check(db: &Connection, kind: &str) -> Result<(), Error> {
     Err(io::Error::new(io::ErrorKind::WouldBlock, "Kuvo is still bringing along what an earlier version kept.").into())
 }
 
-/// Brings the files along on a thread of its own, and deletes them once no update is on trial. A
-/// run is marked where there are none too: the next update's trial begins while it still runs, and
-/// has it write files.
+/// Brings the files along on a thread of its own, and deletes them once the update this Kuvo came
+/// with is no longer on trial. A run is marked where there are none too: on trial it writes some.
 pub fn start(home: &Path) {
     let home = home.to_owned();
+    let messages = Messages::of(&home);
     let work = move || loop {
-        let done = bring(&home).and_then(|()| if on_trial(&home) { Ok(false) } else { delete(&home).map(|()| true) });
+        let done = bring(&home).and_then(|()| if messages.on_trial()? { Ok(false) } else { delete(&home).map(|()| true) });
         match done {
             Ok(true) => return,
             Ok(false) => {}
@@ -252,7 +253,8 @@ fn read(home: &Path) -> io::Result<Vec<Found>> {
 /// Writes what's here of `id` as the Kuvo before kept it, while an update is on trial.
 pub(super) fn keep(db: &Connection, kind: &str, id: &str) -> Result<(), Error> {
     if !KINDS.contains(&kind) { return Ok(()) }
-    let Some(home) = home(db).filter(|home| on_trial(home)) else { return Ok(()) };
+    let Some(home) = home(db) else { return Ok(()) };
+    if !Messages::of(&home).on_trial()? { return Ok(()) }
     let Some(row) = find(db, kind, id)? else { return Ok(()) };
     let write = |folder: &str, name: String, record: Value| -> Result<(), Error> {
         let folder = home.join(folder);

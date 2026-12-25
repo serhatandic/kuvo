@@ -1,10 +1,11 @@
-//! What was already done, so that asked again it isn't done again: one row for each tool call and
-//! each answer taken in, by its kind and ID. A row is begun before anything is done, and answered
-//! after it. IDs and digests stay for good; answers can go once nobody asks for them again.
+//! What was already done, so that asked again it isn't done again: one row for each message offered,
+//! each tool call and each answer taken in, by its kind and ID. A row is begun before anything is
+//! done, and answered after it. IDs and digests stay for good; answers can go once nobody asks for
+//! them again.
 //!
 //! Each of these is part of its caller's transaction (`Messages::change`).
 
-use crate::sqlite::Error;
+use crate::{attachment_changes, sqlite::Error};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use std::io;
@@ -82,6 +83,14 @@ pub fn not_begun(error: &io::Error) -> &'static str {
         io::ErrorKind::WouldBlock => "Kuvo's records were busy. Ask again in a moment.",
         _ => "Kuvo couldn't save that it was asked for, so it might have been done twice. Ask again in a moment, and tell the user if it stays like this.",
     }
+}
+
+/// Begins `id` with how far it is, unless it's known.
+pub fn begin(db: &Connection, kind: &str, id: &str, digest: Option<&str>, progress: &Value) -> Result<(), Error> {
+    let progress = text(progress)?;
+    attachment_changes::publishing_until_saved(progress.as_bytes());
+    db.prepare_cached("INSERT OR IGNORE INTO done (kind, id, digest, progress) VALUES (?1, ?2, ?3, ?4)")?.execute(params![kind, id, digest, progress])?;
+    Ok(())
 }
 
 /// How far one that's begun got. One already answered stays as it is.

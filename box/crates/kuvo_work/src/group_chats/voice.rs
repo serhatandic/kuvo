@@ -861,7 +861,7 @@ mod tests {
         for (stop, deleted) in [(&limit, false), (&cap, false), (&limit, true)] {
             let (root, _peers, work, _agent, store) = setup().await;
             let engine = work.group_chat_voice().engine;
-            std::fs::write(root.path().join("run/queues.json"), json!({"ses_existing":{"formatVersion":1,"paused":true,"heldBy":"limit","limitStop":stop}}).to_string()).unwrap();
+            kuvo_store::test_queue::save(root.path(), "ses_existing", json!({"paused":true,"heldBy":"limit","limitStop":stop}));
             store.write_messages("ses_existing", vec![
                 json!({"type":"user","id":"msg_task","text":"Build it","time":{"created":at - 1}}),
                 json!({"type":"idle","id":"idl_limit","outcome":"failed","time":{"created":at},"error":{"type":"provider.usage-limit","message":"Limit reached"}}),

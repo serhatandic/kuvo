@@ -168,7 +168,8 @@ test("an update that goes back finds its files, and what was done meanwhile isn'
   await (await run(older, "one", "two", "three")).stop();
   const last = await run(undefined, "one", "two", "three");
   fs.rmSync(mark);
-  await until(() => FOLDERS.every(folder => !fs.existsSync(path.join(lab.home, folder))), "the old files never went", 30000);
+  // (Those of messages too, which are brought along by themselves.)
+  await until(() => [...FOLDERS, "run/draft-receipts", "run/prompt-receipts"].every(folder => !fs.existsSync(path.join(lab.home, folder))), "the old files never went", 30000);
   await last.stop();
   await run(undefined, "one", "two", "three");
   for (const nonce of ["one", "two", "three"]) assert.equal(lab.agents.prompts().filter(text => text.includes(`Look at ${nonce}.`)).length, 1, nonce);

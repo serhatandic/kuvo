@@ -17,6 +17,7 @@ function gitOnFixture(claude) {
 }
 
 import { scriptedAcp, providers } from "./acp.mjs";
+import { saveLine } from "./line.mjs";
 
 
 test("Undo and Redo restore the turn's repository files without changing the Git index or unrelated edits", { timeout: 120000 }, async () => {
@@ -936,7 +937,7 @@ exec "$EDIT_REAL_GIT" "$@"
     await interrupted;
     if (afterCut) {
       // The real rollback record and restored files are already durable. Recreate
-      // the two writes that can finish before the transaction's final acceptance.
+      // the writes that can finish before the transaction's final acceptance.
       const db = new DatabaseSync(path.join(record, "messages-v1.sqlite"));
       try {
         db.prepare("DELETE FROM message WHERE position >= (SELECT position FROM message WHERE id=?)").run("msg_original");
@@ -945,8 +946,8 @@ exec "$EDIT_REAL_GIT" "$@"
       const agent = JSON.parse(fs.readFileSync(agentFile, "utf8"));
       agent.threads = {};
       agent.snapshots = {};
-      agent.inbox = [{ id: "msg_replacement", text: "Replacement", delivery: "steer", held: true }];
       fs.writeFileSync(agentFile, JSON.stringify(agent));
+      saveLine(codex.home, id, [{ id: "msg_replacement", text: "Replacement", delivery: "steer", held: true }]);
     }
     await codex.start();
     await until(() => !fs.existsSync(path.join(record, "edit-resend-v1.json")), "Edit did not roll back on restart.");

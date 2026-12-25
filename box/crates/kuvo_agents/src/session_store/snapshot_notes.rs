@@ -1267,7 +1267,6 @@ mod tests {
         assert_eq!(editable(&store, id).await, ["msg_first", "msg_edited", "msg_later"]);
         // Waiting in line: one of yours, another agent's letter, your answer on a card, and a
         // group chat's work.
-        let record = home.path().join("agents/sessions").join(id).join("agent.json");
         let mut letter = crate::inbox::Input::new(
             "msg_waiting_letter".into(),
             "[Message from Ada · ses_ada]\n\nThe tests pass".into(),
@@ -1295,21 +1294,20 @@ mod tests {
             Vec::new(),
             crate::inbox::Delivery::Steer,
         );
-        std::fs::write(&record, json!({"inbox": [waiting, letter, answer, work]}).to_string()).unwrap();
+        store.edit_line(id, |line| (line.inputs = vec![waiting, letter, answer, work], true)).await.unwrap().unwrap();
         let sent = store
             .edit_resend(id, "msg_edited", replacement("Write better notes"), None, None)
             .await
             .unwrap();
         assert_eq!(sent.text, "Write better notes");
         assert_eq!(user_rows(&store, id).await, ["msg_first"], "taken back to the message");
-        let agent = read_agent(&home.path().join("agents/sessions").join(id)).unwrap();
-        let line: Vec<_> = agent["inbox"].as_array().unwrap().iter().map(|input| input["id"].as_str().unwrap()).collect();
+        let line = store.line(id).await.unwrap().unwrap();
         assert_eq!(
-            line,
+            line.iter().map(|input| input.id.as_str()).collect::<Vec<_>>(),
             ["msg_replacement", "msg_waiting_letter", "msg_waiting_work"],
             "yours waiting go (and your answer), the letter and the group's work wait on"
         );
-        assert_eq!(agent["inbox"][0]["text"], "Write better notes");
+        assert_eq!(line[0].text, "Write better notes");
         assert_eq!(std::fs::read_to_string(folder.join("notes.txt")).unwrap(), "after\n");
         assert_eq!(std::fs::read_to_string(folder.join("new.txt")).unwrap(), "made\n");
         assert!(!folder.join(".git").exists(), "no repository made");
