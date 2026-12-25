@@ -2259,6 +2259,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - **New Skill** and **Ask an Agent to Find It** in Marketplace open the new session on **No project**, and your other new sessions keep starting in the project you last picked.
 - The Work Queue’s menus show each bot’s face beside its name, as your bots’ list has it, and the names line up with the labels over them.
 - An open app keeps showing your group chats and lists when one of your computers updates before it does, and computers on different versions keep reading each other’s. When something can only be read by a newer Kuvo, the app says so and offers **Restart to Update** once that’s ready.
+- The line under a working agent counts every second, also after the first minute, so a long step no longer looks stuck. With several steps at once it names the one that has run longest.
 
 ## 0.7.2
 

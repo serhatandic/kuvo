@@ -97,17 +97,16 @@ impl LineWords {
     }
 }
 
-/// How long it has been, as roughly as anyone needs it, and how soon that's another time: "20 s" by
-/// tens, "3 min", "1 h 5 min".
+/// How long it has been, and how soon that's another time: "20 s", "3 min 5 s", "1 h 5 min 12 s". It
+/// counts every second, however long it has been: a time that stands still looks stuck.
 fn long(been: Duration) -> (String, Duration) {
-    let (seconds, step) = (been.as_secs(), if been.as_secs() < 60 { 10 } else { 60 });
-    let words = match (seconds / 60, seconds / 3600) {
-        (0, _) => format!("{} s", seconds / 10 * 10),
-        (minutes, 0) => format!("{minutes} min"),
-        (minutes, hours) if minutes % 60 == 0 => format!("{hours} h"),
-        (minutes, hours) => format!("{hours} h {} min", minutes % 60),
+    let seconds = been.as_secs();
+    let words = match (seconds / 3600, seconds / 60 % 60, seconds % 60) {
+        (0, 0, seconds) => format!("{seconds} s"),
+        (0, minutes, seconds) => format!("{minutes} min {seconds} s"),
+        (hours, minutes, seconds) => format!("{hours} h {minutes} min {seconds} s"),
     };
-    (words, Duration::from_secs((seconds / step + 1) * step) - been)
+    (words, Duration::from_secs(seconds + 1) - been)
 }
 
 /// A bot's face, its gap to the words, and a logo's square and gap.
@@ -462,6 +461,7 @@ impl RenderOnce for WorkingLine {
             div()
                 .debug_selector(|| "working-after".into())
                 .flex_none()
+                .tabular()
                 .opacity((followed / TURN).clamp(0., 1.))
                 .text_color(if words.note.is_some() && look != Look::Shut { c.text_muted } else { c.text_faint })
                 .child(SharedString::from(format!("· {after}")))
@@ -565,13 +565,13 @@ mod tests {
     }
 
     #[test]
-    fn a_time_is_said_from_ten_seconds_by_tens_then_by_the_minute() {
+    fn a_time_is_said_from_ten_seconds_and_counts_every_second() {
         let start = Instant::now();
         let words = LineWords { timed: Some(Timed { words: "thinking {}".into(), since: start, from: Duration::from_secs(10) }), ..LineWords::plain("Ran the tests") };
         let said = |s| words.after(start + Duration::from_secs(s)).0;
-        assert_eq!([said(9), said(10), said(29), said(59)], [None, Some("thinking 10 s".into()), Some("thinking 20 s".into()), Some("thinking 50 s".into())]);
-        assert_eq!([said(60), said(299), said(3600), said(3900)].map(Option::unwrap), ["thinking 1 min", "thinking 4 min", "thinking 1 h", "thinking 1 h 5 min"]);
-        assert_eq!(words.after(start + Duration::from_secs(25)).1, Duration::from_secs(5), "and looks again only then");
+        assert_eq!([said(9), said(10), said(29), said(59)], [None, Some("thinking 10 s".into()), Some("thinking 29 s".into()), Some("thinking 59 s".into())]);
+        assert_eq!([said(60), said(299), said(3600), said(3912)].map(Option::unwrap), ["thinking 1 min 0 s", "thinking 4 min 59 s", "thinking 1 h 0 min 0 s", "thinking 1 h 5 min 12 s"]);
+        assert_eq!(words.after(start + Duration::from_millis(25_400)).1, Duration::from_millis(600), "and looks again only then");
     }
 
     #[gpui::test]
@@ -629,10 +629,9 @@ mod tests {
         assert!(cx.debug_bounds("working-after").is_none());
         pass(1., &drawn, cx);
         assert!(cx.debug_bounds("working-after").is_some());
-        // (From 10.5 s to 50.5 s: at 20, 30, 40 and 50.)
-        assert_eq!(pass(40., &drawn, cx), 4);
-        pass(10., &drawn, cx);
-        assert_eq!(pass(180., &drawn, cx), 3, "then once a minute");
+        assert_eq!(pass(40., &drawn, cx), 40, "once a second");
+        pass(20., &drawn, cx);
+        assert_eq!(pass(180., &drawn, cx), 180, "after a minute too");
     }
 
     #[gpui::test]
