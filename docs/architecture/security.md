@@ -93,6 +93,15 @@ release key, and the offline key lets a newer release replace it without a reins
   beside the new one during the transition: the installed release's own signature must stay
   verifiable for repair and SSH installation. The next newer release, signed by the new offline
   key, removes the old pin. Removing a pin is how a rotation revokes it; never reuse a version number.
+- **Computers that were away:** a version knows only the keys it was built with, so the release that
+  pins a new key is signed with one that every version before it knows (the release key, or the
+  offline key where the release key is lost), and stays for good, with all its files, at the
+  addresses those versions read. What the new key signs goes out under new names, which that release
+  is the first to read, never in the feeds the versions before it read: a computer that comes back
+  after years finds a release it can check, takes it, and goes on from there. 0.8.0 did the same with
+  `boxes.json` and `boxes-current.json` ([two feeds](../releases.md#two-feeds)). Where the old
+  release key leaked, the same holds with the offline key's signature. The Mac app's Sparkle key has
+  a feed of its own and the same rule.
 - **Limit:** a leaked release key still works on a computer until the rotation reaches it, so a
   rotation ships at once.
 
