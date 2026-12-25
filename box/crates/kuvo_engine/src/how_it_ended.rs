@@ -13,8 +13,6 @@ use crate::{Engine, conversation::turn_words, logs, models::{ModelRef, Names}, q
 /// The rows read for it: the last turn, and those before it back to one that didn't finish.
 const ROWS: u32 = 120;
 const LOG_LINES: usize = 6;
-/// A stop is noted just before or after the turn it ends.
-const NEAR: u64 = 60_000;
 /// How soon after a wake a turn's failure is put down to the sleep.
 const AFTER_WAKE: u64 = 5 * 60_000;
 
@@ -158,8 +156,13 @@ impl Facts<'_> {
             }));
         }
         if end["outcome"] == "interrupted" {
-            let at = made(end).unwrap_or_default();
-            let by = self.stopped.as_ref().filter(|stop| stop.at.abs_diff(at) <= NEAR).map(|stop| stop.by);
+            let began: Vec<_> = turn.rows.iter().filter(|row| row["type"] == "user").filter_map(|row| row["id"].as_str()).collect();
+            let by = self.stopped.as_ref().filter(|stop| if began.is_empty() {
+                // (One its agent began by itself: the stop came after it began, and nothing after it.)
+                turn.latest && turn.rows.first().and_then(made).is_some_and(|began| began <= stop.at)
+            } else {
+                stop.turns.iter().any(|turn| began.contains(&turn.as_str()))
+            }).map(|stop| stop.by);
             return match end["reason"].as_str() {
                 Some("restart") => ("Kuvo or this computer restarted while it ran. It didn't fail by itself.".into(), Some(AGAIN.into())),
                 Some("agent-exit") => ("its agent's program quit while it ran. Why isn't recorded.".into(), Some(format!("{AGAIN} If it quits again, look for an update of the agent in Settings › Updates."))),
@@ -298,11 +301,16 @@ mod tests {
         restart.rows = turn(interrupted(json!({})), AT - MINUTE);
         assert!(told(&restart).contains("Who stopped it isn't recorded"));
         for (by, words) in [(HeldBy::Person, "the user stopped it"), (HeldBy::Lead, "the agent that started this session stopped it"), (HeldBy::Unknown, "by the user or by the agent that started it")] {
-            restart.stopped = Some(LastStop { at: AT - 100, by, turns: Vec::new() });
+            restart.stopped = Some(LastStop { at: AT - 100, by, turns: vec!["a".into()], over: false });
             assert!(told(&restart).contains(words), "{}", told(&restart));
         }
-        restart.stopped = Some(LastStop { at: AT + 10 * MINUTE, by: HeldBy::Person, turns: Vec::new() });
-        assert!(told(&restart).contains("Who stopped it isn't recorded"), "That was another stop.");
+        restart.stopped = Some(LastStop { at: AT + 100, by: HeldBy::Person, turns: Vec::new(), over: false });
+        assert!(told(&restart).contains("Who stopped it isn't recorded"), "That one ended no turn.");
+        // It says which turn it was for, however long that took to end.
+        restart.stopped = Some(LastStop { at: AT - 10 * MINUTE, by: HeldBy::Person, turns: vec!["a".into()], over: false });
+        assert!(told(&restart).contains("the user stopped it"), "{}", told(&restart));
+        restart.stopped = Some(LastStop { at: AT - 100, by: HeldBy::Person, turns: vec!["another".into()], over: false });
+        assert!(told(&restart).contains("Who stopped it isn't recorded"), "That was another turn's.");
         // An error in the app's words, with what it was and what helps.
         let signed_out = told(&facts(turn(json!({ "outcome": "failed", "error": { "type": "signin", "message": "Codex isn’t signed in on Studio." } }), AT - MINUTE)));
         assert!(signed_out.contains("The app says: “Codex isn’t signed in on Studio.”\n- What helps: the user signs in again in Settings › Accounts"), "{signed_out}");

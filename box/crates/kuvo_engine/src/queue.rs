@@ -107,6 +107,9 @@ pub(crate) struct LastStop {
     /// ended. None where it can't be said.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) turns: Vec<String>,
+    /// It was let go since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) over: bool,
 }
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
@@ -434,14 +437,14 @@ impl Queue {
     /// When it was last stopped, and whose stop it was (`Unknown`: that isn't recorded).
     pub(crate) fn last_stop(&self) -> Option<LastStop> {
         let at = self.stopped?;
-        Some(self.stopped_by.clone().filter(|stop| stop.at == at).unwrap_or(LastStop { at, by: HeldBy::Unknown, turns: Vec::new() }))
+        Some(self.stopped_by.clone().filter(|stop| stop.at == at).unwrap_or(LastStop { at, by: HeldBy::Unknown, turns: Vec::new(), over: false }))
     }
 
     /// Whether the end of `turn` is the news of its last stop. (A subagent's says no turn.)
     fn ends_stop(&self, turn: Option<&str>) -> bool {
         self.last_stop().is_some_and(|stop| match turn {
             Some(turn) => stop.turns.iter().any(|stopped| stopped == turn),
-            None => stop.turns.is_empty(),
+            None => stop.turns.is_empty() && !stop.over,
         })
     }
 
@@ -757,7 +760,7 @@ impl Queue {
     fn note_stop(&mut self, how: Hold, turns: &[String]) {
         let at = disk::now();
         self.stopped = Some(at);
-        self.stopped_by = Some(LastStop { at, by: if how == Hold::LeadStop { HeldBy::Lead } else { HeldBy::Person }, turns: turns.to_vec() });
+        self.stopped_by = Some(LastStop { at, by: if how == Hold::LeadStop { HeldBy::Lead } else { HeldBy::Person }, turns: turns.to_vec(), over: false });
     }
 
     /// The person's to let go from here, whatever held it before: a limit's reset or another model
@@ -775,6 +778,9 @@ impl Queue {
     fn release_from(&mut self, now: u64) {
         self.held_by = None;
         self.resumed = Some(now);
+        if let Some(stop) = &mut self.stopped_by {
+            stop.over = true;
+        }
         if self.limit_stop.as_ref().is_some_and(|stop| !stop.releasing) || self.waits_for_you.is_some() {
             self.resumed_limit_at = Some(now);
         }
@@ -1224,7 +1230,7 @@ async fn hold_admitted(
     turn: Option<String>,
     how: Hold,
 ) -> Result<Value, Refusal> {
-    let turns = match how {
+    let mut turns = match how {
         Hold::Queue => Vec::new(),
         _ => stopped_turns(target, session, &given, turn.as_deref()).await,
     };
@@ -1291,7 +1297,18 @@ async fn hold_admitted(
     if how != Hold::Queue {
         match turn {
             Some(_) => target.interrupt_turns(session, turns.clone()).await,
-            None => interrupt(engine, target, session, false).await,
+            None => {
+                // (The line may have begun another before it was held: that's the one that ends, and
+                // its end can be told before the interrupt returns.)
+                if let Ok(Some(now)) = target.0.current_turn(session).await
+                    && !turns.contains(&now)
+                {
+                    turns.push(now);
+                    let turns = turns.clone();
+                    engine.queues.put(session, move |queue| queue.note_stop(how, &turns)).await.map_err(save_failed)?;
+                }
+                interrupt(engine, target, session, false).await
+            }
         }
         .map_err(queue_failed)?;
         // (A turn the interrupt found ended had ended by itself before now, at a limit perhaps.)

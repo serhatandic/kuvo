@@ -260,6 +260,8 @@ struct Ran {
     /// Its turn ends at a limit just before a stop reaches it.
     ends_first: bool,
     stopping: std::sync::atomic::AtomicBool,
+    /// The turn under way each time it's asked, the last one from then on.
+    turns: std::sync::Mutex<Vec<&'static str>>,
     /// The turn that kept it `busy` has ended.
     ended: std::sync::atomic::AtomicBool,
 }
@@ -271,7 +273,11 @@ impl AgentSessionSource for Ran {
     }
 
     fn current_turn<'a>(&'a self, _: &'a str) -> AgentCall<'a, Option<String>> {
-        Box::pin(async move { Ok(self.busy.then(|| "msg_work".into())) })
+        Box::pin(async move {
+            let mut turns = self.turns.lock().unwrap();
+            let now = if turns.len() > 1 { turns.remove(0) } else { turns.first().copied().unwrap_or("msg_work") };
+            Ok(self.busy.then(|| now.into()))
+        })
     }
 
     fn message_created<'a>(&'a self, _: &'a str, id: &'a str) -> AgentCall<'a, Option<u64>> {
@@ -1634,6 +1640,18 @@ fn what_waits_in_the_agents_line_names_whoever_isnt_the_person() {
     assert_eq!(from("synthetic", "Passed on.", json!({})).as_deref(), Some("Kuvo"));
 }
 
+// Stopped with nothing running, a later end that names no turn (a subagent's) is still its news,
+// but not once the queue was let go, however long ago that is.
+#[test]
+fn a_stop_that_names_no_turn_is_over_once_its_let_go() {
+    let mut queue = super::Queue::default();
+    queue.stop(super::Hold::LeadStop, &[]);
+    assert!(queue.ends_stop(None) && !queue.ends_stop(Some("msg_work")));
+    queue.release();
+    queue.expire(crate::disk::now() + 10 * 60_000);
+    assert!(!queue.ends_stop(None));
+}
+
 /// A message whose agent said nothing is listed as starting while its turn goes on, and as
 /// unconfirmed once it's over. Nothing is written then, so an open queue is read again as the end
 /// is heard, whatever ended it.
@@ -1657,15 +1675,17 @@ async fn a_turns_end_has_open_queues_read_again() {
 // The agent that started a session stops it with nothing waiting there, writes to it and resumes
 // it, and only then, however much later, is the stopped turn's end heard: that end is the stop's,
 // which is over. The message goes, and nobody holds the queue. The end of another turn, cut short
-// just after, isn't the stop's: it holds what waits as nobody's, for the person to let go.
+// just after, isn't the stop's: it holds what waits as nobody's, for the person to let go. One that
+// began as the stop came is the one it ended.
 #[tokio::test]
 async fn a_stop_heard_of_late_holds_nothing_sent_since() {
     use super::{QueueEvent, react};
-    for (name, turn, stopped) in [("stopped", "msg_work", true), ("interrupted", "msg_work", false), ("another turn", "msg_other", false)] {
+    for (name, turn, stopped) in [("stopped", "msg_work", true), ("interrupted", "msg_work", false), ("another turn", "msg_other", false), ("begun as it came", "msg_begun", true), ("begun as it came, interrupted", "msg_begun", false)] {
         for later in [0, 5 * 60_000] {
-            let its = turn == "msg_work";
+            let its = turn != "msg_other";
             let home = tempfile::tempdir().unwrap();
-            let agents = Arc::new(Ran { busy: true, ..Default::default() });
+            let turns = if turn == "msg_begun" { vec!["msg_work", "msg_begun"] } else { vec!["msg_work"] };
+            let agents = Arc::new(Ran { busy: true, turns: turns.into(), ..Default::default() });
             let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
             assert!(engine.stop_work(SESSION, crate::StoppedBy::Lead, Vec::new(), None).await.is_ok());
             agents.waiting.lock().unwrap().push(json!({ "id": "msg_next", "delivery": "steer" }));
