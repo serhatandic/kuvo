@@ -78,9 +78,9 @@ pub fn take_in(home: &Path, now_ms: i64) -> Result<TakenIn, sqlite::Error> {
         return Ok(TakenIn(()));
     }
     let (mut taken, mut unread) = (Vec::new(), BTreeSet::new());
-    let (mut left, cancelled) = Database::of(home).read(|tables| Ok::<_, sqlite::Error>((listed_in(tables, LEFT)?, cancelled(tables)?)))?;
+    let (mut left, before) = Database::of(home).read(|tables| Ok::<_, sqlite::Error>((listed_in(tables, LEFT)?, cancelled(tables)?)))?;
     // (What's `left` on trial was cancelled.)
-    left.retain(|id| !changed_since(&home.join("wakes").join(id), cancelled.get(id).copied().unwrap_or_default()));
+    left.retain(|id| !changed_since(&home.join("wakes").join(id), before.get(id).copied().unwrap_or_default()));
     let mut hold_back = |id: String, error: &io::Error| {
         say_unread(&id, error);
         unread.insert(id);
@@ -104,6 +104,12 @@ pub fn take_in(home: &Path, now_ms: i64) -> Result<TakenIn, sqlite::Error> {
     Database::of(home).write(|tables| {
         for place in tables.places()? {
             tables.remove_place(&place.id)?;
+        }
+        // (Cancelled while they were read: they stay so.)
+        for (id, _) in cancelled(tables)?.into_iter().filter(|(id, at)| before.get(id) != Some(at)) {
+            taken.retain(|all| all.place.id != id);
+            unread.remove(&id);
+            left.insert(id);
         }
         taken.iter().try_for_each(|all| tables.put_all(all))?;
         tables.forget_sent(now_ms - TRASH.as_millis() as i64)?;
@@ -288,9 +294,10 @@ pub fn take_carried(home: &Path, leaves: impl Fn(&str) -> bool) -> Result<bool, 
         if held.contains(&whole(root)) {
             // From now on each is on its own.
             held = database.write(|tables| {
+                let left = listed_in(tables, LEFT)?;
                 change(tables, UNREAD, |unread| {
                     unread.remove(&whole(root));
-                    unread.extend(ids.iter().filter(|id| !left.contains(*id)).cloned());
+                    unread.extend(ids.iter().filter(|id| !left.contains(*id) && (!bot || brings(&folder.join(id)))).cloned());
                 })?;
                 listed_in(tables, UNREAD)
             })?;

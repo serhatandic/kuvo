@@ -391,6 +391,10 @@ mod tests {
         let own = Place { id: "ses_a".into(), session: Some("ses_a".into()), ..Place::default() };
         places.database.write(|tables| tables.put_place(&own)).unwrap();
         assert_eq!(places.place_of("ses_a").unwrap(), Some(own));
+        // A bot whose conversation can't be read can be anyone's.
+        unread("[]");
+        std::fs::create_dir_all(places.bots.join("bot_a/session")).unwrap();
+        assert_eq!((places.place_of("ses_a").is_ok(), places.place_of("ses_c").is_err()), (true, true));
     }
 
     /// Quit Kuvo says what waits here: each wake-up and watch of a bot or conversation that isn't held.

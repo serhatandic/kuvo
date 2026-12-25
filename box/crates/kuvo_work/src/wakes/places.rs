@@ -2,6 +2,7 @@
 
 use std::{
     collections::BTreeSet,
+    io,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -71,9 +72,17 @@ impl Places {
         if !folder_name(session) || self.away().contains(session) {
             return Ok(None);
         }
-        // (While they can't be listed, nobody knows whether it's a bot's.)
-        let bots = kuvo_store::files::list_checked(&self.bots);
-        let bot = names(&self.bots).into_iter().find(|id| text(&self.bots.join(id).join("session")).trim() == session);
+        // (While one can't be read, nobody knows whether it's that bot's.)
+        let mut bots = kuvo_store::files::list_checked(&self.bots).map(drop);
+        let bot = names(&self.bots).into_iter().find(|id| match std::fs::read(self.bots.join(id).join("session")) {
+            Ok(its) => String::from_utf8_lossy(&its).trim() == session,
+            Err(error) => {
+                if !matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) {
+                    bots = Err(error);
+                }
+                false
+            }
+        });
         let id = bot.as_deref().unwrap_or(session);
         let kept = self.read_of(id, |tables| tables.place(id))?;
         if bot.is_none() && kept.is_none() {

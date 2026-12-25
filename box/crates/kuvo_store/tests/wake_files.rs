@@ -370,7 +370,10 @@ fn bots_that_cant_be_listed_any_more_are_noticed() {
     let then = known();
     close(&home.path().join("bots"), false);
     assert_eq!((there, then), (false, false));
-    assert!(from_files::take_carried(home.path(), |_| false).unwrap() && known());
+    // (One whose making never finished has nothing to wait for.)
+    fs::create_dir(home.path().join("bots/bot_half")).unwrap();
+    assert!(from_files::take_carried(home.path(), |id| id == "bot_half").unwrap());
+    assert!(database.read(from_files::all_known).is_ok());
     assert!(!letters(&database, "bot_a").is_empty());
 }
 
