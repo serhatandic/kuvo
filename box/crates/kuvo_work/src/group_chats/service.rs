@@ -650,8 +650,8 @@ impl GroupChatService for GroupChats {
             Ok(list)
         })
     }
-    fn detail(&self, group_chat: GroupChatRef, after: u64) -> Pending<'_, watch::Receiver<Arc<GroupChatDetail>>> {
-        Box::pin(self.details(group_chat, after, true))
+    fn detail(&self, group_chat: GroupChatRef, reading: Reading) -> Pending<'_, watch::Receiver<Arc<GroupChatDetail>>> {
+        Box::pin(self.details(group_chat, reading, true))
     }
 }
 

@@ -94,7 +94,7 @@ async fn members_on_both_computers_open_a_file_and_a_picture() {
         assert!(notices(&a.saved(&r)).is_empty());
         // Your app opens them where they are, and says elsewhere which computer that is.
         for (machine, here) in [(&a, true), (&b, false)] {
-            let detail = machine.group_chats.detail(r.clone(), 0).await.unwrap().borrow().clone();
+            let detail = machine.group_chats.detail(r.clone(), 0.into()).await.unwrap().borrow().clone();
             let files: Vec<_> = detail.page.clone().unwrap().messages.into_iter().filter_map(|m| m.files).flatten().collect();
             assert_eq!(files.iter().map(|f| (f.name.as_str(), f.kind.as_str(), f.computer.as_str())).collect::<Vec<_>>(),
                 [("Booking.pdf", "pdf", "Studio"), ("map.png", "picture", "Studio")]);
@@ -296,7 +296,7 @@ async fn an_older_kuvo_gets_the_message_and_where_its_file_is() {
         let row = b.take(NEON).await;
         assert!(row["text"].as_str().unwrap().contains(r"Look.\nBooking.pdf is on Studio."), "{row}");
         assert_eq!(notices(&a.saved(&r)), ["Neon couldn’t open Booking.pdf: Atlas needs a newer Kuvo."]);
-        let detail = b.group_chats.detail(r.clone(), 0).await.unwrap().borrow().clone();
+        let detail = b.group_chats.detail(r.clone(), 0.into()).await.unwrap().borrow().clone();
         let mine = detail.page.clone().unwrap().messages.into_iter().find(|m| m.kind == MessageKind::User).unwrap();
         assert_eq!((mine.text.as_str(), mine.files), ("Look.\nBooking.pdf is on Studio.", None));
         relay.abort();
