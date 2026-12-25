@@ -1,5 +1,6 @@
 // How long finding words in a very long conversation takes, and what it sends, on the computer that
-// has it and from another one 50 ms away. By hand, on a release build:
+// has it and from another one 50 ms away. By hand, on a release build made with
+// CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true (another one refuses a made-up join code):
 //   KUVO_BOX_BIN=… node protocol/conformance/find-times.mjs [--rows 93000] [--before]
 // (`--before`: how it was, every page read until the start: on a box from before too.)
 import fs from "node:fs";
@@ -25,7 +26,8 @@ try {
   const ours = (await main("GET", "kuvo/setup")).json;
   const code = await main("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
   await until(() => leases.leaseFor(ours.setup), "the main never claimed its lease");
-  assert.equal((await far.join(code.json.code)).code, 0);
+  const joined = await far.join(code.json.code);
+  assert.equal(joined.code, 0, joined.log);
   for (const [id, bot] of [["ses_long"], ["ses_longbot", "bot_archivist"]]) console.error(id, seedLongConversation(far.home, id, { rows, bytes, bot }).bytes, "bytes");
   const run = far.start(), there = far.connect(await run.ready(120_000));
   const key = (await there("GET", "kuvo/setup")).json.you.key;
