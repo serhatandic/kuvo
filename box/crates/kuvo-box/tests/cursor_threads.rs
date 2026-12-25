@@ -214,6 +214,12 @@ const agent = (agentId, options) => ({{
     store.said(agentId, message)
     const data = join(process.env.CURSOR_DATA_DIR || join(homedir(), ".cursor"), "projects", project(cwd))
     keep(join(data, "agent-transcripts", agentId, agentId + ".jsonl"), JSON.stringify({{ message }}))
+    // One that doesn't stop when it's told to, and writes until it's ended by force.
+    if (typeof message === "string" && message.includes("write on")) {{
+      process.on("SIGTERM", () => {{}})
+      process.exit = () => {{}}
+      setInterval(() => store.said(agentId, "still writing"), 20)
+    }}
     if (message === "one-off") {{
       appendFileSync(join(gate, "one-off.jsonl"), JSON.stringify(model) + "\n")
       const refused = !allowed(model) || existsSync(join(gate, "refuse"))
@@ -273,6 +279,11 @@ fn a_one_off_answer_runs_every_model_the_plan_allows_even_from_an_older_list() {
 #[test]
 fn each_conversation_keeps_a_folder_of_its_own_that_goes_with_it() {
     isolated(false, "run_cursor_own_folders");
+}
+
+#[test]
+fn a_worker_that_doesnt_stop_never_brings_back_what_was_removed() {
+    isolated(false, "run_cursor_removed_mid_turn");
 }
 
 fn isolated(previous_sdk: bool, scenario: &str) {
@@ -978,6 +989,103 @@ fn run_cursor_own_folders() {
         assert_eq!(last["cursorAgent"], second["cursorAgent"]);
 
         agent.shutdown().await.unwrap();
+        runtime.holders().stop_all().await.unwrap();
+    });
+}
+
+#[test]
+#[ignore = "Runs inside isolated env spawned by a_worker_that_doesnt_stop_never_brings_back_what_was_removed"]
+fn run_cursor_removed_mid_turn() {
+    let binary = PathBuf::from(env::var_os("KUVO_CURSOR_TEST_BOX").unwrap());
+    let home_path = PathBuf::from(env::var_os("KUVO_CURSOR_TEST_HOME").unwrap());
+    let gate = PathBuf::from(env::var_os("KUVO_CURSOR_TEST_GATE").unwrap());
+    tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(async {
+        let home = Home::new(home_path.clone()).unwrap();
+        let grok = home.root().join("agents/cursor");
+        // An account added beside the default one.
+        fs::write(home.root().join("agents/accounts.json"), r#"[{"kind":"cursor","id":"work"}]"#).unwrap();
+        let added = grok.join("accounts/work");
+        kuvo_store::files::private_folder(&added).unwrap();
+        fs::copy(grok.join("auth.json"), added.join("auth.json")).unwrap();
+        let sessions = kuvo_agents::session_store::SessionStore::new(home.root().join("agents/sessions"));
+        for id in ["ses_deleted", "ses_account"] {
+            let header = serde_json::json!({"id":id,"location":{"directory":home_path},
+                "model":{"providerID":"cursor","id":"composer-2"},"time":{"created":1,"updated":1}});
+            sessions.create(header.as_object().unwrap().clone()).await.unwrap();
+        }
+        let runtime = Runtime::for_home(&home);
+        let factories = std::collections::HashMap::from([(
+            AgentKind::Cursor,
+            Arc::new(CursorFactory::new(home.clone(), binary, None)) as Arc<dyn Factory>,
+        )]);
+        let (agents, _) = kuvo_agents::resident::ResidentAgents::start(Runtime::for_home(&home), factories).await.unwrap();
+        let roster = agents.roster();
+        let of = |id: &str| {
+            let entry = roster.all().iter().find(|entry| entry.account.id == id).unwrap();
+            (entry.account.provider(), entry.agent.clone())
+        };
+        let ((_, default), (work, other)) = (of("default"), of("work"));
+        for (agent, session) in [(&default, "ses_deleted"), (&other, "ses_account")] {
+            let thread = agent
+                .open_thread(SessionContext {
+                    session_id: session.into(),
+                    directory: home_path.clone(),
+                    state: Default::default(),
+                    background: Default::default(),
+                    own_turns: Default::default(),
+                    completion_inbox: None,
+                })
+                .await
+                .unwrap();
+            let sink = FakeSink::new();
+            let _turn = thread
+                .start(
+                    TurnInput {
+                        id: session.into(),
+                        kind: TurnKind::Prompt(Prompt {
+                            id: session.into(),
+                            text: "write on".into(),
+                            files: vec![],
+                            synthetic: false,
+                            card_answer: None,
+                        }),
+                        model: ModelRef { provider: "cursor".into(), id: "composer-2".into(), variant: None },
+                        instructions: String::new(),
+                        permissions: PermissionMode::ApproveAll,
+                        plan: false,
+                        start_cancel: Default::default(),
+                        bot: false,
+                    },
+                    sink.clone(),
+                )
+                .await
+                .unwrap();
+            sink.wait_for(|events| !events.is_empty()).await;
+        }
+        let deleted = grok.join("sessions/ses_deleted");
+        assert!(deleted.join("store/run_events.ndjson").is_file());
+        assert!(added.join("sessions/ses_account/store/run_events.ndjson").is_file());
+
+        // Both in the middle of a turn.
+        let delete = async {
+            default.close_thread("ses_deleted").await.unwrap();
+            let asked = std::time::Instant::now();
+            assert!(sessions.delete("ses_deleted").await.unwrap());
+            assert!(asked.elapsed() < Duration::from_secs(5), "the deletion doesn't wait for the worker");
+            while deleted.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let (_, removed) = tokio::join!(delete, agents.remove(work, false));
+        removed.unwrap();
+        // Gone for good: whatever still ran would have written again by now.
+        while runtime.holders().records().await.unwrap().iter().any(|record| record.exited.is_none()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!deleted.exists() && !added.exists());
+        assert_eq!(files_saying(&grok, "write on"), Vec::<PathBuf>::new());
+        assert_eq!(files_saying(&grok, "still writing"), Vec::<PathBuf>::new());
         runtime.holders().stop_all().await.unwrap();
     });
 }

@@ -89,22 +89,53 @@ fn own_folders(home: &Home) -> io::Result<Vec<(String, PathBuf)>> {
     Ok(found)
 }
 
-/// Takes the folders of a conversation that was just deleted, on a thread of its own: the
-/// deletion doesn't wait for it, and what can't go now goes with a later sweep.
+/// Takes the folders of a conversation that was just deleted, once its worker is gone. The deletion
+/// doesn't wait for it, and what can't go now goes with a later sweep.
 pub(crate) fn let_go(home: PathBuf, session: String) {
-    let told = session.clone();
-    let taking = kuvo_os::threads::own_thread("grok-build-folder", move || {
-        let (home, user) = (Home::new(home)?, user_folder());
-        for (_, folder) in own_folders(&home)?.into_iter().filter(|(id, _)| *id == session) {
-            remove(&home, user.as_deref(), &session, &folder)?;
-        }
-        io::Result::Ok(())
-    });
     tokio::spawn(async move {
-        if let Err(error) = taking.await.and_then(|taken| taken) {
-            eprintln!("What Grok Build kept of {told} stays for now: {error}");
+        if let Err(error) = take(home, session.clone()).await {
+            eprintln!("What Grok Build kept of {session} stays for now: {error}");
         }
     });
+}
+
+async fn take(home: PathBuf, session: String) -> io::Result<()> {
+    let home = Home::new(home)?;
+    let (listed, of) = (home.clone(), session.clone());
+    let folders = tokio::task::spawn_blocking(move || {
+        io::Result::Ok(own_folders(&listed)?.into_iter().filter(|(id, _)| *id == of).collect::<Vec<_>>())
+    })
+    .await??;
+    if folders.is_empty() {
+        return Ok(());
+    }
+    // (One stopped in the middle of a turn may write a little longer, and make the folder again.)
+    until_stopped(&home, "session", &session).await?;
+    kuvo_os::threads::own_thread("grok-build-folder", move || {
+        let user = user_folder();
+        folders.iter().try_for_each(|(_, folder)| remove(&home, user.as_deref(), &session, folder))
+    })
+    .await?
+}
+
+/// How long a worker told to stop may take: its holder ends it by force after 15 seconds.
+const STOPS_WITHIN: Duration = Duration::from_secs(30);
+
+/// Waits until none of Grok Build's workers whose notes have `value` as their `name` runs.
+pub(super) async fn until_stopped(home: &Home, name: &str, value: &str) -> io::Result<()> {
+    let holders = Directory::for_home(home);
+    let stopped = async {
+        while holders.retention_records().await?.iter().any(|record| {
+            let note = |name: &str| record.meta.get(name).and_then(Value::as_str);
+            record.exited.is_none() && note("kind") == Some("cursor") && note(name) == Some(value)
+        }) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Ok(())
+    };
+    tokio::time::timeout(STOPS_WITHIN, stopped)
+        .await
+        .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "its worker still runs")))
 }
 
 /// Takes the folders of conversations this computer doesn't have. Does nothing where that can't
@@ -243,10 +274,10 @@ fn user_folder() -> Option<PathBuf> {
 /// is the user's own Cursor's too: only plain files of this conversation's projects that its own
 /// records name and no other conversation does. An error where that can't be told for certain.
 fn outputs(home: &Home, user: &Path, session: &str, folder: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut found = Vec::new();
+    let mut found: Vec<(String, PathBuf)> = Vec::new();
     let transcripts = folder.join("data/projects");
     if !plain_chain(home.root(), &transcripts)? {
-        return Ok(found);
+        return Ok(Vec::new());
     }
     for project in fs::read_dir(&transcripts)? {
         // (The SDK names a project's folder the same way in both places.)

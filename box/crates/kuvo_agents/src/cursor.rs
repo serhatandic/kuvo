@@ -676,7 +676,14 @@ impl Agent for Cursor {
     }
 
     fn shutdown(&self) -> AdapterCall<'_, ()> {
-        Box::pin(async move { self.stop_all().await })
+        Box::pin(async move {
+            let stopped = self.stop_all().await;
+            // Its folder may go next: a worker still ending would make it again.
+            if let Err(error) = folders::until_stopped(&self.shared.home, "provider", &self.shared.provider).await {
+                eprintln!("Grok Build's account may not have stopped: {error}");
+            }
+            stopped
+        })
     }
 }
 
