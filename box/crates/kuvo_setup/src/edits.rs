@@ -924,6 +924,12 @@ pub(crate) fn apply(
             }
         }
     }
+    // (A name another computer has is refused here too, and the old one stays.)
+    if kind == SharedKind::SetupNames
+        && let Some(taken) = changes.iter().find_map(|(key, name)| crate::names::in_use(link, key, name.as_str()?))
+    {
+        return Ok((None, interrupted(&edit.operation, &taken)));
+    }
     let value = new_value(files, link, identity, kind, &current, &changes)?;
     let mut next = link.clone();
     next.put(identity, kind, value, None, Some(edit.operation.clone()))?;

@@ -25,6 +25,7 @@ mod ssh;
 mod lease;
 mod mac_host;
 mod model;
+mod names;
 mod storage;
 
 use std::{io, path::PathBuf};

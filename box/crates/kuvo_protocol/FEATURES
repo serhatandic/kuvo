@@ -147,6 +147,7 @@ git.words
 group_chats
 group_chats.created
 group_chats.files
+group_chats.from
 group_chats.wishes
 groups
 groups.delete

@@ -136,18 +136,20 @@ impl WalBatch {
     fn sync_parent(&self, path: &Path) -> io::Result<()> {
         let folder = crate::files::parent(path)?;
         let mut sealed = self.sealed.lock().unwrap_or_else(|e| e.into_inner());
+        let now = std::time::SystemTime::now();
         let current = crate::files::file_stamp(folder)
             .ok()
             .flatten()
             .map(|stamp| (folder.to_owned(), stamp));
         if current.is_some() && current == *sealed {
-            // The directory's name was already sealed. Still flush the directory
-            // itself on every open for the database and SQLite's side files.
-            return crate::files::sync_folder_through(folder, folder);
+            // No name in the directory changed since it was sealed, nor the directory's own: the
+            // database and its WAL are the ones the disk keeps. The commit flushes the WAL itself.
+            return Ok(());
         }
         *sealed = None;
         crate::files::sync_parent(path)?;
-        *sealed = current;
+        // (A change in the same tick of the clock wouldn't show: sealed again next time.)
+        *sealed = current.filter(|(_, stamp)| stamp.predates_scan(now));
         Ok(())
     }
 }

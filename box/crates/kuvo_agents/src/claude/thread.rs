@@ -4194,6 +4194,7 @@ fn turn_launch(
     }
     // Claude Agent SDK's resume_session_at / fork_session options use these CLI flags.
     // Fork, so repeating an interrupted startup never mutates the original history.
+    let forks = resume && resume_at.is_some();
     if resume && let Some(at) = resume_at {
         command.push(format!("--resume-session-at={at}").into());
         command.push("--fork-session".into());
@@ -4201,9 +4202,13 @@ fn turn_launch(
     env.retain(|name, _| {
         !name.eq_ignore_ascii_case("NODE_OPTIONS")
             && !name.eq_ignore_ascii_case("CLAUDE_CODE_SUBAGENT_MODEL")
+            && !name.eq_ignore_ascii_case("CLAUDE_CODE_SUBAGENT_EFFORT")
     });
     if let Some(model) = &subagents.model {
         env.insert("CLAUDE_CODE_SUBAGENT_MODEL".into(), model.into());
+    }
+    if let Some(effort) = &subagents.effort {
+        env.insert("CLAUDE_CODE_SUBAGENT_EFFORT".into(), effort.into());
     }
     env.entry("CLAUDE_CODE_ENTRYPOINT".into())
         .or_insert_with(|| "sdk-ts".into());
@@ -4230,6 +4235,10 @@ fn turn_launch(
         if compact.is_some() { "0" } else { "1" }.into(),
     );
     let mut meta = json!({ "provider": provider, "session": session, "claudeAdapter":1, "claudeCompactAt":compact_at, "claudeBot": bot });
+    // (Which temporary files are its own, `scratch`: a fork goes by an id of its own making.)
+    if !forks {
+        meta["claudeSession"] = json!(native);
+    }
     if !older_ask_names() {
         meta["claudeAsksByHolder"] = json!(true);
     }
@@ -4384,7 +4393,7 @@ fn stopped() -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, "Claude Code has stopped.")
 }
 
-fn is_uuid(value: &str) -> bool {
+pub(crate) fn is_uuid(value: &str) -> bool {
     value.len() == 36
         && value.bytes().enumerate().all(|(byte, value)| {
             if matches!(byte, 8 | 13 | 18 | 23) {

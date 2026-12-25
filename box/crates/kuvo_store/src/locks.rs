@@ -368,55 +368,6 @@ impl Drop for StaleLock {
     }
 }
 
-/// The old engine launcher and adoption command share this PID marker protocol.
-#[derive(Debug)]
-pub struct LaunchLock {
-    lock: PathBuf,
-    holder: PathBuf,
-    pid: String,
-}
-
-impl LaunchLock {
-    pub fn acquire(run: &Path, stale: Duration, wait: Duration) -> io::Result<Self> {
-        files::create_private_dirs(run)?;
-        let lock = run.join(".launching");
-        let holder = run.join(".launching.pid");
-        let pid = std::process::id().to_string();
-        with_deadline(wait, Duration::from_millis(100), || {
-            match fs::create_dir(&lock) {
-                Ok(()) => {
-                    if let Err(error) = files::write_atomic(&holder, format!("{pid}\n").as_bytes())
-                    {
-                        let _ = fs::remove_dir(&lock);
-                        return Err(error);
-                    }
-                    Ok(Some(Self {
-                        lock: lock.clone(),
-                        holder: holder.clone(),
-                        pid: pid.clone(),
-                    }))
-                }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    break_launch_lock(run, &lock, &holder, &pid, stale);
-                    Ok(None)
-                }
-                Err(error) => Err(error),
-            }
-        })
-        .map_err(|error| files::at("claiming the engine launch lock at", &lock, error))
-    }
-}
-
-impl Drop for LaunchLock {
-    fn drop(&mut self) {
-        if said(&self.holder).as_deref() == Some(&self.pid) && fresh_claim(&self.lock, &self.holder)
-        {
-            let _ = fs::remove_file(&self.holder);
-            let _ = fs::remove_dir(&self.lock);
-        }
-    }
-}
-
 /// COMPAT(2027-03-11): A released machine's launcher only removes an empty, five-minute-old
 /// directory. Keep a recorded owner inside it while its data is moved.
 /// Goes once no supported upgrade, repair or rollback can reach this older installation.
@@ -513,127 +464,11 @@ impl Drop for ReleasedLaunch {
     }
 }
 
-fn said(file: &Path) -> Option<String> {
-    files::text_of(file)
-        .map(|text| text.trim().to_owned())
-        .filter(|text| !text.is_empty())
-}
-
-fn changed(path: &Path) -> Option<SystemTime> {
-    fs::metadata(path).and_then(|meta| meta.modified()).ok()
-}
-
-fn fresh_claim(dir: &Path, marker: &Path) -> bool {
-    changed(dir)
-        .zip(changed(marker))
-        .is_some_and(|(dir, marker)| dir <= marker)
-}
-
-fn older_than(path: &Path, age: Duration) -> bool {
-    fs::metadata(path).is_ok_and(|meta| older(&meta, age))
-}
-
 fn older(meta: &Metadata, age: Duration) -> bool {
     meta.modified()
         .ok()
         .and_then(|time| time.elapsed().ok())
         .is_some_and(|elapsed| elapsed > age)
-}
-
-fn launching(pid: &str) -> bool {
-    pid.parse::<u32>()
-        .ok()
-        .filter(|&pid| pid > 0)
-        .is_some_and(|pid| {
-            pid == std::process::id() || platform::launcher_runs(pid).unwrap_or(true)
-        })
-}
-
-fn gone_holder(lock: &Path, holder: &Path) -> Option<String> {
-    said(holder).filter(|pid| fresh_claim(lock, holder) && !launching(pid))
-}
-
-fn break_launch_lock(run: &Path, lock: &Path, holder: &Path, pid: &str, stale: Duration) {
-    if gone_holder(lock, holder).is_none() && !older_than(lock, stale) {
-        return;
-    }
-    let breaking = run.join(".launching.breaking");
-    let taker_path = breaking.join("pid");
-    let taker = said(&taker_path);
-    let expiry = Duration::from_secs(60);
-    let abandoned = match &taker {
-        Some(owner) => !launching(owner),
-        None => older_than(&breaking, expiry),
-    };
-    if abandoned && !retire_breaker(run, &breaking, taker, pid, expiry) {
-        return;
-    }
-    if fs::create_dir(&breaking).is_err() {
-        return;
-    }
-    if files::write_atomic(&taker_path, format!("{pid}\n").as_bytes()).is_err() {
-        let _ = fs::remove_dir(&breaking);
-        return;
-    }
-    if let Some(gone) = gone_holder(lock, holder) {
-        let aside = run.join(format!(".launching.pid.{pid}"));
-        if fs::rename(holder, &aside).is_ok() {
-            if said(&aside).as_deref() == Some(&gone) {
-                if fresh_claim(lock, &aside) {
-                    let _ = fs::remove_dir(lock);
-                }
-            } else {
-                let _ = fs::hard_link(&aside, holder);
-            }
-            let _ = fs::remove_file(aside);
-        }
-    } else if older_than(lock, stale) {
-        let _ = fs::remove_file(holder);
-        let _ = fs::remove_dir(lock);
-    }
-    if said(&taker_path).as_deref() == Some(pid) {
-        let _ = fs::remove_file(taker_path);
-        let _ = fs::remove_dir(breaking);
-    }
-}
-
-fn retire_breaker(
-    run: &Path,
-    breaking: &Path,
-    taker: Option<String>,
-    pid: &str,
-    expiry: Duration,
-) -> bool {
-    let name = match &taker {
-        Some(owner) if owner.bytes().all(|b| b.is_ascii_digit()) => owner.clone(),
-        _ => platform::directory_id(breaking).map_or_else(|| "n".into(), |id| format!("n{id}")),
-    };
-    let prefix = ".launching.breaking.gone-";
-    for marker in files::list_of(run)
-        .into_iter()
-        .filter(|name| name.to_string_lossy().starts_with(prefix))
-    {
-        let marker = run.join(marker);
-        if older_than(&marker, expiry) {
-            let _ = fs::remove_dir(marker);
-        }
-    }
-    if fs::create_dir(run.join(format!("{prefix}{name}"))).is_err() {
-        return false;
-    }
-    let aside = run.join(format!(".launching.breaking.{pid}"));
-    if fs::rename(breaking, &aside).is_err() {
-        return false;
-    }
-    if said(&aside.join("pid")) != taker {
-        if !breaking.exists() {
-            let _ = fs::rename(aside, breaking);
-        }
-        return false;
-    }
-    let _ = fs::remove_file(aside.join("pid"));
-    let _ = fs::remove_dir(aside);
-    true
 }
 
 fn with_deadline<T>(
@@ -756,55 +591,6 @@ impl Drop for Turn {
     }
 }
 
-/// One async writer's lock per path. Share this value among that writer's tasks
-/// so same-process work waits its turn before applying the cross-process deadline.
-#[derive(Clone, Debug)]
-pub struct SerialLock {
-    path: PathBuf,
-    turns: std::sync::Arc<tokio::sync::Semaphore>,
-}
-
-impl SerialLock {
-    pub fn new(path: PathBuf) -> Self {
-        Self {
-            path,
-            turns: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
-        }
-    }
-
-    pub async fn acquire(
-        &self,
-        stale: Duration,
-        wait: Duration,
-        on_busy: OnBusy,
-    ) -> io::Result<SerialGuard> {
-        let turn = self
-            .turns
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(io::Error::other)?;
-        let path = self.path.clone();
-        // The blocking job keeps the turn if its waiting task is cancelled.
-        tokio::task::spawn_blocking(move || {
-            let file = StaleLock::acquire(&path, stale, wait, on_busy)?;
-            Ok(SerialGuard {
-                _file: file,
-                _turn: turn,
-            })
-        })
-        .await
-        .map_err(io::Error::other)?
-    }
-}
-
-#[derive(Debug)]
-pub struct SerialGuard {
-    // Release the directory before starting the next local operation.
-    _file: Option<StaleLock>,
-    _turn: tokio::sync::OwnedSemaphorePermit,
-}
-
 #[cfg(test)]
 mod line {
     use super::*;
@@ -851,7 +637,7 @@ mod takeover {
     fn left_behind(lock: &Path) -> SystemTime {
         fs::create_dir(lock).unwrap();
         thread::sleep(Duration::from_millis(20));
-        changed(lock).unwrap()
+        fs::metadata(lock).unwrap().modified().unwrap()
     }
 
     /// Two wait for one stale lock, and the first takes it over just after the second judged it

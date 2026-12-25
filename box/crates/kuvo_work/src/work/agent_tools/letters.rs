@@ -530,21 +530,23 @@ impl Work {
         Ok(id)
     }
 
-    /// News of its sessions here, for a conversation on another of your computers: `text`, shown
+    /// News of its sessions here, for a conversation on another of your computers: `news`, shown
     /// there as `line`, left as a note under an id `message` gives, so the same news left again is
     /// the same note. None where no computer is known to have the conversation.
     pub(in crate::work) fn news_elsewhere(
         &self,
         starter: &str,
         message: &str,
-        text: &str,
+        news: &[kuvo_store::session_news::Line],
         line: &str,
         steer: bool,
     ) -> Option<std::io::Result<()>> {
         let peer = self.box_of(starter, &self.peers.view())?;
         let id = Sha256::digest(message.as_bytes());
+        let text = news.iter().map(|line| line.text.as_str()).collect::<Vec<_>>().join("\n\n");
+        // (`news` stays here: what it says as it's sent, however long that takes, is made of it.)
         let letter = json!({
-            "to": starter, "peer": kuvo_wire::keys::encode(&peer.key), "wait": false, "text": text,
+            "to": starter, "peer": kuvo_wire::keys::encode(&peer.key), "wait": false, "text": text, "news": news,
             "note": {
                 "from": kuvo_engine::SESSION_NEWS_FROM, "line": line, "words": line,
                 "delivery": if steer { "steer" } else { "queue" },
@@ -600,7 +602,6 @@ impl Work {
         caller: Option<&Caller>,
         args: &Map<String, Value>,
         operation: Option<&super::receipts::Operation>,
-        source: &mut Option<crate::group_chats::WorkSource>,
     ) -> Result<Said, String> {
         let text = |field: &str| {
             args.get(field)
@@ -637,12 +638,6 @@ impl Work {
             Ok(found) => found,
             Err(said) => return Ok(said),
         };
-        if let Some(caller) = caller {
-            match self.action_source(caller, words, Some(&target.session), None, false).await {
-                Ok(verified) => *source = verified,
-                Err(reason) => return Ok(refused(reason.to_string())),
-            }
-        }
         // Its starter hears of it once it's done, and only that way.
         if let Some(caller) = caller
             && reports_to(&caller.data) == Some(target.session.as_str())
@@ -769,7 +764,6 @@ impl Work {
                     Err(LetterDeliveryError::Accepted(_)) => {
                         if let Some(caller) = caller {
                             self.note_told(&caller.session, &data);
-                            self.note_sent(&caller.session, &target.session, words);
                         }
                         return Ok(Said {
                             wake: Default::default(),
@@ -889,9 +883,6 @@ impl Work {
                 }
             }
         };
-        if let Some(caller) = caller {
-            self.note_sent(&caller.session, &target.session, words);
-        }
         Ok(Said {
             delivery,
             wake: Default::default(),

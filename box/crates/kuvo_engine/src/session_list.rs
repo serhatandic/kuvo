@@ -1588,6 +1588,10 @@ enum Kind {
     Hidden,
 }
 
+/// Says of a session that it was made to take part in a group chat. It's opened from there, and that
+/// chat shows what it needs: no list of your sessions has it, though the search does.
+const GROUP_CHAT: &str = "groupChat";
+
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
 struct Facts {
     kind: Kind,
@@ -1635,7 +1639,7 @@ impl Facts {
             parent: self.extra.get("parent").and_then(Value::as_str),
             project: (self.kind == Kind::Project).then(|| self.project().unwrap_or(&self.directory)),
             computer: None,
-            unread: self.extra.get("unread").and_then(Value::as_u64),
+            unread: self.extra.get("unread").filter(|_| !self.flag(GROUP_CHAT)).and_then(Value::as_u64),
             archived: self.flag("archived"),
             away: self.flag("away"),
         }
@@ -2632,6 +2636,10 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
     if let Some(project) = held {
         set("project", json!(project));
     }
+    // (One made to take part in a group chat; one invited later was a session of its own before.)
+    if matches!(kind, Kind::Project | Kind::Chat) && note("groupChatAdmission").is_string() {
+        set(GROUP_CHAT, json!(true));
+    }
     if !session.title.is_empty() {
         set("title", json!(session.title));
     }
@@ -2714,7 +2722,7 @@ fn project_rows<'a>(
     first: Option<usize>,
 ) -> ProjectRows<'a> {
     let mut rows = sessions
-        .filter(|(_, facts)| facts.project() == Some(project) && !facts.flag("archived"))
+        .filter(|(_, facts)| facts.project() == Some(project) && !facts.flag("archived") && !facts.flag(GROUP_CHAT))
         .collect::<Vec<_>>();
     let total = rows.len();
     let asking = rows.iter().filter(|(_, facts)| facts.waiting()).count();
@@ -2830,7 +2838,7 @@ impl CutList {
     fn holds(self, facts: &Facts) -> bool {
         !facts.flag("archived")
             && match self {
-                Self::Chats => facts.kind == Kind::Chat,
+                Self::Chats => facts.kind == Kind::Chat && !facts.flag(GROUP_CHAT),
                 Self::Pinned => matches!(facts.kind, Kind::Project | Kind::Chat) && facts.flag("pinned"),
             }
     }

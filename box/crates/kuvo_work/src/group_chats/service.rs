@@ -267,6 +267,12 @@ impl GroupChats {
             return self.hosted_tool(&here, call).await;
         }
         self.require_owner(&call.member, &here)?;
+        let mut call = call;
+        if let GroupChatTool::GroupChatFinish(finish) = &mut call.tool
+            && !self.reads_from(&group_chat.host)
+        {
+            finish.assignments.iter_mut().for_each(|part| part.from = None);
+        }
         let reads = matches!(call.tool, GroupChatTool::GroupChatRead(_));
         let id = digest(&("action", &call.conversation, &call.operation))?;
         self.enqueue(group_chat.host.clone(), id.clone(), MailKind::Action { call })?;
@@ -309,6 +315,11 @@ impl GroupChats {
         fresh: bool,
     ) -> Reply<()> {
         if fresh && receipt.status == Admission::Joined {
+            if receipt.computer.as_deref() != Some(&self.here())
+                && let Some(native) = &self.0.native
+            {
+                native.work.group_chat_member_started(invitation).await;
+            }
             let mut reader = self.0.reader.clone();
             let MemberId::Session(id) = &invitation.member else {
                 return Err(GroupChatError::Conflict);
@@ -355,7 +366,7 @@ impl GroupChats {
                 let peer = invitation.computer.clone();
                 if peer == self.here() {
                     let starting = fresh.is_some();
-                    let receipt = self.0.voice.admit(invitation.clone(), fresh).await?;
+                    let receipt = self.0.voice.admit(invitation.clone(), fresh, None).await?;
                     return self.admitted(&invitation, receipt, starting).await;
                 }
                 let mail = match fresh {
@@ -366,7 +377,8 @@ impl GroupChats {
                         {
                             native.work.reserve_remote_group_chat_start(&invitation).await?;
                         }
-                        MailKind::Start { invitation, fresh }
+                        // (The leader's rights join it as it leaves: `with_lead`.)
+                        MailKind::Start { invitation, fresh, lead: None }
                     }
                 };
                 (peer, mail)
@@ -377,7 +389,7 @@ impl GroupChats {
                         // It moved after its turn began. The computer that had it says how that
                         // ended, after what it posted. From this one, or one that left, nobody does.
                         if grant.key.computer == self.here() || matches!(self.computer(&grant.key.computer), Err(GroupChatError::Missing)) {
-                            let settled = Command::Settled { key: grant.key, outcome: Settlement::Unavailable };
+                            let settled = Command::Settled { key: grant.key, outcome: Settlement::Unavailable, unposted: None };
                             self.submit(group_chat.group_chat.clone(), settled).await?;
                         }
                         return Ok(());

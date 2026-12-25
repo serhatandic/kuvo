@@ -328,13 +328,16 @@ impl Shared {
         Ok(self.listed(&self.current_catalog(&key, &credential, refresh).await?))
     }
 
+    /// The kept list, where there's one this version can use.
+    fn kept_catalog(&self, credential: &str) -> Option<CachedCatalog> {
+        self.read_catalog(credential).filter(|cat| cat.version == CATALOG_VERSION && !cat.models.is_empty())
+    }
+
     /// The kept list, or Cursor's own when there's none this version can use.
     async fn current_catalog(&self, key: &str, credential: &str, refresh: bool) -> io::Result<CachedCatalog> {
         let _guard = self.catalog_refresh.lock().await;
         if !refresh
-            && let Some(cat) = self.read_catalog(credential)
-            && cat.version == CATALOG_VERSION
-            && !cat.models.is_empty()
+            && let Some(cat) = self.kept_catalog(credential)
         {
             return Ok(cat);
         }
@@ -497,6 +500,13 @@ impl Agent for Cursor {
 
     fn models(&self, refresh: bool) -> AdapterCall<'_, Models> {
         Box::pin(self.shared.catalog(refresh))
+    }
+
+    fn known_models(&self) -> AdapterCall<'_, Models> {
+        Box::pin(async move {
+            let kept = self.shared.api_key().and_then(|(_, credential)| self.shared.kept_catalog(&credential));
+            Ok(kept.map(|cat| self.shared.listed(&cat)).unwrap_or_default())
+        })
     }
 
     fn ask_models(&self) -> AdapterCall<'_, Models> {

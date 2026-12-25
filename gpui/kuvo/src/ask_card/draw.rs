@@ -25,7 +25,11 @@ impl AskCard {
                 Some(line) => format!("{name} asks · {line}"),
                 None => format!("{name} asks"),
             }),
-            None => shown.line.clone(),
+            // (A session's own ask names its agent: in a chat it's one of several.)
+            None => match (self.asker.as_ref().and_then(|asker| asker.name.as_ref()), &shown.from, &shown.line) {
+                (Some(name), Some(from), Some(line)) => Some(line.strip_prefix(from.name.as_str()).map_or_else(|| line.clone(), |rest| format!("{name}{rest}"))),
+                _ => shown.line.clone(),
+            },
         };
         let mut frame = AskFrame::new(self.named(id), lead, title)
             .line(line)

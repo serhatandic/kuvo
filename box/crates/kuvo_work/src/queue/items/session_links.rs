@@ -176,29 +176,38 @@ fn given(item: &Item, session: &str, bot: &str) -> bool {
                 .any(|field| matches!(field.as_str(), Some("title" | "body" | "assignee")))))
 }
 
-fn assigned(item: &Item, session: &str, bot: &str, words: &str, target: Option<&str>) -> bool {
-    given(item, session, bot)
-        && !words.is_empty() && (item.title.trim() == words || item.body.trim() == words)
-        && target.is_none_or(|id| item.sessions.iter().any(|link| link["session"] == id))
-}
-
 /// Whether the person took this task back from who it was assigned to: closed, deleted, given to
 /// someone else or worded anew by them. An agent's own change to it says nothing of the person.
 fn taken_back(item: &Item, session: &str, bot: &str, words: &str) -> bool {
-    let persons = |is: &dyn Fn(&Value) -> bool| item.events.iter().rev().find(|e| is(e)).is_some_and(|e| e["by"]["user"] == true);
-    let edits = |event: &Value, names: &[&str]| {
-        event["kind"] == "edited"
-            && event["fields"].as_array().into_iter().flatten().any(|f| f.as_str().is_some_and(|f| names.contains(&f)))
-    };
     let elsewhere = match item.saved.get("assignee") {
         Some(who) if !who.is_null() => who["kind"] != "bot" || who["id"] != bot,
         _ => item.owner != session,
     };
-    item.removed.is_some() && persons(&|e| e["kind"] == "deleted")
+    closed_by_person(item, words)
+        || elsewhere && persons_last(item, |e| e["kind"] == "handed" || edits(e, &["assignee"]))
+}
+
+/// Whether the person wrote the last change to `item` that `is` one of these.
+fn persons_last(item: &Item, is: impl Fn(&Value) -> bool) -> bool {
+    item.events.iter().rev().find(|event| is(event)).is_some_and(|event| event["by"]["user"] == true)
+}
+
+fn edits(event: &Value, names: &[&str]) -> bool {
+    event["kind"] == "edited"
+        && event["fields"].as_array().into_iter().flatten().any(|f| f.as_str().is_some_and(|f| names.contains(&f)))
+}
+
+/// Whether the person closed or deleted it, or worded it anew.
+fn closed_by_person(item: &Item, words: &str) -> bool {
+    item.removed.is_some() && persons_last(item, |e| e["kind"] == "deleted")
         || status::closed(&item.status)
-            && persons(&|e| e["kind"] == "done" || e["kind"] == "moved" && e["from"] != e["to"])
-        || elsewhere && persons(&|e| e["kind"] == "handed" || edits(e, &["assignee"]))
-        || !item.title.contains(words) && !item.body.contains(words) && persons(&|e| edits(e, &["title", "body"]))
+            && persons_last(item, |e| e["kind"] == "done" || e["kind"] == "moved" && e["from"] != e["to"])
+        || !item.title.contains(words) && !item.body.contains(words) && persons_last(item, |e| edits(e, &["title", "body"]))
+}
+
+/// An item's title, an empty line and its text.
+fn words_of(item: &Item) -> String {
+    format!("{}\n\n{}", item.title.trim(), item.body.trim()).trim().to_owned()
 }
 
 impl StartLink {
@@ -222,34 +231,6 @@ impl StartLink {
         Ok(ItemLink { id: item.id.clone(), number })
     }
 
-    /// An assignment is independent evidence only for its actual work.
-    /// A session link, note, suggested assignee or an agent writing a new
-    /// task during this turn cannot supply the user's authorization.
-    pub(crate) async fn assigned_task(
-        &self, session: &str, bot: &str, reference: Option<&str>, words: &str, target: Option<&str>,
-    ) -> Option<String> {
-        let writer = self.0.clone();
-        writer.store.check_ready().ok()?;
-        let (session, bot, reference, words, target) = (
-            session.to_owned(), bot.to_owned(), reference.map(str::to_owned),
-            words.trim().to_owned(), target.map(str::to_owned),
-        );
-        tokio::task::spawn_blocking(move || {
-            let all = writer.store.items().ok()?;
-            let named = match &reference {
-                Some(name) => Some(writer.refs.find(&all, &writer.refs.parse(name)?)?.id.as_str()),
-                None => None,
-            };
-            let mut matches = all.iter().filter(|item| {
-                named.is_none_or(|id| item.id == id)
-                    && assigned(item, &session, &bot, &words, target.as_deref())
-            });
-            let item = matches.next()?;
-            if matches.next().is_some() || writer.admit(&session).is_err() { return None; }
-            Some(item.id.clone())
-        }).await.ok()?
-    }
-
     /// The ID and the words of a task the person gave this bot.
     pub(crate) async fn given_words(&self, session: &str, bot: &str, number: u64) -> Option<(String, String)> {
         let writer = self.0.clone();
@@ -259,24 +240,52 @@ impl StartLink {
             let all = writer.store.items().ok()?;
             let item = writer.refs.find(&all, &writer.refs.parse(&number.to_string())?)?;
             (given(item, &session, &bot) && writer.admit(&session).is_ok())
-                .then(|| (item.id.clone(), format!("{}\n\n{}", item.title.trim(), item.body.trim()).trim().to_owned()))
+                .then(|| (item.id.clone(), words_of(item)))
         })
         .await
         .ok()?
     }
 
-    /// See `taken_back`. An item that isn't known here says nothing.
-    pub(crate) async fn taken_back(&self, id: &str, session: &str, bot: &str, words: &str) -> bool {
+    /// The ID and the words of the open item with that number, whoever wrote it and whoever it's
+    /// for. None: there's none, or it's closed.
+    pub(crate) async fn open_words(&self, number: u64) -> crate::group_chats::Reply<Option<(String, String)>> {
         let writer = self.0.clone();
-        let (id, session, bot, words) = (id.to_owned(), session.to_owned(), bot.to_owned(), words.trim().to_owned());
+        let pending = || crate::group_chats::GroupChatError::Unavailable("The Work Queue isn’t ready yet.".into());
+        writer.store.check_ready().map_err(|_| pending())?;
+        tokio::task::spawn_blocking(move || {
+            let all = writer.store.items().ok()?;
+            let item = writer.refs.parse(&number.to_string()).and_then(|key| writer.refs.find(&all, &key))
+                .filter(|item| item.removed.is_none() && !status::closed(&item.status));
+            Some(item.map(|item| (item.id.clone(), words_of(item))))
+        })
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(pending)
+    }
+
+    /// See `closed_by_person`. An item that isn't known here says nothing.
+    pub(crate) async fn closed_by_person(&self, id: &str, words: &str) -> bool {
+        let (title, body) = words.split_once("\n\n").unwrap_or((words, ""));
+        let (title, body) = (title.trim().to_owned(), body.trim().to_owned());
+        self.says(id, move |item| closed_by_person(item, &title) || closed_by_person(item, &body)).await
+    }
+
+    async fn says(&self, id: &str, what: impl Fn(&Item) -> bool + Send + 'static) -> bool {
+        let writer = self.0.clone();
+        let id = id.to_owned();
         tokio::task::spawn_blocking(move || {
             writer.store.check_ready().is_ok()
-                && writer.store.items().is_ok_and(|all| {
-                    all.iter().find(|item| item.id == id).is_some_and(|item| taken_back(item, &session, &bot, &words))
-                })
+                && writer.store.items().is_ok_and(|all| all.iter().find(|item| item.id == id).is_some_and(|item| what(item)))
         })
         .await
         .unwrap_or(false)
+    }
+
+    /// See `taken_back`. An item that isn't known here says nothing.
+    pub(crate) async fn taken_back(&self, id: &str, session: &str, bot: &str, words: &str) -> bool {
+        let (session, bot, words) = (session.to_owned(), bot.to_owned(), words.trim().to_owned());
+        self.says(id, move |item| taken_back(item, &session, &bot, &words)).await
     }
 
     pub async fn link(&self, item: Option<&Value>, task: &str, starter: Value, session: &str) {
@@ -719,24 +728,6 @@ pub(super) fn record_new_work(row: &mut Value, args: &Value, who: &Value, auto_s
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn group_chat_assignment_needs_the_saved_task_and_its_owner() {
-        let mut row = working_item();
-        row["created"] = json!({"at":1,"by":{"user":true}});
-        row["assignee"] = json!({"kind":"bot","id":"bot_lead"});
-        row["title"] = json!("Check the screenshot");
-        let read = |row: &Value| Item::read("ses_lead", row).unwrap();
-        let allowed = |row: &Value| assigned(&read(row), "ses_lead", "bot_lead", "Check the screenshot", Some("ses_one"));
-        assert!(allowed(&row));
-        assert!(!assigned(&read(&row), "ses_lead", "bot_lead", "Deploy", Some("ses_one")));
-        assert!(!assigned(&read(&row), "ses_lead", "bot_other", "Check the screenshot", None));
-        row["events"] = json!([{"at":2,"kind":"edited","fields":["title"],"by":{"session":"ses_cpu","name":"Manager"}}]);
-        assert!(!allowed(&row));
-        row["events"] = json!([]);
-        row["created"]["by"] = json!({"session":"ses_cpu","name":"Manager"});
-        assert!(!allowed(&row));
-    }
 
     #[test]
     fn only_the_person_takes_a_group_chats_task_back() {

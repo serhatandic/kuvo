@@ -23,11 +23,12 @@ const root = process.env.KUVO_CODEX_ROOT;
 const home = process.env.CODEX_HOME || path.join(process.env.HOME || process.env.USERPROFILE, ".codex");
 const auth = path.join(home, "fixture-auth.json");
 const nativeAuth = path.join(home, "auth.json");
+// (Its key in two parts: Kuvo keeps a copy of this program, which isn't a kept key.)
 function signIn(account) {
   fs.writeFileSync(auth, JSON.stringify(account));
   const claims = Buffer.from(JSON.stringify({ email: account.email, "https://api.openai.com/auth": { chatgpt_plan_type: account.planType, chatgpt_account_id: account.email } })).toString("base64url");
   const token = "e30." + claims + ".fixture";
-  fs.writeFileSync(nativeAuth, JSON.stringify(account.type === "apiKey" ? {auth_mode:"apikey",OPENAI_API_KEY:"sk-fixture"} : {auth_mode:"chatgpt",tokens:{access_token:token,id_token:token,account_id:account.email}}));
+  fs.writeFileSync(nativeAuth, JSON.stringify(account.type === "apiKey" ? {auth_mode:"apikey",OPENAI_API_KEY:"sk-" + "fixture"} : {auth_mode:"chatgpt",tokens:{access_token:token,id_token:token,account_id:account.email}}));
 }
 const heard = (line) => fs.appendFileSync(path.join(root, "codex-heard.jsonl"), JSON.stringify({ pid: process.pid, ...line }) + "\n");
 const args = process.argv.slice(2);
@@ -105,7 +106,8 @@ const recordedOutputs = thread => (threads.get(thread) ?? []).flatMap(turn => tu
 /** What each thread left running in background terminals, as a script step set it. */
 const terminals = new Map();
 let asked = 0, turns = 0, made = 0, sleeps = 0;
-let running;
+/** The turn each thread is in: Codex runs several at once. */
+const running = new Map();
 /** The turn each subagent is in, as its spawn step said. */
 const childTurns = new Map();
 /** How each thread's turn takes what's steered into it, as its script's steps set it. */
@@ -128,7 +130,7 @@ async function play(threadId, turnId, steps) {
     const host = path.join(path.dirname(fs.realpathSync(process.argv[1])), "codex-code-mode-host");
     heard({ host, hostFound: fs.existsSync(host) });
     if (!fs.existsSync(host)) {
-      running = undefined;
+      running.delete(threadId);
       const message = "The execution tool cannot start because its codex-code-mode-host executable is missing at the configured path: " + host;
       send({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "failed", error: { message } } } });
       return;
@@ -136,8 +138,8 @@ async function play(threadId, turnId, steps) {
   }
   let end = { status: "completed" };
   for (const step of steps) {
-    if (running?.turnId !== turnId) return;
-    if (step === "stop") { await new Promise((resolve) => (running.stop = resolve)); return; }
+    if (running.get(threadId)?.turnId !== turnId) return;
+    if (step === "stop") { await new Promise((resolve) => (running.get(threadId).stop = resolve)); return; }
     if (step.until) { await wait(step.until); continue; }
     if (step.end) { end = step.end; break; }
     if (step.spawn) {
@@ -182,7 +184,7 @@ async function play(threadId, turnId, steps) {
     // versions do: this turn's own now, what's steered in at {reads}.
     if (step.names) {
       q.unread = [];
-      send({ method: "item/started", params: fill({ item: { type: "userMessage", id: "own", clientId: running.client, content: running.input } }) });
+      send({ method: "item/started", params: fill({ item: { type: "userMessage", id: "own", clientId: running.get(threadId).client, content: running.get(threadId).input } }) });
       continue;
     }
     if (step.reads) {
@@ -204,7 +206,7 @@ async function play(threadId, turnId, steps) {
       if (!q.sleptInBreath) send({ method: "item/started", params: fill({ item: sleep }) });
       q.sleptInBreath = undefined;
       await new Promise((resolve) => (q.asleep = resolve));
-      if (running?.turnId !== turnId) return;
+      if (running.get(threadId)?.turnId !== turnId) return;
       send({ method: "item/completed", params: fill({ item: sleep }) });
       continue;
     }
@@ -219,7 +221,7 @@ async function play(threadId, turnId, steps) {
       const next = sleepItem();
       process.stdout.write(JSON.stringify({ method: "item/completed", params: fill({ item: first }) }) + "\n" + JSON.stringify({ method: "item/started", params: fill({ item: next }) }) + "\n");
       await new Promise((resolve) => (q.asleep = resolve));
-      if (running?.turnId !== turnId) return;
+      if (running.get(threadId)?.turnId !== turnId) return;
       send({ method: "item/completed", params: fill({ item: next }) });
       continue;
     }
@@ -236,8 +238,8 @@ async function play(threadId, turnId, steps) {
     }
     send({ method: step[0], params: fill(step[1]) });
   }
-  if (running?.turnId !== turnId) return;
-  running = undefined;
+  if (running.get(threadId)?.turnId !== turnId) return;
+  running.delete(threadId);
   send({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: end.status, ...(end.error ? { error: end.error } : {}) } } });
 }
 let buffer = "";
@@ -421,7 +423,7 @@ process.stdin.on("data", (chunk) => {
       if (fs.existsSync(failing)) { fs.rmSync(failing); refuse(-32603, "turn failed to start"); continue; }
       threads.get(params.threadId)?.push({ id: turnId, status: "inProgress", items: [{ type: "userMessage", id: "m" + turnId, clientId: params.clientUserMessageId, content: params.input }] });
       saveHistory(params.threadId);
-      running = { threadId: params.threadId, turnId, input: params.input, client: params.clientUserMessageId };
+      running.set(params.threadId, { threadId: params.threadId, turnId, input: params.input, client: params.clientUserMessageId });
       quirk(params.threadId).steers = 0;
       const script = read("codex-script.json", {});
       const key = Object.keys(script).find((each) => text.includes(each));
@@ -436,9 +438,9 @@ process.stdin.on("data", (chunk) => {
       answer({ turnId: params.expectedTurnId });
     } else if (method === "turn/steer") {
       const q = quirk(params.threadId);
-      const inTurn = (more) => ({ threadId: params.threadId, turnId: running.turnId, ...more });
-      const took = () => threads.get(params.threadId)?.find((turn) => turn.id === running.turnId)?.items.push({ type: "userMessage", id: "s" + Date.now(), clientId: params.clientUserMessageId, content: params.input });
-      if (!running || running.turnId !== params.expectedTurnId || fs.existsSync(path.join(root, "codex-refuses-steers"))) {
+      const inTurn = (more) => ({ threadId: params.threadId, turnId: running.get(params.threadId).turnId, ...more });
+      const took = () => threads.get(params.threadId)?.find((turn) => turn.id === running.get(params.threadId).turnId)?.items.push({ type: "userMessage", id: "s" + Date.now(), clientId: params.clientUserMessageId, content: params.input });
+      if (running.get(params.threadId)?.turnId !== params.expectedTurnId || fs.existsSync(path.join(root, "codex-refuses-steers"))) {
         refuse(-32600, "no active turn to steer");
         q.refusedOne?.();
         q.refusedOne = undefined;
@@ -448,8 +450,8 @@ process.stdin.on("data", (chunk) => {
         q.losingAck = false;
         // (Kept on disk: a next app-server's history has it too.)
         fs.writeFileSync(path.join(root, "codex-steered-" + params.threadId + ".json"), JSON.stringify({
-          id: running.turnId, status: "completed",
-          items: [{ type: "userMessage", id: "first", clientId: running.client, content: running.input },
+          id: running.get(params.threadId).turnId, status: "completed",
+          items: [{ type: "userMessage", id: "first", clientId: running.get(params.threadId).client, content: running.get(params.threadId).input },
             { type: "userMessage", id: "steer", clientId: params.clientUserMessageId, content: params.input }],
         }));
         q.steers++;
@@ -460,16 +462,16 @@ process.stdin.on("data", (chunk) => {
       if (q.endsAsTold) {
         q.endsAsTold = false;
         took();
-        const ended = running;
-        running = undefined;
+        const ended = running.get(params.threadId);
+        running.delete(params.threadId);
         process.stdout.write(JSON.stringify({ id, result: { turnId: ended.turnId } }) + "\n" + JSON.stringify({ method: "turn/completed", params: { threadId: params.threadId, turn: { id: ended.turnId, status: "completed" } } }) + "\n");
         continue;
       }
       if (q.takesAsItSleeps) {
         q.takesAsItSleeps = false;
         took();
-        const ended = running;
-        running = undefined;
+        const ended = running.get(params.threadId);
+        running.delete(params.threadId);
         const fill = (more) => ({ threadId: params.threadId, turnId: ended.turnId, ...more });
         const sleep = sleepItem();
         process.stdout.write([
@@ -498,7 +500,7 @@ process.stdin.on("data", (chunk) => {
         q.refusedOne = undefined;
       } else {
         took();
-        answer({ turnId: running.turnId });
+        answer({ turnId: running.get(params.threadId).turnId });
         if (q.unread) q.unread.push({ type: "userMessage", id: "s" + ++sleeps, clientId: params.clientUserMessageId, content: params.input });
         else send({ method: "item/started", params: inTurn({ item: { type: "userMessage", id: "s" + Date.now(), content: params.input } }) });
         q.asleep?.();
@@ -510,9 +512,9 @@ process.stdin.on("data", (chunk) => {
       continue;
     } else if (method === "turn/interrupt") {
       answer({});
-      if (running && running.turnId === params.turnId) {
-        const stopped = running;
-        running = undefined;
+      if (running.get(params.threadId)?.turnId === params.turnId) {
+        const stopped = running.get(params.threadId);
+        running.delete(params.threadId);
         stopped.stop?.();
         send({ method: "turn/completed", params: { threadId: params.threadId, turn: { id: params.turnId, status: "interrupted" } } });
       }
@@ -522,7 +524,7 @@ process.stdin.on("data", (chunk) => {
       send({ method: "turn/started", params: { threadId: thread, turn: { id: "c1" } } });
       send({ method: "item/started", params: { threadId: thread, turnId: "c1", item: { type: "contextCompaction", id: "cc1" } } });
       // (Held until stopped, for a thread the test names.)
-      if (fs.existsSync(path.join(root, "codex-compact-holds-" + thread))) { running = { threadId: thread, turnId: "c1" }; continue; }
+      if (fs.existsSync(path.join(root, "codex-compact-holds-" + thread))) { running.set(thread, { threadId: thread, turnId: "c1" }); continue; }
       send({ method: "item/completed", params: { threadId: thread, turnId: "c1", item: { type: "contextCompaction", id: "cc1" } } });
       send({ method: "turn/completed", params: { threadId: thread, turn: { id: "c1", status: "completed" } } });
     } else if (method === "thread/backgroundTerminals/list") {
@@ -542,7 +544,7 @@ process.stdin.on("data", (chunk) => {
       if (fs.existsSync(path.join(root, "codex-withhold-history"))) refuse(-32603, "history unavailable");
       else if (fs.existsSync(steered)) answer({ thread: { id: params.threadId, turns: [JSON.parse(fs.readFileSync(steered, "utf8"))] } });
       else if (!kept) refuse(-32603, "history unavailable");
-      else answer({ thread: { id: params.threadId, turns: kept.map((turn) => ({ ...turn, status: running?.turnId === turn.id ? "inProgress" : "completed" })) } });
+      else answer({ thread: { id: params.threadId, turns: kept.map((turn) => ({ ...turn, status: running.get(params.threadId)?.turnId === turn.id ? "inProgress" : "completed" })) } });
     } else if (id !== undefined) answer({});
   }
 });

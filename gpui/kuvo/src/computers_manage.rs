@@ -120,7 +120,11 @@ impl ComputersView {
         self._rename_typed = Some(cx.subscribe(&field, |this: &mut ComputersView, _, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Submit(_) => this.save_rename(cx),
             TextFieldEvent::Cancel => this.cancel_rename(cx),
-            TextFieldEvent::Changed => {}
+            TextFieldEvent::Changed => {
+                if let Some((_, field)) = this.renaming.as_ref().filter(|(_, field)| field.read(cx).error().is_some()) {
+                    field.clone().update(cx, |field, cx| field.set_error(None, cx));
+                }
+            }
         }));
         self.focus_rename = true;
         self.problem = None;
@@ -136,8 +140,8 @@ impl ComputersView {
     }
 
     /// Asks the box to name it so (it hands it to the box that writes its record); a refusal is
-    /// shown in its words, the field left as typed.
-    pub(crate) fn save_rename(&mut self, cx: &mut Context<Self>) {
+    /// said under the field in its words, what was typed left to edit.
+    pub fn save_rename(&mut self, cx: &mut Context<Self>) {
         let Some((key, field)) = self.renaming.clone() else { return };
         if self.rename_busy.is_some() {
             return;
@@ -148,7 +152,6 @@ impl ComputersView {
             return self.cancel_rename(cx);
         }
         let client = self.client.clone();
-        let on = self.shown.clone();
         let then = move |this: &mut ComputersView, done: kuvo_box::Result<()>, cx: &mut Context<ComputersView>| {
             this.rename_busy = None;
             match done {
@@ -158,7 +161,11 @@ impl ComputersView {
                     this.read_setup(cx);
                     cx.emit(ComputersEvent::ReadAgain);
                 }
-                Err(error) => this.problem = Some((on, said(&error))),
+                // (Save took the typing with it: back to the name, to change it.)
+                Err(error) => {
+                    field.update(cx, |field, cx| field.set_error(Some(said(&error).into()), cx));
+                    this.focus_rename = true;
+                }
             }
             this.rebuild(cx);
         };

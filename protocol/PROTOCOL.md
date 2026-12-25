@@ -234,7 +234,9 @@ With `models.told`, a computer's models travel apart from its lists, whose `cata
 connection. After that it's repeated only on an activity mail that goes anyway, every ten minutes at
 most: unchanged models never make a mail of their own. A receiver that keeps another list, or none, asks with
 `ask: "copies"` and `missing: ["models"]`, and gets `models`: `{fingerprint, catalog}`. A list that
-changed goes by itself. The same list never goes twice to a computer that has it.
+changed goes by itself. The same list never goes twice to a computer that has it. A computer tells its
+models as far as it knows them: no agent is started to list them. One that never listed its own is in
+the catalog's `listing`, and is told once something there asks it, such as a picker opened for that computer.
 
 With `line.asked`, `setupLists` also carries `asked`: `{asked: [{action, resource, project?, days}],
 unread?}`, what that computer's agents asked the person most in the last eight days, by day
@@ -687,7 +689,10 @@ agent's `settings_read` and `settings_change` of the page `app`.
   where the serving computer has it. A member that can’t open one says so in a `notice`.
   `waiting` says who the chat waits for
   before anything goes on, since when and why (`sending`, `offline`, `queued`, `noReply`, or
-  `limit` with `until`).
+  `limit` with `until`). `line` says what the speaker does (“What a turn is doing”), from its own
+  turn on the serving computer, else from the lists its computer tells anyway: at work, or
+  `look: "you"` where it stands still for the person. Then `whyWords` is empty, and a client shows what that conversation
+  asks (`kuvo/sessions/<id>/asks`) right there, answered on its own computer.
 - **Group chat turns** (`groups.own`). A chat runs on its host box. A member bot whose home is
   another box takes its turn in its own conversation there, and only words travel: the home tells
   that conversation the chat's new lines once per turn id and sends back its answer. A bot busy
@@ -1450,7 +1455,9 @@ and another ask names its own news. Other computers receive the same Activity fa
   until it's sent. With nothing running, that answers it. Otherwise the request stays open (`open`
   in `run/work/told.json`, whose `through` says up to which turn's end all was dealt with: only what
   came after it is news), and the first turn that ends with nothing left running, whoever began
-  it, sends the final report and answers it. What still ran can also end with no turn after it: the
+  it, sends the final report and answers it. A `run_in_background` command counts as running until the
+  turn its end wakes has begun, also across a restart of the box; not while the session's queue is
+  held, and at most 30 minutes. What still ran can also end with no turn after it: the
   final report then goes once the session had time to go on by itself. A report carries the last
   message of each turn since the one before, in order. While an open request's session says more
   with something still running, that waits for the final report; after 30 minutes with no turn it's
@@ -1461,10 +1468,13 @@ and another ask names its own news. Other computers receive the same Activity fa
   the starter hears `[Session paused]` with the reset time if known. The request stays open
   through retries. Continuing after the reset belongs to that request and its finish answers
   it once. A limit without automatic resume or another failure is told once and leaves the request
-  open: the next end with nothing left running finishes it. A stop answers it.
+  open: the next end with nothing left running finishes it. A stop answers it. A stop, a failure
+  and archiving also tell what the session said since its last report, as no turn may follow.
   Kuvo begins no turn for what ended that Claude Code already handed its model: one that
-  ended in a turn under way before Claude Code asked the model again (`status: requesting`). Once a request is answered, turns the session begins by itself (what it left
-  running ending, a timer), the user's own and other agents' messages never wake the starter; the
+  ended in a turn under way before Claude Code asked the model again (`status: requesting`). Once a request is answered, what the session says
+  in later turns is told of too, the same way, where it says something new: those it begins by itself
+  (what it left running ending, a timer) and those of other agents' messages. The user's own turns
+  aren't, nor what the session does by itself after one of them; the
   user's own turn isn't told of as it ends with something still running (it waits for the final
   report, or those 30 minutes), nor when it fails. A `send_message` from the session to its starter isn't
   delivered (the tool says why), and the session is told so in its own instructions
@@ -1478,6 +1488,8 @@ and another ask names its own news. Other computers receive the same Activity fa
   unless you placed it yourself. An ask is steered, so it's read at the next step.
 - **A starter on another computer** gets the same news as a note letter, kept in the outbox until
   its computer has it, and sent on where the starter has moved since.
+- **Late news.** A report that couldn't be sent is dropped a week after its session ended. One sent
+  over an hour after that says how long ago it was, in words fixed as it's first sent.
 - **Homes.** The box remembers where each departed conversation lives now, by the newest word: its
   own moves, peers' `moved`, a letter's `lives`. A conversation the box still has always beats a
   home.
@@ -1821,8 +1833,9 @@ What a client must know that the routes don't say.
   closes once it's sent, and its row's `busyWords` say how it goes. A menu's action may have a
   `heading` over it. `versionWords` is the version slot, not part of the row's line; `standing: {words, icon?}` says beside it how that version stood when a person last checked.
   `every-account` is Accounts across all your computers, each account once. Rows with
-  `value.layout: "everyAccount"` may say `value.where` (the computers without it, or the only one
-  with it) and `value.troubles` (`words`, `detail`, and the row's `action` that puts it right there,
+  `value.layout: "everyAccount"` may say `value.where` (the computers that have it, where one
+  doesn't; `value.whereAll` names them where that's a count), `value.provider` (OpenCode's id of the
+  provider, whose mark the row has; the group's `mark` is its agent's) and `value.troubles` (`words`, `detail`, and the row's `action` that puts it right there,
   or `why` there's none). A row `pageAction` is drawn beside the page's title (`value.main`: it's
   what to do first), a row `said` as a line on the page (`value.busy`: still being asked). The page's
   `needs` is said beside its name while something there needs the person.

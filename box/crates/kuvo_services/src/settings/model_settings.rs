@@ -153,6 +153,16 @@ pub async fn change_model(ctx: &Context, at: &Value, value: &Value) -> Result<()
     Ok(())
 }
 
+/// How hard one of them thinks (`models::level`), for the model it's on.
+pub async fn change_level(ctx: &Context, level: &models::Level, value: &Value) -> Result<(), Refusal> {
+    let config = ctx.ask(Method::GET, "kuvo/config", None).await?;
+    let kept = value.as_str().and_then(|picked| level.kept(&config, picked)).ok_or_else(|| bad("That isn't one of its choices."))?;
+    ctx.ask(Method::PATCH, "kuvo/config", Some(json!({"changes":[
+        {"path":[level.key],"value":kept,"was":config[level.key]},
+    ]}))).await?;
+    Ok(())
+}
+
 /// When sessions nobody used are archived, for every computer: both its parts, or neither.
 pub async fn change_archive(ctx: &Context, value: &Value) -> Result<(), Refusal> {
     let picked = value.as_str().and_then(models::Archive::picked).ok_or_else(|| bad("That isn't one of its choices."))?;

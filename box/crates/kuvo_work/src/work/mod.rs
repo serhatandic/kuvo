@@ -14,7 +14,6 @@ pub mod policy;
 pub mod projects;
 mod read_rule;
 pub mod records;
-pub mod sent;
 pub mod session_asks;
 pub mod settings;
 pub mod starts;
@@ -279,6 +278,7 @@ impl Work {
                 self.0.iter().for_each(tokio::task::JoinHandle::abort);
             }
         }
+        self.background_commands.expect_wakes();
         let added = self.added.lock().expect("added").take();
         let mut watchers: Vec<_> = added.map(|added| watch::Watcher::new(self.clone()).start(added)).into_iter().collect();
         watchers.push(self.stalls.start());

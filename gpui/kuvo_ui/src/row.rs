@@ -858,6 +858,7 @@ pub struct ListRow {
     wrap_title: bool,
     end_under: bool,
     title_extra: Vec<AnyElement>,
+    title_shrinks: Option<AnyElement>,
     description: Option<AnyElement>,
     below: Vec<AnyElement>,
     leads: Option<(AnyElement, Pixels)>,
@@ -898,6 +899,7 @@ impl ListRow {
             wrap_title: false,
             end_under: false,
             title_extra: Vec::new(),
+            title_shrinks: None,
             description: None,
             below: Vec::new(),
             leads: None,
@@ -1006,6 +1008,13 @@ impl ListRow {
     /// Something right after the title (a badge, a status chip).
     pub fn title_extra(mut self, element: impl IntoElement) -> Self {
         self.title_extra.push(element.into_any_element());
+        self
+    }
+
+    /// The same, giving way before the title in a narrow window (a chip of someone's own words,
+    /// [`crate::small::Chip::shrinks`]).
+    pub fn title_extra_shrinks(mut self, element: impl IntoElement) -> Self {
+        self.title_shrinks = Some(element.into_any_element());
         self
     }
 
@@ -1182,6 +1191,8 @@ impl RenderOnce for ListRow {
                             .gap(space::S2)
                             .min_w_0()
                             .child(div().min_w_0().when(!self.wrap_title, |d| d.truncate()).map(|d| if self.mono { d.text_mono(TypeSize::Body) } else { d.text_ui(TypeSize::Body).when(!self.adds, |d| d.medium()) }).text_color(if self.danger { c.danger } else if self.muted { c.text_muted } else { c.text }).child(self.title))
+                            // (Long before the title: it's what the row is known by.)
+                            .children(self.title_shrinks.map(|e| div().flex().flex_shrink(20.).min_w_0().items_center().child(e)))
                             .children(self.title_extra.into_iter().map(|e| div().flex().flex_none().items_center().child(e))),
                     )
                 })

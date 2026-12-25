@@ -79,6 +79,7 @@ const PICK: &str = r#"{"object":{"title":"string","line?":"string","action":"str
 fn settings_rows(answer: &mut Shape, path: &[&str]) -> Result<(), Box<dyn Error>> {
     let mut within = |more: &[&str], name: &'static str, kind: &str| add(answer, &[path, more].concat(), name, kind);
     within(&["*"], "apart", r#""bool""#)?;
+    within(&["*"], "mark", r#""string""#)?;
     let row = ["*", "rows", "*"];
     let mut on_row = |more: &[&str], name: &'static str, kind: &str| within(&[&row[..], more].concat(), name, kind);
     on_row(&["choices", "*"], "mark", r#""string""#)?;
@@ -237,6 +238,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 add(answer, &["sessions", "*"], "subSessions", r#"{"list":"string"}"#)?;
                 // The coding agent it runs on, for its mark: the merged list's too.
                 add(answer, &["sessions", "*"], "agent", r#""string""#)?;
+                // Made to take part in a group chat: it's opened there, not from the lists.
+                add(answer, &["sessions", "*"], "groupChat", r#"{"literal":true}"#)?;
                 // Chats and Pinned in the order they show, cut as a project's list is.
                 add(answer, &[], "chats", CUT_LIST)?;
                 add(answer, &[], "pinned", CUT_LIST)?;
@@ -254,6 +257,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 add(answer, &["sessions", "*", "facts"], "displayTitle", r#""string""#)?;
                 add(answer, &["sessions", "*", "facts"], "subSessions", r#"{"list":"string"}"#)?;
                 add(answer, &["sessions", "*", "facts"], "agent", r#""string""#)?;
+                add(answer, &["sessions", "*", "facts"], "groupChat", r#"{"literal":true}"#)?;
             }
             "GET kuvo/work" => {
                 for rows in ["sessions", "lastSeenSessions"] {
