@@ -13,9 +13,11 @@ pub struct OwnChoices {
 
 impl Own for OwnChoices {
     fn read(&self) -> Map<String, Value> {
-        let shown = self.work.shown();
-        let mut own = Map::from_iter([(OTHER_COMPUTERS.to_owned(), json!(self.approvals.other_computers_allowed()))]);
+        // (What can't be read isn't said.)
+        let shown = self.work.shown().unwrap_or_default();
+        let mut own = Map::new();
         if let Ok(start) = self.approvals.start() {
+            own.insert(OTHER_COMPUTERS.to_owned(), json!(self.approvals.other_computers_allowed()));
             own.insert(START.to_owned(), json!(start.own));
         }
         // (Kuvo keeps only a Mac awake.)

@@ -57,7 +57,7 @@ struct Common {
     /// What each is here where the setup has never had one, so a later change is told from it.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     alone: Map<String, Value>,
-    /// What's being taken from the setup: noted before this computer's files are written, so a value
+    /// What's being taken from the setup: noted before it's written here, so a value
     /// found there after a stop in between is known as the setup's, never as a choice made here.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     taking: Map<String, Value>,
@@ -297,7 +297,7 @@ enum Fate {
 struct Steps {
     /// Changed here: for the setup.
     tell: Map<String, Value>,
-    /// Accepted elsewhere: for this computer's files.
+    /// Accepted elsewhere: to be kept here.
     take: Map<String, Value>,
     /// The same on both sides now.
     agreed: Map<String, Value>,
@@ -309,7 +309,7 @@ struct Steps {
     held: Vec<String>,
 }
 
-/// `own` is what this computer's files say (null: nothing chosen), `accepted` what the setup has.
+/// `own` is what's kept here (null: nothing chosen), `accepted` what the setup has.
 /// A choice that can't be read isn't in `own`, and nothing happens to it.
 fn steps(own: &Map<String, Value>, accepted: &SetupChoices, common: &Common, fate: impl Fn(&Sent) -> Fate) -> Steps {
     let mut steps = Steps::default();
@@ -440,7 +440,7 @@ struct Kept {
 }
 
 impl Kept {
-    /// What this computer's files say now. One that can't be read, or holds what no page offers, is
+    /// What's kept here now. One that can't be read, or holds what no page offers, is
     /// left out. What's pinned in the setup's `accepted` alone is null.
     fn read(&self, accepted: &SetupChoices) -> Map<String, Value> {
         let mut own = Map::new();
@@ -485,7 +485,7 @@ impl Kept {
         own
     }
 
-    /// Writes `taken` over `was` in this computer's files. One changed meanwhile stays: it's a choice
+    /// Writes `taken` over `was` here. One changed meanwhile stays: it's a choice
     /// of its own, seen on the next look.
     fn write(&self, taken: &Map<String, Value>, was: &Map<String, Value>) -> Result<(), String> {
         let named = |names: &'static [(&'static str, &'static str)]| {
@@ -790,12 +790,26 @@ async fn into_one_text(paths: &ConfigPaths, setup: &SetupHandle) -> Result<(), S
     }
 }
 
+/// Waits until this computer can't go back any more to a version that keeps the choices elsewhere.
+/// That one would find what's noted as agreed beside its own old values, and tell those to every
+/// computer as chosen there.
+async fn update_kept(home: &Path) {
+    loop {
+        let home = home.to_owned();
+        if off(move || settings_store::settle(&home)).await.unwrap_or_default() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+}
+
 /// Until the setup's owner is gone.
 pub async fn follow(paths: ConfigPaths, own: Arc<dyn Own>, mut setup: SetupHandle) {
+    update_kept(&paths.home).await;
     let mut kept = Kept { paths, own, key: String::new() };
     let mut files = FileSet::new(WatchHub::default());
     files.set_files(kept.files());
-    let mut chosen = settings_store::changes();
+    let mut chosen = settings_store::changes(settings_store::AREAS);
     let (mut said, mut first) = (None, true);
     let mut unmoved = None;
     loop {

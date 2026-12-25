@@ -263,10 +263,11 @@ nothing is taken for chosen or allowed, and a change is refused.
 Versions before 0.8.0 kept each area in files (`box/{new-sessions,approval,work,pins,agents-update-themselves}.json`,
 `agents/early-versions.json`). The first start brings them all in with one transaction, or, where the
 database can't be made, fails and the update goes back. The files stay as they were for that. The area
-`brought` has a digest of what each area's files said; until a version with the database started once
-outside an update's trial (`settled`), an area whose files changed since is brought in again, as this
-computer went back and something was chosen there. During such a trial a change to `approval` is
-refused with why: the version it can go back to wouldn't know of it.
+`brought` has a digest of what each area's files said; while an update is on trial, an area whose files changed since is brought in again, as this computer
+went back and something was chosen there. During such a trial a change to `approval` is refused with
+why: the version it can go back to wouldn't know of it. Nothing is exchanged with the setup's choices
+either: that version would find what's noted as agreed in `box/setup-choices.json` beside its own old
+values, and tell those as new. Once the update is kept (`settled`), the files never count again.
 
 ## Notes and offline edits
 

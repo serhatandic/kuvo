@@ -24,7 +24,7 @@ struct Area {
     files: &'static [(&'static str, fn(&[u8]) -> io::Result<Fields>)],
 }
 
-const AREAS: &[Area] = &[
+const FILES: &[Area] = &[
     Area { name: NEW_SESSIONS, files: &[("box/new-sessions.json", |bytes| new_sessions::checked(object(bytes)?))] },
     Area { name: APPROVAL, files: &[("box/approval.json", |bytes| new_sessions::checked_approvals(object(bytes)?))] },
     Area { name: WORK, files: &[("box/work.json", object)] },
@@ -43,7 +43,7 @@ fn object(bytes: &[u8]) -> io::Result<Fields> {
 }
 
 fn area(name: &str) -> Option<&'static Area> {
-    AREAS.iter().find(|area| area.name == name)
+    FILES.iter().find(|area| area.name == name)
 }
 
 /// What a home's files say of an area, and what tells that from anything else they could say.
@@ -102,13 +102,17 @@ pub(super) fn bring(db: &Connection, home: &Path, name: &str) -> Result<(), sqli
     Ok(())
 }
 
-/// Brings every area in whose files were written since they last were: this computer went back to
-/// an earlier version, and what was chosen there counts.
+/// Brings every area in that wasn't yet. While this version is tried, also one whose files were
+/// written since: this computer went back to an earlier one, and what was chosen there counts.
 pub(super) fn bring_all(db: &Connection, home: &Path) -> Result<(), sqlite::Error> {
     if settled(db)? {
         return Ok(());
     }
-    for area in AREAS {
+    let on_trial = crate::kuvo_updates::on_trial(home);
+    for area in FILES {
+        if !on_trial && !waits(db, area.name)? {
+            continue;
+        }
         match said(home, area) {
             Ok((_, files)) if mark(db, area.name)? == Some(files.clone()) => {}
             said => {
@@ -120,7 +124,11 @@ pub(super) fn bring_all(db: &Connection, home: &Path) -> Result<(), sqlite::Erro
             }
         }
     }
-    if !crate::kuvo_updates::on_trial(home) {
+    settle(db, home)
+}
+
+pub(super) fn settle(db: &Connection, home: &Path) -> Result<(), sqlite::Error> {
+    if !crate::kuvo_updates::on_trial(home) && !settled(db)? {
         note(db, SETTLED, &json!(true))?;
     }
     Ok(())

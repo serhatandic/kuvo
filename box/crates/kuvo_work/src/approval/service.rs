@@ -358,7 +358,7 @@ impl ApprovalService {
             let mut settings_made: Option<String> = None;
             let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
             files.set_files(vec![service.approvals.home.join(kuvo_store::settings::FILE)]);
-            let mut chosen = kuvo_store::settings_store::changes();
+            let mut chosen = kuvo_store::settings_store::changes(&[kuvo_store::settings_store::APPROVAL]);
             loop {
                 let mut retry = false;
                 // Adopt after a short, one-shot grace once an engine or settings event arrives.

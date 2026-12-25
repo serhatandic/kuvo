@@ -5,7 +5,7 @@
 //! chosen, and a change to it is refused.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex, PoisonError, Weak},
@@ -34,6 +34,7 @@ pub const WORK: &str = "work";
 pub const PINS: &str = "pins";
 /// How the coding agents get new versions.
 pub const AGENT_UPDATES: &str = "agent-updates";
+pub const AREAS: &[&str] = &[NEW_SESSIONS, APPROVAL, WORK, PINS, AGENT_UPDATES];
 
 const STEPS: &[fn(&Connection) -> rusqlite::Result<()>] = &[|db| {
     db.execute_batch(
@@ -51,11 +52,36 @@ pub struct Settings {
 }
 
 static OPEN: LazyLock<Mutex<HashMap<PathBuf, Weak<Settings>>>> = LazyLock::new(Default::default);
-static CHANGED: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::channel(0).0);
+/// How often this program changed each area.
+static CHANGED: LazyLock<watch::Sender<BTreeMap<String, u64>>> = LazyLock::new(|| watch::channel(BTreeMap::new()).0);
 
-/// Tells of each change this program saves.
-pub fn changes() -> watch::Receiver<u64> {
-    CHANGED.subscribe()
+/// Tells of each change this program saves in `areas`.
+pub fn changes(areas: &'static [&'static str]) -> Changes {
+    let told = CHANGED.subscribe();
+    let seen = Changes::count(&told, areas);
+    Changes { areas, told, seen }
+}
+
+pub struct Changes {
+    areas: &'static [&'static str],
+    told: watch::Receiver<BTreeMap<String, u64>>,
+    seen: u64,
+}
+
+impl Changes {
+    fn count(told: &watch::Receiver<BTreeMap<String, u64>>, areas: &[&str]) -> u64 {
+        let counts = told.borrow();
+        areas.iter().filter_map(|area| counts.get(*area)).sum()
+    }
+
+    pub async fn changed(&mut self) {
+        while self.told.changed().await.is_ok() {
+            let now = Self::count(&self.told, self.areas);
+            if std::mem::replace(&mut self.seen, now) != now {
+                return;
+            }
+        }
+    }
 }
 
 /// An area as it's kept. (Reading never makes the file: a program that outlives Kuvo here leaves nothing.)
@@ -89,23 +115,34 @@ pub fn change<T>(home: &Path, area: &str, change: impl FnOnce(&mut Map<String, V
         Ok((made, now != before))
     })?;
     if changed {
-        CHANGED.send_modify(|count| *count += 1);
+        CHANGED.send_modify(|counts| *counts.entry(area.to_owned()).or_default() += 1);
     }
     Ok(made)
 }
 
 /// The file to put right where an area can't be read.
 pub fn unread(home: &Path, area: &str) -> PathBuf {
-    match Settings::of(home).with(|db| earlier_files::waits(db, area)) {
-        Ok(true) => earlier_files::unread(home, area),
-        _ => home.join(FILE),
+    let file = home.join(FILE);
+    match !file.exists() || Settings::of(home).with(|db| earlier_files::waits(db, area)).unwrap_or(false) {
+        true => earlier_files::unread(home, area),
+        false => file,
     }
 }
 
 /// Whether what's chosen now is lost if this computer goes back to the version it had: that one
 /// doesn't read this file.
 pub fn can_be_lost(home: &Path) -> bool {
-    crate::kuvo_updates::on_trial(home) && !Settings::of(home).with(|db| earlier_files::settled(db)).unwrap_or_default()
+    crate::kuvo_updates::on_trial(home) && !(home.join(FILE).exists() && Settings::of(home).with(|db| earlier_files::settled(db)).unwrap_or_default())
+}
+
+/// Whether nothing here can be lost any more by going back. From then on an earlier version's files don't count.
+pub fn settle(home: &Path) -> bool {
+    if !crate::kuvo_updates::on_trial(home)
+        && let Err(error) = Settings::of(home).with(|db| earlier_files::settle(db, home))
+    {
+        eprintln!("Kuvo could not note that its update was kept: {error}");
+    }
+    !can_be_lost(home)
 }
 
 fn rows(db: &Connection, area: &str) -> Result<Map<String, Value>, sqlite::Error> {
@@ -227,12 +264,42 @@ mod tests {
     }
 
     fn all(home: &Path) -> Value {
-        json!([NEW_SESSIONS, APPROVAL, WORK, PINS, AGENT_UPDATES].map(|area| read(home, area).unwrap()))
+        json!(AREAS.iter().map(|area| read(home, area).unwrap()).collect::<Vec<_>>())
     }
 
     fn files(home: &Path) -> Vec<(PathBuf, Vec<u8>)> {
         ["box", "agents"].iter().flat_map(|folder| std::fs::read_dir(home.join(folder)).unwrap()).map(|entry| entry.unwrap().path())
             .filter(|file| file.extension().is_some_and(|kind| kind == "json")).map(|file| (file.clone(), std::fs::read(file).unwrap())).collect()
+    }
+
+    /// Whether `future` is done at once.
+    fn done_at_once(future: impl Future<Output = ()>) -> bool {
+        std::pin::pin!(future).poll(&mut std::task::Context::from_waker(std::task::Waker::noop())).is_ready()
+    }
+
+    #[test]
+    fn once_an_update_is_kept_the_files_from_before_never_count_again() {
+        for (damaged, noted) in [(None, false), (Some("{"), false), (Some(r#"{"fullAccess":true}"#), false), (None, true)] {
+            let home = earlier();
+            put(home.path(), "run/previous", "versions/older/bin");
+            Settings::of(home.path()).start().unwrap();
+            assert!(!settle(home.path()), "it can still go back");
+            std::fs::remove_file(home.path().join("run/previous")).unwrap();
+            // (It can stop before that's noted.)
+            assert!(!noted || settle(home.path()));
+            change_approvals(home.path(), |kept| kept.insert("fullAccess".into(), json!(false))).unwrap();
+            let before = all(home.path());
+            for file in ["box/approval.json", "box/pins.json", "agents/early-versions.json"] {
+                match damaged {
+                    Some(text) => put(home.path(), file, text),
+                    None => std::fs::remove_file(home.path().join(file)).unwrap(),
+                }
+            }
+            for _ in 0..2 {
+                Settings::of(home.path()).start().unwrap();
+                assert_eq!(all(home.path()), before, "{damaged:?} {noted}");
+            }
+        }
     }
 
     #[test]
@@ -346,13 +413,16 @@ mod tests {
     #[test]
     fn a_change_is_whole_or_not_at_all_and_told_once_its_kept() {
         let home = tempfile::tempdir().unwrap();
-        let mut told = changes();
-        let refused = change(home.path(), WORK, |kept| -> io::Result<()> { kept.insert("keepsAwake".into(), json!(false)); Err(io::Error::other("no")) });
+        // (Areas of its own: other tests here change the others meanwhile.)
+        const HERE: &str = "told-here";
+        let (mut told, mut others) = (changes(&[HERE]), changes(&["told-there"]));
+        let heard = |changes: &mut Changes| done_at_once(changes.changed());
+        let refused = change(home.path(), HERE, |kept| -> io::Result<()> { kept.insert("keepsAwake".into(), json!(false)); Err(io::Error::other("no")) });
         assert_eq!(refused.unwrap_err().to_string(), "no");
-        assert_eq!(read(home.path(), WORK).unwrap(), Map::new());
-        told.mark_unchanged();
-        set(home.path(), WORK, "keepsAwake", json!(false));
-        assert!(told.has_changed().unwrap());
+        assert_eq!(read(home.path(), HERE).unwrap(), Map::new());
+        assert!(!heard(&mut told));
+        set(home.path(), HERE, "keepsAwake", json!(false));
+        assert!(heard(&mut told) && !heard(&mut told) && !heard(&mut others));
         // From two programs at once, each on a connection of its own, both stay.
         Settings::of(home.path()).start().unwrap();
         std::thread::scope(|threads| {

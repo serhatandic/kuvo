@@ -3,7 +3,7 @@
 //! with this computer's Settings › Permissions, so a Don't Allow there holds in every one.
 //!
 //! Auto needs the sandbox; this box runs none yet, so a conversation set to Auto asks first, and
-//! says why. Full Access is had once you confirmed it here .
+//! says why. Full Access is had once you confirmed it here.
 
 use std::path::{Path, PathBuf};
 

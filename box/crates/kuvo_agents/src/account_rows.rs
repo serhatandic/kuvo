@@ -380,7 +380,7 @@ impl AccountRows {
         let rows = Arc::downgrade(&self.0);
         tokio::spawn(async move {
             // (How they're updated: chosen anew, it counts at once.)
-            let mut choice = kuvo_store::settings_store::changes();
+            let mut choice = kuvo_store::settings_store::changes(&[kuvo_store::settings_store::AGENT_UPDATES]);
             let mut chosen;
             {
                 let Some(inner) = rows.upgrade() else { return };

@@ -5,8 +5,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, readJSON, until } from "./adapter.mjs";
+import { setTimeout as delay } from "node:timers/promises";
+import { boxBinary, readJSON, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { chosen } from "./settings-store.mjs";
 
 const app = { "x-kuvo-from": "app" };
 const slow = 60000;
@@ -265,4 +267,26 @@ test("a choice made while the main computer is on an earlier Kuvo counts here, a
   await main.stop();
   const updated = a.connect(await a.start(boxBinary()).ready());
   await has(updated, "new-sessions", "branch-prefix", "lab/", "The updated main computer never had it.");
+});
+
+test("a computer whose update can still be taken back exchanges no choices until it's kept", { timeout: 240000 }, async t => {
+  const { computer, leases } = await bench(t);
+  const [a, b] = [await computer("Studio"), await computer("Lab")];
+  const studio = a.connect(await a.start().ready());
+  // Lab as a beta left it, trying its update.
+  const old = "true", kept = name => path.join(b.home, name);
+  write(kept("box/agents-update-themselves.json"), old);
+  write(kept("run/previous"), "versions/older/bin");
+  const lab = await joins(leases, studio, b);
+  await choose(studio, "updates", "agent-versions", "early");
+  await choose(studio, "instructions", "instructions", "Said after it.");
+  await has(lab.ask, "instructions", "instructions", "Said after it.", "Lab never had what Studio said last.");
+  await delay(3000);
+  // Going back now, the beta would find nothing agreed on that it doesn't have itself.
+  assert.equal(fs.existsSync(kept("box/setup-choices.json")), false);
+  assert.equal(chosen(b.home, "agent-updates").themselves, true);
+  fs.rmSync(kept("run/previous"));
+  await has(lab.ask, "updates", "agent-versions", "early", "The setup's choice never came once the update was kept.");
+  assert.equal(fs.readFileSync(kept("box/agents-update-themselves.json"), "utf8"), old);
+  assert.equal((await rowOf(studio, "updates", "agent-versions")).value, "early");
 });

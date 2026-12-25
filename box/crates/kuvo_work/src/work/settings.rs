@@ -5,6 +5,7 @@
 
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
+    io,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -42,6 +43,10 @@ fn is_on(kept: &Map<String, Value>, name: &str) -> bool {
     kept.get(name) != Some(&Value::Bool(false))
 }
 
+fn unread(_: io::Error) -> (u16, String) {
+    (500, "Where new projects go and whether agents keep this computer awake can’t be read here, so Kuvo leaves it alone.".into())
+}
+
 impl WorkSettings {
     pub fn new(home: &Path, account: &Path, is_mac: bool) -> Self {
         Self {
@@ -53,8 +58,9 @@ impl WorkSettings {
         }
     }
 
-    fn kept(&self) -> Map<String, Value> {
-        settings_store::read(&self.home, WORK).unwrap_or_default()
+    /// (One that can't be read is never taken for nothing chosen.)
+    fn kept(&self) -> io::Result<Map<String, Value>> {
+        settings_store::read(&self.home, WORK).inspect_err(|error| eprintln!("Kuvo could not read this computer's work settings: {error}"))
     }
 
     /// Whether this computer is a Mac.
@@ -76,9 +82,10 @@ impl WorkSettings {
         }
     }
 
-    /// The folder new projects go in here, or none until you pick one (or once it's gone).
+    /// The folder new projects go in here, or none until you pick one (or once it's gone, or
+    /// can't be read: a pick is refused then).
     pub fn projects_folder(&self) -> Option<PathBuf> {
-        folder_in(&self.kept())
+        folder_in(&self.kept().ok()?)
     }
 
     /// The folder to offer when none is picked, if there's one.
@@ -96,7 +103,7 @@ impl WorkSettings {
 
     pub(super) fn follow_paths(&self) -> Vec<PathBuf> {
         let mut paths = Vec::new();
-        if let Some(path) = self.kept().get("projectsFolder").and_then(Value::as_str).map(PathBuf::from)
+        if let Some(path) = self.kept().unwrap_or_default().get("projectsFolder").and_then(Value::as_str).map(PathBuf::from)
             && path.is_absolute() { paths.push(path); }
         paths.extend(["Developer", "Projects", "projects", "dev", "code"].map(|name| self.account.join(name)));
         paths
@@ -128,16 +135,6 @@ impl WorkSettings {
         Ok(folder)
     }
 
-    /// Keep This Mac Awake, as this box keeps it: on unless you turned it off.
-    pub fn keeps_awake(&self) -> bool {
-        is_on(&self.kept(), "keepsAwake")
-    }
-
-    /// Whether it stays awake for agents on battery too (a laptop's): on unless you turned it off.
-    pub fn awake_on_battery(&self) -> bool {
-        is_on(&self.kept(), "awakeOnBattery")
-    }
-
     /// One change at a time, from any of this box's processes; `was`, only while the fields named
     /// are still as they were read.
     fn write(
@@ -145,10 +142,15 @@ impl WorkSettings {
         change: Map<String, Value>,
         was: Option<&Map<String, Value>>,
     ) -> Result<(), (u16, String)> {
+        // (Whether that folder is there is asked before, as nothing else is read meanwhile: it can
+        // be on a disk that doesn't answer.)
+        let shown = was.map(|_| self.kept()).transpose().map_err(unread)?.unwrap_or_default();
+        let folder = json!(folder_in(&shown).map(|folder| folder.display().to_string()));
         let changed = settings_store::change(&self.home, WORK, |kept| {
             if let Some(was) = was {
                 let now = |key: &str| match key {
-                    "projectsFolder" => json!(folder_in(kept).map(|folder| folder.display().to_string())),
+                    "projectsFolder" if kept.get(key) != shown.get(key) => json!("changed meanwhile"),
+                    "projectsFolder" => folder.clone(),
                     key => json!(is_on(kept, key)),
                 };
                 if change.keys().any(|key| was.get(key) != Some(&now(key))) {
@@ -165,9 +167,11 @@ impl WorkSettings {
         }
     }
 
-    /// The settings as clients read them.
-    pub fn shown(&self) -> Value {
-        let folder = self.projects_folder();
+    /// The settings as clients read them: Keep This Mac Awake is on unless you turned it off, and
+    /// so is staying awake on battery too (a laptop's).
+    pub fn shown(&self) -> Result<Value, (u16, String)> {
+        let kept = self.kept().map_err(unread)?;
+        let folder = folder_in(&kept);
         let mut shown =
             json!({ "projectsFolder": folder.as_ref().map(|folder| folder.display().to_string()) });
         if folder.is_none()
@@ -176,14 +180,14 @@ impl WorkSettings {
             shown["suggested"] = json!(suggested.display().to_string());
         }
         if self.keeps_mac_awake {
-            shown["keepsAwake"] = json!(self.keeps_awake());
+            shown["keepsAwake"] = json!(is_on(&kept, "keepsAwake"));
             shown["awakeNow"] = json!(self.awake_now());
             // (Said only for a Mac with a battery.)
             if power::source().is_some_and(|source| source.battery) {
-                shown["awakeOnBattery"] = json!(self.awake_on_battery());
+                shown["awakeOnBattery"] = json!(is_on(&kept, "awakeOnBattery"));
             }
         }
-        shown
+        Ok(shown)
     }
 
     /// `PATCH kuvo/work/settings`: both checked before either is kept.
@@ -232,7 +236,7 @@ impl WorkSettings {
             Some(Value::Object(was)) => self.write(change, Some(was))?,
             Some(_) => return Err((400, "Send was as the fields you read.".into())),
         }
-        Ok(self.shown())
+        self.shown()
     }
 
     /// Whether the Mac is held awake for agents' work now, by whichever process holds it.
@@ -263,7 +267,7 @@ impl WorkSettings {
         Some(tokio::spawn(async move {
             let mut held: Option<tokio::process::Child> = None;
             let mut noted = String::new();
-            let mut chosen = settings_store::changes();
+            let mut chosen = settings_store::changes(&[WORK]);
             loop {
                 if let Some(child) = held.as_mut()
                     && child.try_wait().ok().flatten().is_some()
@@ -272,9 +276,11 @@ impl WorkSettings {
                 }
                 let working = !sessions.activity().is_empty();
                 // (On battery, only where it's to stay awake on battery too: looked at again each minute.)
-                let plugged_only = working && settings.keeps_awake() && !settings.awake_on_battery();
+                // (Not read, it stays as it is.)
+                let (keeps, battery_too) = settings.kept().map_or((held.is_some(), true), |kept| (is_on(&kept, "keepsAwake"), is_on(&kept, "awakeOnBattery")));
+                let plugged_only = working && keeps && !battery_too;
                 let on_battery = if plugged_only { power::source().map(|source| source.on_battery) } else { None };
-                let wanted = awake_wanted(settings.keeps_awake(), working, settings.awake_on_battery(), on_battery);
+                let wanted = awake_wanted(keeps, working, battery_too, on_battery);
                 if wanted && held.is_none() {
                     held = tokio::process::Command::new("/usr/bin/caffeinate")
                         .args(["-i", "-w", &std::process::id().to_string()])

@@ -1379,6 +1379,8 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         conflict: Conflict::Fields,
         backup: Backup::Storage(&[
             Location {
+                // (Its pins are among the setup's choices: an old copy would send old places.)
+                restore: Some(Restore::MachineLocal),
                 snapshot: Snapshot::Sqlite,
                 ..Location::bytes("home/box/settings.db")
             },
