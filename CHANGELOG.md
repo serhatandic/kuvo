@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Kuvo clears its old copies of your OpenCode conversations once it has checked, message by message, that they’re all in OpenCode’s own database. It can hand back more than a gigabyte. Your own OpenCode isn’t touched.
+- Conversations from before Kuvo’s faster way of saving them move over by themselves, quietly and a few at a time, and their old copies go once every message is checked. On a computer with many of them that frees hundreds of megabytes, and an old conversation opens at once.
 - The temporary files your coding agents leave in Kuvo's folder go once nothing in them has changed for two weeks. What a running agent uses, a session works in, or holds a Git repository stays.
 - Insights moves to its smaller file also on a computer that's never quiet, such as one at work all day or in touch with another. It can hand back hundreds of megabytes, and no usage is lost.
 - While you set Kuvo up, installs and sign-ins go on when you look at another step, continue or restart the app. An agent being installed says so everywhere, also in Settings, and only its **Cancel** stops it.

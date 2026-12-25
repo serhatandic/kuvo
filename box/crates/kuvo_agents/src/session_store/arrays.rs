@@ -3,9 +3,14 @@
 //! found there as it was. One that differs (the conversation was undone or edited since) stays.
 //! Goes when no supported upgrade, restore or move brings an array.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::*;
+use kuvo_os::timer_fires::{self, Timer};
+use kuvo_store::kuvo_updates::on_trial;
+
+/// After the box starts, and again while an update is on trial or the battery is spared.
+const FIRST: Duration = Duration::from_secs(2 * 60);
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Settled {
@@ -18,12 +23,78 @@ pub(super) enum Settled {
     Differs(usize),
 }
 
-#[cfg(test)]
 impl SessionStore {
+    /// Settles the arrays there are, one conversation at a time. It rests twenty times as long as
+    /// each took, so it never keeps a disk or a processor busy; what's left is what's still there.
+    pub async fn settle_arrays(self) {
+        // (Until the update is confirmed, the release before may need them.)
+        self.settle_arrays_unless(|home| on_trial(home) || kuvo_os::power::sparing_battery()).await;
+    }
+
+    async fn settle_arrays_unless(self, not_now: impl Fn(&Path) -> bool) {
+        let Some(home) = self.home() else { return };
+        timer_fires::sleep(Timer::TranscriptArraysRest, FIRST).await;
+        let root = self.root.clone();
+        let listed = tokio::task::spawn_blocking(move || with_arrays(&root)).await.map_err(io::Error::other).flatten();
+        let ids = match listed {
+            Ok(ids) => ids,
+            Err(error) => return eprintln!("Kuvo couldn't look for older transcripts: {error}"),
+        };
+        for id in ids {
+            loop {
+                while not_now(&home) {
+                    timer_fires::sleep(Timer::TranscriptArraysRest, FIRST).await;
+                }
+                let began = Instant::now();
+                let settled = self.settle_array(&id).await;
+                match &settled {
+                    Ok(Some(Settled::Differs(count))) => eprintln!("The older transcript of {id} stays: {count} of its messages differ."),
+                    Ok(_) => {}
+                    Err(error) => {
+                        eprintln!("Kuvo couldn't take in the older transcript of {id}: {error}");
+                        if disk_full(error) {
+                            return;
+                        }
+                    }
+                }
+                let rest = (began.elapsed() * 20).clamp(Duration::from_millis(250), Duration::from_secs(60));
+                timer_fires::sleep(Timer::TranscriptArraysRest, rest).await;
+                if !matches!(settled, Ok(Some(Settled::TakenIn))) {
+                    break;
+                }
+            }
+        }
+    }
+
     pub(super) async fn settle_array(&self, id: &str) -> io::Result<Option<Settled>> {
         let (session, attachments) = (id.to_owned(), self.attachments());
         self.mutate_existing_with(id, move |folder| settle(folder, &session, attachments.as_deref())).await.map(Option::flatten)
     }
+}
+
+fn with_arrays(root: &Path) -> io::Result<Vec<String>> {
+    let entries = match fs::read_dir(root) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut ids = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if let Some(id) = entry.file_name().to_str().filter(|id| valid_id(id))
+            && entry.path().join("messages.json").is_file()
+        {
+            ids.push(id.to_owned());
+        }
+    }
+    Ok(ids)
+}
+
+fn disk_full(error: &io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded | ErrorKind::ReadOnlyFilesystem)
+        || error
+            .get_ref()
+            .and_then(|error| error.downcast_ref::<rusqlite::Error>())
+            .is_some_and(|error| error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull))
 }
 
 /// Takes the array in `folder`, whose lock is held, into its database where there's none yet.
@@ -212,5 +283,24 @@ mod tests {
         fs::write(&edit, "{}").unwrap();
         assert_eq!(computer.store.settle_array(ID).await.unwrap_err().kind(), ErrorKind::WouldBlock);
         assert!(computer.array().exists());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_arrays_go_after_the_updates_trial_and_one_that_stays_doesnt_hold_up_the_rest() {
+        let computer = computer(&rows()).await;
+        let broken = computer.store.root.join("ses_broken");
+        fs::create_dir(&broken).unwrap();
+        fs::write(broken.join("session.json"), json!({"id": "ses_broken"}).to_string()).unwrap();
+        fs::write(broken.join("messages.json"), "[{").unwrap();
+        let trial = computer.home.path().join("run/previous");
+        fs::create_dir_all(trial.parent().unwrap()).unwrap();
+        fs::write(&trial, "versions/before/bin").unwrap();
+        let pass = tokio::spawn(computer.store.clone().settle_arrays_unless(on_trial));
+        tokio::time::sleep(FIRST * 10).await;
+        assert!(computer.array().exists());
+        fs::remove_file(&trial).unwrap();
+        pass.await.unwrap();
+        assert!(!computer.array().exists());
+        assert!(broken.join("messages.json").exists());
     }
 }
