@@ -503,7 +503,7 @@ impl Work {
         cancel: &CancellationToken,
     ) -> Result<Said, String> {
         if kuvo_store::own_tools::GROUP_CHAT_TOOLS.contains(&name) {
-            return Ok(self.group_chat_tool(name, args, session).await);
+            return Ok(self.group_chat_tool(name, args, session, cancel).await);
         }
         if name == "plan_limits" && !usage::asked(args) {
             let Some(limits) = self.limits.clone() else {
