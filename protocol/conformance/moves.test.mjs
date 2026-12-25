@@ -3820,7 +3820,7 @@ test("a letter waits until the recipient is told of its fresh sender", {
     const mail = JSON.parse(payload);
     if (mail.agents || mail.agentsDelta) {
       announcements.push(mail);
-      for (const agent of announcedBy(announcements).at(-1).list) sentBefore.get(agent.session)?.push("sender");
+      for (const agent of announcedBy(announcements).at(-1).list ?? []) sentBefore.get(agent.session)?.push("sender");
     }
     if (mail.letter) {
       sent.add(mail.letter.id);
@@ -4024,7 +4024,7 @@ test("a letter survives a failed lookup and a restart after agent acceptance", {
     const mail = unpack(packet, member, 1);
     if (mail?.agents || mail?.agentsDelta) {
       announcements.push(mail);
-      if (announcedBy(announcements).at(-1).list.some(agent => agent.session === recipient)) announced = true;
+      if (announcedBy(announcements).at(-1).list?.some(agent => agent.session === recipient)) announced = true;
     }
     const receipt = mail?.delivered;
     if (receipt?.id === id) {
