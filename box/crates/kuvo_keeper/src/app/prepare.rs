@@ -258,8 +258,13 @@ async fn download(place: &Arc<Place>, target: &Arc<Target>, kept: u64) -> Result
 async fn from_second(url: &str, place: &Place, pack: &AppPack) -> Result<Part, Problem> {
     let [_, path] = parts(&place.downloads(), pack);
     let mut part = Part::open(path, pack)?;
-    if part.have < pack.size {
-        go_on_from(url, Some(place.fetcher.second_answers()), place, pack, &mut part).await.map_err(|missed| missed.problem)?;
+    if part.have < pack.size
+        && let Err(missed) = go_on_from(url, Some(place.fetcher.second_answers()), place, pack, &mut part).await
+    {
+        if let Some(failed) = &missed.failed {
+            place.fetcher.gives_up(failed);
+        }
+        return Err(missed.problem);
     }
     part.whole(pack).await
 }

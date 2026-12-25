@@ -99,7 +99,7 @@ impl Fetcher {
         self.connections.best().await
     }
 
-    /// The first address is given up on for now, as it `failed` so.
+    /// An address is given up on for now, as it `failed` so.
     pub(crate) fn gives_up(&self, failed: &reqwest::Error) {
         if failed.is_connect() {
             self.connections.read_again();
@@ -145,6 +145,7 @@ impl Fetcher {
                     Ok(()) if right(output) => return Ok(()),
                     // (This computer's own trouble, like a full disk.)
                     Err(failure @ Failure::Local(_)) => return Err(failure.into_io()),
+                    Err(Failure::Request(failed)) => self.gives_up(&failed),
                     _ => {}
                 }
             }
@@ -653,6 +654,18 @@ mod tests {
             assert_eq!(fetcher.bytes(&feed, 100, LIMIT, |_| true).await.unwrap(), b"right");
         }
         assert_eq!(READS.load(Ordering::SeqCst), 3, "not again while they do");
+    }
+
+    /// So does one that only the second address needs, though the first has the last word.
+    #[tokio::test]
+    async fn a_certificate_the_second_address_needs_counts_from_the_next_check_on_too() {
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        let feed = companys_feed().await;
+        let (first, _) = stand_in(Answers::Files(Vec::new()));
+        let connections = Connections::new(QUICK, || if READS.fetch_add(1, Ordering::SeqCst) == 0 { Vec::new() } else { vec![companys()] });
+        let fetcher = connecting(Some((first.clone(), feed.strip_suffix(&format!("/{FEED}")).unwrap().into())), connections);
+        assert!(asks(&fetcher, &first, LIMIT).await.is_err());
+        assert_eq!(asks(&fetcher, &first, LIMIT).await.unwrap(), b"right");
     }
 
     /// A system that takes long to say its certificates holds the first download up a moment, no other,

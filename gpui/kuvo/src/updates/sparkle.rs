@@ -351,6 +351,7 @@ impl Drop for Sparkle {
 
 #[cfg(test)]
 mod tests {
+    use objc2::AnyThread;
     use objc2_foundation::NSDictionary;
 
     use super::*;
