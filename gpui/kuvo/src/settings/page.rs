@@ -1564,11 +1564,12 @@ fn computer_head(head: super::Head, computer: Option<String>, said: Option<(gpui
             div()
                 .debug_selector(|| "rename-editor".into())
                 .flex()
-                .items_center()
+                // (Beside the field, also with what's wrong with the name under it.)
+                .items_start()
                 .gap(space::S2)
                 .child(div().w(px(280.)).child(field))
-                .child(div().debug_selector(|| "rename-save".into()).child(Button::new("rename-save", "Save").primary().size(ButtonSize::Small).loading(busy).disabled(busy).on_click(move |_, _, cx| save.update(cx, |page, cx| page.save_rename(cx)))))
-                .child(div().debug_selector(|| "rename-cancel".into()).child(Button::new("rename-cancel", "Cancel").size(ButtonSize::Small).disabled(busy).on_click(move |_, _, cx| cancel.update(cx, |page, cx| page.cancel_rename(cx)))))
+                .child(div().h(ButtonSize::Medium.height()).flex().items_center().debug_selector(|| "rename-save".into()).child(Button::new("rename-save", "Save").primary().size(ButtonSize::Small).loading(busy).disabled(busy).on_click(move |_, _, cx| save.update(cx, |page, cx| page.save_rename(cx)))))
+                .child(div().h(ButtonSize::Medium.height()).flex().items_center().debug_selector(|| "rename-cancel".into()).child(Button::new("rename-cancel", "Cancel").size(ButtonSize::Small).disabled(busy).on_click(move |_, _, cx| cancel.update(cx, |page, cx| page.cancel_rename(cx)))))
                 .into_any_element()
         }
         _ => div().debug_selector(|| "computer-head-name".into()).min_w_0().truncate().text_ui(TypeSize::Title).medium().text_color(c.text).child(name).into_any_element(),

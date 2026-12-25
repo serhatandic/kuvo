@@ -104,6 +104,7 @@ impl Owner {
             addresses.push(entry);
         }
         crate::ssh::keep_ssh_host(&self.files, &destination, peer)?;
+        let name = crate::names::of(&crate::names::chosen(&self.link), peer);
         let mut next = self.link.clone();
         next.put(
             self.own()?,
@@ -115,7 +116,7 @@ impl Owner {
         self.files.write("machines.json", &addresses)?;
         self.commit(next).await?;
         self.publish(false).await?;
-        Ok(Response::ok(json!({})))
+        Ok(Response::ok(json!({"name": name})))
     }
 
     pub(super) fn keep_ssh_alias(
@@ -269,6 +270,28 @@ impl Owner {
         ))
     }
 
+    /// Doubles from before the main computer kept names apart are numbered once; with none there's
+    /// nothing to save or send.
+    pub(super) async fn number_doubles(&mut self) -> Result<(), Error> {
+        if !self.link.setup().is_ok_and(|setup| setup.role == Role::Primary) || self.can_write().is_err() {
+            return Ok(());
+        }
+        let own = self.own()?.public.clone();
+        let mut roster = self.roster()?;
+        let mut names = crate::names::chosen(&self.link);
+        let before = names.len();
+        if !crate::names::number_doubles(&mut roster, &mut names, &own, None) {
+            return Ok(());
+        }
+        let mut next = self.link.clone();
+        if names.len() != before {
+            next.put(self.own()?, SharedKind::SetupNames, Value::Object(names), None, None)?;
+        }
+        next.put(self.own()?, SharedKind::MembershipAndAccess, serde_json::to_value(roster).expect("roster serializes"), None, None)?;
+        self.commit(next).await?;
+        self.publish(false).await
+    }
+
     pub(super) async fn rename_computer(
         &mut self,
         key: String,
@@ -284,12 +307,10 @@ impl Owner {
         let Some(name) = crate::routes::given_name(&name) else {
             return Ok(refused(400, "Give it a name of up to 100 characters."));
         };
-        let mut names = self
-            .link
-            .value(SharedKind::SetupNames)
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
+        if let Some(taken) = crate::names::in_use(&self.link, &key, &name) {
+            return Ok(refused(409, &taken));
+        }
+        let mut names = crate::names::chosen(&self.link);
         names.insert(key, json!(name));
         let receipt = self
             .save(SharedKind::SetupNames, Value::Object(names), None, None)
@@ -882,7 +903,14 @@ impl Owner {
         if given.carrying {
             peer.extra.insert("joiningWork".into(), true.into());
         }
+        let joining = peer.key.clone();
         roster.boxes.push(peer);
+        let mut names = crate::names::chosen(&next);
+        let before = names.len();
+        crate::names::number_doubles(&mut roster, &mut names, &own.public, Some(&joining));
+        if names.len() != before {
+            next.put(own, SharedKind::SetupNames, Value::Object(names), None, None)?;
+        }
         next.put(
             own,
             SharedKind::MembershipAndAccess,
@@ -1083,9 +1111,15 @@ impl Owner {
                     }
                 }
             }
-            crate::ssh::keep_ssh_host(&self.files, destination, &peer)?;
             roster.boxes.push(peer);
             let mut next = self.link.clone();
+            let mut names = crate::names::chosen(&next);
+            let before = names.len();
+            crate::names::number_doubles(&mut roster, &mut names, &own_key, Some(&computer.key));
+            if names.len() != before {
+                next.put(self.own()?, SharedKind::SetupNames, Value::Object(names), None, None)?;
+            }
+            crate::ssh::keep_ssh_host(&self.files, destination, roster.boxes.last().expect("just added"))?;
             next.put(
                 self.own()?,
                 SharedKind::MembershipAndAccess,

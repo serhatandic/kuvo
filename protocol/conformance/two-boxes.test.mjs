@@ -57,6 +57,39 @@ test("two computers agree on membership and a rename travels through the relay",
   assert.equal(leases.calls.length, calls, "A settled pair must not poll the relay between lease deadlines.");
 });
 
+test("a sandbox that joins with a name in use gets a number everywhere, and no computer is renamed to another's name", { timeout: 120000 }, async t => {
+  const { computer, leases } = await bench(t);
+  const main = await computer("Studio");
+  const primary = main.connect(await main.start().ready());
+  const setup = (await primary("GET", "kuvo/setup")).json;
+  const join = async other => {
+    const invite = await primary("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+    assert.equal(invite.status, 201, invite.text);
+    await until(() => leases.leaseFor(setup.setup), "The main computer did not claim a relay lease.");
+    const joined = await other.join(invite.json.code);
+    assert.equal(joined.code, 0, joined.log);
+    return other.connect(await other.start().ready());
+  };
+  const first = await join(await computer("one", undefined, undefined, { called: "Sandbox" }));
+  const second = await join(await computer("two", undefined, undefined, { called: "Sandbox" }));
+  // Each computer lists all three by one name, itself too.
+  for (const ask of [primary, first, second]) {
+    for (const [route, rows] of [["kuvo/setup", json => json.computers], ["kuvo/computers", json => json.computers]]) {
+      await until(async () => JSON.stringify(rows((await ask("GET", route)).json).map(row => row.name).sort()) === JSON.stringify(["Sandbox", "Sandbox 2", "Studio"]),
+        async () => `${route}: ${(await ask("GET", route)).text}`, 30000);
+    }
+  }
+  const { you } = (await second("GET", "kuvo/setup")).json;
+  assert.equal((await primary("GET", "kuvo/setup")).json.computers.find(row => row.key === you.key).name, "Sandbox 2");
+  // Asked on the main computer or on another one.
+  for (const ask of [primary, second]) {
+    const refused = await ask("PATCH", `kuvo/computers/${you.key}`, { name: "studio " }, { "x-kuvo-from": "mac" });
+    assert.equal(refused.status, 409, refused.text);
+    assert.equal(refused.json.message, "Another of your computers is called Studio. Choose another name.");
+  }
+  assert.equal((await second("GET", "kuvo/setup")).json.computers.find(row => row.key === you.key).name, "Sandbox 2");
+});
+
 // Two up-to-date computers: each lists itself and the other as up to date, as their `kuvo/info`
 // says (Computers and Settings draw a computer from this row), not as needing an update.
 test("up-to-date computers list themselves and each other as up to date", { timeout: 90000 }, async t => {
