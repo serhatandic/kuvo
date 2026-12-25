@@ -11,6 +11,8 @@ pub mod bot_words;
 pub mod credentials;
 #[cfg(all(unix, debug_assertions))]
 pub mod debug_timer_report;
+#[cfg(debug_assertions)]
+pub mod test_stop;
 pub mod declarations;
 pub mod diff;
 pub mod fence;
