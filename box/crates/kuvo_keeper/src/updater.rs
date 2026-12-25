@@ -141,8 +141,7 @@ pub(crate) fn due(home: &Home) -> bool {
                 update_status::trial_failure(home, &local.version, &local.sha256).is_none()
             })
         })
-        .and_then(|candidate| candidate.switch_at())
-        .is_some_and(|at| at <= clock_now(home))
+        .is_some_and(|candidate| candidate.switch_at() <= clock_now(home))
 }
 pub(crate) fn recover_due_locks(home: &Home) {
     if due(home) && crate::rescue::allowed(home) {
@@ -649,9 +648,7 @@ impl Updater {
         else {
             return Ok(());
         };
-        let Some(switch_at) = candidate.switch_at() else {
-            return Ok(());
-        };
+        let switch_at = candidate.switch_at();
         let local = candidate.local()?;
         let staged = files::read_state::<ReleaseRef>(&home.run().join("fleet-ready.json"))?;
         if staged.is_some_and(|pin| pin.version == local.version && pin.sha256 != local.sha256) {
@@ -916,9 +913,6 @@ impl Updater {
                             candidate = old;
                         }
                         candidate.version().clone_into(&mut version);
-                    }
-                    if candidate.switch_at().is_none() {
-                        return Err(io::Error::other("The signed release has no switch time."));
                     }
                     let local = candidate.local()?;
                     let old = read_feed(home, &self.keys);
@@ -1327,15 +1321,11 @@ impl Updater {
             if let Some(candidate) = pending {
                 // A failed stage or selection retries independently of the feed.
                 wake = Some(tokio::time::Instant::now() + Duration::from_secs(30));
-                if let Some(at) = candidate.switch_at() {
-                    let left = at.saturating_sub(clock_now(home));
-                    if left > 0 {
-                        wake = wake.map(|wake| {
-                            wake.min(
-                                tokio::time::Instant::now() + Duration::from_millis(left as u64),
-                            )
-                        });
-                    }
+                let left = candidate.switch_at().saturating_sub(clock_now(home));
+                if left > 0 {
+                    wake = wake.map(|wake| {
+                        wake.min(tokio::time::Instant::now() + Duration::from_millis(left as u64))
+                    });
                 }
             }
             let again = self

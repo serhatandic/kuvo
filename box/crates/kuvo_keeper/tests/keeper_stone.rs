@@ -532,3 +532,47 @@ fn a_private_channels_computer_takes_the_public_stop() {
     stop(keeper, &home);
     result.unwrap_or_else(|why| panic!("{why}. It says: {said}"));
 }
+
+/// A computer past 0.8.0 on a public release of `version`.
+fn on(home: &Path, version: &str, digest: &str, envelope: &str) -> String {
+    let release = format!("versions/{version}-{}", &digest.repeat(32)[..12]);
+    fs::create_dir_all(home.join("run")).unwrap();
+    fs::create_dir_all(home.join(&release).join("bin")).unwrap();
+    fs::write(home.join(&release).join("boxes.json"), envelope).unwrap();
+    fs::write(home.join(kuvo_keeper::SELECTOR), format!("{release}/bin")).unwrap();
+    kuvo_store::layout::publish(&kuvo_store::home::Home::new(home.to_owned()).unwrap()).unwrap();
+    format!("{release}/bin")
+}
+
+/// A signed release that names no time is switched to at once; one whose time can't be read isn't taken.
+#[test]
+fn a_release_without_a_switch_time_is_taken_at_once() {
+    let live = "/releases/latest/download/boxes-current.json";
+    for (time, taken) in [(None, true), (Some(json!("soon")), false), (Some(Value::Null), false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("state");
+        let run = home.join("run");
+        let old = on(&home, "0.8.0", "ab", &signed(&public("box/1", "0.8.0", "ab")));
+        let new = made_ready(&home, "0.9.0", "cd");
+        let mut release = public("box/2", "0.9.0", "cd");
+        match time {
+            Some(time) => release["switchAt"] = time,
+            None => drop(release.as_object_mut().unwrap().remove("switchAt")),
+        }
+        let (address, _asked) = releases(HashMap::from([(live.to_owned(), signed(&release))]));
+        let keeper = keeper(dir.path(), &home, &address);
+        let selected = || fs::read_to_string(home.join(kuvo_keeper::SELECTOR)).unwrap_or_default();
+        let result = if taken {
+            until("0.9.0 is on trial", || selected() == new)
+        } else {
+            until("it looked", || run.join("update.json").exists())
+        };
+        let said = fs::read_to_string(run.join("update.json")).unwrap_or_default();
+        stop(keeper, &home);
+        result.unwrap_or_else(|why| panic!("{why}. It says: {said}"));
+        if !taken {
+            assert_eq!(selected(), old);
+            assert!(said.contains("\"failed\""), "{said}");
+        }
+    }
+}

@@ -105,7 +105,8 @@ impl Candidate {
         Some(url.join(crate::stone::feed_name(past)).ok()?.to_string())
     }
 
-    pub fn switch_at(&self) -> Option<i64> {
+    /// When computers switch to it (0: at once).
+    pub fn switch_at(&self) -> i64 {
         self.signed.switch_at()
     }
 
@@ -442,7 +443,7 @@ impl Candidate {
     }
 
     pub(crate) async fn activate(&self, home: &Home, now: i64) -> io::Result<()> {
-        if self.switch_at().is_none_or(|at| now < at) {
+        if now < self.switch_at() {
             return Ok(());
         }
         // (Checked again at the switch: what runs here may have changed since it was prepared.)
@@ -1247,25 +1248,23 @@ mod tests {
         let candidate = Candidate::verify(envelope.clone(), &key).unwrap();
         assert_eq!(
             candidate.switch_at(),
-            Some(
-                "2026-12-04T13:15:00Z"
-                    .parse::<jiff::Timestamp>()
-                    .unwrap()
-                    .as_millisecond()
-            )
+            "2026-12-04T13:15:00Z"
+                .parse::<jiff::Timestamp>()
+                .unwrap()
+                .as_millisecond()
         );
         let mut tampered: Value = serde_json::from_str(&envelope).unwrap();
         let mut changed = release.clone();
         changed["switchAt"] = json!("2026-12-04T13:00:00Z");
         tampered["manifest"] = json!(STANDARD.encode(serde_json::to_vec(&changed).unwrap()));
         assert!(Candidate::verify(tampered.to_string(), &key).is_err());
-        let mut legacy = release.clone();
-        legacy.as_object_mut().unwrap().remove("switchAt");
-        assert_eq!(
-            Candidate::verify(signed(&signer, &legacy), &key)
-                .unwrap()
-                .switch_at(),
-            None
-        );
+        let mut at_once = release.clone();
+        at_once.as_object_mut().unwrap().remove("switchAt");
+        assert_eq!(Candidate::verify(signed(&signer, &at_once), &key).unwrap().switch_at(), 0);
+        for unreadable in [json!("soon"), json!(""), json!(1), Value::Null] {
+            let mut release = release.clone();
+            release["switchAt"] = unreadable.clone();
+            assert!(Candidate::verify(signed(&signer, &release), &key).is_err(), "{unreadable}");
+        }
     }
 }
