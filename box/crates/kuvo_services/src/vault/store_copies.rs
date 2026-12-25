@@ -216,9 +216,7 @@ impl Vault {
                 .and_then(|text| crypto::open(&key, text, &format!("{AAD}:{}", proposal.id)))
                 .and_then(|plain| serde_json::from_slice::<Proposal>(&plain).ok())
                 .ok_or_else(bad_intent)?;
-            // (Removing the item takes the place of an earlier change of it that still waits.)
-            let removes = proposal.item.is_none() && prior.before == proposal.before;
-            if prior.revision != proposal.revision && !removes || prior.sender != proposal.sender {
+            if prior.revision != proposal.revision || prior.sender != proposal.sender {
                 return Err(Error::refused(409, STILL_WAITING));
             }
         }
@@ -1447,16 +1445,14 @@ mod scenarios {
         assert_eq!(vault.fleet_pending().unwrap().pop().unwrap().revision, waiting.revision);
         vault.drop_fleet_pending(&waiting.id).unwrap();
 
-        // Removing the item does, also where another kept change can't be read.
+        // Nor does removing the item: what waits may be the only place that has its password.
         let waiting = Proposal { before: Some("r1".into()), ..waiting };
         vault.keep_fleet_pending(&waiting).unwrap();
-        std::fs::write(fixture.path().join(PENDING).join("v_damaged000"), "not sealed").unwrap();
         assert!(vault.waits(&waiting.id) && !vault.waits(&proposal.id));
         replacing.inline_key = false;
         (replacing.item, replacing.values) = (None, None);
-        vault.keep_fleet_pending(&replacing).unwrap();
-        std::fs::remove_file(fixture.path().join(PENDING).join("v_damaged000")).unwrap();
-        assert_eq!(vault.fleet_pending().unwrap().pop().unwrap().revision, replacing.revision);
+        assert_eq!(vault.keep_fleet_pending(&replacing).unwrap_err().status, 409);
+        assert_eq!(vault.fleet_pending().unwrap().pop().unwrap().revision, waiting.revision);
         vault.drop_fleet_pending(&waiting.id).unwrap();
 
         // Even the main's crash recovery can only finish an accepted copy.

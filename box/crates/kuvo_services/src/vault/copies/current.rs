@@ -509,11 +509,12 @@ impl Fleet {
 
     /// The main won't take a kept change for good. What was typed for a new item stays on this
     /// computer unless the person removed the item: its kept change may be the only place that has it.
-    /// (One of an item that's in the list never takes the place of the copy here.)
+    /// (One of an item that's in the list never takes the place of the copy here, and one of this
+    /// computer's own from before is still here as it was.)
     pub(super) async fn refused(&self, resident: &Arc<Resident>, proposal: Proposal, status: u16) -> Result<()> {
         let here = self.here()?;
         blocking(resident, move |vault| {
-            if proposal.before.is_none() && refused_for_good(status) && status != 410 {
+            if proposal.before.is_none() && proposal.migrated_from.is_none() && refused_for_good(status) && status != 410 {
                 vault.keep_unlisted(&proposal, &here)?;
             }
             vault.drop_fleet_pending(&proposal.id)
