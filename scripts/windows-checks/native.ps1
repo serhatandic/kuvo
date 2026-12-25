@@ -1,8 +1,16 @@
 param([string]$run, [string]$tools)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$active = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -in @('kuvo-box.exe','node.exe','bun.exe','opencode.exe') })
-if ($active.Count) { $active | Select-Object ProcessId,Name | Format-Table; throw 'Another native test process is running.' }
+# What runs here already isn't this run's: other apps bring a Node of their own. A box, or one of these from Kuvo's or
+# the checks' folders (or from nobody knows where), is in the way.
+$names = @('kuvo-box.exe','node.exe','bun.exe','chrome.exe','opencode.exe')
+$before = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -in $names })
+$active = @($before | Where-Object {
+    $_.Name -eq 'kuvo-box.exe' -or !$_.ExecutablePath -or $_.ExecutablePath -match '\\(\.kuvo-code|kuvo-checks)\\'
+})
+if ($active.Count) { $active | Select-Object ProcessId,Name,ExecutablePath | Format-Table; throw 'Another native test process is running.' }
+# (A process ID is given again once its process is gone.)
+$before = @($before | ForEach-Object { "$($_.ProcessId) $($_.CreationDate.Ticks)" })
 $system = Join-Path $env:SystemRoot 'System32'
 $repo = Join-Path $run 'repo'
 $pins = Get-Content -Raw -LiteralPath "$repo\.windows-checks\pins.json" | ConvertFrom-Json
@@ -112,12 +120,14 @@ try {
     Set-Location -LiteralPath "$repo\box"
     & $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$repo\.windows-checks\job.ps1" $node "$repo\.windows-checks\run.mjs" $config
     $status = $LASTEXITCODE
+    $checks = (Split-Path -Parent $tools) + '\'
     $left = @(Get-CimInstance Win32_Process | Where-Object {
-        $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains($run) -and
-        $_.Name -in @('kuvo-box.exe','node.exe','bun.exe','chrome.exe','opencode.exe')
+        $_.Name -in $names -and "$($_.ProcessId) $($_.CreationDate.Ticks)" -notin $before -and
+        (($_.ExecutablePath -and $_.ExecutablePath.StartsWith($checks, 'OrdinalIgnoreCase')) -or
+            ($_.CommandLine -and $_.CommandLine.Contains($run)))
     })
     if ($left.Count) {
-        $left | Select-Object ProcessId,Name | Format-Table
+        $left | Select-Object ProcessId,Name,ExecutablePath | Format-Table
         throw 'A test process remained after its job closed.'
     }
 } finally {
