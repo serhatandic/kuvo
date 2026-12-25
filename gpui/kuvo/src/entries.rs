@@ -3473,9 +3473,12 @@ fn asked_line(key: &str, line: &str, answer: &str, around: &Around) -> AnyElemen
     div().debug_selector(move || format!("{selector}-row")).w_full().min_w_0().flex().child(button).into_any_element()
 }
 
+/// A line between the messages, in the middle: what's too long for it goes on below, never past
+/// the conversation's edge.
 fn quiet_line(words: String, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
-    div().flex().justify_center().text_ui(TypeSize::Caption).text_color(c.text_faint).child(words).into_any_element()
+    let words = div().debug_selector(|| "quiet-line-words".into()).min_w_0().max_w_full().text_center().child(words);
+    div().debug_selector(|| "quiet-line".into()).w_full().min_w_0().flex().justify_center().text_ui(TypeSize::Caption).text_color(c.text_faint).child(words).into_any_element()
 }
 
 /// The room the working line takes, with the gap under it.

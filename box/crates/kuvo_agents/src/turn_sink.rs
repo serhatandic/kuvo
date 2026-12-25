@@ -76,7 +76,7 @@ pub struct ResidentSink {
     events: mpsc::Sender<EventWrite>,
     // A retry's native message ID differs from the original transcript prompt.
     // Other/steered messages retain their own native IDs.
-    recovery_anchor: Option<(String, String)>,
+    recovery_anchor: Option<(String, String, crate::session::Again)>,
 }
 
 impl ResidentSink {
@@ -106,9 +106,9 @@ impl ResidentSink {
     }
 
     /// Set before handing the newly created sink to its adapter.
-    pub(crate) fn anchor_recovery(sink: &mut Arc<Self>, prompt: &str, turn: &str) {
+    pub(crate) fn anchor_recovery(sink: &mut Arc<Self>, prompt: &str, turn: &str, why: crate::session::Again) {
         Arc::get_mut(sink).expect("new turn sink").recovery_anchor =
-            Some((prompt.into(), turn.into()));
+            Some((prompt.into(), turn.into(), why));
     }
 
     pub(crate) fn ask_port(&self) -> Arc<dyn AskSink> {
@@ -176,8 +176,8 @@ impl TurnSink for ResidentSink {
     ) -> AdapterCall<'a, crate::session::Handover> {
         Box::pin(async move {
             let anchor = self.recovery_anchor.as_ref()
-                .filter(|(retry, _)| retry == prompt);
-            let turn = anchor.map_or(prompt, |(_, original)| original.as_str());
+                .filter(|(retry, ..)| retry == prompt);
+            let turn = anchor.map_or(prompt, |(_, original, _)| original.as_str());
             let mut handover = self.store.handover(
                 &self.session,
                 &self.provider,
@@ -185,7 +185,7 @@ impl TurnSink for ResidentSink {
                 fresh,
                 self.roster.as_deref(),
             ).await?;
-            handover.process_recovery = anchor.is_some();
+            handover.process_recovery = anchor.is_some_and(|(.., why)| *why == crate::session::Again::Process);
             self.store.start_handing(&self.session, turn, prompt).await?;
             #[cfg(debug_assertions)]
             kuvo_store::test_stop::at("start-handing");
