@@ -20,7 +20,7 @@ use super::{Command, Owner, Response, SetupHandle, Unlink};
 use crate::{
     Error,
     edits::Submitter,
-    installer::{self, Device},
+    installer::{self, Approval, Device},
     lease,
     model::{Position, Role, safe_token},
     random,
@@ -45,6 +45,9 @@ pub(crate) enum ComputerRequest {
     Offer {
         invite: String,
         selection: Selection,
+        /// The key of the computer it's for, once that's approved. Asked again with it, the main
+        /// adds it to the invitation it made.
+        approved: Option<String>,
     },
     Ssh(Action),
     Unlink {
@@ -134,13 +137,13 @@ impl ComputerRequest {
         }
         let (method, item, input) = match self {
             Self::Checklist => ("GET", "credentials".into(), None),
-            Self::Offer { invite, selection } => (
-                "POST",
-                "code".into(),
-                Some(json!({
-                    "invite": invite, "credentials": selection.ids(),
-                })),
-            ),
+            Self::Offer { invite, selection, approved } => {
+                let mut input = json!({"invite": invite, "credentials": selection.ids()});
+                if let Some(key) = approved {
+                    input["approved"] = json!(key);
+                }
+                ("POST", "code".into(), Some(input))
+            }
             Self::Ssh(action) => action.wire(),
             Self::Unlink { .. } | Self::Rename { .. } | Self::Analytics { .. } | Self::Instructions { .. } | Self::Subagents { .. } | Self::ImportSubagents { .. } | Self::QueueUse { .. } | Self::WhatsNewSeen { .. } => unreachable!(),
         };
@@ -205,6 +208,10 @@ impl Act {
                         .filter(|id| safe_token(id, 43, 43))?
                         .into(),
                     selection: Selection::read(given.get("credentials").cloned())?,
+                    approved: match given.get("approved") {
+                        Some(key) => Some(key.as_str().filter(|key| decode_exact::<32>(key).is_some())?.into()),
+                        None => None,
+                    },
                 })
             }
             _ => Action::read(&self.method, &self.item, scope.input.clone())
@@ -355,6 +362,7 @@ enum PreparedRequest {
     Offer {
         invite: String,
         seed: Option<Prepared>,
+        approval: Option<Approval>,
     },
     Failed(Response),
 }
@@ -379,7 +387,7 @@ impl SetupHandle {
     /// (`name`, picked by the account's main computer; an older one sends none).
     pub async fn rental_offer(&self, peer: [u8; 32], expected: &str, name: Option<String>) -> Result<(String, u64), Error> {
         if self.queue_setup().is_none_or(|scope| scope.id != expected) { return Err(Error::Conflict); }
-        let reply = self.installer_on_main(Selection::default(), Submitter::Computer).await?;
+        let reply = self.installer_on_main(Selection::default(), Some(encode(&peer)), Submitter::Computer).await?;
         if reply.status != 201 { return Err(Error::Conflict); }
         let code = reply.value["code"].as_str().ok_or(Error::Invalid("rental invitation"))?;
         let expiry = reply.value["expires"].as_u64().ok_or(Error::Invalid("rental invitation expiry"))?;
@@ -391,6 +399,7 @@ impl SetupHandle {
     pub(crate) async fn installer_on_main(
         &self,
         selection: Selection,
+        approved: Option<String>,
         by: Submitter,
     ) -> Result<Response, Error> {
         let token = encode(&random::<24>()?);
@@ -399,11 +408,24 @@ impl SetupHandle {
                 ComputerRequest::Offer {
                     invite: installer::hash(&token),
                     selection,
+                    approved,
                 },
                 by,
             ))
             .await?;
         installer::complete_offer(offer, token)
+    }
+
+    /// Has the main note that the computer with `key` may use the invitation it made.
+    pub(crate) async fn approve_on_main(
+        &self,
+        invite: String,
+        selection: Selection,
+        key: String,
+        by: Submitter,
+    ) -> Result<Response, Error> {
+        let request = ComputerRequest::Offer { invite, selection, approved: Some(key) };
+        self.request_command(Command::ComputerViaMain(request, by)).await
     }
 }
 
@@ -434,6 +456,8 @@ impl Owner {
                 let _ = reply.send(self.unlink_computer(key, request, by).await);
             } else if let ComputerRequest::Rename { key, name } = request {
                 let _ = reply.send(self.rename_computer(key, name, by).await);
+            } else if let Some((invite, consent, approval)) = self.known_offer(&request) {
+                let _ = reply.send(self.issue_installer_offer(invite, consent, approval, by).await);
             } else if self.forwarding.jobs.len() >= 32 {
                 let _ = reply.send(Ok(refused(503, "Too many installer requests are waiting.")));
             } else {
@@ -477,6 +501,9 @@ impl Owner {
                 )),
                 ComputerRequest::Unlink { key, .. } => Some((
                     "unlinkMainAway", format!("{} wasn't unlinked", name(key).unwrap_or("that computer")),
+                )),
+                ComputerRequest::Offer { approved: Some(_), .. } => Some((
+                    "approveMainAway", "the computer wasn't added".to_owned(),
                 )),
                 ComputerRequest::Ssh(Action::Start(_)) => Some((
                     "addMainAway", "the computer wasn't added".to_owned(),
@@ -557,10 +584,10 @@ impl Owner {
                         "Kuvo’s local server hasn’t started yet. Try again in a moment.",
                     )),
                 },
-                ComputerRequest::Offer { invite, selection } if selection.empty() => {
-                    PreparedRequest::Offer { invite, seed: None }
+                ComputerRequest::Offer { invite, selection, approved } if selection.empty() => {
+                    PreparedRequest::Offer { invite, seed: None, approval: approved.map(Approval::Key) }
                 }
-                ComputerRequest::Offer { invite, selection } => {
+                ComputerRequest::Offer { invite, selection, approved } => {
                     let inventory = Inventory::read(&files).await;
                     match inventory.capture(&files, &selection) {
                         Ok(seed) => PreparedRequest::Offer {
@@ -569,6 +596,7 @@ impl Owner {
                                 digest: selection.digest(),
                                 seed,
                             }),
+                            approval: approved.map(Approval::Key),
                         },
                         Err((status, message)) => PreparedRequest::Failed(refused(status, message)),
                     }
@@ -591,6 +619,15 @@ impl Owner {
                 result,
             }
         });
+    }
+
+    /// An offer asked again, of an invitation made here: with the sign-ins and keys it holds already.
+    fn known_offer(&self, request: &ComputerRequest) -> Option<(String, Consent, Option<Approval>)> {
+        let ComputerRequest::Offer { invite, selection, approved } = request else { return None };
+        self.link.installer_invites.contains_key(invite).then(|| {
+            let consent = if selection.empty() { Consent::None } else { Consent::Kept(selection.digest()) };
+            (invite.clone(), consent, approved.clone().map(Approval::Key))
+        })
     }
 
     pub(super) async fn receive_add_request(
@@ -632,16 +669,9 @@ impl Owner {
             self.add_answer(from, &act.id, refused(403, UNPAIRED)).await;
             return Ok(());
         }
-        if let ComputerRequest::Offer { invite, selection } = &request
-            && self.link.installer_invites.contains_key(invite)
-        {
-            let consent = if selection.empty() {
-                Consent::None
-            } else {
-                Consent::Kept(selection.digest())
-            };
+        if let Some((invite, consent, approval)) = self.known_offer(&request) {
             let answer = self
-                .issue_installer_offer(invite.clone(), consent, by)
+                .issue_installer_offer(invite, consent, approval, by)
                 .await?;
             self.add_answer(from, &act.id, answer).await;
             return Ok(());
@@ -912,9 +942,9 @@ impl Owner {
             match result {
                 PreparedRequest::Checklist(value) => Ok(Response::ok(value)),
                 PreparedRequest::Ssh(answer) => Ok(answer),
-                PreparedRequest::Offer { invite, seed } => {
+                PreparedRequest::Offer { invite, seed, approval } => {
                     let consent = seed.map_or(Consent::None, Consent::Selected);
-                    self.issue_installer_offer(invite, consent, by).await
+                    self.issue_installer_offer(invite, consent, approval, by).await
                 }
                 PreparedRequest::Failed(answer) => Ok(answer),
             }

@@ -115,3 +115,16 @@ sign-ins on a computer: keep them for actions, show distinct computer names.
 Tests use only stand-in maker replies and scratch homes, never a real credential. A refused
 identity, a missing response field, a stale or reset window, and a duplicate sign-in on two or
 three computers are separate scenarios.
+
+## What other computers used
+
+Plan limits go to the other computers as they change. What was used (Insights, an account's hours)
+goes only when someone looks: `insights/summary`, the Insights pages, the account hours and an
+agent's `plan_limits` with usage each count as looking for 45 seconds. Meanwhile each computer in
+reach is asked every 15 seconds for what's new since the last copy here, and otherwise once a day,
+so that little is lost with a computer.
+
+What's here is shown at once. `updatingComputers` are the ones being asked, for 30 seconds at most;
+`behindComputers` are those whose latest isn't here (offline, silent or on an older version), each
+with `at`, when all of its usage last came, and `computerNotes` says it in words. Never show a
+number of theirs as current without those two.

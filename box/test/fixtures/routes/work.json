@@ -1000,7 +1000,7 @@
       "method": "POST",
       "path": "/api/session/ses_lead/prompt",
       "json": {
-       "text": "[Session asks] \"Build the app\" in app (address ses_step) asks to edit files: a.txt (ask {{per_1}}). Answer with answer_ask if it's yours to allow, or tell the user in a line and carry on.",
+       "text": "[Session asks] \"Build the app\" in app (address ses_step) asks to edit files: a.txt (ask {{per_1}}). Answer with answer_ask if it's yours to allow, or give it to the user with it (decision: user) and carry on.",
        "delivery": "steer",
        "metadata": {
         "kuvo": {

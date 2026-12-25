@@ -3,7 +3,8 @@
 use super::*;
 use crate::queue::{
     copies::{files as copies, waiting},
-    items::outside_edits::{main_away, served},
+    items::served::{main_away, served},
+    saved::Place,
     store::QueueLock,
     view::made,
 };
@@ -23,6 +24,11 @@ fn item(n: usize) -> Value {
     let stamp = json!({"at": 1_000 + n, "by": {"user": true}});
     json!({"id": id(n), "number": n + 1, "order": n, "title": format!("Item {n}"), "created": stamp, "updated": stamp,
         "status": if n % 5 == 0 { "todo" } else { "done" }})
+}
+
+fn seed(store: &Store, rows: Vec<Value>) {
+    let rows = rows.into_iter().map(|item| copies::Row { owner: "usr_you".into(), item }).collect();
+    store.save_items(Place::Own, rows, Vec::new()).unwrap();
 }
 
 async fn ask(routes: &Dispatcher, method: http::Method, path: &str, body: Value) -> Reply {
@@ -79,17 +85,16 @@ impl List {
     }
 }
 
-/// An open list is built once for a change, however many files the change writes, and only the rows
+/// An open list is built once for a change, and only the rows
 /// it sends are made: on the main, and on a computer that gets the main's changes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_open_list_is_built_once_for_a_change_and_only_what_it_sends() {
     for member in [false, true] {
         let folder = tempfile::tempdir().unwrap();
         let store = Store::new(folder.path());
-        kuvo_store::files::write_atomic(&store.root.join("model.json"), br#"{"formatVersion":1,"model":3,"itemFilesReady":true}"#).unwrap();
         let rows: Vec<Value> = (0..ITEMS).map(item).collect();
         if !member {
-            copies::save_local_owner(&store, "usr_you", &[], &rows).unwrap();
+            seed(&store, rows.clone());
         }
         let (_queue, routes, _kept) = served(folder.path()).await;
         let routes = routes.build(LineTiming::default());
@@ -103,7 +108,7 @@ async fn an_open_list_is_built_once_for_a_change_and_only_what_it_sends() {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
             }).await.expect("it never became the main");
-            let _lock = QueueLock::take(&store.root, Duration::from_secs(3)).unwrap();
+            let _lock = QueueLock::take(&store.root).unwrap();
             copies::replace_marked(&store, mark(1), copied(rows)).unwrap();
         }
         let mut list = List::open(&routes).await;
@@ -113,10 +118,10 @@ async fn an_open_list_is_built_once_for_a_change_and_only_what_it_sends() {
         assert_eq!(first["items"].as_array().unwrap().len(), 2 * ROWS);
         let before = list.settled(&store).await;
 
-        // Five items, each in a file of its own, in one change.
+        // Five items in one change.
         let after = if member {
             {
-                let _lock = QueueLock::take(&store.root, Duration::from_secs(3)).unwrap();
+                let _lock = QueueLock::take(&store.root).unwrap();
                 let changed = (0..5).map(|n| { let mut row = item(n * 5); row["title"] = format!("Changed {n}").into(); row }).collect();
                 copies::apply_marked(&store, mark(2), copied(changed), &[]).unwrap();
             }
@@ -129,29 +134,20 @@ async fn an_open_list_is_built_once_for_a_change_and_only_what_it_sends() {
         assert_eq!(after.1 - before.1, 2 * ROWS, "rows made for one change (member: {member})");
 
         // A write that shows in no list, as of a receipt, builds none.
-        crate::queue::store::wrote_state(&store.root);
+        store.put_state(kuvo_store::work_queue::state::HANDED, &json!({"seen":true})).unwrap();
         assert_eq!(list.settled(&store).await, after, "lists built for nothing (member: {member})");
-
-        // Another program's edit is shown as well, though this one named no file.
-        let file = store.root.join(if member { "copy/queues" } else { "queues" })
-            .join(crate::queue::storage::item_name("usr_you", &id(5)));
-        let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-        saved["items"][0]["title"] = "Edited outside".into();
-        kuvo_store::files::write_atomic(&file, &serde_json::to_vec(&saved).unwrap()).unwrap();
-        list.shows(&store, 5, "Edited outside").await;
     }
 }
 
-/// What's told of more than once builds one list too: a note that waits for the main (as it's
-/// written, and by its file), and GitHub's answer (by its file, and as the read ends).
+/// What's told of more than once builds one list too: GitHub's answer (as it's kept, and as the read
+/// ends), and a note that waits for the main.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_waiting_note_and_a_github_answer_each_build_an_open_list_once() {
     let folder = tempfile::tempdir().unwrap();
     let store = Store::new(folder.path());
-    kuvo_store::files::write_atomic(&store.root.join("model.json"), br#"{"formatVersion":1,"model":3,"itemFilesReady":true}"#).unwrap();
     let mut rows: Vec<Value> = (0..ITEMS).map(item).collect();
     rows[0]["source"] = json!({"kind": "github", "ref": "gh:kuvo-test/app#7"});
-    copies::save_local_owner(&store, "usr_you", &[], &rows).unwrap();
+    seed(&store, rows);
     let issue = |title: &str| json!({"kind": "github", "id": "I_7", "number": 7, "title": title, "state": "open",
         "url": "https://github.com/kuvo-test/app/issues/7"});
     let (queue, routes, _kept) = served(folder.path()).await;
@@ -176,7 +172,7 @@ async fn a_waiting_note_and_a_github_answer_each_build_an_open_list_once() {
     assert_eq!(noted.0 - read.0, 1, "lists built for a note that waits");
 
     // While it waits, a write that shows in no list still builds none.
-    crate::queue::store::wrote_state(&store.root);
+    store.put_state(kuvo_store::work_queue::state::HANDED, &json!({"seen":true})).unwrap();
     assert_eq!(list.settled(&store).await, noted, "lists built for nothing while a note waits");
 }
 
@@ -187,10 +183,9 @@ async fn a_waiting_note_and_a_github_answer_each_build_an_open_list_once() {
 async fn word_of_a_bot_builds_an_open_list_only_for_what_it_shows() {
     let folder = tempfile::tempdir().unwrap();
     let store = Store::new(folder.path());
-    kuvo_store::files::write_atomic(&store.root.join("model.json"), br#"{"formatVersion":1,"model":3,"itemFilesReady":true}"#).unwrap();
     let mut rows: Vec<Value> = (0..ITEMS).map(item).collect();
     rows[0]["assignee"] = json!({"kind": "bot", "id": "bot_a"});
-    copies::save_local_owner(&store, "usr_you", &[], &rows).unwrap();
+    seed(&store, rows);
     let bot = folder.path().join("bots/bot_a");
     std::fs::create_dir_all(&bot).unwrap();
     std::fs::write(bot.join("session"), "ses_a").unwrap();

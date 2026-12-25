@@ -2361,7 +2361,8 @@ impl Driver {
         } else {
             let interrupted = !row.dropping;
             if interrupted {
-                if !view.relay_connected {
+                // (One that isn't in the setup any more is never told, and isn't waited for.)
+                if !view.relay_connected && view.roster.member(&key).is_some() {
                     return Ok(());
                 }
                 let message = self.could_not_set_up(view);

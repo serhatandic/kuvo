@@ -107,11 +107,16 @@ fn the_work_queue_on_a_is_loading_once_or_listed_as_its_computers_start_and_go(c
     let item = two.on_b().add_work_item(&NewItem { title: "Check the build on B".into(), ..NewItem::default() }).expect("written on B").id;
 
     // A real failure: A's saved Work Queue can't be read as the app opens.
-    let saved = two.a.home.join("run/work-queue/queues/usr_you.json");
+    let saved = two.a.home.join("run/work-queue/queue.db");
+    let set_aside = |away: bool| for end in ["", "-wal", "-shm"] {
+        let [here, aside] = [format!("{}{end}", saved.display()), format!("{}.kept{end}", saved.display())];
+        let (from, to) = if away { (here, aside) } else { (aside, here) };
+        let _ = std::fs::remove_file(&to);
+        let _ = std::fs::rename(from, to);
+    };
     two.stop_box("A");
-    let kept = std::fs::read(&saved).ok();
-    std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
-    std::fs::write(&saved, b"{ not a queue").unwrap();
+    set_aside(true);
+    std::fs::write(&saved, b"This is no Work Queue.".repeat(100)).unwrap();
     two.start_box("A");
     let (workspace, cx) = app_on_a(cx, &two);
     let broken = watch(cx, &workspace, &item, Duration::from_secs(120), |now| matches!(now, Seen::Failed(_)));
@@ -120,10 +125,7 @@ fn the_work_queue_on_a_is_loading_once_or_listed_as_its_computers_start_and_go(c
     assert!(why.contains("can't be read") || why.contains("can’t be read"), "in the box's words: {why}");
     // Mended, Try Again lists it.
     two.stop_box("A");
-    match kept {
-        Some(bytes) => std::fs::write(&saved, bytes).unwrap(),
-        None => std::fs::remove_file(&saved).unwrap(),
-    }
+    set_aside(false);
     two.start_box("A");
     let retry = cx.debug_bounds("queue-failed-retry").expect("Try Again");
     cx.simulate_click(retry.center(), Modifiers::default());

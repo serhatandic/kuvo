@@ -41,6 +41,32 @@ fn own_folders() -> Vec<PathBuf> {
     out
 }
 
+/// Whether `path` is a database of Kuvo's own in use now, or a file beside it. It's never opened to
+/// be read as a file: closing it lets go of SQLite's locks on it, and another program opening it
+/// then cuts the index Kuvo is using, which ends Kuvo.
+pub(crate) fn is_open_database(path: &Path) -> bool {
+    is_open_in(&own_folders(), path)
+}
+
+fn is_open_in(own: &[PathBuf], path: &Path) -> bool {
+    let name = path.as_os_str().to_string_lossy();
+    if !["-shm", "-wal"].iter().any(|side| name.ends_with(side)) && !Path::new(&format!("{name}-shm")).exists() {
+        return false;
+    }
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    own.iter().any(|home| path.starts_with(home) || real(path).starts_with(real(home)))
+}
+
+/// Whether `path` is Kuvo's own, seen from a conversation in `folder`: all of its folder (`own`)
+/// where the conversation's is that one or holds it, and always what Kuvo runs on (`run`).
+fn is_kuvos(path: &str, folder: &str, own: &[PathBuf]) -> bool {
+    let within = |inside: &Path| {
+        let inside = inside.to_string_lossy();
+        path == inside || strip_folder_prefix(path, &inside).is_some()
+    };
+    own.iter().any(|home| within(&home.join("run")) || home.starts_with(folder) && within(home))
+}
+
 async fn repository_of(folder: &Path) -> Option<PathBuf> {
     let mut at = folder.to_path_buf();
     loop {
@@ -59,16 +85,25 @@ pub async fn changed_since(
     descend: impl Fn(&str) -> bool,
     unseen: impl Fn(&Path) -> bool,
 ) -> Vec<PathBuf> {
+    changed_outside(&own_folders(), folder, since_ms, keep, descend, unseen).await
+}
+
+async fn changed_outside(
+    own: &[PathBuf],
+    folder: &Path,
+    since_ms: i64,
+    keep: impl Fn(&str) -> bool,
+    descend: impl Fn(&str) -> bool,
+    unseen: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
     let top = repository_of(folder).await;
     let folder_str = folder.to_string_lossy().into_owned();
-    let own: Vec<String> = own_folders().into_iter().map(|p| p.to_string_lossy().into_owned())
-        .filter(|inside| strip_folder_prefix(inside, &folder_str).is_some()).collect();
 
     let allowed = |path: &Path| -> bool {
         let path_str = path.to_string_lossy();
         let Some(rel) = strip_folder_prefix(&path_str, &folder_str) else { return false };
         !rel.split(std::path::MAIN_SEPARATOR).any(|p| is_skipped(p) || is_scratch_part(p))
-            && !own.iter().any(|inside| path_str == inside.as_str() || strip_folder_prefix(&path_str, inside).is_some())
+            && !is_kuvos(&path_str, &folder_str, own)
     };
 
     let (mut found, cutoff) = (Vec::new(), since_ms.saturating_sub(CLOCK_SLACK_MS));
@@ -187,4 +222,33 @@ async fn from_git(top: &Path, folder: &Path, since_ms: i64) -> Option<Vec<PathBu
         }
     }
     Some(paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_conversation_in_kuvos_own_folder_never_has_its_files_read() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let made = |name: &str| {
+            let path = home.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, name).unwrap();
+            path
+        };
+        let own = [home.clone()];
+        let found = async |folder: &Path| changed_outside(&own, folder, 0, |_| true, |_| true, |_| true).await;
+        made("run/work-queue/queue.db-shm");
+        made("agents/sessions/ses_a/messages-v1.sqlite");
+        let report = made("bots/bot_a/workspace/report.csv");
+        let queue = made("run/work-queue/queue.db");
+        assert!(is_open_in(&own, &queue) && is_open_in(&own, &home.join("run/work-queue/queue.db-shm")));
+        assert!(!is_open_in(&own, &report) && !is_open_in(&[root.path().join("other")], &queue));
+        assert_eq!(found(root.path()).await, [] as [PathBuf; 0]);
+        assert_eq!(found(&home).await, [] as [PathBuf; 0]);
+        assert_eq!(found(&home.join("run/work-queue")).await, [] as [PathBuf; 0]);
+        assert_eq!(found(&home.join("bots/bot_a/workspace")).await, [report]);
+    }
 }

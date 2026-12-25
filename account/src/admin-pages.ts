@@ -6,6 +6,7 @@ import { listPauses, listProviderPauses } from "./pauses.ts";
 import { PLAN_IDS, PLANS, type PlanId } from "./plans.ts";
 import { overview, salesState } from "./sales.ts";
 import type { Signedin } from "./sessions.ts";
+import { activeAlerts } from "./spikes.ts";
 
 // Local copies of the website's type and surface tokens. No remote assets on private pages.
 const style = `
@@ -151,6 +152,7 @@ function rentals(deps: Deps, owner: Signedin, hidden: string, page: number): str
     ${run ? `<p>Sales paused at ${utc(run.started_at)} UTC. ${escape(run.reason)}.</p>` : ""}
     ${hint ? `<p>${hint}</p>` : ""}
     ${providerPauses.map(pause => `<p>${escape(pause.provider)} paused at ${utc(Date.parse(pause.startedAt))} UTC. ${escape(pause.reason)}</p>`).join("")}
+    ${activeAlerts(deps).filter(alert => alert.kind === "provider_scope").map(alert => `<p>${escape(alert.summary)}. Last seen at ${utc(Date.parse(alert.seenAt))} UTC.</p>`).join("")}
     ${pauses.map(pause => `<p>Sales paused at ${utc(Date.parse(pause.startedAt))} UTC. ${escape(pause.reason)}</p>`).join("")}</div>
     ${problem && !on ? "" : `<form method="post" action="/admin/rentals">${hidden}
       ${run ? `<input type="hidden" name="failureRun" value="${escape(run.id)}">` : ""}

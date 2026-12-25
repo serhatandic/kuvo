@@ -1,0 +1,618 @@
+//! What this computer keeps of the queue: its database (`kuvo_store::work_queue`), and all of it a
+//! list needs as one view in memory, shared by every reader and replaced after each change.
+//!
+//! A change is all it saves, or none of it (`Store::change`): its items, what became of the call
+//! that made it, and the main's count of it go to disk together, and only then into the view.
+
+use super::{
+    copies::{files::{MainMark, Row}, waiting::Waiting},
+    store::{self, Error, Item, Items, Store},
+};
+use kuvo_store::{
+    format::Fields,
+    work_queue::{self as tables, COPY, Database, Fence, OWN, Receipt, Tables, change, state},
+};
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashMap, HashSet},
+    io,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex, PoisonError, RwLock, Weak},
+};
+
+/// Whose items they are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Place {
+    /// This computer's own: on the main, the whole queue.
+    Own,
+    /// The copy of the main's.
+    Copy,
+    /// Changed here under an earlier main of this setup, and not in the new main's copy yet.
+    Merge(String),
+}
+
+const MERGE: &str = "merge:";
+
+impl Place {
+    fn name(&self) -> String {
+        match self {
+            Self::Own => OWN.into(),
+            Self::Copy => COPY.into(),
+            Self::Merge(setup) => format!("{MERGE}{setup}"),
+        }
+    }
+}
+
+/// The queue as last saved.
+#[derive(Clone, Default)]
+pub(super) struct View {
+    own: Items,
+    copy: Items,
+    merges: BTreeMap<String, Items>,
+    states: BTreeMap<String, Arc<Value>>,
+    waiting: Arc<Vec<Waiting>>,
+    /// Another one each time it's known what became of an item added under a temporary ID.
+    outcomes: Arc<u8>,
+}
+
+/// What a list shows of the queue, to tell whether that changed. (Lists are named without being
+/// held: an allocation stays while it's named, so its address isn't another's.)
+pub(super) struct Shown {
+    items: Vec<(Option<String>, Weak<Vec<Arc<Item>>>)>,
+    waiting: Weak<Vec<Waiting>>,
+    outcomes: Arc<u8>,
+    states: Vec<(String, Arc<Value>)>,
+    /// The setup and the main the copy is of.
+    copied: Option<(Value, Value)>,
+}
+
+impl PartialEq for Shown {
+    fn eq(&self, other: &Self) -> bool {
+        self.items.len() == other.items.len()
+            && self.items.iter().zip(&other.items).all(|(mine, theirs)| mine.0 == theirs.0 && Weak::ptr_eq(&mine.1, &theirs.1))
+            && Weak::ptr_eq(&self.waiting, &other.waiting) && Arc::ptr_eq(&self.outcomes, &other.outcomes)
+            && self.states == other.states && self.copied == other.copied
+    }
+}
+
+impl View {
+    pub fn shown(&self) -> Shown {
+        let merges = self.merges.iter().map(|(setup, items)| (Some(setup.clone()), Arc::downgrade(items)));
+        let shows = |name: &str| name.starts_with(state::PEER)
+            || [state::MOVED, state::TAKEN, state::LABELS, state::GITHUB, state::OPENED].contains(&name);
+        Shown {
+            items: [(None, Arc::downgrade(&self.own)), (None, Arc::downgrade(&self.copy))].into_iter().chain(merges).collect(),
+            waiting: Arc::downgrade(&self.waiting),
+            outcomes: self.outcomes.clone(),
+            states: self.states.iter().filter(|(name, _)| shows(name)).map(|(name, kept)| (name.clone(), kept.clone())).collect(),
+            copied: self.states.get(state::COPY).map(|mark| (mark["setup"].clone(), mark["main"].clone())),
+        }
+    }
+
+    /// In their queues' order, and in each by ID.
+    pub fn items(&self, place: &Place) -> Items {
+        match place {
+            Place::Own => self.own.clone(),
+            Place::Copy => self.copy.clone(),
+            Place::Merge(setup) => self.merges.get(setup).cloned().unwrap_or_default(),
+        }
+    }
+
+    pub fn state<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, Error> {
+        self.states.get(name).map(|kept| T::deserialize(&**kept).map_err(|error| io::Error::other(error).into())).transpose()
+    }
+
+    /// The records whose names begin with `prefix`, each with the rest of its name.
+    pub fn states<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = (&'a str, &'a Arc<Value>)> {
+        self.states.range(prefix.to_owned()..).map_while(move |(name, kept)| Some((name.strip_prefix(prefix)?, kept)))
+    }
+
+    /// The changes made here for the main, oldest first.
+    pub fn waiting(&self) -> &Arc<Vec<Waiting>> {
+        &self.waiting
+    }
+
+    fn load(tables: &Tables<'_>) -> Result<Self, Error> {
+        let mut view = Self {
+            own: items_of(tables, &Place::Own)?,
+            copy: items_of(tables, &Place::Copy)?,
+            states: tables.states()?.into_iter().map(|(name, kept)| (name, Arc::new(kept))).collect(),
+            ..Self::default()
+        };
+        for name in tables.other_places()? {
+            if let Some(setup) = name.strip_prefix(MERGE) {
+                view.merges.insert(setup.into(), items_of(tables, &Place::Merge(setup.into()))?);
+            }
+        }
+        let waiting = tables.changes(change::TO_MAIN)?.into_iter().map(|(id, kept)| waiting_of(&id, kept)).collect::<Result<_, _>>()?;
+        view.set_waiting(waiting);
+        Ok(view)
+    }
+
+    fn set_waiting(&mut self, mut all: Vec<Waiting>) {
+        all.sort_by(|left, right| (left.at, &left.id).cmp(&(right.at, &right.id)));
+        self.waiting = Arc::new(all);
+    }
+
+    fn apply(&mut self, step: &Step) -> Result<(), Error> {
+        match step {
+            Step::Items { place, put, gone } => {
+                let kept = match place {
+                    Place::Own => &mut self.own,
+                    Place::Copy => &mut self.copy,
+                    Place::Merge(setup) => self.merges.entry(setup.clone()).or_default(),
+                };
+                let touched: HashSet<&str> = put.iter().map(|item| item.id.as_str()).chain(gone.iter().map(String::as_str)).collect();
+                let mut all: Vec<_> = kept.iter().filter(|item| !touched.contains(item.id.as_str())).cloned().collect();
+                all.extend(put.iter().cloned());
+                all.sort_by(|a, b| (&a.owner, &a.id).cmp(&(&b.owner, &b.id)));
+                *kept = Arc::new(all);
+            }
+            Step::State { name, value: Some(value) } => {
+                self.states.insert(name.clone(), value.clone());
+            }
+            Step::State { name, value: None } => {
+                self.states.remove(name);
+            }
+            Step::Change { kind: change::TO_MAIN, id, value } => {
+                let mut all = self.waiting.to_vec();
+                all.retain(|entry| entry.id != *id);
+                if let Some(value) = value {
+                    all.push(waiting_of(id, value.clone())?);
+                }
+                self.set_waiting(all);
+            }
+            Step::Change { kind: change::OUTCOME, .. } => self.outcomes = Arc::new(0),
+            Step::Change { .. } | Step::Fence { .. } | Step::Receipt { .. } | Step::ActsUntil(_) | Step::AnswersBefore(_) => {}
+        }
+        Ok(())
+    }
+}
+
+fn items_of(tables: &Tables<'_>, place: &Place) -> Result<Items, Error> {
+    let rows = tables.items(&place.name())?;
+    Ok(Arc::new(rows.iter().filter_map(|row| Some(Arc::new(shown_at(place, Item::read(&row.owner, &row.json)?)))).collect()))
+}
+
+fn shown_at(place: &Place, mut item: Item) -> Item {
+    item.on_main = *place != Place::Own;
+    item
+}
+
+fn waiting_of(id: &str, kept: Value) -> Result<Waiting, Error> {
+    let entry: Waiting = serde_json::from_value(kept).map_err(io::Error::other)?;
+    if entry.id != id {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Waiting Work Queue change has the wrong ID").into());
+    }
+    Ok(entry)
+}
+
+/// One thing a change saves.
+enum Step {
+    Items { place: Place, put: Vec<Arc<Item>>, gone: Vec<String> },
+    State { name: String, value: Option<Arc<Value>> },
+    Change { kind: &'static str, id: String, value: Option<Value> },
+    Fence { kind: Fence, id: String, value: Value },
+    Receipt { kind: &'static str, id: String, receipt: Option<Receipt> },
+    ActsUntil(i64),
+    AnswersBefore(i64),
+}
+
+impl Step {
+    fn save(&self, tables: &Tables<'_>) -> Result<(), tables::Error> {
+        match self {
+            Self::Items { place, put, gone } => {
+                let place = place.name();
+                for id in gone {
+                    tables.remove_item(&place, id)?;
+                }
+                for item in put {
+                    tables.put_item(&place, &item.owner, &item.saved)?;
+                }
+                Ok(())
+            }
+            Self::State { name, value: Some(value) } => tables.put_state(name, value),
+            Self::State { name, value: None } => tables.remove_state(name),
+            Self::Change { kind, id, value: Some(value) } => tables.put_change(kind, id, value),
+            Self::Change { kind, id, value: None } => tables.remove_change(kind, id),
+            Self::Fence { kind, id, value } => tables.put_fence(*kind, id, value),
+            Self::Receipt { kind, id, receipt: Some(receipt) } => tables.put_receipt(kind, id, receipt),
+            Self::Receipt { kind, id, receipt: None } => tables.remove_receipt(kind, id),
+            Self::ActsUntil(now) => tables.remove_receipts_before(ACT, *now),
+            Self::AnswersBefore(at) => tables.let_answers_go(TOOL, *at),
+        }
+    }
+
+    /// Whether what follows the queue has to look again. (No list shows a receipt.)
+    fn told(&self) -> bool {
+        !matches!(self, Self::Receipt { .. } | Self::Fence { .. } | Self::ActsUntil(_) | Self::AnswersBefore(_))
+    }
+}
+
+/// An agent's call of a queue tool.
+pub(super) const TOOL: &str = "tool";
+/// A request another computer sent here to be made. Kept while it can still come again: one sent
+/// longer ago is refused by its own time.
+pub(super) const ACT: &str = "act";
+
+pub(super) struct Saved {
+    database: Arc<Database>,
+    view: RwLock<Option<Arc<View>>>,
+    /// Changes go to disk, and then into the view, one after another.
+    saving: Mutex<()>,
+}
+
+static OPEN: LazyLock<Mutex<HashMap<PathBuf, Weak<Saved>>>> = LazyLock::new(Default::default);
+
+/// The change this thread is putting together.
+struct Making {
+    root: PathBuf,
+    /// The queue with what it changed so far.
+    view: View,
+    steps: Vec<Step>,
+    once_saved: Vec<Box<dyn FnOnce()>>,
+}
+
+thread_local! {
+    static MAKING: RefCell<Option<Making>> = const { RefCell::new(None) };
+}
+
+impl Saved {
+    /// The same one for every store of `root` in this program.
+    pub fn of(root: &Path) -> Arc<Self> {
+        let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(saved) = open.get(root).and_then(Weak::upgrade) {
+            return saved;
+        }
+        open.retain(|_, saved| saved.strong_count() > 0);
+        let saved = Arc::new(Self {
+            database: Database::at(root.join("queue.db")),
+            view: RwLock::new(None),
+            saving: Mutex::new(()),
+        });
+        open.insert(root.into(), Arc::downgrade(&saved));
+        saved
+    }
+
+    /// Reads it from disk the first time, and again after a read that failed: never an empty queue
+    /// in place of one that can't be read.
+    fn view(&self) -> Result<Arc<View>, Error> {
+        let kept = || self.view.read().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(view) = kept() {
+            return Ok(view);
+        }
+        let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(view) = kept() {
+            return Ok(view);
+        }
+        let view = Arc::new(self.database.read(View::load)?);
+        *self.view.write().unwrap_or_else(PoisonError::into_inner) = Some(view.clone());
+        Ok(view)
+    }
+
+    fn commit(&self, mut steps: Vec<Step>) -> Result<(), Error> {
+        let before = self.view()?;
+        let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = self.view.read().unwrap_or_else(PoisonError::into_inner).clone().unwrap_or(before);
+        steps.extend(counted(&before, &steps)?);
+        let mut view = (*before).clone();
+        for step in &steps {
+            view.apply(step)?;
+        }
+        self.database.write(|tables| steps.iter().try_for_each(|step| step.save(tables)))?;
+        *self.view.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(view));
+        if steps.iter().any(Step::told) {
+            store::notify_readers();
+        }
+        if steps.iter().any(|step| matches!(step, Step::State { name, .. } if name == state::NUMBERS)) {
+            kuvo_store::work_queue::notify_numbers();
+        }
+        Ok(())
+    }
+}
+
+/// A change of the main's own items is counted with it, where the count goes on from what the
+/// others follow (`copies`).
+fn counted(before: &View, steps: &[Step]) -> Result<Option<Step>, Error> {
+    let changes = steps.iter().any(|step| matches!(step, Step::Items { place: Place::Own, put, gone } if !(put.is_empty() && gone.is_empty())));
+    if !changes || steps.iter().any(|step| matches!(step, Step::State { name, .. } if name == state::MAIN)) {
+        return Ok(None);
+    }
+    let Some(mut mark) = before.state::<MainMark>(state::MAIN)?.filter(|mark| mark.ready && mark.known.is_some()) else {
+        return Ok(None);
+    };
+    mark.seq += 1;
+    Ok(Some(Step::State { name: state::MAIN.into(), value: Some(Arc::new(serde_json::to_value(mark).map_err(io::Error::other)?)) }))
+}
+
+/// Puts the thread's change back as it was where a part of it fails or panics.
+struct Undo {
+    before: Option<(View, usize, usize)>,
+    done: bool,
+}
+
+impl Drop for Undo {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        MAKING.with_borrow_mut(|making| match self.before.take() {
+            Some((view, steps, once_saved)) => {
+                if let Some(making) = making {
+                    making.view = view;
+                    making.steps.truncate(steps);
+                    making.once_saved.truncate(once_saved);
+                }
+            }
+            None => *making = None,
+        });
+    }
+}
+
+impl Store {
+    /// All that `make` saves in this store is saved together once it answers, or none of it. What
+    /// it reads here has what it changed so far. One within another is a part of it: its own
+    /// failure takes back its part.
+    ///
+    /// (`make` runs on this thread to its end, so nothing else can end up in its change.)
+    pub(super) fn change<T, E: From<Error>>(&self, make: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+        let within = MAKING.with_borrow(|making| making.as_ref().map(|making| {
+            assert_eq!(making.root, self.root, "a change is of one queue");
+            (making.view.clone(), making.steps.len(), making.once_saved.len())
+        }));
+        let outer = within.is_none();
+        if outer {
+            let view = (*self.view()?).clone();
+            MAKING.set(Some(Making { root: self.root.clone(), view, steps: Vec::new(), once_saved: Vec::new() }));
+        }
+        let mut undo = Undo { before: within, done: false };
+        let done = make()?;
+        if outer {
+            let made = MAKING.take().expect("this change");
+            if !made.steps.is_empty() {
+                self.saved.commit(made.steps)?;
+            }
+            made.once_saved.into_iter().for_each(|then| then());
+        }
+        undo.done = true;
+        Ok(done)
+    }
+
+    /// Runs `then` once this thread's change is saved, and never where it isn't: what a saved
+    /// item no longer names goes only then.
+    pub(super) fn once_saved(&self, then: impl FnOnce() + 'static) {
+        let within = MAKING.with_borrow_mut(|making| match making {
+            Some(making) => {
+                making.once_saved.push(Box::new(then));
+                None
+            }
+            None => Some(then),
+        });
+        if let Some(then) = within {
+            then();
+        }
+    }
+
+    fn step(&self, step: Step) -> Result<(), Error> {
+        self.change(|| MAKING.with_borrow_mut(|making| {
+            let making = making.as_mut().expect("within a change");
+            making.view.apply(&step)?;
+            making.steps.push(step);
+            Ok(())
+        }))
+    }
+
+    /// The last of this thread's own change that `found` picks, else what's saved.
+    fn latest<T>(&self, found: impl Fn(&Step) -> Option<T>, saved: impl FnOnce(&Tables<'_>) -> Result<T, tables::Error>) -> Result<T, Error> {
+        let made = MAKING.with_borrow(|making| {
+            making.as_ref().filter(|making| making.root == self.root).and_then(|making| making.steps.iter().rev().find_map(&found))
+        });
+        match made {
+            Some(made) => Ok(made),
+            None => {
+                self.check_ready()?;
+                Ok(self.saved.database.read(saved)?)
+            }
+        }
+    }
+
+    pub(super) fn view(&self) -> Result<Arc<View>, Error> {
+        let made = MAKING.with_borrow(|making| making.as_ref().filter(|making| making.root == self.root).map(|making| Arc::new(making.view.clone())));
+        // (Told so at once while it's still being read for the first time, rather than each waiting its turn.)
+        made.map_or_else(|| self.check_ready().and_then(|()| self.saved.view()), Ok)
+    }
+
+    /// Reads the queue for the first time.
+    pub(super) fn open(&self) -> Result<(), Error> {
+        let left = self.left_in_files();
+        self.saved.view()?;
+        if left {
+            eprintln!("Work Queue: the list an earlier version kept in files here was never moved into queue.db, so this computer starts with an empty one. The files in {} are as they were.", self.root.display());
+        }
+        Ok(())
+    }
+
+    /// Whether an earlier version's list is here in its files, and no database yet: nothing reads them.
+    fn left_in_files(&self) -> bool {
+        !self.root.join("queue.db").exists() && ["queues", "copy"].iter().any(|folder| self.root.join(folder).is_dir())
+    }
+
+    /// Items put in a place, each instead of any of its ID there, and IDs taken out of it. (One that's
+    /// there as it is already isn't saved again.)
+    pub(super) fn save_items(&self, place: Place, put: Vec<Row>, gone: Vec<String>) -> Result<(), Error> {
+        let kept = self.view()?.items(&place);
+        let same = |row: &Row| kept.binary_search_by(|item| (item.owner.as_str(), item.id.as_str()).cmp(&(&row.owner, row.id().unwrap_or_default())))
+            .is_ok_and(|at| row.item.as_object() == Some(&*kept[at].saved));
+        let put = put.into_iter().filter(|row| !same(row)).map(|row| {
+            Item::read(&row.owner, &row.item).filter(|_| store::owner_id(&row.owner)).map(|item| Arc::new(shown_at(&place, item)))
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid saved Work Queue row"))
+        }).collect::<Result<Vec<_>, _>>()?;
+        if put.is_empty() && gone.is_empty() {
+            return Ok(());
+        }
+        self.step(Step::Items { place, put, gone })
+    }
+
+    pub(super) fn state<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, Error> {
+        self.view()?.state(name)
+    }
+
+    pub(super) fn fields(&self, name: &str) -> Result<Fields, Error> {
+        Ok(self.state(name)?.unwrap_or_default())
+    }
+
+    pub(super) fn put_state(&self, name: &str, value: &impl Serialize) -> Result<(), Error> {
+        let value = serde_json::to_value(value).map_err(io::Error::other)?;
+        self.step(Step::State { name: name.into(), value: Some(Arc::new(value)) })
+    }
+
+    pub(super) fn remove_state(&self, name: &str) -> Result<(), Error> {
+        if !self.view()?.states.contains_key(name) {
+            return Ok(());
+        }
+        self.step(Step::State { name: name.into(), value: None })
+    }
+
+    pub(super) fn kept_change(&self, kind: &'static str, id: &str) -> Result<Option<Value>, Error> {
+        self.latest(
+            |step| match step {
+                Step::Change { kind: made, id: of, value } if *made == kind && of == id => Some(value.clone()),
+                _ => None,
+            },
+            |tables| tables.change(kind, id),
+        )
+    }
+
+    /// Every change of a kind, by ID. (Not within a change of them.)
+    pub(super) fn kept_changes(&self, kind: &'static str) -> Result<Vec<(String, Value)>, Error> {
+        self.check_ready()?;
+        Ok(self.saved.database.read(|tables| tables.changes(kind))?)
+    }
+
+    pub(super) fn put_change(&self, kind: &'static str, id: &str, value: &impl Serialize) -> Result<(), Error> {
+        let value = serde_json::to_value(value).map_err(io::Error::other)?;
+        self.step(Step::Change { kind, id: id.into(), value: Some(value) })
+    }
+
+    pub(super) fn remove_change(&self, kind: &'static str, id: &str) -> Result<(), Error> {
+        self.step(Step::Change { kind, id: id.into(), value: None })
+    }
+
+    pub(super) fn fence(&self, kind: Fence, id: &str) -> Result<Option<Value>, Error> {
+        self.latest(
+            |step| match step {
+                Step::Fence { kind: made, id: of, value } if *made == kind && of == id => Some(Some(value.clone())),
+                _ => None,
+            },
+            |tables| tables.fence(kind, id),
+        )
+    }
+
+    pub(super) fn put_fence(&self, kind: Fence, id: &str, value: Value) -> Result<(), Error> {
+        self.step(Step::Fence { kind, id: id.into(), value })
+    }
+
+    pub(super) fn receipt(&self, kind: &'static str, id: &str) -> Result<Option<Receipt>, Error> {
+        self.latest(
+            |step| match step {
+                Step::Receipt { kind: made, id: of, receipt } if *made == kind && of == id => Some(receipt.clone()),
+                _ => None,
+            },
+            |tables| tables.receipt(kind, id),
+        )
+    }
+
+    pub(super) fn put_receipt(&self, kind: &'static str, id: &str, receipt: Receipt) -> Result<(), Error> {
+        self.step(Step::Receipt { kind, id: id.into(), receipt: Some(receipt) })
+    }
+
+    pub(super) fn remove_receipt(&self, kind: &'static str, id: &str) -> Result<(), Error> {
+        self.step(Step::Receipt { kind, id: id.into(), receipt: None })
+    }
+
+    /// Lets go of requests that can't come again.
+    pub(super) fn forget_acts_until(&self, now: i64) -> Result<(), Error> {
+        self.step(Step::ActsUntil(now))
+    }
+
+    /// Lets go of what tool calls answered before `at`: each keeps its ID and digest.
+    pub(super) fn forget_answers_before(&self, at: i64) -> Result<(), Error> {
+        self.step(Step::AnswersBefore(at))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn row(id: &str) -> Row {
+        Row { owner: "usr_you".into(), item: json!({"id": format!("wqi_{id:a<20}"), "title": id, "status": "todo"}) }
+    }
+
+    fn titles(store: &Store) -> Vec<String> {
+        store.view().unwrap().items(&Place::Own).iter().map(|item| item.title.clone()).collect()
+    }
+
+    #[test]
+    fn a_list_left_in_files_is_told_of_until_there_is_a_database() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        assert!(!store.left_in_files());
+        std::fs::create_dir_all(store.root.join("queues")).unwrap();
+        assert!(store.left_in_files());
+        store.open().unwrap();
+        assert!(!store.left_in_files());
+        assert!(titles(&store).is_empty());
+    }
+
+    #[test]
+    fn a_part_that_fails_is_taken_back_and_the_rest_is_saved() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let ran = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let once = |name: &'static str| { let ran = ran.clone(); store.once_saved(move || ran.borrow_mut().push(name)); };
+        store.change(|| {
+            store.save_items(Place::Own, vec![row("kept")], Vec::new())?;
+            once("kept");
+            let part = store.change(|| {
+                store.save_items(Place::Own, vec![row("lost")], Vec::new())?;
+                once("lost");
+                assert_eq!(titles(&store), ["kept", "lost"]);
+                Err::<(), Error>(Error::Busy)
+            });
+            assert!(part.is_err());
+            assert_eq!(titles(&store), ["kept"]);
+            assert!(ran.borrow().is_empty());
+            Ok::<_, Error>(())
+        }).unwrap();
+        assert_eq!(*ran.borrow(), ["kept"]);
+        assert_eq!(titles(&store), ["kept"]);
+        let saved = store.saved.database.read(|tables| tables.items(OWN)).unwrap();
+        assert_eq!(saved.len(), 1);
+
+        let whole = store.change(|| {
+            store.save_items(Place::Own, vec![row("never")], Vec::new())?;
+            Err::<(), Error>(Error::Busy)
+        });
+        assert!(whole.is_err());
+        assert_eq!(titles(&store), ["kept"]);
+    }
+
+    /// Kuvo runs for weeks: what a change replaced isn't held on to.
+    #[test]
+    fn a_replaced_list_is_let_go() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        store.save_items(Place::Own, vec![row("one")], Vec::new()).unwrap();
+        let before = Arc::downgrade(&store.view().unwrap().items(&Place::Own));
+        assert!(before.upgrade().is_some());
+        store.change(|| {
+            store.save_items(Place::Own, vec![row("two")], Vec::new())?;
+            store.save_items(Place::Own, vec![row("three")], Vec::new())
+        }).unwrap();
+        assert!(before.upgrade().is_none());
+    }
+}

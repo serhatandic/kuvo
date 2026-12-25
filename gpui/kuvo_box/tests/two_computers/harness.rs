@@ -461,6 +461,12 @@ impl TwoComputers {
         self.command(on, call, args, ANSWERING)
     }
 
+    /// Computer `on`'s Work Queue as it's saved: `call` is `queue.<function>` of `queue-store.mjs`.
+    /// Its box reads it as it starts, so one that's changed must be stopped.
+    pub fn saved_queue(&self, on: &str, call: &str, args: Value) -> Value {
+        self.command(on, call, args, ANSWERING)
+    }
+
     pub fn pause_b_to_a(&self, pause: bool) {
         self.command("B", if pause { "relay.pause" } else { "relay.resume" }, json!([]), ANSWERING);
     }

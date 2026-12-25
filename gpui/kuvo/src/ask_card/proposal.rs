@@ -313,7 +313,7 @@ impl AskCard {
         let proposing = self.proposing.as_ref()?;
         let edited = !proposing.edited(cx).is_empty();
         let whole = proposing.whole || proposal.edit.is_none();
-        let room = window.viewport_size().height * draw::SHARE;
+        let room = draw::tallest(window);
         for text in &proposing.fields {
             text.field.update(cx, |field, _| field.set_editor_height((room - px(130.)).max(px(100.)), false));
         }
