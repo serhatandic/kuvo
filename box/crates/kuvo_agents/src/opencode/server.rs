@@ -30,6 +30,8 @@ use tokio::sync::{Mutex, broadcast, watch};
 use super::OpenCodeProgram;
 
 /// How long it may take to answer once started.
+/// How the password Kuvo makes for its own server starts.
+pub(super) const PASSWORD: &str = "kuvo-";
 const READY: Duration = Duration::from_secs(30);
 /// A request's longest wait, unless it says otherwise.
 pub const WAIT: Duration = Duration::from_secs(30);
@@ -66,7 +68,7 @@ impl Record {
     fn recovery_name(&self) -> String {
         format!(
             "kuvo-opencode-{}",
-            self.password.trim_start_matches("kuvo-")
+            self.password.trim_start_matches(PASSWORD)
         )
     }
 
@@ -1064,8 +1066,12 @@ impl Inner {
             .port();
         let mut token = [0; 24];
         getrandom::fill(&mut token).map_err(io::Error::other)?;
-        let password = format!("kuvo-{}", hex::encode(token));
+        let password = format!("{PASSWORD}{}", hex::encode(token));
         crate::login_path::apply(&mut env);
+        if self.native_sign_ins.is_none() {
+            // (For the commands its conversations run. The server itself is started by its path.)
+            crate::login_path::for_agent(&mut env);
+        }
         // The shared program updater owns versioned downloads; OpenCode must not replace itself.
         env.insert("OPENCODE_DISABLE_AUTOUPDATE".into(), "1".into());
         for key in ["OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD"] {
@@ -1114,7 +1120,7 @@ impl Inner {
             spawn.stderr = Stdio::Null;
             spawn.args.extend(["--log-level".into(), "none".into()]);
         }
-        let record_name = format!("kuvo-opencode-{}", password.trim_start_matches("kuvo-"));
+        let record_name = format!("kuvo-opencode-{}", password.trim_start_matches(PASSWORD));
         let mut child = spawn.spawn_recoverable(&record_name)?;
         let identity = child.identity().clone();
         if let Some(ssh) = &ssh {

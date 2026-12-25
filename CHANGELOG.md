@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When an agent runs an `opencode` command, OpenCode no longer takes up the conversations Kuvo is running, which could run their commands twice.
 - A session with OpenCode no longer shows as working for hours on a command that never ran. What OpenCode asks before it runs a command always reaches you, also when it goes on by itself after a command it left running, and your messages no longer wait behind it unseen.
 - Kuvo tells you about a session whose agent has gone quiet also while a command it left running still runs, and about a command an OpenCode session waits on that never started.
 - Kuvo no longer keeps a processor core busy on a computer with many old worktrees.

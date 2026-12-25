@@ -133,6 +133,8 @@ pub enum Command<'a> {
     SshKnownHosts(&'a [OsString]),
     /// The independently installed Bun runtime for npm tools.
     Bun(&'a [OsString]),
+    /// `opencode` as an agent's shell runs it (`agents-opencode …`).
+    AgentsOpenCode(&'a [OsString]),
     /// The keeper's update preparation. Its own words are read by the keeper.
     Update(&'a [OsString]),
     /// Kuvo Helper's commands. Its own words are read by the keeper.
@@ -374,6 +376,7 @@ impl<'a> Command<'a> {
             #[cfg(unix)]
             [Some("ssh-rollback-seed")] => home(H::SshSeed { rollback: true }),
             [Some("box"), Some("seed")] => home(H::Seed),
+            [Some(kuvo_agents::opencode::from_agents::COMMAND), ..] => Ok(Self::AgentsOpenCode(rest)),
             [Some("wipe-member")] => home(H::WipeMember),
             [Some("remove-kuvo")] => home(H::RemoveKuvo),
             [Some("serve")] => home(H::Serve {

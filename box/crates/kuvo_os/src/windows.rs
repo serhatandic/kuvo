@@ -520,3 +520,17 @@ pub(crate) fn current_user_path() -> io::Result<Option<std::ffi::OsString>> {
     }
     Ok(None)
 }
+
+/// Ctrl-C and Ctrl-Break in this console go to the programs this process started, not to it. (A
+/// handler of its own, as telling Windows to ignore them is inherited by those programs.)
+pub fn leave_ctrl_c_to_children() -> io::Result<()> {
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
+    unsafe extern "system" fn handled(event: u32) -> windows_sys::core::BOOL {
+        (event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT).into()
+    }
+    // SAFETY: the handler is a static function that touches no state.
+    if unsafe { SetConsoleCtrlHandler(Some(handled), 1) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}

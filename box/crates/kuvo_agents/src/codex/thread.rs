@@ -891,6 +891,11 @@ impl Actor {
             "shell_environment_policy.set.OPENCODE_SESSION_ID".into(),
             json!(self.session),
         );
+        // (Codex reads the person's shell profile, which may put OpenCode's own folder first.)
+        #[cfg(unix)]
+        if let Some(path) = crate::login_path::agent_path() {
+            config.insert("shell_environment_policy.set.PATH".into(), json!(path));
+        }
         // A bot has one memory, Kuvo Code's, whichever agent runs it: Codex's own memories are
         // off for its thread (neither used nor made from it), and only for bots.
         if bot {
