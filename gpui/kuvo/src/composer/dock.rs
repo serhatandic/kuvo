@@ -1,7 +1,8 @@
 //! The composer where a conversation is read (a session's, a bot's, a group chat's), written once
 //! for all of them (#5230): its transcript, which you select in and copy from, and the composer
 //! floating over its foot, the transcript scrolling under it. Over the composer, top to bottom:
-//! what's asked (a question, a group's pause), the queue; then the box and its row, which says
+//! the cards (a question, a group's pause), the block of lines on the box (a folded question, the
+//! queue: `kuvo_ui::OnBox`); then the box and its row, which says
 //! the notices (#5103, #5449).
 
 use gpui::{AnyElement, App, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div, px};

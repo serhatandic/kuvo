@@ -171,18 +171,7 @@ fn work_stamp(files: &Files, omit_usage: bool) -> io::Result<(String, Option<Str
 }
 
 fn pending_work(files: &Files) -> Result<bool, Error> {
-    if let Some(numbers) = files.read::<Value>("run/work-queue/numbers.json")?
-        && (numbers["next"].as_u64().unwrap_or(1) > 1
-            || ["asking", "leases", "used", "given", "granted"]
-                .iter()
-                .any(|field| {
-                    numbers.get(*field).is_some_and(|v| {
-                        !v.is_null()
-                            && !v.as_array().is_some_and(Vec::is_empty)
-                            && !v.as_object().is_some_and(serde_json::Map::is_empty)
-                    })
-                }))
-    {
+    if super::queue_work::queue_kept(files)? {
         return Ok(true);
     }
     for folder in [
@@ -192,7 +181,6 @@ fn pending_work(files: &Files) -> Result<bool, Error> {
         "run/outbox",
         "run/outbox/sending",
         "run/waiting",
-        "run/work-queue/queues",
     ] {
         if files.names(folder)?.iter().any(|name| {
             (name.ends_with(".json") || name.ends_with(".failed"))
@@ -346,6 +334,10 @@ fn inventory(files: &Files, omit_usage: bool, index: Index) -> io::Result<Invent
         if !omit_usage || name != "agents/usage/settings.json" {
             stamp(&files.path(name), &skip, &mut hash)?;
         }
+    }
+    // (Labels alone don't keep an unlinked computer from joining, unless they changed since.)
+    if let Some(labels) = files.queue_state::<Value>(kuvo_store::work_queue::state::LABELS).map_err(io::Error::other)? {
+        hash.update(canonical(&labels));
     }
     let content = hash.clone();
     let mut stable = hash.clone();

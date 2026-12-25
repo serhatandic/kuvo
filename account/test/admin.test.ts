@@ -5,6 +5,7 @@ import { createService } from "../src/app.ts";
 import { Turnstile } from "../src/human-check.ts";
 import { checkFailureRun, openProviderPause } from "../src/pauses.ts";
 import { RATE_RULES } from "../src/rate-limits.ts";
+import { raiseAlert } from "../src/spikes.ts";
 import { ADMIN_EMAIL, ADMIN_KEY, admin, boat, buy, call, clock, DAY, db, deps, creem, checkoutIdOf, deliver, freshKey, hold, HOUR, humanCheck,
   mail, minuteJob, pay, restart, setCapacity, sign, signIn, startSignIn, testEnv, verify, useService } from "./http.ts";
 
@@ -277,6 +278,13 @@ describe("owner panel", () => {
     assert.equal((await call("GET", "/v1/availability")).json.sales, "open");
     assert.match(errors.join(" "), /waitlist/i);
     assert.doesNotMatch(errors.join(" "), /private failure detail|guest@example/);
+  });
+
+  it("shows a provider key's trouble on Rentals, with when it was last seen", async () => {
+    const { get } = await browser();
+    assert.doesNotMatch((await get("/admin/rentals")).text, /Last seen at/);
+    await raiseAlert(deps(), "provider_scope", "Boat doesn't accept the account key", "text", undefined, [], false);
+    assert.match((await get("/admin/rentals")).text, /Boat doesn(?:'|&#39;|&#x27;)t accept the account key\. Last seen at .* UTC\./);
   });
 
   it("lets the owner turn off paid rentals without ending a failure pause", async () => {

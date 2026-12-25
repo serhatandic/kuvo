@@ -11,8 +11,12 @@ const MOST: usize = 50;
 pub struct Search {
     /// Computers that don't answer a search.
     pub(super) away: Vec<String>,
+    /// Computers that haven't read all their conversations yet.
+    pub(super) incomplete: Vec<String>,
     /// Conversations can't be searched.
     pub(super) fails: bool,
+    /// The Work Queue can't be searched.
+    pub(super) names_fail: bool,
     /// The group chats can't be read.
     pub(super) chats_fail: bool,
     pub(super) chats_unreadable: bool,
@@ -88,6 +92,11 @@ impl StandIn {
         self.state().search.away = names.iter().map(|name| (*name).to_owned()).collect();
     }
 
+    /// The computers still reading their conversations when they're searched.
+    pub fn set_search_incomplete(&self, names: &[&str]) {
+        self.state().search.incomplete = names.iter().map(|name| (*name).to_owned()).collect();
+    }
+
     pub fn set_group_chats_fail(&self, fail: bool) {
         self.state().search.chats_fail = fail;
     }
@@ -102,6 +111,10 @@ impl StandIn {
         let mut state = self.state();
         state.newer = true;
         state.search.chats_unreadable = true;
+    }
+
+    pub fn set_names_fail(&self, fails: bool) {
+        self.state().search.names_fail = fails;
     }
 
     pub fn set_search_fails(&self, fails: bool) {

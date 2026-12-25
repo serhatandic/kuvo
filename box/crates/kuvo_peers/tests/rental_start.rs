@@ -28,6 +28,18 @@ impl RemoteWork for Agent {
     }
 }
 
+/// A call to the rented computer, done there if it may be: what goes back.
+async fn receive(rental: &mut Calls, call: serde_json::Value, now: i64, agent: &Agent) -> Vec<kuvo_wire::mail::Envelope> {
+    let home = |_: &str| Home::Peer([1; 32]);
+    match rental.take([1; 32], call, now, "Sandbox", home) {
+        Received::Answered(replies) => replies,
+        Received::Do(taken) => {
+            let came = taken.run(agent).await;
+            rental.done(taken, came, now, "Sandbox", home).unwrap()
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_reachable_rental_waits_for_authorization_and_starts_once() {
     let a = tempfile::tempdir().unwrap();
@@ -58,17 +70,7 @@ async fn a_reachable_rental_waits_for_authorization_and_starts_once() {
     let lease = Duration::from_secs(600);
     for now in [1000, 6000] {
         let call = send(&mut caller, now);
-        let replies = rental
-            .receive(
-                [1; 32],
-                call,
-                now,
-                "Sandbox",
-                |_| Home::Peer([1; 32]),
-                &agent,
-            )
-            .await
-            .unwrap();
+        let replies = receive(&mut rental, call, now, &agent).await;
         assert_eq!(agent.0.load(Ordering::Relaxed), 0);
         let receipt: kuvo_peers::outbox::Delivered =
             serde_json::from_value(replies[0].0["delivered"].clone()).unwrap();
@@ -87,17 +89,7 @@ async fn a_reachable_rental_waits_for_authorization_and_starts_once() {
     gate.authorize(lease, 1);
     let call = send(&mut caller, 11000);
     for _ in 0..2 {
-        let replies = rental
-            .receive(
-                [1; 32],
-                call.clone(),
-                11000,
-                "Sandbox",
-                |_| Home::Peer([1; 32]),
-                &agent,
-            )
-            .await
-            .unwrap();
+        let replies = receive(&mut rental, call.clone(), 11000, &agent).await;
         assert_eq!(replies.last().unwrap().0["delivered"]["ok"], true);
     }
     assert_eq!(agent.0.load(Ordering::Relaxed), 1);

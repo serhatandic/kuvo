@@ -245,8 +245,9 @@ impl Work {
 
     /// list_sessions: the caller's sessions here, then those on each other computer (live, or as
     /// of when it last told). By default those that matter now, and a line for the rest; every one
-    /// with `all`, those a search finds with `search`; a page at a time. Each computer is asked in
-    /// turn for its rows on that page, which go on from where the one before it ended.
+    /// with `all`, those a search finds with `search`; a page at a time. The other computers
+    /// are asked at once, each for its rows on that page, which go on from where those here end:
+    /// one that doesn't answer holds up no other, and moves none of its rows.
     pub(super) async fn list_sessions_tool(
         &self,
         engine: &BotEngine,
@@ -274,12 +275,18 @@ impl Work {
             page.put((None, line), size, 0);
         }
         let (peers, kept) = self.peers_with_rows(caller).await;
+        let asked = peers
+            .iter()
+            .map(|peer| self.rows_there(peer, &kept, caller, wanted.there(page.laid())));
+        let answers = futures_util::future::join_all(asked).await;
+        let after = page.laid();
         let mut there: Vec<RowsThere> = Vec::new();
-        // (What a list of every one, or a search, couldn't look through.)
+        // (Which computers didn't answer, and what a list of every one, or a search, couldn't look
+        // through.)
+        let through = wanted.all || wanted.search.is_some();
         let mut unseen = Vec::new();
-        for peer in &peers {
-            let asked = self.rows_there(peer, &kept, caller, wanted.there(page.laid()));
-            let Some(each) = asked.await else {
+        for (peer, each) in peers.iter().zip(answers) {
+            let Some(each) = each else {
                 let name = name_of(peer);
                 unseen.push(format!("{name} isn't answering, so your sessions there aren't listed."));
                 continue;
@@ -292,25 +299,28 @@ impl Work {
                 });
                 page.take(told, lines);
             } else {
+                let mut latest = Page::new(wanted.page, after);
                 for row in &each.rows {
                     match listed(&wanted, row, now) {
                         Some(whole) => {
                             let (line, size) = self.line_and_size(row, whole, now);
-                            page.put((at, line), size, 0);
+                            latest.put((at, line), size, 0);
                         }
-                        None => page.pass(),
+                        None => latest.pass(),
                     }
                 }
-                unseen.push(if each.away.is_some() {
-                    format!("{name} isn't answering, so only the latest sessions it told of are looked through: there may be older ones.")
-                } else {
-                    format!("{name} has an older Kuvo Code, which tells only its latest sessions: there may be older ones. It updates by itself.")
-                });
+                let (told, items) = latest.told();
+                let nothing = items.is_empty();
+                page.take(told, items);
+                match &each.away {
+                    Some(_) if through => unseen.push(format!("{name} isn't answering, so only the latest sessions it told of are looked through: there may be older ones.")),
+                    // (Its rows say it, where any are listed.)
+                    Some(away) if nothing => unseen.push(format!("{name} isn't answering ({away}): nothing it last told of is on this page, and what's new there isn't known.")),
+                    None if through => unseen.push(format!("{name} has an older Kuvo Code, which tells only its latest sessions: there may be older ones. It updates by itself.")),
+                    _ => {}
+                }
             }
             there.push(each);
-        }
-        if !wanted.all && wanted.search.is_none() {
-            unseen.clear();
         }
         let here_name = self.settings.here();
         let unread = here.is_none().then(|| {

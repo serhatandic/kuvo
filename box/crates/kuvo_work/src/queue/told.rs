@@ -9,23 +9,15 @@ use super::{
     store::{self, Error, Store},
 };
 use kuvo_peers::{directory::ComputerKey, reach::Standing, session::ComputerKind, setup_lists::View};
-use kuvo_store::{
-    files,
-    format::{Fields, ObjectFormat},
-    locks::{OnBusy, StaleLock},
-};
+use kuvo_store::work_queue::state;
 use kuvo_wire::keys::encode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{HashMap, HashSet},
-    io,
-    path::PathBuf,
     sync::Arc,
-    time::Duration,
 };
 
-const FORMAT: ObjectFormat = ObjectFormat::additive("Work Queue peer summary");
 pub(super) use kuvo_peers::WORK_QUEUE_SNAPSHOTS as FEATURE;
 
 #[derive(Deserialize, Serialize)]
@@ -80,31 +72,23 @@ struct Kept {
     latest_at: Option<i64>,
 }
 
-fn path(store: &Store, sender: &ComputerKey) -> PathBuf {
-    store
-        .root
-        .join("peers")
-        .join(format!("{}.json", encode(sender)))
+fn name(sender: &ComputerKey) -> String {
+    format!("{}{}", state::PEER, encode(sender))
 }
 
 fn read(store: &Store, sender: &ComputerKey) -> Result<Option<Kept>, Error> {
-    Ok(store::read(&path(store, sender), FORMAT)?
-        .and_then(|fields| serde_json::from_value(Value::Object(fields)).ok()))
+    Ok(store.fields(&name(sender)).map(|fields| serde_json::from_value(Value::Object(fields)).ok())?)
 }
 
 /// Each number an older computer's summary shows with its title: an import tells an item it had
 /// before from a new one with the same number.
 pub(super) fn known_numbers(store: &Store) -> Result<std::collections::BTreeMap<u64, String>, Error> {
     let mut found = std::collections::BTreeMap::new();
-    for sender in store::queue_files(&store.root.join("peers"))
-        .iter()
-        .filter_map(|file| kuvo_wire::keys::decode_exact(file.file_stem()?.to_str()?))
-    {
-        if let Some(kept) = read(store, &sender)? {
-            for item in kept.told.items.into_iter().filter(|item| item["source"].is_null()) {
-                if let (Some(number), Some(title)) = (store::positive_integer(&item["number"]), item["title"].as_str()) {
-                    found.insert(number as u64, title.into());
-                }
+    for (_, kept) in store.view()?.states(state::PEER) {
+        let Ok(kept) = Kept::deserialize(&**kept) else { continue };
+        for item in kept.told.items.into_iter().filter(|item| item["source"].is_null()) {
+            if let (Some(number), Some(title)) = (store::positive_integer(&item["number"]), item["title"].as_str()) {
+                found.insert(number as u64, title.into());
             }
         }
     }
@@ -113,10 +97,7 @@ pub(super) fn known_numbers(store: &Store) -> Result<std::collections::BTreeMap<
 
 /// A computer's items are on the main now: its summary goes.
 pub(super) fn forget(store: &Store, sender: &ComputerKey) -> Result<(), Error> {
-    match std::fs::remove_file(path(store, sender)) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
-        _ => Ok(()),
-    }
+    store.remove_state(&name(sender))
 }
 
 /// Keep late mail only if the sender reset its clock. Acknowledge duplicates as well.
@@ -129,12 +110,8 @@ pub(super) fn keep(
     let Some(told) = incoming(given, now) else {
         return Ok(None);
     };
-    let _lock = StaleLock::acquire(
-        &store.root.join(".told.lock"),
-        Duration::from_secs(10),
-        Duration::from_secs(3),
-        OnBusy::Refuse,
-    )?;
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let before = read(store, sender)?;
     if let Some(before) = &before
         && before.told.at > told.at
@@ -154,9 +131,7 @@ pub(super) fn keep(
         heard: now,
         latest_at: Some(latest_at),
     };
-    let fields = serde_json::from_value::<Fields>(json!(kept)).map_err(io::Error::other)?;
-    let bytes = serde_json::to_vec(&FORMAT.encode(fields)).map_err(io::Error::other)?;
-    files::write_secret(&path(store, sender), &bytes)?;
+    store.put_state(&name(sender), &kept)?;
     Ok(Some(id))
 }
 

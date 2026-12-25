@@ -60,7 +60,7 @@ async function joined(t, seed, own = () => {}, studioBox = lead) {
       throw new Error(`Tool ${name} ${JSON.stringify(args)} failed. Lab: ${labBox.log()}`, {cause:error});
     }
   };
-  return { studio, lab, labBox, labCall, main, tool, studioKey, relay };
+  return { computer, studio, lab, labBox, labCall, main, tool, studioKey, relay };
 }
 
 /** What a computer keeps of a conversation (its folder, its queue), for a failure's words. */
@@ -277,6 +277,54 @@ test("a lead on another computer pages through every session of its own here, an
   assert.equal(short.isError, false, short.text);
   assert.deepEqual(addresses(short), ["ses_studio1", "ses_lab1"]);
   assert.match(short.text, /\b158\b/);
+});
+
+test("a list of sessions comes back within seconds while two other computers don't answer, with what they last told", {
+  timeout: 180000, skip: skip || process.platform === "win32" && "Native Windows has no SIGSTOP/SIGCONT.",
+}, async t => {
+  const work = { startedBy: "ses_lead", line: ["ses_lead"], depth: 1 };
+  // (Shed's is an old one, which isn't listed.)
+  const seed = (computer, id, title, key, made = Date.now()) => {
+    fs.mkdirSync(path.join(computer.home, "..", "app"), { recursive: true });
+    computer.agents.seed(id, { title, directory: path.join(computer.home, "..", "app"), created: made, updated: made, metadata: { kuvo: work } });
+    if (key) write(path.join(computer.home, "run", "work", "homes.json"), JSON.stringify({ ses_lead: { key, at: Date.now() } }));
+  };
+  const { computer, lab, labBox, main, tool, studioKey } = await joined(t, ({ lab, studioKey }) => seed(lab, "ses_build", "Build", studioKey),
+    ({ studio }) => seed(studio, "ses_here", "Here"));
+  const shed = await computer("Shed");
+  const invite = await main("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  const joinedShed = await shed.join(invite.json.code);
+  assert.equal(joinedShed.code, 0, joinedShed.log);
+  seed(shed, "ses_paint", "Paint", studioKey, Date.now() - 5 * 86_400_000);
+  const shedBox = shed.start();
+  await shedBox.ready();
+  let last;
+  const both = async () => {
+    last = await tool("list_sessions", { all: true });
+    return /On Lab, the latest first:\n- Build/.test(last.text) && /On Shed, the latest first:\n- Paint/.test(last.text);
+  };
+  await until(both, () => `The lead never listed its sessions on both: ${JSON.stringify(last)}`, 60000, 500);
+  const told = each => {
+    const file = path.join(each.home, "run", "work", "pushed.json");
+    return fs.existsSync(file) && Object.values(readJSON(file)).some(rows => rows.done);
+  };
+  await until(() => told(lab) && told(shed), "Lab or Shed never told its rows.", 60000, 250);
+  // (Still on the relay, as a computer that hangs is.)
+  const hung = [labBox, shedBox].map(box => box.child.pid);
+  try {
+    for (const pid of hung) process.kill(pid, "SIGSTOP");
+    const began = performance.now();
+    const listed = await tool("list_sessions");
+    const took = performance.now() - began;
+    assert.ok(took < 9000, `list_sessions took ${Math.round(took)} ms`);
+    assert.match(listed.text, /- Here \(address ses_here\)/);
+    assert.match(listed.text, /On Lab, as of [^\n]*Lab isn't answering \(it didn't answer in time\)[^\n]*\n- Build \(address ses_build\)/);
+    assert.match(listed.text, /\nShed isn't answering \(it didn't answer in time\): nothing it last told of is on this page/);
+    assert.doesNotMatch(listed.text, /Paint/);
+  } finally {
+    for (const pid of hung) process.kill(pid, "SIGCONT");
+  }
+  await until(both, () => `They never answered again: ${JSON.stringify(last)}`, 60000, 500);
 });
 
 test("a lead on another computer starts a session here as if it lived here, then lists, reads and stops it", { timeout: 120000, skip }, async t => {

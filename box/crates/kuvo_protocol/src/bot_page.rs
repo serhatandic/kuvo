@@ -236,12 +236,16 @@ pub fn page_with_computer_names<'a>(
 pub const FIRST: usize = 5;
 
 /// Its page as it's read in tabs (`work=short`): its sessions as those under way and the latest
-/// others, with how many there are, and where its work comes from as a line each. `ended`: how many
+/// others, with how many there are, and its Work Queue items as one line. `ended`: how many
 /// of its sessions ended, where that's known.
 pub fn short(page: &mut Value, ended: Option<usize>) {
     let Some(mut sections) = page["sections"].as_array_mut().map(std::mem::take) else { return };
     let mut take = |id: &str| sections.iter().position(|section| section["id"] == id).map(|at| sections.remove(at)).unwrap_or_default();
-    let (mut sessions, queue, sources, mut choices) = (take("sessions"), take("queue"), take("sources"), take("choices"));
+    let (mut sessions, queue) = (take("sessions"), take("queue"));
+    // COMPAT(2027-06-25): a computer from before 0.8.0-beta.104 also lists the bots it takes work from.
+    for gone in ["sources", "choices"] {
+        take(gone);
+    }
     if let Some(mut rows) = sessions["rows"].as_array_mut().map(std::mem::take) {
         let live = |row: &Value| matches!(row["kind"].as_str(), Some("asking" | "working"));
         // (One that never ran has nothing to show yet.)
@@ -263,14 +267,9 @@ pub fn short(page: &mut Value, ended: Option<usize>) {
         }
         fields.insert("rows".into(), json!(rows));
     }
-    let from = work_from(&queue, &sources, &choices);
-    if let Some(choices) = choices.as_object_mut() {
-        let mut rows = sources["rows"].as_array().cloned().unwrap_or_default();
-        rows.extend(choices.get("rows").and_then(Value::as_array).into_iter().flatten().cloned());
-        choices.insert("rows".into(), json!(rows));
-    }
+    let from = work_from(&queue);
     sections.insert(0, sessions);
-    sections.extend([from, choices]);
+    sections.push(from);
     sections.retain(|section| !section.is_null());
     page["sections"] = json!(sections);
 }
@@ -280,10 +279,9 @@ pub fn left_out(sessions: &Value, listed: Value) -> Value {
     rows(&listed).filter(|row| row["kind"] != "idle" && rows(&sessions["rows"]).all(|shown| shown["id"] != row["id"])).cloned().collect()
 }
 
-/// Where a bot's work comes from: the Work Queue, and the bots that can hand it some.
-pub fn work_from(queue: &Value, sources: &Value, choices: &Value) -> Value {
+/// The Work Queue as where a bot's work comes from.
+fn work_from(queue: &Value) -> Value {
     let open = queue["rows"].as_array().map_or(0, Vec::len);
-    let names: Vec<&str> = rows(&sources["rows"]).filter_map(|row| row["title"].as_str()).collect();
     let mut items = json!({"id":"queue","kind":"queue","title":"Work Queue","detail":"Items you hand it","meta":"","action":"queue"});
     match (queue["failed"].as_str(), queue["partial"].is_string()) {
         (Some(words), _) => items["detail"] = json!(words),
@@ -291,17 +289,9 @@ pub fn work_from(queue: &Value, sources: &Value, choices: &Value) -> Value {
         (None, true) if open == 0 => {}
         (None, _) => items["meta"] = json!(if open == 0 { "None open".to_owned() } else { format!("{} open", counted(open)) }),
     }
-    let bots = json!({"id":"bots","kind":"bots","title":"Other bots","detail":"Can hand it work that fits its job","meta":if names.is_empty() { "None".to_owned() } else { names.join(", ") },"action":"bots"});
-    let mut from = json!({"id":"from","title":"Where its work comes from","rows":[items, bots]});
-    // (Who didn't answer for either, said once.)
-    let mut late: Vec<&str> = Vec::new();
-    for words in [&queue["partial"], &choices["partial"]].into_iter().filter_map(Value::as_str) {
-        if !late.contains(&words) {
-            late.push(words);
-        }
-    }
-    if !late.is_empty() {
-        from["partial"] = json!(late.join(" "));
+    let mut from = json!({"id":"from","title":"Where its work comes from","rows":[items]});
+    if let Some(late) = queue["partial"].as_str() {
+        from["partial"] = json!(late);
     } else if queue["failed"].is_string() {
         from["partial"] = json!("");
     }
@@ -384,14 +374,13 @@ mod tests {
             json!({"id":"sources","title":"Takes work from","rows":[{"id":"bot_b","kind":"source","title":"Lead","action":"remove"}]}), choices,
         ]);
         short(&mut page, Some(2_312));
-        let [sessions, schedule, from, choices] = <[Value; 4]>::try_from(page["sections"].as_array().unwrap().clone()).unwrap();
+        let [sessions, schedule, from] = <[Value; 3]>::try_from(page["sections"].as_array().unwrap().clone()).unwrap();
         let ids = |section: &Value| rows(&section["rows"]).map(|row| row["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
         assert_eq!(ids(&sessions), ["ses_30", "ses_3", "ses_0", "ses_1", "ses_2"], "what waits on you, what's at work, then the others in their order");
         assert_eq!((&sessions["more"], &sessions["all"]), (&json!("Show all 2,314"), &json!(2_314)));
         assert_eq!(schedule["id"], "schedule");
-        assert_eq!((&from["rows"][0]["meta"], &from["rows"][1]["meta"]), (&json!("303 open"), &json!("Lead")));
-        assert_eq!(from["partial"], "lab didn’t answer.", "said once, though neither heard from it");
-        assert_eq!(ids(&choices), ["bot_b", "bot_c"]);
+        assert_eq!(from["rows"], json!([{"id":"queue","kind":"queue","title":"Work Queue","detail":"Items you hand it","meta":"303 open","action":"queue"}]));
+        assert_eq!(from["partial"], "lab didn’t answer.");
     }
 
     #[test]

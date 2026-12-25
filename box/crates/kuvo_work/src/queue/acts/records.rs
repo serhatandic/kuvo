@@ -1,19 +1,16 @@
 //! Durable receipts and ordinary tracked Work Queue requests.
 
-use crate::queue::store::{self, Error, Store};
+use crate::queue::{saved::ACT, store::{Error, Store}};
 use kuvo_store::{
     files,
-    format::{Fields, ObjectFormat},
-    locks::{LineLock, OnBusy, StaleLock},
+    format::ObjectFormat,
+    locks::LineLock,
+    work_queue::{self, change::{ANSWER, FORWARD}},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{io, path::PathBuf, time::Duration};
 
-const REQUEST: ObjectFormat = ObjectFormat::additive("Work Queue forwarded request");
-const ANSWER: ObjectFormat = ObjectFormat::additive("Work Queue forwarded answer");
-const RECEIPTS: ObjectFormat = ObjectFormat::additive("Work Queue forwarded action receipts");
-const MOST_RECEIPTS: usize = 2_000;
 const MEMORY: i64 = 600_000;
 const CLOCK_AHEAD: i64 = 60_000;
 
@@ -197,33 +194,17 @@ pub(in crate::queue) struct Spool {
 
 impl Spool {
     pub fn write(&self, store: &Store) -> Result<(), Error> {
-        let fields = serde_json::from_value::<Fields>(json!(self)).map_err(io::Error::other)?;
-        store::write(&request_path(store, &self.act.id), REQUEST, fields).map_err(Into::into)
+        store.put_change(FORWARD, &self.act.id, self)
     }
 
     pub fn read(store: &Store, id: &str) -> Result<Option<Self>, Error> {
-        if !valid_id(id) {
-            return Ok(None);
-        }
-        let Some(fields) = store::read(&request_path(store, id), REQUEST)? else {
-            return Ok(None);
-        };
-        if fields.contains_key("scopedAct") {
-            return Ok(None);
-        }
-        Ok(serde_json::from_value(Value::Object(fields)).ok())
+        let kept = store.kept_change(FORWARD, id)?.filter(|kept| kept.get("scopedAct").is_none());
+        Ok(kept.and_then(|kept| serde_json::from_value(kept).ok()))
     }
 
     pub fn matches(&self, to: &str, id: &str) -> bool {
         self.to == to && self.act.id == id
     }
-}
-
-fn request_path(store: &Store, id: &str) -> PathBuf {
-    store.root.join("forward").join(format!("{id}.json"))
-}
-fn answer_path(store: &Store, id: &str) -> PathBuf {
-    store.root.join("forward").join(format!("{id}.answer.json"))
 }
 
 pub(in crate::queue) fn keep_answer(store: &Store, key: &str, raw: &Value) -> Result<(), Error> {
@@ -236,18 +217,20 @@ pub(in crate::queue) fn keep_answer(store: &Store, key: &str, raw: &Value) -> Re
     let Ok(answer) = serde_json::from_value::<Reply>(raw.clone()) else {
         return Ok(());
     };
-    let fields = serde_json::from_value::<Fields>(json!(answer)).map_err(io::Error::other)?;
-    store::write(&answer_path(store, id), ANSWER, fields).map_err(Into::into)
+    store.put_change(ANSWER, id, &answer)
 }
 
 pub(in crate::queue) fn forget(store: &Store, id: &str) {
-    let _ = std::fs::remove_file(request_path(store, id));
-    let _ = std::fs::remove_file(answer_path(store, id));
+    let forgotten = store.change(|| {
+        store.remove_change(FORWARD, id)?;
+        store.remove_change(ANSWER, id)
+    });
+    if let Err(error) = forgotten {
+        eprintln!("Work Queue: an answered request couldn't be let go: {error}");
+    }
 }
 
-#[derive(Deserialize, Serialize)]
 pub(in crate::queue) struct Receipt {
-    until: i64,
     pub answer: Option<Reply>,
 }
 
@@ -264,68 +247,25 @@ pub(in crate::queue) fn receipt(
     now: i64,
     answer: Option<Reply>,
 ) -> Result<Option<Receipt>, Error> {
-    let _lock = StaleLock::acquire(
-        &store.root.join(".acted.lock"),
-        Duration::from_secs(10),
-        Duration::from_secs(3),
-        OnBusy::Refuse,
-    )?;
-    let file = store.root.join("acted.json");
-    let mut entries = RECEIPTS
-        .read(&file)?
-        .map(|record| record.fields)
-        .unwrap_or_default();
-    entries.retain(|_, entry| entry["until"].as_i64().is_some_and(|until| until >= now));
     let key = format!("{peer} {}", act.id);
-    if answer.is_none()
-        && let Some(before) = entries.get(&key)
-    {
-        return serde_json::from_value(before.clone())
-            .map(Some)
-            .map_err(|error| io::Error::other(error).into());
-    }
-    let until = entries
-        .remove(&key)
-        .and_then(|entry| entry["until"].as_i64())
-        .unwrap_or_else(|| now.max(act.at).saturating_add(MEMORY));
-    entries.insert(key, json!(Receipt { until, answer }));
-    if entries.len() > MOST_RECEIPTS {
-        let remove = entries
-            .keys()
-            .take(entries.len() - MOST_RECEIPTS)
-            .cloned()
-            .collect::<Vec<_>>();
-        for key in remove {
-            entries.remove(&key);
+    store.change(|| {
+        let before = store.receipt(ACT, &key)?.filter(|receipt| receipt.at.is_some_and(|until| until >= now));
+        let until = before.as_ref().and_then(|receipt| receipt.at).unwrap_or_else(|| now.max(act.at).saturating_add(MEMORY));
+        if answer.is_none() && let Some(before) = before {
+            let answer = before.answer.map(serde_json::from_value).transpose().map_err(io::Error::other)?;
+            return Ok(Some(Receipt { answer }));
         }
-    }
-    let bytes = serde_json::to_vec(&RECEIPTS.encode(entries)).map_err(io::Error::other)?;
-    files::write_atomic_through(
-        &file,
-        &bytes,
-        store.root.parent().expect("Work Queue under run"),
-    )?;
-    Ok(None)
+        let answer = answer.map(serde_json::to_value).transpose().map_err(io::Error::other)?;
+        store.forget_acts_until(now)?;
+        store.put_receipt(ACT, &key, work_queue::Receipt { digest: String::new(), answer, at: Some(until) })?;
+        Ok(None)
+    })
 }
 
 /// Takes back a claim with no outcome kept: the act is made afresh when it comes again.
 pub(in crate::queue) fn forget_receipt(store: &Store, peer: &str, id: &str) -> Result<(), Error> {
-    let _lock = StaleLock::acquire(
-        &store.root.join(".acted.lock"),
-        Duration::from_secs(10),
-        Duration::from_secs(3),
-        OnBusy::Refuse,
-    )?;
-    let file = store.root.join("acted.json");
-    let mut entries = RECEIPTS.read(&file)?.map(|record| record.fields).unwrap_or_default();
-    if entries.remove(&format!("{peer} {id}")).is_none() {
-        return Ok(());
-    }
-    let bytes = serde_json::to_vec(&RECEIPTS.encode(entries)).map_err(io::Error::other)?;
-    files::write_atomic_through(&file, &bytes, store.root.parent().expect("Work Queue under run"))?;
-    Ok(())
+    store.remove_receipt(ACT, &format!("{peer} {id}"))
 }
-
 
 // A named owner write has a longer-lived decision than its individual forwarded act.
 // This is the TypeScript ownership/mutation.ts record (format and digest).

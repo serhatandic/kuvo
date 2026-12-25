@@ -1,17 +1,16 @@
-//! Freshness, batching and disk compatibility with the Work Queue's GitHub cache.
+//! Freshness and batching of what the Work Queue reads of GitHub, and what's kept of it.
 
-use super::{CACHE, account::Account, command, hold::Hold};
+use super::{account::Account, command};
 use crate::queue::{
     refs::References,
-    store::{self, Error, Store, limit, plain_name},
+    store::{Error, Store, limit, plain_name},
 };
-use kuvo_store::files;
+use kuvo_store::work_queue::state;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io,
-    path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::{AtomicI64, Ordering}},
     time::Duration,
 };
@@ -26,7 +25,9 @@ pub(in crate::queue) const WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Clone)]
 pub(in crate::queue) struct Reader {
-    file: Arc<PathBuf>,
+    store: Store,
+    /// One asks GitHub at a time.
+    turn: Arc<tokio::sync::Mutex<()>>,
     account: Account,
     running: Arc<Mutex<HashMap<String, watch::Receiver<bool>>>>,
     changed: watch::Sender<u64>,
@@ -64,7 +65,8 @@ struct Reading {
 impl Reader {
     pub fn new(store: &Store) -> Self {
         Self {
-            file: Arc::new(store.root.join("seen.json")),
+            store: store.clone(),
+            turn: Default::default(),
             account: Account::new(store),
             running: Arc::new(Mutex::new(HashMap::new())),
             changed: watch::channel(0).0,
@@ -83,9 +85,9 @@ impl Reader {
     /// GitHub's answer for an issue, kept and told of as a read of it ends.
     #[cfg(test)]
     pub fn answered(&self, key: &str, value: Value) {
-        let mut cache = Cache::read(&self.file).unwrap();
+        let mut cache = Cache::read(&self.store).unwrap();
         cache.reads.insert(key.into(), Reading::seen(None, Some(value), now()));
-        cache.keep(&self.file, now()).unwrap();
+        cache.keep(&self.store, now()).unwrap();
         self.changed.send_modify(|revision| *revision = revision.wrapping_add(1));
     }
 
@@ -104,22 +106,7 @@ impl Reader {
             id: None,
             known: None,
         };
-        let file = self.file.clone();
-        let mut hold = None;
-        for round in 0..=50 {
-            let file = file.clone();
-            hold = tokio::task::spawn_blocking(move || {
-                Hold::take(file.with_file_name("seen.json.lock"))
-            })
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .flatten();
-            if hold.is_some() || round == 50 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
+        let hold = tokio::time::timeout(Duration::from_secs(10), self.turn.clone().lock_owned()).await.ok();
         let reply = self.account.ask(ask.host, query(std::slice::from_ref(&ask), true)).await;
         let ref_text = format!("gh:{}/{}#{}", ask.owner, ask.repo, ask.number);
         let found = match &reply {
@@ -151,9 +138,10 @@ impl Reader {
             }
             Err(unread) => Err(unread.words(computer)),
         };
+        let store = self.store.clone();
         let _ = tokio::task::spawn_blocking(move || {
             let _hold = hold;
-            let mut kept = Cache::read(&file)?;
+            let mut kept = Cache::read(&store)?;
             let instant = now();
             match reply {
                 Err(_) => {
@@ -171,7 +159,7 @@ impl Reader {
                     }
                 }
             }
-            kept.keep(&file, instant)
+            kept.keep(&store, instant)
         })
         .await;
         found
@@ -202,7 +190,7 @@ impl Reader {
             tokio::spawn(async move {
                 let keys: Vec<_> = new.iter().map(|request| request.key.clone()).collect();
                 if !matches!(reader.read_due(new).await, Ok(true)) {
-                    // A competing disk owner or a transient read failure is a
+                    // A competing read or a transient read failure is a
                     // retry of real visible work, not a periodic page scan.
                     reader.retry_until.store(now().saturating_add(2_000), Ordering::Relaxed);
                 }
@@ -226,7 +214,7 @@ impl Reader {
     }
 
     fn requests(&self, refs: &References, items: &[Value], following: bool) -> Result<(Vec<Request>, Option<i64>), Error> {
-        let cache = Cache::read(&self.file)?;
+        let cache = Cache::read(&self.store)?;
         let now = now();
         let mut requests = Vec::new();
         let mut unique = HashSet::new();
@@ -258,7 +246,7 @@ impl Reader {
             let mut due = saved.map_or(0, |row| row.asked().saturating_add(row.fresh_for()))
                 .max(cache.hosts.get("github.com").copied().unwrap_or_default());
             // Only a passive follow needs protection against a completion/retry
-            // loop. A new explicit read must be allowed to claim a freed disk lock.
+            // loop. A new explicit read must be allowed to take a freed turn.
             if following {
                 due = due.max(self.retry_until.load(Ordering::Relaxed));
             }
@@ -296,23 +284,11 @@ impl Reader {
     }
 
     async fn read_due(&self, asks: Vec<Request>) -> Result<bool, Error> {
-        let file = self.file.clone();
-        let start = tokio::task::spawn_blocking(move || {
-            let old = Cache::read(&file)?;
-            if !asks.iter().any(|ask| old.due(ask, now())) {
-                return Ok::<_, Error>(None);
-            }
-            let Some(hold) = Hold::take(file.with_file_name("seen.json.lock"))? else {
-                return Ok(None);
-            };
-            let cache = Cache::read(&file)?;
-            Ok(Some((hold, cache, asks)))
-        })
-        .await
-        .map_err(io::Error::other)??;
-        let Some((hold, cache, asks)) = start else {
+        let Ok(hold) = self.turn.clone().try_lock_owned() else {
             return Ok(false);
         };
+        let store = self.store.clone();
+        let cache = tokio::task::spawn_blocking(move || Cache::read(&store)).await.map_err(io::Error::other)??;
         let mut hosts = BTreeMap::<&str, Vec<Request>>::new();
         for ask in asks.into_iter().filter(|ask| cache.due(ask, now())) {
             hosts.entry(ask.host).or_default().push(ask);
@@ -321,7 +297,6 @@ impl Reader {
         let mut blocked = BTreeMap::new();
         for (host, asks) in hosts {
             for part in command::batches(&asks) {
-                hold.touch();
                 let Ok(answer) = self.account.ask(host, query(part, false)).await else {
                     blocked.insert(host.to_owned(), now() + BACK_OFF);
                     break;
@@ -393,10 +368,10 @@ impl Reader {
                 }
             }
         }
-        let file = self.file.clone();
+        let store = self.store.clone();
         tokio::task::spawn_blocking(move || {
             let _hold = hold;
-            let mut latest = Cache::read(&file)?;
+            let mut latest = Cache::read(&store)?;
             latest.reads.extend(read);
             for (host, until) in blocked {
                 latest
@@ -405,7 +380,7 @@ impl Reader {
                     .and_modify(|before| *before = (*before).max(until))
                     .or_insert(until);
             }
-            latest.keep(&file, now())
+            latest.keep(&store, now())
         })
         .await
         .map_err(io::Error::other)??;
@@ -414,8 +389,8 @@ impl Reader {
 }
 
 impl Cache {
-    fn read(path: &Path) -> Result<Self, Error> {
-        let fields = store::read(path, CACHE)?.unwrap_or_default();
+    fn read(store: &Store) -> Result<Self, Error> {
+        let fields = store.fields(state::GITHUB)?;
         let reads = fields
             .get("reads")
             .and_then(Value::as_object)
@@ -441,18 +416,10 @@ impl Cache {
                 .is_none_or(|read| now - read.asked() >= read.fresh_for())
     }
 
-    fn keep(mut self, path: &Path, now: i64) -> Result<(), Error> {
+    fn keep(mut self, store: &Store, now: i64) -> Result<(), Error> {
         self.reads.retain(|_, read| now - read.asked() <= RETAIN);
         self.hosts.retain(|_, until| *until > now);
-        let fields = serde_json::to_value(self)
-            .map_err(io::Error::other)?
-            .as_object()
-            .cloned()
-            .expect("GitHub cache");
-        let mut bytes = serde_json::to_vec(&CACHE.encode(fields)).map_err(io::Error::other)?;
-        bytes.push(b'\n');
-        files::write_atomic(path, &bytes)?;
-        Ok(())
+        store.put_state(state::GITHUB, &self)
     }
 }
 

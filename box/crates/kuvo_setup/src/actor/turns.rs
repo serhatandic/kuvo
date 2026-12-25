@@ -114,18 +114,16 @@ impl Owner {
             .to_vec(),
             vec![(self.files.path("run/owned-data/edit-outbox"), false)],
         );
-        let mut lease_files = kuvo_os::watch::FileSet::new(hub.clone());
+        let mut lease_files = kuvo_os::watch::FileSet::new(hub);
         let clock_offset = self.lease.test_clock_offset();
         if clock_offset.is_some() {
             lease_files.set_files(vec![self.files.path("run/test-setup-clock.json")]);
         }
-        let mut number_files = kuvo_os::watch::FileSet::new(hub);
-        number_files.set_files(vec![self.files.path("run/work-queue/numbers.json")]);
         Watching {
             files,
             lease_files,
             clock_offset,
-            number_files,
+            numbers: kuvo_store::work_queue::numbers(),
             maintenance: Some(Instant::now()),
         }
     }
@@ -137,7 +135,7 @@ impl Owner {
             files,
             lease_files,
             clock_offset,
-            number_files,
+            numbers,
             maintenance,
         } = watching;
         // (A code that runs out here is the last reason to stay connected.)
@@ -185,7 +183,7 @@ impl Owner {
                     if self.lease_needed() { self.next = Some(Instant::now()); }
                 }
             },
-            _ = number_files.changed() => {
+            _ = numbers.changed() => {
                 if self.lease_needed() && self.lease.needs_number_reserve(&self.files, &self.link) { self.next = Some(Instant::now()); }
             },
             () = async { match until { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {
@@ -233,6 +231,6 @@ pub(super) struct Watching {
     pub(super) files: kuvo_os::watch::FileSet,
     pub(super) lease_files: kuvo_os::watch::FileSet,
     pub(super) clock_offset: Option<i64>,
-    pub(super) number_files: kuvo_os::watch::FileSet,
+    pub(super) numbers: tokio::sync::watch::Receiver<u64>,
     pub(super) maintenance: Option<Instant>,
 }

@@ -1,4 +1,4 @@
-//! Folded, everything that waits is one line on the message box. A card opens itself once, as it
+//! Folded, everything that waits is one row of the block on the message box. A card opens itself once, as it
 //! comes; from then on the person opens and folds it.
 use std::collections::HashSet;
 
@@ -161,11 +161,20 @@ pub(super) fn icon(about: &str) -> IconName {
     }
 }
 
-/// `card` over the message box while anything waits: apart from it, or folded, on its edge.
-pub fn over(card: &Entity<AskCard>, cx: &App) -> Option<AnyElement> {
+/// `card` over the message box while it's open: a card of its own, apart from what's under it.
+pub fn open_over(card: &Entity<AskCard>, cx: &App) -> Option<AnyElement> {
+    card.read(cx).is_open().then(|| div().min_h_0().pb(space::S2).flex().flex_col().child(card.clone()).into_any_element())
+}
+
+/// `card` while it's folded: a row of the block on the message box ([`kuvo_ui::OnBox`]).
+pub fn on_box(card: &Entity<AskCard>, cx: &App) -> Option<AnyElement> {
     let shown = card.read(cx);
-    let open = shown.is_open();
-    shown.is_asking().then(|| div().when(open, |d| d.min_h_0().pb(space::S2)).when(!open, |d| d.flex_none()).flex().flex_col().child(card.clone()).into_any_element())
+    (shown.is_asking() && !shown.is_open()).then(|| card.clone().into_any_element())
+}
+
+/// `card` where nothing else stands on the message box.
+pub fn over(card: &Entity<AskCard>, cx: &App) -> Option<AnyElement> {
+    open_over(card, cx).or_else(|| Some(kuvo_ui::OnBox::new().child(on_box(card, cx)?).into_any_element()))
 }
 
 /// The message box and the card over it, as their view draws them: the keyboard is the message

@@ -108,6 +108,10 @@ async fn its_words_are_read_in_order_without_taking_it_in() {
             { "id": "msg_b", "type": "assistant", "content": [{ "type": "text", "text": "An answer." }] },
         ])
     );
+    let visited = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let each = visited.clone();
+    history.visit_transcript("ses_old", true, move |row| each.lock().unwrap().push(row["id"].clone())).await.unwrap().unwrap();
+    assert_eq!(*visited.lock().unwrap(), ["msg_a", "msg_b"]);
     assert!(history.transcript("ses_unknown").await.unwrap().is_none());
     assert!(store.read("ses_old").await.unwrap().is_none());
 }

@@ -63,14 +63,13 @@ impl RouteWrite {
     /// A mail that predates the retained IDs might also be a first delivery
     /// from an older, out-of-order writer. Never guess it succeeded or apply
     /// it again. A refusal goes back to the writer and its waiting notice.
-    pub(super) fn replay(write: Option<&Self>, store: &Store, item: &Item) -> Result<bool, Refusal> {
+    pub(super) fn replay(write: Option<&Self>, item: &Item) -> Result<bool, Refusal> {
         let Some(write) = write else { return Ok(false) };
         if write.too_old(item) {
             return Err(Refusal::new(StatusCode::CONFLICT,
                 "This change is too old to tell whether it was saved. Check the item before trying again."));
         }
         if write.accepted(item) {
-            storage::seal_item(&store.root.join("queues"), &item.owner, &item.id).map_err(storage_refusal)?;
             return Ok(true);
         }
         Ok(false)
@@ -701,12 +700,11 @@ impl Writer {
                 tools::refused(value["message"].as_str().unwrap_or("The Work Queue couldn't do that."))
             }
         };
-        // Adding the item and setting its links are separate writes. Even
-        // when a link failed, return the saved item's ID to a waiting sender.
+        // An item whose link was refused is added all the same: a waiting sender gets its ID.
         if name == "queue_add" && body["returnItem"] == true && let Some(operation) = operation {
             let store = self.store.clone();
             let receipt = tokio::task::spawn_blocking(move || {
-                let items = store.committed_items().map_err(storage_refusal)?;
+                let items = store.shared_items().map_err(storage_refusal)?;
                 tools::kept(&store, &items, &operation)
             }).await;
             match receipt {
@@ -763,15 +761,15 @@ impl Writer {
         .await
         .map_err(io::Error::other)??;
         drop(order);
-        for entry in entries {
+        for entry in entries.iter() {
             if own.named(&entry.shown.item, &entry.act) {
                 break;
             }
             // Resolve at the head, even when the create and edit were in the
             // same snapshot. The original bytes stay available for recovery.
             let store = self.store.clone();
+            let mut entry = entry.clone();
             let (entry, refused) = tokio::task::spawn_blocking(move || {
-                let mut entry = entry;
                 let refused = pending::resolve(&store, &mut entry.act)?;
                 Ok::<_, Error>((entry, refused))
             }).await.map_err(io::Error::other)??;
@@ -859,7 +857,7 @@ impl Writer {
             }
             // Older mains and previously cached replies omit createdItem.
             let copy = store.copy_items()?;
-            let own = store.committed_items()?;
+            let own = store.shared_items()?;
             let Some(item) = copy.iter().chain(own.iter()).find(|row| {
                 row.saved.get("toolReplies").is_some_and(|replies| replies.get(&operation).is_some())
             }) else { return Ok(false) };
@@ -872,16 +870,18 @@ impl Writer {
         let (store, id) = (self.store.clone(), entry.id.clone());
         tokio::task::spawn_blocking(move || waiting::keep_refused(&store, &id)).await.map_err(io::Error::other)??;
         self.tell_refused(entry, failure).await?;
+        let mut outcome = None;
         if entry.shown.fixed && !matches!(failure, Failure::Partial(_)) {
-            let store = self.store.clone();
-            let id = entry.shown.item.clone();
-            let title = entry.shown.fields.get("title").and_then(Value::as_str).unwrap_or("Untitled item").to_owned();
-            tokio::task::spawn_blocking(move || pending::record(&store, &id, Outcome::Refused(title)))
-                .await.map_err(io::Error::other)??;
+            outcome = Some((entry.shown.item.clone(),
+                Outcome::Refused(entry.shown.fields.get("title").and_then(Value::as_str).unwrap_or("Untitled item").to_owned())));
         }
         let (store, id) = (self.store.clone(), entry.id.clone());
-        tokio::task::spawn_blocking(move || waiting::remove(&store, &id)).await.map_err(io::Error::other)??;
-        Ok(())
+        tokio::task::spawn_blocking(move || store.change(|| {
+            if let Some((item, outcome)) = outcome {
+                pending::record(&store, &item, outcome)?;
+            }
+            waiting::remove(&store, &id)
+        })).await.map_err(io::Error::other)?
     }
 
     async fn tell_refused(&self, entry: &Waiting, failure: Failure<'_>) -> Result<(), Error> {
@@ -890,7 +890,7 @@ impl Writer {
             (true, Some(title)) => format!("\"{title}\", added while it was away"),
             _ => "a Work Queue change made while it was away".to_owned(),
         };
-        let recovery = self.store.root.join("refused").join(format!("{}.json", entry.id));
+        let recovery = waiting::refused(&self.store, &entry.id);
         let reason = match failure {
             Failure::Rejected(message) => format!("{} didn't take {what}: {message}", entry.main),
             Failure::MissingItem(title) => lost_change(entry, title),
@@ -1055,7 +1055,7 @@ impl Writer {
                 if waiting::entries(&store)?.iter().any(|e| e.id == id) {
                     return Ok(None);
                 }
-                Ok(Some(!store.root.join("refused").join(format!("{id}.json")).try_exists()?))
+                Ok(Some(!waiting::refused(&store, &id).try_exists()?))
             }).await?;
             match saved {
                 Some(true) => return Ok(tools::said("Group chat result saved.")),
@@ -1088,8 +1088,8 @@ impl StartLink {
         };
         let args = json!({"item":link.id, "note":result::note(group_chat, id)?});
         let (store, op) = (writer.store.clone(), operation.clone());
-        let queued = blocking(move || Ok(waiting::entries(&store)?.into_iter()
-            .find(|e| e.act["operation"] == op).map(|e| e.id))).await;
+        let queued = blocking(move || Ok(waiting::entries(&store)?.iter()
+            .find(|e| e.act["operation"] == op).map(|e| e.id.clone()))).await;
         let answer = match queued {
             Ok(Some(id)) => writer.group_chat_acknowledgement(id).await,
             Ok(None) => writer.run_tool("queue_update", args, caller, Some(operation), &writer.engine, false).await,
@@ -1147,7 +1147,7 @@ mod group_chat_tests {
     async fn group_chat_note_replay_preserves_the_item() {
         let folder = tempfile::tempdir().unwrap();
         let home = folder.path();
-        let (queue, _kept) = super::super::outside_edits::standing(home).await;
+        let (queue, _kept) = super::super::served::standing(home).await;
         let link = queue.start_link();
         let writer = &link.0;
         let caller = ActiveTool {

@@ -189,6 +189,13 @@ impl Told {
             _ => None,
         };
         self.detail.waiting = self.waiting.clone();
+        // (Its own turn speaks: it began, and the chat only hasn't kept that yet.)
+        if self.detail.line.is_some()
+            && let Some(waiting) = self.detail.waiting.as_mut().filter(|w| matches!(w.why, Why::Queued | Why::Sending))
+        {
+            waiting.why = Why::NoReply;
+            self.detail.status = view::answering(&self.name);
+        }
         if let Some(waiting) = self.detail.waiting.as_mut().filter(|w| w.why == Why::NoReply) {
             if busy {
                 (waiting.why, waiting.why_words) = (Why::Queued, view::AFTER_ITS_TASK.into());
@@ -538,6 +545,23 @@ mod tests {
         let next = told.next().await.unwrap();
         assert_eq!((next.status.as_str(), next.line), ("Ivy is answering…", Some(json!("Reading files"))));
         assert_eq!(next.waiting.unwrap().why, Why::NoReply);
+    }
+
+    /// Its turn runs before the chat has kept that it was handed over.
+    #[tokio::test]
+    async fn a_turn_whose_line_is_told_is_no_longer_said_to_wait_for_its_start() {
+        let mut detail = talk();
+        detail.status = "Waiting for Ivy on Studio".into();
+        let waiting = detail.waiting.as_mut().unwrap();
+        (waiting.why, waiting.why_words) = (Why::Queued, view::AFTER_ITS_TASK.into());
+        let lines = Arc::new(Said(watch::channel(json!({})).0));
+        let (_tell, rx) = watch::channel(Arc::new(detail));
+        let mut told = std::pin::pin!(followed(rx, Some(lines.clone()), "keyA".into()));
+        let said = |detail: GroupChatDetail| (detail.status, detail.line, detail.waiting.map(|w| (w.why, w.why_words)));
+        let queued = ("Waiting for Ivy on Studio".to_owned(), None, Some((Why::Queued, view::AFTER_ITS_TASK.to_owned())));
+        assert_eq!(said(told.next().await.unwrap()), queued);
+        lines.0.send_replace(json!({ "ses_ivy": "Thinking" }));
+        assert_eq!(said(told.next().await.unwrap()), ("Ivy is answering…".to_owned(), Some(json!("Thinking")), Some((Why::NoReply, String::new()))));
     }
 
     /// A turn on an agent that tells nothing, or on another computer: it has just begun, and only
