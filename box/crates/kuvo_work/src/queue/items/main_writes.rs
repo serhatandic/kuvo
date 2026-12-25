@@ -743,13 +743,13 @@ impl Writer {
         let (writer, sending) = (self.clone(), target.is_some());
         let (entries, own) = tokio::task::spawn_blocking(move || {
             let own = if sending {
-                let rows = crate::queue::copies::files::own_rows(&writer.store)?;
+                let items = writer.store.view()?.items(&crate::queue::saved::Place::Own);
                 if writer.moved() {
                     Own::default()
                 } else {
-                    rows.iter().fold(Own::default(), |mut own, row| {
-                        own.ids.extend(row.id().map(str::to_owned));
-                        own.numbers.extend(row.item["number"].as_u64());
+                    items.iter().fold(Own::default(), |mut own, item| {
+                        own.ids.insert(item.id.clone());
+                        own.numbers.extend(item.saved.get("number").and_then(Value::as_u64));
                         own
                     })
                 }

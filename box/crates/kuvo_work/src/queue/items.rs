@@ -476,7 +476,10 @@ impl Writer {
                 let mapping = returned.clone();
                 tokio::task::spawn_blocking(move || {
                     let _guard = guard;
-                    let mut rows = crate::queue::copies::files::own_rows(&store)?;
+                    let mut rows = crate::queue::copies::files::own_rows_where(&store, |item| {
+                        store::array(item.saved.get("sessions")).iter()
+                            .any(|link| link["computer"].as_str().is_some_and(|key| mapping.contains_key(key)))
+                    })?;
                     rows.retain_mut(|row| {
                         let mut changed = false;
                         if let Some(links) = row.item.get_mut("sessions").and_then(Value::as_array_mut) {
