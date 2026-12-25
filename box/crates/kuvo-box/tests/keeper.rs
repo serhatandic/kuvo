@@ -830,10 +830,11 @@ fn a_hung_box_is_killed_with_its_workers_at_the_switch_and_its_holder_lives_on()
     };
     let worker = identity("hung-worker");
     let holder = identity("hung-holder");
-    let record: Value =
-        serde_json::from_slice(&fs::read(computer.home.join("run/keeper-resident.json")).unwrap())
-            .unwrap();
-    let resident: ProcessIdentity = serde_json::from_value(record["identity"].clone()).unwrap();
+    // (The keeper notes the box it started a moment after that box is at work.)
+    let resident = until(Duration::from_secs(20), "keeper-resident.json", || {
+        let record: Value = serde_json::from_slice(&fs::read(computer.home.join("run/keeper-resident.json")).ok()?).ok()?;
+        serde_json::from_value::<ProcessIdentity>(record["identity"].clone()).ok()
+    });
     let _leftovers = Leftovers(vec![resident.clone(), worker.clone(), holder.clone()]);
 
     // A keeper restart adopts the hung box, as the rescue job's start would.
@@ -1066,7 +1067,11 @@ fn a_silent_box_the_shell_keeper_runs_is_ended_for_the_next_too() {
     let start = || {
         let mut resident = Command::new(&program);
         resident.env_clear().env("KUVO_HOME", &computer.home).env("KUVO_TEST_SILENT_BOX", "").arg("serve").stdin(Stdio::null()).stdout(Stdio::null());
-        ChildGuard(resident.spawn().unwrap())
+        // (Another test's program, started while this one was copied, has it open for writing until it runs.)
+        ChildGuard(until(Duration::from_secs(20), "the stand-in can be run", || match resident.spawn() {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => None,
+            started => Some(started.unwrap()),
+        }))
     };
     // (Gone also for this test, which is its parent.)
     let ends = |time: &mut MadeUpTime, resident: &mut ChildGuard, minutes: u32| (0..minutes * 2).any(|_| {
