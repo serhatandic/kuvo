@@ -2014,6 +2014,14 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "insights-computer-away", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "insights-computers-away", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "insights-computers-away-narrow", width: 720., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-narrow", width: 720., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-expanded-narrow", width: 720., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-narrowed-narrow", width: 720., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-large-narrow", width: 720., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-large-narrowest", width: 720., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-large-middle", width: 960., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-large", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-large-wide", width: 1680., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "library-grid", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "library-list", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "library-bot", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -7143,6 +7151,7 @@ fn main() -> anyhow::Result<()> {
                     "sidebar-narrow-sessions" | "subs-narrow-rest" | "subs-narrow-pointer" | "subs-narrow-unfolded" => 216.,
                     "site-hero" | "site-plans" => 228.,
                     // (Dragged as wide as it goes there.)
+                    "insights-large-narrowest" => 440.,
                     slug if slug.starts_with("column-title-") && slug.contains("-smallest") => 440.,
                     "sidebar-narrow-bots" | "column-narrow" | "column-full-screen-narrow" | "pins-narrow" | "bots-compact-states" | "bots-resting-sessions-work-compact" | "calm-bots-compact" => kuvo::sidebar::COMPACT_WIDTH,
                     _ => kuvo::sidebar::WIDTH,
@@ -8443,6 +8452,7 @@ fn main() -> anyhow::Result<()> {
                 }
             },
             // (The box still reading its first figures.)
+            slug if slug.starts_with("insights-large") => stand_in.set_insights(kuvo::stand_in::insights::Sample::Large),
             "insights-loading" => stand_in.set_insights(kuvo::stand_in::insights::Sample::Reading),
             // (Another computer's latest on its way, and those that are offline.)
             "insights-computers-updating" => stand_in.set_insights(kuvo::stand_in::insights::Sample::ComputersUpdating),
@@ -10222,16 +10232,12 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
 }
 
 /// The window over your boxes: a session open on another of them (`elsewhere`), the first Quit's note (`quit-note`), the first-launch usage note at the window's corner (`usage-note`, and with the pointer over it: `usage-note-hover`), and another computer
-/// whose Kuvo is older than this app, its update chip's card open: waiting a long while, with
-/// Update Now (`update-waiting`), and being updated (`update-running`); one the box that lists it
-/// sets up again (`update-setup`), and one nothing here reaches over SSH (`update-ssh`). And this
+/// whose Kuvo is older than this app, its update chip's card open (`update-older`). And this
 /// Mac's own Kuvo waiting for the release this app carries (`update-own-waiting`), and taking it
 /// (`update-own-running`).
 fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
-    // (And #772's: an older machine's page with its one card, waiting with Update Now, failing with
-    // Try Again, under way, and offered by the box that lists it; a computer that can't be used,
-    // older or out of reach, as the window shows it.)
-    for slug in ["elsewhere", "quit-note", "usage-note", "usage-note-hover", "update-waiting", "update-running", "update-setup", "update-ssh", "update-own-waiting", "update-own-running", "page-update-waiting", "page-update-failed", "page-update-running", "page-older-offer", "blocked-held", "blocked-unreached", "computer-pairing-waiting", "computer-pairing-readd", "bots-background-offline", "insights-needs-update", "bots-remote-wake", "settings-mac-machine", "fleet-header-updating", "fleet-header-failed", "fleet-header-done", "fleet-overview", "fleet-overview-failed", "fleet-detail-behind", "fleet-detail-failed", "fleet-phase-1", "fleet-phase-2", "fleet-phase-3", "fleet-phase-4", "fleet-phase-5", "fleet-phase-6", "fleet-phase-7", "fleet-header-spinner",
+    // (And #772's: a computer that can't be used, older or out of reach, as the window shows it.)
+    for slug in ["elsewhere", "quit-note", "usage-note", "usage-note-hover", "update-older", "update-own-waiting", "update-own-running", "blocked-held", "blocked-unreached", "computer-pairing-waiting", "computer-pairing-readd", "bots-background-offline", "insights-needs-update", "bots-remote-wake", "settings-mac-machine", "fleet-header-updating", "fleet-header-failed", "fleet-header-done", "fleet-overview", "fleet-overview-failed", "fleet-detail-behind", "fleet-detail-failed", "fleet-phase-1", "fleet-phase-2", "fleet-phase-3", "fleet-phase-4", "fleet-phase-5", "fleet-phase-6", "fleet-phase-7", "fleet-header-spinner",
         "state-downloading", "state-getting-ready", "state-installing", "state-ready", "state-nothing-newer", "state-checking", "state-not-checked", "state-found", "state-check-failed", "state-blocked", "state-older", "state-offline", "state-asleep", "state-long-name", "state-settings-behind", "state-settings-updating", "state-settings-prepared", "state-settings-older", "state-settings-page",
         "state-stopped", "state-starting", "state-couldnt-start", "state-silent", "state-moving", "state-no-answer", "state-settings-stopped", "state-settings-starting", "state-settings-couldnt-start", "restart-to-update", "restart-question", "went-back", "went-back-panel", "went-back-group", "went-back-queue"] {
         if !only.is_empty() && !only.iter().any(|only| only == slug) {
@@ -10243,18 +10249,10 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
             let own = slug.starts_with("update-own-");
             if own {
                 stand_in.own_update_waits(if slug == "update-own-running" { "updating" } else { "waiting" }, 2);
-            } else if let Some(state) = slug.strip_prefix("page-update-") {
-                stand_in.bring_up_to_date("key_devbox", if state == "running" { "updating" } else { state }, false, 2);
-            } else if slug == "page-older-offer" {
-                // (Shown from devbox's window, whose box can't bring old-mini up: the list's can.)
-                stand_in.peer_box("key_devbox").expect("devbox").cant_bring_up("key_old", "Add computers from a Mac for now: on Linux, Kuvo Code can’t yet keep the list of your computers.");
-                stand_in.bring_up_to_date("key_old", "waiting", false, 0);
             } else if slug == "blocked-held" {
                 stand_in.peer_box("key_devbox").expect("devbox").set_older(true);
-                stand_in.bring_up_to_date("key_devbox", "waiting", false, 0);
             } else if slug == "insights-needs-update" {
                 stand_in.peer_box("key_devbox").expect("devbox").set_lacks(&["usage.insights"]);
-                stand_in.bring_up_to_date("key_devbox", "waiting", false, 0);
             } else if slug == "settings-mac-machine" {
                 stand_in.set_computer_system("key_devbox", Some("macOS 15.1"));
             } else if slug.starts_with("usage-note") {
@@ -10262,11 +10260,6 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                 stand_in.analytics_unnoted();
             } else if slug.starts_with("update-") {
                 stand_in.peer_box("key_devbox").expect("devbox").set_older(true);
-                if slug == "update-setup" {
-                    stand_in.sets_up_again("key_devbox");
-                } else if slug != "update-ssh" {
-                    stand_in.bring_up_to_date("key_devbox", if slug == "update-running" { "updating" } else { "waiting" }, slug == "update-waiting", 2);
-                }
             }
             // The setup updating to beta.38 (#848's notifier and Computers' update states).
             if let Some(phase) = slug.strip_prefix("fleet-phase-") {
@@ -10433,12 +10426,6 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                     if slug == "elsewhere" {
                         assert!(home.switch_to("key_devbox", window, cx));
                         home.workspace().clone().update(cx, |workspace, cx| workspace.open_read_at_once("ses_releases", window, cx));
-                    }
-                    if slug == "page-older-offer" {
-                        assert!(home.switch_to("key_devbox", window, cx));
-                        home.workspace().clone().update(cx, |workspace, cx| workspace.show_computer(Some("key_old"), window, cx));
-                    } else if slug.starts_with("page-") {
-                        home.workspace().clone().update(cx, |workspace, cx| workspace.show_computer(Some("key_devbox"), window, cx));
                     }
                     if slug.starts_with("blocked-") {
                         assert!(home.switch_to("key_devbox", window, cx));

@@ -65,17 +65,26 @@ pub async fn register(
     let ready = store.clone();
     let computers = peers.clone();
     let kind = if kuvo_os::mac_box::is_mac(home) { "mac" } else { "machine" };
-    Ok(registry.guarded(move |route| {
+    Ok(registry.guarded(move |route, request| {
         // These read their own small records, not the queue's items. In particular
         // a held agent must still discover the Work Queue's tools during startup.
-        if route.path == "kuvo/work-queue/preferences"
+        let apart = route.path == "kuvo/work-queue/preferences"
             || route.path == "kuvo/work-queue/seen"
             || route.path.starts_with("api/integration/github-work-queue")
-            || (route.method == "GET" && route.path == "kuvo/work-queue/tools")
-        {
-            Ok(())
-        } else {
-            ready.check_ready().map_err(|error| {
+            || (route.method == "GET" && route.path == "kuvo/work-queue/tools");
+        // Who follows the list shows that it's still opening and asks again by itself, as an
+        // agent's tools do: these say so at once. A person waits for the others, so they wait for
+        // the queue to open.
+        let at_once = route.path == "kuvo/work-queue/events"
+            || route.path == "kuvo/work-queue/tools"
+            || (route.path == "kuvo/work-queue" && Query::read(&request.path).is_whole_list());
+        let (ready, computers) = (ready.clone(), computers.clone());
+        async move {
+            if apart {
+                return Ok(());
+            }
+            let opened = if at_once { ready.check_ready() } else { ready.opened().await };
+            opened.map_err(|error| {
                 if route.path.starts_with("kuvo/work-queue/items/:item")
                     && (route.method != "GET" || route.path.ends_with("/files/:name"))
                 {

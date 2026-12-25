@@ -50,7 +50,8 @@ fn url(text: &str) -> io::Result<reqwest::Url> {
 }
 
 fn client() -> io::Result<reqwest::Client> {
-    // (The service sits behind a proxy that may turn away requests naming no client.)
+    // (It names itself, as a proxy may turn away requests naming no client, but not its version:
+    // the files come from the rented computer's storage, not from Kuvo's own service.)
     // Only the storage origin named by the service is trusted. Never put a
     // signed link in Referer, including on a redirect within that origin.
     let redirects = reqwest::redirect::Policy::custom(|attempt| {

@@ -61,7 +61,9 @@ pub(crate) fn useful_file(path: &str) -> bool {
         return false;
     }
     let parts: Vec<&str> = path.split(std::path::MAIN_SEPARATOR).collect();
-    !parts.iter().enumerate().any(|(i, &p)| p == "skills" && i > 0 && SKILL_FOLDERS.contains(&parts[i - 1]))
+    // (A bot's own are in its folder, `bots/bot_…/skills`; `path` may start at the bot.)
+    let of_bot = |i: usize| parts[i - 1].starts_with("bot_") && (i == 1 || parts[i - 2] == "bots");
+    !parts.iter().enumerate().any(|(i, &p)| p == "skills" && i > 0 && (SKILL_FOLDERS.contains(&parts[i - 1]) || of_bot(i)))
 }
 
 /// The free-space floor: whichever is less of 10 GiB and a tenth of the disk.

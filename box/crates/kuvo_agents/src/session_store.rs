@@ -877,19 +877,24 @@ impl SessionStore {
 
     /// Kuvo Code's instructions for the conversation (its worktree, the
     /// computer it moved to, its project's folders), as its agent is told
-    /// them: each entry in order, a paragraph apart.
-    pub async fn instructions(&self, id: &str) -> io::Result<String> {
+    /// them: each entry in order, a paragraph apart. For a bot's, with its own skills as they are
+    /// in its folder now.
+    pub async fn instructions(&self, id: &str, home: &Path) -> io::Result<String> {
         let Some(folder) = self.folder(id) else {
             return Ok(String::new());
         };
-        let id = id.to_owned();
+        let (id, home) = (id.to_owned(), home.to_owned());
         tokio::task::spawn_blocking(move || {
             let entries = instruction_entries(&folder, &id)?;
             let agent = read_agent(&folder)?;
+            let skills = read_header(&folder, &id)?
+                .and_then(|header| crate::bot_memory::bot_folder(&home, &id, &header.fields))
+                .and_then(|bot| crate::bot_skills::told(&home, &bot));
             // (Then its bot's memory, as the conversation was given it.)
             Ok(entries
                 .values()
                 .filter_map(Value::as_str)
+                .chain(skills.as_deref())
                 .chain(crate::bot_memory::told(&agent))
                 .filter(|text| !text.is_empty())
                 .collect::<Vec<_>>()

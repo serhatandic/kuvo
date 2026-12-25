@@ -3281,6 +3281,7 @@ impl Service {
             .directory()
             .map(PathBuf::from)
             .ok_or(ErrorKind::NotFound)?;
+        policy.own_skills = crate::bot_memory::skills_folder(&self.settings.home, session, header.shared_fields());
         if matches!(&input.kind, TurnKind::Prompt(prompt) if !prompt.synthetic)
             && header
                 .into_fields()
@@ -3315,7 +3316,7 @@ impl Service {
         };
         if fresh && inside.is_some() {
             // (Its worktree can have come back just now, with something to say about it.)
-            input.instructions = line::with_yours(&self.settings.home, self.store.instructions(session).await.unwrap_or_default());
+            input.instructions = line::with_yours(&self.settings.home, self.store.instructions(session, &self.settings.home).await.unwrap_or_default());
         }
         let folder_here = tokio::fs::metadata(&directory)
             .await

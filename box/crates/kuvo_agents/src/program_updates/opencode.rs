@@ -336,7 +336,7 @@ pub(super) async fn install_windows(home: &Path) -> InstallResult {
                 Some(_) => Installer::WindowsOpenCode.failure("OpenCode"),
                 None => error.to_string(),
             }),
-            ran_installer: false,
+            ..InstallResult::default()
         },
     }
 }

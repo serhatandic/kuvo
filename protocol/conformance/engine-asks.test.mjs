@@ -309,7 +309,13 @@ for (const posted of [false, true]) {
     }
     await until(async () => (await waiting(record)).length === 0, "the ask to stop counting", 20000, 100);
     assert.deepEqual(await cards(), []);
-    assert.equal((await request(record, "GET", "kuvo/waiting", undefined, headers)).json.sessions, 0);
+    // (Just started, it can't count until its Work Queue is open, and says so.)
+    const counted = await until(async () => {
+      const reply = await request(record, "GET", "kuvo/waiting", undefined, headers);
+      if (reply.status !== 503) return reply;
+    }, "the counts to be known", 20000, 100);
+    assert.equal(counted.status, 200, counted.text);
+    assert.equal(counted.json.sessions, 0);
   });
 }
 

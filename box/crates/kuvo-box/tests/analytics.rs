@@ -250,3 +250,51 @@ fn an_install_from_before_the_note_is_due_it_once_unless_it_was_turned_off() {
     assert_eq!((said["sending"].clone(), said["noteDue"].clone()), (json!(false), json!(true)), "{said}");
     assert!(capture.events().is_empty(), "{:?}", capture.events());
 }
+
+/// The browser's visits, read into its history, go only as one number in the day's summary:
+/// never which sites they were.
+#[test]
+fn the_browsers_visits_go_as_one_number_a_day() {
+    if !development_box() {
+        return;
+    }
+    let (_scratch, home) = scratch();
+    let (capture, url) = Capture::start();
+    let kuvo = Box::start(&home, &url);
+    assert_eq!(kuvo.call("PUT", "kuvo/analytics", Some(json!({"noted": true}))).0, 200);
+    until(|| names(&capture.events()).contains(&"box_installed"));
+
+    let visits = [
+        json!({"url": "https://docs.zq7site.com/guide?q=zq7query", "title": "zq7title", "at": 1}),
+        json!({"url": "https://zq7other.co.uk/", "title": "Other", "at": 2}),
+        json!({"url": "https://zq7other.co.uk/", "icon": "iVBORw0KGgo=", "at": 3}),
+        json!({"url": "about:blank", "title": "Blank", "at": 4}),
+    ];
+    std::fs::create_dir_all(home.join("browser")).unwrap();
+    std::fs::write(home.join("browser/visits.jsonl"), visits.map(|visit| format!("{visit}\n")).concat()).unwrap();
+    let (status, history) = kuvo.call("GET", "kuvo/browser/history", None);
+    assert_eq!((status, history["sites"].as_array().map(Vec::len)), (200, Some(2)), "{history}");
+    // Read again, nothing's counted twice.
+    assert_eq!(kuvo.call("GET", "kuvo/browser/history", None).0, 200);
+
+    // The day's state is kept when something goes; a day later its summary does.
+    let used = json!({"events": [{"name": "update_now_shown", "properties": {}}]});
+    assert_eq!(kuvo.call("POST", "kuvo/analytics/events", Some(used)).0, 202);
+    let kept = home.join("run/analytics/daily.json");
+    let daily = || serde_json::from_slice::<Value>(&std::fs::read(&kept).unwrap_or_default()).unwrap_or_default();
+    until(|| names(&capture.events()).contains(&"update_now_shown"));
+    drop(kuvo);
+    let mut day = daily();
+    day["last"] = json!(1);
+    std::fs::write(&kept, day.to_string()).unwrap();
+    let _kuvo = Box::start(&home, &url);
+    until(|| names(&capture.events()).contains(&"daily_summary"));
+
+    let events = capture.events();
+    let summary = events.iter().find(|event| event["name"] == "daily_summary").unwrap();
+    assert_eq!(summary["properties"]["pages_opened"], 2, "{summary}");
+    let log = std::fs::read_to_string(home.join("run/analytics/sent.log")).unwrap();
+    for text in [json!(events).to_string(), log] {
+        assert!(!text.contains("zq7") && !text.contains("site_visited"), "{text}");
+    }
+}

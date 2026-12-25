@@ -13,8 +13,6 @@ pub enum Kind {
     /// A finite number from 0 up to `max`, in `unit`.
     Number { unit: &'static str, max: f64 },
     Flag,
-    /// A site's registrable domain, such as `example.co.uk`.
-    Domain,
     /// A model on Kuvo's public price list, or `other`.
     Model,
     /// A Kuvo version, such as `0.8.1` or `0.8.0-beta.2`.
@@ -40,7 +38,6 @@ impl Kind {
                 n.as_f64().is_some_and(|n| n.is_finite() && (0.0..=max).contains(&n))
             }
             (Self::Flag, Value::Bool(_)) => true,
-            (Self::Domain, Value::String(s)) => Domain::of_host(s).is_some_and(|d| d.0 == *s),
             (Self::Model, Value::String(s)) => s == "other" || model_shape(s),
             (Self::Version, Value::String(s)) => version_shape(s),
             (Self::Commit, Value::String(s)) => {
@@ -67,7 +64,6 @@ impl Kind {
             Self::Words(words) => format!("some of {}, joined with commas", quoted(words)),
             Self::Number { unit, max } => format!("{unit}, 0 to {max}"),
             Self::Flag => "`true` or `false`".into(),
-            Self::Domain => "a site's registrable domain only, such as `example.co.uk`".into(),
             Self::Model => "a model on Kuvo's public price list, or `other`".into(),
             Self::Version => "a Kuvo version".into(),
             Self::Commit => "the commit Kuvo was built from".into(),
@@ -175,63 +171,6 @@ impl Prop for bool {
     const KIND: Kind = Kind::Flag;
     fn json(&self) -> Value {
         (*self).into()
-    }
-}
-
-/// A site's registrable domain: never its path, query or the rest of its address.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Domain(String);
-
-/// Second-level labels under a country code that are registries of their own.
-const SHARED_SECOND: &[&str] = &["ac", "co", "com", "edu", "gov", "ne", "net", "or", "org"];
-
-impl Domain {
-    /// The registrable domain of a host name. `None` for addresses, local names and anything
-    /// that isn't a host.
-    pub fn of_host(host: &str) -> Option<Self> {
-        let host = host.trim_end_matches('.').to_ascii_lowercase();
-        let labels: Vec<&str> = host.split('.').collect();
-        let good = |label: &&str| {
-            (1..=63).contains(&label.len())
-                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-        };
-        let tld = labels.last()?;
-        if labels.len() < 2
-            || !labels.iter().all(good)
-            || !tld.bytes().all(|b| b.is_ascii_alphabetic())
-            || matches!(*tld, "local" | "localhost" | "internal" | "lan" | "home" | "test")
-        {
-            return None;
-        }
-        let keep = if tld.len() == 2
-            && labels.len() >= 3
-            && SHARED_SECOND.contains(&labels[labels.len() - 2])
-        {
-            3
-        } else {
-            2
-        };
-        Some(Self(labels[labels.len() - keep..].join(".")))
-    }
-
-    /// The registrable domain of a web address, when it has one.
-    pub fn of_url(url: &str) -> Option<Self> {
-        let rest = url.split_once("://").filter(|(s, _)| matches!(*s, "http" | "https"))?.1;
-        let authority = rest.split(['/', '?', '#']).next()?;
-        let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-        let host = host.rsplit_once(':').map_or(host, |(h, port)| {
-            if port.bytes().all(|b| b.is_ascii_digit()) { h } else { host }
-        });
-        Self::of_host(host)
-    }
-}
-
-impl Prop for Domain {
-    const KIND: Kind = Kind::Domain;
-    fn json(&self) -> Value {
-        self.0.clone().into()
     }
 }
 

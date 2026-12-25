@@ -730,7 +730,7 @@ pub async fn run(
         analytics::follow(analytics.clone(), setup_routes.clone())
     });
     setup_routes.register_management(&mut routes, Some(work_queue.record_edits()));
-    setup.handle().register_ssh(&mut routes, home);
+    setup.handle().register_add_page(&mut routes);
     let worktrees = kuvo_services::git::Worktrees::new(engine.clone(), home.to_owned());
     let archives = kuvo_services::settings::register(
         &mut routes,
@@ -1285,6 +1285,7 @@ pub async fn run(
     let engine_usage_watch = insights.follow_engine(usage_watch.clone());
     let native_usage_watch = insights.follow_native(usage_watch, limits.clone());
     let insights_kept = insights.keep_bounded();
+    let usage_projects = insights.follow_projects(sessions.clone());
     let leftovers = leftovers::follow(kuvo_store::home::Home::new(home.to_owned())?, saved_sessions);
     kuvo_services::usage::insights::register(&mut routes, insights.clone());
     let refresh_limits = limits.clone();
@@ -1718,7 +1719,7 @@ pub async fn run(
     ));
     let (models_told, models) = tokio::sync::watch::channel(None);
     let models_source = tokio::spawn(models_told::follow(
-        home.to_owned(), bots.engine().clone(), sessions.clone(), peers.reader(), agent_shutdown.clone(), models_told,
+        home.to_owned(), bots.engine().clone(), sessions.clone(), agent_shutdown.clone(), models_told,
     ));
     let (asked, asks) = tokio::sync::watch::channel(read_asked(home).await);
     let asked_source = tokio::spawn(follow_asked(home.to_owned(), asked));
@@ -1842,6 +1843,7 @@ pub async fn run(
     approvals_kept.abort();
     insights_watch.abort();
     insights_kept.abort();
+    usage_projects.abort();
     leftovers.abort();
     native_usage_watch.abort();
     if let Some(watch) = usage_sign_ins {

@@ -342,8 +342,35 @@ impl Writer {
                 bots_files.set_child_files(bots_root.clone(), ["bot.json", "session"]);
             }
             // This actor also answers forwarded conversation, Library and Marketplace
-            // actions. An unreadable Work Queue must not stop those services.
-            let _ = self.store.wait_ready().await;
+            // actions. A Work Queue that's still opening or can't be read must not stop those
+            // services; what's about the queue itself is taken in once it has opened.
+            self.store.wait_serving().await;
+            let mut held = std::collections::VecDeque::new();
+            loop {
+                let message = tokio::select! {
+                    biased;
+                    _ = self.store.wait_ready() => break,
+                    message = next_mail(&mut incoming) => message,
+                };
+                let Some(message) = message else { continue };
+                let Some((relay, key, value)) = queue_mail(relay.as_ref(), &message) else { continue };
+                if beside_the_queue(&value) {
+                    if let Err(error) = self.received(relay, key, &value).await {
+                        eprintln!("Work Queue mail: {error}");
+                    }
+                } else {
+                    // (As many as the relay's own line keeps, the latest.)
+                    if held.len() == HELD_MAIL { held.pop_front(); }
+                    held.push_back(message);
+                }
+            }
+            for message in held {
+                if let Some((relay, key, value)) = queue_mail(relay.as_ref(), &message)
+                    && let Err(error) = self.received(relay, key, &value).await
+                {
+                    eprintln!("Work Queue mail: {error}");
+                }
+            }
             let mut next = self.exchange_round(relay.as_ref(), &mut exchange).await;
             let mut watch_lease = exchange.waiting_numbers;
             if watch_lease {
@@ -381,17 +408,15 @@ impl Writer {
                         true
                     }
                     message = next_mail(&mut incoming) => {
-                        match (relay.as_ref(), message.as_deref()) {
-                            (Some(relay), Some(RelayEvent::Mail { key, envelope, .. }))
-                                if envelope.0.get("workQueue").is_some() => {
-                                let value = Value::Object(envelope.0.clone());
+                        match message.as_deref().map(|message| queue_mail(relay.as_ref(), message)) {
+                            Some(Some((relay, key, value))) => {
                                 if let Err(error) = self.received(relay, key, &value).await {
                                     eprintln!("Work Queue mail: {error}");
                                 }
                                 true
                             }
-                            (_, None) => true,
-                            _ => false
+                            Some(None) => false,
+                            None => true,
                         }
                     }
                 };
@@ -1268,6 +1293,30 @@ pub(super) fn queue_routing_changed(before: &View, after: &View, now: i64) -> bo
         || before.roster.main != after.roster.main
         || roster(before) != roster(after)
         || !before.same_ownership_routes(after)
+}
+
+/// How much of the Work Queue's mail is held while it opens.
+const HELD_MAIL: usize = 128;
+
+/// A message of the Work Queue's exchange, by the computer it's from.
+fn queue_mail<'a>(relay: Option<&'a RelayHandle>, message: &'a RelayEvent) -> Option<(&'a RelayHandle, &'a kuvo_peers::directory::ComputerKey, Value)> {
+    match message {
+        RelayEvent::Mail { key, envelope, .. } if envelope.0.get("workQueue").is_some() => {
+            Some((relay?, key, Value::Object(envelope.0.clone())))
+        }
+        _ => None,
+    }
+}
+
+/// Whether it only asks for something that isn't about the Work Queue.
+fn beside_the_queue(mail: &Value) -> bool {
+    use super::acts::{records::Kept, scoped::Given};
+    let queue = &mail["workQueue"];
+    if queue.as_object().is_none_or(|asked| asked.len() != 1) {
+        return false;
+    }
+    let act = queue.get("act").and_then(Act::parse).or_else(|| queue.get("scopedAct").and_then(Given::read).map(|given| given.act));
+    act.is_some_and(|act| act.kept() == Kept::Files)
 }
 
 async fn next_mail(

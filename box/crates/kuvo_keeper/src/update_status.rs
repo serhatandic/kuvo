@@ -643,6 +643,13 @@ pub fn version(home: &Home) -> io::Result<Option<String>> {
         .filter(|value| version_order(value).is_some()))
 }
 
+/// How this computer names itself to Kuvo's own services (User-Agent), so they can answer an older
+/// version in its own way. A build that isn't a release says so.
+pub fn client_name(home: &Path) -> String {
+    let version = Home::new(home.to_owned()).ok().and_then(|home| version(&home).ok().flatten());
+    format!("Kuvo/{}", version.as_deref().unwrap_or("0.0.0-dev"))
+}
+
 pub fn read(home: &Home, profile: &Path) -> io::Result<Value> {
     if let Err(error) = settle_shell_trial(home).and_then(|_| settle_legacy_trial(home)) {
         eprintln!("Recording the completed trial: {error}");
