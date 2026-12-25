@@ -306,6 +306,12 @@ async fn asleep_for_three_minutes_the_main_does_nothing_until_the_relay_confirms
     // Awake: confirmed by the relay, it goes on, and the same change can be made.
     main.owner.tick().await.unwrap();
     assert!(main.holds());
+    // (Not under another computer's lease, however new.)
+    let own = main.owner.lease.seen.clone().unwrap();
+    main.owner.lease.seen.as_mut().unwrap().holder = encode(&[9; 32]);
+    assert!(matches!(main.owner.commit(begun.clone()).await, Err(Error::Fenced)));
+    assert_eq!(std::fs::read(main.owner.files.path("run/link.json")).unwrap(), before);
+    main.owner.lease.seen = Some(own);
     main.owner.commit(begun).await.unwrap();
     assert_ne!(std::fs::read(main.owner.files.path("run/link.json")).unwrap(), before);
 }

@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { WebSocket } from 'ws';
 import { SetupLeases, type Disk, durable } from '../src/leases.ts';
-import { addressOf, createRelay } from '../src/relay.ts';
+import { addressOf, createRelay, type RelayOptions } from '../src/relay.ts';
 
 function identity() {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
@@ -20,7 +20,7 @@ function identity() {
 type Who = ReturnType<typeof identity>;
 const addressText = (who: Who) => addressOf(who.secret).toString('base64url');
 
-async function fixture(t: TestContext, options: { pingIntervalMs?: number } = {}) {
+async function fixture(t: TestContext, options: Partial<RelayOptions> = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'kuvo-lease-connection-'));
   const a = identity(), b = identity(), c = identity();
   const roster = Object.fromEntries([a, b, c].map(each => [each.computer, each.sign]));
@@ -93,9 +93,10 @@ async function fixture(t: TestContext, options: { pingIntervalMs?: number } = {}
 }
 
 test('the main computer keeps its lease on its connection, moving only the time', async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, { leaseRelayHostIPs: ['127.0.0.1'] });
   const main = await f.connect(f.a);
   const first = await f.claim({ high: 200 });
+  assert.equal(first.relayHost, true);
   const saved = f.record();
   f.disk({ stage: () => Promise.reject(new Error('a renewal needs no disk')) });
   for (let round = 1; round <= 5; round++) {
@@ -104,7 +105,7 @@ test('the main computer keeps its lease on its connection, moving only the time'
   }
   const { lease, relayHost } = await f.request(f.b, 'read');
   assert.deepEqual(lease, { ...first.lease, expires: first.lease.expires + 200_000 });
-  assert.equal(relayHost, first.relayHost);
+  assert.equal(relayHost, true);
   assert.equal(f.record(), saved);
 });
 
@@ -196,13 +197,24 @@ test('someone else who signs with a computer\'s address gets nothing of its leas
   const f = await fixture(t);
   const main = await f.connect(f.a);
   const { pass, lease } = await f.claim();
-  const others = await Promise.all(Array.from({ length: 3 }, () => {
+  const claimsThere = () => {
     const other = identity(), setup = 'set_' + randomBytes(16).toString('base64url');
     return f.request(other, 'claim', { setup, term: 0, bootstrap: true, roster: { [other.computer]: other.sign }, connection: addressText(f.a) });
-  }));
+  };
+  const others = [await claimsThere(), await claimsThere(), await claimsThere()];
   assert.ok(others.every(other => other.pass && other.pass !== pass));
   f.advance(1000);
   assert.equal((await main.renew(pass)).expires, lease.expires + 1000);
+  // A connection keeps four passes. One more pushes out the main's, which then signs a request.
+  const fourth = await claimsThere();
+  f.advance(1000);
+  assert.deepEqual(await main.renew(pass), { at: f.now() });
+  const again = await f.renew();
+  assert.equal(again.lease.expires, lease.expires + 2000);
+  f.advance(1000);
+  assert.equal((await main.renew(again.pass)).expires, lease.expires + 3000);
+  assert.deepEqual(await main.renew(others[0].pass), { at: f.now() }, 'the oldest is gone');
+  assert.ok((await main.renew(fourth.pass)).expires);
 });
 
 test('after handing over, the computer from before renews nothing', async t => {
@@ -269,6 +281,33 @@ test('with the disk failing under a change of the roster, nothing is granted on 
   assert.equal((await main.renew(pass)).expires, lease.expires + 3000);
 });
 
+test('a renewal during the save that removes a computer waits for it, and doesn\'t bring the computer back', async t => {
+  const f = await fixture(t);
+  const main = await f.connect(f.a);
+  const { pass, lease } = await f.claim();
+  // Every save is held until it's let go on.
+  const saves: { go: () => void }[] = [];
+  let began = () => {};
+  f.disk({ stage: async (file, text) => { await new Promise<void>(go => { saves.push({ go }); began(); }); await durable.stage(file, text); } });
+  const { [f.c.computer]: _, ...fewer } = f.roster;
+  f.advance(1000);
+  const saving = new Promise<void>(resolve => { began = resolve; });
+  const removed = f.request(f.a, 'renew', { roster: fewer });
+  await saving;
+  f.advance(1000);
+  main.say(pass);
+  // The relay has read the renewal once it answers what came after it.
+  const other = f.now() + 1;
+  assert.deepEqual(await main.renew(randomBytes(16).toString('base64url'), other), { at: other });
+  saves[0]!.go();
+  assert.equal((await removed).status, 200);
+  saves[1]?.go();
+  assert.equal((await main.answer()).expires, lease.expires + 2000);
+  assert.equal(saves.length, 1, 'the renewal needed no save');
+  assert.deepEqual(JSON.parse(f.record()).roster, fewer);
+  assert.equal((await f.request(f.c, 'read')).status, 403);
+});
+
 test('a renewal of a wrong length closes the connection', async t => {
   const f = await fixture(t);
   const main = await f.connect(f.a);
@@ -276,37 +315,46 @@ test('a renewal of a wrong length closes the connection', async t => {
   assert.equal(await main.closed, 4000);
 });
 
-test('a connection that has just renewed isn\'t pinged as well', { timeout: 10_000 }, async t => {
-  const f = await fixture(t, { pingIntervalMs: 400 });
-  const main = await f.connect(f.a), other = await f.connect(f.b);
-  let { pass } = await f.claim();
-  for (let round = 0; round < 20; round++) {
-    f.advance(1);
-    assert.ok((await main.renew(pass)).expires);
-    await new Promise(resolve => setTimeout(resolve, 100));
+test('renewals take the place of pings, and a connection is never quiet for a minute, whenever they come and stop', { timeout: 60_000 }, async t => {
+  // The relay's checks run by the test's clock alone, and each ping is counted as it goes out.
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  let clock = 0;
+  const pings: number[] = [];
+  t.mock.method(WebSocket.prototype, 'ping', () => { pings.push(clock); });
+  let longest = 0;
+  // How long after a check of its connection the first renewal comes, in seconds.
+  for (let phase = 0; phase < 30; phase += 2.5) {
+    const f = await fixture(t, { pingIntervalMs: 30_000, pingClock: () => clock });
+    const main = await f.connect(f.a), { pass } = await f.claim();
+    const goOn = async (until: number, each = async () => {}) => {
+      while (clock < until) { clock += 500; f.advance(500); t.mock.timers.tick(500); await each(); }
+    };
+    // Until its first ping, which says when it's checked: every 30 seconds from then on.
+    pings.length = 0;
+    while (pings.length === 0) await goOn(clock + 500);
+    const checked = pings[0]!, first = checked + phase * 1000, last = first + 9 * 40_000;
+    const renewals: number[] = [];
+    const renew = async () => {
+      if (clock < first || (clock - first) % 40_000 !== 0) return;
+      assert.ok((await main.renew(pass)).expires);
+      renewals.push(clock);
+    };
+    await renew();
+    await goOn(last, renew);
+    assert.equal(renewals.length, 10);
+    // They stop.
+    await goOn(last + 75_000);
+    const expected = [];
+    for (let check = checked; check <= clock; check += 30_000) {
+      const before = renewals.findLast(at => at < check);
+      if (before === undefined || check - before >= 30_000) expected.push(check);
+    }
+    assert.deepEqual(pings, expected, `renewals from ${phase} s after a check`);
+    const said = [...pings, ...renewals].sort((a, b) => a - b);
+    for (let n = 1; n < said.length; n++) longest = Math.max(longest, said[n]! - said[n - 1]!);
+    main.socket.terminate();
+    await f.stop();
   }
-  assert.ok(other.pings() >= 3, `${other.pings()} pings to the other one`);
-  assert.ok(main.pings() <= 1, `${main.pings()} pings to the main one`);
-  const before = main.pings();
-  await new Promise(resolve => setTimeout(resolve, 1300));
-  assert.ok(main.pings() > before, 'it goes on once renewals stop');
-});
-
-test('a connection that renews every 40 seconds is never quiet for more than a minute, whatever stops it', { timeout: 20_000 }, async t => {
-  // A hundredth of the real times: 300 ms between checks, 400 ms between renewals.
-  const f = await fixture(t, { pingIntervalMs: 300 });
-  const main = await f.connect(f.a);
-  let { pass } = await f.claim(), last = performance.now(), longest = 0;
-  const heard = () => { const now = performance.now(); longest = Math.max(longest, now - last); last = now; };
-  main.socket.on('ping', heard);
-  main.socket.on('message', heard);
-  for (let round = 0; round < 12; round++) {
-    f.advance(1);
-    assert.ok((await main.renew(pass)).expires);
-    await new Promise(resolve => setTimeout(resolve, 400));
-  }
-  // Renewals stop: the relay's pings are back by its second check.
-  await new Promise(resolve => setTimeout(resolve, 1500));
-  t.diagnostic(`longest quiet: ${Math.round(longest)} ms, a hundredth of the real time`);
-  assert.ok(longest < 700, `${longest} ms`);
+  t.diagnostic(`longest quiet: ${longest / 1000} s`);
+  assert.ok(longest < 60_000);
 });

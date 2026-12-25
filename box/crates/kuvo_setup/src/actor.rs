@@ -859,10 +859,10 @@ impl Owner {
                 .member_list()
                 .is_ok_and(|roster| roster.devices().next().is_none());
         let before = self.link.clone();
-        let leads = self.signs_as_main(&next).then(|| self.lease.current()).flatten();
+        let leads = if self.signs_as_main(&next) { self.lease.current().zip(Some(self.own()?.public.clone())) } else { None };
         let (written, subagents_dirty) = tokio::task::spawn_blocking(move || {
             // (Asked at the last moment: the computer may have slept since the change began.)
-            if leads.is_some_and(|lease| lease.holder().is_none()) {
+            if leads.is_some_and(|(lease, own)| lease.holder() != Some(own.as_str())) {
                 return Err(Error::Fenced);
             }
             update_link(&files, &before, &mut next, kind)?;

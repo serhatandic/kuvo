@@ -1202,8 +1202,9 @@ impl Owner {
             }
             Command::Renew(renewal) => {
                 // (Not on another connection than the pass's, nor once its asker has gone on: said
-                // later, it would count as said then.)
-                if self.open.now() == Some(renewal.connection) && !renewal.answer.is_closed() {
+                // later, it would count as said then. Nor while nothing is read here, the answer
+                // neither: its asker hears so at once, and signs a request.)
+                if self.open.now() == Some(renewal.connection) && !renewal.answer.is_closed() && self.pending_events.is_empty() {
                     write(socket, frames::relay_renew(&renewal.pass, renewal.at)).await?;
                     self.renewal = Some(renewal::Said { at: renewal.at, answer: renewal.answer });
                 }

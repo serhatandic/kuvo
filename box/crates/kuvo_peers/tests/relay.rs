@@ -464,6 +464,12 @@ async fn a_full_relay_event_queue_pauses_input_without_stopping_the_connection()
                 if envelope.0["pressureSequence"] == sequence));
         }
 
+        // A lease renewal's answer wouldn't be read either: it isn't said, and that's known at once.
+        let connection = relay.handle().connection().expect("connected");
+        let asked = std::time::Instant::now();
+        assert!(matches!(relay.handle().renew_lease(connection, [7; 16], 1).await, Err(kuvo_peers::relay::Error::Offline)));
+        assert!(asked.elapsed() < Duration::from_secs(2), "{:?}", asked.elapsed());
+
         // What it sends isn't read meanwhile, its pings too: it still hears from this computer in time.
         for _ in 0..3 {
             pass(46).await;

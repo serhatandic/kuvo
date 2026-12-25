@@ -50,12 +50,18 @@ quarter of the above that day, on the same rented computer after a restart, so c
 | As beta.103 says it | 4.1 | 3.1 |
 | As said since December 25 | 2.2 | 1.5 |
 
-Then with the lease on the main's connection, again only to compare with each other (each measured twice):
+Then with the lease on the main's connection, again only to compare with each other. Two runs of each,
+taking turns, 120 seconds of load a run, on another rented computer that others used too:
 
 | All in pairs, percent of one core | Relay | nginx |
 |---|---:|---:|
-| Each renewal a signed request | 2.1 | 1.4 |
-| Each renewal on the connection | 1.2 | 1.2 |
+| Each renewal a signed request | 3.2, 2.4 | 1.8, 1.5 |
+| Each renewal on the connection | 1.7, 1.5 | 1.3, 1.3 |
+
+A run sent 17,199 mails and 6,000 renewals. None of the 12,000 on a connection was refused (`refused` in
+the output, which counts only those). In `relay/`, with `"pass":0.75` in place of `renew` for the second row:
+
+    node --experimental-strip-types measure-fleet.mjs --computers 4000 --seconds 120 --nginx --only mix --mix '{"mail":2.15,"mailBytes":424,"renew":0.75}'
 
 ### Said by each computer in ten minutes, with nobody at work
 
@@ -95,6 +101,11 @@ An app open here or there changes none of this, nor does an agent at work that n
   after a new connection. Otherwise a few bytes and their answer, which take the place of a ping
   (`relay/src/leases.ts`, `renewOnConnection`; `lease.rs`, `renew_on_connection`). The relay so knows
   which connection is a main computer's; before, it knew only the address its requests came from.
+  Its 60 seconds count asleep too (`kuvo_os::clock`). That was judged on December 25 from what each
+  system says of its clock, not by a computer that slept: Apple's header says `mach_continuous_time`
+  "advances during sleep", and `CLOCK_MONOTONIC_RAW` read the same within 42 ns on a Mac that hadn't
+  slept since it started; Linux documents `CLOCK_BOOTTIME`, and Windows `GetTickCount64`, as counting
+  suspended time. The tests move the clock themselves.
 - **The main's word counts.** A member that hears `lease-changed` from its main doesn't read the
   lease from the relay for a minute. It never leads by that word (`lease.rs`, `vouch`).
 - **What changed, never the whole.** Lists and the announcement go as changes. After a restart the two
