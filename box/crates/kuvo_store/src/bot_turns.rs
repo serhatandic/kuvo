@@ -159,7 +159,7 @@ pub fn judged(turn: &[&Value], begun: bool) -> Judged {
     let mut began = turn.iter().filter(|row| came(row));
     if began.next().is_some_and(|row| groups_turn(row)) && !began.clone().any(|row| yours(row)) {
         let says = if failed { Says::Message } else { Says::Private };
-        return Judged { says, shows: vec![Shows::Whole; turn.len()], asked: None, told: joined(last(&words(turn))) };
+        return Judged { says, shows: turn.iter().map(|row| if own_summary(row) { Shows::Nothing } else { Shows::Whole }).collect(), asked: None, told: joined(last(&words(turn))) };
     }
     // (What nothing came before is what it says of itself, as its first words to them.)
     let unasked = begun && turn.iter().any(|row| came(row));
@@ -167,8 +167,8 @@ pub fn judged(turn: &[&Value], begun: bool) -> Judged {
     let mut shows = own(&turn[..asked.unwrap_or(turn.len())], asked.is_none(), failed);
     let mut told = std::mem::take(&mut shows.told);
     if let Some(asked) = asked {
-        // (What came to the bot meanwhile isn't theirs to read.)
-        shows.rows.extend(turn[asked..].iter().map(|row| match came(row) && !persons_word(row) {
+        // (What came to the bot meanwhile isn't theirs to read, nor that it summarized by itself.)
+        shows.rows.extend(turn[asked..].iter().map(|row| match came(row) && !persons_word(row) || own_summary(row) {
             true => Shows::Nothing,
             false => Shows::Whole,
         }));
@@ -267,10 +267,15 @@ fn own(turn: &[&Value], whole: bool, failed: bool) -> Own {
         _ if came(row) => Shows::Nothing,
         // (It went on after it.)
         Some("idle") if at + 1 < turn.len() || !whole => Shows::Nothing,
-        Some("compaction") if row["reason"] != "manual" => Shows::Nothing,
+        _ if own_summary(row) => Shows::Nothing,
         _ => Shows::Whole,
     });
     Own { rows: rows.collect(), any, told: told.join("\n\n") }
+}
+
+/// A summary nobody asked for.
+fn own_summary(row: &Value) -> bool {
+    row["type"] == "compaction" && row["reason"] != "manual"
 }
 
 fn being_written(row: &Value) -> bool {

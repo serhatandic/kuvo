@@ -256,6 +256,27 @@ async fn what_the_person_wrote_in_is_theirs_from_there() {
     assert_eq!(asked.last().await, (Says::Message, true, "They agreed.".to_owned()));
 }
 
+/// That the bot summarized by itself shows nowhere in its chat, whoever began the turn; a summary the
+/// person asked for does.
+#[tokio::test]
+async fn only_a_summary_the_person_asked_for_shows() {
+    let summary = |reason: &str, status: &str| json!({ "type": "compaction", "reason": reason, "status": status });
+    for status in ["running", "completed", "failed"] {
+        let long = chat(true, vec![
+            you("Build it"), wrote(&[shell()]), summary("auto", status), wrote(&[text("Built.")]), ended("succeeded"),
+            wake(), summary("auto", status), wrote(&[text("[for you] It broke.")]), ended("succeeded"),
+        ]);
+        assert!(!shown(&long.whole().await).contains(&"compaction".to_owned()), "{status}: {:?}", shown(&long.whole().await));
+        let working = chat(true, vec![you("Build it"), wrote(&[shell()]), summary("auto", status)]);
+        assert!(!shown(&working.whole().await).contains(&"compaction".to_owned()), "{status}, while it works");
+        let asked = chat(true, vec![you("Build it"), wrote(&[text("Built.")]), ended("succeeded"), summary("manual", status), ended("succeeded")]);
+        assert!(shown(&asked.whole().await).contains(&"compaction".to_owned()), "{status}: asked for");
+    }
+    // (A session's conversation says it, as before.)
+    let session = chat(false, vec![you("Build it"), summary("auto", "completed"), wrote(&[text("Built.")]), ended("succeeded")]);
+    assert!(shown(&session.whole().await).contains(&"compaction".to_owned()));
+}
+
 /// A turn that went on after a usage limit is still the one you asked for; one of the bot's own
 /// that did is still its own.
 #[tokio::test]
