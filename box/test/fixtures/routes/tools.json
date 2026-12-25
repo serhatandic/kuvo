@@ -1419,7 +1419,7 @@
       "status": 200,
       "json": {
        "isError": true,
-       "text": "Give a passage of your job and its replacement, or a summary and details for all of it, or clear: true to clear it."
+       "text": "Give a line to add to your job, or a passage of it and its replacement. For another job, a summary and details; to clear it, clear: true."
       }
      }
     },
