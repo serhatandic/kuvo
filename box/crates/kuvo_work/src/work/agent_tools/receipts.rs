@@ -131,7 +131,6 @@ impl Operation {
         let conflict = |message| Err(refusal(StatusCode::CONFLICT, message));
         let hold = in_hand.take(&self.key).await.ok_or_else(|| again("This call is still under way. Ask again in a moment for its answer."))?;
         let (key, digest, made) = (self.key.clone(), self.digest.clone(), self.made);
-        // (One whose row went with a damaged database is taken for new.)
         let claimed = self.messages.change(move |db| done::claim(db, TOOL, &key, Some(&digest), made)).await;
         let row = match claimed {
             Ok(Claim::New) => return Ok(Claimed::Do(hold)),

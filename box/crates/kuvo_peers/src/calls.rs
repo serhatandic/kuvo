@@ -1209,7 +1209,7 @@ impl Taken {
         let tool = self.call.request.tool;
         self.messages.change(move |db| Ok(match done::claim(db, CALL, &id, Some(&digest), Made::Lately)? {
             // (Made before a damaged database was replaced, it may be one that was lost with it.)
-            Claim::New => matches!(tool, Tool::StopSession | Tool::StopWork) || damaged(db)?.is_none_or(|at| made > at),
+            Claim::New => matches!(tool, Tool::StopSession | Tool::StopWork) || !age::lost(Some(made), damaged(db)?),
             Claim::Known(row) => tool.goes_on() && row.at.is_none(),
             // (Its age was asked as it came in: `take`.)
             Claim::Other | Claim::Refused(_) => false,

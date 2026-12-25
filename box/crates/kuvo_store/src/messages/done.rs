@@ -4,7 +4,7 @@
 //!
 //! Each of these is part of its caller's transaction (`Messages::change`).
 
-use super::Messages;
+use super::{Messages, damaged};
 use crate::{age, attachment_changes, now_ms, sqlite::Error};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -53,7 +53,7 @@ pub enum Claim {
     Known(Row),
     /// The ID is another request's.
     Other,
-    /// It isn't known here, and by when it was asked for it isn't done: why (`age::refusal`).
+    /// It isn't known here, and by when it was asked for it isn't done: why (`refusal`).
     Refused(&'static str),
 }
 
@@ -74,20 +74,26 @@ impl Made {
         age::made(id, now_ms()).map_or(Self::Unknown, Self::At)
     }
 
-    /// Why it isn't done where it isn't known here.
-    pub fn refusal(self) -> Option<&'static str> {
-        match self {
-            Self::At(made) => age::refusal(made, now_ms()),
-            Self::Lately | Self::Unknown => None,
-        }
-    }
-
     fn ends(self) -> i64 {
         if self == Self::Unknown { NEVER } else { age::ends(now_ms()) }
     }
 }
 
 const NEVER: i64 = i64::MAX;
+
+/// Why what isn't known here isn't done, by when it was `made`: it may have been done and be
+/// forgotten. None: it's new.
+pub fn refusal(db: &Connection, made: Made) -> Result<Option<&'static str>, Error> {
+    let at = match made {
+        Made::At(at) => Some(at),
+        Made::Unknown => None,
+        Made::Lately => return Ok(None),
+    };
+    if let Some(why) = at.and_then(|at| age::refusal(at, now_ms())) {
+        return Ok(Some(why));
+    }
+    Ok(age::lost(at, damaged(db)?).then_some(age::LOST))
+}
 
 fn text(value: &Value) -> Result<String, Error> {
     Ok(serde_json::to_string(value).map_err(io::Error::other)?)
@@ -117,7 +123,7 @@ pub fn claim(db: &Connection, kind: &str, id: &str, digest: Option<&str>, made: 
         Some(known) if known.digest.is_some() && digest.is_some() && known.digest.as_deref() != digest => Ok(Claim::Other),
         Some(known) => Ok(Claim::Known(known)),
         None => {
-            if let Some(why) = made.refusal() {
+            if let Some(why) = refusal(db, made)? {
                 return Ok(Claim::Refused(why));
             }
             db.prepare_cached("INSERT INTO done (kind, id, digest, ends) VALUES (?1, ?2, ?3, ?4)")?.execute(params![kind, id, digest, made.ends()])?;

@@ -159,6 +159,17 @@ async fn an_old_message_goes_once_also_when_its_receipt_is_gone() {
         let messages = kuvo_store::messages::Messages::of(home.path());
         messages.change(|db| Ok(db.execute("DELETE FROM done", [])?)).await.unwrap();
     }
+    // A new one whose receipt went with a damaged database: the same.
+    let id = super::super::send::new_id(&engine).ok().unwrap();
+    for _ in 0..2 {
+        let (status, answer) = call(&dispatcher, Method::POST, &format!("kuvo/sessions/{SESSION}/send"), json!({ "id": id, "words": "Hello again" })).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(agents.0.lock().unwrap().iter().filter(|sent| **sent == id).count(), 1);
+        kuvo_store::messages::Messages::of(home.path()).change(|db| {
+            db.execute("DELETE FROM done", [])?;
+            kuvo_store::messages::set_state(db, "damaged", &(kuvo_store::now_ms() + 1).to_string())
+        }).await.unwrap();
+    }
 }
 
 #[tokio::test]

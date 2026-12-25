@@ -42,7 +42,7 @@ pub(crate) struct Receipt {
     of: Of,
     key: String,
     /// By the message's ID.
-    pub(crate) made: Made,
+    made: Made,
 }
 
 impl Receipt {
@@ -53,6 +53,12 @@ impl Receipt {
     pub(crate) async fn read(&self) -> io::Result<Option<Row>> {
         let (home, of, key) = self.parts();
         self.messages.read(move |db| beta_files::find(db, &home, of, &key)).await
+    }
+
+    /// Whether it may have been taken though nothing here knows of it (`done::refusal`).
+    pub(crate) async fn may_be_forgotten(&self) -> io::Result<bool> {
+        let made = self.made;
+        self.messages.read(move |db| Ok(done::refusal(db, made)?.is_some())).await
     }
 
     /// Keeps what it `begun` with until it's answered. One that's known stays as it is.

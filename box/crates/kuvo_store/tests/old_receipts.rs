@@ -149,6 +149,25 @@ fn an_update_that_goes_back_finds_them_and_the_next_one_what_was_answered_meanwh
     }
 }
 
+/// A file that can't be read just then says nothing of its content: its receipt comes along later.
+#[test]
+fn a_passing_error_leaves_all_for_the_next_try() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    write(home, "one", &answered("d1"));
+    let file = path(home, "one");
+    let aside = home.join("aside");
+    fs::rename(&file, &aside).unwrap();
+    // (Opened, a folder gives an I/O error.)
+    fs::create_dir(&file).unwrap();
+    assert!(old_receipts::bring(home).is_err());
+    fs::remove_dir(&file).unwrap();
+    fs::rename(&aside, &file).unwrap();
+    old_receipts::bring(home).unwrap();
+    fs::remove_file(&file).unwrap();
+    assert_eq!(claim(home, "one", "d1"), ONE());
+}
+
 /// Run by hand, with `--ignored --nocapture`.
 #[test]
 #[ignore = "a measurement"]

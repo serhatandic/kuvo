@@ -118,14 +118,19 @@ pub fn bring(home: &Path) -> io::Result<()> {
         return Ok(());
     }
     for some in ids(home)?.chunks(BATCH) {
-        let rows: Vec<_> = some.iter().filter_map(|id| match read(home, id) {
-            Ok(row) => Some((id.clone(), row?)),
-            Err(error) => {
-                eprintln!("A receipt an earlier Kuvo kept can't be read ({id}): {error}");
-                // (Its file stays, and it's never done again.)
-                Some((id.clone(), Row { at: Some(crate::now_ms()), ..Row::default() }))
+        let mut rows = Vec::new();
+        for id in some {
+            match read(home, id) {
+                Ok(row) => rows.extend(row.map(|row| (id.clone(), row))),
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                    eprintln!("A receipt an earlier Kuvo kept can't be read ({id}): {error}");
+                    // (Its file stays, and it's never done again.)
+                    rows.push((id.clone(), Row { at: Some(crate::now_ms()), ..Row::default() }));
+                }
+                // (Its content isn't known to be bad: all of these are tried again.)
+                Err(error) => return Err(error),
             }
-        }).collect();
+        }
         messages.change_blocking(move |db| rows.iter().try_for_each(|(id, row)| kinds(row).iter().try_for_each(|kind| put(db, kind, id, row))))?;
         #[cfg(debug_assertions)]
         crate::test_stop::at("old-receipts-in");

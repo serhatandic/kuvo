@@ -1046,7 +1046,7 @@ pub(crate) async fn reached(
     target.confirm(session, id).await
 }
 
-async fn transcript_has(
+pub(crate) async fn transcript_has(
     engine: &Engine,
     target: Target<'_>,
     session: &str,

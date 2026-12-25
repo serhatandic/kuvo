@@ -263,6 +263,25 @@ fn an_id_without_a_time_is_taken_as_new_once_and_known_for_good() {
     }
 }
 
+/// What a repair may have lost isn't done again: what was asked for before it, or doesn't say when.
+#[test]
+fn after_a_repair_only_what_was_asked_for_since_is_new() {
+    let home = tempfile::tempdir().unwrap();
+    let messages = Messages::of(home.path());
+    messages.change_blocking(|db| done::claim(db, "vault", "kept", Some("asked"), Made::Unknown)).unwrap();
+    let path = close(messages, home.path());
+    std::fs::write(&path, [7u8; 9000]).unwrap();
+    let messages = Messages::of(home.path());
+    let repaired = messages.read_blocking(damaged).unwrap().unwrap();
+    for kind in [done::TOOL, done::VAULT, done::OWNER] {
+        let claim = |made: Made| messages.change_blocking(move |db| done::claim(db, kind, "kept", Some("asked"), made)).unwrap();
+        assert_eq!(claim(Made::Unknown), Claim::Refused(age::LOST));
+        assert_eq!(claim(Made::At(repaired - DAY)), Claim::Refused(age::LOST));
+        assert_eq!(claim(Made::At(repaired - 31 * DAY)), Claim::Refused(age::TOO_OLD));
+        assert_eq!(claim(Made::At(repaired + 1)), Claim::New);
+    }
+}
+
 /// The marks of what the betas' files brought along aren't something done.
 #[test]
 fn a_database_from_before_rows_had_an_end_gets_it() {
