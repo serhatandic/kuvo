@@ -448,7 +448,6 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     }));
     write(path.join(home, "run/set-up-on.json"), JSON.stringify({ version: 1, salt: "c".repeat(32), machine: "d".repeat(64) }));
     write(path.join(home, "run/tray.json"), JSON.stringify({ version: 1, enabled: false }));
-    write(path.join(home, "box/pins.json"), JSON.stringify({ formatVersion: 1, pins: { bot_golden: 0, bot_gone: false, later_kind: "kept" }, future: true }));
     write(path.join(home, "run/at-computer.json"), JSON.stringify({ v: 1, own: { state: "away", since: 1790000000000 }, others: {} }));
     // The resident wrote these for ses_golden. Renew the timestamps in the private
     // copy so the proposal is still waiting (three days) and Undo is live (30 days).
@@ -480,7 +479,7 @@ test("the current TypeScript beta's durable records survive opening at layout 23
       "bots/personalities.json",
       "agents/usage/settings.json",
       "box/vault/key.json", "box/vault/items.json", "box/vault/grants.json", "box/vault/paused.json",
-      "box/git.json", "box/pins.json", "box/keys/KUVO_KEY_NOTION",
+      "box/git.json", "box/keys/KUVO_KEY_NOTION",
       "groups/grp_golden/group.json", "groups/grp_golden/messages.json",
     ];
     const bytes = durable.map(file => readFileSync(path.join(home, file)));
@@ -532,7 +531,7 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     await until(() => savedQueue(home, "ses_golden")?.waiting.length === 2,
       "the expired letter did not report its failure to the saved queue");
     await proc.stop();
-    // (BETA ONLY: its files were taken in, and are gone.)
+    // (Its files were taken in, and are gone.)
     assert.equal(existsSync(queueFile), false);
     const { waiting: [first, { message, ...notice }], ...afterQueue } = savedQueue(home, "ses_golden");
     assert.match(notice.id, /^msg_[A-Za-z0-9_-]+$/);

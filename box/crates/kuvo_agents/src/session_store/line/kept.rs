@@ -29,8 +29,8 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-/// What `agent.json` can have of a line. (0.7.2 has `inbox` alone. BETA ONLY: the rest, though
-/// `cancelledPromptHandoffs` and `unreadInputs` are also in what a move carries.)
+/// What `agent.json` can have of a line. (0.7.2 has `inbox` alone, the bridge
+/// `cancelledPromptHandoffs` too. The rest is in what a move carries.)
 const FILED: [&str; 7] = [
     "inbox", "inboxHeld", "inboxInTurn", "cancelledPromptHandoffs", "unreadInputs", "starting", COMPLETIONS,
 ];
@@ -49,7 +49,7 @@ struct Whole {
     /// was written by an earlier Kuvo. (Two while the line is taken out of the file.)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     filed: Vec<String>,
-    /// What's here is newer than what its file has. (`messages::beta_queue` looks for it.)
+    /// What's here is newer than what its file has.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     behind: bool,
     /// While it's `behind`: the messages its file has.

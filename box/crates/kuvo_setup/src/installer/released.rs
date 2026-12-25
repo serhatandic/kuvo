@@ -179,7 +179,7 @@ fn pending_work(files: &Files) -> Result<bool, Error> {
         "run/work-queue/forward",
         "run/outbox",
         "run/outbox/sending",
-        "run/waiting", // (BETA ONLY, as is `run/queues.json`: `Files::messages_wait` says it since.)
+        "run/waiting", // (The bridge's, as is `run/queues.json`: `Files::messages_wait` says it since.)
     ] {
         if files.names(folder)?.iter().any(|name| {
             (name.ends_with(".json") || name.ends_with(".failed"))

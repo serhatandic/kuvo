@@ -84,7 +84,7 @@ export function saveQueue(home, session, { waiting = [], ...queue }) {
       db.exec("COMMIT");
     });
   }
-  // (BETA ONLY: as a beta kept it. What makes the database here takes this one's place.)
+  // (As the bridge keeps it: taken in as Kuvo starts.)
   const index = path.join(home, "run/queues.json");
   const queues = fs.existsSync(index) ? JSON.parse(fs.readFileSync(index, "utf8")) : {};
   for (const [row, message] of rows) write(path.join(home, "run/waiting", row.id + ".json"), JSON.stringify(message));

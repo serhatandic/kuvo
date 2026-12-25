@@ -5453,6 +5453,16 @@ for (const tag of ["v0.7.2", "v0.8.0-beta.1"]) {
     fs.rmSync(path.join(app.bundle, "Contents/MacOS/kuvo-keys"));
     const original = fs.readFileSync(path.join(app.S, "Chats/c1/notes.md"), "utf8");
     const originalLink = fs.readFileSync(path.join(app.S, "phone-link.json"));
+    // What was chosen in that app's Settings.
+    const preferences = path.join(app.home, "Library/Preferences", path.basename(app.S) + ".plist");
+    if (!fs.existsSync(preferences)) {
+      fs.mkdirSync(path.dirname(preferences), { recursive: true });
+      assert.equal(spawnSync("/usr/bin/plutil", ["-create", "binary1", preferences], { timeout: 10000 }).status, 0);
+    }
+    for (const [name, kind, value] of [["keepsAwake", "-bool", "NO"], ["toolApproval", "-string", "askFirst"]]) {
+      const changed = ["-replace", "-insert"].some(verb => spawnSync("/usr/bin/plutil", [verb, name, kind, value, preferences], { timeout: 10000 }).status === 0);
+      assert.ok(changed, name + " couldn't be chosen");
+    }
     const media = path.join(root, "bridge-media");
     fs.mkdirSync(media);
     fs.copyFileSync(bridge.archive, path.join(media, path.basename(bridge.archive)));
@@ -5597,10 +5607,16 @@ esac
           .json?.data?.sessions?.find(row => row.session === "ses_bridge_usage")?.processed === 130;
         return until(calls, () => "Insights doesn't show what the log says: " + answer?.status + " " + answer?.text?.slice(0, 3000) + "\n" + log(), 30000);
       };
-      const runningSession = "ses_bridge_turn";
+      const chosenThere = async record => {
+        const [work, approval] = [(await request(record, "GET", "kuvo/work/settings", undefined, headers)).json, (await request(record, "GET", "kuvo/approval", undefined, headers)).json];
+        return [work?.keepsAwake, approval?.default, approval?.fullAccess];
+      };
+      assert.deepEqual(await chosenThere(old), [false, "askFirst", false]);
+      const runningSession = "ses_bridge_turn", pausedSession = "ses_bridge_waits";
       // (The bridge's installer made the agents' folder anew, so its sign-in is given again.)
       agents.signIn();
       agents.seed(runningSession, { directory: home, title: "Working through repair" });
+      agents.seed(pausedSession, { directory: home, title: "Paused through repair" });
       settings = await settingsEngine(home);
       agentBridge = await startClaudeBridge(boxBinary(releasedFixture("kuvo-link.js")), home, env, { engine: settings });
       // As when kuvo-start starts the companion itself, expose its actual
@@ -5613,6 +5629,16 @@ esac
       const token = oldRows.filter(row => row.type === "user").at(-1).text;
       const oldHolders = holderRecords(home).map(({ id, pid, child }) => ({ id, pid, child }));
       assert.ok(oldHolders.length, "the installed bridge holds an actual running turn");
+      // A message that waits in a paused conversation, with a file.
+      const waits = { id: "msg_bridge_waits", text: "Waits through the update", files: [{ name: "note.txt", uri: "data:text/plain;base64,aGVsbG8=" }] };
+      const waiting = async record => (await request(record, "GET", `kuvo/sessions/${pausedSession}/queue`, undefined, headers)).json;
+      const stop = await request(old, "POST", `kuvo/sessions/${pausedSession}/stop`, {}, headers);
+      assert.equal(stop.status, 200, stop.text);
+      const sent = await request(old, "POST", `kuvo/sessions/${pausedSession}/send`, { ...waits, words: waits.text, delivery: "queue" }, headers);
+      assert.equal(sent.status, 200, sent.text);
+      const waitedThere = await waiting(old);
+      assert.deepEqual([waitedThere.paused, waitedThere.waiting?.map(row => [row.id, row.text])], [true, [[waits.id, waits.text]]], JSON.stringify(waitedThere));
+      assert.ok(fs.existsSync(path.join(run, "queues.json")) && fs.existsSync(path.join(run, "waiting", waits.id + ".json")), "the bridge keeps its queue in files");
       const queueFile = path.join(run, "work-queue/queues/usr_you.json"), keptQueue = fs.readFileSync(queueFile, "utf8");
       assert.ok(keptQueue.includes("Repaired work"));
       const switching = performance.now();
@@ -5625,6 +5651,15 @@ esac
       await queueReady((method, route) => request(current, method, route));
       assert.equal((await request(current, "GET", "kuvo/work-queue/items/" + item)).status, 404);
       assert.equal(fs.readFileSync(queueFile, "utf8"), keptQueue);
+      assert.deepEqual(await chosenThere(current), [false, "askFirst", false]);
+      const waitsHere = await waiting(current);
+      assert.deepEqual([waitsHere.paused, waitsHere.waiting?.map(row => [row.id, row.text])], [true, [[waits.id, waits.text]]], JSON.stringify(waitsHere));
+      assert.ok(!agents.prompts().some(text => text.includes(waits.text)), "a message of a paused conversation went by itself");
+      await until(() => !fs.existsSync(path.join(run, "queues.json")) && !fs.existsSync(path.join(run, "waiting")),
+        "the files the bridge kept its queue in are still there", 30000);
+      const resumed = await request(current, "POST", `kuvo/sessions/${pausedSession}/queue/resume`, {}, headers);
+      assert.equal(resumed.status, 200, resumed.text);
+      await until(() => agents.prompts().some(text => text.includes(waits.text)), () => "the message that waited never went\n" + log(), 30000);
       const newSetup = (await request(current, "GET", "kuvo/setup")).json;
       assert.equal(newSetup.you?.key, oldSetup.you?.key);
       assert.equal(newSetup.setup, oldSetup.setup);

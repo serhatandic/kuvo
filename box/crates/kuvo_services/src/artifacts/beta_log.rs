@@ -1,9 +1,8 @@
-//! COMPAT(2027-02-28): The betas before 0.8.0 kept the list of artifacts as a log
-//! (`artifacts/log/*.jsonl`) and an index made of it. This brings the log's entries into the
-//! database, and leaves both files as they are for the Kuvo an update may go back to. They go once
-//! the update can't be gone back from. Goes in 0.8.1, but for removing them (`let_go`): every
-//! beta's computer starts 0.8.0 first, which brings its list as it starts, but one may go on to
-//! 0.8.1 before the files went.
+//! COMPAT(2027-03-11): The bridge that 0.7.2 and beta.1 come through (0.8.0-beta.49) keeps the list
+//! of artifacts as a log (`artifacts/log/*.jsonl`) and an index made of it. This brings the log's
+//! entries into the database, and leaves both files as they are for the Kuvo an update may go back
+//! to. They go once the update can't be gone back from.
+//! Goes when no supported upgrade comes through the bridge.
 
 use std::{
     fs::{self, File},
