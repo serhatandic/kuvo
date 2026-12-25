@@ -2,6 +2,7 @@
 
 use std::{path::Path, time::Duration};
 
+use kuvo_agents::session_store::SessionStore;
 use kuvo_os::timer_fires::{self, Timer};
 use kuvo_store::home::Home;
 use tokio::task::JoinHandle;
@@ -15,7 +16,7 @@ const RETIRED: [&str; 2] = ["work/sent.json", ".system-asking"];
 
 /// The retired files at once, and the agents' old temporary files some time after the start and
 /// then once a day.
-pub(super) fn follow(home: Home) -> JoinHandle<()> {
+pub(super) fn follow(home: Home, sessions: SessionStore) -> JoinHandle<()> {
     tokio::spawn(async move {
         let run = home.run();
         if let Err(error) = tokio::task::spawn_blocking(move || retire(&run)).await {
@@ -25,7 +26,7 @@ pub(super) fn follow(home: Home) -> JoinHandle<()> {
         loop {
             timer_fires::sleep(Timer::AgentScratchDaily, wait).await;
             wait = EVERY;
-            if let Err(error) = kuvo_agents::scratch::sweep(&home).await {
+            if let Err(error) = kuvo_agents::scratch::sweep(&home, &sessions).await {
                 eprintln!("The agents' old temporary files stay for now: {error}");
             }
         }

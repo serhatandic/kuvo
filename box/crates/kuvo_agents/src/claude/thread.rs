@@ -4389,7 +4389,7 @@ fn stopped() -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, "Claude Code has stopped.")
 }
 
-fn is_uuid(value: &str) -> bool {
+pub(crate) fn is_uuid(value: &str) -> bool {
     value.len() == 36
         && value.bytes().enumerate().all(|(byte, value)| {
             if matches!(byte, 8 | 13 | 18 | 23) {

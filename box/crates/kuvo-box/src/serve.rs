@@ -404,6 +404,7 @@ pub async fn run(
         || kuvo_agents::session_store::SessionStore::new(home.join("agents/sessions")),
         |(runtime, _)| runtime.sessions().clone(),
     );
+    let saved_sessions = sessions.clone();
     // OpenCode's conversations from before it was a coding agent here, read from its database.
     let opencode_history = kuvo_agents::acp::opencode_history::OpenCodeHistory::new(
         home,
@@ -1276,7 +1277,7 @@ pub async fn run(
     let engine_usage_watch = insights.follow_engine(usage_watch.clone());
     let native_usage_watch = insights.follow_native(usage_watch, limits.clone());
     let insights_kept = insights.keep_bounded();
-    let leftovers = leftovers::follow(kuvo_store::home::Home::new(home.to_owned())?);
+    let leftovers = leftovers::follow(kuvo_store::home::Home::new(home.to_owned())?, saved_sessions);
     kuvo_services::usage::insights::register(&mut routes, insights.clone());
     let refresh_limits = limits.clone();
     let refresh_agents = agent_shutdown.clone();
