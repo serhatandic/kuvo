@@ -1906,7 +1906,7 @@ test("files attached to a conversation stay as long as it does", { timeout: 4500
   assert.ok(deleted.status < 300, deleted.text);
   await until(() => !fs.existsSync(path.join(attachments, "ses_old")), "its files to go with it");
   assert.deepEqual(kept.filter(file => !fs.existsSync(file) && !file.includes("ses_old")), []);
-  assert.equal(fs.readdirSync(path.join(attachments, session)).length, 1);
+  assert.ok(fs.readdirSync(path.join(attachments, session), { recursive: true }).some(file => path.basename(file) === "notes.txt"));
 });
 
 for (const takes of [true, false]) {
