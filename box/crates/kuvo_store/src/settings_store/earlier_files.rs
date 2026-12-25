@@ -1,7 +1,7 @@
 //! COMPAT(2027-03-25): (since 2026-12-25) the files the betas kept each area in, brought in as this
-//! version first starts. They stay as they were, for a computer that goes back. Goes in 0.8.1, with
-//! the other code that's only for the betas, once every computer that ran one has run 0.8.0; what's
-//! left of the files goes then too. (0.7 had none of them: `kuvo_move` writes to the store.)
+//! version first starts. They stay as they were, for a computer that goes back. Goes before 0.8.0,
+//! with the other code that's only for the betas, once every computer that ran one has run the last
+//! beta: the files stay then, no longer read. (0.7 had none of them: `kuvo_move` writes to the store.)
 
 use std::{io, path::{Path, PathBuf}};
 
