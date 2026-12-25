@@ -4,7 +4,7 @@
 
 use std::{
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
 
@@ -43,9 +43,28 @@ struct Kept {
     rows: Arc<Vec<Told>>,
 }
 
+/// One conversation's, held while its rows are looked through: whoever else asks waits for that.
+type Slot = Arc<tokio::sync::Mutex<Option<Kept>>>;
+
 /// By folder, the last used last.
 #[derive(Clone, Default)]
-pub(super) struct ToldRows(Arc<Mutex<Vec<(PathBuf, Kept)>>>);
+pub(super) struct ToldRows {
+    kept: Arc<Mutex<Vec<(PathBuf, Slot)>>>,
+    /// How many rows were looked through.
+    #[cfg(test)]
+    looked: Arc<std::sync::atomic::AtomicI64>,
+}
+
+impl ToldRows {
+    fn slot(&self, folder: &Path) -> Slot {
+        let mut all = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let slot = all.iter().position(|(of, _)| of == folder).map(|at| all.remove(at).1).unwrap_or_default();
+        all.push((folder.to_owned(), slot.clone()));
+        let over = all.len().saturating_sub(KEPT);
+        all.drain(..over);
+        slot
+    }
+}
 
 #[derive(Default)]
 struct Looking(Mutex<(i64, Vec<Told>)>);
@@ -82,16 +101,19 @@ impl SessionStore {
     /// None: there's no telling just now (its rows are being changed), or no such conversation.
     pub(super) async fn told(&self, id: &str) -> io::Result<Option<Arc<Vec<Told>>>> {
         let Some(folder) = self.folder(id) else { return Ok(None) };
+        let slot = self.told_rows.slot(&folder);
+        let mut kept = slot.lock().await;
         let Some(now) = rewrites::now(&folder) else { return Ok(None) };
-        let kept = |all: &mut Vec<(PathBuf, Kept)>| all.iter().position(|(of, _)| *of == folder).map(|at| all.remove(at));
-        let before = kept(&mut self.told_rows.0.lock().unwrap_or_else(PoisonError::into_inner)).map(|(_, kept)| kept).filter(|kept| kept.rewrites == now);
-        let (through, mut rows) = before.map_or((-1, Arc::default()), |kept| (kept.through, kept.rows));
+        let before = kept.as_ref().filter(|kept| kept.rewrites == now);
+        let (through, mut rows) = before.map_or((-1, Arc::default()), |kept| (kept.through, kept.rows.clone()));
         let looking = Arc::new(Looking::default());
         // (A pending edit's rows aren't read: nothing can be edited then either.)
         if self.scan_messages(id, Scanned::After(through), looking.clone()).await?.is_none() {
             return Ok(None);
         }
         let (last, mut new) = std::mem::take(&mut *looking.0.lock().unwrap_or_else(PoisonError::into_inner));
+        #[cfg(test)]
+        self.told_rows.looked.fetch_add(last - through, std::sync::atomic::Ordering::SeqCst);
         if !new.is_empty() {
             new.sort_unstable_by_key(|row| row.position);
             Arc::make_mut(&mut rows).extend(new);
@@ -104,11 +126,7 @@ impl SessionStore {
             Some(newest) if newest.position > through => Arc::new(rows[..rows.len() - 1].to_vec()),
             _ => rows.clone(),
         };
-        let mut all = self.told_rows.0.lock().unwrap_or_else(PoisonError::into_inner);
-        kept(&mut all);
-        all.push((folder.clone(), Kept { rewrites: now, through, rows: settled }));
-        let over = all.len().saturating_sub(KEPT);
-        all.drain(..over);
+        *kept = Some(Kept { rewrites: now, through, rows: settled });
         Ok(Some(rows))
     }
 }
@@ -166,5 +184,21 @@ mod tests {
         assert_eq!(editable(&store, 9).await, ["msg_009"]);
         store.remove_messages(ID, vec!["msg_008".into()]).await.unwrap();
         assert_eq!(editable(&store, 9).await, ["msg_001", "msg_005", "msg_009"]);
+    }
+
+    // A page round a message asks twice at once, for the rows before it and those after.
+    #[tokio::test]
+    async fn asked_twice_at_once_its_rows_are_looked_through_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(temp.path().to_owned());
+        let header = json!({ "id": ID, "time": { "created": 1 }, "location": { "directory": temp.path() } });
+        store.create(header.as_object().unwrap().clone()).await.unwrap();
+        store.write_messages(ID, (1..=900).map(yours).collect()).await.unwrap();
+        for _ in 0..5 {
+            let (one, other) = tokio::join!(store.told(ID), store.told(ID));
+            assert_eq!((one.unwrap().unwrap().len(), other.unwrap().unwrap().len()), (900, 900));
+        }
+        let looked = store.told_rows.looked.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(looked < 1000, "all of them once, then only the newest: {looked}");
     }
 }

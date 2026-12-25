@@ -107,8 +107,10 @@ struct Look {
 
 impl MessageScan for Look {
     fn wants(&self, position: i64, body: &[u8]) -> bool {
-        if let Some(ends) = &self.ends && body.len() < SHORT && memmem::find(body, br#""type":"idle""#).is_some() {
-            lock(ends).push(End { position, failed: memmem::find(body, br#""outcome":"failed""#).is_some() });
+        // (A step may have been given those words too.)
+        if let Some(ends) = &self.ends && body.len() < SHORT && memmem::find(body, br#""type":"idle""#).is_some()
+            && let Ok(row) = serde_json::from_slice::<Value>(body) && row["type"] == "idle" {
+            lock(ends).push(End { position, failed: row["outcome"] == "failed" });
             return false;
         }
         // (An error is said in the box's words, and so is a session that ended without any.)
@@ -132,7 +134,7 @@ impl MessageScan for Look {
     }
 
     fn stopped(&self) -> bool {
-        self.stop.is_cancelled()
+        self.stop.is_cancelled() || self.worded.is_closed()
     }
 }
 
@@ -162,7 +164,7 @@ impl MessageScan for Turns {
     }
 
     fn stopped(&self) -> bool {
-        self.stop.is_cancelled()
+        self.stop.is_cancelled() || self.whole.is_closed()
     }
 }
 
@@ -221,8 +223,8 @@ fn place(position: i64, row: &Value, words: &Words, bot: bool) -> Option<Place> 
 }
 
 /// The turns `could`'s rows are in, each from its start to its end, those that went on after
-/// failing whole.
-fn turns_of(mut could: Vec<i64>, ends: &[End]) -> Vec<(i64, i64)> {
+/// failing whole. `first`: where the first of them starts, as nothing before it is known of here.
+fn turns_of(mut could: Vec<i64>, ends: &[End], first: i64) -> Vec<(i64, i64)> {
     could.sort_unstable();
     let mut ranges: Vec<(i64, i64)> = Vec::new();
     for position in could {
@@ -230,7 +232,7 @@ fn turns_of(mut could: Vec<i64>, ends: &[End]) -> Vec<(i64, i64)> {
             continue;
         }
         let at = ends.partition_point(|end| end.position < position);
-        let from = ends[..at].iter().rev().find(|end| !end.failed).map_or(0, |end| end.position + 1);
+        let from = ends[..at].iter().rev().find(|end| !end.failed).map_or(first, |end| end.position + 1);
         let to = ends[at..].iter().find(|end| !end.failed).map_or(i64::MAX, |end| end.position);
         ranges.push((from, to));
     }
@@ -271,7 +273,13 @@ impl Engine {
         let Some((_, header)) = self.agent_session(session).await.map_err(|_| io::Error::from(io::ErrorKind::WouldBlock))? else { return Ok(None) };
         let Some(source) = self.agent_source() else { return Ok(None) };
         let bot = kuvo_store::bot_note::is_bot(&Value::Object(header));
-        let Some(kept) = self.look(&source, session, words, bot, &stop).await? else { return Ok(None) };
+        // (At once, whatever it waits for: all it holds goes with it.)
+        let kept = tokio::select! {
+            biased;
+            () = stop.cancelled() => return Err(stopped()),
+            kept = self.look(&source, session, words, bot, &stop) => kept?,
+        };
+        let Some(kept) = kept else { return Ok(None) };
         let places = &kept.places;
         let from = finding.from.min(places.len());
         let newest = || places.iter().rev();
@@ -323,6 +331,7 @@ impl Engine {
     /// already, where only some of the rows are read.
     #[allow(clippy::too_many_arguments)]
     async fn scan(&self, source: &Arc<dyn AgentSessionSource>, session: &str, words: &Words, bot: bool, scanned: Scanned, ends: Option<&[End]>, stop: &CancellationToken) -> io::Result<Option<(Vec<Place>, Vec<End>)>> {
+        let first = if let Scanned::After(after) = scanned { after + 1 } else { 0 };
         let (worded, mut to_word) = mpsc::channel(LOT * LOTS);
         let look = Arc::new(Look {
             words: words.clone(), bot, stop: stop.clone(), ends: ends.is_none().then(Mutex::default),
@@ -335,7 +344,8 @@ impl Engine {
             let ends = look.ends.as_ref().map(|ends| std::mem::take(&mut *lock(ends)));
             read.map(|read| read.map(|()| (std::mem::take(&mut *lock(&look.found)), std::mem::take(&mut *lock(&look.could)), ends)))
         };
-        let word = async {
+        // (The channel is its own: where it fails, the threads that fill it aren't left waiting.)
+        let word = async move {
             let (mut found, mut lots) = (Vec::new(), JoinSet::new());
             let mut lot = Vec::with_capacity(LOT);
             while to_word.recv_many(&mut lot, LOT).await > 0 {
@@ -355,7 +365,7 @@ impl Engine {
         let mut new = new.unwrap_or_default();
         new.sort_unstable_by_key(|end| end.position);
         if bot && !could.is_empty() {
-            found.extend(self.in_turns(source, session, words, turns_of(could, ends.unwrap_or(&new)), stop).await?);
+            found.extend(self.in_turns(source, session, words, turns_of(could, ends.unwrap_or(&new), first), stop).await?);
         }
         Ok(Some((found, new)))
     }
@@ -374,7 +384,7 @@ impl Engine {
             }
             io::Result::Ok(())
         };
-        let word = async {
+        let word = async move {
             let (mut found, mut lots) = (Vec::new(), JoinSet::new());
             let mut lot = Vec::with_capacity(TURNS);
             while to_word.recv_many(&mut lot, TURNS).await > 0 {
@@ -438,3 +448,6 @@ impl Engine {
         }).await.map_err(io::Error::other)
     }
 }
+
+#[cfg(test)]
+mod tests;

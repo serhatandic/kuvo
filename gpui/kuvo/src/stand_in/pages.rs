@@ -7,13 +7,13 @@ use serde_json::{Value, json};
 const PLACES: usize = 500;
 
 /// The answer to `path` of the conversation `all`. `finds`: not a box from before Find, which
-/// answers an empty page to that and only what's before a message asked for.
-pub(super) fn page(all: &[Value], path: &str, limit: usize, finds: bool) -> Value {
+/// answers an empty page to that and only what's before a message asked for. `bot`: a bot's chat.
+pub(super) fn page(all: &[Value], path: &str, limit: usize, finds: bool, bot: bool) -> Value {
     let asked = |name: &str| query(path, name).map(decoded);
     let id = |at: usize| all[at]["id"].as_str().unwrap_or_default();
     let cursor = asked("cursor").unwrap_or_default();
     if cursor == "find" {
-        return if finds { json!({ "data": [], "cursor": {}, "found": found(all, &asked("find").unwrap_or_default(), asked("from").and_then(|from| from.parse().ok()).unwrap_or(0)) }) } else { json!({ "data": [], "cursor": {} }) };
+        return if finds { json!({ "data": [], "cursor": {}, "found": found(all, &asked("find").unwrap_or_default(), asked("from").and_then(|from| from.parse().ok()).unwrap_or(0), bot) }) } else { json!({ "data": [], "cursor": {} }) };
     }
     let (order, from) = cursor.split_once(':').unwrap_or(("desc", ""));
     let at = all.iter().position(|message| message["id"] == from);
@@ -44,9 +44,9 @@ pub(super) fn page(all: &[Value], path: &str, limit: usize, finds: bool) -> Valu
     json!({ "data": data, "cursor": cursor })
 }
 
-fn found(all: &[Value], words: &str, from: usize) -> Value {
+fn found(all: &[Value], words: &str, from: usize, bot: bool) -> Value {
     let Some(words) = kuvo_words::find::Words::new(words) else { return json!({ "matches": 0, "messages": 0, "from": 0, "newer": 0, "places": [] }) };
-    let places: Vec<(&Value, usize)> = all.iter().rev().map(|message| (&message["id"], kuvo_words::shown::words(message, false).iter().map(|text| words.count(text)).sum())).filter(|(_, count)| *count > 0).collect();
+    let places: Vec<(&Value, usize)> = all.iter().rev().map(|message| (&message["id"], kuvo_words::shown::words(message, bot).iter().map(|text| words.count(text)).sum())).filter(|(_, count)| *count > 0).collect();
     json!({
         "matches": places.iter().map(|(_, count)| count).sum::<usize>(),
         "messages": places.len(),

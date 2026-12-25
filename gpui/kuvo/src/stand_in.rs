@@ -6554,12 +6554,13 @@ impl StandIn {
                     state.agent_sessions.insert((*session).to_owned());
                 }
                 let limit: usize = query(path, "limit").and_then(|limit| limit.parse().ok()).unwrap_or(100);
+                let bot = state.bots.bots.iter().any(|bot| bot["session"] == *session);
                 let mut said = match &state.worded {
-                    Some((of, all)) if of == session && state.messages.get(*session).is_some_and(|now| now.len() == all.len()) => pages::page(all, path, limit, !state.before_find),
+                    Some((of, all)) if of == session && state.messages.get(*session).is_some_and(|now| now.len() == all.len()) => pages::page(all, path, limit, !state.before_find, bot),
                     _ => {
                         let mut all = state.messages.get(*session).cloned().unwrap_or_default();
                         word_messages(&mut all);
-                        pages::page(&all, path, limit, !state.before_find)
+                        pages::page(&all, path, limit, !state.before_find, bot)
                     }
                 };
                 if let Some(project) = state.placed.get(*session) {

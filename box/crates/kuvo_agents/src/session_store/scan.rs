@@ -4,10 +4,11 @@
 use std::{
     io,
     path::Path,
-    sync::{Arc, atomic::{AtomicUsize, Ordering}},
+    sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}},
     time::Duration,
 };
 
+use kuvo_os::threads::own_thread;
 use kuvo_store::{message_scan::{MessageScan, Scanned}, sqlite};
 use serde_json::Value;
 
@@ -16,6 +17,15 @@ use super::{MessageOrder, SessionStore, TRANSCRIPT, answers, close_ended_thinkin
 /// How many rows a thread takes at a time.
 const STRETCH: i64 = 256;
 const MOST_THREADS: usize = 8;
+
+/// Has a scan's threads stop as whoever waits for them goes, or as one of them fails.
+struct Over(Arc<AtomicBool>);
+
+impl Drop for Over {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
 
 fn settling() -> io::Error {
     io::Error::new(io::ErrorKind::WouldBlock, "A message edit is being settled.")
@@ -73,7 +83,8 @@ fn stretches(db: &Path, scanned: &Scanned) -> io::Result<Vec<(i64, i64)>> {
 
 impl SessionStore {
     /// Has `scan` read the conversation's rows, on several threads and in no order, until it says
-    /// it's stopped. None: there's no such conversation.
+    /// it's stopped. None: there's no such conversation. (On threads of its own: `scan` may wait
+    /// for what needs the box's shared ones.)
     pub async fn scan_messages(&self, id: &str, scanned: Scanned, scan: Arc<dyn MessageScan>) -> io::Result<Option<()>> {
         if self.edit_pending(id) {
             return Err(settling());
@@ -84,7 +95,7 @@ impl SessionStore {
         }
         let Some(folder) = self.folder(id) else { return Ok(None) };
         let session = id.to_owned();
-        let (rows, stretches, folder) = tokio::task::spawn_blocking(move || {
+        let (rows, stretches, folder) = own_thread("kuvo-scan", move || {
             let db = folder.join(TRANSCRIPT);
             let answers = answers::answers(&folder, &session)?;
             let rows = Rows { session, answers, scan };
@@ -106,22 +117,23 @@ impl SessionStore {
                 })?;
                 return failed.map_or(Ok((rows, Vec::new(), folder)), Err);
             }
-            Ok((rows, stretches(&db, &scanned)?, folder))
+            io::Result::Ok((rows, stretches(&db, &scanned)?, folder))
         })
         .await??;
         let threads = std::thread::available_parallelism().map_or(1, |cores| cores.get()).clamp(1, MOST_THREADS).min(stretches.len());
         let shared = Arc::new((rows, stretches, AtomicUsize::new(0), folder.join(TRANSCRIPT)));
+        let over = Over(Arc::default());
         let mut reads = tokio::task::JoinSet::new();
         for _ in 0..threads {
-            let shared = shared.clone();
-            reads.spawn_blocking(move || {
+            let (shared, over) = (shared.clone(), over.0.clone());
+            reads.spawn(own_thread("kuvo-scan", move || {
                 let (rows, stretches, next, db) = &*shared;
                 let db = sqlite::open_agent_index(db, Duration::from_secs(1)).map_err(io::Error::other)?;
                 let mut query = db.prepare("SELECT position, body FROM message WHERE position BETWEEN ?1 AND ?2 ORDER BY position").map_err(io::Error::other)?;
                 while let Some(stretch) = stretches.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let mut found = query.query(*stretch).map_err(io::Error::other)?;
                     while let Some(row) = found.next().map_err(io::Error::other)? {
-                        if rows.scan.stopped() {
+                        if over.load(Ordering::Relaxed) || rows.scan.stopped() {
                             return Ok(());
                         }
                         let body = row.get_ref(1).map_err(io::Error::other)?;
@@ -129,10 +141,10 @@ impl SessionStore {
                     }
                 }
                 io::Result::Ok(())
-            });
+            }));
         }
         while let Some(read) = reads.join_next().await {
-            read??;
+            read???;
         }
         if edit_resend::pending(&folder) {
             return Err(settling());

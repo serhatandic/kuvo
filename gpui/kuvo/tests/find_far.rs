@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::Duration;
 
 use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
+use kuvo::area::Area;
 use kuvo::conversation::ConversationView;
 use kuvo::entries::Entry;
 use kuvo::stand_in::{Replies, StandIn};
@@ -39,6 +40,8 @@ static COUNTED: Counted = Counted;
 
 const NOW: f64 = 1_800_000_000_000.0;
 const SESSION: &str = "ses_lighthouse";
+/// A bot's own chat.
+const BOT: &str = "ses_mira";
 /// The rows it has, four to a turn.
 const ROWS: usize = 4000;
 /// How many of its messages say "lantern", evenly apart: some in words, some in what a step printed.
@@ -89,22 +92,32 @@ fn open(cx: &mut TestAppContext, before: impl FnOnce(&StandIn)) -> Shown<'_> {
 }
 
 fn open_with(cx: &mut TestAppContext, rows: Vec<Value>, before: impl FnOnce(&StandIn)) -> Shown<'_> {
+    open_in(cx, SESSION, rows, before)
+}
+
+fn open_in<'a>(cx: &'a mut TestAppContext, session: &'static str, rows: Vec<Value>, before: impl FnOnce(&StandIn)) -> Shown<'a> {
     cx.executor().allow_parking();
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
     });
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.hold_messages(SESSION, rows);
+    stand_in.hold_messages(session, rows);
     before(&stand_in);
     let client = BoxClient::new(stand_in.clone());
     let window = cx.add_window(move |window, cx| Workspace::new(client, true, window, cx));
     let workspace = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     cx.simulate_resize(size(px(1200.), px(800.)));
-    workspace.update_in(cx, |workspace, window, cx| workspace.open_session(SESSION, window, cx));
-    until(cx, "it opens", |cx| workspace.read_with(cx, |workspace, _| workspace.conversation().is_some()));
-    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
+    workspace.update_in(cx, |workspace, window, cx| if session == BOT {
+        workspace.show_area(Area::Bots, window, cx);
+        workspace.open_bot_chat("bot_mira", BOT, None, window, cx);
+    } else {
+        workspace.open_session(session, window, cx);
+    });
+    let shown = |workspace: &Workspace| if session == BOT { workspace.bot_chat().map(|chat| chat.1.clone()) } else { workspace.conversation().cloned() };
+    until(cx, "it opens", |cx| workspace.read_with(cx, |workspace, _| shown(workspace).is_some()));
+    let view = workspace.read_with(cx, |workspace, _| shown(workspace).unwrap());
     until(cx, "it's read", |cx| view.read_with(cx, |view, _| !view.entries().is_empty()));
     let field = view.read_with(cx, |view, cx| view.composer().read(cx).field().clone());
     cx.update(|window, cx| window.focus(&field.read(cx).focus_handle(cx), cx));
@@ -164,6 +177,14 @@ impl Shown<'_> {
         panic!("never came: {what}; {:?}", self.keys().iter().take(3).collect::<Vec<_>>());
     }
 
+    /// Nothing that comes after it's gone to moves it out of view.
+    fn stays_at(&mut self, row: usize) {
+        for _ in 0..50 {
+            until(self.cx, "a moment", |_| true);
+            assert!(self.sees(row), "row {row} went out of view");
+        }
+    }
+
     /// The reads of its page route.
     fn reads(&self) -> usize {
         self.stand_in.seen_at("GET", &format!("kuvo/agents/api/session/{SESSION}/message")).len()
@@ -207,6 +228,37 @@ fn find_goes_to_any_match_of_a_long_conversation_without_reading_whats_between(c
     let reads = it.reads() - before;
     assert!(reads < 40, "{reads} reads: a conversation this long is {} pages", ROWS / 100);
     assert!(it.keys().len() < 700, "only what's near is kept: {} rows", it.keys().len());
+}
+
+// Everything a bot wrote is a message of its own there, also what it said between two steps; what its
+// steps printed isn't shown, so it's not found either.
+#[gpui::test]
+fn a_bots_words_along_the_way_are_gone_to_in_its_chat(cx: &mut TestAppContext) {
+    let mut rows = long();
+    for row in (1..ROWS).step_by(4) {
+        let says = if lanterns().contains(&row) { format!("On to {row}, by the light of a lantern.") } else { format!("On to {row}.") };
+        rows[row]["content"].as_array_mut().unwrap().insert(0, json!({ "type": "text", "text": says }));
+        if row % 100 == 1 {
+            rows[row]["content"][1]["state"]["content"][0]["text"] = json!("lantern");
+        }
+    }
+    let mut it = open_in(cx, BOT, rows, |_| {});
+    let rows = lanterns();
+    it.cx.simulate_keystrokes("cmd-f l a n t e r n");
+    it.says("find-21-of-21");
+    it.goes_to(rows[20]);
+    it.cx.simulate_keystrokes("enter");
+    it.says("find-20-of-21");
+    assert_eq!(rows[19] % 4, 1, "said between two steps");
+    it.goes_to(rows[19]);
+    it.stays_at(rows[19]);
+    it.cx.simulate_keystrokes("shift-enter shift-enter");
+    it.says("find-1-of-21");
+    it.goes_to(rows[0]);
+    it.cx.simulate_keystrokes("shift-enter");
+    it.says("find-2-of-21");
+    it.goes_to(rows[1]);
+    it.stays_at(rows[1]);
 }
 
 #[gpui::test]

@@ -150,9 +150,32 @@ async fn a_bots_chat_is_searched_for_what_it_shows() {
     for place in found.find("pelican").await.places {
         places.push((place.id.to_string(), place.count));
     }
-    assert_eq!(places, [place(19, 1), place(13, 1), place(5, 1), place(1, 1)]);
+    assert_eq!(places, [place(19, 1), place(13, 1), place(5, 1), place(3, 1), place(1, 1)]);
     assert_eq!(found.find("fourth pelican").await.matches, 1);
     assert_eq!(found.find("nothing new").await.matches, 0);
+}
+
+#[tokio::test]
+async fn what_a_bot_wrote_along_the_way_is_found_as_its_chat_shows_it() {
+    let both = |n, text: &str| row(n, "assistant", json!({ "finish": "tool-calls", "content": [
+        { "type": "text", "text": text },
+        { "type": "tool", "id": format!("call_{n}"), "name": "shell", "state": { "status": "completed", "input": { "command": "pelican" }, "content": [{ "type": "text", "text": "pelican" }] } }
+    ] }));
+    let summary = |n, reason: &str| row(n, "compaction", json!({ "reason": reason, "status": "completed", "summary": "A pelican so far." }));
+    let wake = row(11, "user", json!({ "text": "[Wake-up] look at the pelican", "metadata": { "kuvo": { "person": false, "note": { "line": "Woke up" }, "wake": { "for": "bot", "summary": "Look" } } } }));
+    let mut rows = vec![
+        yours(1, "Count the birds"), both(2, "First the pelican."), summary(3, "auto"), both(4, "The **pel**ican again, then another pelican."), says(5, "Two."), ends(6),
+        yours(7, "And now?"), both(8, "Off to the pelican."), summary(9, "manual"), ends(10),
+        wake, both(12, "To myself: a pelican."), both(13, "[for you] The pelican left."), says(14, "Back to the pelican."), ends(15),
+        yours(16, "Go on"), runs(20, "write", json!({ "row": { "type": "idle" } }), "ok"), both(17, "Looking for a pelican."),
+    ];
+    let found = conversation(true, rows.clone()).await;
+    let all = [place(17, 1), place(13, 1), place(8, 1), place(4, 2), place(2, 1)];
+    assert_eq!(found.places("pelican").await, all);
+    // The turn under way goes on.
+    rows = vec![says(18, "A pelican at last."), ends(19)];
+    found.write(rows).await;
+    assert_eq!(found.places("pelican").await, [&[place(18, 1)][..], &all].concat());
 }
 
 #[tokio::test]
@@ -171,4 +194,25 @@ async fn new_words_stop_the_search_before_them() {
         Ok(found) => assert_eq!(found.unwrap().matches, 4000),
         Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::Interrupted),
     }
+}
+
+/// More finds at once than the box's shared threads could hold, each with more to put in words than
+/// waits at a time: none waits for another's threads.
+#[test]
+fn many_windows_look_at_once() {
+    const WINDOWS: usize = 12;
+    let runtime = kuvo_os::threads::runtime().unwrap();
+    runtime.block_on(async {
+        let rows = (1..=6000).map(|n| yours(n, &format!("Look for the pelican of day {n}"))).collect();
+        let found = conversation(false, rows).await;
+        let mut looks = tokio::task::JoinSet::new();
+        for window in 0..WINDOWS {
+            let (engine, words) = (found.engine.clone(), Words::new("pelican").unwrap());
+            looks.spawn(async move { engine.find_in(SESSION, words, Finding { by: Some(format!("window {window}")), from: 0 }).await });
+        }
+        for _ in 0..WINDOWS {
+            let done = tokio::time::timeout(std::time::Duration::from_secs(30), looks.join_next()).await.expect("never came: a find's end");
+            assert_eq!(done.unwrap().unwrap().unwrap().unwrap().matches, 6000);
+        }
+    });
 }
