@@ -25,6 +25,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When a bot changes its job, its chat says in one line what changed. Press it to read the whole job beside the chat with the changes marked, and **Undo** there or on the line puts it back. Bots now change just the words that need it and leave the rest of the job as you wrote it.
 - Kuvo no longer keeps a processor core busy on a computer with many old worktrees.
 - On Linux, Kuvo no longer keeps processor cores busy reading your accounts over and over.
+- On Linux, Kuvo needs about a fifth of the processor time it did while many conversations are at work, and gets through them several times faster.
 - Kuvo no longer leaves dozens of small `kuvo-box` processes behind: a folder where nothing has happened for five minutes is let go in OpenCode, which frees its memory too, and is back with your next message.
 - On a Mac, Kuvo waits for the disk far less while your agents work.
 - A bot that has started thousands of sessions lists them at once, instead of holding up its turn for minutes.

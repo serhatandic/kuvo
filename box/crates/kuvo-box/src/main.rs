@@ -16,6 +16,8 @@ mod removing;
 mod install_released;
 mod bot_setup;
 mod command;
+#[cfg(target_os = "linux")]
+mod memory;
 mod model_stars;
 mod released_settings;
 mod serve;
@@ -45,7 +47,13 @@ use kuvo_store::home::Home;
 
 pub(crate) static PROCESS_STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static ALLOCATOR: memory::Allocator = memory::Allocator;
+
 fn main() -> ExitCode {
+    #[cfg(target_os = "linux")]
+    memory::keep_little();
     kuvo_keeper::build_stamp::retain();
     let _ = PROCESS_STARTED.set(std::time::Instant::now());
     kuvo_os::process::raise_open_files();
@@ -475,7 +483,11 @@ fn block_on(work: impl std::future::Future<Output = Result<(), Box<dyn std::erro
 /// that waits long or waits on the runtime (SSH, backups, installs, vault commands and Keychain
 /// waits, the native delete lock) runs on threads of its own, so the capped pool always drains.
 pub(crate) fn runtime() -> io::Result<tokio::runtime::Runtime> {
-    kuvo_os::threads::runtime()
+    #[allow(unused_mut)]
+    let mut builder = kuvo_os::threads::runtime_builder();
+    #[cfg(target_os = "linux")]
+    builder.on_thread_park(memory::give_back);
+    builder.build()
 }
 
 /// A finished move is picked up before the resident or an SSH exchange reads the home.
@@ -554,14 +566,21 @@ fn serve(home: &Home, helper: bool, supervised: bool) -> Outcome {
         } else {
             (kuvo_services::vault::Launch::default(), None)
         };
-        serve::run(
+        let resident = serve::run(
             home.root(),
             &mut owner,
             launch,
             helper_ended,
             resident_shutdown(home.root(), supervised),
-        )
-        .await
+        );
+        #[cfg(target_os = "linux")]
+        let resident = async {
+            tokio::select! {
+                ended = resident => ended,
+                never = memory::give_back_regularly() => match never {},
+            }
+        };
+        resident.await
     });
     #[cfg(target_os = "macos")]
     if result.is_ok() && let Some(launch) = kuvo_setup::wipe::pending_app_wipe(home.root())? {

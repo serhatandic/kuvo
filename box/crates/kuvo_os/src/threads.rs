@@ -27,11 +27,14 @@ pub const BLOCKING_THREADS: usize = 64;
 
 /// The box's runtime: two async workers and a capped blocking pool.
 pub fn runtime() -> io::Result<tokio::runtime::Runtime> {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .max_blocking_threads(BLOCKING_THREADS)
-        .enable_all()
-        .build()
+    runtime_builder().build()
+}
+
+/// The same before it's built, for a program that adds to it.
+pub fn runtime_builder() -> tokio::runtime::Builder {
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    builder.worker_threads(2).max_blocking_threads(BLOCKING_THREADS).enable_all();
+    builder
 }
 
 /// How many threads this process has now, where the system says (for tests and reports).
