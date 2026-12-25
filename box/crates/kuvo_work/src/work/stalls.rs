@@ -35,7 +35,7 @@ pub const NO_OUTPUT_STALL: Duration = Duration::from_secs(10 * 60);
 pub const IDLE_COMMAND_STALL: Duration = Duration::from_secs(30 * 60);
 /// Across its process tree, this much CPU (percent of one core) is almost none.
 pub const ALMOST_NO_CPU_PERCENT: f64 = 2.0;
-/// A turn producing no tokens or tool calls for this long, with no command running, is stalled.
+/// A turn producing no tokens or tool calls for this long, and waiting for nothing, is stalled.
 pub const SILENT_TURN: Duration = Duration::from_secs(10 * 60);
 /// How often a running turn is sampled locally.
 pub const SAMPLE_EVERY: Duration = Duration::from_secs(15);
@@ -357,6 +357,8 @@ struct CommandState {
     /// Whether any output was seen for it, so its agent tells what it prints.
     seen_output: bool,
     follows_output: bool,
+    /// Since when its agent is known never to have started it.
+    unstarted: Option<u64>,
     // Keep the first birth identity across gaps and changes in the tree.
     root: Option<ProcessIdentity>,
     origin: Origin,
@@ -385,6 +387,7 @@ impl CommandState {
             last_output_total: total,
             seen_output: seen,
             follows_output: false,
+            unstarted: None,
             root: None,
             origin: Origin::Unsure("it hasn't been looked at yet"),
             cpu_ms: None,
@@ -453,6 +456,9 @@ impl CommandState {
         if let Some((at, _)) = &mut self.stopped {
             *at = at.saturating_add(slept).min(now);
         }
+        if let Some(at) = &mut self.unstarted {
+            *at = at.saturating_add(slept).min(now);
+        }
         // (CPU while asleep says nothing of the command.)
         self.last_cpu = None;
         self.low_since = None;
@@ -486,6 +492,8 @@ struct StallState {
     command: Option<String>,
     /// Kuvo stopped its processes and its agent still lists it.
     after_stop: bool,
+    /// Its agent never started it.
+    unstarted: bool,
     /// Its agent tells what the command prints, so its quiet means nothing was printed.
     output_known: bool,
 }
@@ -494,6 +502,7 @@ impl StallState {
     fn view(&self) -> StallView {
         let (words, warning) = match (self.reason, self.after_stop) {
             (_, true) => ("Stuck: still waits on a stopped command", true),
+            _ if self.unstarted => ("Stuck: command never started", true),
             (StallReason::NoOutput, false) if self.output_known => ("No new output", false),
             (StallReason::NoOutput, false) => ("Low activity", false),
             (StallReason::Silent, false) => ("Stuck: agent has produced nothing", true),
@@ -996,6 +1005,10 @@ impl Stalls {
                 }
                 let said = said.get(&command.id).cloned().unwrap_or_default();
                 state.follows_output |= said.follows_output;
+                if to_sample.contains(&command.id) {
+                    state.unstarted = (said.unstarted && !asking.contains(&command.session))
+                        .then(|| state.unstarted.unwrap_or(now));
+                }
                 if let Some(table) = &table
                     && to_sample.contains(&command.id)
                 {
@@ -1008,6 +1021,7 @@ impl Stalls {
                 }
                 let condition = command_stall(state, now);
                 let output_known = state.output_known();
+                let unstarted = state.unstarted.is_some();
                 state.stall = condition.map(|(reason, since, after_stop)| {
                     let at = state
                         .stall
@@ -1026,6 +1040,7 @@ impl Stalls {
                         command_id: Some(command.id.clone()),
                         command: Some(command.command.clone()),
                         after_stop,
+                        unstarted,
                         output_known,
                     }
                 });
@@ -1046,10 +1061,10 @@ impl Stalls {
                 // quiet says nothing; its parent counts it as work.)
                 let subagent = background.has_child(session);
                 let has_command = commands.iter().any(|command| &command.session == session);
+                // (A command it left running is no work of the turn's: one that waits for it does so
+                // in a step.)
                 let has_work = parents.contains(session) || busy_work.get(session).is_some_and(|work| {
-                    !work.subagents.is_empty()
-                        || !work.tasks.is_empty()
-                        || !work.commands.is_empty()
+                    !work.subagents.is_empty() || !work.tasks.is_empty()
                 });
                 // (Waiting on something is no silence: its quiet counts from when that ends.)
                 if subagent || has_command || asking.contains(session) || open_tool || has_work {
@@ -1071,6 +1086,7 @@ impl Stalls {
                         command_id: None,
                         command: None,
                         after_stop: false,
+                        unstarted: false,
                         output_known: true,
                     });
                 }
@@ -1178,6 +1194,7 @@ impl Stalls {
             && let Some(starter) = self.overseer(&wake, &notice.session, &data).await
         {
             let summary = match reason {
+                StallReason::NoOutput if notice.stall.unstarted => format!("A command in {title} never started"),
                 StallReason::NoOutput => format!("Quiet command in {title}"),
                 StallReason::Silent => format!("{title} is stuck with no activity"),
             };
@@ -1192,16 +1209,21 @@ impl Stalls {
         let output_known = notice.stall.output_known;
         let subtitle = match (reason, notice.stall.after_stop) {
             (_, true) => "Still waiting on a stopped command",
+            _ if notice.stall.unstarted => "Its command never started",
             (StallReason::NoOutput, _) if output_known => "No new output and little CPU",
             (StallReason::NoOutput, _) => "Low activity",
             (StallReason::Silent, _) => "No tokens or tool calls",
         };
         let body = match (reason, notice.stall.command.as_deref()) {
             (StallReason::Silent, _) => {
-                format!("Its agent has produced nothing for {minutes} min with no command running.")
+                format!("Its agent has produced nothing for {minutes} min, and it waits for no command.")
             }
             (_, Some(command)) if notice.stall.after_stop => format!(
                 "Kuvo stopped its command {minutes} min ago, but its agent still waits on it: {}",
+                first_line(command)
+            ),
+            (_, Some(command)) if notice.stall.unstarted => format!(
+                "Its agent has waited {minutes} min on a command it never started: {}",
                 first_line(command)
             ),
             (_, Some(command)) => format!(
@@ -1223,7 +1245,7 @@ impl Stalls {
         }
         self.inner.notices.tell(Notice {
             title: match (reason, notice.stall.after_stop) {
-                (StallReason::NoOutput, false) => format!("{title} has a quiet command"),
+                (StallReason::NoOutput, false) if !notice.stall.unstarted => format!("{title} has a quiet command"),
                 _ => format!("{title} is stuck"),
             },
             subtitle: Some(subtitle.to_owned()),
@@ -1390,6 +1412,10 @@ fn command_stall(state: &CommandState, now: u64) -> Option<(StallReason, u64, bo
         return (now >= stopped_at.saturating_add(STOP_SETTLE.as_millis() as u64))
             .then(|| (reason.unwrap_or(StallReason::NoOutput), stopped_at, true));
     }
+    if let Some(since) = state.unstarted {
+        return (now.saturating_sub(since) >= NO_OUTPUT_STALL.as_millis() as u64)
+            .then_some((StallReason::NoOutput, since, false));
+    }
     let low_for = state.low_for();
     if state.output_known() {
         let quiet = now.saturating_sub(state.last_output_at);
@@ -1478,7 +1504,7 @@ fn note_text(notice: &Due, title: &str) -> String {
     let session = &notice.session;
     if notice.stall.reason == StallReason::Silent {
         return format!(
-            "Session “{title}” (address {session}) is stuck: its agent has produced no tokens or tool calls for {minutes} min, with no command running. Check it with list_sessions or read_conversation. If it is hung, stop_session ends the session."
+            "Session “{title}” (address {session}) is stuck: its agent has produced no tokens or tool calls for {minutes} min, and it waits for no command. Check it with list_sessions or read_conversation. If it is hung, stop_session ends the session."
         );
     }
     let command = notice.stall.command.as_deref().unwrap_or("");
@@ -1486,6 +1512,11 @@ fn note_text(notice: &Due, title: &str) -> String {
     if notice.stall.after_stop {
         return format!(
             "Session “{title}” (address {session}) is still stuck: Kuvo stopped its command's processes {minutes} min ago, but its agent still waits on the command.\nCommand: {command}\nCommand id: {id}\nCheck it with read_conversation; stop_session ends the session."
+        );
+    }
+    if notice.stall.unstarted {
+        return format!(
+            "Session “{title}” (address {session}) is stuck: its agent has waited {minutes} min on a command it never started, and asks nothing about it.\nCommand: {command}\nCommand id: {id}\nCheck it with read_conversation. No process runs for it, so stop_command can't end it; stop_session ends the session."
         );
     }
     let quiet = if notice.stall.output_known {
@@ -1561,11 +1592,11 @@ mod tests {
     fn a_process_its_agent_names_is_taken_only_while_it_is_the_one_named() {
         let table = Table::new(vec![row(500, 1, T0 - 60_000, Some(9)), row(600, 500, T0 + 100, Some(0))]);
         let ours = command("c1", "ses_a", T0);
-        let said = CommandProcess { pid: Some(600), started: Some(T0 + 90), follows_output: true };
+        let said = CommandProcess { pid: Some(600), started: Some(T0 + 90), follows_output: true, ..Default::default() };
         assert_eq!(attribute(&ours, &said, &[], &[], &table), Origin::Sure(table.get(600).unwrap().identity.clone()));
-        let replaced = CommandProcess { pid: Some(600), started: Some(T0 - 30_000), follows_output: true };
+        let replaced = CommandProcess { pid: Some(600), started: Some(T0 - 30_000), follows_output: true, ..Default::default() };
         assert!(matches!(attribute(&ours, &replaced, &[], &[], &table), Origin::Unsure(_)));
-        let gone = CommandProcess { pid: Some(601), started: None, follows_output: true };
+        let gone = CommandProcess { pid: Some(601), started: None, follows_output: true, ..Default::default() };
         assert!(matches!(attribute(&ours, &gone, &[], &[], &table), Origin::Unsure(_)));
         // With no start said, a process older than the command is never it.
         let old = Table::new(vec![row(600, 500, T0 - 60_000, Some(0))]);
