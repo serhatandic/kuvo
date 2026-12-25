@@ -1145,13 +1145,14 @@ async fn the_next_round_goes_though_the_one_before_was_turned_away() {
     let runs = case.next(Vec::new(), None).await;
     case.ended().await;
     runs.prompt("ses_held".into(), wake_up("Every day"), None).await.unwrap();
-    let late = tokio::time::Instant::now() + Duration::from_secs(10);
-    while runs.listed("ses_held").await.unwrap().unwrap()[0]["turnedAway"] != true {
-        assert!(tokio::time::Instant::now() < late, "it's never said to have been turned away");
+    while runs.current_turn("ses_held".into()).await.unwrap().is_some() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert_eq!(prompts(&case), 0);
+    // (Another would only be turned away as well.)
+    let turned_away = async || runs.listed("ses_held").await.unwrap().unwrap()[0]["turnedAway"] == true;
+    assert_eq!((prompts(&case), turned_away().await), (0, false));
     std::fs::create_dir(folder).unwrap();
+    assert!(turned_away().await);
     let mut next = wake_up("Every day, again");
     next.id = "msg_second".into();
     next.metadata.as_mut().unwrap()["kuvo"]["wake"]["occurrence"] = "2-Often1-1d".into();

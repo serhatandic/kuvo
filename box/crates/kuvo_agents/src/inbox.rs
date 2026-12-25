@@ -373,9 +373,10 @@ impl Input {
     }
 
     /// Whether the turn it was to begin ended before its agent was even asked (its folder gone, its
-    /// account signed out of), and it stays here, where `turn` is the turn under way.
+    /// account signed out of), and it stays here, where `turn` is the turn under way. (Not one the
+    /// person sent again, which goes after that.)
     pub(crate) fn turned_away(&self, turn: Option<&str>) -> bool {
-        self.held && self.start_state == Some(StartState::Preparing) && self.starts.is_none() && turn != Some(self.id.as_str())
+        self.held && !self.send_now && self.start_state == Some(StartState::Preparing) && self.starts.is_none() && turn != Some(self.id.as_str())
     }
 
     /// As the inbox lists it to clients.

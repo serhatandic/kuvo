@@ -2363,12 +2363,14 @@ impl Service {
     /// Kuvo's own message that's next, where only ones left to the person wait before it.
     async fn behind_the_left(&self, state: &mut State, session: &str) -> Option<String> {
         let conversation = state.conversation(session);
-        if !matches!(conversation.doing, Doing::Idle) || conversation.left_to_person.is_empty() {
+        // (`asked`: the box is still to say whether the line goes on.)
+        if !matches!(conversation.doing, Doing::Idle) || conversation.left_to_person.is_empty() || conversation.asked.is_some() {
             return None;
         }
         let (line, held, in_turn) = self.store.admitted_line(session).await.ok().flatten()?;
-        let next = line.into_iter().find(|input| !conversation.left_to_person.contains(&input.id))?;
-        (!in_turn && next.is_kuvos_own() && next.routine_at().is_none() && next.steer_receipt.is_none() && next.start_state.is_none()
+        // (What only goes with another message, or at its time, starts nothing.)
+        let next = line.into_iter().find(|input| !conversation.left_to_person.contains(&input.id) && !input.is_routine())?;
+        (!in_turn && next.is_kuvos_own() && next.steer_receipt.is_none() && next.start_state.is_none() && next.starts.is_none()
             && !next.edit_hold && !held.contains(&next.id) && !conversation.handing.contains_key(&next.id)).then_some(next.id)
     }
 
@@ -2447,7 +2449,9 @@ impl Service {
         }
         // Kuvo's own word that came while its agent was asked about the ones before it: those wait for
         // the person now, and it doesn't wait behind them.
-        if let Some(id) = self.behind_the_left(state, session).await {
+        if !retry && !state.conversation(session).go
+            && let Some(id) = self.behind_the_left(state, session).await
+        {
             let _ = self.set_delivery(state, session, &id, Delivery::Steer, true, false, false).await;
             return;
         }

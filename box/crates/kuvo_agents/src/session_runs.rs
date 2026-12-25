@@ -171,6 +171,11 @@ enum Command {
         session: String,
         reply: Reply<Option<BTreeSet<String>>>,
     },
+    /// Whether no turn can begin there now.
+    TurnsAway {
+        session: String,
+        reply: Reply<bool>,
+    },
     HandOver {
         held: BTreeSet<String>,
         reply: Reply<Handover>,
@@ -233,6 +238,7 @@ impl Command {
             | Self::CheckSteers { session }
             | Self::Reconciled { session, .. }
             | Self::Unsettled { session, .. }
+            | Self::TurnsAway { session, .. }
             | Self::Stopped { session }
             | Self::Revoked { session }
             | Self::Wake { session }
@@ -1281,6 +1287,14 @@ impl SessionRuns {
                     && !item["id"].as_str().is_some_and(|id| left.contains(id)))
                 {
                     item["settling"] = true.into();
+                }
+            }
+            // (While that still holds, another would be turned away as well: it only stays.)
+            if listed.iter().any(|item| item["turnedAway"] == true)
+                && self.call(|reply| Command::TurnsAway { session: session.to_owned(), reply }).await?
+            {
+                for item in &mut listed {
+                    item.as_object_mut().and_then(|item| item.remove("turnedAway"));
                 }
             }
             return Ok(Some(listed));
@@ -2662,6 +2676,12 @@ impl Service {
                 session,
                 settled,
             } => self.reconciled(state, &session, settled).await,
+            Command::TurnsAway { session, reply } => {
+                let service = self.clone();
+                tokio::spawn(async move {
+                    let _ = reply.send(service.turns_away(&session).await);
+                });
+            }
             Command::Unsettled { session, reply } => {
                 let conversation = state.conversation(&session);
                 let _ = reply.send(Ok(conversation.checking.then(|| conversation.left_to_person.clone())));
@@ -3281,6 +3301,17 @@ impl Service {
             sink,
             writes,
         })
+    }
+
+    /// Whether no turn can begin in `session` now: its folder is gone, or its agent can't be used.
+    async fn turns_away(&self, session: &str) -> io::Result<bool> {
+        let header = self.store.read(session).await?.ok_or(ErrorKind::NotFound)?;
+        let folder = header.directory().map(PathBuf::from).ok_or(ErrorKind::NotFound)?;
+        if !tokio::fs::metadata(folder).await.is_ok_and(|found| found.is_dir()) {
+            return Ok(true);
+        }
+        let provider = header.shared_fields().get("model").and_then(|model| model["providerID"].as_str()).unwrap_or_default();
+        Ok(self.unusable(provider).await.is_some())
     }
 
     /// Why no turn can run on `provider` now, if none can: its kind, and in words.
