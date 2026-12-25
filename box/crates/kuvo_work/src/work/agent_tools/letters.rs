@@ -530,21 +530,23 @@ impl Work {
         Ok(id)
     }
 
-    /// News of its sessions here, for a conversation on another of your computers: `text`, shown
+    /// News of its sessions here, for a conversation on another of your computers: `news`, shown
     /// there as `line`, left as a note under an id `message` gives, so the same news left again is
     /// the same note. None where no computer is known to have the conversation.
     pub(in crate::work) fn news_elsewhere(
         &self,
         starter: &str,
         message: &str,
-        text: &str,
+        news: &[kuvo_store::session_news::Line],
         line: &str,
         steer: bool,
     ) -> Option<std::io::Result<()>> {
         let peer = self.box_of(starter, &self.peers.view())?;
         let id = Sha256::digest(message.as_bytes());
+        let text = news.iter().map(|line| line.text.as_str()).collect::<Vec<_>>().join("\n\n");
+        // (`news` stays here: what it says as it's sent, however long that takes, is made of it.)
         let letter = json!({
-            "to": starter, "peer": kuvo_wire::keys::encode(&peer.key), "wait": false, "text": text,
+            "to": starter, "peer": kuvo_wire::keys::encode(&peer.key), "wait": false, "text": text, "news": news,
             "note": {
                 "from": kuvo_engine::SESSION_NEWS_FROM, "line": line, "words": line,
                 "delivery": if steer { "steer" } else { "queue" },

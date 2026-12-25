@@ -472,13 +472,17 @@ impl Work {
             Err(said) => return said,
         };
         let (id, title) = (data["id"].as_str().unwrap_or_default(), title_of(&data));
-        if let Err(refusal) = self.stop_work(engine, id, kuvo_engine::StoppedBy::Lead, Vec::new(), None).await {
-            let why = refusal_words(refusal).await;
-            return refused(format!("Couldn't stop \"{title}\": {why}"));
-        }
+        let untold = match self.stop_work(engine, id, kuvo_engine::StoppedBy::Lead, Vec::new(), None).await {
+            Ok((_, said)) => said,
+            Err(refusal) => {
+                let why = refusal_words(refusal).await;
+                return refused(format!("Couldn't stop \"{title}\": {why}"));
+            }
+        };
+        let with_untold = |line: String| said(super::lines::said_before(line, untold.as_deref()));
         self.work_changed(&data, Some((lead, "stopped")));
         if args.get("archive") != Some(&Value::Bool(true)) {
-            return said(format!("Stopped \"{title}\"."));
+            return with_untold(format!("Stopped \"{title}\"."));
         }
         let archived = engine
             .rewrite(id, |_| {
@@ -496,7 +500,7 @@ impl Work {
         {
             return refused(format!("Couldn't keep the wake-ups paused for \"{title}\": {error}"));
         }
-        said(format!("Stopped and archived \"{title}\"."))
+        with_untold(format!("Stopped and archived \"{title}\"."))
     }
 
     /// stop_command: stops only the stuck command (its process tree) in one of `lead`'s sessions,
@@ -1033,11 +1037,8 @@ impl Work {
             let Some(going) = self.going(engine, id, (&working, &turns)).await else {
                 continue;
             };
-            if self
-                .stop_work(engine, id, going.stopped_by(), Vec::new(), None)
-                .await
-                .is_ok()
-            {
+            // (What it said isn't sent back: it would wake the bot that was just stopped.)
+            if self.stop_work(engine, id, going.stopped_by(), Vec::new(), None).await.is_ok() {
                 stopped += 1;
             }
         }
