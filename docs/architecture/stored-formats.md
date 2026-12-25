@@ -106,7 +106,13 @@ An item's `routeWrites` map fences forwarded edits: per sender, eight recent act
   Its `state` says where it is: in the box's queue (`kept`), in its agent's line (`waiting`, `starting`, `unread`), or gone from both (`sent`, `gone`). It's in one place: the change that puts it in the line takes it out of the queue.
 - `line (session, queue, line)`: what holds for the whole of a conversation's queue, like a pause, and of its agent's line.
 - `state (name, json)`: what holds for the whole database: `files-read`, the trial the lines in files were last taken in for, `damaged`, when this database took a damaged one's place, and `queue-files` and `queue-files-trial` (beta only).
-- `done (kind, id, digest, progress, answer, at)`: a message offered, a tool call or an answer taken in. It's begun before anything is done and answered after it. IDs and digests stay for good.
+- `done (kind, id, digest, progress, answer, at)`: what was already done. A row is begun (no `at`) before anything is done and answered after it; one that can't be begun isn't done. IDs and digests stay for good, so nothing is done twice however late it comes again. By `kind`:
+  - `tool`: an agent's tool call, by its key. Its answer goes after 30 days: nobody waits for its words by then.
+  - `call`: what another computer asked to have done here, by the call's ID. The digest is who asked (`<computer's key> <conversation>`). `progress` is how far a start got. The answer goes once that computer has it, or after 30 days (a list's after 2).
+  - `call-answer`: this computer's own calls that got their answer.
+  - `told`: the message a late answer was told in, by the call's ID.
+  - `draft` and `send`: a message offered, and one given to its conversation, by the conversation and its ID. `progress` is what was asked, until it's answered.
+  - `old-files`: the run that brought along what the first betas of 0.8.0 kept in files (`run/tool-calls`, `run/tool-commands`, `run/work/call-results`, `run/work/call-answers`, `run/calls`). While an update is on trial, each change is written there too, so the Kuvo it may go back to knows of it. The files go once the update is confirmed.
 
 Where the database is damaged, all that can still be read of it goes on in a new one, made in `run/messages-mended/`. The damaged one stays beside it in `run/messages-damaged-<when>/`, the latest one only.
 

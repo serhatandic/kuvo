@@ -22,6 +22,7 @@ use kuvo_peers::{
     work_rows::{Row, RowsByLead},
 };
 
+use kuvo_store::messages::done::{self, Claim, TOLD};
 use serde_json::{Value, json};
 
 use super::{
@@ -236,7 +237,7 @@ impl RemoteWork for Elsewhere {
 
     fn deliver<'a>(
         &'a self,
-        _: &'a Id,
+        id: &'a Id,
         session: &'a str,
         answer: &'a Answer,
     ) -> WorkFuture<'a, ()> {
@@ -245,15 +246,31 @@ impl RemoteWork for Elsewhere {
                 .work
                 .get()
                 .ok_or_else(|| not_now("The box's work isn't ready."))?;
-            work.tell_lead(session, &answer.text).await
+            // (Told again after a restart, it's the same message, which the conversation takes once.)
+            let (id, new) = (id.as_str().to_owned(), work.message_id()?);
+            let message = work.messages.change(move |db| {
+                if let Claim::Known(done::Row { progress: Some(Value::String(message)), .. }) = done::claim(db, TOLD, &id, None)? {
+                    return Ok(message);
+                }
+                done::progress(db, TOLD, &id, &json!(new))?;
+                Ok(new)
+            }).await?;
+            work.tell_lead(message, session, &answer.text).await
         })
     }
 }
 
 impl Work {
+    /// A new message's ID.
+    pub(super) fn message_id(&self) -> io::Result<String> {
+        let engine = self.list.engine().agents_wake_engine()
+            .ok_or_else(|| not_now("The coding agents aren't running on this computer."))?;
+        engine.message_id().map_err(|error| not_now(error.to_string()))
+    }
+
     /// `text` for the conversation `session` here, as the box's own word from your other
     /// computers: the answer to a call of its that came after its tool stopped waiting.
-    pub(super) async fn tell_lead(&self, session: &str, text: &str) -> io::Result<()> {
+    pub(super) async fn tell_lead(&self, message: String, session: &str, text: &str) -> io::Result<()> {
         let engine = self
             .list
             .engine()
@@ -264,9 +281,7 @@ impl Work {
             return Err(not_now("That conversation isn't here."));
         }
         let message = kuvo_engine::BoxMessage {
-            id: engine
-                .message_id()
-                .map_err(|error| not_now(error.to_string()))?,
+            id: message,
             text: text.to_owned(),
             // (Marked as the box's, as a letter with such an answer is: it's never the user's word.)
             metadata: Some(json!({ "kuvo": {

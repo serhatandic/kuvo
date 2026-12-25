@@ -31,11 +31,11 @@ impl RemoteWork for Agent {
 /// A call to the rented computer, done there if it may be: what goes back.
 async fn receive(rental: &mut Calls, call: serde_json::Value, now: i64, agent: &Agent) -> Vec<kuvo_wire::mail::Envelope> {
     let home = |_: &str| Home::Peer([1; 32]);
-    match rental.take([1; 32], call, now, "Sandbox", home) {
+    match rental.take([1; 32], call, now, "Sandbox", home).await {
         Received::Answered(replies) => replies,
         Received::Do(taken) => {
             let came = taken.run(agent).await;
-            rental.done(taken, came, now, "Sandbox", home).unwrap()
+            rental.done(taken, came, now, "Sandbox", home).await.unwrap()
         }
     }
 }
@@ -44,8 +44,8 @@ async fn receive(rental: &mut Calls, call: serde_json::Value, now: i64, agent: &
 async fn a_reachable_rental_waits_for_authorization_and_starts_once() {
     let a = tempfile::tempdir().unwrap();
     let b = tempfile::tempdir().unwrap();
-    let mut caller = Calls::open(a.path());
-    let mut rental = Calls::open(b.path());
+    let mut caller = Calls::open(&a.path().join("run"));
+    let mut rental = Calls::open(&b.path().join("run"));
     let agent = Agent(AtomicUsize::new(0));
     let gate = Gate::new();
     assert!(rental::activate(gate.clone()));
