@@ -498,7 +498,11 @@ for (const outcome of ["renamed after a restart", "declined", "kept beside the o
     // Its answered card stays in the chat, by its name.
     const kept = await until(async () => (await box.agents.rows(record, session.id)).map(row => row.metadata?.kuvo?.proposal).find(p => p?.kind === "vault"), "Nothing of it stayed in the chat.", 20000);
     assert.equal(kept.title, name);
-    const files = fs.readdirSync(path.join(box.home, "run"), { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).map(entry => fs.readFileSync(path.join(entry.parentPath, entry.name), "utf8"));
+    // (The box writes meanwhile: a file it was still writing is gone once it has taken its own name.)
+    const files = fs.readdirSync(path.join(box.home, "run"), { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).map(entry => {
+      try { return fs.readFileSync(path.join(entry.parentPath, entry.name), "utf8"); }
+      catch (error) { if (error.code === "ENOENT" && entry.name.startsWith(".kuvo-write-")) return ""; throw error; }
+    });
     const transcript = await box.agents.rows(record, session.id);
     for (const text of [JSON.stringify([posted.json, card, noticed, result.json, done.json, tried.json, box.agents.prompts(), transcript, await bell(record)]),
       ...boxes.map(each => each.log()), ...files]) {

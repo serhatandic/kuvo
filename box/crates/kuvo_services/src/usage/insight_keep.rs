@@ -434,7 +434,8 @@ fn sqlite_temp_folder() -> std::path::PathBuf {
 /// records stay as they were read, `native_index::SETTLED`); then (looking through steps a range at
 /// a time) the steps of settled turns; then, if `fold`, records older than 40 days folded into
 /// rollups (`rollup`), and the keys of those a year old let go; then, once, the bodies of records
-/// written before #5574 are slimmed (`slim`). Returns whether there was anything to do.
+/// written before #5574 are slimmed (`slim`); then what conversations without usage were for
+/// (`projects`). Returns whether there was anything to do.
 /// (A record and its step, a call and its price, or calls and how far they've gone, always go in
 /// the same transaction.)
 fn let_go(
@@ -538,7 +539,7 @@ fn let_go(
     {
         return Ok(true);
     }
-    slim_bodies(tx, batch * 4)
+    Ok(slim_bodies(tx, batch * 4)? || projects::let_go(tx, cutoff, batch)?)
 }
 
 /// How far the slimming of bodies written before #5574 has got: the last row looked at, and how

@@ -223,7 +223,7 @@ kuvo_mac_fits() {
         uninstall) stop 'To remove Kuvo from this Mac, open Settings in Kuvo and pick this Mac. “Remove Kuvo from this Mac” is at the foot of its page.' ;;
     esac
     # (Asked of the Mac itself: a terminal that runs as an Intel one is told x86_64.)
-    [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] || stop 'Kuvo’s app needs a Mac with Apple silicon. An Intel Mac can join your other computers: in Kuvo on one of them, choose Add a Computer.'
+    [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] || stop 'Kuvo needs a Mac with Apple silicon (M1 or later).'
     processor=aarch64 sum='@SUM_MAC@' bytes='@BYTES_MAC@' unpacked='@UNPACKED_MAC@' needs='@NEEDS_MAC@' team='@TEAM_MAC@'
     here=$(sw_vers -productVersion)
     [ "${here%%.*}" -ge "${needs%%.*}" ] || stop "Kuvo needs macOS ${needs%.0} or later, and this Mac has $here. Update macOS, then run this again."

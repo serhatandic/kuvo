@@ -122,6 +122,7 @@ fn a_test_removal_refuses_the_real_home_folder() {
 fn keep_data_signs_out_and_keeps_the_folder_for_a_reinstall() {
     let scratch = Scratch::new();
     let home = scratch.home();
+    fs::write(home.join("run/set-up-on.json"), "{}").unwrap();
     let databases = ["data/opencode/opencode.db", "data/opencode-migration/private.db", "data/opencode-migration/kept.db"].map(|file| home.join(file));
     fs::create_dir_all(home.join("data/opencode-migration")).unwrap();
     for database in &databases {
@@ -136,6 +137,8 @@ fn keep_data_signs_out_and_keeps_the_folder_for_a_reinstall() {
     for kept in ["bots/bot_a/bot.json", "box/settings.json", "box/vault/key.json"] {
         assert!(home.join(kept).is_file(), "{kept} stays");
     }
+    // Which machine it was set up on goes: a reinstall notes it anew.
+    assert!(!home.join("run/set-up-on.json").exists());
     // The sign-ins Kuvo holds in its folder go.
     for gone in [
         "data/opencode/auth.json",

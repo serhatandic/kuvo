@@ -6,6 +6,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { faults, section } from "./release-notes.mjs";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -238,6 +239,30 @@ test("release notes install the exact release from its own tag", () => {
   const result = lanes(["notes", version]);
   assert.ok(result.stdout.includes(`curl -fsSL https://github.com/serhatandic/kuvo/releases/download/v${version}/install.sh | sh\``));
   assert.ok(result.stdout.includes(`\`irm https://github.com/serhatandic/kuvo/releases/download/v${version}/install.ps1 | iex\``));
+});
+
+test("a release on GitHub says what's new in the changelog's words, a beta in those of the version it leads to", () => {
+  const words = section("0.8.0");
+  assert.ok(words.includes("### New"));
+  for (const version of ["0.8.0-beta.100", "0.8.0"]) assert.ok(lanes(["notes", version]).stdout.includes(words), version);
+  const missing = lanes(["notes", "7.7.7"]);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /doesn't say what's new in 7\.7\.7/);
+});
+
+test("what's new must be there and short before a release is built", () => {
+  const faultsOf = body => faults("0.9.0-beta.2", `# Changelog\n\n## 0.9.0 - 2027-02-09\n\n${body}\n\n## 0.8.0\n\nOld.\n`);
+  assert.deepEqual(faults("0.8.0"), []);
+  assert.deepEqual(faultsOf("Nothing you’d notice."), []);
+  assert.deepEqual(faultsOf("### New\n\n- **Files.** Drop one in.\n\n### Also\n\n- Faster."), []);
+  assert.match(faultsOf("")[0], /doesn't say/);
+  assert.match(faultsOf("### New\n\n" + "- **Files.** Drop one in.\n".repeat(6))[0], /6 lines, 5 at most/);
+  assert.match(faultsOf(`### New\n\n- **Files.** ${"long ".repeat(40)}`)[0], /160 at most/);
+  assert.match(faultsOf("### New\n\n- No title.")[0], /title/);
+  assert.match(faultsOf("### Moved\n\n- Usage is gone")[0], /where it went/);
+  assert.match(faultsOf("### Highlights\n")[0], /isn't a heading/);
+  assert.match(faultsOf("### Also\n\n- Faster.\n\n### New\n\n- **Files.** One.")[0], /out of order/);
+  assert.match(faults("0.9.1", "## 0.9.0\n\nOld.\n")[0], /0\.9\.1/);
 });
 
 test("a retry refuses an unsigned copy of the scheduled manifest", t => {

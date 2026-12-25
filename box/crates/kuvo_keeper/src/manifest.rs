@@ -216,6 +216,7 @@ impl SignedRelease {
         }
         // Even null is a requirement field. Only box/2 can carry one.
         let requires = value.get("requires").is_some();
+        let scheduled = value.get("switchAt").is_some();
         let manifest: Manifest = serde_json::from_value(value).map_err(|_| invalid())?;
         if !formats.contains(&manifest.kuvo.as_str())
             // box/2 names the version it requires, and only it does; it's only ever a Rust release.
@@ -229,10 +230,9 @@ impl SignedRelease {
         {
             return Err(invalid());
         }
-        if manifest
-            .switch_at
-            .as_ref()
-            .is_some_and(|at| at.parse::<jiff::Timestamp>().is_err())
+        // (A time that's there but can't be read, even null, isn't "at once".)
+        if scheduled
+            && !manifest.switch_at.as_ref().is_some_and(|at| at.parse::<jiff::Timestamp>().is_ok())
         {
             return Err(invalid());
         }
@@ -273,16 +273,14 @@ impl SignedRelease {
         self.manifest.bridge.as_deref()
     }
 
-    /// COMPAT(2027-03-11): Legacy signed media can still be verified for repair and installed identity,
-    /// but only a scheduled release is eligible for automatic activation.
-    /// Goes when all supported peers, clients and rollback releases use the replacement.
-    pub fn switch_at(&self) -> Option<i64> {
+    /// When computers switch to it, in milliseconds since 1970. A release that names no time is
+    /// switched to at once: 0.
+    pub fn switch_at(&self) -> i64 {
         self.manifest
             .switch_at
-            .as_ref()?
-            .parse::<jiff::Timestamp>()
-            .ok()
-            .map(|at| at.as_millisecond())
+            .as_ref()
+            .and_then(|at| at.parse::<jiff::Timestamp>().ok())
+            .map_or(0, |at| at.as_millisecond())
     }
 
     pub fn pack_for(&self, target: &str) -> io::Result<&Pack> {

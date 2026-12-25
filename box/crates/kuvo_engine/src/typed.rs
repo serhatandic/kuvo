@@ -388,7 +388,7 @@ pub(crate) async fn submit(
             .await
             .map_err(store_error)?;
         #[cfg(debug_assertions)]
-        short_receipts::stop_for_test("draft-begun");
+        kuvo_store::test_stop::at("draft-begun");
         match send::send_draft(engine, list, session, message, caller).await {
             Ok(_) => {
                 json!({ "answer": receipt.decision, "message": receipt.draft.id, "acceptedAt": disk::now() })
@@ -431,7 +431,7 @@ pub(crate) async fn submit(
     receipt.outcome = Some(answer.clone());
     short_receipts::save(engine, path, receipt, DraftReceipt::short).await.map_err(store_error)?;
     #[cfg(debug_assertions)]
-    short_receipts::stop_for_test("draft-answered");
+    kuvo_store::test_stop::at("draft-answered");
     Ok(answer)
 }
 

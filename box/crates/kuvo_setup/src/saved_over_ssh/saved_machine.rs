@@ -1,8 +1,7 @@
-//! Run a released-machine catch-up under the same reservation as Add.
+//! Runs a released machine's update, holding its account from the first command to the last.
 
 use std::{
-    collections::HashSet, io, path::PathBuf, process::ExitStatus, sync::atomic::AtomicBool,
-    time::Duration,
+    collections::HashSet, io, path::PathBuf, process::ExitStatus, time::Duration,
 };
 
 use kuvo_store::home::Home;
@@ -10,7 +9,7 @@ use kuvo_store::home::Home;
 use crate::storage::Files;
 
 use super::{
-    account_scripts::{BUSY, LOST, claim_script, locked_script, owns, release_script},
+    account_hold::{BUSY, LOST, claim_script, locked_script, owns, release_script},
     address::Address,
     transport::{self, Connection, Ran},
 };
@@ -114,7 +113,7 @@ pub async fn with_saved_machine<T>(
 ) -> io::Result<T> {
     let files = Files::new(home.root().to_owned());
     let machine = Machine::read(&files, destination)?;
-    let token = super::account_scripts::new_token()?;
+    let token = super::account_hold::new_token()?;
     let mut selected = None;
     for address in &machine.addresses {
         let connection = open(home.root().to_owned(), address.clone()).await?;
@@ -131,7 +130,7 @@ pub async fn with_saved_machine<T>(
             "Could not reach the saved SSH machine with its known host key and identity.",
         )
     })?;
-    let claiming = claim_script(ROOT, &token, &machine.prove());
+    let claiming = claim_script(&token, &machine.prove());
     let claim = run(&connection, &claiming, Vec::new(), PROBE).await?;
     if !claim.status.success() {
         return Err(io::Error::other(
@@ -151,7 +150,7 @@ pub async fn with_saved_machine<T>(
     if reserved.settled {
         let released = run(
             &reserved.connection,
-            &release_script(ROOT, &reserved.token),
+            &release_script(&reserved.token),
             Vec::new(),
             PROBE,
         )
@@ -203,7 +202,7 @@ impl SavedMachine {
         self.settled = false;
         let reply = run(
             &self.connection,
-            &locked_script(ROOT, 5, &checked),
+            &locked_script(5, &checked),
             input,
             timeout,
         )
@@ -245,7 +244,7 @@ async fn run(
     let connection = connection.clone();
     let command = transport::sh(script);
     tokio::task::spawn_blocking(move || {
-        connection.run(&command, input, timeout, &AtomicBool::new(false))
+        connection.run(&command, input, timeout)
     })
     .await
     .map_err(io::Error::other)?
@@ -267,9 +266,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::saved_over_ssh::account_held;
 
     const ID: &str = "6a447d2973b4732897b2298f4b3b11a3";
-    const CHILD: &str = "ssh::saved_machine::tests::uses_saved_address_child";
+    const CHILD: &str = "saved_over_ssh::saved_machine::tests::uses_saved_address_child";
 
     #[test]
     fn saved_machine_claim_checks_identity_and_retains_existing_writer() {
@@ -310,26 +310,35 @@ mod tests {
         let path = root.join("machine-id");
         fs::create_dir(&root).unwrap();
         fs::write(&path, "not its machine id").unwrap();
-        let token = super::super::account_scripts::new_token().unwrap();
-        let claim = claim_script(ROOT, &token, &machine.prove());
+        let token = super::super::account_hold::new_token().unwrap();
+        let claim = claim_script(&token, &machine.prove());
         assert_eq!(run(&claim).code(), Some(WRONG_MACHINE));
         assert!(marker.symlink_metadata().is_err());
 
-        let previous = super::super::account_scripts::new_token().unwrap();
+        let previous = super::super::account_hold::new_token().unwrap();
         symlink(&previous, &marker).unwrap();
         fs::write(&path, format!("{identity}\n")).unwrap();
         assert!(!run(&claim).success());
         assert_eq!(fs::read_link(&marker).unwrap(), Path::new(&previous));
-        fs::remove_file(&marker).unwrap();
+        assert!(account_held(home));
+
+        // A hold whose update never finished: this one takes the machine over.
+        let aged = Command::new("touch")
+            .args(["-h", "-t", "202001010000"])
+            .arg(&marker)
+            .status()
+            .unwrap();
+        assert!(aged.success());
+        assert!(!account_held(home));
         assert!(run(&claim).success());
         assert_eq!(fs::read_link(&marker).unwrap(), Path::new(&token));
+        assert!(account_held(home));
 
         fs::remove_file(&path).unwrap();
         let outside = home.join("independent-id");
         fs::write(&outside, identity).unwrap();
         symlink(outside, &path).unwrap();
         let check = locked_script(
-            ROOT,
             5,
             &format!(
                 "{} || exit {LOST}\n{}\nexit 0",
@@ -338,7 +347,7 @@ mod tests {
             ),
         );
         assert_eq!(run(&check).code(), Some(WRONG_MACHINE));
-        assert!(run(&release_script(ROOT, &token)).success());
+        assert!(run(&release_script(&token)).success());
         assert!(marker.symlink_metadata().is_err());
     }
 

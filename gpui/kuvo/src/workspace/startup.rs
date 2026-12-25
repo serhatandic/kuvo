@@ -207,6 +207,8 @@ impl Workspace {
         if self.box_state == BoxState::Connected {
             self.ask_welcomed(cx);
             self.ask_help(cx);
+        } else {
+            self.help_left();
         }
     }
 
