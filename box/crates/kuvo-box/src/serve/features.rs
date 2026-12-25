@@ -33,7 +33,6 @@ pub(super) fn advertised(
         "help.feedback",
         kuvo_setup::ANALYTICS_FEATURE,
         kuvo_setup::INSTRUCTIONS_FEATURE,
-        kuvo_setup::WHATS_NEW_FEATURE,
         super::found::FEATURE,
     ];
     // A rented guest may use account routes on another computer, but must not

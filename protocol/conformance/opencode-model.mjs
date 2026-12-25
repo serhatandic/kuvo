@@ -7,8 +7,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { boxCommand, until, write } from "./adapter.mjs";
-import { twoReleases, keptListener } from "./claude.mjs";
+import { fileURLToPath } from "node:url";
+import { boxBinary, boxCommand, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, until, write } from "./adapter.mjs";
+import { headers, stopFixtureHolders, stopPids, twoReleases, keptListener } from "./claude.mjs";
 
 // Native tests run the terminal's executable on PATH, not a private pinned copy.
 // A home an older release made keeps its private engine copy (`legacy`). Both paths are scratch-only.
@@ -233,4 +234,66 @@ export function assertOpenCodeStopped(dump) {
   if (process.platform !== "win32") return;
   assert.match(dump, /fixture processes after stop:/, dump);
   assert.doesNotMatch(dump, /"name":"(?:opencode|conhost)\.exe"/i, dump);
+}
+
+/** One resident on the scripted OpenCode server. */
+export async function scriptedOpenCode() {
+  const root = fs.realpathSync(scratch()), home = path.join(root, "box"), work = path.join(root, "work");
+  privateHome(home);
+  fs.mkdirSync(work, { recursive: true });
+  const log = path.join(root, "heard.jsonl");
+  const env = { ...openCodeEnv(root, isolatedEnv(root)), KUVO_SANDBOX: "off", KUVO_TEST_PATH_ONLY: "1" };
+  const fixture = fileURLToPath(new URL("./opencode-rewind-stand-in.mjs", import.meta.url));
+  const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+  write(openCodeProgram(root, home), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} ${quote(log)} "$@"\n`, { mode: 0o755 });
+  write(path.join(home, "folder-version.json"), '{"version":23}\n');
+  write(path.join(home, "box/opencode.json"), "{}");
+  const relay = await localRelay();
+  let resident, listener;
+  const opencode = {
+    home, env, id: undefined,
+    get listener() { return listener; },
+    async start() {
+      resident = startBox({ binary: boxBinary(), home, env, relay });
+      listener = await resident.ready();
+      if (!opencode.id) {
+        const made = await request(listener, "POST", "kuvo/sessions", { folder: work, model: { providerID: "opencode-agent", id: "default" }, approval: "askFirst" }, headers, 45000);
+        assert.equal(made.status, 200, made.text);
+        opencode.id = made.json.info?.id ?? made.json.id;
+      }
+      return listener;
+    },
+    async stop() {
+      await resident?.stop();
+      resident = undefined;
+      // The next box takes the running server up only where its process runs the program it was
+      // started from: this one runs the script's runtime, so that program is that runtime.
+      const record = path.join(home, "run/agents/opencode/server.json");
+      const program = fs.existsSync(record) && readJSON(record).nativeExecutable;
+      if (program) {
+        fs.rmSync(program);
+        fs.symlinkSync(fs.realpathSync(process.execPath), program);
+      }
+    },
+    async close() {
+      const pid = opencodePid(home);
+      await opencode.stop();
+      if (pid) await stopPids([pid]);
+      await stopFixtureHolders(home);
+      await relay.close();
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    },
+    /** What `opencode-rewind-stand-in.mjs` is to do next in Kuvo's conversation `id`. */
+    async does(what, id, body = {}) {
+      const { port } = readJSON(path.join(home, "run/agents/opencode/server.json"));
+      const native = opencode.heard().findLast(row => row.kind === "prompt" && row.id === id).session;
+      const done = await fetch(`http://127.0.0.1:${port}/api/session/${native}/fixture-${what}`,
+        { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      assert.equal(done.status, 200);
+    },
+    hold: held => held ? write(log + ".hold", "") : fs.rmSync(log + ".hold", { force: true }),
+    log: () => resident?.log() ?? "",
+    heard: () => fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [],
+  };
+  return opencode;
 }

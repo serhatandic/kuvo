@@ -183,6 +183,7 @@ same_checkout() {
 
 start() {
     [[ -z "$(git status --porcelain --untracked-files=no)" ]] || die "this checkout has changes not committed: a release is built from one commit."
+    node scripts/release-notes.mjs check "$VERSION" || die "what's new in $VERSION isn't ready (above): docs/releases.md says how to write it."
     COMMIT=$(git rev-parse HEAD)
     mkdir -p "$R/done" "$R/tmp"
     if [[ -f "$R/meta.json" ]]; then

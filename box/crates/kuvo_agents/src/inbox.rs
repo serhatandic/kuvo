@@ -109,6 +109,18 @@ impl RowDetails {
     }
 }
 
+/// How far a message that begins a turn has come.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct Start {
+    /// The agent it goes to, once known.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent: String,
+    /// The IDs its words went to the agent under: its own, and one for each time the agent was
+    /// started again for it. From the first on, the agent may have it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub handed: Vec<String>,
+}
+
 /// The local transcript can be staged before the adapter is asked to start.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -136,6 +148,10 @@ pub struct Input {
     pub send_now: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_state: Option<StartState>,
+    /// Picked to begin a turn, so its row can be in the conversation already though no agent has
+    /// it: a start that was cut short begins again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts: Option<Start>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Map<String, Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -193,6 +209,7 @@ impl Input {
             steer_receipt: None,
             send_now: false,
             start_state: None,
+            starts: None,
             metadata: None,
             synthetic: None,
             card_answer: None,
@@ -206,9 +223,10 @@ impl Input {
 
     /// An app carry-on note waits for the next turn (the app may Stop with
     /// resume after selecting a model). A parent's relayed child message is
-    /// allowed into its active turn, as is an ordinary message.
+    /// allowed into its active turn, as is an ordinary message. One that began a turn of its own
+    /// begins one again.
     pub(crate) fn can_steer_now(&self) -> bool {
-        self.synthetic.as_ref().is_none_or(|note| {
+        self.starts.is_none() && self.synthetic.as_ref().is_none_or(|note| {
             note.metadata
                 .as_ref()
                 .and_then(|metadata| metadata.get("kuvo"))
@@ -432,6 +450,8 @@ pub(crate) enum Left {
     Unread,
     /// It began a turn, or needs no agent.
     Began,
+    /// Its turn starts, and this agent doesn't have it yet (`Starting`).
+    Starts(String),
 }
 
 /// What a client sees change in a conversation's line.
