@@ -23,7 +23,8 @@ account started, changed, or entered another enrollment after discovery.
   revocation history into independent work. SSH may retain keys for live
   membership refreshes. A new setup code request on a machine-layout Box
   persists fresh credentials for that code, including when an older detach
-  left no evidence on disk. Retrying the same claim reuses those keys.
+  left no evidence on disk. Only a computer with work of its own that was never
+  in a setup keeps its key, the one that's approved. Retrying the same claim reuses those keys.
 - Active device grants, pending saves and deliveries, and allocated number
   ranges require separate handling. An independent setup with local work uses
   Merge Setups. SSH still requires explicit confirmation before discarding

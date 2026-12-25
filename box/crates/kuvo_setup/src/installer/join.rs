@@ -425,11 +425,11 @@ async fn join_at(
             }
             // A standalone identity that has never been enrolled is still valid: do not
             // replace its setup or local shared data until the new membership is accepted.
-            let reuse = link.extra.contains_key("joinWork")
-                && link.setup.is_some()
-                && !link.extra.contains_key("releasedSetup")
-                && !link.extra.contains_key("departedKey")
-                && claim.is_none();
+            let reuse = keeps_identity(&link)
+                && match joining_key {
+                    Some(JoiningKey::Approved(key)) => Identity::read(&link)?.key == key,
+                    _ => link.extra.contains_key("joinWork"),
+                };
             if reuse {
                 link.extra.insert("codeIdentity".into(), json!(id));
             } else {
@@ -877,6 +877,27 @@ pub(super) fn adopt_membership(
 
 fn refused(message: &str) -> Error {
     Error::Installer(message.into())
+}
+
+/// Whether this computer may join as who it is: it was never in another setup.
+fn keeps_identity(link: &Link) -> bool {
+    link.setup.is_some()
+        && check_standalone(link).is_ok()
+        && ["releasedSetup", "departedKey", "installerClaim"]
+            .iter()
+            .all(|field| !link.extra.contains_key(*field))
+}
+
+/// The key a computer with work of its own keeps when it joins, so that's the one to approve.
+/// Any other computer gets a new one.
+pub(super) fn kept_key(home: &Home) -> Option<[u8; 32]> {
+    let files = Files::new(home.root().to_owned());
+    let link: Link = files.read(LINK).ok()??;
+    let works = || link.extra.contains_key("joinWork") || has_work(&files, &link, false).unwrap_or(true);
+    if !keeps_identity(&link) || !works() {
+        return None;
+    }
+    Some(Identity::read(&link).ok()?.key)
 }
 
 fn fresh_keys(link: &mut Link, approved: Option<[u8; 32]>) -> Result<(), Error> {
