@@ -313,8 +313,10 @@ impl Owner {
         // (Still main here, but another took the lease while this one was away and its lease has
         // lapsed: this one can't claim it, as only that one has what it wrote as main.)
         let own_key = self.identity.as_ref().map(|own| own.public.as_str());
-        let lapsed = observation
-            .as_ref()
+        // (Told on only for a computer the setup itself names.)
+        let named = observation.as_ref()
+            .filter(|(seen, _)| checkpoint::vouched(&self.link, &seen.holder, &seen.sign, &[]).unwrap_or(false));
+        let lapsed = named
             .filter(|(seen, _)| {
                 setup.role == Role::Primary
                     && Some(seen.holder.as_str()) != own_key
@@ -323,7 +325,7 @@ impl Owner {
             .and_then(|(seen, _)| decode_exact::<32>(&seen.holder));
         *self.handle.main_lapsed_elsewhere.lock().unwrap() = lapsed;
         *self.handle.lease_holder.lock().unwrap() =
-            observation.as_ref().map(|(seen, _)| self.lease.reading(seen));
+            named.map(|(seen, _)| self.lease.reading(seen));
         let in_charge = setup.role == Role::Primary && self.lease.holds(&self.link);
         let changed = self
             .lease
@@ -453,6 +455,20 @@ impl Owner {
         self.publish(true).await
     }
 
+    /// Whether the setup itself vouches for the main this certificate names (`checkpoint::vouched`),
+    /// by the list here or by what its checkpoint carries on.
+    fn vouched_tip(&self, doc: &Document, cert: &checkpoint::Certificate) -> Result<bool, Error> {
+        let sign = encode(&doc.origin);
+        if checkpoint::vouched(&self.link, &cert.setup.primary, &sign, &[])? {
+            return Ok(true);
+        }
+        let manifest = match self.manifests.iter().find(|(hash, _)| hash == &cert.checkpoint) {
+            Some((_, manifest)) => checkpoint::manifest(manifest)?,
+            None => checkpoint::manifest(&checkpoint::read(&self.files, &cert.checkpoint)?)?,
+        };
+        checkpoint::vouched(&self.link, &cert.setup.primary, &sign, &manifest.introduced)
+    }
+
     fn authorized_tip(
         &self,
         doc: &Document,
@@ -470,13 +486,15 @@ impl Owner {
         // (Its main leads by a later number, or by the same in a later turn. It still holds the
         // lease, under a later term once it had to claim it again after its own lapsed, as a
         // sandbox does that was stopped as main and woken: a computer that missed its tip takes it
-        // then too. One that no longer holds the lease is refused.)
+        // then too. One that no longer holds the lease is refused. The relay says who holds it, and
+        // no more: that it's a computer of this setup is for the setup's own lists to say.)
         Ok((cert.setup.epoch > setup.position.epoch || self.later_turn(cert)?)
             && self.lease.seen.as_ref().is_some_and(|lease| {
                 lease.term >= cert.relay_term
                     && lease.holder == cert.setup.primary
                     && lease.sign == encode(&doc.origin)
-            }))
+            })
+            && self.vouched_tip(doc, cert)?)
     }
 
     /// Whether this is another main with the number of the one here, whose turn came later: it took

@@ -5,14 +5,14 @@ use kuvo_wire::{
     keys::{decode_exact, encode},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    Error,
+    Error, document,
     model::{
-        Identity, Link, Outcomes, Position, Shared, membership, safe_token, validate_position,
-        validate_shared,
+        Identity, Link, Membership, Outcomes, Position, Role, Shared, membership, safe_token,
+        validate_position, validate_shared,
     },
     object,
     storage::Files,
@@ -33,7 +33,14 @@ pub(crate) struct Manifest {
     pub id: String,
     pub shared: Shared,
     pub archives: Vec<String>,
+    /// See `introductions`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub introduced: Vec<Envelope>,
 }
+
+/// How many of the lists that name an added computer a checkpoint carries on, and their size.
+const INTRODUCED: usize = 16;
+const INTRODUCED_BYTES: usize = 32_000;
 
 fn digest(doc: &Document) -> String {
     let mut hash = Sha256::new();
@@ -131,6 +138,65 @@ pub(crate) fn outcomes(doc: &Document, setup: &str, epoch: u64) -> Result<Outcom
     Ok(page.outcomes)
 }
 
+/// The setup's lists that named a computer added since, each signed by the main of its time, oldest
+/// first. One that was off as another was added, and led next, finds the way to that one from the
+/// computers it knows (`vouched`).
+fn introductions(files: &Files, identity: &Identity, link: &Link) -> Result<Vec<Envelope>, Error> {
+    let Ok(setup) = link.setup() else { return Ok(Vec::new()) };
+    let Some(tip) = link.leadership.get(&setup.position.epoch) else { return Ok(Vec::new()) };
+    let cert = certificate(&documents::verify(tip.clone())?)?;
+    let last = manifest(&read(files, &cert.checkpoint)?)?;
+    let mut lists = last.introduced;
+    let now = if setup.role == Role::Primary {
+        document::published(&mut link.clone(), identity)?.0.into_iter().find(|(kind, _)| *kind == Kind::Peers).map(|(_, list)| list)
+    } else {
+        document::cached(link, Kind::Peers).map(|doc| doc.envelope)
+    };
+    if let Some(list) = now {
+        let before = signers(&membership(&last.shared, &setup.position, &setup.sign)?);
+        let (_, after) = listed(&list)?;
+        if !after.is_subset(&before) {
+            lists.push(list);
+        }
+    }
+    while lists.len() > INTRODUCED || lists.iter().map(|list| list.d.len()).sum::<usize>() > INTRODUCED_BYTES {
+        lists.remove(0);
+    }
+    Ok(lists)
+}
+
+type Signers = HashSet<(String, String)>;
+
+fn signers(list: &Membership) -> Signers {
+    list.boxes.iter().filter_map(|peer| Some((peer.key.clone(), peer.sign.clone()?))).collect()
+}
+
+/// A main's own list: which main of which setup it is, as (setup, (key, signing key)), and whom it names.
+fn listed(list: &Envelope) -> Result<((String, (String, String)), Signers), Error> {
+    let doc = documents::verify(list.clone())?;
+    let position: Position = doc.body.get("setup").and_then(|value| serde_json::from_value(value.clone()).ok())
+        .filter(|_| doc.kind == Kind::Peers).ok_or(Error::Invalid("introduction"))?;
+    let sign = encode(&doc.origin);
+    let names = signers(&Membership::parse(&Value::Object(doc.body), &position, &sign)?);
+    Ok(((position.id, (position.primary, sign)), names))
+}
+
+/// Whether the setup itself names this computer with this signing key: the list here does, or one of
+/// `introduced` that a computer known so signed as main. What the relay says never counts for that.
+pub(crate) fn vouched(link: &Link, key: &str, sign: &str, introduced: &[Envelope]) -> Result<bool, Error> {
+    let setup = &link.setup()?.position.id;
+    let mut known = signers(&link.member_list()?);
+    for list in introduced.iter().take(INTRODUCED) {
+        if let Ok(((of, main), names)) = listed(list)
+            && of == *setup
+            && known.contains(&main)
+        {
+            known.extend(names);
+        }
+    }
+    Ok(known.contains(&(key.to_owned(), sign.to_owned())))
+}
+
 pub(crate) fn build(
     files: &Files,
     identity: &Identity,
@@ -179,6 +245,11 @@ pub(crate) fn build(
         _ => link.marketplace_for_older_computers(),
     };
     let mut body = json!({"id": next.id, "shared": link.shared, "archives": archives});
+    // (Without them it's still a checkpoint: a computer that lacks one waits.)
+    let introduced = introductions(files, identity, link).unwrap_or_default();
+    if !introduced.is_empty() {
+        body["introduced"] = json!(introduced);
+    }
     if let Some(copy) = library {
         body["shared"]["marketplaceInstallations"] = json!(copy);
     }
@@ -242,4 +313,50 @@ pub(crate) fn packet(files: &Files, envelope: &Envelope) -> Result<Vec<Envelope>
 
 pub(crate) fn reference(doc: &Document) -> String {
     digest(doc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{SetupRuntime, storage::Files};
+
+    /// A computer as a list names it, and how it signs.
+    fn computer(n: u8) -> ([u8; 32], Value) {
+        let keys = kuvo_wire::keys::Identity::from_bytes([n; 32], [n + 100; 32]);
+        let signed = documents::sign(&[n; 32], Kind::Peers, 1, object(json!({}))).unwrap();
+        let sign = encode(&documents::verify(signed).unwrap().origin);
+        ([n; 32], json!({"key": encode(&keys.public()), "address": encode(&[n; 16]), "sign": sign, "kind": "machine", "name": "Computer"}))
+    }
+
+    #[tokio::test]
+    async fn an_added_computer_is_known_by_the_lists_of_mains_known_before_it_and_by_nothing_else() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("box");
+        SetupRuntime::prepare(&home, "Studio".into(), false, None).await.unwrap();
+        let link: Link = Files::new(home).read("run/link.json").unwrap().unwrap();
+        let own = Identity::read(&link).unwrap();
+        let studio = json!(link.member_list().unwrap().boxes[0]);
+        let setup = link.setup().unwrap().position.id.clone();
+        let (attic, bolt, stranger) = (computer(1), computer(2), computer(3));
+        let list = |setup: &str, by: (&[u8; 32], &Value), names: &[&Value]| {
+            let position = json!({"id": setup, "epoch": 2, "primary": by.1["key"]});
+            documents::sign(by.0, Kind::Peers, 1, object(json!({"boxes": names, "left": [], "setup": position}))).unwrap()
+        };
+        let known = |who: &Value, lists: &[Envelope]| vouched(&link, who["key"].as_str().unwrap(), who["sign"].as_str().unwrap(), lists).unwrap();
+        let adds_attic = list(&setup, (&own.seed, &studio), &[&studio, &attic.1]);
+        let adds_bolt = list(&setup, (&attic.0, &attic.1), &[&attic.1, &bolt.1]);
+
+        assert!(known(&studio, &[]) && !known(&attic.1, &[]) && !known(&bolt.1, &[]));
+        assert!(known(&attic.1, &[adds_attic.clone()]));
+        assert!(known(&bolt.1, &[adds_attic.clone(), adds_bolt.clone()]));
+        assert!(!known(&bolt.1, &[adds_bolt.clone()]), "nobody here knows who signed it");
+        assert!(!known(&stranger.1, &[list(&setup, (&stranger.0, &stranger.1), &[&studio, &stranger.1])]), "it named itself");
+        let as_studio = json!({"key": studio["key"], "address": studio["address"], "sign": stranger.1["sign"], "kind": "machine", "name": "Studio"});
+        assert!(!known(&stranger.1, &[list(&setup, (&stranger.0, &as_studio), &[&as_studio, &stranger.1])]), "it called itself Studio");
+        assert!(!known(&as_studio, &[]), "Studio with another signing key");
+        assert!(!known(&attic.1, &[list("set_AAAAAAAAAAAAAAAAAAAAAA", (&own.seed, &studio), &[&studio, &attic.1])]), "of another setup");
+        let mut changed = adds_attic;
+        changed.s = adds_bolt.s;
+        assert!(!known(&attic.1, &[changed]), "not what was signed");
+    }
 }
