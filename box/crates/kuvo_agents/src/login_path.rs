@@ -5,7 +5,10 @@
 use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
-    sync::RwLock,
+    sync::{
+        RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -17,6 +20,8 @@ static PATH: RwLock<Option<OsString>> = RwLock::new(None);
 /// The Kuvo home whose `opencode` the agents get (`opencode::from_agents`).
 static HOME: RwLock<Option<PathBuf>> = RwLock::new(None);
 static REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// One task at a time puts the agents' `kuvo-wake` in its place, once it couldn't be at first.
+static WAKE_TRIED_AGAIN: AtomicBool = AtomicBool::new(false);
 
 /// Read the shell before starting the resident's agents, and when Accounts is refreshed.
 pub async fn refresh(box_home: &std::path::Path) {
@@ -71,16 +76,18 @@ pub async fn refresh(box_home: &std::path::Path) {
             eprintln!("The agents' opencode command couldn't be kept: {error}");
         }
     }).await;
-    if cfg!(windows) && let Err(error) = keep_wake(box_home).await {
+    if cfg!(windows) && !WAKE_TRIED_AGAIN.load(Ordering::Acquire) && let Err(error) = keep_wake(box_home).await {
         // (Another program, like a virus scanner, holds the one before. Nothing waits for it: that one
         // speaks to this version too, which reads the words.)
         eprintln!("The agents' kuvo-wake is still the one before, and is tried again: {error}");
+        WAKE_TRIED_AGAIN.store(true, Ordering::Release);
         let home = box_home.to_owned();
         tokio::spawn(async move {
             while keep_wake(&home).await.is_err() {
                 tokio::time::sleep(Duration::from_secs(10)).await;
             }
             eprintln!("The agents' kuvo-wake is this version's now.");
+            WAKE_TRIED_AGAIN.store(false, Ordering::Release);
         });
     }
 }

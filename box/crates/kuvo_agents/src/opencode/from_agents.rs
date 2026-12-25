@@ -80,9 +80,6 @@ const REPLACED: &str = ".replaced-";
 pub(crate) fn keep_wake(home: &Path) -> io::Result<()> {
     let folder = folder(home);
     kuvo_store::files::create_private_dirs(&folder)?;
-    for old in fs::read_dir(&folder)?.flatten().filter(|file| file.file_name().to_string_lossy().starts_with(REPLACED)) {
-        let _ = fs::remove_file(old.path());
-    }
     let own = std::env::current_exe()?;
     let wake = format!("{WAKE}{}", std::env::consts::EXE_SUFFIX);
     for (from, name) in [(own.with_file_name("libunwind.dll"), "libunwind.dll"), (own, wake.as_str())] {
@@ -92,21 +89,26 @@ pub(crate) fn keep_wake(home: &Path) -> io::Result<()> {
         if stamp(&from).is_none_or(|own| stamp(&to) == Some(own)) {
             continue;
         }
-        let fresh = folder.join(format!(".new-{name}"));
-        let _ = fs::remove_file(&fresh);
-        // (Copied where the home is on a disk that has no links.)
-        fs::hard_link(&from, &fresh).or_else(|_| fs::copy(&from, &fresh).map(drop))?;
-        // A program that runs can be renamed, not replaced: the one there goes aside first.
+        // A program that runs can be renamed, not replaced or deleted (nor can another link to it): the
+        // one there goes aside first, and the link is made in its place.
         let aside = folder.join(format!("{REPLACED}{}-{name}", kuvo_store::now_ms()));
         match kuvo_store::files::replace_synced(&to, &aside) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
             _ => {}
         }
-        if let Err(error) = kuvo_store::files::replace_synced(&fresh, &to) {
+        // (Copied where the home is on a disk that has no links.)
+        let put = fs::hard_link(&from, &to).or_else(|_| {
+            let fresh = folder.join(format!(".new-{name}"));
+            fs::copy(&from, &fresh)?;
+            kuvo_store::files::replace_synced(&fresh, &to)
+        });
+        if let Err(error) = put {
             let _ = kuvo_store::files::replace_synced(&aside, &to);
             return Err(error);
         }
-        let _ = fs::remove_file(&aside);
+    }
+    for old in fs::read_dir(&folder)?.flatten().filter(|file| file.file_name().to_string_lossy().starts_with(REPLACED)) {
+        let _ = fs::remove_file(old.path());
     }
     Ok(())
 }
@@ -353,7 +355,7 @@ mod tests {
         let own = fs::read(std::env::current_exe().unwrap()).unwrap();
         assert!(fs::read(&wake).unwrap() == own);
         // One from the version before is replaced.
-        fs::remove_file(&wake).unwrap();
+        fs::rename(&wake, home.path().join("was")).unwrap();
         fs::write(&wake, "older").unwrap();
         keep_wake(home.path()).unwrap();
         assert!(fs::read(&wake).unwrap() == own);
@@ -369,14 +371,15 @@ mod tests {
 
     #[test]
     fn one_that_runs_or_is_held_is_replaced_as_soon_as_it_can_be() {
-        let home = tempfile::tempdir().unwrap();
+        let own = std::env::current_exe().unwrap();
+        // (On this program's disk, so that it's a link.)
+        let home = tempfile::tempdir_in(own.parent().unwrap()).unwrap();
         keep_wake(home.path()).unwrap();
         let wake = folder(home.path()).join(format!("kuvo-wake{}", std::env::consts::EXE_SUFFIX));
-        let own = std::env::current_exe().unwrap();
         let stamp = |file: &Path| fs::metadata(file).unwrap().modified().unwrap();
         // The version before, in the middle of a call.
         let older = || {
-            fs::remove_file(&wake).unwrap();
+            fs::rename(&wake, home.path().join(kuvo_store::now_ms().to_string())).unwrap();
             fs::copy(&own, &wake).unwrap();
             fs::File::options().write(true).open(&wake).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
         };
@@ -392,6 +395,11 @@ mod tests {
         let left = || fs::read_dir(folder(home.path())).unwrap().flatten()
             .filter(|file| file.file_name().to_string_lossy().starts_with('.')).count();
         assert_eq!(left(), 0, "the one before is gone once its call ended");
+        // Kuvo ended right after it put the one before aside.
+        older();
+        fs::rename(&wake, folder(home.path()).join(format!("{REPLACED}1-kuvo-wake"))).unwrap();
+        keep_wake(home.path()).unwrap();
+        assert_eq!((stamp(&wake), left()), (stamp(&own), 0));
         // One another program holds stays whole, and is replaced once it's let go.
         #[cfg(windows)]
         {
