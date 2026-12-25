@@ -3,10 +3,12 @@
 // and a coding agent's holder are real, in an account of the test's own; Claude and the account's
 // crontab are stand-ins. (On a Mac it's a machine's home, which the same keeper runs.)
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, isolatedEnv, launch, localRelay, readJSON, request, scratch, until, write } from "./adapter.mjs";
+import { bench } from "./bench.mjs";
+import { boxBinary, boxCommand, isolatedEnv, launch, localRelay, readJSON, request, scratch, until, write } from "./adapter.mjs";
 import { canUse, claudeEnvironment, headers, heldClaude, result, seedSession, stopFixtureHolders, stopPids } from "./claude.mjs";
 import { digest, encode, releaseProgram } from "./install-media.mjs";
 
@@ -17,10 +19,11 @@ const others = "PATH=/usr/bin:/bin\n0 1 * * * echo another-job\n";
 const kuvos = '@reboot sh "$HOME/.kuvo-code/bin/.kuvo-start-keeper" >/dev/null 2>&1 # kuvo-code: starts its engine again after a restart\n'
   + '*/5 * * * * "$HOME/.kuvo-code/rescue/kuvo-box" keep rescue >/dev/null 2>&1 # kuvo-code: rescue keeper\n';
 
-async function computer(t) {
+/** `joins`: the setup it's in from its first start (`{ relay, code }`). */
+async function computer(t, joins) {
   const binary = boxBinary();
   const root = fs.realpathSync(scratch());
-  const relay = await localRelay();
+  const relay = joins?.relay ?? await localRelay();
   const base = isolatedEnv(root), account = base.HOME, home = path.join(account, ".kuvo-code"), run = path.join(home, "run");
   const version = "0.8.0", selected = `versions/${version}-111111111111`;
   const keeper = resource("keeper/kuvo-start").replaceAll("@ENGINE@", "2.2.6");
@@ -62,6 +65,11 @@ async function computer(t) {
   const notes = () => [started.log(), ...["removal-failed.json", "removal-asked.json", "removing.json", "off", "box.pid", "serve.json", "serve.log"].map(name => {
     try { return `${name}: ${fs.readFileSync(path.join(run, name), "utf8").slice(-1500)}`; } catch { return `${name}: none`; }
   }), `holders: ${fs.existsSync(path.join(run, "agents/hold")) ? fs.readdirSync(path.join(run, "agents/hold"), { recursive: true }).join(", ") : "none"}`, `residents: ${[...seen].map(pid => `${pid} ${alive(pid) ? "runs" : "gone"}`).join(", ")}`].join("\n");
+  if (joins) {
+    const joining = boxCommand(binary, home, env, relay, ["install", "--join"]);
+    joining.child.stdin.end(joins.code + "\n");
+    assert.equal((await joining.exited).code, 0, joining.log());
+  }
   const started = launch("sh", [path.join(home, "bin/.kuvo-start-keeper"), "keep"], env, home);
   t.after(async () => {
     // (A keeper started again after a refusal is the shell's own child no longer: stopped as it stops itself.)
@@ -69,13 +77,15 @@ async function computer(t) {
     await started.stop();
     await stopPids([...seen]);
     await stopFixtureHolders(home);
-    await relay.close();
+    if (!joins) await relay.close();
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   return {
-    home, run, table, deny, account, started, notes, listener,
+    home, run, table, deny, tools, account, started, notes, listener,
     path: name => path.join(home, name),
     sheet: async record => (await request(record, "GET", "kuvo/removal", undefined, headers)).json,
+    /** Kuvo's uninstall in a terminal, with no one to ask. */
+    uninstall: how => launch("sh", ["-c", `exec "${home}/bin/kuvo-box" uninstall-linux --${how} 1>&2`], env, account),
     async remove(record, choice) {
       const asked = await request(record, "POST", "kuvo/removal", { choice }, headers);
       assert.equal(asked.status, 202, asked.text);
@@ -159,4 +169,49 @@ test("the keeper waits while its folder is being erased", unix, async t => {
   fs.renameSync(here.home, path.join(receipts, `erase-removal-${worker.child.pid}`));
   await both;
   assert.deepEqual(ended, ["worker", "keeper"], "in WSL 2 the distribution runs only while its keeper does");
+});
+
+/** A main computer, and one in its setup with a worktree whose changes take `slow` seconds to read. */
+async function two(t, slow) {
+  const { computer: another, relay, leases } = await bench(t);
+  const main = await another("Studio");
+  const ask = main.connect(await main.start().ready());
+  const { setup } = (await ask("GET", "kuvo/setup")).json;
+  const offer = await ask("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "app" });
+  assert.equal(offer.status, 201, offer.text);
+  await until(() => leases.leaseFor(setup), "Studio should lead its setup");
+  const here = await computer(t, { relay, code: offer.json.code });
+  const git = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const project = path.join(here.account, "projects/app"), tree = here.path("data/opencode/worktree/a1b2c3/calm-river");
+  const run = (...args) => execFileSync(git, ["-c", "user.name=T", "-c", "user.email=t@example.com", ...args], { cwd: project, stdio: "pipe" });
+  run("init", "-q"), run("add", "-A"), run("commit", "-qm", "All"), run("worktree", "add", "-q", "-b", "kuvo/part", tree);
+  write(path.join(here.tools, "git"), `#!/bin/sh\ncase "$*" in *"status --porcelain"*) sleep ${slow};; esac\nexec '${git}' "$@"\n`, { mode: 0o700 });
+  const resident = await here.listener(undefined, "the keeper should start Kuvo");
+  const members = async () => (await ask("GET", "kuvo/setup")).json.computers.length;
+  assert.equal(await members(), 2);
+  return { here, resident, members };
+}
+const linux = { ...unix, skip: process.platform !== "linux" && "Only Linux has an uninstall in a terminal" };
+
+test("a Kuvo that takes over a minute to say what removing it does is still the one asked, so its other computers know", linux, async t => {
+  const { here, members } = await two(t, 70);
+  const asked = here.uninstall("keep-data"), { code } = await asked.exited;
+  assert.equal(code, 0, `${asked.log()}\n${here.notes()}`);
+  assert.match(asked.log(), /Kuvo is looking for work in its worktrees/, "it says what takes so long");
+  assert.ok(fs.existsSync(here.path("run/removed.json")), here.notes());
+  assert.equal(await members(), 1, "the other computer was told");
+});
+
+test("a Kuvo that runs but never answers isn't removed behind its back", linux, async t => {
+  const { here, resident, members } = await two(t, 0);
+  await here.started.stop();
+  process.kill(resident.pid, "SIGSTOP");
+  try {
+    const asked = here.uninstall("all-data"), { code } = await asked.exited;
+    assert.equal(code, 1, asked.log());
+    assert.match(asked.log(), /Kuvo runs here but doesn’t answer, so nothing was removed\. Stop it with “sh .*kuvo-start off”/);
+  } finally { process.kill(resident.pid, "SIGCONT"); }
+  assert.ok(alive(resident.pid));
+  assert.equal(fs.readFileSync(here.path("workspace/notes.md"), "utf8"), "kept work");
+  assert.equal(await members(), 2);
 });

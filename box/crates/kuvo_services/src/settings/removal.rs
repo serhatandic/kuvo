@@ -3,6 +3,7 @@
 //! then hands the rest to a worker outside it (`kuvo_setup::leaving`), and stops answering.
 
 use super::*;
+use futures_util::{StreamExt as _, stream};
 use kuvo_setup::leaving::{self, Choice, Job, Places};
 use std::path::Path;
 
@@ -334,16 +335,13 @@ async fn changed_worktrees(home: &Path, known: Vec<(PathBuf, String, bool)>) -> 
             found.push((path, project, false));
         }
     }
-    tokio::task::spawn_blocking(move || {
-        found.into_iter().filter(|(_, _, clean)| !clean).filter_map(|(path, project, _)| {
-            // (Not known: counted as one, so it's still listed.)
-            let files = changed_files(&path).unwrap_or(1);
-            let worktree = path.file_name()?.to_string_lossy().into_owned();
-            (files > 0).then(|| Dirty { project, worktree, files, path: path.to_string_lossy().into_owned() })
-        }).collect()
-    })
-    .await
-    .unwrap_or_default()
+    stream::iter(found.into_iter().filter(|(_, _, clean)| !clean)).map(|(path, project, _)| async move {
+        let folder = path.clone();
+        // (Not known: counted as one, so it's still listed.)
+        let files = tokio::task::spawn_blocking(move || changed_files(&folder)).await.ok().flatten().unwrap_or(1);
+        let worktree = path.file_name()?.to_string_lossy().into_owned();
+        (files > 0).then(|| Dirty { project, worktree, files, path: path.to_string_lossy().into_owned() })
+    }).buffered(crate::git::worktrees::AT_ONCE).filter_map(std::future::ready).collect().await
 }
 
 /// How many files git counts changed or new in `folder`, run as the box runs git by itself: no
