@@ -24,6 +24,8 @@ use std::{
 
 pub const FOLDER: &str = "box/vault/lists";
 pub const FAMILY: &str = "Vault list";
+/// What a list that can't be read any more is called.
+const ASIDE: &str = "damaged";
 const BUSY: Duration = Duration::from_secs(3);
 pub const GROUPS: usize = 256;
 /// The removals always kept, and how many days every one is: a computer that was away for longer
@@ -51,7 +53,7 @@ const STEPS: &[fn(&Connection) -> rusqlite::Result<()>] = &[|connection| {
     )
 }];
 
-/// A list's number: which leadership of the setup signed it, and the change it's after. Each is
+/// A list's number: in which main's turn it was signed (the relay's term), and the change it's after. Each is
 /// higher than the one before, also a new main's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct At(pub u64, pub u64);
@@ -84,12 +86,32 @@ impl Row {
         Self { id: id.into(), json: format!(r#"{{"on":{day},"removed":[{},{}]}}"#, at.0, at.1) }
     }
 
+    /// The same where an old main removed it as `made`, which the list only takes now, as `at`.
+    pub fn late_removal(id: &str, made: At, at: At, day: u64) -> Self {
+        if made >= at {
+            return Self::removal(id, at, day);
+        }
+        Self { id: id.into(), json: format!(r#"{{"made":[{},{}],"on":{day},"removed":[{},{}]}}"#, made.0, made.1, at.0, at.1) }
+    }
+
     fn let_go(at: At) -> Self {
         Self { id: LET_GO.into(), json: format!(r#"{{"before":[{},{}]}}"#, at.0, at.1) }
     }
 }
 
-/// When the login of this row was removed, and on which day. None: it wasn't.
+/// The number of the change that made the login of this row what it is, or removed it: of two rows
+/// of one login the higher is the later, whenever the list took them.
+pub fn made(json: &str) -> At {
+    #[derive(Deserialize)]
+    struct Made {
+        made: Option<At>,
+        removed: Option<At>,
+        at: Option<At>,
+    }
+    serde_json::from_str::<Made>(json).ok().and_then(|row| row.made.or(row.removed).or(row.at)).unwrap_or_default()
+}
+
+/// When the list took the removal of the login of this row, and on which day. None: it wasn't.
 pub fn removal(json: &str) -> Option<(At, u64)> {
     #[derive(Deserialize)]
     struct Removal {
@@ -105,6 +127,9 @@ pub fn removal(json: &str) -> Option<(At, u64)> {
 pub struct Missing {
     pub row: Row,
     pub why: Why,
+    /// Whether the list it was in was the last one signed before that, as far as this computer or
+    /// the main knows: nothing came after it that nobody has the rows of.
+    pub last: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,6 +225,14 @@ pub enum Settled {
     Older,
 }
 
+fn error_is_damage(error: &Error) -> bool {
+    match error {
+        Error::Sql(source) | Error::Open { source, .. } => sqlite::is_damaged(source),
+        Error::ReadLease(error) => error.kind() == io::ErrorKind::InvalidData,
+        _ => false,
+    }
+}
+
 fn damaged(what: &str) -> Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("The Vault's list has an unreadable {what}.")).into()
 }
@@ -228,8 +261,47 @@ impl VaultList {
     /// The list of this setup. (Another one's numbers say nothing about it.)
     pub fn open(home: &Path, setup: &str) -> Result<Self, Error> {
         let path = file(home, setup);
-        crate::files::create_private_dirs(crate::files::parent(&path)?)?;
-        Ok(Self { connection: sqlite::open_wal(&path, BUSY, FAMILY, STEPS)? })
+        if !path.try_exists()? {
+            // (An empty file is a new database. SQLite gives the files beside it the same access.)
+            crate::files::write_secret(&path, b"")?;
+        }
+        let connection = sqlite::open_wal(&path, BUSY, FAMILY, STEPS)?;
+        connection.query_row("PRAGMA secure_delete=ON", [], |_| Ok(()))?;
+        Ok(Self { connection })
+    }
+
+    /// The list, whole or known for what it is (`mend`), and whether some of it was lost. A file
+    /// that can't be read any more is put aside: its rows are asked for as a new computer's are.
+    pub fn open_mended(home: &Path, setup: &str) -> Result<(Self, bool), Error> {
+        let mended = || Self::open(home, setup).and_then(|mut list| list.mend().map(|lost| (list, lost)));
+        match mended() {
+            Err(error) if error_is_damage(&error) => {
+                let path = file(home, setup);
+                std::fs::rename(&path, path.with_extension(ASIDE))?;
+                sqlite::remove_derived(&path)?;
+                mended().map(|(list, _)| (list, true))
+            }
+            opened => opened,
+        }
+    }
+
+    /// Removes the lists of every other setup: this computer isn't in those any more.
+    pub fn forget_others(home: &Path, setup: Option<&str>) -> io::Result<()> {
+        let kept = setup.map(|setup| file(home, setup)).and_then(|path| Some(path.file_stem()?.to_owned()));
+        let entries = match std::fs::read_dir(home.join(FOLDER)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            entries => entries?,
+        };
+        for entry in entries {
+            let path = entry?.path();
+            if path.file_stem() != kept.as_deref() {
+                match std::fs::remove_file(&path) {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The list here. None: this computer never had one.
@@ -287,11 +359,9 @@ impl VaultList {
 
     /// Keeps a change to the list here, on top of one that's staged where `more` says so, and
     /// answers the head it comes to as number `at`. The list stays as it is until that's signed.
-    pub fn stage(&mut self, change: &Change, at: At, more: bool) -> Result<Head, Error> {
+    pub fn stage(&mut self, change: &Change, at: At) -> Result<Head, Error> {
         let transaction = self.connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if !more {
-            transaction.execute("DELETE FROM next", [])?;
-        }
+        transaction.execute("DELETE FROM next", [])?;
         {
             let mut put = transaction.prepare_cached("INSERT INTO next (id, json) VALUES (?1, ?2) ON CONFLICT (id) DO UPDATE SET json = excluded.json")?;
             for row in &change.rows {
@@ -343,6 +413,10 @@ impl VaultList {
         }
         let took = here.as_ref() != Some(signed) && staged.as_ref() == Some(signed);
         let transaction = self.connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(seen) = seen.filter(|seen| seen.at.0 < signed.at.0 && here.as_ref() != Some(seen)) {
+            // (An old main signed that, and its rows never came.)
+            put_state(&transaction, "unseen", &seen.at)?;
+        }
         put_state(&transaction, "signed", signed)?;
         if took {
             let made = apply(&transaction, signed.at)?;
@@ -367,6 +441,7 @@ impl VaultList {
     /// What the list here once said and its main doesn't know of.
     pub fn missing(&self) -> Result<Vec<Missing>, Error> {
         let let_go = self.let_go()?;
+        let back = branches(&self.connection)?.into_iter().filter_map(|(_, _, back)| back).chain(state(&self.connection, "unseen")?).max();
         let mut query = self.connection.prepare_cached("SELECT id, json, listed, epoch, seq FROM missing")?;
         Ok(query.query_map([], |row| {
             let at = At(row.get(3)?, row.get(4)?);
@@ -375,7 +450,7 @@ impl VaultList {
                 false if at < let_go => Why::Unknown,
                 false => Why::Lost,
             };
-            Ok(Missing { row: Row { id: row.get(0)?, json: row.get(1)? }, why })
+            Ok(Missing { row: Row { id: row.get(0)?, json: row.get(1)? }, why, last: back.is_none_or(|back| back <= at) })
         })?.collect::<Result<_, _>>()?)
     }
 
@@ -392,14 +467,25 @@ impl VaultList {
     /// The row a main adds to its change `at` where that doesn't simply follow the list here.
     pub fn branch(&self, at: At) -> Result<Option<Row>, Error> {
         let (Some(here), signed) = (self.head()?, self.signed()?) else { return Ok(None) };
-        if here.at.0 == at.0 && signed.as_ref().is_none_or(|signed| *signed == here) {
+        let follows = at == here.at.next(at.0);
+        if follows && here.at.0 == at.0 && signed.as_ref().is_none_or(|signed| *signed == here) {
             return Ok(None);
         }
         let mut branches = branches(&self.connection)?;
-        branches.push((at, here.at, signed.filter(|signed| *signed != here).map(|signed| signed.at)));
+        // (Past numbers it signed before and lost: where its list went another way isn't known, so
+        // all of its turn counts as said since.)
+        let from = if follows || here.at.0 != at.0 { here.at } else { At(here.at.0, 0) };
+        branches.push((at, from, signed.filter(|signed| *signed != here).map(|signed| signed.at)));
         let from = branches.len().saturating_sub(BRANCHES_KEPT);
         let json = serde_json::json!({ "from": &branches[from..] }).to_string();
         Ok(Some(Row { id: BRANCHES.into(), json }))
+    }
+
+    /// The row a setup's first list has, of one that was elsewhere: where that's done twice, the
+    /// other list went on from the same.
+    pub fn first_branch(at: At) -> Row {
+        let first: Branch = (at, At::default(), None);
+        Row { id: BRANCHES.into(), json: serde_json::json!({ "from": [first] }).to_string() }
     }
 
     /// Whether a login that was added when the list was at `at` may be in it: not once it was
@@ -409,11 +495,7 @@ impl VaultList {
     }
 
     fn let_go(&self) -> Result<At, Error> {
-        #[derive(Deserialize)]
-        struct LetGo {
-            before: At,
-        }
-        self.get(LET_GO)?.map_or(Ok(At::default()), |json| serde_json::from_str::<LetGo>(&json).map(|row| row.before).map_err(|_| damaged("record")))
+        let_go(&self.connection)
     }
 
     /// The removals the main lets go of with its next change, as that change.
@@ -421,7 +503,7 @@ impl VaultList {
         let mut query = self.connection.prepare_cached("SELECT id, epoch, seq, day FROM row WHERE epoch IS NOT NULL ORDER BY epoch DESC, seq DESC, id LIMIT -1 OFFSET ?1")?;
         let old = query.query_map([REMOVALS], |row| Ok((row.get::<_, String>(0)?, At(row.get(1)?, row.get(2)?), row.get::<_, u64>(3)?)))?.collect::<Result<Vec<_>, _>>()?;
         let mut change = Change::default();
-        let mut last = At::default();
+        let mut last = self.let_go()?;
         for (id, at, _) in old.into_iter().filter(|(_, _, day)| day + REMOVAL_DAYS < today) {
             last = last.max(at);
             change.gone.push(id);
@@ -522,6 +604,15 @@ fn parts(connection: &Connection) -> Result<Vec<([u8; 32], u64)>, Error> {
 /// goes back from where that list wasn't the last one signed: nobody had its rows any more.
 type Branch = (At, At, Option<At>);
 
+fn let_go(connection: &Connection) -> Result<At, Error> {
+    #[derive(Deserialize)]
+    struct LetGo {
+        before: At,
+    }
+    let row: Option<String> = connection.prepare_cached("SELECT json FROM row WHERE part = ?1 AND id = ?2")?.query_row(params![part_of(LET_GO), LET_GO], |row| row.get(0)).optional()?;
+    row.map_or(Ok(At::default()), |json| serde_json::from_str::<LetGo>(&json).map(|row| row.before).map_err(|_| damaged("record")))
+}
+
 fn branches(connection: &Connection) -> Result<Vec<Branch>, Error> {
     #[derive(Deserialize)]
     struct Branches {
@@ -543,7 +634,9 @@ fn apply(connection: &Connection, at: At) -> Result<Head, Error> {
             ON CONFLICT (part, id) DO UPDATE SET json = excluded.json, digest = excluded.digest, epoch = excluded.epoch, seq = excluded.seq, day = excluded.day")?;
         let mut old = connection.prepare_cached("SELECT json FROM row WHERE part = ?1 AND id = ?2")?;
         let mut take = connection.prepare_cached("DELETE FROM row WHERE part = ?1 AND id = ?2")?;
-        let mut found = connection.prepare_cached("DELETE FROM missing WHERE id = ?1 AND NOT listed")?;
+        let mut found = connection.prepare_cached("DELETE FROM missing WHERE id = ?1 AND NOT listed AND json = ?2")?;
+        // (In the list again, but not as it was here: that may be the older of the two.)
+        let mut other_found = connection.prepare_cached("UPDATE missing SET listed = 1, epoch = 0, seq = 0 WHERE id = ?1 AND NOT listed")?;
         for (id, json) in &next {
             let part = part_of(id);
             if let Some(old) = old.query_row(params![part, id], |row| row.get::<_, String>(0)).optional()?
@@ -557,7 +650,8 @@ fn apply(connection: &Connection, at: At) -> Result<Head, Error> {
                 Some(json) => {
                     let removed = removal(json);
                     put.execute(params![part, id, json, Sha256::digest(json).as_slice(), removed.map(|(at, _)| at.0), removed.map(|(at, _)| at.1), removed.map(|(_, day)| day)])?;
-                    found.execute([id])?;
+                    found.execute([id, json])?;
+                    other_found.execute([id])?;
                 }
                 None => {
                     take.execute(params![part, id])?;
@@ -567,11 +661,17 @@ fn apply(connection: &Connection, at: At) -> Result<Head, Error> {
     }
     // (Where another main went on from before the list here: what was said here since.)
     let since = branches(connection)?.into_iter().filter(|(new, from, _)| *from < was && was < *new).map(|(_, from, _)| from).min();
+    let let_go = let_go(connection)?;
     let mut missing = connection.prepare_cached("INSERT OR REPLACE INTO missing (id, json, listed, epoch, seq) VALUES (?1, ?2, ?3, ?4, ?5)")?;
+    let mut waits = connection.prepare_cached("SELECT json FROM missing WHERE id = ?1")?;
     for (id, listed, old) in other {
-        let at = if listed { since } else { removal(&old).is_none().then_some(was) };
+        // (A removal the main let go of is no news to it.)
+        let at = if listed { since } else { removal(&old).is_none_or(|(at, _)| at > let_go).then_some(was) };
         if let Some(at) = at {
-            missing.execute(params![id, old, listed, at.0, at.1])?;
+            // (What a main still hasn't heard from here isn't given up for something older.)
+            let later = waits.query_row([id], |row| row.get::<_, String>(0)).optional()?.filter(|waits| made(waits) >= made(&old));
+            let at = if listed && later.is_some() { At::default() } else { at };
+            missing.execute(params![id, later.unwrap_or(old), listed, at.0, at.1])?;
         }
     }
     let mut query = connection.prepare_cached("SELECT id, digest FROM row WHERE part = ?1 ORDER BY id")?;
@@ -616,7 +716,7 @@ mod tests {
     /// The main signs this change, and the list here takes it.
     fn sign(list: &mut VaultList, change: &Change) -> At {
         let next = list.signed().unwrap().map_or(At::default(), |head| head.at).next(1);
-        let head = list.stage(change, next, false).unwrap();
+        let head = list.stage(change, next).unwrap();
         assert_eq!(list.settle(&head).unwrap(), Settled::Took);
         next
     }
@@ -640,7 +740,7 @@ mod tests {
     #[test]
     fn a_change_counts_once_its_head_is_signed_and_not_before() {
         let (folder, [mut list]) = lists();
-        let first = list.stage(&put([row(1, "Bank"), row(2, "Shop")]), at(1), false).unwrap();
+        let first = list.stage(&put([row(1, "Bank"), row(2, "Shop")]), at(1)).unwrap();
         assert!(list.head().unwrap().is_none() && list.rows().unwrap().is_empty());
         // (Stopped here: it's still staged.)
         drop(list);
@@ -650,10 +750,10 @@ mod tests {
         assert_eq!(list.settle(&first).unwrap(), Settled::Here);
 
         // One that was never signed leaves the list as it was.
-        list.stage(&take(1), at(2), false).unwrap();
+        list.stage(&take(1), at(2)).unwrap();
         assert_eq!(list.settle(&first).unwrap(), Settled::Here);
-        let changed = list.stage(&put([row(2, "Garden")]), at(2), false).unwrap();
-        list.stage(&take(1), at(3), true).unwrap();
+        let changed = list.stage(&put([row(2, "Garden")]), at(2)).unwrap();
+        list.stage(&Change { gone: take(1).gone, ..put([row(2, "Garden")]) }, at(3)).unwrap();
         assert_eq!(list.settle(&changed).unwrap(), Settled::Behind, "what's staged is further on");
         assert_eq!(sorted(&list), [row(1, "Bank"), row(2, "Shop")]);
         let both = list.staged().unwrap().unwrap();
@@ -665,16 +765,16 @@ mod tests {
     #[test]
     fn the_same_rows_come_to_the_same_head_however_they_got_there_and_no_others_do() {
         let (_folder, [mut one, mut other]) = lists();
-        let head = one.stage(&put((0..500).map(|n| row(n, "Shop"))), at(7), false).unwrap();
+        let head = one.stage(&put((0..500).map(|n| row(n, "Shop"))), at(7)).unwrap();
         one.settle(&head).unwrap();
         for n in (0..510).rev() {
             sign(&mut other, &put([row(n, if n % 3 == 0 { "Old" } else { "Shop" })]));
         }
         let last = Change { rows: (0..500).step_by(3).map(|n| row(n, "Shop")).collect(), gone: (500..510).map(|n| row(n, "").id).collect() };
-        let made = other.stage(&last, at(600), false).unwrap();
+        let made = other.stage(&last, at(600)).unwrap();
         assert_eq!((made.count, &made.digest), (head.count, &head.digest));
         for lie in [put([row(3, "Shop!")]), put([row(501, "Shop")]), take(3), Change { rows: vec![Row { id: row(4, "").id, json: row(3, "Shop").json }], gone: Vec::new() }] {
-            assert_ne!(one.stage(&lie, at(7), false).unwrap().digest, head.digest);
+            assert_ne!(one.stage(&lie, at(7)).unwrap().digest, head.digest);
             assert_eq!(one.settle(&head).unwrap(), Settled::Here);
         }
     }
@@ -684,11 +784,11 @@ mod tests {
         let (_folder, [mut main, mut desk]) = lists();
         let rows = (0..5_000).map(|n| row(n, "Shop"));
         for list in [&mut main, &mut desk] {
-            let head = list.stage(&put(rows.clone()), at(1), false).unwrap();
+            let head = list.stage(&put(rows.clone()), at(1)).unwrap();
             list.settle(&head).unwrap();
         }
         let change = Change { rows: vec![row(10, "Garden"), row(6_000, "New")], gone: vec![row(11, "").id] };
-        let signed = main.stage(&change, at(2), false).unwrap();
+        let signed = main.stage(&change, at(2)).unwrap();
         main.settle(&signed).unwrap();
         assert_eq!(desk.settle(&signed).unwrap(), Settled::Behind);
         let theirs = main.parts().unwrap();
@@ -699,12 +799,12 @@ mod tests {
         // A member that lies about one of them, or leaves one out, changes nothing here.
         for lie in [sent[1..].to_vec(), sent.iter().cloned().map(|mut row| { row.json.push(' '); row }).collect()] {
             let lie = desk.change_to(&differ, lie).unwrap().unwrap();
-            desk.stage(&lie, at(2), false).unwrap();
+            desk.stage(&lie, at(2)).unwrap();
             assert_eq!(desk.settle(&signed).unwrap(), Settled::Behind);
         }
         let mended = desk.change_to(&differ, sent).unwrap().unwrap();
         assert_eq!(mended.rows.len() + mended.gone.len(), 3);
-        desk.stage(&mended, at(2), false).unwrap();
+        desk.stage(&mended, at(2)).unwrap();
         assert_eq!(desk.settle(&signed).unwrap(), Settled::Took);
         assert_eq!(sorted(&main), sorted(&desk));
         assert_eq!(desk.change_to(&BTreeSet::new(), vec![row(1, "Shop")]).unwrap(), None, "a row of a group nobody asked for");
@@ -720,12 +820,19 @@ mod tests {
         assert!(!list.takes(&row(1, "").id, first).unwrap() && list.takes(&row(9, "").id, first).unwrap());
 
         // Its main goes back to a list without the second.
-        let back = list.stage(&take(2), at(4), false).unwrap();
+        let back = list.stage(&take(2), at(4)).unwrap();
         assert_eq!(list.settle(&back).unwrap(), Settled::Took);
-        assert_eq!(list.missing().unwrap(), [Missing { row: row(2, "Shop"), why: Why::Lost }]);
+        assert_eq!(list.missing().unwrap(), [Missing { row: row(2, "Shop"), why: Why::Lost, last: true }]);
         assert!(list.takes(&row(2, "").id, at(2)).unwrap());
-        sign(&mut list, &put([row(2, "Shop")]));
-        assert!(list.missing().unwrap().is_empty());
+        let missing = list.missing().unwrap();
+        sign(&mut list, &put([row(2, "Shop by another")]));
+        assert_eq!(list.missing().unwrap(), [Missing { why: Why::Since(At::default()), ..missing[0].clone() }]);
+        list.told(&[row(2, "").id]).unwrap();
+        let back = list.signed().unwrap().unwrap().at.next(1);
+        let back = list.stage(&take(2), back).unwrap();
+        list.settle(&back).unwrap();
+        sign(&mut list, &put([row(2, "Shop by another")]));
+        assert!(list.missing().unwrap().is_empty(), "as it was");
     }
 
     #[test]
@@ -748,7 +855,7 @@ mod tests {
         let whole = (0..=255).collect();
         let change = away.change_to(&whole, list.rows().unwrap()).unwrap().unwrap();
         let signed = list.signed().unwrap().unwrap();
-        assert_eq!(away.stage(&change, signed.at, false).unwrap(), signed);
+        assert_eq!(away.stage(&change, signed.at).unwrap(), signed);
         assert_eq!(away.settle(&signed).unwrap(), Settled::Took);
         let missing = away.missing().unwrap();
         assert_eq!(missing.len(), 400);
@@ -773,7 +880,7 @@ mod tests {
         let next = lost.at.next(2);
         let branch = list.branch(next).unwrap().unwrap();
         assert_eq!(branch.json, r#"{"from":[[[2,4],[1,2],[1,3]]]}"#, "from the third, back to the second");
-        let back = list.stage(&put([branch]), next, false).unwrap();
+        let back = list.stage(&put([branch]), next).unwrap();
         assert_eq!(back.at, At(2, 4));
         assert_eq!(list.settle(&back).unwrap(), Settled::Took);
         // The old main comes back, with more changes of its own.
@@ -795,7 +902,7 @@ mod tests {
         let next = At(1, 1).next(2);
         let mut change = put([row(3, "Mail by the new one")]);
         change.rows.extend(new.branch(next).unwrap());
-        let head = new.stage(&change, next, false).unwrap();
+        let head = new.stage(&change, next).unwrap();
         new.settle(&head).unwrap();
         assert_eq!(new.branch(next.next(2)).unwrap(), None);
         sign(&mut new, &put([row(6, "Later")]));
@@ -804,20 +911,81 @@ mod tests {
 
         let whole = old.change_to(&(0..=255).collect(), new.rows().unwrap()).unwrap().unwrap();
         old.settle(&signed).unwrap();
-        old.stage(&whole, signed.at, false).unwrap();
+        old.stage(&whole, signed.at).unwrap();
         assert_eq!(old.settle(&signed).unwrap(), Settled::Took);
         let mut missing = old.missing().unwrap();
         missing.sort_by(|a, b| a.row.cmp(&b.row));
         assert_eq!(missing, [
-            Missing { row: Row::removal(&row(1, "").id, at(2), 20_000), why: Why::Since(at(1)) },
-            Missing { row: row(2, "Shop by the old one"), why: Why::Since(at(1)) },
+            Missing { row: Row::removal(&row(1, "").id, at(2), 20_000), why: Why::Since(at(1)), last: true },
+            Missing { row: row(2, "Shop by the old one"), why: Why::Since(at(1)), last: true },
             // (The new one's change of it stays: that's for the main to say.)
-            Missing { row: row(3, "Mail"), why: Why::Since(at(1)) },
-            Missing { row: row(5, "Added there"), why: Why::Lost },
+            Missing { row: row(3, "Mail"), why: Why::Since(at(1)), last: true },
+            Missing { row: row(5, "Added there"), why: Why::Lost, last: true },
         ]);
         old.told(&[row(3, "").id, row(2, "").id]).unwrap();
         assert_eq!(old.missing().unwrap().len(), 2);
         assert!(new.missing().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_removal_the_new_main_never_heard_of_is_found_and_so_is_a_signature_nobody_kept() {
+        let (_folder, [mut old, mut desk]) = lists();
+        let first = put([row(1, "Bank")]);
+        for list in [&mut old, &mut desk] {
+            sign(list, &first);
+            sign(list, &put([row(2, "Shop")]));
+        }
+        sign(&mut old, &removed(2, at(3), 20_000));
+        assert_eq!(desk.settle(&old.head().unwrap().unwrap()).unwrap(), Settled::Behind);
+        // Another main never had the second at all, nor heard of what came after.
+        let next = At(1, 1).next(2);
+        for (list, why) in [(&mut old, true), (&mut desk, false)] {
+            let mut change = take(2);
+            change.rows.push(Row { id: BRANCHES.into(), json: r#"{"from":[[[2,2],[1,1],null]]}"#.into() });
+            let head = list.stage(&change, next).unwrap();
+            assert_eq!(list.settle(&head).unwrap(), Settled::Took);
+            let missing = list.missing().unwrap();
+            assert_eq!((missing.len(), missing[0].why, missing[0].last), (1, Why::Lost, why));
+            assert_eq!(removal(&missing[0].row.json).is_some(), why);
+        }
+    }
+
+    #[test]
+    fn what_a_main_never_heard_waits_on_when_that_one_goes_too() {
+        let (_folder, [mut list, _]) = lists();
+        let shop = |made: At, name: &str| Row { id: row(2, "").id, json: format!(r#"{{"at":[{},{}],"name":"{name}"}}"#, made.0, made.1) };
+        sign(&mut list, &put([row(1, "Bank")]));
+        sign(&mut list, &put([shop(At(1, 6), "Newer")]));
+        let lose = |list: &mut VaultList| {
+            let next = list.signed().unwrap().unwrap().at.next(1);
+            let head = list.stage(&take(2), next).unwrap();
+            assert_eq!(list.settle(&head).unwrap(), Settled::Took);
+        };
+        lose(&mut list);
+        // Another computer brings the older one to the next main, which goes away before it hears.
+        sign(&mut list, &put([shop(At(1, 5), "Older")]));
+        lose(&mut list);
+        assert_eq!(list.missing().unwrap()[0].row, shop(At(1, 6), "Newer"));
+        // (Who may use it changed, not the login itself: what waits stays then, too.)
+        sign(&mut list, &put([shop(At(1, 6), "Wider")]));
+        lose(&mut list);
+        assert_eq!(list.missing().unwrap()[0].row, shop(At(1, 6), "Newer"));
+        sign(&mut list, &put([shop(At(9, 1), "Newest")]));
+        lose(&mut list);
+        assert_eq!(list.missing().unwrap()[0].row, shop(At(9, 1), "Newest"));
+    }
+
+    #[test]
+    fn a_late_removal_is_let_go_of_by_when_the_list_took_it() {
+        let (_folder, [mut list, _]) = lists();
+        sign(&mut list, &put([row(1, "Bank"), row(2, "Shop")]));
+        let late = Row::late_removal(&row(1, "").id, At(0, 6), At(3, 4), 20_000);
+        assert_eq!((removal(&late.json), made(&late.json)), (Some((At(3, 4), 20_000)), At(0, 6)));
+        sign(&mut list, &Change { rows: vec![late, Row::let_go(At(3, 50))], gone: Vec::new() });
+        let all = Change { rows: (10..10 + REMOVALS as usize).map(|n| Row::removal(&row(n, "").id, At(4, 1), 20_000)).collect(), gone: Vec::new() };
+        sign(&mut list, &all);
+        let change = list.letting_go(20_000 + REMOVAL_DAYS + 1).unwrap();
+        assert_eq!((change.gone, change.rows), (vec![row(1, "").id], vec![Row::let_go(At(3, 50))]), "never less than it was");
     }
 
     #[test]
@@ -840,7 +1008,7 @@ mod tests {
     #[test]
     fn a_damaged_row_is_found() {
         let (_folder, [mut list]) = lists();
-        let head = list.stage(&put((0..100).map(|n| row(n, "Shop"))), at(1), false).unwrap();
+        let head = list.stage(&put((0..100).map(|n| row(n, "Shop"))), at(1)).unwrap();
         list.settle(&head).unwrap();
         assert!(list.whole().unwrap());
         list.connection.execute("UPDATE row SET json = '{}' WHERE id = ?1", [row(5, "").id]).unwrap();
@@ -852,8 +1020,50 @@ mod tests {
         let theirs = (0..100).map(|n| row(n, "Shop")).filter(|row| part.contains(&part_of(&row.id))).collect();
         let change = list.change_to(&part, theirs).unwrap().unwrap();
         assert_eq!(change.rows, [row(5, "Shop")]);
-        list.stage(&change, head.at, false).unwrap();
+        list.stage(&change, head.at).unwrap();
         assert_eq!(list.settle(&head).unwrap(), Settled::Took);
+    }
+
+    #[test]
+    fn a_file_that_cant_be_read_is_put_aside_and_only_the_box_reads_the_new_one() {
+        for garbage in [&b"not a database at all, and long enough to be read as one"[..], b""] {
+            let folder = tempfile::tempdir().unwrap();
+            let home = folder.path();
+            let mut list = VaultList::open(home, "set_1").unwrap();
+            let head = list.stage(&put([row(1, "Bank")]), at(1)).unwrap();
+            list.settle(&head).unwrap();
+            drop(list);
+            let path = file(home, "set_1");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _open = VaultList::open(home, "set_1").unwrap();
+                for entry in std::fs::read_dir(home.join(FOLDER)).unwrap().flatten() {
+                    assert_eq!(entry.metadata().unwrap().permissions().mode() & 0o777, 0o600, "{:?}", entry.path());
+                }
+            }
+            if garbage.is_empty() {
+                // (Of another kind: its pages are there and make no sense.)
+                let mut bytes = std::fs::read(&path).unwrap();
+                bytes[4096..].fill(7);
+                std::fs::write(&path, bytes).unwrap();
+            } else {
+                std::fs::write(&path, garbage).unwrap();
+            }
+            let (list, lost) = VaultList::open_mended(home, "set_1").unwrap();
+            assert!(lost && list.head().unwrap().is_none() && list.rows().unwrap().is_empty());
+            assert!(path.with_extension(ASIDE).exists());
+            drop(list);
+            assert!(!VaultList::open_mended(home, "set_1").unwrap().1, "once");
+
+            // In another setup nothing of it is left.
+            drop(VaultList::open(home, "set_2").unwrap());
+            VaultList::forget_others(home, Some("set_2")).unwrap();
+            let left: Vec<_> = std::fs::read_dir(home.join(FOLDER)).unwrap().flatten().map(|entry| entry.path()).collect();
+            assert!(!left.is_empty() && left.iter().all(|path| path.file_stem() == file(home, "set_2").file_stem()), "{left:?}");
+            VaultList::forget_others(home, None).unwrap();
+            assert_eq!(std::fs::read_dir(home.join(FOLDER)).unwrap().count(), 0);
+        }
     }
 
     /// What one change, a start and a whole list take at 50,000 logins: `--ignored --nocapture`.
@@ -868,7 +1078,7 @@ mod tests {
             println!("{what}: {:.1} ms", from.elapsed().as_secs_f64() * 1000.0);
         };
         timed("50,000 in one change", &mut || {
-            let head = list.stage(&put((0..50_000).map(|n| row(n, &long))), at(1), false).unwrap();
+            let head = list.stage(&put((0..50_000).map(|n| row(n, &long))), at(1)).unwrap();
             list.settle(&head).unwrap();
         });
         for n in 0..3 {

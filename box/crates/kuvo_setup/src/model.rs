@@ -26,6 +26,9 @@ pub enum SharedKind {
     MarketplaceInstallations,
     /// Vault item metadata and policy only; never values.
     VaultCatalog,
+    /// What the Vault's list comes to, signed: its rows are beside the setup, on each computer. Once
+    /// there is one, `VaultCatalog` counts no more.
+    VaultList,
     SetupPersonalities,
     SetupTimeZone,
     SetupStarredModels,
@@ -108,6 +111,13 @@ impl Shared {
     pub fn clear(&mut self) {
         self.known.clear();
         self.unknown.clear();
+    }
+
+    /// The Vault's list is in one place: once it's beside the setup, the catalogue goes.
+    pub fn one_vault_list(&mut self) {
+        if self.known.contains_key(&SharedKind::VaultList) {
+            self.known.remove(&SharedKind::VaultCatalog);
+        }
     }
 
     pub fn merge_unknown(&mut self, entries: BTreeMap<String, Value>) -> bool {
@@ -812,7 +822,7 @@ impl Link {
         let mut vault: Vec<_> = self
             .shared_outcomes
             .iter()
-            .filter(|(_, outcome)| outcome.known().is_some_and(|o| o.kind == SharedKind::VaultCatalog))
+            .filter(|(_, outcome)| outcome.known().is_some_and(|o| matches!(o.kind, SharedKind::VaultCatalog | SharedKind::VaultList)))
             .map(|(operation, outcome)| (outcome.position(), operation.clone()))
             .collect();
         if vault.len() <= KEPT {

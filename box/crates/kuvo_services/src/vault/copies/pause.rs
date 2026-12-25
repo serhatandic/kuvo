@@ -93,10 +93,17 @@ impl Fleet {
         activity: Vec<Entry>,
     ) -> Result<()> {
         let _serial = self.serial.lock().await;
-        let setup = self.setup.vault_setup().ok_or_else(offline)?;
+        let setup = self.current().ok_or_else(offline)?;
         self.capable_setup(&setup)?;
         self.catalogue_available(resident, &setup).await?;
-        let catalogue = Catalogue::of(&setup)?;
+        let catalogue = setup.catalogue()?;
+        if let PauseTarget::Item(id) = &target
+            && !paused
+            && catalogue.item(id).is_none()
+            && self.relist(resident, &setup, id).await?
+        {
+            return Ok(());
+        }
         if !target.valid(&catalogue) {
             return Err(invalid());
         }
@@ -111,7 +118,7 @@ impl Fleet {
         let pending = PendingPause { change, activity };
         let (pending, ()) =
             lend(resident, pending, |vault, pending| vault.keep_pending_pause(pending)).await?;
-        self.submit_pause(resident, &setup, &pending).await?;
+        self.submit_pause(resident, &setup, &pending, false).await?;
         self.await_pause(&pending.change).await?;
         blocking(resident, move |vault| vault.settle_pending_pause(&pending))
             .await
@@ -120,11 +127,13 @@ impl Fleet {
         Ok(())
     }
 
+    /// `waits`: as for `submit_grant`.
     pub(super) async fn submit_pause(
         &self,
         resident: &Arc<Resident>,
-        setup: &VaultSetup,
+        setup: &Current,
         pending: &PendingPause,
+        waits: bool,
     ) -> Result<()> {
         let change = &pending.change;
         let result = if setup.main_here {
@@ -137,7 +146,7 @@ impl Fleet {
             )
             .await
         };
-        if result.as_ref().is_err_and(|error| error.status != 503) {
+        if result.as_ref().is_err_and(|error| if waits { refused_for_good(error.status) } else { error.status != 503 }) {
             let revision = change.revision.clone();
             blocking(resident, move |vault| vault.drop_pending_pause(&revision)).await?;
         }
@@ -150,9 +159,7 @@ impl Fleet {
         from: &str,
         change: &PauseChange,
     ) -> Result<()> {
-        let setup = self
-            .setup
-            .vault_setup()
+        let setup = self.current()
             .filter(|setup| setup.main_here && setup.id == change.setup)
             .ok_or_else(offline)?;
         self.capable_setup(&setup)?;
@@ -161,7 +168,7 @@ impl Fleet {
         if from != change.sender || decode_exact::<16>(&change.revision).is_none() {
             return Err(invalid());
         }
-        let mut catalogue = Catalogue::of(&setup)?;
+        let mut catalogue = (*setup.catalogue()?).clone();
         if !change.target.valid(&catalogue) {
             return Err(invalid());
         }
@@ -172,21 +179,19 @@ impl Fleet {
             return Err(conflict());
         }
         change.apply(&mut catalogue);
-        self.save(&setup, from, &catalogue).await?;
+        self.save(&setup, from, &catalogue, [super::rows::target_row(&change.target.key()).to_owned()].into()).await?;
         resident.vault_changed();
         Ok(())
     }
 
     async fn await_pause(&self, change: &PauseChange) -> Result<()> {
-        let mut changes = self.setup.vault_catalog_changes();
+        let mut changes = self.changes();
         tokio::time::timeout(WAIT, async {
             loop {
-                let setup = self
-                    .setup
-                    .vault_setup()
+                let setup = self.current()
                     .filter(|s| s.id == change.setup)
                     .ok_or_else(offline)?;
-                let catalogue = Catalogue::of(&setup)?;
+                let catalogue = setup.catalogue()?;
                 if change.accepted(&catalogue) {
                     return Ok(());
                 }

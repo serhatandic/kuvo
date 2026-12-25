@@ -219,10 +219,11 @@ impl Resident {
         let caller = caller.clone();
         self.on_lane(move |resident| {
             // (Items another computer keeps are in the setup's list, not this vault.)
-            let listed = resident.fleet.get().map(|fleet| fleet.catalogue()).transpose()?.flatten().map(|catalogue| catalogue.items).unwrap_or_default();
+            let listed = resident.fleet.get().map(|fleet| fleet.catalogue()).transpose()?.flatten().unwrap_or_default();
             resident.with(|local| {
                 let items: Vec<_> = local.vault.items()?.into_iter().filter(Item::for_agents).collect();
-                let elsewhere: Vec<_> = listed.into_iter().filter(|item| item.for_agents() && !items.iter().any(|here| here.id == item.id)).collect();
+                let here: std::collections::HashSet<&str> = items.iter().map(|item| item.id.as_str()).collect();
+                let elsewhere: Vec<_> = listed.items.iter().filter(|item| item.for_agents() && !here.contains(item.id.as_str())).collect();
                 if let Some(why) = local.vault.paused_for(caller.bot.as_ref().map(|bot| bot.id.as_str()), Some(&caller.root))? { return Ok(Answer::spoken(why)); }
                 let grants = local.vault.grants()?;
                 let mut usable = 0;
@@ -1363,7 +1364,7 @@ mod tests {
         let key = proposal.item.unwrap();
         let mut catalogue = Catalogue::default();
         catalogue.items.push(key.clone());
-        resident.with(|local| local.vault.set_fleet_fence("setup", "peer", &catalogue)).unwrap();
+        resident.with(|local| local.vault.set_fleet_fence("setup", "peer", &Arc::new(catalogue.clone()), None)).unwrap();
         let finish = json!({"answer":"allowKey","ticket":"test","item":key.id,"changed":key.changed,"revision":key.revision});
         assert_eq!(post(&routes, &path, finish.clone()).await.0, 425);
         assert!(resident.broker.asks.deliveries().is_empty());
@@ -1441,7 +1442,7 @@ mod tests {
         )).unwrap();
         let old = proposal.item.unwrap();
         let catalogue = Catalogue { items: vec![old.clone()], ..Default::default() };
-        resident.with(|local| local.vault.set_fleet_fence("setup", "peer", &catalogue)).unwrap();
+        resident.with(|local| local.vault.set_fleet_fence("setup", "peer", &Arc::new(catalogue.clone()), None)).unwrap();
         let request = DispatchRequest {
             method: http::Method::GET,
             path: format!("kuvo/sessions/{SESSION}/asks"),

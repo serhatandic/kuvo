@@ -7,6 +7,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- The Vault holds tens of thousands of logins, and all your computers have them. Each login is saved by itself, so bringing over a whole password manager takes seconds, not minutes, and adding or changing one stays quick.
+- You can bring over a password manager’s export also where you have several computers and the Vault is still empty.
+- A login you add while your main computer can’t take it, like in the middle of an update, stays on that computer and goes to the others as soon as it can. If another login has its name by then, it gets the computer’s name behind it.
+- A computer that was away never takes a login you removed back into your Vault. One that was away too long to know whether you removed a login keeps it paused, for you to remove or resume.
 - What an agent asks Kuvo to do, here or on another of your computers, isn't done twice after a restart, a crash or an update in the middle of it, however late it's asked again. Where Kuvo can't note it first, like on a full disk, it does nothing and says why. The thousands of small files this took before are now in one database, those of the Vault too, so moving a conversation from a computer that has done much begins sooner.
 - **Send Now** stops what the agent is doing and gives it your message right away again, with every coding agent, also while a command runs for minutes. In earlier betas it waited for the step, or on Antigravity for the whole answer. The conversation doesn’t say “Stopped” for it, and what else waits goes after it.
 - With an agent that can’t take a message partway through its answer (Antigravity), Return and the send button queue your message for after the run, in the order you wrote them, and the menu beside it offers just **Queue for After This Run** and **Send Now**. Kuvo used to promise “At its next step”. A message that waits there offers **Send Now** instead of Steer.

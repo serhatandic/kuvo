@@ -56,6 +56,7 @@ fn eligible(link: &Link) -> Result<(), Error> {
                     | SharedKind::OwnershipRecovery
                     | SharedKind::SetupDeparture
                     | SharedKind::VaultCatalog
+                    | SharedKind::VaultList
             ),
         })
     {

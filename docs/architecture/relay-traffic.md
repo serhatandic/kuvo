@@ -191,3 +191,23 @@ These runs model lost connections with residents still running. A resident resta
 its in-memory send history. Unknown revisions, a peer missing its base, or an older peer
 can still require whole copies. The measurements do not establish the cause of production
 bursts with other data sizes, release combinations or active clients.
+
+## The Vault's list
+
+Two computers, what both sent together (debug boxes over the conformance relay, December 26). Before,
+the whole list went with every change, within one document that filled up at 394 logins.
+
+| | Before | A row per login |
+|---|---:|---:|
+| One added | 7 messages, 3.9 KB | 4 to 5, 2.9 to 3.3 KB |
+| One permission | | 2, 1.6 KB |
+| One removed | | 2, 1.5 KB |
+| Import of 300 | 1.18 MB | 13, 199 KB |
+| Import of 5,000 | 1.72 MB for the 393 that went in | 147, 3.31 MB |
+| A computer joins, 300 on it | 1.46 MB, with 177 of them there | 152, 343 KB, all of joining |
+| At rest | none | none |
+
+A change is its row, sealed with its password, and the signed line of what the list comes to. A computer
+that was away gets the rows changed since, and the whole list only where a removal it missed isn't kept
+any more (the last 1,000 are, and every one for 90 days). "With thousands of logins and a long history" in
+`protocol/conformance/vault-list.test.mjs` holds these with 3,000 logins and 100 removals.

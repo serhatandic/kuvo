@@ -941,6 +941,7 @@ pub async fn run(
     let skill_notices = kuvo_work::notices::Notices::new(home);
     let skill_notices_told = skill_notices.clone();
     let looked_told = skill_notices.clone();
+    let vault_told = skill_notices.clone();
     let resident_marketplace = kuvo_services::marketplace::ResidentMarketplace::start(
         &mut routes,
         home,
@@ -983,6 +984,9 @@ pub async fn run(
     .await;
     stamp("marketplace started");
     let _ = marketplace_reader.set(resident_marketplace.service.clone());
+    vault.attach_notices(Arc::new(move |title: &str, body: String| {
+        vault_told.tell(kuvo_work::notices::Notice { title: title.into(), body: Some(body), category: "vault-list".into(), ..Default::default() });
+    }));
     resident_marketplace.service.give_tool_relay(tools.clone());
     resident_marketplace.service.give_proposals(&proposals);
     if let Some(native) = browser_tools.as_ref() {

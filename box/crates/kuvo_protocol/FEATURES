@@ -348,6 +348,7 @@ vault.grants-default
 vault.holder-changes
 vault.holder-conditional
 vault.import
+vault.list
 vault.pause-setup
 vault.request-key
 vault.request-save

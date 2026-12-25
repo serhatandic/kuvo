@@ -106,6 +106,47 @@ computer. The app does so whether or not the other box says `local`, so older bo
 aren't asked either; an older app reading a newer box gets the refusal. A value Show read is never sent
 back with Save (it goes as unchanged).
 
+### The setup's list
+
+The list of a setup's items, with who may use each, isn't in the setup document: every computer has it in
+a database of its own ([stored formats](stored-formats.md#the-vaults-list)), and the document signs what it
+comes to (`vaultList`: a number, a count, a digest, the main that signed it and the last small changes).
+So the document doesn't grow with the Vault, and a change is one row.
+
+- **Only the main changes it.** It writes the change beside its list, signs it, and then takes it. Killed in
+  between, the next start goes by the document.
+- **Whoever lacks rows** asks the main, or else another computer, for the groups that differ, and takes them
+  only where the whole comes to what's signed. Until then the last whole list counts.
+- **Where nobody has them** and the main can't be reached, an item in a group that changed asks first. A new
+  main goes on from its last whole list once everyone else has said they lack the rows, or after ten minutes.
+  It signs that with a higher number and says what it goes back from; items that may have changed ask first
+  from then on, and a notice says so.
+- **Its number only goes up.** A main that took over with an older list signs it again, above the later one,
+  as soon as it knows of that: its own, or another computer's (`listOlder`). So does one that was put back
+  to an earlier day; the others then give it again what was said since.
+- **A list that can't be read any more** is put aside (`.damaged`) and comes back from the others, on the main
+  too. A computer that leaves a setup removes its list.
+- **A pause counts at once.** A computer that lacks rows still takes a pause of a bot or of everything from
+  the signed document.
+- **A computer that comes back** gives the main what it alone had: items as they were, with their pause, and
+  removals, pauses and narrower permissions. A wider permission is given again by the person. All
+  of it keeps the number it was made with, so of two changes of one item, or a change and a removal, the
+  later one stays whoever comes back first. Where something was signed after that computer's list that
+  nobody has, its items ask first.
+- **Only an answer for good lets go of a change that waited** (400, 404, 410 or 422). The main refuses with 409
+  also while it has no lease, or another computer needs an update: that change is sent again, less and less
+  often, and at once when a computer comes, goes or updates. A new item whose name was taken meanwhile
+  comes in with its computer's name behind it. The person who's waiting for an answer gets any refusal.
+- **A computer without `vault.list`** in a setup that has one can't see that its change was taken, and lets go
+  of the password on any refusal. The main takes its new item first and refuses it then, saying it's in the
+  Vault. Items from its own Vault aren't answered: it keeps them, and brings them over once it's updated.
+- **Many at once wait in a batch**, sealed, until the main has them. A batch goes once each of its own items is
+  in the list, was removed, or is kept here unused. It outlives the setup it was for: where the computer
+  leaves that one, its items are its own again and go to the next.
+- **An item that isn't in the list** and wasn't removed keeps its password, unused. Where the computer was
+  away too long to know, or another item has its name by then, the item shows as paused: Remove lets go of
+  it, Resume adds it again.
+
 ### Showing a value in the app
 
 Before the app reads a kept value it asks the system's check (Touch ID, Apple Watch or the Mac's
