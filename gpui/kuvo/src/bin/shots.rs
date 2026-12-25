@@ -997,6 +997,23 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "asking-taken-back", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-typed", width: 1280., height: 820., session: Some("ses_limits"), typed: Some("And write a test for the hea"), empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-folded", width: 1280.0, height: 820.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    // What stands on the message box: the question folded and what waits, in one block; and how
+    // tall an open one gets.
+    Screen { slug: "asking-over-one-folded", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-over-waiting-folded", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-over-several-folded", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-over-six-folded", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-over-hover-folded", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-over-focus-folded", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-over-limit-folded", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-over-narrow-folded", width: 560., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-over-open", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-over-side-folded", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(side_chat_asking) },
+    Screen { slug: "asking-over-dragging-folded", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "question-low", width: 1000., height: 560., session: Some("ses_cms"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "question-long", width: 1280., height: 1000., session: Some("ses_cms"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "question-long-low", width: 1000., height: 560., session: Some("ses_cms"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "question-title-low", width: 1000., height: 560., session: Some("ses_cms"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-instead", width: 1280.0, height: 820.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-failed", width: 1280.0, height: 820.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-change", width: 1280.0, height: 820.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -1637,6 +1654,7 @@ const SCREENS: &[Screen] = &[
     // Managing them (Computers A): who leads your setup, renaming in place, changing the main
     // computer, removing one (unlinked or wiped, one that's away), the last one, and after.
     Screen { slug: "computer-rename", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_rename) },
+    Screen { slug: "computer-rename-taken", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_rename_taken) },
     Screen { slug: "computer-remove", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_remove) },
     Screen { slug: "computer-remove-away", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_remove_away) },
     Screen { slug: "remove-kuvo-page", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_page) },
@@ -1995,6 +2013,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "insights-empty", width: 1280., height: 960., session: None, typed: None, empty: true, opens: &[], walks: 0, attach: &[], panel: None },
     // Before the box's first figures: the title and one quiet line.
     Screen { slug: "insights-loading", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-computers-updating", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-computer-away", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-computers-away", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-computers-away-narrow", width: 720., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "library-grid", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "library-list", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "library-bot", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -4075,6 +4097,16 @@ fn computer_rename(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
         page.update(cx, |page, cx| page.show_rename("key_devbox", cx));
     }
 }
+fn computer_rename_taken(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    computer_rename(workspace, window, cx);
+    if let Some(page) = computers_page(workspace, cx) {
+        if let Some(field) = page.read(cx).rename_field() {
+            field.update(cx, |field, cx| field.set_text("studio", cx));
+        }
+        // (Once it's typed: typing takes back what was said of the name before.)
+        cx.defer(move |cx| page.update(cx, |page, cx| page.save_rename(cx)));
+    }
+}
 fn computer_remove(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     computers(workspace, window, cx);
     if let Some(page) = computers_page(workspace, cx) {
@@ -5204,6 +5236,15 @@ fn composer_edited(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<W
 /// read, a page fetched, a file read) and its answer.
 fn panel_side_chat(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     workspace.show_panel(Kind::SideChat(Some("ses_side_shot".into())), cx);
+}
+
+/// A side chat that asks, folded.
+fn side_chat_asking(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    panel_side_chat(workspace, window, cx);
+    let view = workspace.panel().read(cx).side_chat().expect("the side chat");
+    view.update(cx, |view, cx| view.read_at_once(cx));
+    let conversation = view.read(cx).conversation().expect("its conversation").clone();
+    conversation.read(cx).asks().clone().update(cx, |card, cx| card.fold(cx));
 }
 
 fn side_model_picker(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -6984,7 +7025,7 @@ fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 1392);
+    assert_eq!(screens(&[]).count(), 1515);
     for screen in SCREENS {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
@@ -6992,6 +7033,59 @@ fn every_shot_name_resolves() {
         assert!(found.next().is_none());
     }
     assert!(screens(&["unknown-shot".into()]).next().is_none());
+}
+
+/// What waits over the message box in an `asking-over-…` screen: questions, and messages.
+fn stage_over(stand_in: &StandIn, slug: &str) {
+    use serde_json::json;
+    let (session, waiting) = match slug {
+        "asking-over-one-folded" | "asking-over-focus-folded" => ("ses_limits", 0),
+        "asking-over-waiting-folded" => ("ses_limits", 1),
+        "asking-over-six-folded" => ("ses_limits", 6),
+        "asking-over-side-folded" => {
+            stand_in.add_side_chat_example("ses_signup", "ses_side_shot", NOW - 600_000., false, None);
+            ("ses_side_shot", 1)
+        }
+        "asking-over-limit-folded" => {
+            stand_in.usage_limit("ses_dark", "waiting", NOW);
+            ("ses_dark", 0)
+        }
+        _ => ("ses_limits", 2),
+    };
+    let ask = |id: &str| {
+        let mut ask = kuvo::stand_in::redis_permission();
+        (ask["id"], ask["session"]) = (json!(id), json!(session));
+        ask
+    };
+    let mut asks = vec![ask(&format!("per_{slug}"))];
+    if matches!(slug, "asking-over-several-folded" | "asking-over-narrow-folded") {
+        asks[0]["title"] = json!("Run this command in the folder of the other project?");
+        asks[0]["command"] = json!("npm install ioredis@5 --save && npm run build --workspace=packages/limits -- --watch=false && npm test -- limits");
+        asks.extend([ask("per_push"), ask("per_test")]);
+    }
+    stand_in.set_asks(session, asks);
+    let words = ["Then add the limits to the docs", "And tell me which keys would have been over it last week", "Run the browser tests", "Add a changelog entry", "Make a screenshot of the result", "Send the review summary"];
+    if waiting > 0 {
+        stand_in.set_queue(session, words.iter().take(waiting).enumerate().map(|(index, text)| {
+            json!({ "id": format!("msg_over{index}"), "words": text, "files": [], "from": null, "delivery": "queue", "on": "engine", "held": false })
+        }).collect());
+    }
+}
+
+/// A question in a low window; one whose text is long, in a large and a low one; and a long
+/// title.
+fn stage_question(stand_in: &StandIn, slug: &str) {
+    use serde_json::json;
+    let mut ask = kuvo::stand_in::cms_question();
+    let posts: Vec<String> = (1..=14).map(|n| format!("{n}. Posts from {}: {} of them are still linked from other sites, and search engines send most of their readers to the old address.", 2010 + n, n * 7)).collect();
+    let long = format!("The blog has 214 posts, and the CMS gives each one a new address.\n\n{}\n\nShould the old URLs keep working once they move?", posts.join("\n"));
+    if slug.starts_with("question-long") {
+        ask["questions"][0]["question"] = json!(long);
+    } else if slug.starts_with("question-title") {
+        ask = kuvo::stand_in::redis_permission();
+        (ask["session"], ask["title"]) = (json!("ses_cms"), json!(long));
+    }
+    stand_in.set_asks("ses_cms", vec![ask]);
 }
 
 /// The state of Storage a `storage-…` screen shows.
@@ -7725,6 +7819,8 @@ fn main() -> anyhow::Result<()> {
                 }
                 if screen.slug.starts_with("proposal-left") { stand_in.offer_left("ses_dark", NOW); }
             },
+            _ if screen.slug.starts_with("asking-over-") => stage_over(&stand_in, screen.slug),
+            "question-low" | "question-long" | "question-long-low" | "question-title-low" => stage_question(&stand_in, screen.slug),
             "asking-folded" => {
                 let mut behind = [kuvo::stand_in::redis_permission(), kuvo::stand_in::redis_permission()];
                 behind[0]["id"] = serde_json::json!("per_push");
@@ -7975,6 +8071,10 @@ fn main() -> anyhow::Result<()> {
             },
             // Computers: only this Mac, and a long list.
             "computers-alone" => stand_in.computers_alone(),
+            "computer-rename-taken" => {
+                stand_in.setup_roles();
+                stand_in.manage_refused("Another of your computers is called studio. Choose another name.");
+            },
             "computer-rename" | "computer-remove" | "computer-remove-away" | "computers-removed" => stand_in.setup_roles(),
             // Remove Kuvo (#5111): this Mac, the main computer, and devbox, as each one's box says.
             _ if screen.slug.starts_with("remove-kuvo") => {
@@ -8354,6 +8454,10 @@ fn main() -> anyhow::Result<()> {
             },
             // (The box still reading its first figures.)
             "insights-loading" => stand_in.set_insights(kuvo::stand_in::insights::Sample::Reading),
+            // (Another computer's latest on its way, and those that are offline.)
+            "insights-computers-updating" => stand_in.set_insights(kuvo::stand_in::insights::Sample::ComputersUpdating),
+            "insights-computer-away" => stand_in.set_insights(kuvo::stand_in::insights::Sample::ComputersAway(1)),
+            "insights-computers-away" | "insights-computers-away-narrow" => stand_in.set_insights(kuvo::stand_in::insights::Sample::ComputersAway(2)),
             "bot-chat-computer-away" | "bot-chat-computer-updating" | "bot-chat-computer-back" => {
                 stand_in.share_setup_lists();
                 stand_in.move_bot("bot_release", "devbox");
@@ -8834,6 +8938,7 @@ fn main() -> anyhow::Result<()> {
                         }
                         card.update(cx, |card, cx| match screen.slug {
                             "questions-folded" | "asking-folded" | "asking-typed" => card.fold(cx),
+                            over if over.starts_with("asking-over-") && over.ends_with("-folded") => card.fold(cx),
                             "asking-taken-back" | "asking-save-taken-back" => {
                                 card.look_at(true);
                                 card.take(kuvo_box::asks::Asks::default(), cx);
@@ -9181,7 +9286,7 @@ fn main() -> anyhow::Result<()> {
                 })?;
                 cx.run_until_parked();
             }
-            if screen.slug == "composer-queue-dragging" {
+            if matches!(screen.slug, "composer-queue-dragging" | "asking-over-dragging-folded") {
                 let to = cx.update_window(any, |root, window, cx| {
                     let workspace = root.downcast::<Workspace>().expect("the workspace");
                     let conversation = workspace.read(cx).conversation().expect("the conversation");
@@ -9362,6 +9467,22 @@ fn main() -> anyhow::Result<()> {
                 cx.update_window(any, |_, window, cx| mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent {
                     position: gpui::point(px(150.), px(PROJECTS_Y)), pressed_button: None, modifiers: Modifiers::default(),
                 })))?;
+                cx.run_until_parked();
+            }
+            // The folded question under the pointer, and with the keyboard.
+            if matches!(screen.slug, "asking-over-hover-folded" | "asking-over-focus-folded") {
+                cx.update_window(any, |root, window, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    let (row, _) = workspace.read(cx).conversation().expect("the conversation").read(cx).queue_drag_points();
+                    if screen.slug == "asking-over-hover-folded" {
+                        let position = row + gpui::point(px(200.), -kuvo_ui::on_box::ROW);
+                        mouse(window, cx, gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position, ..Default::default() }));
+                    } else {
+                        window.dispatch_keystroke(gpui::Keystroke::parse("f13").unwrap(), cx);
+                        window.focus_prev(cx);
+                    }
+                    window.refresh();
+                })?;
                 cx.run_until_parked();
             }
             // The pointer on a session's arrow, which is there once it's on the row.

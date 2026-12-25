@@ -664,7 +664,7 @@ fn labels(files: &Files, link: &Link) -> Result<Value, Error> {
     Ok(match link.value(SharedKind::QueueLabels) {
         Some(value) => value.clone(),
         None => files
-            .read("run/work-queue/labels.json")?
+            .queue_state(kuvo_store::work_queue::state::LABELS)?
             .unwrap_or_else(|| json!({"labels": [], "removed": []})),
     })
 }
@@ -923,6 +923,12 @@ pub(crate) fn apply(
                 changes.insert(key.clone(), wanted);
             }
         }
+    }
+    // (A name another computer has is refused here too, and the old one stays.)
+    if kind == SharedKind::SetupNames
+        && let Some(taken) = changes.iter().find_map(|(key, name)| crate::names::in_use(link, key, name.as_str()?))
+    {
+        return Ok((None, interrupted(&edit.operation, &taken)));
     }
     let value = new_value(files, link, identity, kind, &current, &changes)?;
     let mut next = link.clone();

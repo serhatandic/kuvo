@@ -458,6 +458,8 @@ pub struct Composer {
     approval_picks: u64,
     /// Full Access picked where it isn't confirmed on this computer yet: asked here first.
     confirming_full_access: bool,
+    /// The conversation shows that question itself, over what stands on the box.
+    full_access_over: bool,
     /// A new conversation in a project starts in a worktree of its own.
     worktree: bool,
     /// The computer it's on, as the Full Access question names it.
@@ -785,6 +787,7 @@ impl Composer {
             picked_approval: None,
             approval_picks: 0,
             confirming_full_access: false,
+            full_access_over: false,
             worktree: false,
             computer: "this computer".into(),
             session_on: None,
@@ -3226,6 +3229,12 @@ impl Composer {
         )
     }
 
+    /// That question as a card for `dock`, which from now on shows it.
+    pub(crate) fn full_access_card(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.full_access_over = true;
+        Some(div().flex_none().w_full().pb(space::S2).child(self.full_access_question(cx)?).into_any_element())
+    }
+
     /// Full Access, the first time it's picked on this computer: asked over the box, or over what
     /// takes its place (an ask), where the model card still opens.
     pub fn full_access_question(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -3687,7 +3696,7 @@ impl Render for Composer {
             .flex()
             .flex_col()
             .children(notices.map(|slot| div().w_full().pb(space::S2).child(slot)))
-            .children(self.full_access_question(cx).map(|question| div().w_full().pb(space::S2).child(question)))
+            .children(self.full_access_question(cx).filter(|_| !self.full_access_over).map(|question| div().w_full().pb(space::S2).child(question)))
             .child(div().debug_selector(|| "composer-card".into()).relative().child(input).children(list))
             .children(row)
             .into_any_element()

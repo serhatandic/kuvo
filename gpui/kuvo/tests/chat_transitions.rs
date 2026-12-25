@@ -168,7 +168,7 @@ fn reading_up(cx: &mut TestAppContext) -> (&mut VisualTestContext, Entity<Conver
 }
 
 #[gpui::test]
-fn late_report_commands_and_remeasurement_keep_the_same_line_in_view(cx: &mut TestAppContext) {
+fn late_messages_commands_and_remeasurement_keep_the_same_line_in_view(cx: &mut TestAppContext) {
     let (cx, view, mut chat) = reading_up(cx);
     let top = cx.debug_bounds("entry-question-10").unwrap().top();
     let check = |chat: &Conversation, cx: &mut VisualTestContext| {
@@ -177,15 +177,19 @@ fn late_report_commands_and_remeasurement_keep_the_same_line_in_view(cx: &mut Te
         assert_eq!(cx.debug_bounds("entry-question-10").map(|row| row.top()), Some(top));
         assert!(!view.read_with(cx, |v, _| v.list().is_following()));
     };
-    // A refresh fills in the report between the previous reply and the command already shown.
+    // A refresh fills in a report, which shows no row, and your message, between the previous reply
+    // and the command already shown.
     chat.messages.insert(21, serde_json::from_value(json!({
         "type":"user","id":"report","time":{"created":NOW-4500.},"text":"[Session finished] Checks",
         "metadata":{"kuvo":{"note":{"from":"Its sessions","line":"Checks"},
             "news":[{"session":"ses_signup","title":"Checks","status":"finished","said":"Both failures fixed."}]}}
     })).unwrap());
     check(&chat, cx);
-    assert!(view.read_with(cx, |v, _| v.entries().iter().any(|row| row.key() == "report")));
-    chat.messages.insert(22, serde_json::from_value(json!({
+    chat.messages.insert(22, serde_json::from_value(json!({"type":"user","id":"asked","time":{"created":NOW-4300.},"text":"What failed?"})).unwrap());
+    check(&chat, cx);
+    let rows = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.entries().iter().map(|row| row.key().to_string()).collect::<Vec<_>>());
+    assert!(rows(cx).iter().any(|row| row == "asked") && rows(cx).iter().all(|row| row != "report"));
+    chat.messages.insert(23, serde_json::from_value(json!({
         "type":"assistant","id":"command","time":{"created":NOW-4100.},
         "content":[{"type":"tool","id":"run","name":"shell","state":{"status":"completed","input":{"command":"git status"}}}]
     })).unwrap());

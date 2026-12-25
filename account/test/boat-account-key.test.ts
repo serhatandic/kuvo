@@ -11,7 +11,7 @@ useService({ BOAT_ACCOUNT_KEY: "" }, true);
 it("without an account key the limits go unchecked: one alert, said plainly, and sales go on", async () => {
   await setCapacity(4);
   const onSale = async () => (await call("GET", "/v1/availability")).json.plans.some((p: any) => p.available === true);
-  const alertMails = () => mail.to(ADMIN_EMAIL).filter(m => m.subject === "Kuvo Account: boat account key not set: limits unchecked");
+  const alertMails = () => mail.to(ADMIN_EMAIL).filter(m => m.subject === "Kuvo Account: Boat's account key isn't set");
   // A pause opened while the limits couldn't be read ends by itself: no key is no reason to stop sales.
   openProviderPause(deps(), "boat", "refused", "Boat limits could not be checked", "limits_unreadable");
   const lines: string[] = [];
@@ -19,15 +19,15 @@ it("without an account key the limits go unchecked: one alert, said plainly, and
   const warn = mock.method(console, "warn", (...args: unknown[]) => { warned.push(args.map(String).join(" ")); });
   const error = mock.method(console, "error", (...args: unknown[]) => { lines.push(args.map(String).join(" ")); });
   try { await checkAccess(); } finally { error.mock.restore(); }
-  assert.match(lines.join("\n"), /boat: BOAT_ACCOUNT_KEY isn't set, so boat's limits, funds and start rates go unchecked/);
+  assert.match(lines.join("\n"), /boat: BOAT_ACCOUNT_KEY isn't set, so Boat's limits, funds and start rates go unchecked/);
   try {
     await minuteJob();
     for (let i = 0; i < 60; i++) { clock.advance(MINUTE); await minuteJob(); }
   } finally { warn.mock.restore(); }
-  assert.deepEqual(warned.filter(l => l.startsWith("alert (provider_scope)")), ["alert (provider_scope): boat account key not set: limits unchecked"], "logged once, not every minute");
+  assert.deepEqual(warned.filter(l => l.startsWith("alert (provider_scope)")), ["alert (provider_scope): Boat's account key isn't set"], "logged once, not every minute");
   assert.equal(alertMails().length, 1, "one alert, mailed at most daily");
   const seen = await overview();
-  assert.deepEqual(seen.alerts.map((a: any) => [a.kind, a.summary]), [["provider_scope", "boat account key not set: limits unchecked"]]);
+  assert.deepEqual(seen.alerts.map((a: any) => [a.kind, a.summary]), [["provider_scope", "Boat's account key isn't set"]]);
   assert.deepEqual(seen.providerPauses.filter((p: any) => p.endedAt === null), []);
   assert.equal(await onSale(), true);
   // The sandbox key never reads the account, and the account isn't read with anything else.

@@ -222,6 +222,21 @@ acknowledged base. With `line.setup-lists-revision`, an activity heartbeat confi
 that base with `setupListsAt`. Only an exact match renews it. Earlier delta readers
 still get an empty delta each minute, and whole-list readers still get full copies.
 
+A box that just started doesn't know what the others kept. With `line.setup-lists-check` it asks
+instead of sending everything: `setupListsCheck` has a digest of each section in `parts`, and in
+`rows` one for each group of sessions (a session's group is the first four bytes of its ID's
+SHA-256, big-endian, modulo the number of groups). The answer `setupListsHas` names the revision
+kept (`base`), the `parts` and `groups` that differ, and each session kept in those groups with its
+digest. Nothing different: `base` is the acknowledged revision. Otherwise a `setupListsDelta` on
+`base` follows. A box that kept nothing, or too much of whose copy differs, answers
+`setupListsAck: 0` and gets a full copy, as does one that doesn't answer within a minute.
+
+`agents` is what a box announces of itself. With `line.agents-delta`, a change to it goes as
+`agentsDelta`: `base`, `at`, and `delta` in the form of `line.copy-deltas`, over the announcement's
+compact JSON without its `at`. The minute's heartbeat has its revision in `agentsAt`. A box without
+that revision asks for it whole with `ask: "agentsFull"`, naming the one it has in `agentsHas`.
+Others get the whole announcement at each change, and every ten minutes.
+
 With `line.activity-revisions`, the minute heartbeat can also confirm unchanged activity
 (`activity.same`), archives (`archiveAt`), notices (`noticeAt`) and merged bell decisions
 (`noticeMarksAt`). A receiver missing a revision asks for copies. The same heartbeat can
@@ -234,7 +249,9 @@ With `models.told`, a computer's models travel apart from its lists, whose `cata
 connection. After that it's repeated only on an activity mail that goes anyway, every ten minutes at
 most: unchanged models never make a mail of their own. A receiver that keeps another list, or none, asks with
 `ask: "copies"` and `missing: ["models"]`, and gets `models`: `{fingerprint, catalog}`. A list that
-changed goes by itself. The same list never goes twice to a computer that has it.
+changed goes by itself. The same list never goes twice to a computer that has it. A computer tells its
+models as far as it knows them: no agent is started to list them. One that never listed its own is in
+the catalog's `listing`, and is told once something there asks it, such as a picker opened for that computer.
 
 With `line.asked`, `setupLists` also carries `asked`: `{asked: [{action, resource, project?, days}],
 unread?}`, what that computer's agents asked the person most in the last eight days, by day
@@ -341,6 +358,12 @@ every older one. The inventory is in [stored formats](../docs/architecture/store
 - Peer mail keeps the Noise prologue. The JSON inside carries `formatVersion: 1`; with none, it's
   the original body, same shape. A box drops mail of a version it doesn't know before dispatch,
   without acknowledging it, and logs it.
+- To a peer with `line.mail-bytes`, an envelope with base64 texts of 512 characters or more may carry
+  them as bytes: a zero byte, the length of the JSON (4 bytes, big endian), the JSON
+  `{mail, bytes: [[pointer, alphabet, length], …]}` and the bytes, one after the other. `mail` is
+  the envelope with those texts empty, `pointer` a JSON pointer into it, `alphabet` 0 for base64
+  and 1 for base64url without padding. Read back it's the same envelope to the letter, and what
+  fits is measured without it.
 - Routes: the desktop sends `x-kuvo-route-version: 1`, and replies say `routeVersion`. A request
   with no version gets the original shapes. A request for an unknown version gets
   `400 {code: "unsupportedFormatVersion"}`, and an unknown stored format found before the reply
@@ -406,7 +429,10 @@ One **main computer** (`primary`) signs who is in the setup, and every other com
 goes down on any box. The setup's id is `set_` followed by 16 random bytes. The first box you set up
 on its own makes epoch 1. See [membership](../docs/architecture/membership-lifecycle.md).
 
-- **Lease.** The main holds a 60-second relay lease (`POST /setup-lease`) and renews it every 10 s.
+- **Lease.** The main holds a 60-second relay lease (`POST /setup-lease`) and renews it every 40 s.
+  It tells each member that's there (`lease-changed`), which then needn't read the lease itself: a
+  member reads it as it connects, when it hears of another grant, and once the main has said nothing
+  for the length of a lease. The main's word never lets a member claim or lead.
   When the lease expires, an always-on enrolled computer may claim it at once; others wait one more
   minute. The new holder signs the next epoch's certificate from the accepted snapshot. A transfer
   starts when the previous lease expires, which fences the old holder out. Without a fresh lease,
@@ -441,9 +467,16 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   display a code without a ticket, even from an older computer. Keep the ticket private to
   the issuing view. The 12-symbol code expires after 15 minutes. The first request spends it.
   Replace it with the computer name, system, source address and number to compare in the
-  other app or terminal. Send the exact request ID with a decision. Only approval releases the encrypted
-  invitation to that applicant. Show joined once the returned key appears in the roster.
+  other app or terminal. Send the exact request ID with a decision. Approval first tells the main which
+  key was approved, and only then releases the encrypted invitation to that applicant. After a
+  503 the choice stays and can be sent again. (If only the relay's answer was lost, the computer may
+  be joining already.) Show joined once the returned key appears in the roster.
   Only selected sign-ins and keys travel. Those already at the destination stay.
+- **Only an approved computer enrolls.** The main keeps with each invitation whom it lets in: the
+  key approved for a setup code, the key a rented sandbox claimed with, or the SSH connection it was
+  made for. It refuses every other enrollment. A member asks the main for the invitation (`act`,
+  area `addComputer`, `POST` `code`) and asks the same again with `approved`, the key, once it's
+  approved. Repeating it is safe. Another key is refused.
 - **Join this computer** (`computers.join`). Only the local app calls
   `POST kuvo/computers/join`. Ask with `{action:"status"}` on open and while waiting.
   Only `ready` enables entry. Send `{action:"request",code}` on explicit submit. An
@@ -566,6 +599,11 @@ delivered once.
   newer snapshot from a current peer, and stamps each row with its computer, reach and actions.
   Its `bots` give each bot's state now, counting that bot's sessions on every computer, and are
   mailed again when it changes, whether or not a conversation is open. Live reads of another computer's conversation (`sessionFollow`) are leased, for reads only.
+  Between two with `line.peer-conversation.together`, `open.together` leaves each follow's own `keep`
+  and `beat` out: every 30 seconds one `sessionFollows` with `keep` (the IDs followed there) is
+  answered with `serves` (each ID and how many of its parts have gone, null for one that's over). A
+  follower with fewer parts, or that gets no answer to two, opens again; the owner ends what nobody
+  kept for 75 seconds.
 - **Agents mail** (`agents`: `at`, `list`, `features`, `setup`, `computer`, `owns`, `moved`, `zone`)
   goes out on each change and every ten minutes. It carries the box's bots and its 40 latest
   sessions. `owns` holds 6-character hash prefixes of up to 5,000 record ids: that's how any
@@ -884,9 +922,16 @@ who asks, never a reason of Kuvo's. What's special to a kind (a command, fields,
 kind's own fields. `asks` come sorted: those that can be answered, what something waits for, then the
 oldest. A box before `shown` sends none: draw the same from the kind's own fields, whose `title` and
 `message` stay for clients from before it.
-A session's asks also have what the sessions it started on the same computer wait for, once their
-starter had a minute to answer: `shown.in: {session, title}` is where one is asked, and its answer goes
-to the conversation it's shown in, as any other's. An offer nobody waits for stays with its own session.
+What a session asks that another conversation on its computer started (a bot or a session, with `asks`
+in its `wake`) is its starter's first: until the starter answers it, only the session's own card shows
+it, its row has `askForBot`, and nothing counts or tells of it. It becomes the person's, everywhere at
+once and with one notice, when the starter gives it to them (`answer_ask`, `decision: "user"`, or an
+allow only the person may give), when the starter's turn that read it ends with it open, or when the
+starter can't take it (gone, archived, its queue held). No clock decides it. The box notes it in
+`run/work/told.json` (`askHandedOn`). Then a session's asks also have what the sessions it started on
+the same computer ask the person: `shown.in: {session, title}` is where one is asked, and its answer goes
+to the conversation it's shown in, as any other's. What Kuvo asks itself (the Vault, a page's code, a
+sign-in) is the person's from the start. An offer nobody waits for stays with its own session.
 A code or a step a page needs (`browser_ask_code`, `browser_ask_user`) is asked here too: the code as a
 `browser` card with one field, `code`, and `until`; the step as a permission, `once` for done and `reject`
 for not now.
@@ -1050,7 +1095,8 @@ card with what it says of it, a picture or a file, a changed job, a failure with
 last message where they wait for it (a wake-up set for them, an answer that comes late, work it
 started). The rest isn't sent: a row with nothing for them is left out, and a part of one that isn't
 for them is blank, so the others keep their places. A page reads on until it's full, and `cursor`
-goes by the rows read. Live, such a turn's own message events aren't sent; `session.message.updated`
+goes by the rows read: `more: true` beside its `next` says there's more before a page that isn't
+full. A client goes back from a full page, or where it says so (OpenCode has a `next` on every page). Live, such a turn's own message events aren't sent; `session.message.updated`
 says there's something to read, and `session.execution.*` and the working line go on as in any turn.
 A bot begins what is for the person with `[for you]` (`[note]`, from before, is for quiet work); the
 box takes the marks off every page, event and list, half written too, so a client never sees one.
@@ -1454,7 +1500,9 @@ and another ask names its own news. Other computers receive the same Activity fa
   until it's sent. With nothing running, that answers it. Otherwise the request stays open (`open`
   in `run/work/told.json`, whose `through` says up to which turn's end all was dealt with: only what
   came after it is news), and the first turn that ends with nothing left running, whoever began
-  it, sends the final report and answers it. What still ran can also end with no turn after it: the
+  it, sends the final report and answers it. A `run_in_background` command counts as running until the
+  turn its end wakes has begun, also across a restart of the box; not while the session's queue is
+  held, and at most 30 minutes. What still ran can also end with no turn after it: the
   final report then goes once the session had time to go on by itself. A report carries the last
   message of each turn since the one before, in order. While an open request's session says more
   with something still running, that waits for the final report; after 30 minutes with no turn it's
@@ -1465,10 +1513,13 @@ and another ask names its own news. Other computers receive the same Activity fa
   the starter hears `[Session paused]` with the reset time if known. The request stays open
   through retries. Continuing after the reset belongs to that request and its finish answers
   it once. A limit without automatic resume or another failure is told once and leaves the request
-  open: the next end with nothing left running finishes it. A stop answers it.
+  open: the next end with nothing left running finishes it. A stop answers it. A stop, a failure
+  and archiving also tell what the session said since its last report, as no turn may follow.
   Kuvo begins no turn for what ended that Claude Code already handed its model: one that
-  ended in a turn under way before Claude Code asked the model again (`status: requesting`). Once a request is answered, turns the session begins by itself (what it left
-  running ending, a timer), the user's own and other agents' messages never wake the starter; the
+  ended in a turn under way before Claude Code asked the model again (`status: requesting`). Once a request is answered, what the session says
+  in later turns is told of too, the same way, where it says something new: those it begins by itself
+  (what it left running ending, a timer) and those of other agents' messages. The user's own turns
+  aren't, nor what the session does by itself after one of them; the
   user's own turn isn't told of as it ends with something still running (it waits for the final
   report, or those 30 minutes), nor when it fails. A `send_message` from the session to its starter isn't
   delivered (the tool says why), and the session is told so in its own instructions
@@ -1482,6 +1533,8 @@ and another ask names its own news. Other computers receive the same Activity fa
   unless you placed it yourself. An ask is steered, so it's read at the next step.
 - **A starter on another computer** gets the same news as a note letter, kept in the outbox until
   its computer has it, and sent on where the starter has moved since.
+- **Late news.** A report that couldn't be sent is dropped a week after its session ended. One sent
+  over an hour after that says how long ago it was, in words fixed as it's first sent.
 - **Homes.** The box remembers where each departed conversation lives now, by the newest word: its
   own moves, peers' `moved`, a letter's `lives`. A conversation the box still has always beats a
   home.
@@ -2066,8 +2119,15 @@ What a client must know that the routes don't say.
   numbers already counted here; `pendingComputers` names the parts still awaited. `settling` says newer
   numbers of this computer's own are being counted, and `madeAt` when the ones given were, if that
   count was whole. `behindComputers` names others whose latest may be
-  missing: `away` (out of reach), `older` (its version doesn't send usage) or silent for an hour, with `at`, when all of theirs last came, where
-  known. `unpriced` and `partial` on totals and rows count calls with no known price, and calls whose
+  missing: `away` (out of reach), `cutOff` (this computer reaches none of them), `older` (its version doesn't send usage) or silent, with `at`, when all of theirs last came, where
+  known, and `computerNotes` says the same in words, a line each, for the page to show. Between two boxes with
+  `line.usage-on-demand` usage isn't sent unasked: looking at Insights (this route, `plan_limits` with what was used)
+  asks the others, every 15 seconds while it's looked at, and otherwise each is asked once a day.
+  `updatingComputers` (`id`, `name`, `at`) are those whose latest is on its way: ask again shortly,
+  and show the numbers as being updated. After 30 seconds without an answer they're in `behindComputers`. For 30 seconds after this computer starts,
+  connects or loses its connection nobody is said to be behind but for its version. `insights/overview`, `sessions` and `detail` have both too. A `pull`
+  for the accounts' hours too (`GET …/kuvo/usage`) has `usage`: `{digest, fallbackRevision}` of the
+  copy kept. Other boxes are sent each change, and heartbeats, as before. `unpriced` and `partial` on totals and rows count calls with no known price, and calls whose
   agent doesn't give all their tokens. Peers sync
   usage records (`insights` mail), and each computer prices them with its own catalog. A `pull` with
   `packed: true` may be answered by a page whose `packed` replaces `records`: the same list, zlib

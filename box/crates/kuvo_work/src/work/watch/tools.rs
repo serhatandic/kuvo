@@ -472,13 +472,17 @@ impl Work {
             Err(said) => return said,
         };
         let (id, title) = (data["id"].as_str().unwrap_or_default(), title_of(&data));
-        if let Err(refusal) = self.stop_work(engine, id, kuvo_engine::StoppedBy::Lead, Vec::new(), None).await {
-            let why = refusal_words(refusal).await;
-            return refused(format!("Couldn't stop \"{title}\": {why}"));
-        }
+        let untold = match self.stop_work(engine, id, kuvo_engine::StoppedBy::Lead, Vec::new(), None).await {
+            Ok((_, said)) => said,
+            Err(refusal) => {
+                let why = refusal_words(refusal).await;
+                return refused(format!("Couldn't stop \"{title}\": {why}"));
+            }
+        };
+        let with_untold = |line: String| said(super::lines::said_before(line, untold.as_deref()));
         self.work_changed(&data, Some((lead, "stopped")));
         if args.get("archive") != Some(&Value::Bool(true)) {
-            return said(format!("Stopped \"{title}\"."));
+            return with_untold(format!("Stopped \"{title}\"."));
         }
         let archived = engine
             .rewrite(id, |_| {
@@ -496,7 +500,7 @@ impl Work {
         {
             return refused(format!("Couldn't keep the wake-ups paused for \"{title}\": {error}"));
         }
-        said(format!("Stopped and archived \"{title}\"."))
+        with_untold(format!("Stopped and archived \"{title}\"."))
     }
 
     /// stop_command: stops only the stuck command (its process tree) in one of `lead`'s sessions,
@@ -602,7 +606,8 @@ impl Work {
                 "Say which ask (ask), by its id from the [Session asks] message or list_sessions.",
             ));
         }
-        if text("reason").is_empty() {
+        // (Given to the user, it's answered by them.)
+        if text("reason").is_empty() && text("decision") != "user" {
             return Err(refused(
                 "Say why, in a line (reason): the user sees it with your answer.",
             ));
@@ -639,7 +644,7 @@ impl Work {
             None => format!("\"{title}\" is in Ask First"),
         };
         Some(format!(
-            "You can't allow that: {state}, so the user answers every ask it makes, whatever mode you're in. The user sees the ask on \"{title}\" and answers it there. Tell them in a line why it's needed if it matters, and carry on with the rest. You can still deny it."
+            "You can't allow that: {state}, so the user answers every ask it makes, whatever mode you're in. The user has it now, and answers it on \"{title}\". Tell them in a line why it's needed if it matters, and carry on with the rest. You can still deny it."
         ))
     }
 
@@ -755,6 +760,11 @@ impl Work {
                 .to_owned()
         };
         let reason = text("reason");
+        if text("decision") == "user" {
+            let (Ask::Permission(asked) | Ask::Question(asked)) = &ask;
+            self.hand_on_asked(engine, &data, asked).await;
+            return said(format!("The user has it now: they see what \"{title}\" asks, and answer it there. Carry on with the rest."));
+        }
         let at = super::told::now();
         let (kept, answered) = match ask {
             Ask::Question(question) => {
@@ -787,7 +797,7 @@ impl Work {
             Ask::Permission(permission) => {
                 let decision = text("decision");
                 if decision != "allow" && decision != "deny" {
-                    return refused("Say allow or deny (decision).");
+                    return refused("Say allow, deny or user (decision).");
                 }
                 let resources: Vec<&str> = permission["resources"]
                     .as_array()
@@ -1033,11 +1043,8 @@ impl Work {
             let Some(going) = self.going(engine, id, (&working, &turns)).await else {
                 continue;
             };
-            if self
-                .stop_work(engine, id, going.stopped_by(), Vec::new(), None)
-                .await
-                .is_ok()
-            {
+            // (What it said isn't sent back: it would wake the bot that was just stopped.)
+            if self.stop_work(engine, id, going.stopped_by(), Vec::new(), None).await.is_ok() {
                 stopped += 1;
             }
         }

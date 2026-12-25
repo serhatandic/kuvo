@@ -1736,11 +1736,12 @@ async fn a_sleeping_sandbox_is_said_asleep_as_its_bots_say_it() {
         };
         assert_eq!(said().await, [None, None, None]);
         relay.abort();
-        a.clock.fetch_add(31 * 60_000, Ordering::SeqCst);
         let mut reader = a.peers.reader();
         while reader.view().relay_connected {
             reader.changed().await.unwrap();
         }
+        // (Only now: what Atlas sent before is read by then, or it would be heard from at this later time.)
+        a.clock.fetch_add(31 * 60_000, Ordering::SeqCst);
         // Offline, like any computer.
         assert_eq!(said().await, [(); 3].map(|()| Some("Reconnecting to Atlas…".to_owned())));
         let mut rental = json!({"id":"sb_1","plan":"pro","billing":"monthly","state":"ready","sleeping":true,

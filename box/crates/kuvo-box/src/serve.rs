@@ -134,7 +134,7 @@ pub async fn run(
     stamp("Opening the setup and link");
     kuvo_keeper::note_startup(home, generation, "Opening the setup and link");
     let prepared =
-        kuvo_setup::SetupRuntime::prepare_with_queue(home, name.clone(), kind == ComputerKind::Mac, relay, kuvo_work::queue::highest_number)
+        kuvo_setup::SetupRuntime::prepare(home, name.clone(), kind == ComputerKind::Mac, relay)
             .await?;
     #[cfg(target_os = "macos")]
     let authenticated_helper = prepared.has_mac_identity();
@@ -149,7 +149,7 @@ pub async fn run(
     let rental_identity = relay_config.as_ref().filter(|_| {
         (roster.main.is_some() && roster.main != roster.here) || home.join("run/rental-broker.json").is_file()
     }).map(|config| config.key);
-    let relay = relay_config.or(bootstrap.relay).map(Relay::start);
+    let relay = relay_config.map(Relay::start_resident).or_else(|| bootstrap.relay.map(Relay::start));
     prepared.record_build(VERSION)?;
     let (tools, browser_tools, tool_engine) =
         agents::tools::relay(home, engine.clone(), kind == ComputerKind::Mac).await?;
@@ -1266,10 +1266,10 @@ pub async fn run(
     plan_book.count_in(insights.clone());
     // The accepted roster is already available. Bind the saved Insights
     // projection before requests can arrive, not after the peer follower starts.
-    if let Err(error) = insights.peer_roster(usage_history_peers::scope(
-        &peers.reader().view(),
-        &setup.handle(),
-    )) {
+    if let Err(error) = insights.peer_roster_at_start(
+        usage_history_peers::scope(&peers.reader().view(), &setup.handle()),
+        kuvo_store::now_ms(),
+    ) {
         eprintln!("Couldn't keep usage roster: {error}");
     }
     stamp("insights roster");
@@ -1492,6 +1492,14 @@ pub async fn run(
         async move {
             let state = engine.state().await;
             let doing = kuvo_keeper::updater::doing(&home);
+            // (As its setup calls it now: it may have been renamed since it started.)
+            let called = updates.view().roster.name.clone();
+            if !called.is_empty() {
+                match &mut info {
+                    info::Status200::Mac(mac) => mac.name = called,
+                    info::Status200::Machine(machine) => machine.name = called,
+                }
+            }
             if looks_for_updates {
                 let (check, checked, problem) = crate::updates::last_look(&home, doing);
                 match &mut info {
@@ -1708,7 +1716,7 @@ pub async fn run(
     ));
     let (models_told, models) = tokio::sync::watch::channel(None);
     let models_source = tokio::spawn(models_told::follow(
-        home.to_owned(), bots.engine().clone(), sessions.clone(), agent_shutdown.clone(), models_told,
+        home.to_owned(), bots.engine().clone(), sessions.clone(), peers.reader(), agent_shutdown.clone(), models_told,
     ));
     let (asked, asks) = tokio::sync::watch::channel(read_asked(home).await);
     let asked_source = tokio::spawn(follow_asked(home.to_owned(), asked));

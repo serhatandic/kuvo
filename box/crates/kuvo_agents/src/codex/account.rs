@@ -383,6 +383,15 @@ impl Account {
     /// those, an app-server starts to list: from an empty picker no turn could start one. A client
     /// asks to look again (`refresh`) each time a picker opens, so that alone starts nothing.
     pub async fn models(&self, shared: &Arc<Shared>, refresh: bool) -> io::Result<Models> {
+        self.read_models(shared, refresh, true).await
+    }
+
+    /// As it last listed them, or as a server that runs anyway does: never started for it.
+    pub async fn known_models(&self, shared: &Arc<Shared>) -> io::Result<Models> {
+        self.read_models(shared, false, false).await
+    }
+
+    async fn read_models(&self, shared: &Arc<Shared>, refresh: bool, start: bool) -> io::Result<Models> {
         let identity = shared.program.server_sign_in().await;
         if !refresh
             && let Some(cached) = lock(&self.models).clone()
@@ -398,7 +407,8 @@ impl Account {
             return self.refresh_models(shared, &server).await;
         }
         let kept = self.kept(shared, &identity).await;
-        if kept.is_none()
+        if start
+            && kept.is_none()
             && shared.program.installed()
             && shared.program.account_info().await.is_some()
         {

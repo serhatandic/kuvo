@@ -1,10 +1,9 @@
 //! A pending agent item has two IDs. Keep the outcome on the sending computer
 //! before retiring the create. Later calls can already be on disk, still in
 //! flight, or made by another session with the ID it read while offline.
-use super::{Error, ObjectFormat, PathBuf, Store, Value, io, json, store};
+use super::{Error, Store, Value, io, store};
+use kuvo_store::work_queue::change::OUTCOME;
 use serde::{Deserialize, Serialize};
-
-const OUTCOME: ObjectFormat = ObjectFormat::additive("Work Queue pending item outcome");
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -13,21 +12,14 @@ pub(in crate::queue) enum Outcome {
     Refused(String),
 }
 
-fn path(store: &Store, id: &str) -> PathBuf {
-    store
-        .root
-        .join("pending-items")
-        .join(format!("{}.json", hex::encode(id)))
-}
-
 pub(in crate::queue) fn outcome(store: &Store, id: &str) -> Result<Option<Outcome>, Error> {
     if !store::item_id(id) {
         return Ok(None);
     }
-    let Some(record) = OUTCOME.read(&path(store, id))? else {
+    let Some(kept) = store.kept_change(OUTCOME, id)? else {
         return Ok(None);
     };
-    let result = serde_json::from_value(Value::Object(record.fields)).map_err(io::Error::other)?;
+    let result = serde_json::from_value(kept).map_err(io::Error::other)?;
     if matches!(&result, Outcome::Created(item) if !store::item_id(item)) {
         return Err(io::Error::other("Invalid Work Queue item outcome").into());
     }
@@ -57,18 +49,11 @@ pub(in crate::queue) fn record(store: &Store, id: &str, result: Outcome) -> Resu
     if !store::item_id(id) {
         return Err(io::Error::other("Invalid pending Work Queue item ID").into());
     }
-    let file = path(store, id);
-    if let Some(previous) = outcome(store, id)? {
-        if previous != result {
-            return Err(io::Error::other("Conflicting Work Queue item outcomes").into());
-        }
-        kuvo_store::files::sync_file_through(&file, &store.root)?;
-        return Ok(());
+    match outcome(store, id)? {
+        Some(previous) if previous != result => Err(io::Error::other("Conflicting Work Queue item outcomes").into()),
+        Some(_) => Ok(()),
+        None => store.put_change(OUTCOME, id, &result),
     }
-    let fields = serde_json::from_value(json!(result)).map_err(io::Error::other)?;
-    let bytes = serde_json::to_vec(&OUTCOME.encode(fields)).map_err(io::Error::other)?;
-    kuvo_store::files::write_atomic_through(&file, &bytes, &store.root)?;
-    Ok(())
 }
 
 /// Resolve only item references in the outgoing copy. Text and the original

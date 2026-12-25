@@ -3,8 +3,9 @@
 
 use std::{collections::{HashMap, VecDeque}, time::Duration};
 
+use futures_util::{SinkExt, StreamExt};
 use kuvo_peers::{
-    relay::{Event, Relay, RelayEvent},
+    relay::{Error, Event, Relay, RelayEvent},
     session::{self, ComputerKind, Message},
 };
 use kuvo_wire::{
@@ -15,7 +16,7 @@ use kuvo_wire::{
 };
 use serde_json::json;
 use tokio::net::TcpListener;
-use tokio_tungstenite::accept_async;
+use tokio_tungstenite::{accept_async, tungstenite::Message as Ws};
 
 #[path = "support/relay.rs"]
 mod support;
@@ -32,13 +33,15 @@ async fn held_send_survives_temporary_ownership_conflict() {
     use kuvo_wire::keys::encode;
     use std::sync::{Arc, Mutex};
 
-    struct Held(Mutex<Option<(ComputerKey, Request)>>);
+    #[derive(Default)]
+    struct Held(Mutex<Option<(ComputerKey, Request)>>, std::sync::atomic::AtomicUsize);
     impl Custody for Held {
         fn hold<'a>(&'a self, _: ComputerKey, _: &'a Request) -> CustodyFuture<'a, CustodyStatus> {
             Box::pin(async { CustodyStatus::Refused })
         }
-        fn take(&self) -> CustodyFuture<'_, Option<(ComputerKey, Request)>> {
-            Box::pin(async { self.0.lock().unwrap().clone() })
+        fn take(&self) -> CustodyFuture<'_, Result<Option<(ComputerKey, Request)>, kuvo_peers::ownership::Error>> {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Ok(self.0.lock().unwrap().clone()) })
         }
         fn ack<'a>(&'a self, peer: ComputerKey, operation: &'a str) -> CustodyFuture<'a, ()> {
             Box::pin(async move {
@@ -52,7 +55,7 @@ async fn held_send_survives_temporary_ownership_conflict() {
     let home = tempfile::tempdir().unwrap();
     let here = public(RUST_KEY);
     let peer = public(PEER_KEY);
-    let (relay, _test) = TestRelay::connect().await;
+    let (relay, mut wire, _) = TestRelay::welcome(|_| {}).await;
     let resident = ResidentPeers::start(home.path(), Roster {
         here: Some(here), main: Some(here), name: "Owner".into(),
         members: vec![Member { id: None, key: peer, address: Some(PEER_ADDRESS), name: "Peer".into(), kind: ComputerKind::Machine }],
@@ -62,7 +65,7 @@ async fn held_send_survives_temporary_ownership_conflict() {
     let request = Request { setup: setup.clone(), session: "ses_rented".into(),
         operation: encode(&[2; 32]), submitter: Submitter::Computer,
         action: Action::Submit { draft: json!({"id":"msg_held"}) } };
-    let custody = Arc::new(Held(Mutex::new(Some((peer, request.clone())))));
+    let custody = Arc::new(Held(Mutex::new(Some((peer, request.clone()))), Default::default()));
     let handle = Handle::new(resident.reader(), resident.relay_handle(), devices, move || SetupState {
         id: Some(setup.clone()), replacements: Default::default(), grants_current: true, grants_disabled: false,
     }).with_custody(Some(custody.clone()), true, |_, _| true);
@@ -75,6 +78,37 @@ async fn held_send_survives_temporary_ownership_conflict() {
     assert_eq!(again.request(), &request);
     handle.reply(&again, Reply { status: 200, body: json!({}) }).await.unwrap();
     assert!(custody.0.lock().unwrap().is_none());
+
+    // Nothing is held, and the other computer tells of what it leaves there: it's asked for as it's
+    // told, and hardly otherwise. (One on an earlier release never tells: asked as often as ever.)
+    let says = |mail: serde_json::Value| {
+        let sealed = Envelope(mail.as_object().unwrap().clone()).seal(&PEER_KEY, &here).unwrap();
+        frames::relay_send(&PEER_ADDRESS, &sealed)
+    };
+    let asked = || custody.1.swap(0, std::sync::atomic::Ordering::SeqCst);
+    let mut waiting = Box::pin(incoming.recv());
+    async fn minutes<T>(waiting: &mut (impl Future<Output = T> + Unpin), wire: &mut TestRelay) {
+        for _ in 0..24 {
+            // (The relay is there, so the connection stands.)
+            wire.send(vec![0]).await;
+            pass(5).await;
+            assert!(tokio::time::timeout(Duration::from_millis(20), &mut *waiting).await.is_err());
+        }
+    }
+    minutes(&mut waiting, &mut wire).await;
+    assert!(asked() >= 20, "an earlier release");
+    wire.send(says(json!({"at": 12, "agents": {"at": 12, "list": [], "features": ["line.custody-told"]}}))).await;
+    let mut reader = resident.reader();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !reader.view().advertises(&peer, "line.custody-told") { reader.changed().await.unwrap(); }
+    }).await.expect("what the other computer tells is heard");
+    minutes(&mut waiting, &mut wire).await;
+    let few = asked();
+    assert!((1..=4).contains(&few), "{few}");
+    *custody.0.lock().unwrap() = Some((peer, request.clone()));
+    wire.send(says(json!({"at": 12, "custodyHeld": true}))).await;
+    let told = tokio::time::timeout(Duration::from_secs(2), waiting).await.expect("asked for at once").unwrap();
+    assert_eq!(told.request(), &request);
 }
 
 #[tokio::test]
@@ -154,6 +188,7 @@ async fn only_authenticated_mail_from_the_roster_is_delivered() {
             from,
             key,
             envelope,
+            ..
         } = observed.as_ref()
         else {
             panic!("observer must receive the authenticated peer's mail first");
@@ -309,28 +344,112 @@ async fn the_relay_disappearing_is_reported_and_the_client_reconnects() {
     .unwrap();
 }
 
+/// Moves the clock without waiting in real time: only the loopback's own reads and writes take any.
+async fn pass(seconds: u64) {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(seconds)).await;
+    tokio::time::resume();
+}
+
 #[tokio::test]
-async fn a_quiet_computer_sends_activity_well_before_the_relays_idle_window() {
-    let (_relay, mut wire) = TestRelay::connect().await;
-    // The relay checks for activity every 30 seconds. Do not send WebSocket pings here:
-    // a delayed pong (for example while local input is paused) must not be the only
-    // thing keeping this socket alive. Advance the clock without waiting in real time.
-    let expected = frames::relay_send(&keys::address_of(&RUST_SECRET), &[]);
+async fn a_computer_the_relay_pings_only_answers() {
+    let (mut relay, mut wire) = TestRelay::connect().await;
+    pinged(&mut wire, 20).await;
+    assert!(relay.events.try_recv().is_err(), "it stays connected");
+}
+
+#[tokio::test]
+async fn a_computer_that_hears_nothing_checks_its_connection_and_leaves_a_dead_one() {
+    let (mut relay, mut wire) = TestRelay::connect().await;
+    // Pings that don't get through on the way: it asks for itself, well within the 100 seconds
+    // after which a proxy ends a quiet connection.
+    let check = frames::relay_send(&keys::address_of(&RUST_SECRET), &[]);
     for _ in 0..3 {
-        tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(12)).await;
-        tokio::time::resume();
-        // Only the loopback socket I/O uses real time; the heartbeat deadline has passed.
-        let echo = tokio::time::timeout(Duration::from_secs(3), wire.binary())
-            .await.expect("the quiet computer must send activity before the relay's 30-second check");
-        assert_eq!(echo, expected);
-        wire.send(echo).await;
+        pass(41).await;
+        let said = tokio::time::timeout(Duration::from_secs(3), wire.binary()).await.expect("it checks");
+        assert_eq!(said, check);
+        wire.send(said).await;
+        // (Heard, before the clock moves on.)
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Nothing comes back: over within 90 seconds of the last thing heard.
+    pass(41).await;
+    assert_eq!(tokio::time::timeout(Duration::from_secs(3), wire.binary()).await.unwrap(), check);
+    pass(47).await;
+    assert!(relay.events.try_recv().is_err(), "a slow answer has its time");
+    pass(3).await;
+    let over = tokio::time::timeout(Duration::from_secs(3), relay.events.recv()).await.expect("a dead connection is left");
+    assert!(matches!(over, Some(Event::Disconnected(Error::HeartbeatTimeout))), "{over:?}");
+}
+
+/// Nobody dials within ten minutes, with the clock moved on in steps a timer can't slip through.
+async fn stays_away(listener: &TcpListener) {
+    for _ in 0..20 {
+        pass(30).await;
+        let dialed = tokio::time::timeout(Duration::from_millis(30), listener.accept()).await;
+        assert!(dialed.is_err(), "a computer alone reached for the relay");
+    }
+}
+
+async fn dials(listener: &TcpListener) -> TestRelay {
+    tokio::time::timeout(Duration::from_secs(3), TestRelay::accept(listener, RUST_SECRET)).await.expect("it connects")
+}
+
+/// The relay pings, `times` 30 seconds apart, and gets only its answers.
+async fn pinged(wire: &mut TestRelay, times: u8) {
+    for time in 0..times {
+        pass(30).await;
+        wire.0.send(Ws::Ping(vec![time].into())).await.unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(3), wire.0.next()).await.unwrap();
+        assert!(matches!(&answer, Some(Ok(Ws::Pong(told))) if told[..] == [time]), "said by itself: {answer:?}");
     }
 }
 
 #[tokio::test]
+async fn a_computer_alone_sends_nothing_and_connects_once_there_is_somebody() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut alone = config(format!("ws://{}", listener.local_addr().unwrap()));
+    let peers = std::mem::take(&mut alone.peers);
+    let grants = std::mem::take(&mut alone.grants);
+    let mut relay = Relay::start_resident(alone);
+    stays_away(&listener).await;
+    assert!(relay.events.try_recv().is_err(), "nothing was lost");
+
+    // A code is given out: whoever uses it writes here.
+    relay.handle().stay(true, vec![]);
+    let mut wire = dials(&listener).await;
+    assert!(matches!(relay.events.recv().await, Some(Event::Connected(_))));
+    // It joined, and the code is over.
+    relay.sender.trust(HashMap::new(), peers).await.unwrap();
+    relay.handle().stay(false, vec![]);
+    pinged(&mut wire, 10).await;
+
+    // Removed again, and it has heard: a little later the connection goes, and nothing follows.
+    relay.handle().stay(true, vec![PEER_ADDRESS]);
+    relay.sender.trust(HashMap::new(), vec![]).await.unwrap();
+    let mut back = relay.handle().subscribe().unwrap();
+    wire.send([&[2][..], &PEER_ADDRESS, b"anything"].concat()).await;
+    let heard = tokio::time::timeout(Duration::from_secs(3), back.recv()).await.unwrap().unwrap();
+    assert!(matches!(&*heard, RelayEvent::Back(from) if *from == PEER_ADDRESS), "{heard:?}");
+    relay.handle().stay(false, vec![]);
+    // (Heard, before the clock moves on.)
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    pinged(&mut wire, 3).await;
+    assert!(relay.events.try_recv().is_err(), "the last word can still come again");
+    pass(35).await;
+    let over = tokio::time::timeout(Duration::from_secs(3), relay.events.recv()).await.unwrap();
+    assert!(matches!(over, Some(Event::Disconnected(Error::Alone))), "{over:?}");
+    drop(wire);
+    stays_away(&listener).await;
+
+    // An older paired computer has access: that is somebody.
+    relay.sender.trust(grants, vec![]).await.unwrap();
+    dials(&listener).await;
+}
+
+#[tokio::test]
 async fn a_full_relay_event_queue_pauses_input_without_stopping_the_connection() {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(200), async {
         let (mut relay, mut wire) = TestRelay::connect().await;
         let mut observed = relay.handle().subscribe().unwrap();
         // Leave the durable consumer parked while the relay fills its 128 slots.
@@ -343,6 +462,13 @@ async fn a_full_relay_event_queue_pauses_input_without_stopping_the_connection()
             let event = observed.recv().await.expect("relay stopped under backpressure");
             assert!(matches!(&*event, RelayEvent::Mail { envelope, .. }
                 if envelope.0["pressureSequence"] == sequence));
+        }
+
+        // What it sends isn't read meanwhile, its pings too: it still hears from this computer in time.
+        for _ in 0..3 {
+            pass(41).await;
+            let said = tokio::time::timeout(Duration::from_secs(1), wire.binary()).await.expect("the relay would take it to be gone");
+            assert_eq!(said, frames::relay_send(&keys::address_of(&RUST_SECRET), &[]));
         }
 
         // The durable consumer can be awaiting a trust or mail command while
@@ -374,6 +500,29 @@ async fn a_full_relay_event_queue_pauses_input_without_stopping_the_connection()
         let (kind, number, _) = wire.frame().await;
         assert_eq!((kind, number), (Kind::Handshake1, opened.number));
     }).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_file_goes_as_bytes_only_to_a_computer_that_reads_them() {
+    let other = Host { key: public([23; 32]), address: [7; 16] };
+    let (mut relay, mut wire) = TestRelay::connect_with(|config| config.peers.push(other.clone())).await;
+    let peer = Host { key: public(PEER_KEY), address: PEER_ADDRESS };
+    relay.handle().takes_bytes(peer.key, true);
+    let file: Vec<u8> = (0..30_000u32).map(|n| (n.wrapping_mul(n) >> 5) as u8).collect();
+    let mail = Envelope(json!({"at": 5, "move": {"op": "part", "i": 0, "d": keys::encode(&file)}}).as_object().unwrap().clone());
+    for (to, key, bytes) in [(peer, PEER_KEY, 30_000..30_400), (other, [23; 32], 40_000..40_400)] {
+        relay.sender.mail(to, mail.clone()).await.unwrap();
+        let sent = wire.binary().await;
+        let (kind, _, body) = frames::read_frame(&sent[17..]).unwrap();
+        assert_eq!(kind, Kind::Mail);
+        assert!(bytes.contains(&body.len()), "{}", body.len());
+        assert_eq!(Envelope::open(body, &key, &public(RUST_KEY)).unwrap(), mail);
+    }
+    // Gone, it may come back as an earlier version.
+    wire.send([&[7][..], &PEER_ADDRESS, &[1]].concat()).await;
+    while !matches!(relay.events.recv().await, Some(Event::Gone { .. })) {}
+    relay.sender.mail(Host { key: public(PEER_KEY), address: PEER_ADDRESS }, mail.clone()).await.unwrap();
+    assert!((40_000..40_400).contains(&frames::read_frame(&wire.binary().await[17..]).unwrap().2.len()));
 }
 
 #[tokio::test]
@@ -2776,7 +2925,7 @@ async fn away_computers_skip_list_retries_and_exchange_edits_on_return() {
         loop {
             let (_, _, body) = wire.frame().await;
             let mail = Envelope::open(&body, &PEER_KEY, &public(RUST_KEY)).unwrap();
-            if mail.0.contains_key("agents") && mail.0.contains_key("ask") { return copies; }
+            if mail.0.contains_key("ask") { return copies; }
             if mail.0.contains_key("setupLists") || mail.0.contains_key("setupListsDelta") {
                 copies += 1;
             }
@@ -2794,8 +2943,8 @@ async fn away_computers_skip_list_retries_and_exchange_edits_on_return() {
             wire.send(deliver(json!({"agents":other,"ask":"agents","at":1000000}))).await;
             wire.mailed("agents").await;
             resident.local(edit(old)).await;
-            wire.mailed("setupLists").await;
-            // The relay couldn't deliver this copy. Its acknowledgement will never arrive.
+            wire.mailed("setupListsCheck").await;
+            // The relay couldn't deliver this. Its answer will never arrive.
             wire.send([&[3][..], &PEER_ADDRESS].concat()).await;
             while !reader.view().away(&public(PEER_KEY)) { reader.changed().await.unwrap(); }
         }

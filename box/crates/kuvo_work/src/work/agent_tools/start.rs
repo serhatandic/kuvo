@@ -490,7 +490,6 @@ impl Work {
         {
             return refused(older);
         }
-        let data = &caller.data;
         let given = |field: &str| args.get(field).filter(|value| !value.is_null());
         // (One that would leave them out: the session would start without them.)
         if given("skills").is_some()

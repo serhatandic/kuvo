@@ -29,6 +29,8 @@ use tokio::{
 mod peer_relay;
 use peer_relay::{Destinations, host, public, relay, relay_socket, relay_url, run_relay, run_relay_with, stand_in};
 
+#[path = "support/queue.rs"]
+mod queue;
 mod support;
 
 const SESSION: &str = "ses_peers";
@@ -777,11 +779,10 @@ async fn an_open_work_queue_list_by_owner_follows_a_conversation_told_after_its_
         let listener = relay_socket().await;
         let url = relay_url(&listener);
         fixture(home.path(), &url, 1, Some(2));
-        write(home.path(), "run/work-queue/model.json", json!({"formatVersion":1,"model":2}));
-        write(home.path(), "run/work-queue/queues/usr_you.json", json!({"formatVersion":1,"owner":"usr_you","items":[{
+        queue::put_items(home.path(), queue::OWN, "usr_you", &json!([{
             "id":"wqi_abcdefghijklmnopqrst","title":"Worked on far away","status":"todo",
             "sessions":[{"session":"ses_far","title":"Far"}],
-        }]}));
+        }]));
         let _relay = run_relay(listener);
         let (_child, record) = start(home.path()).await;
         let peer = connecting_client(&url, 2, vec![host(1)]).await;
@@ -1937,8 +1938,7 @@ fn busy_computer(home: &Path, conversations: usize, items: usize) {
             "events": (0..20).map(|k| json!({"at": at + k, "by": by, "kind": "status", "from": "todo", "to": "doing"})).collect::<Vec<_>>(),
         })
     }).collect::<Vec<_>>();
-    write(home, &format!("run/work-queue/queues/{owner}.json"), json!({"owner": owner, "items": rows, "formatVersion": 1}));
-    write(home, "run/work-queue/model.json", json!({"model": 2, "at": 1_795_000_000_000u64}));
+    queue::put_items(home, queue::OWN, owner, &json!(rows));
 }
 
 /// Wait up to two minutes for consecutive seconds below a tenth of a CPU second each.
@@ -5180,8 +5180,7 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
         }
         items.push(row);
     }
-    write(&home, "run/work-queue/model.json", json!({"model":2,"at":1}));
-    write(&home, "run/work-queue/queues/usr_you.json", json!({"owner":owner,"items":items,"formatVersion":1}));
+    queue::put_items(&home, queue::OWN, owner, &json!(items));
     let (_process, record) = start(&home).await;
     // The listener can answer before the queue has loaded its linked items.
     let first = "wqi_00000000000000000000";
@@ -5398,20 +5397,17 @@ async fn linked_work_on_a_member_changes_the_main_queue() {
         }));
         let id = "wqi_00000000000000000001";
         let stamp = json!({"at":1,"by":{"user":true}});
-        write(&main, "run/work-queue/model.json", json!({"model":2,"at":1}));
-        write(&main, "run/work-queue/queues/usr_you.json", json!({"owner":"usr_you","formatVersion":1,"items":[{
+        queue::put_items(&main, queue::OWN, "usr_you", &json!([{
             "id":id,"title":"Member's linked item","number":1,"status":"todo","order":0,
             "sessions":[{"session":session,"since":1,"onIt":true,"computer":encode(&public(2))}],
             "created":stamp,"updated":stamp,"events":[],"notes":[]
-        }]}));
+        }]));
         let (_a, a) = start(&main).await;
         let (_b, b) = start(&member).await;
         let item = format!("kuvo/work-queue/items/{id}");
         let route = format!("kuvo/agents/api/session/{session}");
-        let copy = member.join("run/work-queue/copy/queues/usr_you.json");
-        assert!(!member.join("run/work-queue/queues/usr_you.json").is_file());
         loop {
-            if copy.is_file() {
+            if queue::item(&member, queue::COPY, id).is_some() {
                 let (_, computers) = request(&b, "GET", "kuvo/computers", None, true).await;
                 if computers["computers"].as_array().is_some_and(|rows| rows.iter().any(|row|
                     row["key"] == encode(&public(1)) && row["features"].as_array().is_some_and(|features| features.contains(&json!("work-queue.lifecycle"))))) {
@@ -5442,7 +5438,7 @@ async fn linked_work_on_a_member_changes_the_main_queue() {
             }
             tokio::task::yield_now().await;
         }
-        assert!(!member.join("run/work-queue/queues/usr_you.json").is_file());
+        assert!(queue::item(&member, queue::OWN, id).is_none());
 
         // The main's Owner filter finds the item by the coding agent the member's session runs on,
         // idle, at work on another turn, and idle again.
@@ -5478,16 +5474,17 @@ async fn linked_work_on_a_member_changes_the_main_queue() {
     }).await.expect("linked work on a member reached its main computer");
 }
 
-/// Call after the member shows the expected edit. Reads can already show it from
-/// the journal, which is removed only after the item files and position are saved.
-async fn committed_copy_mark(member: &Path) -> Value {
-    let transition = member.join("run/work-queue/copy-transition.json");
-    until_file(transition.clone(), async || !transition.try_exists().unwrap()).await;
-    read(member, "run/work-queue/copy/state.json")
+/// How far a member's copy goes.
+fn copy_mark(member: &Path) -> Value {
+    queue::state(member, queue::state::COPY)
 }
 
-// The first local add creates an owner and an item under a journal. Deliver
-// a member's old queue during that edit, once, without a sender retry.
+fn main_mark(main: &Path) -> Value {
+    queue::state(main, queue::state::MAIN)
+}
+
+// Deliver a member's old queue while the main's first add waits for its turn to be saved, once,
+// without a sender retry.
 #[tokio::test]
 async fn an_older_queue_arriving_during_the_mains_first_write_is_kept() {
     time::timeout(Duration::from_secs(45), async {
@@ -5502,28 +5499,28 @@ async fn an_older_queue_arriving_during_the_mains_first_write_is_kept() {
         let (_process, app) = start(main).await;
         while !matches!(member.events.recv().await.unwrap(), Event::Mail { .. }) {}
         get_after_loading(&app, "kuvo/work-queue?owner=all", true, "The Work Queue is still starting.").await;
-        while !main.join("run/work-queue/main.json").exists() {
+        while main_mark(main)["ready"] != true {
             tokio::task::yield_now().await;
         }
-        let lock = kuvo_store::locks::OwnedLock::acquire(
-            &main.join("run/work-queue/.lock"), Duration::from_secs(3)).unwrap();
-        let local = "wqi_aaaaaaaaaaaaaaaaaaaa";
+        let held = queue::hold(main);
         let old = "wqi_bbbbbbbbbbbbbbbbbbbb";
         let stamp = json!({"at":1,"by":{"user":true}});
         let row = |id: &str| json!({"id":id,"owner":"usr_you","title":id,"order":1,
             "status":"todo","created":stamp,"updated":stamp});
-        let mut first = row(local);
-        first["number"] = 1.into();
-        write(main, "run/work-queue/copy-transition.json",
-            json!({"kind":"OwnChanges","changes":{"usr_you":[first]}}));
+        let added = tokio::spawn({
+            let app = app.clone();
+            async move {
+                loop {
+                    let answer = request(&app, "POST", "kuvo/work-queue/items", Some(json!({"operation":"first","title":"Added here"})), true).await;
+                    if answer.0 != 503 { break answer; }
+                }
+            }
+        });
         let move_id = "wqv_01234567890123456789";
-        // The exchange answers copyState in order, even when recovering.
-        // Its answer proves it handled the preceding page while locked.
-        for message in [
-            json!({"copyMove":{"setup":setup,"move":move_id,"page":0,"of":1,
-                "rows":[{"owner":"usr_you","item":row(old)}],"files":[]}}),
-            json!({"copyState":{"setup":setup,"term":73}}),
-        ] {
+        // The exchange answers copyState in order: its answer proves it heard the page before it.
+        let moving = json!({"copyMove":{"setup":setup,"move":move_id,"page":0,"of":1,
+            "rows":[{"owner":"usr_you","item":row(old)}],"files":[]}});
+        for message in [moving.clone(), json!({"copyState":{"setup":setup,"term":73}})] {
             for frame in kuvo_peers::work_queue_mails(message, system_clock()).unwrap() {
                 member.sender.mail(host(1), frame).await.unwrap();
             }
@@ -5536,7 +5533,11 @@ async fn an_older_queue_arriving_during_the_mains_first_write_is_kept() {
                 if queue["copyHas"]["term"] == 73 { break; }
             }
         }
-        drop(lock);
+        drop(held);
+        // (A member sends its queue again until it's taken.)
+        for frame in kuvo_peers::work_queue_mails(moving, system_clock()).unwrap() {
+            member.sender.mail(host(1), frame).await.unwrap();
+        }
         loop {
             if let Event::Mail { envelope, .. } = member.events.recv().await.unwrap()
                 && envelope.0.get("workQueue").is_some_and(|q| q["copyMoved"]["move"] == move_id)
@@ -5544,7 +5545,9 @@ async fn an_older_queue_arriving_during_the_mains_first_write_is_kept() {
                 break;
             }
         }
-        for id in [old, local] {
+        let (code, added) = added.await.unwrap();
+        assert_eq!(code, 200, "{added}");
+        for id in [old, added["item"]["id"].as_str().unwrap()] {
             let (code, reply) = request(&app, "GET", &format!("kuvo/work-queue/items/{id}"), None, true).await;
             assert_eq!(code, 200, "{reply}");
             assert_eq!(reply["item"]["id"], id);
@@ -5552,10 +5555,10 @@ async fn an_older_queue_arriving_during_the_mains_first_write_is_kept() {
     }).await.expect("the main kept both the local write and the member's move");
 }
 
-// A real main and member, with a loopback relay. Hold the queue writer lock
-// across a restart to model a durable copy commit whose recovery is still busy.
+// A real main and member, with a loopback relay. The main started again and is reachable, and can't
+// save a change yet.
 #[tokio::test]
-async fn a_member_keeps_writes_while_its_reachable_main_recovers_after_restart() {
+async fn a_member_keeps_writes_its_reachable_main_cant_save_yet() {
     time::timeout(Duration::from_secs(90), async {
         let scratch = tempfile::tempdir().unwrap();
         let main = scratch.path().join("main");
@@ -5569,21 +5572,19 @@ async fn a_member_keeps_writes_while_its_reachable_main_recovers_after_restart()
         let stamp = json!({"at":1,"by":{"user":true}});
         let row = json!({"id":id,"title":"Before restart","number":1,"status":"todo",
             "order":0,"created":stamp,"updated":stamp,"events":[],"notes":[]});
-        write(&main, "run/work-queue/model.json", json!({"model":2,"at":1}));
-        write(&main, "run/work-queue/queues/usr_you.json", json!({"owner":"usr_you","formatVersion":1,"items":[row]}));
+        queue::put_items(&main, queue::OWN, "usr_you", &json!([row]));
         let other_id = "wqi_00000000000000000002";
-        write(&main, "run/work-queue/queues/ses_other.json", json!({"owner":"ses_other","formatVersion":1,"items":[{
+        queue::put_items(&main, queue::OWN, "ses_other", &json!([{
             "id":other_id,"title":"Unchanged other queue","number":2,"status":"todo",
             "order":0,"created":stamp,"updated":stamp,"events":[],"notes":[]
-        }]}));
+        }]));
         let (mut a_process, a) = start(&main).await;
-        let (mut b_process, b) = start(&member).await;
+        let (_b_process, b) = start(&member).await;
         let item = format!("kuvo/work-queue/items/{id}");
         let other_item = format!("kuvo/work-queue/items/{other_id}");
         loop {
             let (code, shown) = request(&b, "GET", &item, None, true).await;
-            if code == 200 && shown["item"]["title"] == "Before restart"
-                && member.join("run/work-queue/copy/state.json").is_file() { break; }
+            if code == 200 && shown["item"]["title"] == "Before restart" { break; }
             tokio::task::yield_now().await;
         }
         // The first real edit builds mention indexes and normalizes old fixture rows.
@@ -5597,18 +5598,10 @@ async fn a_member_keeps_writes_while_its_reachable_main_recovers_after_restart()
             if code == 200 && shown["item"]["title"] == "Settled other queue" { break; }
             tokio::task::yield_now().await;
         }
-        let before = committed_copy_mark(&member).await["seq"].as_u64().unwrap();
-        let owner_file = format!("run/work-queue/queues/usr_you~{}.json", hex_of(id.as_bytes()));
-        let row = read(&main, &owner_file)["items"][0].clone();
-        let other_copy = member.join(format!("run/work-queue/copy/queues/ses_other~{}.json", hex_of(other_id.as_bytes())));
-        let unchanged = kuvo_store::files::file_stamp(&other_copy).unwrap().expect("another owner's copy");
+        let before = copy_mark(&member)["seq"].as_u64().unwrap();
         a_process.kill().await.unwrap();
-        let lock = kuvo_store::locks::OwnedLock::acquire(
-            &main.join("run/work-queue/.lock"), Duration::from_secs(3)).unwrap();
-        write(&main, "run/work-queue/copy-transition.json",
-            json!({"kind":"OwnChanges","changes":{"usr_you":[row]}}));
         let restarted_at = system_clock();
-        let (mut a_process, a) = start(&main).await;
+        let (_a_process, a) = start(&main).await;
         let main_key = encode(&public(1));
         loop {
             let (_, state) = request(&b, "GET", "kuvo/computers", None, true).await;
@@ -5617,11 +5610,8 @@ async fn a_member_keeps_writes_while_its_reachable_main_recovers_after_restart()
                 rows.iter().any(|row| row["key"] == main_key && row["reach"] == "connected")) { break; }
             tokio::task::yield_now().await;
         }
-        // While recovery cannot commit, a read shows the queue as its pending copy
-        // makes it: the whole item, never a partial queue or a refusal.
-        let shown = get_after_loading(&a, &item, true,
-            "The Work Queue is still starting.").await;
-        assert_eq!((&shown["item"]["title"], &shown["item"]["status"]), (&json!("Before restart"), &json!("todo")), "{shown}");
+        get_after_loading(&a, &item, true, "The Work Queue is still starting.").await;
+        let held = queue::hold(&main);
         // The main answers a request it cannot yet take, not an away computer.
         // A relation edit cannot be staged as an offline draft.
         let (code, refused) = request(&b, "PATCH", &item,
@@ -5633,7 +5623,7 @@ async fn a_member_keeps_writes_while_its_reachable_main_recovers_after_restart()
             Some(json!({"status":"in-progress"})), true).await;
         assert_eq!(code, 200, "{waiting}");
         assert_eq!(waiting["item"]["waitingFor"], "Computer 1");
-        drop(lock);
+        drop(held);
         loop {
             let (code, shown) = request(&a, "GET", &item, None, true).await;
             if code == 200 && shown["item"]["status"] == "in-progress" { break; }
@@ -5645,68 +5635,20 @@ async fn a_member_keeps_writes_while_its_reachable_main_recovers_after_restart()
                 && shown["item"]["waitingFor"].is_null() { break; }
             tokio::task::yield_now().await;
         }
-        assert!(!main.join("run/work-queue/copy-transition.json").exists());
-        assert_eq!(read(&main, "run/work-queue/main.json")["seq"], before + 1,
-            "a restart does not count an unchanged whole queue as another change");
+        assert_eq!(main_mark(&main)["seq"], before + 1, "a restart counts nothing by itself");
         // The copy can already show the accepted edit without waitingFor
         // while the main's reply is still on its way. Wait for removal too.
-        let outbox = member.join("run/work-queue/to-main");
-        let mut writes = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
-        writes.set_targets(Vec::new(), vec![(outbox.clone(), false)]);
-        while fs::read_dir(&outbox).unwrap().next().is_some() {
-            writes.changed().await;
+        while kuvo_store::work_queue::read(&member, |tables| tables.changes(kuvo_store::work_queue::change::TO_MAIN)).unwrap().is_some_and(|kept| !kept.is_empty()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert_eq!(kuvo_store::files::file_stamp(&other_copy).unwrap(), Some(unchanged.clone()),
-            "the unrelated queue file was not copied again");
         let (_, completed) = request(&a, "GET", &item, None, true).await;
         assert_eq!(completed["item"]["events"].as_array().unwrap().iter()
             .filter(|event| event["kind"] == "moved" && event["to"] == "in-progress").count(), 1);
-
-        // An owner write may have reached disk without its next sequence
-        // having been counted. Restart publishes that change, not a new
-        // whole snapshot with a guessed position.
-        a_process.kill().await.unwrap();
-        let mut owner = read(&main, &owner_file);
-        owner["items"][0]["title"] = "Uncounted write".into();
-        owner["items"][0]["updated"]["at"] = system_clock().into();
-        write(&main, &owner_file, owner);
-        let (_a_process, a) = start(&main).await;
-        loop {
-            let (code, shown) = request(&b, "GET", &item, None, true).await;
-            if code == 200 && shown["item"]["title"] == "Uncounted write" { break; }
-            tokio::task::yield_now().await;
-        }
-        assert_eq!(read(&main, "run/work-queue/main.json")["seq"], before + 2);
-        assert_eq!(committed_copy_mark(&member).await["seq"], before + 2);
-        assert_eq!(kuvo_store::files::file_stamp(&other_copy).unwrap(), Some(unchanged));
-
-        // An interrupted copy on the member is replayed on startup before
-        // its next write uses the copy. It must not remain behind a fence.
-        b_process.kill().await.unwrap();
-        let mark = read(&member, "run/work-queue/copy/state.json");
-        let copied = read(&member, &format!("run/work-queue/copy/queues/usr_you~{}.json", hex_of(id.as_bytes())))["items"].clone();
-        write(&member, "run/work-queue/copy-transition.json",
-            json!({"kind":"Copy","mark":mark,"changes":{"usr_you":copied},"gone":[]}));
-        let (_b_process, b) = start(&member).await;
-        loop {
-            let (code, shown) = request(&b, "GET", &item, None, true).await;
-            if code == 200 && shown["item"]["status"] == "in-progress" { break; }
-            tokio::task::yield_now().await;
-        }
-        assert_eq!(committed_copy_mark(&member).await, mark);
-        let (code, shown) = request(&b, "PATCH", &item,
-            Some(json!({"status":"in-review"})), true).await;
-        assert_eq!(code, 200, "{shown}");
-        loop {
-            let (code, shown) = request(&a, "GET", &item, None, true).await;
-            if code == 200 && shown["item"]["status"] == "in-review" { break; }
-            tokio::task::yield_now().await;
-        }
     }).await.expect("the held write reached the restarted main and its member");
 }
 
-// A main that takes the Work Queue over again in the same term (its own count gone for a moment,
-// as a step down removes it, or unread) counts on from the furthest anyone holds, not from 0: its
+// A main that takes the Work Queue over again in the same term (its own count gone, as a step down
+// removes it) counts on from the furthest anyone holds, not from 0: its
 // member, further on than 0, takes its next changes. (Before, the member took nothing until the
 // main had counted past where it was, and said it held each change meanwhile.)
 #[tokio::test]
@@ -5722,11 +5664,10 @@ async fn a_main_taking_the_queue_over_again_in_its_term_counts_on_and_its_member
         fixture(&member, &url, 2, Some(1));
         let id = "wqi_00000000000000000001";
         let stamp = json!({"at":1,"by":{"user":true}});
-        write(&main, "run/work-queue/model.json", json!({"model":2,"at":1}));
-        write(&main, "run/work-queue/queues/usr_you.json", json!({"owner":"usr_you","formatVersion":1,"items":[{
+        queue::put_items(&main, queue::OWN, "usr_you", &json!([{
             "id":id,"title":"First","number":1,"status":"todo",
-            "order":0,"created":stamp,"updated":stamp,"events":[],"notes":[]}]}));
-        let (_a_process, a) = start(&main).await;
+            "order":0,"created":stamp,"updated":stamp,"events":[],"notes":[]}]));
+        let (mut a_process, a) = start(&main).await;
         let (_b_process, b) = start(&member).await;
         let item = format!("kuvo/work-queue/items/{id}");
         let shown_on = |at: Value, title: &'static str| {
@@ -5746,27 +5687,18 @@ async fn a_main_taking_the_queue_over_again_in_its_term_counts_on_and_its_member
             assert_eq!(code, 200, "{edited}");
             shown_on(b.clone(), title).await;
         }
-        let counted = read(&main, "run/work-queue/main.json");
-        let held = committed_copy_mark(&member).await;
+        let counted = main_mark(&main);
+        let held = copy_mark(&member);
         assert_eq!((&held["term"], &held["seq"]), (&counted["term"], &counted["seq"]));
         let before = counted["seq"].as_u64().unwrap();
         assert!(before >= 3, "{counted}");
-        // Its own count gone, in the same term: it takes the queue over again. (Its queue's files
-        // changing wakes its next round.)
-        fs::remove_file(main.join("run/work-queue/main.json")).unwrap();
-        let owner = fs::read_dir(main.join("run/work-queue/queues")).unwrap()
-            .map(|entry| entry.unwrap().path())
-            .find(|path| path.extension().is_some_and(|extension| extension == "json"))
-            .expect("an owner file");
-        fs::write(&owner, fs::read(&owner).unwrap()).unwrap();
-        let mut taken = None;
-        while taken.is_none() {
-            taken = fs::read(main.join("run/work-queue/main.json")).ok()
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                .filter(|mark| mark["ready"] == true);
+        a_process.kill().await.unwrap();
+        kuvo_store::work_queue::Database::of(&main).write(|tables| tables.remove_state(queue::state::MAIN)).unwrap();
+        let (_a_process, a) = start(&main).await;
+        while main_mark(&main)["ready"] != true {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let taken = taken.unwrap();
+        let taken = main_mark(&main);
         assert_eq!(taken["term"], counted["term"]);
         assert!(taken["seq"].as_u64().unwrap() >= before, "it counted from {taken} with its member at {held}");
         // The member goes on: the main's next change reaches it.
@@ -5783,77 +5715,15 @@ async fn a_main_taking_the_queue_over_again_in_its_term_counts_on_and_its_member
     }).await.expect("the member followed a main that took the queue over again in its term");
 }
 
-// A main whose count an earlier release kept (one that counted from 0 again in its term) may have
-// members at its very position with other rows: they took a change on top of a copy that missed the
-// ones before. Its first count on this release sends every member the whole queue, once.
-#[tokio::test]
-async fn a_main_counting_on_from_an_earlier_release_sends_its_members_the_whole_queue_once() {
-    time::timeout(Duration::from_secs(120), async {
-        let scratch = tempfile::tempdir().unwrap();
-        let main = scratch.path().join("main");
-        let member = scratch.path().join("member");
-        let listener = relay_socket().await;
-        let url = relay_url(&listener);
-        let _relay = run_leased(listener, Destinations::default());
-        fixture(&main, &url, 1, Some(2));
-        fixture(&member, &url, 2, Some(1));
-        let id = "wqi_00000000000000000001";
-        let stamp = json!({"at":1,"by":{"user":true}});
-        write(&main, "run/work-queue/model.json", json!({"model":2,"at":1}));
-        write(&main, "run/work-queue/queues/usr_you.json", json!({"owner":"usr_you","formatVersion":1,"items":[{
-            "id":id,"title":"First","number":1,"status":"todo",
-            "order":0,"created":stamp,"updated":stamp,"events":[],"notes":[]}]}));
-        let (mut a_process, a) = start(&main).await;
-        let (mut b_process, b) = start(&member).await;
-        let item = format!("kuvo/work-queue/items/{id}");
-        let shown_on = |at: Value, title: &'static str| {
-            let item = item.clone();
-            async move {
-                loop {
-                    let (code, shown) = request(&at, "GET", &item, None, true).await;
-                    if code == 200 && shown["item"]["title"] == title { break; }
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-            }
-        };
-        let (code, edited) = request(&a, "PATCH", &item, Some(json!({"title":"On the main"})), true).await;
-        assert_eq!(code, 200, "{edited}");
-        shown_on(b.clone(), "On the main").await;
-        let before = read(&main, "run/work-queue/main.json")["seq"].as_u64().unwrap();
-        assert_eq!(committed_copy_mark(&member).await["seq"], before);
-        a_process.kill().await.unwrap();
-        b_process.kill().await.unwrap();
-        // The member holds the main's position with a row the main doesn't have, and the main's
-        // count is as the earlier release kept it.
-        let copied = format!("run/work-queue/copy/queues/usr_you~{}.json", hex_of(id.as_bytes()));
-        let mut row = read(&member, &copied);
-        row["items"][0]["title"] = "Missed changes".into();
-        write(&member, &copied, row);
-        let mut counted = read(&main, "run/work-queue/main-counted.json");
-        counted.as_object_mut().unwrap().remove("counts_on");
-        write(&main, "run/work-queue/main-counted.json", counted);
-        let (_b_process, b) = start(&member).await;
-        shown_on(b.clone(), "Missed changes").await;
-        let (_a_process, _a) = start(&main).await;
-        shown_on(b.clone(), "On the main").await;
-        assert_eq!(read(&main, "run/work-queue/main.json")["seq"], before + 1);
-        assert_eq!(read(&main, "run/work-queue/main-counted.json")["counts_on"], true);
-    }).await.expect("the member took the whole queue from a main counting on from an earlier release");
-}
-
 /// How a main starts again with its member at the very position it counts, or counts next.
 #[derive(Clone, Copy, PartialEq)]
 enum Restarted {
-    /// Its count is as a release before `counts_on` kept it: its first count renews the whole copy,
-    /// at the member's position.
-    JustUpdated,
-    /// It goes on from its count with a change it hadn't counted as it stopped: the next count is the
-    /// member's position.
-    Uncounted,
-    /// Its count is as a release with `counts_on` but no known computers kept it, at the member's
-    /// position already.
-    FromCountingOn,
-    /// Just updated, it renewed the whole copy with the member away, then started again.
+    /// It knows no computer that follows its count: that renews every copy once, at the member's
+    /// position.
+    NoneKnown,
+    /// The same, with the member at the position its saved count is at.
+    AtItsCount,
+    /// It renewed the whole copy with the member away, then started again.
     Twice,
 }
 
@@ -5872,10 +5742,9 @@ async fn a_member_left_at_a_restarted_mains_count_follows_it(restarted: Restarte
         fixture(&member, &url, 2, Some(1));
         let id = "wqi_00000000000000000001";
         let stamp = json!({"at":1,"by":{"user":true}});
-        write(&main, "run/work-queue/model.json", json!({"model":2,"at":1}));
-        write(&main, "run/work-queue/queues/usr_you.json", json!({"owner":"usr_you","formatVersion":1,"items":[{
+        queue::put_items(&main, queue::OWN, "usr_you", &json!([{
             "id":id,"title":"First","number":1,"status":"todo",
-            "order":0,"created":stamp,"updated":stamp,"events":[],"notes":[]}]}));
+            "order":0,"created":stamp,"updated":stamp,"events":[],"notes":[]}]));
         let (mut a_process, a) = start(&main).await;
         let (mut b_process, b) = start(&member).await;
         let item = format!("kuvo/work-queue/items/{id}");
@@ -5892,57 +5761,40 @@ async fn a_member_left_at_a_restarted_mains_count_follows_it(restarted: Restarte
         let (code, edited) = request(&a, "PATCH", &item, Some(json!({"title":"On the main"})), true).await;
         assert_eq!(code, 200, "{edited}");
         shown_on(b.clone(), "On the main").await;
-        let before = read(&main, "run/work-queue/main.json")["seq"].as_u64().unwrap();
-        assert_eq!(committed_copy_mark(&member).await["seq"], before);
+        let before = main_mark(&main)["seq"].as_u64().unwrap();
+        assert_eq!(copy_mark(&member)["seq"], before);
         a_process.kill().await.unwrap();
         b_process.kill().await.unwrap();
-        assert_eq!(read(&main, "run/work-queue/main.json")["seq"], before);
-        let file = format!("usr_you~{}.json", hex_of(id.as_bytes()));
-        let retitle = |home: &Path, folder: &str, title: &str| {
-            let path = format!("run/work-queue/{folder}/{file}");
-            let mut row = read(home, &path);
-            row["items"][0]["title"] = title.into();
-            write(home, &path, row);
-        };
-        retitle(&member, "copy/queues", "Missed changes");
-        let mut mark = read(&member, "run/work-queue/copy/state.json");
+        assert_eq!(main_mark(&main)["seq"], before);
+        let mut missed = queue::item(&member, queue::COPY, id).unwrap();
+        missed["title"] = "Missed changes".into();
+        queue::put_items(&member, queue::COPY, "usr_you", &json!([missed]));
+        let mut mark = copy_mark(&member);
         assert_eq!(mark["seq"].as_u64(), Some(before));
-        let left_at = if restarted == Restarted::FromCountingOn { before } else { before + 1 };
+        let left_at = if restarted == Restarted::AtItsCount { before } else { before + 1 };
         mark["seq"] = left_at.into();
-        write(&member, "run/work-queue/copy/state.json", mark);
-        let without = |field: &str| {
-            let mut counted = read(&main, "run/work-queue/main-counted.json");
-            assert!(counted.as_object_mut().unwrap().remove(field).is_some(), "{counted}");
-            write(&main, "run/work-queue/main-counted.json", counted);
-        };
-        let mut expected = "On the main";
-        match restarted {
-            Restarted::JustUpdated => without("counts_on"),
-            Restarted::Uncounted => {
-                retitle(&main, "queues", "Not counted yet");
-                expected = "Not counted yet";
+        queue::put_state(&member, queue::state::COPY, &mark);
+        let mut counted = main_mark(&main);
+        assert!(counted.as_object_mut().unwrap().remove("known").is_some(), "{counted}");
+        queue::put_state(&main, queue::state::MAIN, &counted);
+        if restarted == Restarted::Twice {
+            let (mut alone, _) = start(&main).await;
+            while main_mark(&main)["seq"] != left_at {
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            Restarted::FromCountingOn => without("known"),
-            Restarted::Twice => {
-                without("counts_on");
-                let (mut alone, _) = start(&main).await;
-                while read(&main, "run/work-queue/main.json")["seq"] != left_at {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-                alone.kill().await.unwrap();
-            }
+            alone.kill().await.unwrap();
         }
         let (_b_process, b) = start(&member).await;
         shown_on(b.clone(), "Missed changes").await;
         let (_a_process, a) = start(&main).await;
         // (Though it may have asked just before the main counted on, not only when the main says a
         // minute later where it is.)
-        time::timeout(Duration::from_secs(40), shown_on(b.clone(), expected)).await.expect("asked again soon");
+        time::timeout(Duration::from_secs(40), shown_on(b.clone(), "On the main")).await.expect("asked again soon");
         // Past the member's position, once.
-        assert_eq!(read(&main, "run/work-queue/main.json")["seq"], left_at + 1);
-        assert_eq!(committed_copy_mark(&member).await["seq"], left_at + 1);
+        assert_eq!(main_mark(&main)["seq"], left_at + 1);
+        assert_eq!(copy_mark(&member)["seq"], left_at + 1);
         // The main's saved count names it now, so its next start has nothing to send again.
-        assert_eq!(read(&main, "run/work-queue/main-counted.json")["known"], json!([encode(&public(2))]));
+        assert_eq!(main_mark(&main)["known"], json!([encode(&public(2))]));
         // And the changes after go on as ever.
         let (code, edited) = request(&a, "PATCH", &item, Some(json!({"title":"Afterwards"})), true).await;
         assert_eq!(code, 200, "{edited}");
@@ -5951,22 +5803,17 @@ async fn a_member_left_at_a_restarted_mains_count_follows_it(restarted: Restarte
 }
 
 #[tokio::test]
-async fn a_member_one_change_ahead_of_a_main_just_updated_gets_the_whole_queue() {
-    a_member_left_at_a_restarted_mains_count_follows_it(Restarted::JustUpdated).await;
+async fn a_member_one_change_ahead_of_a_main_that_knows_none_gets_the_whole_queue() {
+    a_member_left_at_a_restarted_mains_count_follows_it(Restarted::NoneKnown).await;
 }
 
 #[tokio::test]
-async fn a_member_one_change_ahead_of_a_main_with_an_uncounted_change_gets_the_whole_queue() {
-    a_member_left_at_a_restarted_mains_count_follows_it(Restarted::Uncounted).await;
+async fn a_member_left_at_the_saved_count_of_a_main_that_knows_none_gets_the_whole_queue() {
+    a_member_left_at_a_restarted_mains_count_follows_it(Restarted::AtItsCount).await;
 }
 
 #[tokio::test]
-async fn a_member_left_at_the_saved_count_of_a_main_updated_from_one_that_counts_on_gets_the_whole_queue() {
-    a_member_left_at_a_restarted_mains_count_follows_it(Restarted::FromCountingOn).await;
-}
-
-#[tokio::test]
-async fn a_member_left_at_the_saved_count_of_a_main_started_twice_since_its_update_gets_the_whole_queue() {
+async fn a_member_left_at_the_count_of_a_main_started_twice_gets_the_whole_queue() {
     a_member_left_at_a_restarted_mains_count_follows_it(Restarted::Twice).await;
 }
 
@@ -6127,9 +5974,7 @@ async fn remove_project_on_another_computer() {
 }
 
 /// A queue of `count` items like a person's main computer keeps: each with a description, notes,
-/// a history, a link and a conversation, and the first `attachments` with a file of `bytes` each,
-/// in the layout an older version left (the box puts each item in a file of its own when it
-/// first changes the queue).
+/// a history, a link and a conversation, and the first `attachments` with a file of `bytes` each.
 fn generated_queue(home: &Path, count: usize, attachments: usize, bytes: usize) -> Vec<String> {
     let word = "measured ";
     let mut items = Vec::with_capacity(count);
@@ -6162,8 +6007,7 @@ fn generated_queue(home: &Path, count: usize, attachments: usize, bytes: usize) 
         items.push(row);
         ids.push(id);
     }
-    write(home, "run/work-queue/model.json", json!({"model":2,"at":1}));
-    write(home, "run/work-queue/queues/usr_you.json", json!({"owner":"usr_you","formatVersion":1,"items":items}));
+    queue::put_items(home, queue::OWN, "usr_you", &json!(items));
     ids
 }
 
@@ -6191,25 +6035,17 @@ async fn start_logged(home: &Path, log: &Path) -> (Child, Value) {
 }
 
 /// The holds of the Work Queue's lock a box logged after `from` bytes of its log: how long each
-/// was (s), and the queue files it read meanwhile.
-fn holds(log: &Path, from: usize) -> Vec<(f64, u64)> {
-    held_by(log, from).into_iter().map(|(seconds, reads, _)| (seconds, reads)).collect()
-}
-
-/// As `holds`, with what held it (its place in the code).
-fn held_by(log: &Path, from: usize) -> Vec<(f64, u64, String)> {
+/// was (s), and what held it (its place in the code).
+fn held_by(log: &Path, from: usize) -> Vec<(f64, String)> {
     let text = fs::read_to_string(log).unwrap();
     text[from.min(text.len())..].lines().filter_map(|line| {
-        let rest = line.split_once("Work Queue: held for ")?.1;
-        let (seconds, rest) = rest.split_once(" s by ")?;
-        let (by, rest) = rest.split_once(" (")?;
-        let reads = rest.split_once(' ')?.0;
-        Some((seconds.parse().ok()?, reads.parse().ok()?, by.rsplit('/').next()?.to_owned()))
+        let (seconds, by) = line.split_once("Work Queue: held for ")?.1.split_once(" s by ")?;
+        Some((seconds.parse().ok()?, by.rsplit('/').next()?.to_owned()))
     }).collect()
 }
 
-/// A main computer and a member with a generated queue of `count` items, each ready: the main has
-/// put each item in a file of its own and the member holds a copy of all of them.
+/// A main computer and a member with a generated queue of `count` items, each ready: the
+/// member holds a copy of all of them.
 async fn generated_pair(scratch: &Path, count: usize, attachments: usize, bytes: usize) -> Pair {
     let ids = generated_queue(&scratch.join("main"), count, attachments, bytes);
     generated_pair_from(scratch, ids).await
@@ -6230,7 +6066,6 @@ async fn generated_pair_from(scratch: &Path, ids: Vec<String>) -> Pair {
     let a = start_logged(&main, &logs[0]).await;
     let b = start_logged(&member, &logs[1]).await;
     let last = format!("kuvo/work-queue/items/{}", ids.last().unwrap());
-    // (The first change puts each item in a file of its own: it's made before anything is measured.)
     let first = format!("kuvo/work-queue/items/{}", ids[0]);
     loop {
         let (code, _) = request(&a.1, "PATCH", &first, Some(json!({"title":"Ready"})), true).await;
@@ -6243,7 +6078,6 @@ async fn generated_pair_from(scratch: &Path, ids: Vec<String>) -> Pair {
         if code == 200 && shown["item"]["title"] == "Ready" && whole == 200 { break; }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    committed_copy_mark(&member).await;
     (ids, relay, [a, b], logs)
 }
 
@@ -6273,20 +6107,19 @@ async fn measure_a_change_as_the_queue_grows() {
                 assert_eq!(code, 200, "{reply}");
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
-            let held = holds(&logs[0], from);
+            let held = held_by(&logs[0], from);
             let total: f64 = held.iter().map(|(seconds, _)| seconds).sum();
             let longest = held.iter().map(|(seconds, _)| *seconds).fold(0.0, f64::max);
-            let reads: u64 = held.iter().map(|(_, reads)| reads).sum();
             let mean = answered.iter().sum::<f64>() / answered.len() as f64;
             let slowest = answered.iter().copied().fold(0.0, f64::max);
             let mut sites = std::collections::BTreeMap::<String, f64>::new();
-            for (seconds, _, by) in held_by(&logs[0], from) {
+            for (seconds, by) in held_by(&logs[0], from) {
                 *sites.entry(by).or_default() += seconds * 1e3 / 10.0;
             }
             eprintln!("{count} items, {source}: held per change by {sites:.1?}");
             rows.push(format!(
-                "{count:>5} items, {source:<18}: answered in {:>6.1} ms (slowest {:>6.1}); main held its queue {:>6.1} ms per change (longest {:>6.1}), {:>7.1} queue files read per change, {} holds",
-                mean * 1e3, slowest * 1e3, total * 1e3 / 10.0, longest * 1e3, reads as f64 / 10.0, held.len(),
+                "{count:>5} items, {source:<18}: answered in {:>6.1} ms (slowest {:>6.1}); main held its queue {:>6.1} ms per change (longest {:>6.1}), {} holds",
+                mean * 1e3, slowest * 1e3, total * 1e3 / 10.0, longest * 1e3, held.len(),
             ));
         }
         table.extend(rows);
@@ -6320,13 +6153,12 @@ async fn ten_changes_at_once_to_a_large_queue_each_take_their_turn() {
             }));
         }
         let ids = generated_queue(&main, 1_500, 340, 140_000_000 / 340);
-        let mut queue = read(&main, "run/work-queue/queues/usr_you.json");
         for (n, session) in agents.iter().enumerate() {
-            let row = &mut queue["items"][100 + n];
+            let mut row = queue::item(&main, queue::OWN, &ids[100 + n]).unwrap();
             row["status"] = "todo".into();
             row["sessions"] = json!([{"session":session,"since":1,"onIt":true}]);
+            queue::put_items(&main, queue::OWN, "usr_you", &json!([row]));
         }
-        write(&main, "run/work-queue/queues/usr_you.json", queue);
         let (ids, _relay, [(_a_process, a), (_b_process, b)], logs) = generated_pair_from(scratch.path(), ids).await;
         let item = |n: usize| format!("kuvo/work-queue/items/{}", ids[n]);
         let from = fs::metadata(&logs[0]).unwrap().len() as usize;
@@ -6610,10 +6442,10 @@ async fn measure_a_linked_turn_on_a_large_queue() {
         )
         .unwrap();
         let ids = generated_queue(&main, 3_000, 0, 0);
-        let mut queue = read(&main, "run/work-queue/queues/usr_you.json");
         let mut queues = std::collections::BTreeMap::<String, Vec<Value>>::new();
         let mut turns = Vec::new();
-        for (i, mut row) in queue["items"].as_array_mut().unwrap().drain(..).enumerate() {
+        for (i, id) in ids.iter().enumerate() {
+            let mut row = queue::item(&main, queue::OWN, id).unwrap();
             let owner = if i % 167 == 0 {
                 "usr_you".to_string()
             } else {
@@ -6634,38 +6466,26 @@ async fn measure_a_linked_turn_on_a_large_queue() {
                 );
                 row["status"] = "todo".into();
                 row["sessions"] = json!([{"session":session,"since":1,"onIt":true,"computer":encode(&public(2))}]);
-                turns.push((
-                    session,
-                    format!("run/work-queue/copy/queues/{owner}~{}.json", hex_of(ids[i].as_bytes())),
-                ));
+                turns.push((session, id.clone()));
             }
             queues.entry(owner).or_default().push(row);
         }
         for (owner, items) in queues {
-            write(
-                &main,
-                &format!("run/work-queue/queues/{owner}.json"),
-                json!({"owner":owner,"formatVersion":1,"items":items}),
-            );
+            queue::put_items(&main, queue::OWN, &owner, &json!(items));
         }
         let (_, _relay, [(main_process, _a), (_other, b)], logs) = generated_pair_from(scratch.path(), ids).await;
-        let files = fs::read_dir(main.join("run/work-queue/queues"))
-            .unwrap()
-            .map(|file| file.unwrap().metadata().unwrap().len())
-            .collect::<Vec<_>>();
-        eprintln!("{} queue files and {} bytes", files.len(), files.iter().sum::<u64>());
         time::sleep(Duration::from_secs(3)).await;
         let from = fs::metadata(&logs[0]).unwrap().len() as usize;
         let pid = main_process.id().unwrap();
         let before = cpu_seconds(pid);
-        for (session, file) in &turns {
+        for (session, id) in &turns {
             for (action, state) in [("prompt", "in-progress"), ("interrupt", "todo")] {
                 let route = format!("kuvo/agents/api/session/{session}/{action}");
                 let body = (action == "prompt")
                     .then(|| json!({"id":format!("msg_{session}"),"text":"wait for interrupt"}));
                 let (code, reply) = request(&b, "POST", &route, body, true).await;
                 assert_eq!(code, 200, "{reply}");
-                while read(&member, file)["items"][0]["status"] != state {
+                while queue::item(&member, queue::COPY, id).unwrap()["status"] != state {
                     time::sleep(Duration::from_millis(50)).await;
                 }
             }
@@ -6680,7 +6500,7 @@ async fn measure_a_linked_turn_on_a_large_queue() {
             cpu * 1e3 / changes,
             held * 1e3 / changes
         );
-        assert!(holds.iter().any(|(_, _, by)| by.contains("mutate.rs")));
+        assert!(holds.iter().any(|(_, by)| by.contains("mutate.rs")));
     })
     .await
     .expect("linked changes reached both computers");
@@ -6903,11 +6723,13 @@ async fn concurrent_adds_keep_their_receipts_while_an_old_deletion_expires() {
     let (url, _relay) = stand_in().await;
     fixture(home.path(), &url, 1, None);
     let ids = generated_queue(home.path(), 3, 1, 64);
-    let path = "run/work-queue/queues/usr_you.json";
-    let mut queue = read(home.path(), path);
-    queue["items"][0]["removed"] = json!({"at":1,"by":{"user":true}});
-    queue["items"][1]["relations"] = json!([{"kind":"related","item":ids[0]}]);
-    write(home.path(), path, queue);
+    let change = |id: &str, field: &str, value: Value| {
+        let mut row = queue::item(home.path(), queue::OWN, id).unwrap();
+        row[field] = value;
+        queue::put_items(home.path(), queue::OWN, "usr_you", &json!([row]));
+    };
+    change(&ids[0], "removed", json!({"at":1,"by":{"user":true}}));
+    change(&ids[1], "relations", json!([{"kind":"related","item":ids[0]}]));
     let (_resident, record) = start(home.path()).await;
     get_after_loading(
         &record,
@@ -6934,10 +6756,9 @@ async fn concurrent_adds_keep_their_receipts_while_an_old_deletion_expires() {
         assert_eq!(status, 200);
         assert_eq!(shown["item"]["title"], format!("New item {}", i + 1));
     }
-    let item = |id: &str| format!("run/work-queue/queues/usr_you~{}.json", hex_of(id.as_bytes()));
-    assert!(!home.path().join(item(&ids[0])).exists());
+    assert!(queue::item(home.path(), queue::OWN, &ids[0]).is_none());
     assert!(!home.path().join("run/work-queue/files").join(&ids[0]).exists());
-    assert!(read(home.path(), &item(&ids[1]))["items"][0].get("relations").is_none());
+    assert!(queue::item(home.path(), queue::OWN, &ids[1]).unwrap().get("relations").is_none());
 }
 
 /// A member can be idle while the relay still delivers old pages, copies
@@ -6973,16 +6794,10 @@ async fn an_idle_member_never_locks_for_repeated_or_incomplete_copies() {
             40
         };
         let ids = generated_queue(&source, count, 0, 0);
-        let mut queue = read(&source, "run/work-queue/queues/usr_you.json");
+        let mut rows: Vec<_> = ids.iter().map(|id| queue::item(&source, queue::OWN, id).unwrap()).collect();
         let setup = format!("set_{}", encode(&[1; 16]));
-        let state = "run/work-queue/copy/state.json";
-        write(&home, "run/work-queue/model.json", json!({"model":2,"at":1}));
-        write(
-            &home,
-            state,
-            json!({"setup":setup,"main":encode(&public(1)),"term":1,"seq":7,"formatVersion":1}),
-        );
-        write(&home, "run/work-queue/copy/queues/usr_you.json", queue.clone());
+        queue::put_state(&home, queue::state::COPY, &json!({"setup":setup,"main":encode(&public(1)),"term":1,"seq":7}));
+        queue::put_items(&home, queue::COPY, "usr_you", &json!(rows));
         let mut main = connecting_client(&url, 1, vec![host(2)]).await;
         let (_process, member) = start_logged(&home, &log).await;
         while !matches!(main.events.recv().await.unwrap(), Event::Mail { .. }) {}
@@ -7025,18 +6840,18 @@ async fn an_idle_member_never_locks_for_repeated_or_incomplete_copies() {
         }
         let idle = held_by(&log, from);
         let from = fs::metadata(&log).unwrap().len() as usize;
-        queue["items"][0]["title"] = "Received".into();
-        let changed = json!([{"owner":"usr_you","item":queue["items"][0]}]);
+        rows[0]["title"] = "Received".into();
+        let changed = json!([{"owner":"usr_you","item":rows[0]}]);
         send(&main, delta(8, 7, changed)).await;
         assert_eq!(held(&mut main).await, 8);
-        assert_eq!(read(&home, state)["seq"], 8);
+        assert_eq!(copy_mark(&home)["seq"], 8);
         let (code, reply) = request(&member, "GET", &item, None, true).await;
         assert_eq!(code, 200, "{reply}");
         assert_eq!(reply["item"]["title"], "Received");
         let edits = held_by(&log, from);
         eprintln!("{count} items, holds on 36 idle deliveries {idle:?}, one real change {edits:?}");
-        assert!(idle.iter().all(|(_, _, by)| !by.starts_with("copies.rs:")));
-        assert_eq!(edits.iter().filter(|(_, _, by)| by.starts_with("copies.rs:")).count(), 1);
+        assert!(idle.iter().all(|(_, by)| !by.starts_with("copies.rs:")));
+        assert_eq!(edits.iter().filter(|(_, by)| by.starts_with("copies.rs:")).count(), 1);
     })
     .await
     .expect("the member acknowledged its copy and received its next change");

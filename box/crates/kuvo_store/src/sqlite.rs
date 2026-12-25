@@ -34,6 +34,14 @@ pub enum Error {
     },
 }
 
+impl Error {
+    /// Something else was changing the database for as long as this waited.
+    pub fn busy(&self) -> bool {
+        let (Self::Open { source, .. } | Self::Sql(source)) = self else { return false };
+        source.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+    }
+}
+
 pub fn open_index(path: &Path, busy: Duration) -> Result<Connection, Error> {
     connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY, busy)
 }

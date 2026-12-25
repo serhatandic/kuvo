@@ -6,6 +6,14 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Usage from your other computers comes when you look at it, and Insights says **Updating…** until it’s all there. For a computer that’s offline it shows the last numbers and says from when they are.
+- Only a computer you approved can join your computers. Your main computer now checks that itself, also when a computer that hasn’t updated yet made the code. If it refuses one, update Kuvo on the computer that showed the code and get a new code there.
+- A Linux computer you had already worked on joins with the number you compared in **Add a Computer**. It used to join with another key than the one you approved.
+- The Work Queue is saved more safely and with less work for your disk. A change to an item, with its links and history, is saved whole or not at all, even if your computer goes off in the middle of it, and it’s never made twice.
+- What a session asks the bot or session that started it no longer asks you too. You see it, and hear of it once, when its starter gives it to you, ends its turn without an answer, or can’t run. In the session itself you can always see and answer it.
+- A bot’s work can be read again while the bot itself is at work.
+- What waits over the message box is one block now: a folded question is its first line, and your waiting messages follow, all with the same height and edges.
+- A question never takes more than about half the chat. A long one scrolls inside its card, and its choices and buttons stay in sight.
 - The temporary files your coding agents leave in Kuvo's folder go once nothing in them has changed for two weeks. What a running agent uses, a session works in, or holds a Git repository stays.
 - Insights moves to its smaller file also on a computer that's never quiet, such as one at work all day or in touch with another. It can hand back hundreds of megabytes, and no usage is lost.
 - While you set Kuvo up, installs and sign-ins go on when you look at another step, continue or restart the app. An agent being installed says so everywhere, also in Settings, and only its **Cancel** stops it.
@@ -26,9 +34,12 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When one of your computers doesn’t answer, an agent that lists its sessions gets the others within seconds, with what that computer last told.
 - Something slow that one computer does for another, such as making a new checkout, no longer holds up the lists and answers between them.
 - A bot that has started thousands of sessions lists them at once, instead of holding up its turn for minutes.
+- A bot hears the end of what its sessions do. When a command a session left running ends, the bot gets what the session says about it, once, also after Kuvo restarted in between, and also when the session goes on by itself later. What you talk about with that session yourself stays between you two.
+- A session’s report that couldn’t reach its bot for over a week isn’t sent any more, so an update or a computer that comes back no longer brings weeks-old reports. One that comes late says how long ago it was.
 - In Marketplace, turn a connected service off and on for one computer from its **⋯** menu. It stays signed in, and the list says it’s off and where. An agent asked to turn one off keeps it signed in too.
 - **⌘K** (Ctrl+K on Windows and Linux) opens one search for everything, from anywhere: bots, group chats, sessions, archived ones too, Work Queue items by their words or their number, and places, also inside Settings. With nothing typed it shows what waits on you on any of your computers, and where you were last. A computer that isn’t answering is named at the bottom. It replaces ⇧⌘F, which searched the sidebar.
 - What Kuvo suggests you write next now follows the last thing the agent said to you, also when a report or a wake-up led to it. It stays while the agent works on and other messages wait, until you answer or it tells you something new. In the chat of a bot that leads sessions there was hardly ever one.
+- No two of your computers go by the same name any more. One that joins with a name another has gets a number, like “Sandbox 2” or “MacBook Pro 2”, everywhere you see it, and so do doubles you have now. Rename a computer to a name that’s in use and Kuvo says so at the field.
 - In Settings › Sessions, pick how hard the model for subagents and the one that suggests what to write next think, right in the model picker. Suggestions stay at the least until you pick another, and the row says so. You can turn suggestions off again there too.
 - Pin the bots and group chats you use most: right-click one and choose **Pin**, or drag it to the top. Up to nine stand there as big faces, the same on all your computers, and ⌘1 to ⌘9 open them (Alt+1 to Alt+9 on Windows and Linux).
 - One sidebar for everything: your bots and group chats, your sessions under them, and the Work Queue and your plans’ usage at its foot. Library, Marketplace, Insights and Help are behind **⋯** there. Drag it narrow and it shows only faces, or hide it with ⌘B: a dot on its button says when something waits for you. Tab and the arrow keys take you through it. Everything has its place there, so **Show in Sidebar** is gone from Settings.
@@ -207,7 +218,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - When a computer whose Chief you’ve used joins your setup, that Chief is now named after its computer, like “Chief (Office PC)”, so there’s only one plain Chief. One kept earlier is renamed too. A name you gave it stays.
 - Settings says the same as the update menu about each computer’s update. It shows a computer as updating only while that computer is downloading, preparing or switching.
 - In the update menu, each computer stays on one line. A long name is shortened with “…”, and you can point at it to read all of it.
-- A large Work Queue is much lighter on your computers: changing one item no longer looks through every item’s file. An open list also takes far less work for each change, on every computer it’s open on. An item file you edit by hand or with a script shows up within moments, and Kuvo never saves over such an edit.
+- A large Work Queue is much lighter on your computers: changing one item no longer looks through every item’s file. An open list also takes far less work for each change, on every computer it’s open on.
 - The Work Queue’s Owner filter shows an item as soon as Kuvo knows which agent works on it on another computer. An open list could leave it out until something else changed.
 - A computer that connects just as your main computer starts gets the Work Queue’s latest changes within seconds. Sometimes that took a minute.
 - The model picker has a refresh button at the end of its search field. It asks that agent for its models and whether a newer version is out, and you can update it there. Point at it to see when the list was last checked, or press ⌘R (Ctrl+R on Windows and Linux). A line under the list shows only when there’s something to know or do. New models are marked **New**. It works for a session on another computer too.
@@ -2253,6 +2264,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Kuvo Light is calmer: a soft off-white with a breath of warmth instead of white and blue-grey, a sidebar that sits closer to the page, a lighter selected row, and a clear amber for what waits on you.
 - In a narrow window the title at the top stays readable: what stands beside it, like “Group Chat”, a project’s name or some of a group chat’s faces, makes room before the title is cut. On Windows a group chat’s title could disappear altogether.
 - On a Work Queue item’s page, a note shows who wrote it: a bot’s face or a session’s agent logo stands before the name, and the sessions working on the item have theirs too. An item for a bot on another of your computers shows that bot’s face instead of a letter.
+- A computer that’s the only one in your setup no longer connects to Kuvo’s servers to reach other computers. It connects by itself once you add one.
 - A usage card at the sidebar’s foot stays open while you press something in it, also one opened through **+2**, and what you press does its work.
 - **Archived** has your chats under one **Chats** heading for each computer, newest first, instead of a heading over every chat.
 - On the pages of archived sessions and sessions started by bots, pointing at a row no longer opens a preview over the list and the sidebar.
