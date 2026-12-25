@@ -72,8 +72,8 @@ impl Changes {
     }
 }
 
-/// What a change is to, where a repeated or older one could undo a newer. (An unlink, an import
-/// and What's New only ever add: taken again, they change nothing. The usage switch keeps its
+/// What a change is to, where a repeated or older one could undo a newer. (An unlink and an
+/// import only ever add: taken again, they change nothing. The usage switch keeps its
 /// own numbers in its value.)
 pub(super) fn place(area: &str, method: &str, item: &str) -> Option<String> {
     match (area, method) {

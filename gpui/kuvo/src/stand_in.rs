@@ -184,7 +184,7 @@ struct State {
     /// that stands itself (no `computers.update.here`): the app brings it up with its installer.
     before_update_here: bool,
     /// The release its Help's What's New is for, where a test or shot names one (else 0.8.0).
-    news_version: Option<String>,
+    news: Option<Value>,
     feedback_draft: Option<Value>,
     feedback_offline: bool,
     feedback_unread: bool,
@@ -1336,9 +1336,11 @@ impl StandIn {
         }
     }
 
-    /// Its Help's What's New is for `version`, as a box that has just switched to it says.
-    pub fn news_for(&self, version: &str) {
-        self.state().news_version = Some(version.to_owned());
+    /// What's New as its box has it for this changelog, with `more` (`had`, `behind`, `due`).
+    pub fn whats_new(&self, changelog: &str, more: Value) {
+        let mut news = news_of(changelog);
+        news.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap_or_default());
+        self.state().news = Some(news);
     }
 
     /// Try Again for a computer is refused with `words`, as a box whose release moved on says.
@@ -5477,23 +5479,23 @@ impl StandIn {
                 };
                 answer(200, json!({"state": result}))
             }
-            // What Help shows: the box's answer for a release whose changelog lists its highlights
-            // in groups, each a title and one sentence.
-            ("GET", ["kuvo", "help"]) | ("POST", ["kuvo", "help", "seen"]) => answer(200, json!({
-                "feedbackForm": true,
-                "version": "0.8.0",
-                "links": {
-                    "changelog": "https://github.com/serhatandic/kuvo/blob/main/CHANGELOG.md",
-                    "docs": "https://www.kuvo.run/code/docs/",
-                    "feedback": "https://github.com/serhatandic/kuvo/issues/new?template=feedback.yml&environment=Kuvo%200%2E8%2E0%20%C2%B7%20Mac%2C%20Linux",
-                },
-                "news": { "version": state.news_version.clone().unwrap_or_else(|| "0.8.0".to_owned()), "show": false, "highlights": [
-                    { "group": "Your computers", "title": "One window for all your computers", "body": "Sessions, bots and projects from every computer show together, each row naming its computer.", "icon": "computer" },
-                    { "group": "Your computers", "title": "Updates move together", "body": "Every computer gets ready, then all switch at once, and one that was off catches up by itself." },
-                    { "group": "Conversations", "title": "Messages while the agent works", "body": "What you send shows at once with a quiet line until the agent has it, and editing a waiting one never sends it twice.", "icon": "message" },
-                    { "group": "Work Queue", "title": "Items like an issue tracker's", "body": "Edit the title and description in place, with sub-items, links between items and an Activity timeline with comments." },
-                ] },
-            })),
+            ("GET", ["kuvo", "help"]) | ("POST", ["kuvo", "help", "seen"]) => {
+                let news = state.news.get_or_insert_with(|| news_of(include_str!("../../../CHANGELOG.md"))).clone();
+                // (Due until an app claims it, which is given it.)
+                if method == "POST" && let Some(news) = state.news.as_mut().and_then(Value::as_object_mut) {
+                    news.remove("due");
+                }
+                answer(200, json!({
+                    "feedbackForm": true,
+                    "version": news["version"],
+                    "links": {
+                        "changelog": "https://github.com/serhatandic/kuvo/blob/main/CHANGELOG.md",
+                        "docs": "https://www.kuvo.run/code/docs/",
+                        "feedback": "https://github.com/serhatandic/kuvo/issues/new?template=feedback.yml&environment=Kuvo%200%2E8%2E0%20%C2%B7%20Mac%2C%20Linux",
+                    },
+                    "news": news,
+                }))
+            }
             ("GET", ["kuvo", "group_chats"]) if state.search.chats_fail => answer(503, json!({ "message": "The group chats couldn’t be read." })),
             ("GET", ["kuvo", "group_chats"]) if state.search.chats_unreadable => answer(200, json!({ "chats": [] })),
             ("GET", ["kuvo", "group_chats"]) if let Some(chat) = &state.live_group_chat => {
@@ -7324,6 +7326,12 @@ impl StandIn {
         let content_type = if lists { "application/x-ndjson" } else { "text/event-stream" };
         Ok(Stream { status: 200, content_type: Some(content_type.into()), reader: Box::new(Pieces { receiver, piece: Vec::new(), at: 0, sse: !lists }), closer })
     }
+}
+
+/// A changelog's versions from 0.8.0 on, as the box answers them.
+fn news_of(changelog: &str) -> Value {
+    let releases = kuvo_protocol::news::releases(changelog.split("\n## 0.7.").next().unwrap_or_default());
+    json!({ "version": releases[0].version, "highlights": releases[0].new, "releases": releases })
 }
 
 #[cfg(test)]

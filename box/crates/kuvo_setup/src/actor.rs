@@ -52,7 +52,6 @@ mod changes;
 pub mod instructions;
 mod subagents;
 mod queue_use;
-mod whats_new;
 pub(crate) mod work_queue;
 mod startup;
 pub(crate) use startup::*;
@@ -634,7 +633,6 @@ pub(crate) struct View {
     analytics_here: analytics::Here,
     queue_use_revision: Option<(String, u64)>,
     subagents_revision: Option<(String, u64)>,
-    whats_new_seen: std::collections::BTreeSet<String>,
     primary_bot: Option<PrimaryBot>,
 }
 
@@ -666,7 +664,6 @@ pub(crate) enum Command {
     },
     Subagents { before: Value, after: Value },
     QueueUse { enabled: bool },
-    WhatsNewSeen { version: String },
     SshInstallerCode(edits::Submitter),
     SealRentalOffer { peer: [u8; 32], setup: String, code: String, name: Option<String> },
     InstallerCancellation(installer::Cancellation),
@@ -802,8 +799,6 @@ struct Owner {
     pending_stars: HashMap<String, model_stars::Pending>,
     waiting_edits: HashMap<String, oneshot::Sender<Result<Response, Error>>>,
     next_stars_offer: Instant,
-    pending_whats_new: Option<whats_new::PendingSeen>,
-    next_whats_new_offer: Option<Instant>,
     forwarding: computer_requests::Forwarding,
     changes: changes::Changes,
     usage: analytics::Heard,
@@ -1140,10 +1135,6 @@ impl Owner {
             self.instructions(text, reply).await;
             return;
         }
-        if let Command::WhatsNewSeen { version } = command {
-            self.whats_new_seen(version, reply).await;
-            return;
-        }
         if let Command::QueueUse { enabled } = command {
             self.queue_use(enabled, reply).await;
             return;
@@ -1473,8 +1464,7 @@ impl Owner {
             | Command::Analytics { .. }
             | Command::Instructions { .. }
             | Command::Subagents { .. }
-            | Command::QueueUse { .. }
-            | Command::WhatsNewSeen { .. } => {
+            | Command::QueueUse { .. } => {
                 unreachable!("this request can wait on relay mail")
             }
         }

@@ -206,7 +206,6 @@ impl PreparedSetup {
             heard: Default::default(),
             restarts: Default::default(),
         };
-        let pending_whats_new = whats_new::read_pending(&files);
         let actor = Owner {
             custody,
             joining: Default::default(),
@@ -234,8 +233,6 @@ impl PreparedSetup {
             pending_stars: HashMap::new(),
             waiting_edits: HashMap::new(),
             next_stars_offer: Instant::now(),
-            next_whats_new_offer: pending_whats_new.as_ref().map(|_| Instant::now()),
-            pending_whats_new,
             forwarding: computer_requests::Forwarding::default(),
             changes: changes::Changes::default(),
             usage: analytics::Heard::default(),

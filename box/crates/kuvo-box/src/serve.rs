@@ -15,6 +15,7 @@ mod leftovers;
 mod library_artifacts;
 mod marketplace;
 mod models_told;
+mod news;
 mod usage;
 mod usage_history_peers;
 mod usage_peers;
@@ -1481,7 +1482,7 @@ pub async fn run(
     );
     peers.register_bell(&mut routes);
     peers.register_moves(&mut routes, engine.clone());
-    help::register(home, peers.reader(), setup_routes.clone(), &mut routes)?;
+    help::register(home, peers.reader(), &mut routes)?;
     let info_updates = peers.reader();
     let looks_for_updates = updates.is_some();
     let info_home = kuvo_store::home::Home::new(home.to_path_buf())?;

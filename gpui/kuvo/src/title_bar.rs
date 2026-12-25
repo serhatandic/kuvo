@@ -610,24 +610,9 @@ fn fleet_card(workspace: &Workspace, menu: &crate::workspace::update_reads::Menu
             );
         }
     }
-    // (What's new waits while this computer's own Kuvo is what's said.)
-    let picks = if menu.here.is_some() { &[] } else { kuvo_box::update_menu::changes(&menu.target) };
-    let news = (!picks.is_empty()).then(|| {
-        div().debug_selector(|| "fleet-card-news".into()).flex_none().flex().flex_col().gap(space::S2).px(ROW_SIDE).py(space::S2)
-            .text_ui(TypeSize::Small).text_color(c.text)
-            .child(div().medium().child(format!("What’s new in {}", menu.target)))
-            .children(picks.iter().map(|&(title, body)| div().flex().flex_col()
-                .child(div().medium().child(title))
-                .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(body))))
-    });
-    let changes_first = news.is_some() && menu.heading.mark == kuvo_box::update_menu::Mark::Current && workspace.fleet().is_some_and(|summary| summary.shown == Some(true));
-    let changelog = workspace.help().map(|help| help.links.changelog.clone());
     let divider = || kuvo_ui::Divider::popover().my(space::S1);
-    let mut news = news;
     let middle = div().id("fleet-card-rows").min_h_0().max_h(space::S8 * 12.).overflow_y_scroll().flex().flex_col()
-        .when(changes_first, |d| d.children(news.take()).child(divider()))
-        .child(div().flex_none().flex().flex_col().children(checklist))
-        .when(news.is_some(), |d| d.child(divider()).children(news));
+        .child(div().flex_none().flex().flex_col().children(checklist));
     div()
         .id("fleet-card")
         .debug_selector(|| "fleet-card".into())
@@ -659,7 +644,6 @@ fn fleet_card(workspace: &Workspace, menu: &crate::workspace::update_reads::Menu
             d.child(quiet_row("fleet-card-check", IconName::Refresh, if asking { "Checking…" } else { "Check Now" }, cx).disabled(busy || asking).on_click(cx.listener(|this, _, _, cx| this.fleet_check_now(cx))))
         })
         .child(quiet_row("fleet-card-open", IconName::Computer, "Open in Settings", cx).disabled(busy).on_click(cx.listener(|this, _, window, cx| this.fleet_open_computers(None, window, cx))))
-        .children(changelog.map(|link| quiet_row("fleet-card-changes", IconName::List, "All changes", cx).on_click(move |_, _, cx| kuvo_ui::links::open(&link, kuvo_ui::links::Place::WhatsNew, cx))))
         .into_any_element()
 }
 

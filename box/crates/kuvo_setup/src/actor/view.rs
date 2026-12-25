@@ -159,7 +159,6 @@ pub(super) fn make_view(
         analytics_here: super::analytics::Here::of(link, own.map(|own| own.public.as_str())),
         queue_use_revision: super::queue_use::revision(link),
         subagents_revision: super::subagents::revision(link),
-        whats_new_seen: super::whats_new::kept(link),
         primary_bot,
         model_stars: link
             .value(SharedKind::SetupStarredModels)
