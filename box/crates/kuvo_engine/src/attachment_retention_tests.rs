@@ -24,8 +24,18 @@ impl AttachmentSource for Conversations {
     }
     fn transcript<'a>(&'a self, session: &'a str, mut visit: AttachmentVisitor) -> AttachmentRead<'a, ()> {
         Box::pin(async move {
-            self.read.lock().unwrap().push(session.to_owned());
-            let rows = self.here.lock().unwrap()[session].1.clone().ok_or_else(|| io::Error::other("unreadable"))?;
+            let (stamp, rows) = self.here.lock().unwrap()[session].clone();
+            let again = self.read.lock().unwrap().iter().any(|read| read == session);
+            // (One being written counts once: each look reads it, and what any test here saves has
+            // the clean-up look again.)
+            if stamp.is_some() || !again {
+                self.read.lock().unwrap().push(session.to_owned());
+            }
+            if stamp.is_none() && !again {
+                // It's being written: something is saved while it's read, so the clean-up looks again.
+                drop(attachment_changes::begin());
+            }
+            let rows = rows.ok_or_else(|| io::Error::other("unreadable"))?;
             visit(rows.as_array().unwrap());
             Ok(())
         })
