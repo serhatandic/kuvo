@@ -145,7 +145,8 @@ impl Sent {
     /// took can be lost with it.
     fn can_be_lost(&self, accepted: &SetupChoices) -> bool {
         if self.epoch > 0 {
-            return self.epoch != accepted.epoch;
+            // (Two mains that didn't hear of each other can lead by the same number.)
+            return self.epoch != accepted.epoch || (!self.main.is_empty() && self.main != accepted.main);
         }
         !self.main.is_empty() && self.main != accepted.main // COMPAT(2027-06-24): As in `is_after`.
     }
