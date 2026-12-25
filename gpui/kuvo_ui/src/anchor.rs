@@ -53,6 +53,8 @@ pub enum Align {
     Start,
     /// The trailing edge (right, or bottom beside it).
     End,
+    /// Neither: its middle is the trigger's.
+    Center,
 }
 
 /// Where a popover opens from its trigger.
@@ -83,6 +85,12 @@ impl Placement {
     /// Lined up with the trigger's trailing edge: a trigger at the end of a bar or a row.
     pub const fn align_end(mut self) -> Self {
         self.align = Align::End;
+        self
+    }
+
+    /// Its middle on the trigger's: what opens from something in the middle of a page (a face).
+    pub const fn align_center(mut self) -> Self {
+        self.align = Align::Center;
         self
     }
 
@@ -140,7 +148,6 @@ pub fn place(trigger: Bounds<Pixels>, size: Size<Pixels>, window: Bounds<Pixels>
     let Placement { side, align, gap, lock_side } = placement;
     let (left, right) = (window.left() + MARGIN, window.right() - MARGIN);
     let (top, bottom) = (window.top() + MARGIN, window.bottom() - MARGIN);
-    let start_first = align == Align::Start;
     let (x, y) = match side {
         Side::Below | Side::Above => {
             let (below, above) = (trigger.bottom() + gap, trigger.top() - gap - size.height);
@@ -152,7 +159,11 @@ pub fn place(trigger: Bounds<Pixels>, size: Size<Pixels>, window: Bounds<Pixels>
                 pick(above, below, size.height, top, bottom)
             };
             let (leading, trailing) = (trigger.left(), trigger.right() - size.width);
-            let x = if start_first { pick(leading, trailing, size.width, left, right) } else { pick(trailing, leading, size.width, left, right) };
+            let x = match align {
+                Align::Start => pick(leading, trailing, size.width, left, right),
+                Align::End => pick(trailing, leading, size.width, left, right),
+                Align::Center => (leading + trailing) / 2.,
+            };
             (x, y)
         }
         Side::Right => {
@@ -162,7 +173,11 @@ pub fn place(trigger: Bounds<Pixels>, size: Size<Pixels>, window: Bounds<Pixels>
                 pick(trigger.right() + gap, trigger.left() - gap - size.width, size.width, left, right)
             };
             let (level, raised) = (trigger.top(), trigger.bottom() - size.height);
-            let y = if start_first { pick(level, raised, size.height, top, bottom) } else { pick(raised, level, size.height, top, bottom) };
+            let y = match align {
+                Align::Start => pick(level, raised, size.height, top, bottom),
+                Align::End => pick(raised, level, size.height, top, bottom),
+                Align::Center => (level + raised) / 2.,
+            };
             (x, y)
         }
     };

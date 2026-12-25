@@ -631,7 +631,7 @@ fn release_follows_new_bot_destination(cx: &mut TestAppContext) {
     click(cx, "new-menu");
     click(cx, "menu-item-New Bot");
     assert!(shown(cx, "fleet-chip-check"));
-    click(cx, "new-runs-on-menu");
+    click(cx, "runs-on-chip");
     click(cx, "menu-item-devbox");
     assert!(!shown(cx, "fleet-chip-check"));
 }

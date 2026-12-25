@@ -62,6 +62,7 @@ All icons use Lucide; none were kept/redrawn. SidebarLeft aliases sidebar.svg. S
 | send | send |
 | settings | settings |
 | shield | shield |
+| shuffle | shuffle |
 | sidebar | panel-left |
 | sliders | sliders-horizontal |
 | sparkle | sparkles |

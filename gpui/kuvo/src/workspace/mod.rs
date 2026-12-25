@@ -639,8 +639,7 @@ impl Workspace {
                     this.panel_shown_later.insert(session.clone(), (Kind::File(path.clone()), None));
                     this.open_bot_chat(bot, session, None, window, cx);
                 }
-                Go::AskBot { bot, session, text } => this.ask_bot(bot, session, text, window, cx),
-                Go::Started { started, text } => this.open_started(started, text, window, cx),
+                Go::BotMade { made, open } => this.bot_made(made, *open, window, cx),
                 Go::BotRehomed => {
                     if this.area == Area::Bots {
                         this.area_picked(&view, window, cx);
@@ -651,7 +650,6 @@ impl Workspace {
                 }
                 Go::Session(session) => this.open_session_now(session, window, cx),
                 Go::Sessions => this.show_area(Area::Sessions, window, cx),
-                Go::ImportBots(computer) => this.import_bots(computer.clone(), None, cx),
                 Go::Back => this.back_from_page(&view, window, cx),
                 Go::Integration(id, computer) => this.open_integration(id, computer.as_deref(), window, cx),
                 Go::BotSettings(key) => this.open_bot_settings(key, window, cx),

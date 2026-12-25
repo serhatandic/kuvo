@@ -41,12 +41,12 @@
     ]
   },
   {
-    "question": "How do I create a new bot after filling out its job?",
+    "question": "How do I give a new bot another face?",
     "path": [
       "Sidebar",
       "New",
       "New Bot",
-      "Create Bot"
+      "Shuffle"
     ],
     "platforms": [
       "mac",

@@ -1,4 +1,4 @@
-//! Draw the bot profile, its settings and sessions, New Bot, and the pickers and confirmation sheets.
+//! Draw the bot profile, its settings and sessions, and the pickers and confirmation sheets.
 
 mod job;
 mod overview;
@@ -22,7 +22,7 @@ use std::{rc::Rc, sync::Arc};
 
 use super::{Act, BotsView, Control, Item, ProfileField, Row, Sheet, Shown, Tone};
 use crate::model_picker::{Catalog, ModelPicker};
-use crate::areas::{Reading, bot_face};
+use crate::areas::bot_face;
 
 /// The widest the page's cards grow (Settings' width).
 const PAGE_WIDTH: f32 = 720.;
@@ -59,7 +59,6 @@ impl BotsView {
         let c = cx.theme().colors.clone();
         let Some(item) = self.items.get(ix).cloned() else { return div().into_any_element() };
         let body: AnyElement = match item {
-            Item::Title(title) => div().pt(space::S8).pb(space::S2).text_ui(TypeSize::Title).medium().text_color(c.text).child(title).into_any_element(),
             Item::Profile => div().pt(space::S2).child(self.profile_fields(cx)).into_any_element(),
             Item::Job(body) => self.job(body, cx),
             Item::NotesHeading { always, count } => self.notes_heading(always, count),
@@ -287,7 +286,7 @@ impl BotsView {
                     .children(mark.map(|(provider, mark)| div().flex_none().debug_selector(move || format!("bot-model-provider-{provider}")).child(mark)))
                     .child(div().debug_selector(move || selector).truncate().child(shown));
                 let trigger = row(value.into_any_element(), cx);
-                PopoverMenu::view(popover, trigger, self.model_opener(current, None, cx)).fill().into_any_element()
+                PopoverMenu::view(popover, trigger, self.model_opener(current, cx)).fill().into_any_element()
             }
             Control::Menu { shown, choices, personality } => {
                 let trigger = row(words(shown), cx);
@@ -296,30 +295,18 @@ impl BotsView {
         }
     }
 
-    /// What opens the model picker: on a bot, its model and effort; on New Bot (`new`: what its
-    /// first choice, the box's, says), the model and effort it's made with.
-    pub(super) fn model_opener(&self, current: Option<kuvo_box::typed::ModelRef>, new: Option<(String, String)>, cx: &mut Context<Self>) -> impl Fn(&mut Window, &mut App) -> gpui::Entity<ModelPicker> + 'static {
+    /// What opens the model picker, for the bot's model and effort.
+    pub(super) fn model_opener(&self, current: Option<kuvo_box::typed::ModelRef>, cx: &mut Context<Self>) -> impl Fn(&mut Window, &mut App) -> gpui::Entity<ModelPicker> + 'static {
         let (this, kept) = (cx.entity().downgrade(), cx.entity().downgrade());
         let client = self.owner_client();
         let view = this.clone();
-        let for_form = new.is_some();
         let on_effort: crate::model_picker::OnEffort = Rc::new(move |picked, _, cx| {
-            let act = if for_form { Act::FormEffort(picked) } else { Act::SetEffort(picked) };
-            view.update(cx, |view, cx| view.act(act, cx)).ok();
+            view.update(cx, |view, cx| view.act(Act::SetEffort(picked), cx)).ok();
         });
         move |window: &mut Window, cx: &mut App| {
             // (What the box last said, read as it opens rather than copied as it's drawn.)
             let offered = this.upgrade().and_then(|view| view.read(cx).offered_models().cloned()).unwrap_or_default();
-            let mut catalog = Catalog::new(&offered, |_| true);
-            let is_new = new.is_some();
-            if let Some((title, line)) = new.clone() {
-                // (Its row has the mark of the model the box starts a bot on.)
-                let starting = this.upgrade().and_then(|view| match &view.read(cx).starting {
-                    crate::areas::Reading::Ready(model) => model.clone(),
-                    _ => None,
-                });
-                catalog = catalog.with_unset(title, line, current.is_none()).unset_model(starting);
-            }
+            let catalog = Catalog::new(&offered, |_| true);
             let (this, kept, client, current, starred) = (this.clone(), kept.clone(), client.clone(), current.clone(), offered.starred.clone());
             cx.new(|cx| {
                 ModelPicker::new(
@@ -328,17 +315,13 @@ impl BotsView {
                     current,
                     Some(client),
                     Rc::new(move |picked, _, cx| {
-                        let act = match (is_new, picked) {
-                            (true, picked) => Act::FormModel(picked),
-                            (false, Some(picked)) => Act::SetModel(picked),
-                            (false, None) => return,
-                        };
-                        this.update(cx, |this, cx| this.act(act, cx)).ok();
+                        let Some(picked) = picked else { return };
+                        this.update(cx, |this, cx| this.act(Act::SetModel(picked), cx)).ok();
                     }),
                     window,
                     cx,
                 )
-                .save_together(!is_new)
+                .save_together(true)
                 .reasoning(Some(on_effort.clone()), true)
                 .refresh_when_opened(Some(offered), crate::model_picker::RefreshModels::Offered { folder: None, session: None, side: None }, window, cx)
                 .on_starred(Rc::new(move |starred, cx| {
@@ -357,18 +340,16 @@ impl BotsView {
     }
 
     /// A menu of `choices` (each one's name, a line under it, what it does, whether it's on) under
-    /// `trigger`, made only as it opens. A personality's line is its whole description. (An away
-    /// computer in Runs on is listed, and can't be picked.)
+    /// `trigger`, made only as it opens. A personality's line is its whole description.
     pub(super) fn menu_popover(&self, popover: SharedString, trigger: impl IntoElement, choices: Vec<(String, String, Act, bool)>, personality: bool, cx: &mut Context<Self>) -> PopoverMenu {
         let this = cx.entity().downgrade();
         let choices: Vec<_> = choices.into_iter().map(|(label, detail, act, checked)| {
-            let disabled = self.unpickable(&act);
             // A bot to pick (Add Bot…) leads with its face, the one drawn for it elsewhere.
             let face = match &act {
                 Act::Source(row) => Some((row.id.clone(), self.face_look(&row.id))),
                 _ => None,
             };
-            (label, detail, act, checked, disabled, face)
+            (label, detail, act, checked, face)
         }).collect();
         PopoverMenu::new(popover, trigger, move |_, cx| {
             let (choices, this) = (choices.clone(), this.clone());
@@ -378,12 +359,12 @@ impl BotsView {
                 if choices.iter().any(|(.., face)| face.is_some()) {
                     menu = menu.check_at_end();
                 }
-                for (label, detail, act, checked, disabled, face) in choices {
+                for (label, detail, act, checked, face) in choices {
                     if matches!(act, Act::EditPersonality) {
                         menu = menu.separator();
                     }
                     let this = this.clone();
-                    let mut entry = MenuEntry::new(label).checked(checked).disabled(disabled).on_select(move |_, cx| {
+                    let mut entry = MenuEntry::new(label).checked(checked).on_select(move |_, cx| {
                         if !personality || !checked {
                             this.update(cx, |this, cx| this.act(act.clone(), cx)).ok();
                         }
@@ -506,7 +487,7 @@ impl BotsView {
         };
         let label = |words: &'static str| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words);
         let tone = cx.theme().colors.art.bot;
-        // The preview is the bot itself (the same creature as its other copies); New Bot's its own.
+        // The preview is the bot itself (the same creature as its other copies).
         let id = self.face_key();
         let colors = looks.colors.iter().map(|color| {
             let on = *color == look.color;
@@ -615,6 +596,9 @@ impl Render for BotsView {
         if self.client.gate().is_held() {
             return div().id("bots-page").debug_selector(|| "held-area".into()).size_full().bg(c.sidebar);
         }
+        if self.shown == Shown::New {
+            return div().id("bots-page").debug_selector(|| "new-bot-page".into()).size_full().child(self.new_bot(cx));
+        }
         if !self.watching_profile_focus {
             self.watching_profile_focus = true;
             for field in ProfileField::INLINE {
@@ -630,30 +614,8 @@ impl Render for BotsView {
         if std::mem::take(&mut self.overview.memory.due) {
             cx.defer_in(window, |this, _, cx| this.read_notes(cx));
         }
-        // An older computer can answer after the description field has already taken focus.
-        if self.shown == Shown::New && matches!(self.describe, Reading::Ready(None))
-            && self.new_describe.focus_handle(cx).is_focused(window)
-        {
-            window.focus(&self.new_name.focus_handle(cx), cx);
-        }
-        let loading = self.items.iter().all(|item| matches!(item, Item::Title(_) | Item::End | Item::Note { busy: true, .. }))
+        let loading = self.items.iter().all(|item| matches!(item, Item::End | Item::Note { busy: true, .. }))
             .then(|| self.items.iter().find_map(|item| match item { Item::Note { words, busy: true, .. } => Some(words.clone()), _ => None })).flatten();
-        if matches!(self.shown, Shown::New) && let Some(templates) = self.templates().cloned() {
-            let page = self.new_page(&templates, cx);
-            let sheet = self.sheet().cloned().map(|sheet| {
-                let content = self.sheet_content(sheet, cx);
-                crate::overlay::sheet("bots-sheet", content, crate::overlay::closing(cx, |this: &mut Self, _, cx| this.close_editor(cx)), cx)
-            });
-            return div()
-                .id("bots-page")
-                .debug_selector(|| "new-bot-page".into())
-                .track_focus(&self.focus)
-                .relative()
-                .size_full()
-                .bg(c.sidebar)
-                .child(page)
-                .children(sheet);
-        }
         let page = match loading {
             Some(words) => div().size_full().flex().items_center().justify_center().child(kuvo_ui::small::LoadingLabel::new("page-loading", words)).into_any_element(),
             None => {
@@ -696,7 +658,7 @@ impl Render for BotsView {
         });
         div()
             .id("bots-page")
-            .debug_selector(|| if matches!(self.shown, Shown::New) { "new-bot-page".into() } else { "bots-page".into() })
+            .debug_selector(|| "bots-page".into())
             .track_focus(&self.focus)
             .when(self.overview.tab == super::overview::Tab::Memory && self.can_find(cx), |d| {
                 d.key_context("BotNotes").on_action(cx.listener(|this, _: &super::FindNote, _, cx| this.start_finding(cx)))
