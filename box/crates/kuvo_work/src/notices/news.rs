@@ -574,7 +574,7 @@ impl News<'_> {
             "permission.asked" => {
                 let asker = data["sessionID"].as_str()?;
                 let shown = self.shown(asker).await?;
-                if hidden_run(&shown) || self.engine.bot_handles_asks(&shown) {
+                if hidden_run(&shown) || self.engine.is_starters_ask(&shown, data["id"].as_str().unwrap_or_default()).await {
                     return None;
                 }
                 // In a few plain words, never the command or the paths (the card shows them).
@@ -611,7 +611,7 @@ impl News<'_> {
                 };
                 let shown = self.shown(&asker).await?;
                 // A global MCP request has no starter for the watcher to wake.
-                if hidden_run(&shown) || (form["sessionID"] != "global" && self.engine.bot_handles_asks(&shown)) {
+                if hidden_run(&shown) || (form["sessionID"] != "global" && self.engine.is_starters_ask(&shown, form["id"].as_str().unwrap_or_default()).await) {
                     return None;
                 }
                 let body = short_words(&describe_form(form), SENTENCE_LONGEST);

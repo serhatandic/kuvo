@@ -860,6 +860,17 @@ impl crate::Engine {
         self.agent_sessions.get().cloned()
     }
 
+    /// Whether a conversation on this computer is archived; none for one that isn't here. (One
+    /// that can't be read now isn't taken for gone.)
+    pub(crate) async fn archived_here(&self, id: &str) -> Option<bool> {
+        match self.agent_session(id).await {
+            Ok(found) => found.map(|(_, header)| {
+                serde_json::from_value::<crate::sessions::Session>(Value::Object(header)).is_ok_and(|session| session.archived())
+            }),
+            Err(_) => Some(false),
+        }
+    }
+
     /// The coding agents' conversations' events, in the engine's words, where they keep any.
     pub fn agent_events(&self) -> Option<AgentEvents> {
         self.agent_sessions.get()?.events()

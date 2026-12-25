@@ -169,7 +169,7 @@ impl Work {
         );
         let what = what.strip_suffix('.').unwrap_or(&what);
         format!(
-            "[Session asks] {named} {what} (ask {id}). Answer with answer_ask if it's yours to allow, or tell the user in a line and carry on."
+            "[Session asks] {named} {what} (ask {id}). Answer with answer_ask if it's yours to allow, or give it to the user with it (decision: user) and carry on."
         )
     }
 
@@ -183,7 +183,7 @@ impl Work {
         let question = Question::of(form);
         let how = question.how_to_answer();
         format!(
-            "[Session asks] {named} asks (ask {id}): {}\n{how}, or tell the user in a line and carry on.",
+            "[Session asks] {named} asks (ask {id}): {}\n{how}, or give it to the user with it (decision: user) and carry on.",
             question.whole()
         )
     }

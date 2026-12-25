@@ -9,6 +9,7 @@ pub mod background;
 mod catchup;
 mod due;
 mod held;
+mod holding;
 mod led;
 pub mod lines;
 pub mod question;
@@ -169,6 +170,9 @@ struct Inner {
     // nothing of what they left running goes on.
     watching: Mutex<HashMap<String, tokio::time::Instant>>,
     over_since: Mutex<HashMap<String, tokio::time::Instant>>,
+    // Who has what's asked, looked at one look at a time, and whether one is about to begin.
+    held_looks: tokio::sync::Mutex<()>,
+    held_look_due: AtomicBool,
     changing: AtomicBool,
     started: tokio::time::Instant,
     // A bot's sessions nobody is told of, shown to their bot once what they left running is over.
@@ -222,6 +226,8 @@ impl Watcher {
             finishing: Mutex::default(),
             watching: Mutex::default(),
             over_since: Mutex::default(),
+            held_looks: tokio::sync::Mutex::default(),
+            held_look_due: AtomicBool::new(false),
             changing: AtomicBool::new(false),
             started: tokio::time::Instant::now(),
             caught: AtomicBool::new(false),
@@ -246,6 +252,9 @@ impl Watcher {
         // (What the coding agents' conversations do, in the engine's words.)
         let mut events = engine.agent_events();
         let mut left_running = engine.work_engine().left_running_changes();
+        // (Who has what's asked can change with a starter's queue held, or it archived or gone.)
+        let mut queues = engine.work_engine().queue_changes();
+        let mut listed = self.work().sessions.clone();
         tokio::spawn(async move {
             let _over = Over(self.inner.clone());
             let before = self.kept().told().await;
@@ -287,6 +296,8 @@ impl Watcher {
                         Ok(()) => self.left_running_changed(),
                         Err(_) => left_running = None,
                     },
+                    Ok(()) = queues.changed() => self.held_changed(),
+                    true = listed.changed_beyond_moments() => self.held_changed(),
                     event = async {
                         match &mut events {
                             Some(events) => events.recv().await,
@@ -577,6 +588,8 @@ impl Watcher {
         if self.kept().sent(starter, &id).await {
             self.soon(starter, GATHER);
         }
+        // (Its queue may be held.)
+        self.held_changed();
     }
 
     /// The news sent to `starter` before that still waits there unread, to go with its next; none
@@ -748,6 +761,11 @@ impl Watcher {
             return self
                 .written_to(&engine, &session, starter.is_some(), stopped)
                 .await;
+        }
+        // Its own turn over: what it read there and left unanswered is the person's.
+        if kind.starts_with("session.execution") && kind != "session.execution.started" {
+            let (watcher, id) = (self.clone(), session_id.clone());
+            tokio::spawn(async move { watcher.look_at_held(Some(&id)).await });
         }
         let bot = works_for(&session).map(str::to_owned);
         if let Some(bot) = &bot {

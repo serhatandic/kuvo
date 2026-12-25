@@ -872,9 +872,16 @@ who asks, never a reason of Kuvo's. What's special to a kind (a command, fields,
 kind's own fields. `asks` come sorted: those that can be answered, what something waits for, then the
 oldest. A box before `shown` sends none: draw the same from the kind's own fields, whose `title` and
 `message` stay for clients from before it.
-A session's asks also have what the sessions it started on the same computer wait for, once their
-starter had a minute to answer: `shown.in: {session, title}` is where one is asked, and its answer goes
-to the conversation it's shown in, as any other's. An offer nobody waits for stays with its own session.
+What a session asks that another conversation on its computer started (a bot or a session, with `asks`
+in its `wake`) is its starter's first: until the starter answers it, only the session's own card shows
+it, its row has `askForBot`, and nothing counts or tells of it. It becomes the person's, everywhere at
+once and with one notice, when the starter gives it to them (`answer_ask`, `decision: "user"`, or an
+allow only the person may give), when the starter's turn that read it ends with it open, or when the
+starter can't take it (gone, archived, its queue held). No clock decides it. The box notes it in
+`run/work/told.json` (`askHandedOn`). Then a session's asks also have what the sessions it started on
+the same computer ask the person: `shown.in: {session, title}` is where one is asked, and its answer goes
+to the conversation it's shown in, as any other's. What Kuvo asks itself (the Vault, a page's code, a
+sign-in) is the person's from the start. An offer nobody waits for stays with its own session.
 A code or a step a page needs (`browser_ask_code`, `browser_ask_user`) is asked here too: the code as a
 `browser` card with one field, `code`, and `until`; the step as a permission, `once` for done and `reject`
 for not now.

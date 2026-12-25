@@ -848,6 +848,9 @@ impl Work {
             Admission::Permission(check) if allows => {
                 let now = kuvo_store::now_ms();
                 if let Some(answer) = check.refusal(&caller.lead(self), now, now) {
+                    if let Ok((data, super::watch::tools::Ask::Permission(asked))) = self.ask_to_answer(engine, &caller.session, args).await {
+                        self.hand_on_asked(engine, &data, &asked).await;
+                    }
                     return refused(answer.text);
                 }
             }

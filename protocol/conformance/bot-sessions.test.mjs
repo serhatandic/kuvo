@@ -126,7 +126,12 @@ describe("ask notifications", () => {
     .filter(row => row.notice.category === category).map(row => row.notice.data.session);
   const counts = () => get("kuvo/setup/waiting/counts");
 
+  const needsYou = async () => (await get("kuvo/sessions/list")).needsYou.map(row => row.session).sort();
+  const cards = async id => (await get(`kuvo/sessions/${id}/asks`)).asks;
+
   before(async () => {
+    // (The bot's turn goes on after it reads what they ask, until the test says so.)
+    h.claude.script("[Session asks]…", [{ until: "bot-is-done" }, result(["$UUID"])]);
     owned = await h.start("Pick a color", question("color"));
     command = await h.start("Check the build", permission("build"), { approval: "askFirst" });
     for (const session of [owned, command]) {
@@ -173,6 +178,94 @@ describe("ask notifications", () => {
       assert.ok(wake.includes(`(ask ${card.id})`), wake);
       assert.ok(!(await notices(card.kind)).includes(id));
     }
+    assert.deepEqual(await cards(h.bot.session), []);
+  });
+
+  test("Kuvo starting again under the bot's turn leaves them with the bot", async () => {
+    await h.claude.crash();
+    h.listener = await h.claude.start();
+    await until(async () => (await needsYou()).length === 2, "The user's asks never came back.", 20000);
+    for (const id of [owned, command]) {
+      let rows;
+      await until(async () => (rows = await h.claude.rows(id), await cards(id)).length === 1,
+        () => `A session's own card never came back:\n${JSON.stringify(rows.slice(-4))}\n${h.claude.log().split("\n").slice(-20).join("\n")}`, 20000);
+    }
+    // (Time for a look at who has them.)
+    await new Promise(resolve => setTimeout(resolve, 5000));
+    assert.deepEqual(await needsYou(), [orphan, user]);
+    assert.deepEqual(await cards(h.bot.session), []);
+    for (const id of [owned, command]) assert.equal(h.wakes(id).filter(line => line.startsWith("[Session asks]")).length, 1, h.wakes(id).join("\n"));
+  });
+
+  test("one the bot gives to the user is theirs everywhere, told once", async () => {
+    const [card] = await cards(command);
+    const given = await h.tool("answer_ask", { session: command, ask: card.id, decision: "user" });
+    assert.equal(given.isError, false, given.text);
+    await until(async () => (await needsYou()).includes(command), "It never reached the sidebar.", 20000);
+    await until(async () => (await notices("permission")).includes(command), "It never reached the bell.", 20000);
+    assert.deepEqual((await cards(h.bot.session)).map(each => [each.id, each.shown.in?.session]), [[card.id, command]]);
+    assert.equal((await counts()).dock, 3);
+    assert.ok(!(await needsYou()).includes(owned));
+  });
+
+  test("one the bot leaves unanswered is the user's as its turn ends, told once", async () => {
+    h.claude.go("bot-is-done");
+    await until(async () => (await needsYou()).includes(owned), "It never reached the sidebar.", 20000);
+    await until(async () => (await notices("question")).includes(owned), "It never reached the bell.", 20000);
+    assert.deepEqual((await cards(h.bot.session)).map(each => each.shown.in?.session).sort(), [owned, command].sort());
+    await until(async () => (await counts()).dock === 4, "It never reached the Dock.", 20000);
+    await new Promise(resolve => setTimeout(resolve, 3000));
+    assert.deepEqual((await notices("question")).filter(id => id === owned), [owned]);
+    assert.deepEqual((await notices("permission")).filter(id => id === command), [command]);
+  });
+
+  test("the bot hears one asked during a long turn, in a turn of its own if that one never read it", async () => {
+    h.claude.script("Think it over", [{ until: "thought-over" }, result(["$UUID"])]);
+    h.claude.script("[Session asks]…", [{ until: "bot-read-it" }, result(["$UUID"])]);
+    await h.claude.prompt(h.bot.session, "Think it over");
+    const late = await h.start("Pick a shape", question("shape"));
+    await until(() => h.wakes(late).some(line => line.startsWith("[Session asks]")), "The bot never heard it.", 30000);
+    h.claude.go("thought-over");
+    await new Promise(resolve => setTimeout(resolve, 5000));
+    assert.ok(!(await needsYou()).includes(late), "It's still the bot's");
+    assert.equal((await cards(late)).length, 1);
+    h.claude.go("bot-read-it");
+    await until(async () => (await needsYou()).includes(late), "It never became the user's.", 20000);
+    await until(async () => (await notices("question")).includes(late), "It never reached the bell.", 20000);
+  });
+
+  test("a restart that ends the bot's turn gives the user what it read there, told once", async () => {
+    h.claude.script("[Session asks]…", [{ until: "font-was-read" }, result(["$UUID"])]);
+    const left = await h.start("Pick a font", question("font"));
+    await until(() => h.wakes(left).some(line => line.startsWith("[Session asks]")), "The bot never heard it.", 30000);
+    await until(async () => (await h.claude.rows(h.bot.session)).some(row => row.text?.includes(`(address ${left})`)), "The bot never read it.", 20000);
+    assert.ok(!(await needsYou()).includes(left));
+    await h.claude.stop();
+    h.listener = await h.claude.start();
+    await until(async () => (await needsYou()).includes(left), "It never became the user's.", 30000);
+    await until(async () => (await notices("question")).includes(left), "It never reached the bell.", 20000);
+    await new Promise(resolve => setTimeout(resolve, 3000));
+    assert.deepEqual((await notices("question")).filter(id => id === left), [left]);
+    assert.equal((await cards(left)).length, 1);
+    assert.equal((await cards(h.bot.session)).filter(each => each.shown.in?.session === left).length, 1);
+    assert.equal(h.wakes(left).filter(line => line.startsWith("[Session asks]")).length, 1);
+    h.claude.go("font-was-read");
+  });
+
+  test("what's asked while the bot is held at a usage limit is the user's", async () => {
+    h.claude.script("Go to the limit", [usageLimit(3600)]);
+    await h.claude.prompt(h.bot.session, "Go to the limit");
+    let rows;
+    await until(async () => (rows = await h.claude.rows(h.bot.session)).some(row => row.type === "idle" && row.outcome === "failed"),
+      () => "The bot never stopped at its limit: " + JSON.stringify(rows.slice(-4)), 20000);
+    const held = await h.start("Pick a size", question("size"));
+    await until(async () => (await needsYou()).includes(held), "It never became the user's.", 30000);
+    await until(async () => (await notices("question")).includes(held), "It never reached the bell.", 20000);
+    const [card] = await cards(held);
+    const { key, options: [first] } = card.questions[0];
+    const answered = await h.ask("POST", `kuvo/sessions/${h.bot.session}/asks/${encodeURIComponent(card.id)}`, { answers: { [key]: first.value } });
+    assert.equal(answered.status, 200, answered.text);
+    await until(async () => !(await needsYou()).includes(held) && !(await cards(h.bot.session)).some(each => each.id === card.id), "The answered ask stayed.", 20000);
   });
 });
 
@@ -196,6 +289,7 @@ describe("a bot and the sessions it starts", () => {
       { question: "Which features?", header: "Features", options: [{ label: "Auth" }, { label: "Billing", description: "Stripe" }], multiSelect: true },
       { question: "What's it called?", header: "Name", options: [{ label: "Tide" }, { label: "Pool" }], multiSelect: false },
     ];
+    claude.script("[Session asks]…", [{ until: "plan-answered" }, result(["$UUID"])]);
     const session = await start("Plan the app", [canUse("ask3", "AskUserQuestion", { questions }, "toolu_ask3"), { reply: "ask3" }, say("Planned."), result(["$UUID"])]);
     const wake = await until(() => wakes(session).find(text => text.startsWith("[Session asks]")), () => `The bot was never asked.\n${said().slice(-4).join("\n---\n")}\n${claude.log()}`, 30000, 100);
     for (const part of ["1. Database: Which database? (pick one, or your own words)", "- SQLite: One file", "2. Features: Which features? (pick one or more, or your own words)", "- Billing: Stripe", "3. Name: What's it called?", "- Pool"]) {
@@ -222,6 +316,7 @@ describe("a bot and the sessions it starts", () => {
     assert.match(short.text, /Part 3 has no answer/);
     const answer = await tool("answer_ask", { session, ask: id, reason: "From the plan", answer: JSON.stringify({ 1: "sqlite", Features: ["Auth", "Billing"], 3: "Call it Lagoon" }) });
     assert.equal(answer.isError, false, answer.text);
+    claude.go("plan-answered");
     await answerReaches("ask3", { "Which database?": "SQLite", "Which features?": "Auth, Billing", "What's it called?": "Call it Lagoon" });
     await claude.idles(session, 2);
   });
@@ -1238,8 +1333,8 @@ test("waiting question news and answered session steps are exact on both compute
   lab.agents.seed("ses_foreman",{directory:dir,title:"Foreman"});
   write(path.join(botFolder,"bot.json"),JSON.stringify({kuvo:1,id:"bot_foreman",name:"Foreman",model:{providerID:"antigravity",id:"acp-test"},created:"2026-10-22T08:00:00Z"}));
   for(const [file,value] of [["directory",dir],["session","ses_foreman"],["via","bridge"],["MEMORY.md",""]]) write(path.join(botFolder,file),value);
-  // A bot handles its direct session's question. An ordinary session leading
-  // another child also hears its news, but the user's ask remains visible.
+  // A bot at work on its direct session's question has it. The session leading another child
+  // hears its question too, and ends its turn without an answer: that one is the user's.
   const by = { bot: "bot_foreman", name: "Foreman" };
   for (const id of ["ses_lead", "ses_direct"]) {
     lab.agents.seed(id, {directory:lab.home,title:id,metadata:{kuvo:{startedBy:"ses_foreman",by,line:["ses_foreman"],wake:["asks"],depth:1}}});
@@ -1256,6 +1351,7 @@ test("waiting question news and answered session steps are exact on both compute
   lab.agents.script("Ask the bot", [
     asksWhich("direct", "Which size?", ["Small", "Large"]),
   ]);
+  lab.agents.script("[Session asks] \"ses_direct\"", [{ until: "foreman-is-done" }]);
   const direct = await ask("POST","kuvo/agents/api/session/ses_direct/prompt",{id:"msg_direct",text:"Ask the bot"},headers);
   assert.equal(direct.status, 200, direct.text);
   await until(async () => (await lab.agents.rows(record,"ses_foreman")).some(row =>
