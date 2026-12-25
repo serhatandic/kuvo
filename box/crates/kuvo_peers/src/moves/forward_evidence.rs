@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use kuvo_store::{files, format::ObjectFormat, locks::OwnedLock};
+use kuvo_store::{files, format::ObjectFormat, locks::OwnedLock, messages::{self, Messages, done::old_receipts}};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -73,7 +73,7 @@ pub(super) fn pack(
     let _guard = lock(&root)?;
     let mut entries = BTreeMap::new();
     let (mutations, submissions) = (root.join("mutations"), root.join("submissions"));
-    for key in records(&mutations)? {
+    for key in forwarded(run, &mutations)? {
         let Some(object) = OWNED.read(&record_path(&mutations, &key)).map_err(io::Error::other)? else {
             continue;
         };
@@ -349,6 +349,22 @@ fn id_safe(id: &str, max: usize) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
 }
 
+/// The records but those the table has: their files are only what an update on trial may go back to.
+fn forwarded(run: &Path, mutations: &Path) -> io::Result<Vec<String>> {
+    let keys = records(mutations)?;
+    let home = run.parent().unwrap_or(run);
+    if keys.is_empty() || !home.join(messages::FOLDER).try_exists()? {
+        return Ok(keys);
+    }
+    Messages::of(home).read_blocking(move |db| {
+        let mut left = Vec::new();
+        for key in keys {
+            if !old_receipts::in_table(db, &key)? { left.push(key); }
+        }
+        Ok(left)
+    })
+}
+
 fn lock(root: &Path) -> io::Result<OwnedLock> {
     OwnedLock::acquire(&root.join(".mutations.lock"), Duration::from_secs(3))
 }
@@ -406,6 +422,20 @@ mod tests {
         assert_eq!(found(run), 0);
     }
 
+    /// Those of an update on trial are in the table and in their files.
+    #[test]
+    fn receipts_in_the_table_arent_read_again() {
+        let home = tempfile::tempdir().unwrap();
+        let run = &home.path().join("run");
+        let root = run.join("owned-data");
+        (0..500).for_each(|n| receipt(&root, n));
+        let (key, row) = guarded(true);
+        write(&root.join("mutations"), &key, row);
+        old_receipts::bring(home.path()).unwrap();
+        assert_eq!(forwarded(run, &root.join("mutations")).unwrap(), [key]);
+        assert_eq!(found(run), 1);
+    }
+
     #[test]
     fn a_move_goes_through_while_receipts_are_written() {
         let home = tempfile::tempdir().unwrap();
@@ -429,5 +459,39 @@ mod tests {
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
             assert_eq!(twice, [1, 1]);
         });
+    }
+
+    /// Run by hand, with `--ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement"]
+    fn a_move_with_seventeen_thousand_old_receipts() {
+        let home = tempfile::tempdir().unwrap();
+        let run = &home.path().join("run");
+        let root = run.join("owned-data");
+        for n in 0..17_000 {
+            write(&root.join("mutations"), &digest(&["made-up", &n.to_string()]), json!({ "formatVersion": 1, "digest": digest(&["of", &n.to_string()]),
+                "answer": { "status": 200, "value": { "text": "x".repeat(400), "isError": false } }, "at": 5 }));
+        }
+        for n in 0..340 {
+            let (session, id) = (format!("ses_other{n}"), format!("msg_{n}"));
+            write(&root.join("mutations"), &digest(&["typed-draft", SETUP, &session, &id]), json!({ "formatVersion": 1, "digest": format!("scoped:{}", digest(&[&id])),
+                "draftReplayFence": { "setup": SETUP, "session": session, "id": id } }));
+        }
+        let (key, row) = guarded(true);
+        write(&root.join("mutations"), &key, row);
+        let packs = |when: &str| {
+            let took: Vec<_> = (0..5).map(|_| {
+                let began = std::time::Instant::now();
+                assert_eq!(found(run), 1);
+                began.elapsed()
+            }).collect();
+            println!("{when}: {took:?}");
+        };
+        packs("none in the table yet");
+        old_receipts::bring(home.path()).unwrap();
+        packs("in the table, their files still there");
+        old_receipts::start(home.path());
+        while root.join("mutations").read_dir().unwrap().count() > 341 { std::thread::sleep(Duration::from_millis(5)); }
+        packs("their files gone");
     }
 }

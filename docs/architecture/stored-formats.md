@@ -115,6 +115,7 @@ An item's `routeWrites` map fences forwarded edits: per sender, eight recent act
   - `vault`: a Vault tool's call, by its conversation and operation. The digest is of what was asked, the answer has every value masked. It goes after 30 days, as a tool call's does.
   - `owner`: a change of one of this computer's records, like a conversation's queue, named by its operation. Its answer goes after 30 days too.
   - `old-files` (beta only): the run that brought along what the first betas of 0.8.0 kept in files (`run/tool-calls`, `run/tool-commands`, `run/work/call-results`, `run/work/call-answers`, `run/calls`). While an update is on trial, each change is written there too, so the Kuvo it may go back to knows of it. The files go once the update is confirmed.
+  - `old-receipts` (beta only): the same for the answered `vault` and `owner` receipts, which were files in `run/owned-data/mutations`. What's forwarded between computers, a message's fences and receipts nobody answered stay there, as a move takes them along.
 
 Where the database is damaged, all that can still be read of it goes on in a new one, made in `run/messages-mended/`. The damaged one stays beside it in `run/messages-damaged-<when>/`, the latest one only.
 

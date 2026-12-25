@@ -6,7 +6,7 @@
 //! the Kuvo it may go back to finds its own files, and what was done meanwhile. (Messages have
 //! files of their own: `messages::beta_queue`, `receipts::beta_files`.)
 
-use super::{ANSWERED, CALL, Row, TOOL, find, text};
+use super::{ANSWERED, CALL, Row, TOOL, find, old_receipts, text};
 use crate::{files, messages::Messages, sqlite::Error};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -37,10 +37,10 @@ const KINDS: [&str; 3] = [TOOL, CALL, ANSWERED];
 /// Marks, by this run's name, that the files are in: an earlier run's mark says nothing of what
 /// the Kuvo before wrote since.
 const BROUGHT: &str = "old-files";
-static RUN: LazyLock<String> = LazyLock::new(|| format!("{}-{}", std::process::id(), crate::now_ms()));
-const LOOK_AGAIN: Duration = Duration::from_secs(10);
+pub(super) static RUN: LazyLock<String> = LazyLock::new(|| format!("{}-{}", std::process::id(), crate::now_ms()));
+pub(super) const LOOK_AGAIN: Duration = Duration::from_secs(10);
 
-fn home(db: &Connection) -> Option<PathBuf> {
+pub(super) fn home(db: &Connection) -> Option<PathBuf> {
     // (`run/messages/messages.db`)
     db.path().filter(|path| !path.is_empty()).and_then(|path| Path::new(path).ancestors().nth(3)).map(Path::to_owned)
 }
@@ -118,7 +118,7 @@ fn delete(home: &Path) -> io::Result<()> {
 }
 
 /// What's here already stays, unless the Kuvo before got further with it since.
-fn put(db: &Connection, kind: &str, id: &str, row: &Row) -> Result<(), Error> {
+pub(super) fn put(db: &Connection, kind: &str, id: &str, row: &Row) -> Result<(), Error> {
     db.prepare_cached(
         "INSERT INTO done (kind, id, digest, progress, answer, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT (kind, id) DO UPDATE SET
@@ -252,10 +252,12 @@ fn read(home: &Path) -> io::Result<Vec<Found>> {
 
 /// Writes what's here of `id` as the Kuvo before kept it, while an update is on trial.
 pub(super) fn keep(db: &Connection, kind: &str, id: &str) -> Result<(), Error> {
-    if !KINDS.contains(&kind) { return Ok(()) }
+    let receipt = old_receipts::KINDS.contains(&kind);
+    if !receipt && !KINDS.contains(&kind) { return Ok(()) }
     let Some(home) = home(db) else { return Ok(()) };
     if !Messages::of(&home).on_trial()? { return Ok(()) }
     let Some(row) = find(db, kind, id)? else { return Ok(()) };
+    if receipt { return old_receipts::keep(&home, id, row) }
     let write = |folder: &str, name: String, record: Value| -> Result<(), Error> {
         let folder = home.join(folder);
         files::create_private_dirs(&folder)?;

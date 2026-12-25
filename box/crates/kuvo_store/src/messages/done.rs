@@ -11,6 +11,7 @@ use serde_json::Value;
 use std::io;
 
 pub mod old_files;
+pub mod old_receipts;
 
 /// An agent's tool call, by its key.
 pub const TOOL: &str = "tool";
@@ -55,6 +56,9 @@ fn text(value: &Value) -> Result<String, Error> {
 
 pub fn find(db: &Connection, kind: &str, id: &str) -> Result<Option<Row>, Error> {
     old_files::check(db, kind)?;
+    if old_receipts::KINDS.contains(&kind) {
+        old_receipts::take(db, kind, id)?;
+    }
     let found = db
         .prepare_cached("SELECT digest, progress, answer, at FROM done WHERE kind = ?1 AND id = ?2")?
         .query_row([kind, id], |row| Ok((row.get(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, Option<String>>(2)?, row.get(3)?)))
