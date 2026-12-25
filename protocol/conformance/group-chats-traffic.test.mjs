@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { boxBinary, openLine, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { DatabaseSync } from "node:sqlite";
@@ -14,6 +15,13 @@ const app = { "x-kuvo-from": "app" };
 const words = fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url));
 const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
 const SENT = 400;
+
+/** What was sent in all, once nothing was for three seconds: with what a turn's end tells. */
+async function settled(bytes) {
+  let was;
+  do { was = bytes(); await delay(3000); } while (bytes() !== was);
+  return was;
+}
 
 /** Ivy's group chat on Studio, and Lab beside it. */
 async function opened(t, reader) {
@@ -65,7 +73,7 @@ for (const [name, reader] of [["another computer", undefined], ["a computer on t
     (async () => { for await (const frame of line.frames()) seen.push(frame); })().catch(() => {});
     await until(() => seen.length, logs, 30000, 50);
     const bytes = () => relay.carried(Buffer.from(main.address, "base64url")).bytes;
-    const before = bytes();
+    const before = await settled(bytes);
     const mine = await send(onLab, "from-lab");
     assert.equal(mine.status, "accepted", JSON.stringify(mine));
     await until(() => {
@@ -73,8 +81,10 @@ for (const [name, reader] of [["another computer", undefined], ["a computer on t
       return deliveries.some(each => each.operation === "from-lab" && each.status === "accepted")
         && page.messages.some(({ text }) => text === "Note from-lab") && summary.state === "resting";
     }, () => `${JSON.stringify(seen.at(-1))}\n${logs()}`, 60000, 50);
-    const cost = bytes() - before;
-    assert.ok(cost < 40_000, `One message cost ${cost} bytes over the relay in ${seen.length} changes.`);
+    const cost = await settled(bytes) - before;
+    t.diagnostic(`${cost} bytes`);
+    // (One before 0.8.0-beta.104 gets this computer's whole announcement as its bot begins and ends.)
+    assert.ok(cost < (reader ? 40_000 : 12_000), `One message cost ${cost} bytes over the relay in ${seen.length} changes.`);
     // A window hears of what it may have just sent, not of all that ever was.
     const own = await request(onStudio, "GET", `${route}?host=${main.key}&after=${last}`, undefined, app);
     assert.ok(own.json.deliveries.some(each => each.operation === "from-lab"), own.text.slice(0, 500));
@@ -121,15 +131,16 @@ test("a long chat with 50 results opens and goes on elsewhere for what one witho
     (async () => { for await (const frame of line.frames()) seen.push(frame); })().catch(() => {});
     await until(() => seen.length, all, 30000, 50);
     const opening = bytes() - before;
-    before = bytes();
+    before = await settled(bytes);
     const sent = await request(onLab, "POST", `${route}/send`, { operation: "from-lab", groupChat, text: "Note from-lab", mentions: [], pasted: [] }, app, 60000);
     assert.equal(sent.status, 200, sent.text);
     await until(() => seen.at(-1).page.messages.some(({ text }) => text === "Note from-lab") && seen.at(-1).summary.state === "resting",
       () => `${JSON.stringify(seen.at(-1)).slice(0, 2000)}\n${all()}`, 60000, 50);
-    costs.push({ opening, message: bytes() - before });
+    costs.push({ opening, message: await settled(bytes) - before });
   }
   const [none, many] = costs;
-  assert.ok(many.opening < 100_000 && many.message < 40_000, JSON.stringify(costs));
+  t.diagnostic(JSON.stringify(costs));
+  assert.ok(many.opening < 100_000 && many.message < 12_000, JSON.stringify(costs));
   // (One result is 4 KB.)
   assert.ok(many.opening < none.opening + 20_000 && many.message < none.message + 10_000, JSON.stringify(costs));
 });

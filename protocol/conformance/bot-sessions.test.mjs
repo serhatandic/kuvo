@@ -8,11 +8,13 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { after, before, describe, test } from "node:test";
 import { openLine, request, until, withoutPersonLine, write } from "./adapter.mjs";
 import { offShape } from "./match.mjs";
 import { asksWhich } from "./acp.mjs";
 import { askFirst, canUse, provider, result, scriptedClaude, streams, toolResult } from "./claude.mjs";
+import { savedLine } from "./line.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
@@ -619,23 +621,27 @@ describe("a bot and the sessions it starts", () => {
     await until(() => said().some(text => text.startsWith("Busy with something else")), "The bot's turn never started.", 20000, 100);
     const session = await start("Merge its news", [say("First report: the parser is done."), result(["$UUID"])]);
     let seen = [];
-    const queue = async () => (seen = (await ask("GET", `kuvo/sessions/${bot.session}/queue?items=1`)).json?.items ?? []);
-    const news = async () => (await queue()).filter(item => item.from === "Its sessions");
+    // (What waits in its agent's line. The queue its person sees lists only what they wrote.)
+    const line = async () => (seen = (await ask("GET", `kuvo/agents/api/session/${bot.session}/inbox`)).json?.data ?? []);
+    const noteOf = row => row.payload?.metadata?.kuvo?.note;
+    const news = async () => (await line()).filter(row => noteOf(row)?.from === "Its sessions");
+    // (A first read can say what was before.)
+    const lists = words => until(async () => isDeepStrictEqual((await ask("GET", `kuvo/sessions/${bot.session}/queue?items=1`)).json.items?.map(item => item.words), words), `The queue never listed just ${JSON.stringify(words)}.`, 20000, 100);
     const first = await until(async () => (await news())[0], () => `Its first news never waited in the bot's queue:\n${JSON.stringify(seen, null, 1)}\n${said().slice(-4).join("\n---\n")}`, 30000, 100);
-    assert.equal(first.words, "“Merge its news” finished");
+    assert.equal(noteOf(first).line, "“Merge its news” finished");
+    await lists([]);
     // The bot writes to it again: a second request, answered while the first news still waits.
     claude.script("Now the tests", [say("Second report: the tests pass."), result(["$UUID"])]);
     assert.equal((await tool("send_message", { to: session, text: "Now the tests" })).isError, false);
     await claude.idles(session, 2);
     const merged = await until(async () => { const waiting = await news(); return waiting.length === 1 && waiting[0].id !== first.id && waiting[0]; },
       () => `Its second news never took the first's place:\n${JSON.stringify(seen, null, 1)}`, 30000, 100);
-    assert.equal(merged.words, "“Merge its news” finished");
+    assert.equal(noteOf(merged).line, "“Merge its news” finished");
     // The user writes to the bot meanwhile: ahead of the news.
     const sent = await ask("POST", `kuvo/sessions/${bot.session}/send`, { id: "msg_userAheadOfNews", words: "From the user, while you work", delivery: "queue" });
     assert.equal(sent.status, 200, sent.text);
-    const order = await until(async () => { const items = await queue(); return items.length === 2 && items.map(item => item.from === "Its sessions" ? "news" : item.words); },
-      () => `The user's message never waited:\n${JSON.stringify(seen, null, 1)}`, 20000, 100);
-    assert.deepEqual(order, ["From the user, while you work", "news"]);
+    await until(async () => (await line()).length === 2, () => `The user's message never waited:\n${JSON.stringify(seen, null, 1)}`, 20000, 100);
+    await lists(["From the user, while you work"]);
     claude.go("bot-free-5632");
     await until(() => wakes(session).length >= 2, () => `Its news never reached the bot.\n${said().slice(-4).join("\n---\n")}`, 30000, 100);
     const read = said();
@@ -697,8 +703,7 @@ describe("a bot and the sessions it starts", () => {
     claude.go("x1-ends");
     const queue = `kuvo/sessions/${session}/queue`;
     const completion = await until(async () => {
-      const saved = JSON.parse(fs.readFileSync(path.join(claude.home, "agents", "sessions", session, "agent.json")));
-      return saved.inbox?.find(item => item.metadata?.kuvo?.nativeCompletion && item.metadata.kuvo.routineAt <= Date.now());
+      return savedLine(claude.home, session).find(item => item.metadata?.kuvo?.nativeCompletion && item.metadata.kuvo.routineAt <= Date.now());
     }, "The completion never reached the paused queue.", 20000, 100);
     assert.equal((await ask("GET", queue)).json.paused, true);
     assert.equal((await ask("POST", queue + "/resume", {})).json.paused, false);
@@ -1702,7 +1707,7 @@ function idleLead(verdict, window = 45000) {
     await h.turns(2);
     h.watch("Self01", check);
   };
-  h.pending = () => JSON.parse(fs.readFileSync(path.join(h.claude.home, "agents", "sessions", h.bot.session, "agent.json"), "utf8")).inbox ?? [];
+  h.pending = () => savedLine(h.claude.home, h.bot.session);
   h.waiting = (ready, turns = 1) => until(async () => {
     const line = h.pending();
     const users = h.claude.kept(h.bot.session).filter(row => row.type === "user");

@@ -1455,7 +1455,8 @@ impl Composer {
                 self.reads += 1;
                 self.model_read_pending = false;
                 self.deferred_context = None;
-                self.picking = Some(model.clone());
+                // (One at a time, so the last one picked is the last its box hears of.)
+                let on_its_way = self.picking.replace(model.clone()).is_some();
                 // Shown at once; what its box says of it comes with the next read.
                 // As without the box's word on it, until it's asked again.
                 let name = self.menu_models().into_iter().find(|offered| offered.is(&model)).map(|offered| offered.name);
@@ -1465,21 +1466,27 @@ impl Composer {
                     state.unsaid();
                 }
                 cx.notify();
-                let client = self.client.clone();
-                let picked = model.clone();
-                self.spawn(cx, move || client.select_model(&id, place, &model), move |this, result, cx| {
-                    // (Only the latest pick's change ends the wait: an earlier one's coming back
-                    // first leaves the latest's.)
-                    if this.picking.as_ref() == Some(&picked) {
-                        this.picking = None;
-                    }
-                    if let Err(error) = result {
-                        this.set_note(Note { text: format!("The model wasn’t changed: {error}").into(), warning: true }, cx);
-                    }
-                    this.read_models(cx);
-                });
+                if !on_its_way {
+                    self.send_pick(id, place, model, cx);
+                }
             }
         }
+    }
+
+    /// Puts the conversation on `picked`, then on the latest one picked meanwhile.
+    fn send_pick(&mut self, id: String, place: Where, picked: ModelRef, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        let (session, model) = (id.clone(), picked.clone());
+        self.spawn(cx, move || client.select_model(&session, place, &model), move |this, result, cx| {
+            if let Some(latest) = this.picking.clone().filter(|latest| *latest != picked) {
+                return this.send_pick(id, place, latest, cx);
+            }
+            this.picking = None;
+            if let Err(error) = result {
+                this.set_note(Note { text: format!("The model wasn’t changed: {error}").into(), warning: true }, cx);
+            }
+            this.read_models(cx);
+        });
     }
 
     /// The computer it's on, by name, for the Full Access question ("This Mac", a machine's name).

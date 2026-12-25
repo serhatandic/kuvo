@@ -53,7 +53,7 @@ pub struct HandedRetry {
     pub turn: String,
     /// The last row of the turn, written once its process was confirmed gone.
     pub after: String,
-    /// The model it ran on, whatever was picked for the next turn since.
+    /// The model it ran on, whatever was picked since.
     pub model: ModelRef,
     /// The approvals you gave for the rest of it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -392,7 +392,12 @@ impl Service {
                 }
                 continue;
             };
-            input.model.provider = adopted.provider.to_string();
+            // (One of OpenCode's models keeps its own provider: it runs on OpenCode's one account.)
+            if adopted.provider.kind != crate::accounts::AgentKind::OpenCode
+                || Provider::of_model(&input.model.provider).as_ref() != Some(&adopted.provider)
+            {
+                input.model.provider = adopted.provider.to_string();
+            }
             let conversation = state.conversation(&session);
             conversation.recovered = Some(adopted);
             self.spawn_start(state, session.clone(), input, policy, None, None, replay_from);
@@ -699,8 +704,8 @@ impl Service {
     async fn keep_line(&self, session: &str, handing: BTreeSet<String>) {
         let kept = self
             .store
-            .edit_admitted_line(session, move |line, _, in_turn, _| {
-                let mut kept = false;
+            .edit_line(session, move |line| {
+                let (mut kept, in_turn) = (false, line.in_turn());
                 for input in &mut line.inputs {
                     if in_turn && input.delivery == crate::inbox::Delivery::Queue
                         || input.steer_receipt.is_some()

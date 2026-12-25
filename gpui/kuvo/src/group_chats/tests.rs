@@ -11,7 +11,7 @@ use kuvo_box::{
     transport::{Closer, Request, Response, Stream, Transport},
 };
 use kuvo_ui::{
-    Appearance, Theme,
+    ActiveTheme as _, Appearance, Theme,
     selection::{self, Spot, UnitId},
     theme::TextSize,
 };
@@ -869,6 +869,20 @@ fn watching_a_pass_and_a_wait_never_sends_a_turn(cx: &mut TestAppContext) {
         assert!(cx.debug_bounds(id).is_some(), "missing {id}");
     }
     assert!(host.writes("kuvo/group_chats/group_chat_search/send").is_empty());
+}
+
+#[gpui::test]
+fn the_message_box_stands_on_the_pages_ground_corners_and_all(cx: &mut TestAppContext) {
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let (_, cx) = open(cx, Host::new(), appearance);
+        click(cx, "group-group_chat_search");
+        let (stack, card) = (cx.debug_bounds("composer-stack").expect("the stack"), cx.debug_bounds("composer-card").expect("the message box"));
+        assert_eq!(stack.union(&card), stack);
+        cx.update(|window, cx| {
+            let (surface, stack) = (cx.theme().colors.surface, stack.scale(window.scale_factor()));
+            assert!(window.painted_quads().iter().any(|quad| quad.background.as_solid() == Some(surface) && quad.bounds == stack && quad.corner_radii == Default::default()));
+        });
+    }
 }
 
 #[gpui::test]

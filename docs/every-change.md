@@ -8,9 +8,16 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - A file you send to a session on another computer can be up to 50 MB, instead of about 4 MB. If the connection drops, it goes on from where it stopped.
+- The files and changes of a session on a Windows computer open from your other computers too. And on Windows and Mac, a folder written with other capital letters, like `C:\App` and `C:\app`, no longer becomes a second project.
+- Find in a conversation answers at once, however long the conversation is and whichever computer it’s on. It covers everything back to the very first message, starts at the newest match and says exactly how many there are. **Esc** takes you back to where you were reading.
+- Going to an old message, from Find, a link or a search, opens it right away, without reading everything after it first. You can read on from there both ways, and the arrow button takes you to the newest.
+- A very long conversation takes far less memory in the app.
+- Settings are saved together in one place, so a change is kept whole or, if it can't be saved, says so. In the first minutes after this update, a change to Full Access, how sessions start or whether your other computers may start work here asks you to try again a little later: if the update had to be taken back, it would be lost.
+- Deleting a Grok Build conversation or bot deletes everything Grok Build kept of it on that computer too, its subagents’ conversations and long command output included. A Grok Build conversation from before this update goes on with a fresh agent that’s given the conversation so far.
 - Chief stays your main bot whatever you ask of it. What it’s for is Kuvo’s now, and a request can’t replace it: its **Job** page shows it, with what you added under it. A Chief that lost its role to a request has it back.
 - A bot takes what you ask as a task and keeps its job. It adds to its job only what should hold from now on, and asks you on a card before another job takes the place of its own.
 - When a bot or another session puts a session that’s working on another model, it finishes the step it’s at and goes on with the same work there by itself. It used to end its whole turn on the old model first. It waits for its subagents, a question to you and a summary under way. Grok Build can’t be moved in the middle of its work: its next turn is on the new model.
+- Picking another model, effort, account or coding agent for a session or bot that’s working does the same: it takes over right after the current step, and the work goes on by itself. It used to count from your next message.
 - The line about such a switch is short (“Kuvo Foreman switched to Opus 5.6 · Low”) and never runs out of the chat, also in a narrow window.
 - **Unlink + wipe** of a computer without the app finishes on your main computer too when a file there can’t be deleted. It stayed “pending” for good. The rest is erased, and the next Kuvo installed there tries that file again.
 - Group chats from earlier versions are today’s group chats now, with their bots and messages. They rest until you write in them. A planned meeting is in a bot’s schedule from then on.
@@ -37,11 +44,18 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Saving is lighter on the disk: folders that haven’t changed aren’t written out again with every save.
 - Kuvo installs with one line in a terminal on Windows and the Mac too: `irm https://kuvo.run/install.ps1 | iex` in PowerShell, `curl -fsSL https://kuvo.run/install.sh | sh` on a Mac. It downloads Kuvo for your computer, checks it and opens it. On a Mac that has Kuvo already, it only opens it.
 - Right after you sign in to Codex, its models are in the model picker. The list could stay empty when Kuvo looked at what it knew of them while Codex was still listing them.
+- A command that fails after printing a lot no longer loses its error in Claude Code: the agent gets the end of what it printed too, where the error is. If you set your own limit for what commands print, that stays. The files with long outputs and answers stay for a week, 200 MB at most, and a conversation reads its own without asking you.
+- In a bot’s chat each thing it writes is a message of its own, with its face and its time above it, also while it works. A picture stands with the words it came with, and **Copy** and **Quote** take just that message. Everything a bot says in a turn you began stays: short remarks along the way used to go once the answer came.
+- “Conversation summarized” shows in a bot’s chat only when you asked for the summary.
+- Nothing of a chat shows through at the round corners of the message box, or of what waits over it.
+- A picture you sent shows sharp on its small tile, and a chat with many of them opens faster: the whole picture is only read when you open it.
+- Above the message box of a bot only your own messages wait. What its sessions tell it still reaches it, without a line there. A paused queue still says so, with **Resume**.
 - What’s New is a page beside your sidebar now, with every version since 0.8.0, newest first. After an update that moves things it opens once, when you start Kuvo, and each thing that moved opens its new place. After a smaller one a note says what’s new for a few seconds, and after fixes alone nothing shows. It works offline, marks the version you had when you skipped a few, and says which of your computers hasn’t updated yet. It’s in **⋯** › Help, and the update card and Help no longer list changes of their own.
 - If Kuvo can’t get an update from GitHub, it looks for it at a second address of Kuvo’s own. Every update is checked as before, wherever it comes from.
 - Kuvo gets its updates also on a network that uses its own certificates, such as a company’s, if your computer trusts them.
 - Just after Kuvo starts, what you change on another computer (its Marketplace, Library, archived conversations or waiting messages) works right away. It could fail because the Work Queue was still starting. Work Queue items, search and changes wait a moment for it too, and items named in a chat always get their links.
 - A group chat with thousands of messages opens on your other computers too. It said its computer couldn’t be reached. Following one there also takes far less data.
+- Your computers send each other far less when a bot or an agent begins or ends a turn: only what changed, in one message. A message in a group chat that’s open on another computer takes about 6 KB where it took 30.
 - Your other computers list all conversations of a computer that has very many. From about 19,000 on they kept showing an old list, and a computer you added showed none. One on an earlier Kuvo shows the newest ones until it’s updated.
 - Kuvo clears its old copies of your OpenCode conversations once it has checked, message by message, that they’re all in OpenCode’s own database. It can hand back more than a gigabyte. Your own OpenCode isn’t touched.
 - Conversations from before Kuvo’s faster way of saving them move over by themselves, quietly and a few at a time, and their old copies go once every message is checked. On a computer with many of them that frees hundreds of megabytes, and an old conversation opens at once.
@@ -158,6 +172,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - On Linux, Kuvo now notices when a session arrives with its whole folder and marks its worktree in use.
 - Help › Keyboard Shortcuts lists the right and left arrow shortcuts for showing and hiding sub-sessions in the sidebar.
 - Vault has its own page in Settings. You can add an item while activity from another computer is still loading. If that computer disconnects, its activity loads when it returns. Settings keeps what’s ready on screen and fills in the rest as it arrives.
+- Many messages waiting for a computer that's off no longer keep you from sending to your other computers.
 
 - Updating a project copied from another computer no longer replaces your own files there, like a local `.env` that a new commit starts to track. The copy stays as it was, says which file is in the way, and updates once you’ve moved it and try again.
 - A file you delete on one computer without committing that goes from the project’s copy on another computer too. It used to come back there.

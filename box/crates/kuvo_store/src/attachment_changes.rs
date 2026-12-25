@@ -6,7 +6,7 @@ use std::sync::{
 };
 use std::{cell::RefCell, fs, io, path::Path, time::Duration};
 
-use crate::{format, sqlite, work_queue};
+use crate::{format, messages, sqlite, work_queue};
 
 static CHANGES: RwLock<()> = RwLock::new(());
 static REVISION: AtomicU64 = AtomicU64::new(0);
@@ -68,9 +68,9 @@ pub fn if_unchanged<T>(before: u64, detach: impl FnOnce() -> T) -> Option<T> {
 // both the current queue payload and older readers' projection, and records
 // retained for retries, undo, agent inboxes and forwarding to another computer.
 const DIRECTORIES: &[&str] = &[
-    "run/waiting",
+    "run/waiting", // (BETA ONLY, as is `run/queues.json`: `messages::beta_queue`.)
     "run/queue-removals",
-    "run/prompt-receipts",
+    "run/prompt-receipts", // (BETA ONLY, as the next: `receipts::beta_files`.)
     "run/draft-receipts",
     "run/owned-data/submissions",
     "run/owned-data/outbox",
@@ -187,6 +187,11 @@ pub fn saved_payloads(home: &Path, mut visit: impl FnMut(&str)) -> io::Result<()
     }
     for (file, version, texts) in DATABASES {
         in_database(&home.join(file), *version, texts, &mut visit).map_err(io::Error::other)?;
+    }
+    if home.join(messages::FOLDER).try_exists()? {
+        for input in messages::Messages::of(home).read_blocking(|db| messages::line::inputs(db, may_reference))? {
+            visit(&input.replace("\\/", "/"));
+        }
     }
     let mut inspect = |path: &Path| -> io::Result<()> {
         let Some(bytes) = crate::files::read(path)? else {

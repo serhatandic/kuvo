@@ -89,12 +89,25 @@ pub async fn run(
     {
         eprintln!("Settling what an earlier box left: {error}");
     }
+    // Held for as long as this runs, so its settings are opened once.
+    let settings = kuvo_store::settings_store::Settings::of(home);
+    {
+        let settings = settings.clone();
+        if let Err(error) = tokio::task::spawn_blocking(move || settings.start()).await? {
+            // (A version that can't bring them along isn't kept: the one before it still has them.)
+            if kuvo_store::kuvo_updates::on_trial(home) {
+                return Err(error.into());
+            }
+            eprintln!("Kuvo could not open the computer's settings: {error}");
+        }
+    }
     let analytics = analytics::start(home);
     stop_when_replaced();
     let mut steps = vec![("home", std::time::Instant::now())];
     stamp("Tidying saved projects");
     kuvo_keeper::note_startup(home, generation, "Tidying saved projects");
     tidy_projects(home).await;
+    give_projects_ids(home).await;
     // What Claude Code saved for each bot on its own, brought into the bot's memory once: before
     // any bot runs here (nothing else writes its memory meanwhile), and before any moves (one
     // moving right after an update takes it along).
@@ -450,6 +463,7 @@ pub async fn run(
             .background()
             .publish(home.join("run/work/background.json"));
         let _snapshots_kept_small = sessions.keep_snapshots_small();
+        let _lines_out_of_files = sessions.take_lines_out_of_files();
         agents::register(accounts.clone(), &mut routes);
         let location = if kind == ComputerKind::Mac {
             kuvo_agents::permissions::ConfigLocation::Desktop
@@ -1967,6 +1981,16 @@ async fn tidy_projects(home: &Path) {
         Ok(Ok(_)) => {}
         Ok(Err(error)) => eprintln!("kuvo-box: tidying the project list: {error}"),
         Err(error) => eprintln!("kuvo-box: tidying the project list: {error}"),
+    }
+}
+
+/// Before anything lists projects: each has an ID of its own.
+async fn give_projects_ids(home: &Path) {
+    let home = home.to_owned();
+    match tokio::task::spawn_blocking(move || kuvo_services::git::give_ids(&home)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => eprintln!("kuvo-box: giving projects their IDs: {error}"),
+        Err(error) => eprintln!("kuvo-box: giving projects their IDs: {error}"),
     }
 }
 

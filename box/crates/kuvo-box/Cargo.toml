@@ -33,6 +33,7 @@ kuvo_setup = { path = "../kuvo_setup" }
 kuvo_telemetry = { path = "../kuvo_telemetry" }
 kuvo_store = { path = "../kuvo_store" }
 kuvo_wire = { path = "../kuvo_wire" }
+kuvo_words = { path = "../kuvo_words" }
 kuvo_work = { path = "../kuvo_work" }
 async-stream = "0.3"
 bytes = "1"

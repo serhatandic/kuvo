@@ -225,6 +225,9 @@ or asks for a full copy with `setupListsAck: 0`. A reconnect can resume the last
 acknowledged base. With `line.setup-lists-revision`, an activity heartbeat confirms
 that base with `setupListsAt`. Only an exact match renews it. Earlier delta readers
 still get an empty delta each minute, and whole-list readers still get full copies.
+With `line.setup-list-rows`, bots and projects that changed go one by one: `botRows` and
+`projectRows`, with `botsGone` and `projectsGone` for the others. Projects are then in the order of
+their folders.
 
 A box that just started doesn't know what the others kept. With `line.setup-lists-check` it asks
 instead of sending everything: `setupListsCheck` has a digest of each section in `parts`, and in
@@ -241,8 +244,10 @@ there. A box with `line.long-lists` takes up to 1,500 parts, about 45 MB. Any ot
 
 `agents` is what a box announces of itself. With `line.agents-delta`, a change to it goes as
 `agentsDelta`: `base`, `at`, and `delta` in the form of `line.copy-deltas`, over the announcement's
-compact JSON without its `at`. The minute's heartbeat has its revision in `agentsAt`. A box without
-that revision asks for it whole with `ask: "agentsFull"`, naming the one it has in `agentsHas`.
+compact JSON without its `at`. A small `setupListsDelta` or `agentsDelta` may share a mail with
+`activity`, and what changes within a quarter of a second goes as one change. The minute's
+heartbeat has its revision in `agentsAt`. A box without that revision asks for it whole with
+`ask: "agentsFull"`, naming the one it has in `agentsHas`.
 Others get the whole announcement at each change, and every ten minutes.
 
 With `line.activity-revisions`, the minute heartbeat can also confirm unchanged activity
@@ -859,7 +864,10 @@ every client, and with no client connected.
   whether it runs. A state is `{line?, go?, menu?}`: a line of words, the main action and the
   rest, each action `{id, title, tooltip?}`. The `id` names the route, on the list the message came
   from (its conversation's `queue`, or this box's `delivery`): `steer`, `now` and `edit` on the
-  message, `remove` its `DELETE`, `resume` the queue's. A paused queue's `bar.idle` says
+  message, `remove` its `DELETE`, `resume` the queue's. What sessions, wake-ups and others tell a bot
+  waits as the rest does and isn't in its `items`, unless its delivery isn't confirmed. Held with
+  nothing else in it, the queue says "Queue paused": as its `line`, or, where a usage limit has that,
+  as `bar`'s, and a client draws it with nothing listed. A paused queue's `bar.idle` says
   "Queue paused" (unless the queue's `line` says why) and offers Resume. A refusal's words are its
   `message`. A box before #5616 says none of these: a client offers Steer while the run goes on,
   Send Now on one for the next step or on the box, Send with none, and Resume over a paused queue
@@ -1120,9 +1128,7 @@ full. A client goes back from a full page, or where it says so (OpenCode has a `
 says there's something to read, and `session.execution.*` and the working line go on as in any turn.
 A bot begins what is for the person with `[for you]` (`[note]`, from before, is for quiet work); the
 box takes the marks off every page, event and list, half written too, so a client never sees one.
-`metadata.kuvo.folded` on a step names the parts of its `content` whose words a later message
-replaces, and which don't show; live, `session.text.started` carries the ones that now do as
-`data.folded` (`{message: parts}`). An older box sends every turn whole.
+An older box sends every turn whole.
 
 A successful `start_session` tool step carries optional `startedSession: {session, title, computer:
 {id, name}}`, naming the session it made and the computer it was started on (id is its computer
@@ -1568,11 +1574,11 @@ and another ask names its own news. Other computers receive the same Activity fa
   reset or on another model.
 - **Another model for a session.** `switch_model` is the model picker's own change
   (`POST kuvo/agents/api/session/<id>/model`), made by the session's starter, and adds a `system` row
-  to the conversation that says who switched it. A turn under way goes on on the new model once its
+  to the conversation that says who switched it. Whoever makes it, a turn under way goes on on the new model once its
   step is done, as another attempt of the same turn: it doesn't end, so nothing is told of a stop and
-  the queue stays as it is (the picker's own change counts from the next turn). It waits for a
+  the queue stays as it is. (On a box up to 0.8.0-beta.103 it counts from the next turn.) It waits for a
   summary, an open question and what the turn left running; where the agent can't be stopped
-  between steps, it counts from the next turn too, and the answer says so. At rest nothing starts,
+  between steps, it counts from the next turn, and the tool's answer says so. At rest nothing starts,
   except a queue that waits at the old model's usage limit, as with the picker. A usage limit is the model's its turn ran on: a turn that
   ends at one after the switch goes on at once on the new model, and its starter isn't told it paused.
 - **Limits you set** (`atOnce`, `perDay`, `depth`, `tokensPerDay`). Each start is noted before the

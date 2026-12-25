@@ -2,7 +2,7 @@
 
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, HashSet},
     io::{self, Read},
     path::{Path, PathBuf},
     sync::Arc,
@@ -25,7 +25,7 @@ use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, watch};
+use tokio::sync::watch;
 
 use crate::{
     Engine, MoveEngineError, api, disk,
@@ -33,57 +33,25 @@ use crate::{
 };
 
 const ARRIVING_FOR: u64 = 120_000;
-/// How long after a stop its turn's end can still be the news of it.
-const STOP_ENDS: u64 = 60_000;
+/// How long a change of a waiting message (an edit, a take-back) waits for what the conversation
+/// does with its messages now, a send to its agent first of all, before saying it's still on its
+/// way. The client asks once and shows what this says: it never asks again on a timer of its own
+/// (docs/architecture/message-delivery.md).
+const HANDOFF_WAIT: Duration = Duration::from_secs(20);
 
 pub(crate) mod actions;
 pub use actions::sending_offer;
 pub(crate) mod edit;
-mod handoff;
 pub(crate) mod limit;
 mod owner;
+mod store;
 mod target;
 mod views;
 
 pub(crate) use owner::HeldBy;
+pub(crate) use store::QueueStore;
 
 pub(crate) use target::{Place, Target};
-
-#[derive(Clone)]
-pub(crate) struct QueueStore {
-    run: PathBuf,
-    /// The coding agents, whose lines are told what a conversation's queue holds.
-    pub(crate) agents: Arc<std::sync::OnceLock<Arc<dyn crate::AgentSessionSource>>>,
-    edits: Arc<Semaphore>,
-    /// Those being deleted (`Leaving`): nothing more goes into their queues.
-    leaving: Arc<std::sync::Mutex<BTreeSet<String>>>,
-    changes: watch::Sender<u64>,
-    /// The list need not read the queue on unrelated message edits.
-    limit_changes: watch::Sender<u64>,
-    /// Conversations whose turn failed at a limit that their queue kept no stop for.
-    limits_unkept: broadcast::Sender<String>,
-    cap_checks: limit::CapChecks,
-    views: views::Views,
-}
-
-type Index = BTreeMap<String, Queue>;
-
-/// Conversations being deleted together (`QueueStore::leave`). Once it's decided that they go,
-/// what's sent to one is refused until this is dropped, never kept only to be thrown away.
-pub(crate) struct Leaving {
-    sessions: Arc<BTreeSet<String>>,
-    all: Arc<std::sync::Mutex<BTreeSet<String>>>,
-}
-
-impl Drop for Leaving {
-    fn drop(&mut self) {
-        locked(&self.all).retain(|id| !self.sessions.contains(id));
-    }
-}
-
-fn locked(all: &std::sync::Mutex<BTreeSet<String>>) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
-    all.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
 
 #[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -92,8 +60,12 @@ pub(crate) struct Queue {
     #[serde(flatten, with = "owner")]
     held_by: Option<HeldBy>,
     held: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    /// What it keeps, each a row of its own.
+    #[serde(skip)]
     waiting: Vec<Waiting>,
+    /// Those that left it for the conversation, in this change.
+    #[serde(skip)]
+    sent: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     order: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -111,12 +83,10 @@ pub(crate) struct Queue {
     /// a turn ended at by then, heard of only afterwards, isn't one it waits at.
     #[serde(skip_serializing_if = "Option::is_none")]
     stopped: Option<u64>,
-    /// Whose stop that was. It counts only while its `at` is `stopped`'s: an older version writes
-    /// that alone.
+    /// Whose stop that was, and of which turn. It counts only while its `at` is `stopped`'s: an
+    /// older version writes that alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     stopped_by: Option<LastStop>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    inbox_moved: Vec<String>,
     /// Tries Kuvo made by itself (at a reset, or a limit's `checkAt`) since the person last sent,
     /// for the next stop's wait should this one end at the limit again; none after a turn that
     /// went through.
@@ -125,17 +95,21 @@ pub(crate) struct Queue {
     /// What waited at a limit wasn't sent when it reset, and waits for the person instead.
     #[serde(default, rename = "waitsForYou", skip_serializing_if = "Option::is_none")]
     waits_for_you: Option<WaitsForYou>,
-    format_version: u64,
-    #[serde(flatten)]
-    handoffs: handoff::Handoffs,
     #[serde(flatten)]
     unknown: BTreeMap<String, Value>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct LastStop {
     pub(crate) at: u64,
     pub(crate) by: HeldBy,
+    /// The turn it was for, and what was sent as it came: any of them may have begun the one it
+    /// ended. None where it can't be said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) turns: Vec<String>,
+    /// It was let go since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) over: bool,
 }
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
@@ -187,7 +161,7 @@ struct WaitsForYou {
     account: Option<String>,
 }
 
-#[derive(Clone, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 struct Waiting {
     id: String,
     text: String,
@@ -200,9 +174,6 @@ struct Waiting {
     /// How many times it was edited while it waited here.
     #[serde(default, skip_serializing_if = "is_zero")]
     revision: u32,
-    /// The immutable payload selected by this committed revision. Older queues use the unversioned file.
-    #[serde(default, skip_serializing_if = "Option::is_none", rename = "payloadRevision")]
-    payload_revision: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not", rename = "sendNow")]
     send_now: bool,
     /// Open for editing (`queue.edit`): not sent until saved or let go.
@@ -214,6 +185,9 @@ struct Waiting {
     /// The box's news of the conversation's sessions: other messages go ahead of it (`order`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     news: bool,
+    /// What goes to its agent.
+    #[serde(skip)]
+    prompt: Arc<Prompt>,
 }
 
 fn is_zero(revision: &u32) -> bool {
@@ -232,7 +206,7 @@ pub(crate) enum Delivery {
     Queue,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 pub(crate) struct Prompt {
     pub id: String,
     pub text: String,
@@ -257,7 +231,7 @@ impl Prompt {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(crate) struct Inbox {
     pub(crate) id: String,
     delivery: Delivery,
@@ -284,7 +258,7 @@ pub(crate) struct Inbox {
     payload: Option<Payload>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Payload {
     text: Option<String>,
     #[serde(default)]
@@ -382,418 +356,25 @@ impl Inbox {
     }
 }
 
-impl QueueStore {
-    pub(crate) fn open(home: &std::path::Path) -> Self {
-        Self {
-            run: home.join("run"),
-            agents: Arc::default(),
-            edits: Arc::new(Semaphore::new(1)),
-            leaving: Arc::default(),
-            changes: watch::channel(0).0,
-            limit_changes: watch::channel(0).0,
-            limits_unkept: broadcast::channel(256).0,
-            cap_checks: Default::default(),
-            views: views::Views::new(),
-        }
-    }
-
-    async fn index(&self) -> io::Result<Index> {
-        let index: BTreeMap<String, Value> = disk::read(&self.run.join("queues.json"))
-            .await?
-            .unwrap_or_default();
-        index
-            .into_iter()
-            .map(|(session, mut row)| {
-                let version =
-                    format::check_version("Conversation queue", row.get("formatVersion"), 0, 1)
-                        .map_err(io::Error::other)?;
-                if let Some(fields) = row.as_object_mut() {
-                    fields.insert("formatVersion".into(), json!(version));
-                    owner::settle(fields);
-                }
-                Ok((session, serde_json::from_value(row)?))
-            })
-            .collect()
-    }
-
-    pub(crate) async fn release_send_now(&self, session: &str) -> io::Result<()> {
-        self.put(session, Queue::release).await.map(drop)
-    }
-
-    pub(crate) async fn active_limits(&self) -> io::Result<BTreeMap<String, Option<u64>>> {
-        let now = disk::now();
-        Ok(self.index().await?.into_iter().filter_map(|(id, queue)| {
-            let paused = queue.is_paused();
-            queue.limit_stop.filter(|stop| paused && !stop.due(now)).map(|stop| (id, if stop.cap.is_some() { None } else { stop.resets_at }))
-        }).collect())
-    }
-
-    /// Every queue held at a usage limit, with why (`Queue::limit_line`).
-    pub(crate) async fn limit_lines(&self, home: &Path) -> io::Result<BTreeMap<String, String>> {
-        Ok(self.index().await?.into_iter().filter_map(|(id, queue)| Some((id, queue.limit_line(home)?))).collect())
-    }
-
-    pub(crate) async fn get(&self, session: &str) -> io::Result<Queue> {
-        Ok(self.index().await?.remove(session).unwrap_or_default())
-    }
-
-    /// Hold the queue's writer permit through an automatic archive, including the
-    /// early arrival reservations made by Stop before it takes the session turn.
-    pub(crate) async fn archive_guard(&self, session: &str) -> io::Result<Option<OwnedSemaphorePermit>> {
-        let permit = self.edits.clone().acquire_owned().await.expect("queue edits stay open");
-        Ok((!self.get(session).await?.pending_archive()).then_some(permit))
-    }
-
-    /// For deleting `sessions` together: none while anything waits in one's queue. No queue is
-    /// written from here until the answer is told whether they go (or is dropped): a message that
-    /// comes meanwhile waits, and is then kept, or refused if its conversation goes. The writer
-    /// permit is let go of there, before what each kept is cleared, which takes it again.
-    pub(crate) async fn leave(&self, sessions: BTreeSet<String>) -> io::Result<Option<(Leaving, crate::AgentDecided)>> {
-        let permit = self.edits.clone().acquire_owned().await.expect("queue edits stay open");
-        let index = self.index().await?;
-        if sessions.iter().any(|id| index.get(id).is_some_and(Queue::pending_archive)) {
-            return Ok(None);
-        }
-        let sessions = Arc::new(sessions);
-        let all = Arc::clone(&self.leaving);
-        let leaving = Leaving { sessions: Arc::clone(&sessions), all: Arc::clone(&all) };
-        let sessions = Arc::downgrade(&sessions);
-        let decided: crate::AgentDecided = Box::new(move |go| {
-            // (Not once the delete was given up on: they'd be refused for good.)
-            if go && let Some(sessions) = sessions.upgrade() {
-                locked(&all).extend(sessions.iter().cloned());
-            }
-            drop(permit);
-        });
-        Ok(Some((leaving, decided)))
-    }
-
-    pub(crate) async fn display_deadline(&self, home: &Path, session: &str) -> Option<u64> {
-        self.get(session).await.ok()?.display_deadline(home)
-    }
-
-    pub(crate) async fn discard(&self, session: &str) -> io::Result<()> {
-        let edit_guard = self.edits.clone().acquire_owned().await.expect("queue edits stay open");
-        let prior = self.get(session).await?;
-        self.verify_waiting(&prior).await?;
-        self.write(session, |state| *state = Queue::default(), edit_guard).await?;
-        for row in prior.waiting {
-            self.remove_payloads(&row.id).await?;
-        }
-        Ok(())
-    }
-
-    async fn put<F>(&self, session: &str, edit: F) -> io::Result<Queue>
-    where
-        F: FnOnce(&mut Queue),
-    {
-        let edit_guard = self
-            .edits
-            .clone()
-            .acquire_owned()
-            .await
-            .expect("queue edits stay open");
-        if locked(&self.leaving).contains(session) {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "That conversation is being deleted."));
-        }
-        self.write(session, edit, edit_guard).await
-    }
-
-    async fn write<F>(&self, session: &str, edit: F, edit_guard: OwnedSemaphorePermit) -> io::Result<Queue>
-    where
-        F: FnOnce(&mut Queue),
-    {
-        let mut index = self.index().await?;
-        let before = index.get(session).cloned();
-        let state = index.entry(session.to_owned()).or_default();
-        edit(state);
-        let now = disk::now();
-        state.format_version = 1;
-        state.arriving.retain(|_, expires| *expires > now);
-        if state
-            .resumed
-            .is_some_and(|at| now.saturating_sub(at) >= 60_000)
-        {
-            state.resumed = None;
-        }
-        let result = state.clone();
-        index.retain(|_, queue| queue.has_state());
-        let path = self.run.join("queues.json");
-        if before.as_ref() == index.get(session) {
-            disk::seal(path).await?;
-            if let Some(agents) = self.agents.get() {
-                agents.hold_line(session, result.held.clone(), result.in_turn()).await?;
-            }
-            return Ok(result);
-        }
-        let store = self.clone();
-        let line = |queue: &Queue| (queue.held.clone(), queue.in_turn());
-        let held_changed = before.as_ref().map(line) != Some(line(&result));
-        let old_limit = before.as_ref().and_then(|queue| queue.limit_stop.as_ref());
-        let limit_changed = old_limit != result.limit_stop.as_ref()
-            || old_limit.is_some() && before.as_ref().is_some_and(|queue| queue.is_paused() != result.is_paused());
-        let edit_guard = tokio::task::spawn_blocking(move || {
-            disk::write(&path, &index)?;
-            store.notify();
-            if limit_changed {
-                store.limit_changes.send_modify(|revision| *revision = revision.wrapping_add(1));
-            }
-            Ok::<_, io::Error>(edit_guard)
-        })
-        .await??;
-        // The agent consults this canonical index on selection. Its old mirror is only a
-        // compatibility projection; settle it before reporting success.
-        if held_changed && let Some(agents) = self.agents.get() {
-            agents.hold_line(session, result.held.clone(), result.in_turn()).await?;
-        }
-        drop(edit_guard);
-        Ok(result)
-    }
-
-    pub(crate) fn notify(&self) {
-        self.changes
-            .send_modify(|revision| *revision = revision.wrapping_add(1));
-    }
-
-    pub(crate) fn changes(&self) -> watch::Receiver<u64> { self.changes.subscribe() }
-
-    pub(crate) fn limit_changes(&self) -> watch::Receiver<u64> {
-        self.limit_changes.subscribe()
-    }
-
-    pub(crate) fn limits_unkept(&self) -> broadcast::Receiver<String> {
-        self.limits_unkept.subscribe()
-    }
-
-    fn waiting_file(&self, id: &str) -> io::Result<PathBuf> {
-        if !send::valid_id(id) {
-            return Err(io::Error::other("Invalid waiting message ID."));
-        }
-        Ok(self.run.join("waiting").join(format!("{id}.json")))
-    }
-
-    fn payload_file(&self, id: &str, revision: Option<u32>) -> io::Result<PathBuf> {
-        let legacy = self.waiting_file(id)?;
-        Ok(match revision {
-            Some(revision) => legacy.with_file_name(format!("{id}.{revision}.json")),
-            None => legacy,
-        })
-    }
-
-    async fn waiting_prompt(&self, row: &Waiting) -> io::Result<Option<Prompt>> {
-        if row.payload_revision.is_some_and(|revision| revision != row.revision) {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "The waiting message revision does not match its payload"));
-        }
-        let mut prompt = self.read_payload(&row.id, row.payload_revision).await?;
-        if row.payload_revision.is_some() && prompt.is_none() {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "The committed waiting message payload is missing"));
-        }
-        // (Saved before messages were marked: it's marked now, by what its row and its text say.)
-        if let Some(prompt) = &mut prompt
-            && message_origin::persons_mark(prompt.metadata.as_ref()).is_none()
-        {
-            let person = row.from.as_deref().is_none_or(|from| from == crate::wake_port::ANSWER_FROM)
-                && message_origin::from_person(&prompt.text, prompt.metadata.as_ref());
-            prompt.mark_person(person);
-        }
-        Ok(prompt)
-    }
-
-    async fn read_payload(&self, id: &str, revision: Option<u32>) -> io::Result<Option<Prompt>> {
-        let stored = disk::read::<Value>(&self.payload_file(id, revision)?).await?;
-        stored
-            .map(|value| {
-                format::check_version("Waiting message", value.get("formatVersion"), 0, 1)
-                    .map_err(io::Error::other)?;
-                let prompt: Prompt = serde_json::from_value(value)?;
-                if prompt.id != id {
-                    return Err(io::Error::new(io::ErrorKind::InvalidData, "The waiting message payload has the wrong ID"));
-                }
-                Ok(prompt)
-            })
-            .transpose()
-    }
-
-    async fn verify_waiting(&self, queue: &Queue) -> io::Result<()> {
-        for item in &queue.waiting {
-            if self.waiting_prompt(item).await?.is_none() {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, format!("Waiting message {} has no saved prompt", item.id)));
-            }
-        }
-        Ok(())
-    }
-
-    pub(crate) async fn seal_waiting(&self, session: &str, id: &str) -> io::Result<()> {
-        let queue = self.get(session).await?;
-        let row = queue.waiting.iter().find(|row| row.id == id)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Waiting message is missing"))?;
-        let prompt = self.waiting_prompt(row).await?.ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "Waiting message has no saved prompt")
-        })?;
-        disk::seal(self.payload_file(id, row.payload_revision)?).await?;
-        disk::seal(self.run.join("queues.json")).await?;
-        if row.payload_revision.is_some() {
-            self.project_waiting(&prompt).await?;
-        }
-        Ok(())
-    }
-
-    async fn save_waiting(&self, prompt: &Prompt) -> io::Result<()> {
-        self.save_payload(prompt, None).await
-    }
-
-    /// COMPAT(2027-03-11): The unversioned file is an older reader's projection, not a second
-    /// authority. It can be rebuilt even if its previous publication failed.
-    /// Goes when all supported peers, clients and rollback releases use the replacement.
-    async fn project_waiting(&self, prompt: &Prompt) -> io::Result<()> {
-        let mut value = serde_json::to_value(prompt)?;
-        value["formatVersion"] = json!(1);
-        disk::durable(self.waiting_file(&prompt.id)?, value).await
-    }
-
-    async fn save_payload(&self, prompt: &Prompt, revision: Option<u32>) -> io::Result<()> {
-        self.read_payload(&prompt.id, revision).await?;
-        let mut value = serde_json::to_value(prompt)?;
-        value["formatVersion"] = json!(1);
-        disk::durable(self.payload_file(&prompt.id, revision)?, value).await
-    }
-
-    async fn remove_payloads(&self, id: &str) -> io::Result<()> {
-        let legacy = self.waiting_file(id)?;
-        let prefix = format!("{id}.");
-        tokio::task::spawn_blocking(move || {
-            kuvo_store::files::remove_file_synced(&legacy)?;
-            let directory = legacy.parent().expect("waiting folder");
-            for entry in kuvo_store::files::list_checked(directory)? {
-                if entry.to_str().is_some_and(|name| {
-                    name.strip_prefix(&prefix).and_then(|rest| rest.strip_suffix(".json"))
-                        .is_some_and(|revision| revision.parse::<u32>().is_ok())
-                }) {
-                    kuvo_store::files::remove_file_synced(&directory.join(entry))?;
-                }
-            }
-            Ok(())
-        }).await?
-    }
-
-    pub(crate) async fn keep(
-        &self,
-        session: &str,
-        prompt: &Prompt,
-        words: Option<&str>,
-        from: Option<String>,
-        before: Option<(&str, &[Inbox])>,
-    ) -> io::Result<bool> {
-        self.keep_for_turn(session, prompt, words, from, before, false).await
-    }
-
-    pub(crate) async fn keep_for_turn(
-        &self,
-        session: &str,
-        prompt: &Prompt,
-        words: Option<&str>,
-        from: Option<String>,
-        before: Option<(&str, &[Inbox])>,
-        force: bool,
-    ) -> io::Result<bool> {
-        let current = self.get(session).await?;
-        if current.contains(&prompt.id) {
-            self.seal_waiting(session, &prompt.id).await?;
-            return Ok(true);
-        }
-        let arriving = current.arriving(&prompt.id);
-        // At a limit, what's sent waits behind the rest, the person's too, unless sent now: a try
-        // would only end at the limit again.
-        let limited = current.holds_sends(disk::now()) && !prompt.send_now;
-        if !force && !current.is_paused()
-            && !current
-                .limit_stop
-                .as_ref()
-                .is_some_and(|stop| stop.releasing)
-            && current.inbox_moved.is_empty()
-        {
-            return Ok(false);
-        }
-        if !force && prompt.delivery == Delivery::Steer
-            && !arriving
-            && !limited
-            && current.inbox_moved.is_empty()
-            && !current
-                .limit_stop
-                .as_ref()
-                .is_some_and(|stop| stop.releasing)
-        {
-            return Ok(false);
-        }
-        let mut prompt = prompt.clone();
-        if message_origin::persons_mark(prompt.metadata.as_ref()).is_none() {
-            prompt.mark_person(false);
-        }
-        let from = from.or_else(|| passed_on_by(&prompt.text, prompt.metadata.as_ref()));
-        if arriving {
-            prompt.delivery = Delivery::Queue;
-            prompt.send_now = false;
-        }
-        // (Held for the limit, it waits its turn over the composer, not for a step under way.)
-        if limited || force {
-            prompt.delivery = Delivery::Queue;
-        }
-        self.save_waiting(&prompt).await?;
-        let waiting = Waiting {
-            id: prompt.id.clone(),
-            text: words.unwrap_or(&prompt.text).to_owned(),
-            files: file_names(&prompt.files),
-            at: disk::now(),
-            from,
-            revision: 0,
-            payload_revision: None,
-            send_now: false,
-            edit_hold: false,
-            edit_lease: 0,
-            news: is_news(prompt.metadata.as_ref()),
-        };
-        self.put(session, |state| {
-            state.waiting.retain(|row| row.id != prompt.id);
-            if arriving {
-                state.waiting.push(waiting);
-                state.arriving.remove(&prompt.id);
-                state.held.retain(|id| id != &prompt.id);
-                let at = state
-                    .held
-                    .iter()
-                    .position(|id| !state.came_held.contains(id))
-                    .unwrap_or(state.held.len());
-                state.held.insert(at, prompt.id.clone());
-                state.came_held.push(prompt.id.clone());
-                state.hold_for_person();
-            } else {
-                let (anchor, inbox) =
-                    before.map_or((None, &[][..]), |(anchor, inbox)| (Some(anchor), inbox));
-                state.restore_before(waiting, anchor, inbox);
-            }
-        })
-        .await?;
-        Ok(true)
-    }
-
-    pub(crate) async fn clear(&self, session: &str, id: &str) -> io::Result<Queue> {
-        let state = self
-            .put(session, |state| {
-                state.waiting.retain(|waiting| waiting.id != id);
-                state.held.retain(|held| held != id);
-                state.order.retain(|ordered| ordered != id);
-                state.came_held.retain(|held| held != id);
-                state.handoffs.clear(id);
-            })
-            .await?;
-        if send::valid_id(id) {
-            self.remove_payloads(id).await?;
-        }
-        Ok(state)
-    }
-}
-
 impl Queue {
+    /// What only counted for a while no longer does.
+    fn expire(&mut self, now: u64) {
+        self.arriving.retain(|_, expires| *expires > now);
+        self.resumed.take_if(|at| now.saturating_sub(*at) >= 60_000);
+    }
+
+    /// All of it, with each message it keeps.
+    #[cfg(test)]
+    pub(crate) fn all(&self) -> Value {
+        let mut all = json!(self);
+        all["waiting"] = self.waiting.iter().map(|row| {
+            let mut shown = json!(row);
+            shown["message"] = json!(row.prompt);
+            shown
+        }).collect();
+        all
+    }
+
     /// Whether anything waits in it.
     pub(crate) fn has_waiting(&self) -> bool {
         !self.waiting.is_empty()
@@ -845,10 +426,7 @@ impl Queue {
     /// named and hasn't arrived yet is held too.
     fn held_for_person(&self) -> bool {
         let now = disk::now();
-        // (The end of a lead's stop can be heard so late that it holds the queue as nobody's: the
-        // lead's to lift all the same.)
-        let unknown = self.held_by == Some(HeldBy::Unknown) && self.last_stop().is_none_or(|stop| stop.by != HeldBy::Lead);
-        unknown || matches!(self.held_by, Some(HeldBy::Person | HeldBy::Age))
+        matches!(self.held_by, Some(HeldBy::Person | HeldBy::Age | HeldBy::Unknown))
             || self.arriving.values().any(|until| *until > now)
     }
 
@@ -859,12 +437,15 @@ impl Queue {
     /// When it was last stopped, and whose stop it was (`Unknown`: that isn't recorded).
     pub(crate) fn last_stop(&self) -> Option<LastStop> {
         let at = self.stopped?;
-        Some(self.stopped_by.filter(|stop| stop.at == at).unwrap_or(LastStop { at, by: HeldBy::Unknown }))
+        Some(self.stopped_by.clone().filter(|stop| stop.at == at).unwrap_or(LastStop { at, by: HeldBy::Unknown, turns: Vec::new(), over: false }))
     }
 
-    /// Whether a turn whose end was heard at `at` is the one its last stop was for.
-    fn ends_stop(&self, at: u64) -> bool {
-        self.stopped.is_some_and(|stopped| at <= stopped.saturating_add(STOP_ENDS))
+    /// Whether the end of `turn` is the news of its last stop. (A subagent's says no turn.)
+    fn ends_stop(&self, turn: Option<&str>) -> bool {
+        self.last_stop().is_some_and(|stop| match turn {
+            Some(turn) => stop.turns.iter().any(|stopped| stopped == turn),
+            None => stop.turns.is_empty() && !stop.over,
+        })
     }
 
     pub(crate) fn letter_wait_reason(&self, home: &Path) -> String {
@@ -905,7 +486,6 @@ impl Queue {
     pub(crate) fn pending_archive(&self) -> bool {
         !self.held.is_empty() || !self.waiting.is_empty()
             || self.arriving.values().any(|until| *until > disk::now())
-            || !self.inbox_moved.is_empty() || !self.handoffs.is_empty()
     }
 
     /// Why what's kept for this conversation holds its worktree in use.
@@ -939,8 +519,6 @@ impl Queue {
             || self.waits_for_you.is_some()
             || self.probes > 0
             || !self.arriving.is_empty()
-            || !self.inbox_moved.is_empty()
-            || !self.handoffs.is_empty()
             || !self.unknown.is_empty()
     }
 
@@ -995,7 +573,6 @@ impl Queue {
         if !self.waiting.is_empty() {
             value["waiting"] = json!(self.waiting.iter().map(|row| {
                 let mut shown = row.clone();
-                shown.payload_revision = None;
                 shown.send_now = false;
                 shown.edit_hold = false;
                 shown.edit_lease = 0;
@@ -1014,10 +591,6 @@ impl Queue {
                 value["line"] = json!(limit::waits_line(wait.reason));
                 value["waitsForYou"] = json!({ "reason": wait.reason, "since": wait.since,
                     "said": limit::said(home, wait.account.as_deref(), limit::Status::You(Some(wait.reason)), disk::now()) });
-            }
-        } else if !self.waiting.is_empty() {
-            if !self.inbox_moved.is_empty() {
-                value["line"] = json!("Messages wait while Kuvo checks the engine’s inbox.");
             }
         }
         value
@@ -1108,6 +681,22 @@ impl Queue {
             .collect()
     }
 
+    /// `arriving`: Stop named it before it came, so it's held, after those held so before it.
+    fn take_in(&mut self, item: Waiting, arriving: bool, before: Option<(&str, &[Inbox])>) {
+        self.waiting.retain(|row| row.id != item.id);
+        if !arriving {
+            let (anchor, inbox) = before.map_or((None, &[][..]), |(anchor, inbox)| (Some(anchor), inbox));
+            return self.restore_before(item, anchor, inbox);
+        }
+        self.arriving.remove(&item.id);
+        self.held.retain(|id| *id != item.id);
+        let at = self.held.iter().position(|id| !self.came_held.contains(id)).unwrap_or(self.held.len());
+        self.held.insert(at, item.id.clone());
+        self.came_held.push(item.id.clone());
+        self.waiting.push(item);
+        self.hold_for_person();
+    }
+
     fn restore_before(&mut self, item: Waiting, before: Option<&str>, inbox: &[Inbox]) {
         self.held.retain(|id| *id != item.id);
         let order = self.order(inbox);
@@ -1157,7 +746,7 @@ impl Queue {
 
     /// Stopped, by the person or its lead: nothing of it goes on by itself from here, not at a usage
     /// limit's reset either. What the person held before its lead stopped it stays theirs.
-    fn stop(&mut self, how: Hold) {
+    fn stop(&mut self, how: Hold, turns: &[String]) {
         if how == Hold::LeadStop && !self.held_for_person() {
             self.held_by = Some(HeldBy::Lead);
             self.limit_stop = None;
@@ -1165,13 +754,13 @@ impl Queue {
             self.hold_for_person();
         }
         self.cancel_send_now();
-        self.note_stop(how);
+        self.note_stop(how, turns);
     }
 
-    fn note_stop(&mut self, how: Hold) {
+    fn note_stop(&mut self, how: Hold, turns: &[String]) {
         let at = disk::now();
         self.stopped = Some(at);
-        self.stopped_by = Some(LastStop { at, by: if how == Hold::LeadStop { HeldBy::Lead } else { HeldBy::Person } });
+        self.stopped_by = Some(LastStop { at, by: if how == Hold::LeadStop { HeldBy::Lead } else { HeldBy::Person }, turns: turns.to_vec(), over: false });
     }
 
     /// The person's to let go from here, whatever held it before: a limit's reset or another model
@@ -1189,6 +778,9 @@ impl Queue {
     fn release_from(&mut self, now: u64) {
         self.held_by = None;
         self.resumed = Some(now);
+        if let Some(stop) = &mut self.stopped_by {
+            stop.over = true;
+        }
         if self.limit_stop.as_ref().is_some_and(|stop| !stop.releasing) || self.waits_for_you.is_some() {
             self.resumed_limit_at = Some(now);
         }
@@ -1260,57 +852,58 @@ fn routine_wake(metadata: Option<&Value>) -> bool {
 
 async fn with_items(
     engine: &Engine,
-    target: Target<'_>,
     session: &str,
     queue: Queue,
     inbox: &[Inbox],
 ) -> Result<Value, Refusal> {
-    let queue = handoff::pending(engine, target, session, queue, inbox).await?;
     let mut shown = queue.shown(&engine.home);
     let mut items = Vec::new();
+    // What others tell a bot is no more the person's while it waits than once it's read: not listed.
+    // (One that may not have reached it still needs them.)
+    let bots = tokio::sync::OnceCell::new();
+    let mut unseen = false;
     // (A wake-up goes by itself, so it isn't listed: but in a held queue it waits as the rest do,
     // until someone lets it go. At a usage limit it still goes by itself.)
     let stays = queue.is_paused() && queue.limit_stop.is_none();
     for id in queue.order(inbox) {
         let held = queue.held.iter().any(|held| held == id);
         if let Some(waiting) = queue.waiting.iter().find(|row| row.id == id) {
-            let payload = engine
-                .queues
-                .waiting_prompt(waiting)
-                .await
-                .map_err(save_failed)?;
-            if !stays && routine_wake(payload.as_ref().and_then(|message| message.metadata.as_ref())) {
+            let message = &waiting.prompt;
+            if !stays && routine_wake(message.metadata.as_ref()) {
                 continue;
             }
-            let delivery = payload
-                .as_ref()
-                .map_or(Delivery::Queue, |message| message.delivery);
-            let wake = payload
-                .as_ref()
-                .and_then(|message| wake_summary(&message.text, message.metadata.as_ref()));
+            if !message_origin::from_person(&message.text, message.metadata.as_ref()) && *bots.get_or_init(|| engine.is_bots(session)).await {
+                unseen = true;
+                continue;
+            }
+            let wake = wake_summary(&message.text, message.metadata.as_ref());
             let words = wake.as_deref().unwrap_or(&waiting.text);
-            let from = waiting.from.clone()
-                .or_else(|| payload.as_ref().and_then(|message| passed_on_by(&message.text, message.metadata.as_ref())));
+            let from = waiting.from.clone().or_else(|| passed_on_by(&message.text, message.metadata.as_ref()));
             let mut item = json!({ "id": id, "words": words, "files": waiting.files,
-                "from": from, "on": "box", "delivery": delivery, "held": held });
+                "from": from, "on": "box", "delivery": message.delivery, "held": held });
             if waiting.revision > 0 {
                 item["revision"] = json!(waiting.revision);
             }
-            if let Some(sender) = payload.as_ref().and_then(|message| sender(&message.text, message.metadata.as_ref())) {
+            if let Some(sender) = sender(&message.text, message.metadata.as_ref()) {
                 item["fromSession"] = json!(sender);
             }
             actions::item(&mut item);
-            if let Some(message) = &payload {
-                item["attachments"] = crate::parts::message_files(&kuvo_store::message_files::Kept::of_home(&engine.home), &message.text, &message.files, message.metadata.as_ref()).await;
-                let files = attached(engine, id, &message.text, &waiting.text, &message.files, message.metadata.as_ref()).await;
-                if let Some(kept) = listed(files) {
-                    item["attached"] = kept;
-                }
+            item["attachments"] = crate::parts::message_files(&kuvo_store::message_files::Kept::of_home(&engine.home), &message.text, &message.files, message.metadata.as_ref()).await;
+            let files = attached(engine, id, &message.text, &waiting.text, &message.files, message.metadata.as_ref()).await;
+            if let Some(kept) = listed(files) {
+                item["attached"] = kept;
             }
             items.push(item);
         } else if let Some(item) = inbox.iter().find(|row| row.id == id) {
             // An uncertain handoff still needs its recovery action.
             if !item.unconfirmed && !(stays && item.delivery == Delivery::Queue) && routine_wake(item.metadata()) {
+                continue;
+            }
+            if !item.unconfirmed
+                && item.passed_on_by().is_some()
+                && *bots.get_or_init(|| engine.is_bots(session)).await
+            {
+                unseen = true;
                 continue;
             }
             let (words, from) = item.shown();
@@ -1344,9 +937,14 @@ async fn with_items(
             items.push(row);
         }
     }
+    actions::bar(&mut shown, unseen && items.is_empty());
     shown["items"] = json!(items);
-    actions::bar(&mut shown);
     Ok(shown)
+}
+
+/// Whether `shown` says it holds only what isn't listed ([`actions::bar`]).
+fn holds_unseen(shown: &Value) -> bool {
+    shown["items"].as_array().is_some_and(Vec::is_empty) && (shown["line"] == actions::PAUSED || shown["line"].is_string() && shown["bar"]["idle"]["line"] == actions::PAUSED)
 }
 
 fn wake_summary(text: &str, metadata: Option<&Value>) -> Option<String> {
@@ -1479,11 +1077,11 @@ pub(crate) async fn snapshot(
     if let Some(place) = Place::passive(engine, session).await
         && let Ok(inbox) = inbox(engine, place.target(), session).await
     {
-        with_items(engine, place.target(), session, queue, &inbox).await
+        with_items(engine, session, queue, &inbox).await
     } else {
         let mut shown = queue.shown(&engine.home);
         shown["items"] = Value::Null;
-        actions::bar(&mut shown);
+        actions::bar(&mut shown, false);
         Ok(shown)
     }
 }
@@ -1533,10 +1131,11 @@ pub(crate) async fn hold_arrival(
             }
         }
     }
+    let id = id.to_owned();
     engine
         .queues
-        .put(session, |state| {
-            state.arriving.remove(id);
+        .put(session, move |state| {
+            state.arriving.remove(&id);
             if found {
                 let mut old = std::mem::take(&mut state.held);
                 old.retain(|item| !held.contains(item));
@@ -1583,14 +1182,13 @@ async fn holding(
     }
     if stopping {
         if !given.is_empty() {
+            let (named, turns) = (given.clone(), stopped_turns(lease.target(), session, &given, turn.as_deref()).await);
             engine
                 .queues
-                .put(session, |queue| {
+                .put(session, move |queue| {
                     let expires = disk::now() + ARRIVING_FOR;
-                    queue.stop(Hold::UserStop);
-                    queue
-                        .arriving
-                        .extend(given.iter().map(|id| (id.clone(), expires)));
+                    queue.stop(Hold::UserStop, &turns);
+                    queue.arriving.extend(named.into_iter().map(|id| (id, expires)));
                 })
                 .await
                 .map_err(save_failed)?;
@@ -1630,6 +1228,19 @@ pub(crate) async fn hold_on(
     hold_admitted(engine, target, session, given, None, how).await
 }
 
+/// The turns a stop now is for: `turn`, where it says one, else the one under way, or any that what
+/// was sent as it came (`given`) began.
+async fn stopped_turns(target: Target<'_>, session: &str, given: &[String], turn: Option<&str>) -> Vec<String> {
+    let under_way = match turn {
+        Some(turn) => Some(turn.to_owned()),
+        None => target.0.current_turn(session).await.unwrap_or_else(|error| {
+            eprintln!("Kuvo could not tell which turn of {session} is stopped: {error}");
+            None
+        }),
+    };
+    given.iter().cloned().chain(under_way).collect()
+}
+
 /// `turn`: the one a Stop is for, where it says. Another begun since (but by a message of `given`,
 /// which the Stop took with it) goes on; what waits is held all the same.
 async fn hold_admitted(
@@ -1640,20 +1251,24 @@ async fn hold_admitted(
     turn: Option<String>,
     how: Hold,
 ) -> Result<Value, Refusal> {
+    let mut turns = match how {
+        Hold::Queue => Vec::new(),
+        _ => stopped_turns(target, session, &given, turn.as_deref()).await,
+    };
     // (Whether it was the person's already: a stop doesn't end that.)
     let mut theirs = false;
     if how != Hold::Queue || !given.is_empty() {
-        engine
+        let (named, stopped) = (given.clone(), turns.clone());
+        (_, theirs) = engine
             .queues
-            .put(session, |queue| {
-                theirs = queue.held_for_person();
+            .change(session, false, move |queue, _| {
+                let theirs = queue.held_for_person();
                 if how != Hold::Queue {
-                    queue.stop(how);
+                    queue.stop(how, &stopped);
                 }
                 let expires = disk::now() + ARRIVING_FOR;
-                queue
-                    .arriving
-                    .extend(given.iter().map(|id| (id.clone(), expires)));
+                queue.arriving.extend(named.into_iter().map(|id| (id, expires)));
+                Ok(theirs)
             })
             .await
             .map_err(save_failed)?;
@@ -1687,7 +1302,7 @@ async fn hold_admitted(
     }
     let queue = engine
         .queues
-        .put(session, |queue| {
+        .put(session, move |queue| {
             // (With nothing waiting, the next message starts it again.)
             let by = queue.held_by.unwrap_or(HeldBy::Person);
             if matches!(how, Hold::UserStopAtRest | Hold::LeadStop) && !theirs && queue.waits_for_you.is_none() {
@@ -1702,15 +1317,23 @@ async fn hold_admitted(
         .map_err(save_failed)?;
     if how != Hold::Queue {
         match turn {
-            Some(turn) => {
-                let turns = given.into_iter().chain([turn]).collect();
-                target.interrupt_turns(session, turns).await
+            Some(_) => target.interrupt_turns(session, turns.clone()).await,
+            None => {
+                // (The line may have begun another before it was held: that's the one that ends, and
+                // its end can be told before the interrupt returns.)
+                if let Ok(Some(now)) = target.0.current_turn(session).await
+                    && !turns.contains(&now)
+                {
+                    turns.push(now);
+                    let turns = turns.clone();
+                    engine.queues.put(session, move |queue| queue.note_stop(how, &turns)).await.map_err(save_failed)?;
+                }
+                interrupt(engine, target, session, false).await
             }
-            None => interrupt(engine, target, session, false).await,
         }
         .map_err(queue_failed)?;
         // (A turn the interrupt found ended had ended by itself before now, at a limit perhaps.)
-        engine.queues.put(session, |queue| queue.note_stop(how)).await.map_err(save_failed)?;
+        engine.queues.put(session, move |queue| queue.note_stop(how, &turns)).await.map_err(save_failed)?;
     }
     Ok(queue.shown(&engine.home))
 }
@@ -1758,16 +1381,18 @@ async fn advance_batch(
         return Ok(true);
     }
     // (A coding agent's line starts none the box holds: let go first, so it may start this one.)
+    let news = entries.iter().filter(|item| item.is_routine()).map(|item| item.id.clone()).collect::<HashSet<_>>();
+    let item = id.to_owned();
     let current = engine
         .queues
-        .put(session, |queue| {
+        .put(session, move |queue| {
             if how == Advance::AfterTurn && queue.is_paused() { return; }
-            let routine = |held: &String| entries.iter().any(|item| item.id == *held && item.is_routine());
-            queue.held.retain(|held| held != id && !routine(held));
-            queue.came_held.retain(|held| held != id && !routine(held));
+            let routine = |held: &String| news.contains(held);
+            queue.held.retain(|held| *held != item && !routine(held));
+            queue.came_held.retain(|held| *held != item && !routine(held));
             queue.order.retain(|ordered| !routine(ordered));
             if matches!(how, Advance::Now | Advance::RetryNow) {
-                if let Some(row) = queue.waiting.iter_mut().find(|row| row.id == id) {
+                if let Some(row) = queue.waiting.iter_mut().find(|row| row.id == item) {
                     row.send_now = true;
                 }
             }
@@ -1782,13 +1407,13 @@ async fn advance_batch(
     // answers, and that end holds it again, #5749.)
     let sending = disk::now();
     if current.contains(id) {
-        if !handoff::send(engine, target, session, id, true).await? {
+        if !hand_on(engine, target, session, id).await? {
             return Ok(false);
         }
         if how != Advance::AfterTurn {
             engine
                 .queues
-                .put(session, |queue| queue.release_from(sending))
+                .put(session, move |queue| queue.release_from(sending))
                 .await
                 .map_err(save_failed)?;
         }
@@ -1819,12 +1444,13 @@ async fn advance_batch(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(save_failed(error)),
     };
+    let id = id.to_owned();
     engine
         .queues
-        .put(session, |queue| {
-            queue.held.retain(|held| held != id);
-            queue.order.retain(|ordered| ordered != id);
-            queue.came_held.retain(|held| held != id);
+        .put(session, move |queue| {
+            queue.held.retain(|held| *held != id);
+            queue.order.retain(|ordered| *ordered != id);
+            queue.came_held.retain(|held| *held != id);
             // (Steered into a turn that goes on, the rest stays held. One a Stop is still ending
             // counts as running too, but what's steered then begins the next: the rest follows.)
             if (now || begins) && how != Advance::AfterTurn {
@@ -1834,6 +1460,42 @@ async fn advance_batch(
         .await
         .map_err(save_failed)?;
     Ok(true)
+}
+
+/// Hands a message the queue keeps to its conversation. Its agent's line takes its row over with
+/// the change that puts it there: stopped at any point, it waits in one of the two.
+async fn hand_on(engine: &Engine, target: Target<'_>, session: &str, id: &str) -> Result<bool, Refusal> {
+    if saved_removal(engine, session, id)
+        .await
+        .map_err(save_failed)?
+        .is_some_and(|removal| !removal.complete)
+    {
+        return Ok(false);
+    }
+    let current = engine.queues.get(session).await.map_err(save_failed)?;
+    let Some(row) = current.waiting.iter().find(|row| row.id == id) else {
+        return Ok(false);
+    };
+    // (A subagent's can be in its conversation with no line between.)
+    if !reached(engine, target, session, id).await.map_err(queue_failed)? {
+        let prompt = Prompt { delivery: Delivery::Steer, send_now: row.send_now, ..Prompt::clone(&row.prompt) };
+        #[cfg(debug_assertions)]
+        kuvo_store::test_stop::at("queue-marked");
+        target.prompt(engine, session, &prompt).await.map_err(queue_failed)?;
+        #[cfg(debug_assertions)]
+        kuvo_store::test_stop::at("queue-in-line");
+        if !reached(engine, target, session, id).await.map_err(queue_failed)? {
+            return Err(Refusal::new(StatusCode::BAD_GATEWAY, "A waiting message was not confirmed."));
+        }
+    }
+    engine.queues.clear(session, id, true).await.map_err(save_failed)?;
+    Ok(true)
+}
+
+/// The conversation's turn, for a change to one of its messages: one being handed to its agent is
+/// decided once it has been. None if that takes long.
+async fn turn_for_change(engine: &Engine, session: &str) -> Option<crate::turns::Turn> {
+    tokio::time::timeout(HANDOFF_WAIT, engine.turn(session)).await.ok()
 }
 
 async fn is_running(
@@ -1901,12 +1563,6 @@ pub(crate) async fn model_selected(engine: &Engine, session: &str, model: &Value
 }
 
 async fn resume_on(engine: &Engine, target: Target<'_>, session: &str) -> Result<Value, Refusal> {
-    let current = engine.queues.get(session).await.map_err(save_failed)?;
-    engine
-        .queues
-        .verify_waiting(&current)
-        .await
-        .map_err(save_failed)?;
     let saved = engine
         .queues
         .put(session, Queue::release)
@@ -1957,7 +1613,7 @@ pub(crate) async fn pack_move(
             .queues
             .get(session)
             .await
-            .map_err(MoveEngineError::Storage)?;
+            .map_err(MoveEngineError::UnreadableQueue)?;
         let entries = inbox(engine, target, session).await?;
         if entries.iter().any(|entry| entry.unconfirmed || entry.preparing || entry.send_now)
             || state.waiting.iter().any(|row| row.send_now)
@@ -1984,17 +1640,11 @@ pub(crate) async fn pack_move(
         let mut waiting = Vec::new();
         for id in state.order(&entries) {
             let carried = if let Some(shown) = state.waiting.iter().find(|row| row.id == id) {
-                let mut message = engine
-                    .queues
-                    .waiting_prompt(shown)
-                    .await
-                    .map_err(|error| MoveEngineError::UnreadableQueue(Some(error)))?
-                    .ok_or(MoveEngineError::UnreadableQueue(None))?;
+                let mut message = Prompt::clone(&shown.prompt);
                 message.files = carry_prompt_files(std::mem::take(&mut message.files))
                     .await
-                    .map_err(|error| MoveEngineError::UnreadableQueue(Some(error)))?;
+                    .map_err(|error| MoveEngineError::UnreadableQueue(error))?;
                 let mut shown = shown.clone();
-                shown.payload_revision = None;
                 shown.send_now = false;
                 shown.edit_hold = false;
                 shown.edit_lease = 0;
@@ -2013,7 +1663,7 @@ pub(crate) async fn pack_move(
                 };
                 let files = carry_prompt_files(entry.files().to_owned())
                     .await
-                    .map_err(|error| MoveEngineError::UnreadableQueue(Some(error)))?;
+                    .map_err(|error| MoveEngineError::UnreadableQueue(error))?;
                 let (words, from) = entry.shown();
                 CarriedWaiting {
                     shown: Waiting {
@@ -2022,12 +1672,8 @@ pub(crate) async fn pack_move(
                         from,
                         files: file_names(&files),
                         at: disk::now(),
-                        revision: 0,
-                        payload_revision: None,
-                        send_now: false,
-                        edit_hold: false,
-                        edit_lease: 0,
                         news: is_news(entry.metadata()),
+                        ..Waiting::default()
                     },
                     message: Prompt {
                         id: String::new(),
@@ -2094,8 +1740,6 @@ pub(crate) async fn place_move(
             }
             ids.insert(carried.shown.id.clone());
             portable_files(&carried.message.files)?;
-            engine.queues.read_payload(&carried.shown.id, None).await?;
-            carried.shown.payload_revision = None;
             carried.shown.send_now = false;
             // (An older computer's queue comes without it.)
             carried.shown.news = is_news(carried.message.metadata.as_ref());
@@ -2116,21 +1760,19 @@ pub(crate) async fn place_move(
     for (id, row) in queues {
         let _turn = engine.turn(&id).await;
         forget_moved(engine, &id).await?;
-        for waiting in &row.waiting {
-            engine.queues.save_waiting(&waiting.message).await?;
-        }
+        let was_held = row.held_by.is_some();
         engine
             .queues
-            .put(&id, |state| {
+            .put(&id, move |state| {
                 // (One that wasn't paused is let go once the move is done.)
                 state.held_by = Some(row.held_by.unwrap_or(HeldBy::Unknown));
-                state.waiting = row.waiting.into_iter().map(|item| item.shown).collect();
+                state.waiting = row.waiting.into_iter().map(|item| Waiting { prompt: Arc::new(item.message), ..item.shown }).collect();
                 state.held = row.held;
                 state.order = row.order;
                 state.limit_stop = row.limit_stop.filter(|_| row.held_by.is_some());
             })
             .await?;
-        if row.held_by.is_none() {
+        if !was_held {
             unpaused.push(id);
         }
     }
@@ -2138,18 +1780,7 @@ pub(crate) async fn place_move(
 }
 
 pub(crate) async fn forget_moved(engine: &Engine, session: &str) -> io::Result<()> {
-    let state = engine.queues.get(session).await?;
-    for entry in &state.waiting {
-        engine.queues.waiting_prompt(entry).await?;
-    }
-    engine
-        .queues
-        .put(session, |queue| *queue = Queue::default())
-        .await?;
-    for entry in state.waiting {
-        engine.queues.remove_payloads(&entry.id).await?;
-    }
-    Ok(())
+    engine.queues.put(session, |queue| *queue = Queue::default()).await.map(drop)
 }
 
 fn portable_files(files: &[Value]) -> io::Result<Vec<Value>> {
@@ -2275,8 +1906,7 @@ fn not_waiting() -> Refusal {
 pub(crate) fn follow_files(home: &Path) -> kuvo_os::watch::FileSet {
     let run = home.join("run");
     let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
-    files.set_targets(vec![run.join("queues.json"), run.join("fleet-engine-hold.json"),
-        home.join("wakes/timezone"), home.join("box/time-zone.json")], vec![(run.join("waiting"), false)]);
+    files.set_targets(vec![run.join("fleet-engine-hold.json"), home.join("wakes/timezone"), home.join("box/time-zone.json")], Vec::new());
     files
 }
 
@@ -2297,8 +1927,9 @@ pub(crate) fn register(engine: &Engine, routes: &mut Registry) {
             let mut shown = snapshot(&engine, &session, false).await?;
             if wants {
                 let seen = engine.queues.views.refresh(&engine, &session).await;
-                shown["items"] = seen.items.as_deref().cloned().unwrap_or_default();
-                actions::bar(&mut shown);
+                let view = seen.last.as_deref().unwrap_or(&Value::Null);
+                actions::bar(&mut shown, holds_unseen(view));
+                shown["items"] = view["items"].clone();
             }
             Ok(RouteReply::json::<200>(sessions::typed(shown)?))
         }
@@ -2554,11 +2185,6 @@ async fn reorder_reply(
     // Send Now can finish while this read is waiting on OpenCode.
     let _turn = engine.turn(&session).await;
     let saved = engine.queues.get(&session).await.map_err(save_failed)?;
-    engine
-        .queues
-        .verify_waiting(&saved)
-        .await
-        .map_err(save_failed)?;
     let mut order = saved
         .order(&inbox)
         .into_iter()
@@ -2588,11 +2214,11 @@ async fn reorder_reply(
     crate::consent::current(&call.request.caller, &call.cancel)?;
     let queue = engine
         .queues
-        .put(&session, |queue| queue.order = order)
+        .put(&session, move |queue| queue.order = order)
         .await
         .map_err(save_failed)?;
     Ok(RouteReply::json::<200>(sessions::typed(
-        with_items(engine, lease.target(), &session, queue, &inbox).await?,
+        with_items(engine, &session, queue, &inbox).await?,
     )?))
 }
 
@@ -2689,7 +2315,7 @@ async fn remove_reply(
     // Waited for (a bounded while) and taken out in this same request, so the client is told what
     // became of it rather than asked to ask again.
     let (session, id) = (sessions::id(&call)?, queue_item(&call)?);
-    if !arrival(engine, &session, &id, handoff::HANDOFF_WAIT).await? {
+    if !arrival(engine, &session, &id, HANDOFF_WAIT).await? {
         return answer;
     }
     remove_once(engine, &call, &mut arriving).await
@@ -2730,28 +2356,8 @@ async fn remove_once(
             "Give a valid removal receipt.",
         ));
     }
-    // A native POST still owns this waiting draft: wait for its answer (not under the turn,
-    // which that POST holds), a bounded while, and only then say it's still on its way. The
-    // client asks once and shows the answer; it never asks again on a timer of its own.
-    let mut waited = false;
-    loop {
-        let prior = engine.queues.get(&session).await.map_err(save_failed)?;
-        let check = if prior.contains(&id) { prior.handoffs.check(&id) } else { Ok(()) };
-        let Err(refusal) = check else { break };
-        if let Some(token) = &token
-            && tokio::fs::try_exists(spent_path(engine, &session, &id, token))
-                .await
-                .map_err(save_failed)?
-        {
-            return Err(not_waiting());
-        }
-        if waited {
-            return Err(refusal);
-        }
-        handoff::answered(engine, &session, &id, handoff::HANDOFF_WAIT).await?;
-        waited = true;
-    }
-    let _turn = engine.turn(&session).await;
+    let _turn = turn_for_change(engine, &session).await
+        .ok_or_else(|| Refusal::new(StatusCode::BAD_GATEWAY, "The previous send may still be on its way."))?;
     let _admitted = crate::session_move::admit(engine, &session, None).await?;
     let file = removal_file(engine, &session, &id);
     let current = engine.queues.get(&session).await.map_err(save_failed)?;
@@ -2790,24 +2396,14 @@ async fn remove_once(
         let (from, mut removed) = if let Some(waiting) =
             current.waiting.iter().find(|row| row.id == id)
         {
-            if !handoff::removable(
-                engine,
-                lease.as_ref().map(Place::target),
-                &session,
-                &id,
-                &current.handoffs,
-                items.as_deref(),
-            )
-            .await?
+            // (Handed to a subagent, and stopped before that was noted here.)
+            if let Some(lease) = &lease
+                && transcript_has(engine, lease.target(), &session, &id).await.map_err(queue_failed)?
             {
+                engine.queues.clear(&session, &id, true).await.map_err(save_failed)?;
                 return Err(not_waiting());
             }
-            let prompt = engine
-                .queues
-                .waiting_prompt(waiting)
-                .await
-                .map_err(save_failed)?
-                .ok_or_else(not_waiting)?;
+            let prompt = &waiting.prompt;
             let mut removed = removed_value(
                 &id,
                 &prompt.text,
@@ -2858,7 +2454,7 @@ async fn remove_once(
                 if send::valid_id(&id) {
                     engine
                         .queues
-                        .put(&session, |queue| {
+                        .put(&session, move |queue| {
                             queue.arriving.insert(id, disk::now() + ARRIVING_FOR);
                         })
                         .await
@@ -2933,7 +2529,7 @@ async fn remove_once(
         }
         engine
             .queues
-            .clear(&session, &id)
+            .clear(&session, &id, false)
             .await
             .map_err(save_failed)?;
         send::forget(engine, &session, &id).await?;
@@ -3067,9 +2663,9 @@ impl Engine {
         if !sessions::valid_id(session) {
             return Ok(());
         }
-        let put = self.queues.put(session, |queue| {
+        let put = self.queues.put(session, move |queue| {
             if !if_limited || queue.limit_stop.is_some() {
-                queue.stop(Hold::UserStop);
+                queue.stop(Hold::UserStop, &[]);
             }
         });
         put.await.map(drop).map_err(save_failed)
@@ -3233,8 +2829,10 @@ impl QueueEvents {
             "session.execution.interrupted" => match data["reason"].as_str() {
                 Some("superseded" | "inactivity" | "agent-exit" | "followup-interrupted") => QueueEvent::Drain,
                 Some("restart") => return,
-                Some("stopped") => QueueEvent::Stopped,
-                _ => QueueEvent::Hold(None),
+                reason => QueueEvent::Interrupted {
+                    turn: data["turn"].as_str().map(str::to_owned),
+                    stopped: reason == Some("stopped"),
+                },
             },
             "session.execution.failed" => {
                 QueueEvent::Failed(limit::classify(&data["error"], at))
@@ -3245,7 +2843,7 @@ impl QueueEvents {
         };
         let delay = match &operation {
             QueueEvent::Started | QueueEvent::Reopen => Duration::ZERO,
-            QueueEvent::Hold(_) | QueueEvent::Stopped | QueueEvent::Drain => {
+            QueueEvent::Interrupted { .. } | QueueEvent::Drain => {
                 Duration::from_millis(1500)
             }
             _ => Duration::from_millis(100),
@@ -3253,7 +2851,7 @@ impl QueueEvents {
         let deadline = now + delay;
         let delay_scope = stop.child_token();
         let delayed = match &operation {
-            QueueEvent::Hold(_) | QueueEvent::Stopped => Some(&mut self.stops),
+            QueueEvent::Interrupted { .. } => Some(&mut self.stops),
             QueueEvent::Drain => Some(&mut self.drains),
             _ => None,
         };
@@ -3326,16 +2924,6 @@ async fn scan_agents(engine: &Engine) {
                 }
             }
         }
-        if state.waiting.iter().any(|row| row.payload_revision.is_some()) {
-            let _turn = engine.turn(&session).await;
-            if let Ok(current) = engine.queues.get(&session).await {
-                for row in current.waiting.iter().filter(|row| row.payload_revision.is_some()) {
-                    if let Err(error) = engine.queues.seal_waiting(&session, &row.id).await {
-                        eprintln!("Kuvo could not reconcile waiting message {}: {error}", row.id);
-                    }
-                }
-            }
-        }
         if let Some(row) = state.waiting.iter().find(|row| row.send_now)
             && let Some(place) = Place::passive(engine, &session).await
         {
@@ -3354,7 +2942,6 @@ async fn scan_agents(engine: &Engine) {
         if state.is_paused()
             || state.limit_stop.is_some()
             || (!state.in_turn() && state.resumed.is_none())
-            || !state.inbox_moved.is_empty()
             || !matches!(engine.agent_session(&session).await, Ok(Some(_)))
         {
             continue;
@@ -3367,9 +2954,9 @@ async fn scan_agents(engine: &Engine) {
 
 enum QueueEvent {
     Drain,
-    Hold(Option<LimitStop>),
-    /// A coding agent's turn the box stopped (Stop, archiving): held, unless resumed since.
-    Stopped,
+    /// A turn ended before it was done: `stopped` where the box did it (Stop, archiving). What
+    /// waits is held, unless that was done as it was stopped, or it was resumed since.
+    Interrupted { turn: Option<String>, stopped: bool },
     Failed(Option<LimitStop>),
     /// It was put on another model: one held at the old one's limit, or its account's, goes on.
     Model { provider: String, model: String },
@@ -3402,7 +2989,7 @@ async fn react_to(engine: &Engine, session: &str, operation: QueueEvent, at: u64
     if matches!(operation, QueueEvent::Started) {
         engine
             .queues
-            .put(session, |state| {
+            .put(session, move |state| {
                 // (Kept while what waited at that limit still waits: it says why, if it gets old.)
                 if state.resumed_limit_at.is_some_and(|resumed| resumed <= at) && !state.waits_since_limit() {
                     state.resumed_limit_at = None;
@@ -3414,7 +3001,7 @@ async fn react_to(engine: &Engine, session: &str, operation: QueueEvent, at: u64
     if matches!(operation, QueueEvent::Reopen) {
         engine
             .queues
-            .put(session, |state| {
+            .put(session, move |state| {
                 if state.limit_stop.as_ref().is_some_and(|stop| stop.cap.is_some()) {
                     return;
                 }
@@ -3459,9 +3046,8 @@ async fn react_to(engine: &Engine, session: &str, operation: QueueEvent, at: u64
     // moment to say, holds nothing sent or resumed since: what's next goes, as its line doesn't
     // carry on after a turn that was stopped.)
     let operation = match operation {
-        QueueEvent::Stopped if !saved.is_paused() && saved.resumed.is_some() => QueueEvent::Drain,
-        QueueEvent::Stopped | QueueEvent::Hold(None) if saved.ends_stop(at) => QueueEvent::Drain,
-        QueueEvent::Stopped => QueueEvent::Hold(None),
+        QueueEvent::Interrupted { stopped: true, .. } if !saved.is_paused() && saved.resumed.is_some() => QueueEvent::Drain,
+        QueueEvent::Interrupted { turn, .. } if saved.ends_stop(turn.as_deref()) => QueueEvent::Drain,
         operation => operation,
     };
     if matches!(operation, QueueEvent::Prune) && saved.held.is_empty() && saved.order.is_empty() {
@@ -3469,12 +3055,12 @@ async fn react_to(engine: &Engine, session: &str, operation: QueueEvent, at: u64
     }
     if matches!(operation, QueueEvent::Drain)
         && (saved.is_paused()
-            || saved.limit_stop.is_some()
-            || !saved.inbox_moved.is_empty())
+            || saved.limit_stop.is_some())
     {
         return Ok(());
     }
-    if let QueueEvent::Hold(limit) | QueueEvent::Failed(limit) = &operation {
+    if matches!(operation, QueueEvent::Interrupted { .. } | QueueEvent::Failed(_)) {
+        let limit = if let QueueEvent::Failed(limit) = &operation { limit.as_ref() } else { None };
         if saved.resumed.is_some_and(|time| time >= at)
             || limit.is_some() && saved.resumed_limit_at.is_some_and(|time| time >= at)
         {
@@ -3508,7 +3094,7 @@ async fn react_to(engine: &Engine, session: &str, operation: QueueEvent, at: u64
                 limit.settle();
                 engine
                     .queues
-                    .put(session, |state| {
+                    .put(session, move |state| {
                         state.held_by = Some(HeldBy::Limit);
                         state.probes = 0;
                         state.waits_for_you = None;
@@ -3526,24 +3112,22 @@ async fn react_to(engine: &Engine, session: &str, operation: QueueEvent, at: u64
         .iter()
         .filter(|row| row.is_message())
         .collect::<Vec<_>>();
-    match operation {
-        QueueEvent::Discard | QueueEvent::Started | QueueEvent::Reopen | QueueEvent::Stopped | QueueEvent::Model { .. } => {
+    match &operation {
+        QueueEvent::Discard | QueueEvent::Started | QueueEvent::Reopen | QueueEvent::Model { .. } => {
             unreachable!("handled locally")
         }
         QueueEvent::Prune => {
+            let there = waiting.iter().map(|row| row.id.clone()).collect::<HashSet<_>>();
             engine
                 .queues
-                .put(session, |state| {
-                    let present = |id: &String| {
-                        state.waiting.iter().any(|row| row.id == *id)
-                            || waiting.iter().any(|row| row.id == *id)
-                    };
+                .put(session, move |state| {
+                    let present = |id: &String| state.waiting.iter().any(|row| row.id == *id) || there.contains(id);
                     state.held.retain(present);
                     state.order.retain(present);
                 })
                 .await?;
         }
-        QueueEvent::Hold(_) | QueueEvent::Failed(_) => {
+        QueueEvent::Interrupted { .. } | QueueEvent::Failed(_) => {
             // The failure event can trail a new answer to an earlier question.
             // That explicit send must survive both inbox reads, including when
             // it arrives between them. A deliberate Stop still holds messages.
@@ -3570,7 +3154,7 @@ async fn react_to(engine: &Engine, session: &str, operation: QueueEvent, at: u64
             let by = if matches!(operation, QueueEvent::Failed(_)) { HeldBy::Failure } else { HeldBy::Unknown };
             engine
                 .queues
-                .put(session, |state| state.keep_held(queued, &remaining, by))
+                .put(session, move |state| state.keep_held(queued, &remaining, by))
                 .await?;
             if let Some(limit) = moved {
                 limit::go_on_elsewhere(engine, lease, session, limit).await?;
@@ -3618,7 +3202,7 @@ pub(crate) async fn went_through(engine: &Engine, session: &str, at: u64) -> io:
     }
     let released = engine
         .queues
-        .put(session, |state| {
+        .put(session, move |state| {
             state.probes = 0;
             if state.limit_stop.as_ref().is_some_and(|stop| !stop.releasing && stop.cap.is_none() && stop.stopped_at.is_some_and(|stopped| stopped < at)) {
                 state.limit_stop = None;
@@ -3651,7 +3235,7 @@ pub(crate) async fn drain(
     queue: &Queue,
     entries: &[Inbox],
 ) -> io::Result<bool> {
-    if queue.is_paused() || !queue.inbox_moved.is_empty() {
+    if queue.is_paused() {
         return Ok(true);
     }
     // What waited over a week, as a queue an older Kuvo kept at a limit may have, isn't sent by
@@ -3661,7 +3245,7 @@ pub(crate) async fn drain(
         let now = disk::now();
         engine
             .queues
-            .put(session, |state| {
+            .put(session, move |state| {
                 if !state.is_paused() && limit::waited_too_long(state, now) {
                     state.held_by = Some(HeldBy::Age);
                     if state.waited_at_limit() {

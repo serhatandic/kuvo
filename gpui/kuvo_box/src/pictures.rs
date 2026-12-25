@@ -237,6 +237,16 @@ pub fn inline_bytes(data: &str) -> Option<Vec<u8>> {
     base64::engine::general_purpose::STANDARD.decode(encoded.trim()).ok()
 }
 
+/// The path of a `file://` address as [`file_uri`] writes it; none for one on a network share.
+pub fn path_of(uri: &str) -> Option<String> {
+    let path = percent_decoded(uri.strip_prefix("file://")?);
+    match path.as_bytes() {
+        [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => Some(path[1..].to_owned()),
+        [b'/', ..] => Some(path),
+        _ => None,
+    }
+}
+
 pub(crate) fn percent_decoded(path: &str) -> String {
     let bytes = path.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -265,6 +275,15 @@ mod tests {
 
     fn user(files: Value, text: &str) -> UserMessage {
         serde_json::from_value(json!({ "id": "msg_1", "time": { "created": 1.0 }, "text": text, "files": files })).unwrap()
+    }
+
+    #[test]
+    fn a_files_address_leads_back_to_its_path() {
+        for path in ["/Users/sam/shot 1.png", "/srv/kasım%.png", "C:/Users/sam/a.png"] {
+            assert_eq!(path_of(&file_uri(path)).as_deref(), Some(path));
+        }
+        assert_eq!(path_of("file://nas/pictures/a.png"), None);
+        assert_eq!(path_of("https://kuvo.run/a.png"), None);
     }
 
     #[test]

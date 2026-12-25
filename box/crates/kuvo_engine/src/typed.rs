@@ -12,10 +12,11 @@ use kuvo_protocol::routes::{
 use kuvo_server::{
     Access, Caller, LocalOrigin, Refusal, Registry, RouteCall, RouteReply, Transport,
 };
+use kuvo_store::messages::done;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::{Engine, LocalSessions, disk, models, send, sessions, short_receipts};
+use crate::{Engine, LocalSessions, disk, models, receipts::{Of, Receipt}, send, sessions};
 
 const KEEP_FOR: u64 = 60 * 60 * 1000;
 const KEEP_MOST: usize = 1000;
@@ -151,17 +152,13 @@ pub(crate) struct Draft {
     pub message: Map<String, Value>,
 }
 
+/// What's kept of a draft until it's answered.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct DraftReceipt {
-    format_version: u32,
+pub(crate) struct Begun {
     author: String,
-    /// Empty once it's answered: `digest` tells it then.
     draft: Draft,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    digest: Option<String>,
     decision: Value,
-    outcome: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     submission: Option<String>,
     /// Where it waited before it came here, for a late one to be traced.
@@ -169,7 +166,13 @@ struct DraftReceipt {
     from: Option<Waited>,
 }
 
-/// What an answered draft is known by when it comes again.
+impl Begun {
+    /// What the draft is known by when it comes again.
+    pub(crate) fn digest(&self) -> String {
+        digest(&self.author, &self.draft, self.submission.as_deref())
+    }
+}
+
 fn digest(author: &str, draft: &Draft, submission: Option<&str>) -> String {
     crate::submissions::fingerprint(json!([author, draft, submission]))
 }
@@ -177,55 +180,32 @@ fn digest(author: &str, draft: &Draft, submission: Option<&str>) -> String {
 /// The answer's parts that say the draft's words again.
 const WORDED: [&str; 2] = ["send", "restore"];
 
-impl DraftReceipt {
-    fn is_of(&self, author: &str, draft: &Draft, submission: Option<&str>) -> bool {
-        match &self.digest {
-            Some(known) => *known == digest(author, draft, submission),
-            None => self.author == author && self.draft == *draft && self.submission.as_deref() == submission,
+/// An answered draft's record: its answer without the draft's own words. `given_answer` puts them
+/// back from the draft sent again.
+pub(crate) fn kept_answer(mut outcome: Value, text: &str, from: &Value) -> Value {
+    for part in WORDED {
+        if let Some(part) = outcome.pointer_mut(&format!("/answer/{part}")).and_then(Value::as_object_mut)
+            && part.get("text").is_some_and(|said| said == text)
+        {
+            part.remove("text");
         }
     }
-
-    /// An answered one keeps a digest in place of the draft, and leaves the draft's words out of
-    /// its answer: `answered` puts them back from the draft sent again.
-    fn short(mut self) -> Self {
-        let Some(outcome) = self.outcome.as_mut().filter(|_| self.digest.is_none()) else {
-            return self;
-        };
-        self.digest = Some(digest(&self.author, &self.draft, self.submission.as_deref()));
-        self.draft.quoted_text = None;
-        self.draft.message.clear();
-        let text = std::mem::take(&mut self.draft.text);
-        for said in [outcome.get_mut("answer"), Some(&mut self.decision)].into_iter().flatten() {
-            for part in WORDED {
-                if said[part]["text"] == text.as_str()
-                    && let Some(part) = said[part].as_object_mut()
-                {
-                    part.remove("text");
-                }
-            }
-        }
-        self
+    let mut kept = json!({ "outcome": outcome });
+    if !from.is_null() {
+        kept["from"] = from.clone();
     }
-
-    fn answered(self, draft: &Draft) -> Option<Value> {
-        let mut outcome = self.outcome?;
-        for part in WORDED {
-            if let Some(part) = outcome.pointer_mut(&format!("/answer/{part}")).and_then(Value::as_object_mut)
-                && !part.contains_key("text")
-            {
-                part.insert("text".into(), json!(draft.text));
-            }
-        }
-        Some(outcome)
-    }
+    kept
 }
 
-/// An answered record without its draft; None where there's nothing to take out.
-pub(crate) fn shortened(record: &[u8]) -> Option<Vec<u8>> {
-    let receipt = serde_json::from_slice::<DraftReceipt>(record).ok().filter(|receipt| {
-        receipt.format_version == 1 && receipt.outcome.is_some() && receipt.digest.is_none()
-    })?;
-    serde_json::to_vec(&receipt.short()).ok()
+pub(crate) fn given_answer(mut outcome: Value, text: &str) -> Value {
+    for part in WORDED {
+        if let Some(part) = outcome.pointer_mut(&format!("/answer/{part}")).and_then(Value::as_object_mut)
+            && !part.contains_key("text")
+        {
+            part.insert("text".into(), json!(text));
+        }
+    }
+    outcome
 }
 
 /// A draft held on another computer, then handed here: that computer (its key), when it was
@@ -290,8 +270,7 @@ fn store_error(_: std::io::Error) -> Refusal {
 
 /// Whether a draft was handed to its conversation here before (its receipt kept, answered or not).
 pub(crate) async fn tried(engine: &Engine, session: &str, id: &str) -> bool {
-    let path = engine.home.join("run/draft-receipts").join(format!("{}.json", disk::key(session, id)));
-    tokio::fs::try_exists(path).await.unwrap_or(true)
+    Receipt::new(engine, Of::Draft, session, id).read().await.map_or(true, |known| known.is_some())
 }
 
 pub(crate) async fn submit(
@@ -311,63 +290,47 @@ pub(crate) async fn submit(
     } = context;
     let key = disk::key(session, &draft.id);
     let _turn = engine.draft_turns.acquire(&format!("draft:{key}")).await;
-    let path = engine
-        .home
-        .join("run/draft-receipts")
-        .join(format!("{key}.json"));
-    let saved = disk::read::<DraftReceipt>(&path).await.map_err(store_error)?;
-    let recovering = saved.is_some();
-    let mut receipt = match saved {
-        Some(receipt) => {
-            if receipt.format_version != 1 {
-                return Err(Refusal::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "This computer can't read the saved draft.",
-                ));
-            }
-            if !receipt.is_of(author, &draft, submission) {
-                return Err(Refusal::new(
-                    StatusCode::CONFLICT,
-                    "That operation id is already in use.",
-                ));
-            }
-            if receipt.outcome.is_some() {
-                return Ok(receipt.answered(&draft).expect("an answered draft"));
-            }
-            receipt
+    let receipt = Receipt::new(engine, Of::Draft, session, &draft.id);
+    let known = receipt.read().await.map_err(store_error)?;
+    let recovering = known.is_some();
+    let digest = digest(author, &draft, submission);
+    let begun = match known {
+        Some(known) if known.digest.as_ref() != Some(&digest) => {
+            return Err(Refusal::new(
+                StatusCode::CONFLICT,
+                "That operation id is already in use.",
+            ));
         }
+        Some(done::Row { answer: Some(mut answer), .. }) => return Ok(given_answer(answer["outcome"].take(), &draft.text)),
+        Some(known) => serde_json::from_value(known.progress.unwrap_or_default()).map_err(|error| store_error(error.into()))?,
         None => {
             crate::submissions::guard_legacy_draft(engine, session, &draft.id, submission).await?;
-            let decision = decision(engine, session, &draft.text).await?;
-            DraftReceipt {
-                format_version: 1,
+            Begun {
                 author: author.to_owned(),
+                decision: decision(engine, session, &draft.text).await?,
                 draft,
-                digest: None,
-                decision,
-                outcome: None,
                 submission: submission.map(str::to_owned),
                 from,
             }
         }
     };
-    let answer = if let Some(text) = receipt
+    let answer = if let Some(text) = begun
         .decision
         .pointer("/send/text")
         .and_then(Value::as_str)
     {
         crate::consent::current(caller, &tokio_util::sync::CancellationToken::new())?;
-        let mut message = receipt.draft.message.clone();
-        message.insert("id".into(), json!(receipt.draft.id));
-        let quoted = receipt.decision.pointer("/send/quoted") == Some(&Value::Bool(true));
+        let mut message = begun.draft.message.clone();
+        message.insert("id".into(), json!(begun.draft.id));
+        let quoted = begun.decision.pointer("/send/quoted") == Some(&Value::Bool(true));
         let words = if quoted {
-            receipt.draft.quoted_text.as_deref().unwrap_or(text)
+            begun.draft.quoted_text.as_deref().unwrap_or(text)
         } else {
             text
         };
         // (Its pasted parts are of what was typed: moved onto the words it's sent with.)
         if let Some(pasted) = message.remove("pasted")
-            && let Some(moved) = crate::parts::moved_pasted(&pasted, &receipt.draft.text, words)
+            && let Some(moved) = crate::parts::moved_pasted(&pasted, &begun.draft.text, words)
         {
             message.insert("pasted".into(), moved);
         }
@@ -384,14 +347,12 @@ pub(crate) async fn submit(
         });
         // Record the model decision before the effect. A retry can reconcile an accepted
         // message without making a new choice based on a changed model catalog.
-        disk::durable(path.clone(), receipt.clone())
-            .await
-            .map_err(store_error)?;
+        receipt.begin(Some(digest.clone()), &begun).await.map_err(store_error)?;
         #[cfg(debug_assertions)]
         kuvo_store::test_stop::at("draft-begun");
         match send::send_draft(engine, list, session, message, caller).await {
             Ok(_) => {
-                json!({ "answer": receipt.decision, "message": receipt.draft.id, "acceptedAt": disk::now() })
+                json!({ "answer": begun.decision, "message": begun.draft.id, "acceptedAt": disk::now() })
             }
             Err(error) => {
                 let reply = error.reply();
@@ -426,10 +387,10 @@ pub(crate) async fn submit(
             }
         }
     } else {
-        json!({ "answer": receipt.decision })
+        json!({ "answer": begun.decision })
     };
-    receipt.outcome = Some(answer.clone());
-    short_receipts::save(engine, path, receipt, DraftReceipt::short).await.map_err(store_error)?;
+    let kept = kept_answer(answer.clone(), &begun.draft.text, &json!(begun.from));
+    receipt.answer(Some(digest), &begun, kept).await.map_err(store_error)?;
     #[cfg(debug_assertions)]
     kuvo_store::test_stop::at("draft-answered");
     Ok(answer)
@@ -532,28 +493,8 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
 mod tests {
     use super::*;
 
-    fn answered(answer: Value) -> (Draft, DraftReceipt) {
-        let draft = Draft {
-            id: "msg_known".into(),
-            text: "What was written".into(),
-            quoted_text: None,
-            message: json!({ "files": [{ "uri": "data:image/png;base64,AAAA" }] }).as_object().unwrap().clone(),
-        };
-        let receipt = DraftReceipt {
-            format_version: 1,
-            author: "computer".into(),
-            draft: draft.clone(),
-            digest: None,
-            decision: answer.clone(),
-            submission: None,
-            from: None,
-            outcome: Some(json!({ "answer": answer, "message": "msg_known" })),
-        };
-        (draft, receipt)
-    }
-
     #[test]
-    fn a_short_record_gives_its_answer_as_it_was_whatever_words_it_has() {
+    fn a_kept_answer_is_given_as_it_was_whatever_words_it_has() {
         for answer in [
             json!({ "send": { "text": "What was written", "quoted": true } }),
             json!({ "restore": { "text": "What was written" }, "notice": "Sign in first." }),
@@ -561,23 +502,23 @@ mod tests {
             json!({ "ambiguous": ["What was written", "Something else"] }),
             json!({ "say": "Done." }),
         ] {
-            let (draft, receipt) = answered(answer);
-            let whole = receipt.outcome.clone();
-            let short = shortened(&serde_json::to_vec(&receipt).unwrap()).unwrap();
-            assert_eq!(shortened(&short), None, "it's short already");
-            let short: DraftReceipt = serde_json::from_slice(&short).unwrap();
-            assert!(short.draft.text.is_empty() && short.draft.message.is_empty());
-            assert!(short.is_of("computer", &draft, None));
-            assert!(!short.is_of("phone", &draft, None));
-            assert!(!short.is_of("computer", &draft, Some("another")));
-            assert_eq!(short.answered(&draft), whole);
+            let outcome = json!({ "answer": answer, "message": "msg_known" });
+            let kept = kept_answer(outcome.clone(), "What was written", &Value::Null)["outcome"].take();
+            assert_eq!(given_answer(kept, "What was written"), outcome);
         }
     }
 
     /// Records already on people's computers have this digest: a change to it refuses their messages.
     #[test]
     fn a_draft_keeps_the_digest_its_record_was_saved_with() {
-        let (draft, _) = answered(json!({}));
+        let draft = Draft {
+            id: "msg_known".into(),
+            text: "What was written".into(),
+            quoted_text: None,
+            message: json!({ "files": [{ "uri": "data:image/png;base64,AAAA" }] }).as_object().unwrap().clone(),
+        };
         assert_eq!(digest("computer", &draft, None), "GKADFHcC3izw7oG36OD5YmL8MoRkikb4JjzFRJ3QBxI");
+        assert_ne!(digest("phone", &draft, None), digest("computer", &draft, None));
+        assert_ne!(digest("computer", &draft, Some("another")), digest("computer", &draft, None));
     }
 }

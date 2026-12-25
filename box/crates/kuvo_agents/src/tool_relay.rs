@@ -299,7 +299,6 @@ struct State {
     native: Option<Arc<dyn NativeTools>>,
     native_calls: HashMap<(String, String, String), CancellationToken>,
     integrations: integrations::IntegrationSessions,
-    last_result_cleanup: Option<Instant>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -1001,7 +1000,7 @@ impl ToolRelay {
                         if let Some(tool) = tool
                             && let Some(result) = reply.get_mut("result")
                         {
-                            relay.shorten(&tool, result).await;
+                            relay.shorten(caller.as_deref(), session == ENGINE_SESSION, &tool, result).await;
                         }
                         reply
                     };

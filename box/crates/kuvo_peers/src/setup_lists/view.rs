@@ -696,6 +696,7 @@ impl View {
         features.push(crate::setup_lists::LIST_DELTA_FEATURE);
         features.push(delta::REVISION);
         features.push(delta::CHECK);
+        features.push(delta::ROWS);
         features.push(AGENTS_REVISION);
         features.push(AGENTS_DELTA);
         features.push(ARCHIVE_REVISION);

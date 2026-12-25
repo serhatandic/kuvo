@@ -8,7 +8,12 @@ pub(super) const AGENTS_REVISION: &str = "line.agents-revision";
 /// Reads what changed in a computer's announcement (`agentsDelta`), and has the minute's mail say
 /// which one it should have.
 pub(super) const AGENTS_DELTA: &str = "line.agents-delta";
+/// The longest change that goes in one mail with others.
+pub(super) const ALONG: usize = 8_192;
 const ANNOUNCEMENT_REFRESH: Millis = 10 * 60_000;
+/// What changes here goes to the others this long after the first of it: a turn that begins or ends
+/// changes its session, its bot and what's at work one after another.
+const GATHERS: Duration = Duration::from_millis(250);
 
 #[derive(Default)]
 pub(super) struct Received {
@@ -89,6 +94,12 @@ impl RefreshBatch {
         }
     }
 
+    /// Whether it's only what changed here, which nobody asked for.
+    fn can_wait(&self) -> bool {
+        self.plain && !self.disconnected && !self.heartbeat && !self.moves && !self.all
+            && self.peers.is_empty() && self.reach.is_empty()
+    }
+
     pub(super) fn repeat_moves(&self) -> bool {
         self.peers.values().any(|ask| *ask)
     }
@@ -120,6 +131,28 @@ pub(super) struct Publisher {
     held: Arc<AtomicBool>,
 }
 
+/// Until something is to be published. `since` keeps when the first of it came, also when this is
+/// dropped half way.
+async fn due(changes: &mut watch::Receiver<u64>, pending: &Mutex<Option<PendingPublication>>, since: &mut Option<tokio::time::Instant>) -> Result<(), watch::error::RecvError> {
+    loop {
+        match *since {
+            None => changes.changed().await?,
+            Some(at) => tokio::select! {
+                changed = changes.changed() => changed?,
+                () = timer_fires::sleep_until(Timer::PeerListsGathered, at + GATHERS) => {
+                    *since = None;
+                    return Ok(());
+                }
+            },
+        }
+        if !pending.lock().unwrap().as_ref().is_some_and(|pending| pending.refresh.can_wait()) {
+            *since = None;
+            return Ok(());
+        }
+        since.get_or_insert_with(tokio::time::Instant::now);
+    }
+}
+
 impl Drop for Publisher {
     fn drop(&mut self) {
         self.task.abort();
@@ -147,9 +180,10 @@ impl Publisher {
             let mut next = None;
             // When lists go again to who asked for them while they were on their way.
             let mut again = None::<tokio::time::Instant>;
+            let mut since = None;
             loop {
                 tokio::select! {
-                    changed = changes.changed() => {
+                    changed = due(&mut changes, &inbox, &mut since) => {
                         if changed.is_err() { break; }
                         if holding.load(Ordering::Acquire) { continue; }
                         let request = inbox.lock().unwrap().take();
@@ -197,7 +231,7 @@ impl Publisher {
                                             && let Some(state) = deltas.get_mut(&key)
                                         {
                                             let current = lists_for(known, lists, &mut projected);
-                                            state.publish(&relay, &host, current, now, delta::Repeat::No, known).await;
+                                            state.publish(&relay, &host, current, now, delta::Repeat::No, known, None).await;
                                         }
                                     }
                                 }
@@ -239,7 +273,7 @@ impl Publisher {
                                 if let Some(known) = view.announced.get(&encode(key)).filter(|_| !view.away(key))
                                     && let Some(host) = view.roster.member(key).and_then(|peer| peer.host())
                                 {
-                                    state.publish(&relay, &host, lists_for(known, lists, &mut projected), clock(), delta::Repeat::AtOnce, known).await;
+                                    state.publish(&relay, &host, lists_for(known, lists, &mut projected), clock(), delta::Repeat::AtOnce, known, None).await;
                                 }
                             }
                         }
@@ -548,8 +582,18 @@ async fn publish_round(
         // COMPAT(2027-06-25): 0.8.0-beta.103 and earlier read only a whole announcement.
         // Goes when all supported peers and rollback releases name it.
         let by_delta = known.is_some_and(|entry| entry.supports(AGENTS_DELTA));
-        // Goes along with this minute's mail to that computer.
+        // Reconnection calls for an immediate check. Only a negative
+        // receipt (or a legacy reader) calls for an identical body.
+        let needs = |field| refresh.missing.contains(&(peer.key, field));
+        let revisions = view.supports_activity_revisions(&peer.key);
+        // An activity sent before we learned the receiver's capabilities
+        // isn't a revisioned base. Start that exchange with a full activity.
+        let changed = needs("activity") || previous.activity.get(&peer.key).is_none_or(|(hash, _, checked)| {
+            *hash != activity_digest || revisions && !checked
+        });
+        // Goes along with what's at work, which changes with it, or this minute's mail.
         let mut agents_change = None;
+        let joins = revisions && !forced && !away && (refresh.heartbeat || changed);
         if forced
             || before.is_none_or(|sent| {
                 &sent.digest != announcement_digest
@@ -605,8 +649,8 @@ async fn publish_round(
                 // (Work and letters go once this is told: what they rest on isn't left for later.)
                 let rests = sent_agents.borrow().get(&peer.key)
                     .is_none_or(|told| told.lacks(&sessions, lists.is_some(), view.local_work_admitted()));
-                let alone = forced || same || rests || !refresh.heartbeat || !view.supports_activity_revisions(&peer.key)
-                    || fields["agentsDelta"].is_null() || fields["agentsDelta"].to_string().len() > 8_192;
+                let alone = same || rests || !joins
+                    || fields["agentsDelta"].is_null() || fields["agentsDelta"].to_string().len() > ALONG;
                 let sent = if same && !forced {
                     Ok(())
                 } else if alone {
@@ -652,6 +696,7 @@ async fn publish_round(
             continue;
         }
         let mut lists_at = None;
+        let mut lists_change = None;
         if let Some(known) = known
             && known.supports(lists::FEATURE)
             && let Some(lists) = lists
@@ -661,7 +706,7 @@ async fn publish_round(
             let lists = lists_for(known, lists, &mut projected);
             let state = deltas.entry(peer.key).or_default();
             if known.supports(delta::FEATURE) && known.supports(lists::BOT_FEATURE) && lists.bots.is_some() {
-                lists_at = state.publish(relay, &host, lists, now, refresh.repeats(&peer.key), known).await;
+                lists_at = state.publish(relay, &host, lists, now, refresh.repeats(&peer.key), known, joins.then_some(&mut lists_change)).await;
             } else {
                 let content = if known.supports(lists::BOT_FEATURE) {
                     serde_json::to_value(lists.as_ref()).expect("lists serialize")
@@ -677,20 +722,11 @@ async fn publish_round(
                 state.publish_legacy(relay, &host, content, now, forced).await;
             }
         }
-        let revisions = view.supports_activity_revisions(&peer.key);
         let mut fields = json!({"at": now});
         if let Some(at) = lists_at {
             fields["setupListsAt"] = json!(at);
         }
-        // Reconnection calls for an immediate check. Only a negative
-        // receipt (or a legacy reader) calls for an identical body.
-        let needs = |field| refresh.missing.contains(&(peer.key, field));
         let before = previous.activity.get(&peer.key).copied();
-        // An activity sent before we learned the receiver's capabilities
-        // isn't a revisioned base. Start that exchange with a full activity.
-        let changed = needs("activity") || before.is_none_or(|(hash, _, checked)| {
-            hash != activity_digest || revisions && !checked
-        });
         let due = forced || changed || if revisions {
             refresh.heartbeat
         } else {
@@ -749,10 +785,19 @@ async fn publish_round(
             }
         }
         if revisions && due {
+            // (That the other copies still hold is the minute's to say, not each turn's.)
+            if !refresh.heartbeat && !forced && let Some(fields) = fields.as_object_mut() {
+                for held in ["setupListsAt", "archiveAt", "noticeAt", "noticeMarksAt"] { fields.remove(held); }
+            }
+            let told_agents = agents_change.is_some();
+            if let Some(change) = agents_change {
+                fields["agentsDelta"] = change;
+            }
+            if let Some(change) = lists_change {
+                fields["setupListsDelta"] = change;
+            }
             if refresh.heartbeat {
-                if let Some(change) = agents_change {
-                    fields["agentsDelta"] = change;
-                } else if by_delta && let Some(told) = announcements.get(&peer.key) {
+                if !told_agents && by_delta && let Some(told) = announcements.get(&peer.key) {
                     fields["agentsAt"] = json!(told.at);
                 }
                 let hints = heartbeat.lock().unwrap();

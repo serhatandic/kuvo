@@ -6,6 +6,7 @@ use std::{
 };
 
 use http::StatusCode;
+use kuvo_os::files::same_folder;
 use kuvo_protocol::routes::post_kuvo_sessions as start;
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use kuvo_store::folders::Place;
@@ -249,13 +250,8 @@ async fn create_as(
 
     let settings = kuvo_store::settings::value_async(&engine.home, kuvo_os::mac_box::mac_home(&engine.home)).await
         .map_err(|error| Refusal::new(StatusCode::CONFLICT, error.to_string()))?;
-    let approval_file = engine.home.join("box/approval.json");
-    let approvals = disk::read::<Value>(&approval_file)
-        .await
-        .ok()
-        .flatten()
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}));
+    let home = engine.home.clone();
+    let approvals = Value::Object(tokio::task::spawn_blocking(move || kuvo_store::new_sessions::approvals(&home)).await.unwrap_or_default());
     let allows_full = approvals["fullAccess"] == true;
     let default = from_approval(&approvals["last"])
         .filter(|last| *last != Approval::Auto && (allows_full || *last != Approval::FullAccess))
@@ -313,7 +309,7 @@ async fn create_as(
     // (Or, from a lead on another computer, its own project where this one has none by that
     // name: `projectFrom`.)
     let named_here = |name: &str| projects.iter().any(|entry| {
-        entry.directory == Path::new(name) || entry.name.as_deref().is_some_and(|own| own.eq_ignore_ascii_case(name))
+        same_folder(&entry.directory, Path::new(name)) || entry.name.as_deref().is_some_and(|own| own.eq_ignore_ascii_case(name))
     });
     let elsewhere = given.get("project").filter(|project| project.is_object()).or_else(|| {
         given.get("projectFrom").filter(|from| from.is_object() && remote.is_some() && string("project").is_some_and(|name| !named_here(name)))
@@ -345,7 +341,7 @@ async fn create_as(
         return Err(bad("A chat has no folder: leave out chat to use a folder."));
     }
     let mut named = if let Some(placed) = placed.as_ref().filter(|_| flag("worktree")) {
-        Some(projects.iter().find(|project| !project.removed && project.directory == placed.folder)
+        Some(projects.iter().find(|project| !project.removed && same_folder(&project.directory, &placed.folder))
             .ok_or_else(|| Refusal::new(StatusCode::CONFLICT, "The project is no longer here. Choose it again."))?)
     } else {
         None
@@ -360,7 +356,7 @@ async fn create_as(
                 projects
                     .iter()
                     .find(|entry| {
-                        entry.directory == Path::new(project)
+                        same_folder(&entry.directory, Path::new(project))
                             || entry
                                 .name
                                 .as_deref()
@@ -1550,7 +1546,7 @@ async fn move_projects(engine: &Engine) -> Result<Vec<Project>, Refusal> {
 /// Additional folders of an active destination project, not a folder merely on disk.
 pub(crate) async fn project_folders(engine: &Engine, directory: &str) -> Result<Vec<String>, Refusal> {
     move_projects(engine).await?.into_iter()
-        .find(|project| !project.removed && project.directory == Path::new(directory))
+        .find(|project| !project.removed && same_folder(&project.directory, Path::new(directory)))
         .map(|project| project.folders.into_iter().map(|folder| folder.to_string_lossy().into_owned()).collect())
         .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "That project isn't listed here."))
 }
@@ -1578,13 +1574,13 @@ pub(crate) async fn standalone_chat(engine: &Engine, session: &Session) -> Resul
     }
     if let Some(filed) = session.notes().and_then(|notes| notes.get("filed"))
         && filed["folder"].as_str() == Some(session.directory())
-        && projects.iter().any(|project| filed["project"].as_str().is_some_and(|named| project.directory == Path::new(named)))
+        && projects.iter().any(|project| filed["project"].as_str().is_some_and(|named| same_folder(&project.directory, Path::new(named))))
     {
         return Ok(false);
     }
     let linked = linked_location(directory).await;
-    Ok(projects.iter().all(|project| project.directory != directory
-        && !project.folders.iter().any(|folder| folder == directory))
+    Ok(projects.iter().all(|project| !same_folder(&project.directory, directory)
+        && !project.folders.iter().any(|folder| same_folder(folder, directory)))
         && touched_project(directory, linked.as_deref(), &projects).await.is_none())
 }
 

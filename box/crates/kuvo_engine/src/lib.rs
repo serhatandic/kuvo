@@ -45,6 +45,8 @@ mod queue;
 mod raw_prompts;
 mod read;
 mod receipt_index;
+mod find;
+mod receipts;
 mod search;
 mod search_words;
 mod send;
@@ -52,7 +54,6 @@ mod send_result;
 mod session_list;
 mod session_move;
 mod sessions;
-mod short_receipts;
 mod start_session;
 mod submissions;
 mod transcript;
@@ -106,8 +107,9 @@ pub use agent_sessions::{
     AgentLinePrompt, AgentListedRow, AgentListingRead, AgentPrompt, NotHeard,
     AgentSessionPatch,
     AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,
-    HeardUntil, LineGate, MessageVisitor, NewAgentSession, PlanLimitContext, TurnEnds, TurnEndsRead,
+    HeardUntil, LineGate, MessageScan, MessageVisitor, Scanned, NewAgentSession, PlanLimitContext, TurnEnds, TurnEndsRead,
 };
+pub use find::{Finding, Found, Place};
 pub use sessions::SIDE_OF;
 pub use attachments::{attachment_name, shared_attachment};
 pub use delivery::files::BringsFiles;
@@ -214,7 +216,7 @@ impl Engine {
                 Ok(RouteReply::json::<202>(restart::Status202 {}))
             }
         });
-        short_receipts::start(self);
+        receipts::take_in(self);
         list
     }
 }

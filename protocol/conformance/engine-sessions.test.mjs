@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { assertPrompts, firstTold, isolatedEnv, openLine, readJSON, request, until, withoutPersonLine, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { allowFixtureGit, git } from "./engine.mjs";
+import { savedLine, savedQueue, saveLine, saveQueue } from "./line.mjs";
 
 const vectors = JSON.parse(fs.readFileSync(new URL("../vectors/message-parts.json", import.meta.url)));
 
@@ -157,40 +158,27 @@ test("queue Add says when there's no such conversation", { timeout: 45000 }, asy
   assert.deepEqual(here.agents.prompts(), []);
 });
 
-test("a stopped queue refuses Add when the payload cannot be saved and accepts a clean retry", { timeout: 45000 }, async t => {
+test("a stopped queue refuses Add when the message cannot be saved and accepts a clean retry", { timeout: 45000 }, async t => {
   const session = "ses_saveQueue";
   const { here, record: resident } = await onAgents(t, "queue-save-failure", [session]);
   const id = "msg_saveQueue";
   const route = `kuvo/sessions/${session}`;
-  const queue = route + "/queue";
   assert.equal((await request(resident, "POST", route + "/stop", undefined, desktop)).status, 200);
-  const file = path.join(here.home, "run", "waiting", id + ".json");
-  fs.mkdirSync(file, { recursive: true });
-  const add = () => request(resident, "POST", queue + "/add", { id, words: "Save it." }, desktop);
-  const failed = await add();
-  assert.equal(failed.status, 500, failed.text);
-  assert.match(failed.json.message, /couldn.t save the message/);
-  const saved = path.join(here.home, "run", "queues.json");
-  assert.deepEqual(readJSON(saved)[session].waiting ?? [], []);
-  fs.rmdirSync(file);
-  if (process.platform !== "win32" && process.getuid?.() !== 0) {
-    const run = path.dirname(saved);
-    const before = fs.statSync(run).mode & 0o777;
-    fs.chmodSync(run, 0o500);
-    try {
-      const refused = await add();
-      assert.equal(refused.status, 500, refused.text);
-      assert.deepEqual(readJSON(saved)[session].waiting ?? [], []);
-      if (fs.existsSync(file)) assert.match(readJSON(file).text, /Save it/);
-    } finally {
-      fs.chmodSync(run, before);
-    }
-  }
+  const add = () => request(resident, "POST", route + "/queue/add", { id, words: "Save it." }, desktop);
+  const other = new DatabaseSync(path.join(here.home, "run/messages/messages.db"));
+  try {
+    // (Refused by the database itself, as a full disk would.)
+    other.exec("PRAGMA busy_timeout = 5000; CREATE TRIGGER refuse BEFORE INSERT ON message BEGIN SELECT RAISE(FAIL, 'refused'); END");
+    const failed = await add();
+    assert.equal(failed.status, 500, failed.text);
+    assert.match(failed.json.message, /couldn.t save the message/);
+    assert.deepEqual(savedQueue(here.home, session).waiting, []);
+    other.exec("DROP TRIGGER refuse");
+  } finally { other.close(); }
   const retried = await add();
   assert.equal(retried.status, 200, retried.text);
   assert.equal(retried.json.waits, true);
-  assert.deepEqual(readJSON(saved)[session].waiting.map(row => row.id), [id]);
-  assert.equal(readJSON(file).text, "Save it.");
+  assert.deepEqual(savedQueue(here.home, session).waiting.map(row => [row.id, row.message.text]), [[id, "Save it."]]);
   assert.deepEqual(here.agents.prompts(), []);
 });
 
@@ -238,15 +226,14 @@ test("rename and archive keep session notes, and a subagent goes with its conver
   const queued = { id: "msg_deletedWithSession", words: "Saved for later", delivery: "queue" };
   const kept = await call("POST", route + "/send", queued);
   assert.deepEqual(kept.json, { waits: true });
-  const waiting = path.join(here.home, "run/waiting", queued.id + ".json");
-  assert.equal(fs.existsSync(waiting), true);
+  assert.deepEqual(savedQueue(here.home, "ses_project").waiting.map(row => row.id), [queued.id]);
   const deleted = await call("DELETE", route);
   assert.equal(deleted.status, 200, deleted.text);
   assert.deepEqual(deleted.json, { session: "ses_project" });
   assert.deepEqual((await call("DELETE", route)).json, deleted.json);
   assert.equal((await call("DELETE", route, { was: { archived: false, updated: 1 } })).status, 409);
   assert.equal((await call("GET", "kuvo/agents/api/session/ses_project")).status, 404);
-  await until(() => !fs.existsSync(waiting), "The deleted session's waiting payload was retained.");
+  await until(() => !savedQueue(here.home, "ses_project"), "The deleted session's queue was retained.");
   assert.deepEqual(here.agents.prompts(), []);
 });
 
@@ -628,29 +615,12 @@ test("Send Now on a stopped queue hands its agent the saved message and retires 
   const queue = `kuvo/sessions/${session}/queue`;
   assert.equal((await request(resident, "POST", `kuvo/sessions/${session}/stop`, undefined, desktop)).status, 200);
   assert.equal((await request(resident, "POST", queue + "/add", { id, words: "Wait for proof.", delivery: "queue" }, desktop)).json.waits, true);
-  const file = path.join(here.home, "run", "waiting", id + ".json");
-  assert.equal(fs.existsSync(file), true);
   assert.deepEqual((await request(resident, "GET", queue, undefined, desktop)).json.waiting.map(row => row.id), [id]);
   const now = await request(resident, "POST", queue + "/" + id + "/now", undefined, desktop);
   assert.equal(now.status, 200, now.text);
-  await until(() => !fs.existsSync(file), "The sent message's waiting copy stayed.", 20000);
+  await until(() => !savedQueue(here.home, session)?.waiting.length, "The sent message's waiting copy stayed.", 20000);
   assert.deepEqual(await userRows(here, resident, session, 1).then(rows => rows.map(row => row.id)), [id]);
   await until(() => firstTold(here.agents.prompts()[0], "Wait for proof."), "It never reached the agent.", 20000);
-});
-
-test("an old unconfirmed handoff does not become safe to retry", { timeout: 45000 }, async t => {
-  const session = "ses_oldHandoff";
-  const id = "msg_oldHandoff";
-  const { here } = await onAgents(t, "queue-legacy-handoff", [session], { start: false });
-  const item = `kuvo/sessions/${session}/queue/${id}`;
-  write(path.join(here.home, "run", "queues.json"), JSON.stringify({ [session]: { paused: true, held: [], handoff: [id], waiting: [{ id, text: "Pending.", at: 1 }] } }));
-  const file = path.join(here.home, "run", "waiting", id + ".json");
-  write(file, JSON.stringify({ id, text: "Pending.", delivery: "queue" }));
-  const resident = await here.start().ready();
-  assert.equal((await request(resident, "POST", item + "/now", undefined, desktop)).status, 502);
-  assert.equal((await request(resident, "DELETE", item, undefined, desktop)).status, 502);
-  assert.equal(fs.existsSync(file), true);
-  assert.deepEqual(here.agents.prompts(), []);
 });
 
 test("the queue line follows its agent's line, and a conversation that isn't here has none", { timeout: 45000 }, async t => {
@@ -700,46 +670,6 @@ test("a reordered stopped queue drains in its new order once resumed", { timeout
   await until(() => here.agents.prompts().length === 4, () => "Not every draft reached the agent: " + JSON.stringify(here.agents.prompts()), 30000);
   assertPrompts(here.agents.prompts(), expected.map(id => "Draft " + id));
   assert.deepEqual(await here.agents.users(record, session), expected);
-});
-
-test("legacy waiting queues read and future formats are refused before removal or Resume", { timeout: 45000 }, async t => {
-  const session = "ses_queue";
-  const id = "msg_saved";
-  const { here, record } = await onAgents(t, "engine-queue-format", [session]);
-  const base = "kuvo/sessions/" + session;
-  const queue = base + "/queue";
-  assert.equal((await request(record, "POST", base + "/stop", {}, desktop)).status, 200);
-  const saved = await request(record, "POST", base + "/send", { id, words: "Keep the notes.", delivery: "queue" }, desktop);
-  assert.deepEqual(saved.json, { waits: true });
-  const payload = path.join(here.home, "run", "waiting", id + ".json");
-  const index = path.join(here.home, "run", "queues.json");
-  const prompt = readJSON(payload);
-  const book = readJSON(index);
-  assert.equal(prompt.formatVersion, 1);
-  assert.equal(book[session].formatVersion, 1);
-  delete prompt.formatVersion;
-  delete book[session].formatVersion;
-  write(payload, JSON.stringify(prompt));
-  const older = JSON.stringify(book);
-  write(index, older);
-  await until(async () => (await queueItems(record, session))?.some(item => item.id === id), "the legacy waiting row to be read");
-  const future = JSON.stringify({ ...prompt, formatVersion: 2 });
-  write(payload, future);
-  for (const [method, route] of [["DELETE", queue + "/" + id], ["POST", queue + "/resume"]]) {
-    const refused = await request(record, method, route, undefined, desktop);
-    assert.equal(refused.status, 409, refused.text);
-    assert.equal(refused.json.code, "unsupportedFormatVersion");
-    assert.equal(fs.readFileSync(payload, "utf8"), future);
-    assert.equal(fs.readFileSync(index, "utf8"), older);
-  }
-  assert.deepEqual(here.agents.prompts(), []);
-  book[session].formatVersion = 2;
-  const futureIndex = JSON.stringify(book);
-  write(index, futureIndex);
-  const refused = await request(record, "POST", queue + "/hold", {}, desktop);
-  assert.equal(refused.status, 409, refused.text);
-  assert.equal(refused.json.code, "unsupportedFormatVersion");
-  assert.equal(fs.readFileSync(index, "utf8"), futureIndex);
 });
 
 test("the next queued message waits for the agent's turn to end", { timeout: 45000 }, async t => {
@@ -911,12 +841,9 @@ test("a restart finishes draining a resumed inbox-only queue in its saved order"
     row.type === "idle" && row.outcome === "interrupted"), "The stopped turn never ended.", 20000);
   await box.stop();
   // The resident stopped just after committing Resume, before advancing the first item.
-  const index = path.join(here.home, "run", "queues.json");
-  const saved = readJSON(index);
-  saved[session].paused = false;
-  delete saved[session].heldBy;
-  saved[session].resumed = Date.now();
-  write(index, JSON.stringify(saved));
+  const { heldBy, ...saved } = savedQueue(here.home, session);
+  assert.equal(heldBy, "person");
+  saveQueue(here.home, session, { ...saved, paused: false, resumed: Date.now() });
   const after = await here.start().ready();
   await until(() => here.agents.prompts().length >= 4,
     () => "Not every message reached the agent: " + JSON.stringify(here.agents.prompts()), 30000);
@@ -963,11 +890,9 @@ test("a reordered queue survives an older resident handing every waiting message
   // The interrupted request can appear in the next prompt's context.
   here.agents.forget("Keep busy");
   // Reproduce the earlier resident's handover when the turn can't be carried over.
-  const file = path.join(here.home, "agents/sessions", session, "agent.json");
-  const saved = readJSON(file);
-  assert.deepEqual(saved.inbox.map(item => item.id), ["msg_a", "msg_b", "msg_c"]);
-  for (const item of saved.inbox) Object.assign(item, { held: true, delivery: "steer" });
-  write(file, JSON.stringify(saved));
+  const waits = savedLine(here.home, session);
+  assert.deepEqual(waits.map(item => item.id), ["msg_a", "msg_b", "msg_c"]);
+  saveLine(here.home, session, waits.map(item => ({ ...item, held: true, delivery: "steer" })));
   const after = await here.start().ready();
   await until(() => here.agents.prompts().length >= 4,
     () => "Not every message reached the agent: " + JSON.stringify(here.agents.prompts()), 30000);
@@ -1028,7 +953,7 @@ test("a paused queue stays paused when its last message is taken back", { timeou
   const ack = await call("POST", route + "/" + late.id + "/ack", { receipt: removed.json.removed.receipt });
   assert.equal(ack.status, 200, ack.text);
   assert.equal((await call("DELETE", route + "/" + late.id)).status, 404);
-  assert.equal(fs.existsSync(path.join(here.home, "run", "waiting", late.id + ".json")), false);
+  assert.deepEqual(savedQueue(here.home, session).waiting.map(row => row.id), [next.id]);
   assertPrompts(here.agents.prompts(), ["Keep busy"]);
   const sent = await call("POST", route + "/" + next.id + "/now");
   assert.deepEqual(sent.json, { paused: false, held: [] });
@@ -1165,11 +1090,9 @@ test("a restart resumes the first saved draft and failure holds the next", { tim
   assert.deepEqual((await request(record, "POST", base + "/stop", undefined, desktop)).json, { paused: true, held: [] });
   for (const id of [one, two]) assert.equal((await request(record, "POST", route + "/add", { id, text: id }, desktop)).json.waits, true);
   await child.stop();
-  const index = path.join(here.home, "run", "queues.json");
-  const saved = readJSON(index);
-  saved[session].paused = false;
-  delete saved[session].heldBy;
-  write(index, JSON.stringify(saved));
+  const { heldBy, ...saved } = savedQueue(here.home, session);
+  assert.equal(heldBy, "person");
+  saveQueue(here.home, session, { ...saved, paused: false });
   record = await here.start().ready();
   const held = await until(async () => {
     const result = await request(record, "GET", route, undefined, desktop);
@@ -1190,10 +1113,7 @@ test("a usage limit stops the queue until Resume, which a restart keeps", { time
   let record = await resident.ready();
   const route = `kuvo/sessions/${session}/queue`;
   assert.equal((await request(record, "POST", `kuvo/sessions/${session}/send`, { id: "msg_overLimit", words: "Over the limit", delivery: "steer" }, desktop)).status, 200);
-  const file = path.join(here.home, "run", "queues.json");
-  await until(() => {
-    try { return readJSON(file)?.[session]?.limitStop; } catch { return false; }
-  }, "The limit didn't stop the queue.", 20000, 50);
+  await until(() => savedQueue(here.home, session)?.limitStop, "The limit didn't stop the queue.", 20000, 50);
   assert.match((await request(record, "GET", route, undefined, desktop)).json.line, /provider didn't say when/);
   assert.deepEqual((await request(record, "POST", route + "/resume", undefined, desktop)).json, { paused: false, held: [] });
   await resident.stop();
@@ -1778,8 +1698,7 @@ test("a message removed while on its way can be taken back when it arrives", { t
   // Asked before it's here, the removal waits for it (a bounded while) and takes it out as it
   // arrives, in the same request (fc005af3e, #5196).
   const removal = request(resident, "DELETE", route, undefined, desktop, 30000);
-  const queues = path.join(here.home, "run", "queues.json");
-  await until(() => fs.existsSync(queues) && readJSON(queues)[id]?.arriving?.msg_arriving, "The removal never marked it as on its way.");
+  await until(() => savedQueue(here.home, id)?.arriving?.msg_arriving, "The removal never marked it as on its way.");
   const send = await request(resident, "POST", at + "/send", { id: "msg_arriving", words: "Keep it here first" }, desktop);
   assert.equal(send.status, 200);
   assert.deepEqual(send.json, { waits: true });
@@ -2037,8 +1956,7 @@ test("a removal requested before a send reaches a busy conversation holds that m
   const remove = route + "/queue/msg_onTheWay?arriving=1";
   // (Asked before it's here: it waits for it and takes it out as it arrives (fc005af3e, #5196).)
   const removal = request(record, "DELETE", remove, undefined, desktop, 30000);
-  const queues = path.join(here.home, "run", "queues.json");
-  await until(() => fs.existsSync(queues) && readJSON(queues)[id]?.arriving?.msg_onTheWay, "The removal never marked it as on its way.");
+  await until(() => savedQueue(here.home, id)?.arriving?.msg_onTheWay, "The removal never marked it as on its way.");
   const send = await request(record, "POST", route + "/send", { id: "msg_onTheWay", words: "Change this", delivery: "queue" }, desktop);
   assert.equal(send.status, 200);
   const removed = await removal;
@@ -2142,30 +2060,6 @@ test("a starter's letter after a usage reset starts work and the list is no long
   await until(async () => (await queue()).paused === false, "The queue stayed paused after the starter's letter.", 10000, 50);
 });
 
-test("durability: a committed queue revision wins over an interrupted compatibility copy", {
-  timeout: 45000,
-}, async t => {
-  const session = "ses_queueRevision";
-  const id = "msg_queueRevision";
-  const { here } = await onAgents(t, "durable-queue-revision", [session], { start: false });
-  const run = path.join(here.home, "run");
-  write(path.join(run, "queues.json"), JSON.stringify({ [session]: {
-    paused: true, held: [id], waiting: [{ id, text: "New", revision: 1, payloadRevision: 1, at: 1 }],
-  } }));
-  write(path.join(run, "waiting", id + ".json"), JSON.stringify({ id, text: "Old", delivery: "queue" }));
-  write(path.join(run, "waiting", id + ".1.json"), JSON.stringify({ id, text: "New", delivery: "queue" }));
-  const record = await here.start().ready();
-  const base = `kuvo/sessions/${session}/queue/${id}`;
-  const opened = await request(record, "GET", base + "/edit", undefined, desktop);
-  assert.equal(opened.status, 200, opened.text);
-  assert.equal(opened.json.revision, 1);
-  // (It's held while its editor is open: Esc lets it go again before Send Now.)
-  assert.equal((await request(record, "POST", base + "/edit/cancel", undefined, desktop)).status, 200);
-  assert.equal((await request(record, "POST", base + "/now", undefined, desktop)).status, 200);
-  await until(() => firstTold(here.agents.prompts()[0], "New"), "The committed revision did not go.", 15000);
-  assert.equal(firstTold(here.agents.prompts()[0], "Old"), false);
-});
-
 test("durability: an uncertain native handoff is shown and only an explicit Send Now retries it", {
   timeout: 45000,
 }, async t => {
@@ -2208,9 +2102,7 @@ test("durability: the committed hold wins over the agent's stale selection marke
   const session = "ses_committedHold";
   const id = "msg_committedHold";
   const { here } = await onAgents(t, "durable-queue-hold", [session], { start: false });
-  write(path.join(here.home, "run", "queues.json"), JSON.stringify({
-    [session]: { paused: true, userPaused: true, held: [id] },
-  }));
+  saveQueue(here.home, session, { paused: true, userPaused: true, held: [id] });
   write(path.join(here.home, "agents/sessions", session, "agent.json"), JSON.stringify({
     inbox: [{ id, text: "Hold me", delivery: "steer", held: true }],
   }));
@@ -2239,6 +2131,29 @@ test("durability: a Send Now staged in the transcript but not handed to its adap
   const record = await here.start().ready();
   await until(() => here.agents.prompts().some(prompt => prompt.includes(text)), "The staged send was mistaken for a delivered message.", 15000);
   assert.equal((await userRows(here, record, session, 1)).filter(row => row.id === id).length, 1);
+});
+
+test("durability: a start another Kuvo may have made too is only made again by the person", {
+  timeout: 45000,
+}, async t => {
+  const session = "ses_unsureStart";
+  const id = "msg_unsureStart";
+  const text = "Perhaps begun";
+  const { here } = await onAgents(t, "durable-unsure-start", [[session, {
+    messages: [{ id, type: "user", text }],
+  }]], { start: false });
+  write(path.join(here.home, "agents/sessions", session, "agent.json"), JSON.stringify({
+    inbox: [{ id, text, delivery: "steer", held: true, startState: "handing" }],
+  }));
+  const record = await here.start().ready();
+  const route = `kuvo/sessions/${session}/queue`;
+  await until(async () => (await queueItems(record, session))?.some(item => item.id === id && /not confirmed/.test(item.deliveryLine)), "It isn't said to be unconfirmed.", 15000);
+  assert.equal((await request(record, "POST", route + "/resume", {}, desktop)).status, 200);
+  await new Promise(resolve => setTimeout(resolve, 2000));
+  assert.deepEqual(here.agents.prompts(), []);
+  assert.equal((await request(record, "POST", route + "/" + id + "/now", undefined, desktop)).status, 200);
+  await until(() => here.agents.prompts().some(prompt => prompt.includes(text)), "The person couldn't send it again.", 15000);
+  assert.equal(here.agents.prompts().length, 1);
 });
 
 test("durability: when a native steer already appears in the transcript its uncertain line retires", {

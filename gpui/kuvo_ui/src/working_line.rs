@@ -453,8 +453,8 @@ impl RenderOnce for WorkingLine {
             .text_color(color(&words))
             .when(you, |d| d.medium())
             .when(!words.verb.is_empty(), |d| {
-                let verb = if both { SharedString::from(format!("{}\u{a0}", words.verb)) } else { words.verb.clone() };
-                d.child(div().when(both, |d| d.flex_none()).when(!both, |d| d.min_w_0().truncate()).when(words.strong, |d| d.text_color(c.text)).opacity(verb_in).child(verb))
+                // (A space, less what its box is rounded up by.)
+                d.child(div().when(both, |d| d.flex_none().pr(text_width(" ", TypeSize::Small.size(), cx) - px(0.5))).when(!both, |d| d.min_w_0().truncate()).when(words.strong, |d| d.text_color(c.text)).opacity(verb_in).child(words.verb.clone()))
             })
             .when(!words.object.is_empty(), |d| d.child(div().min_w_0().truncate().relative().left(further).opacity(object_in).child(words.object.clone())));
         let after = after.map(|after| {
@@ -572,6 +572,19 @@ mod tests {
         assert_eq!([said(9), said(10), said(29), said(59)], [None, Some("thinking 10 s".into()), Some("thinking 29 s".into()), Some("thinking 59 s".into())]);
         assert_eq!([said(60), said(299), said(3600), said(3912)].map(Option::unwrap), ["thinking 1 min 0 s", "thinking 4 min 59 s", "thinking 1 h 0 min 0 s", "thinking 1 h 5 min 12 s"]);
         assert_eq!(words.after(start + Duration::from_millis(25_400)).1, Duration::from_millis(600), "and looks again only then");
+    }
+
+    /// Its verb and what it's done to are two boxes that read as one sentence, at every text size.
+    #[gpui::test]
+    fn its_words_stand_a_space_apart(cx: &mut TestAppContext) {
+        let (page, cx, _) = page(bot(), cx);
+        for size in crate::theme::TextSize::ALL {
+            cx.update(|_, cx| crate::theme::TextSize::set(size, cx));
+            change(&page, cx, |_| ());
+            let sentence = cx.update(|_, cx| text_width("Running the tests", TypeSize::Small.size(), cx));
+            let drawn = cx.debug_bounds("working-word").unwrap().size.width;
+            assert!((drawn - sentence).abs() <= px(1.), "{drawn:?} for {sentence:?}");
+        }
     }
 
     #[gpui::test]
