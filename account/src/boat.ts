@@ -9,7 +9,7 @@ import type { PlanId } from "./plans.ts";
 import { EXPORT_FORMAT, EXPORT_LIMITS, checkExportManifest, type ExportManifest } from "./export-manifest.ts";
 import { PLAIN_HTTPS, SETUP_SCRIPT_LIMIT, TARGET, downloadPack, manifestPack, packName, setupScript } from "../boat-template/setup-script.ts";
 import {
-  ProviderError, type MachineState, type ProviderAdapter, type ProviderAlarm, type ProviderCapabilities,
+  ProviderError, type MachineState, type ProviderAdapter, type KeyAlarm, type ProviderAlarm, type ProviderCapabilities,
   type ProviderErrorCode, type ProviderMachine, type ProvisionRequest, type ReleaseReason, type SandboxProvider,
 } from "./providers.ts";
 
@@ -95,12 +95,29 @@ const ACCOUNT_READ = "account.read";
 /** Why a pause opened when boat's limits couldn't be read: it ends once they can be. */
 const LIMITS_UNREADABLE = "limits_unreadable";
 /** The alarm while there's no account key to read the limits with. */
-const NO_ACCOUNT_KEY: ProviderAlarm = {
-  kind: "scope", cause: LIMITS_UNREADABLE, summary: "boat account key not set: limits unchecked",
-  reason: "BOAT_ACCOUNT_KEY isn't set, so boat's limits, funds and start rates go unchecked. Set it to a boat key that can read the account (account.read)",
+const NO_ACCOUNT_KEY: KeyAlarm = {
+  kind: "scope", cause: LIMITS_UNREADABLE, checksOnly: true, summary: "Boat's account key isn't set",
+  reason: "BOAT_ACCOUNT_KEY isn't set, so Boat's limits, funds and start rates go unchecked. Set it on the server to a Boat key that can read the account (account.read) and restart the service",
 };
 /** Which key a call goes with: the sandbox key, or the account key for the account's reads. */
 type Key = "sandbox" | "account";
+const KEY_SETTING: Record<Key, string> = { sandbox: "BOAT_API_KEY", account: "BOAT_ACCOUNT_KEY" };
+
+/**
+ * What a refused read says of its key: a 401 that boat doesn't take the key at all, a 403 that the
+ * key lacks a permission (`needs`, unless boat names it). Null for anything else, as an outage.
+ */
+function keyRefused(key: Key, path: string, what: string, needs: string, cause: string, error: unknown): KeyAlarm | null {
+  if (!(error instanceof BoatError) || (error.status !== 401 && error.status !== 403)) return null;
+  const setting = KEY_SETTING[key];
+  const permission = error.action ?? needs;
+  const checksOnly = key === "account";
+  const meanwhile = checksOnly ? ". Until then Boat's funds and start limits go unchecked" : "";
+  if (error.status === 401) return { kind: "scope", cause: `${key}_key_refused`, checksOnly, summary: `Boat doesn't accept the ${key} key`,
+    reason: `Boat doesn't accept ${setting} (GET ${path} answers ${error.detail}): the key is wrong, deleted or replaced. Set a working Boat key with ${permission} as ${setting} on the server and restart the service${meanwhile}` };
+  return { kind: "scope", cause, checksOnly, summary: `Boat's ${key} key is missing a permission`,
+    reason: `${setting} can't read ${what} (GET ${path} answers ${error.detail}): it needs the permission ${permission}. Give the key that permission at Boat, or set one that has it on the server and restart the service${meanwhile}` };
+}
 
 /** Answers that mean boat won't make or start a machine now: sales pause until they clear. */
 const REFUSALS = new Set(["billing_required", "credit_required", "limit_reached", "rate_limited", "no_ready_machine", "service_unavailable", "trial_machine_class_not_allowed", "machine_class_plan_required"]);
@@ -262,24 +279,28 @@ export class BoatClient {
    * machine: the account key's list of keys is asked whether the sandbox key has `network.write`,
    * and when it can't tell, the log says so. A refused create says the rest (rentals.ts).
    */
-  async checkAccess(): Promise<ProviderAlarm[]> {
-    const found: ProviderAlarm[] = [];
-    const refused = (error: unknown): error is BoatError => error instanceof BoatError && (error.status === 401 || error.status === 403);
+  async checkAccess(): Promise<KeyAlarm[]> {
+    const found: KeyAlarm[] = [];
     if (this.config.accountKey === null) found.push(NO_ACCOUNT_KEY);
-    else for (const [path, what] of [["/limits", "its limits (funds and start checks)"], ["/me", "its account"]] as const) {
-      // Only a refusal says what the key lacks; an outage is the minute's check's to say.
+    else for (const [path, what] of [["/limits", "Boat's limits"], ["/me", "Boat's account"]] as const) {
+      // Only a refusal says something of the key; an outage is the minute's check's to say.
       try { await this.account(path); }
       catch (error) {
-        if (refused(error)) found.push({ kind: "scope", cause: path === "/limits" ? LIMITS_UNREADABLE : `read ${path}`, reason: `BOAT_ACCOUNT_KEY can't read ${what}: GET ${path} answers ${error.detail}; it needs ${error.action ?? ACCOUNT_READ}` });
+        const alarm = keyRefused("account", path, what, ACCOUNT_READ, path === "/limits" ? LIMITS_UNREADABLE : `read ${path}`, error);
+        if (alarm) found.push(alarm);
+        // A key boat doesn't take fails every read alike: said once.
+        if (error instanceof BoatError && error.status === 401) break;
       }
     }
     try { await this.request("GET", `/sandboxes?${new URLSearchParams({ label: "kuvo-rental=sbx_access_check", limit: "1" })}`); }
     catch (error) {
-      if (refused(error)) found.push({ kind: "scope", cause: "list sandboxes", reason: `BOAT_API_KEY can't list sandboxes: GET /sandboxes answers ${error.detail}; it needs ${error.action ?? "sandbox.read"}` });
+      const alarm = keyRefused("sandbox", "/sandboxes", "the list of sandboxes", "sandbox.read", "list sandboxes", error);
+      if (alarm) found.push(alarm);
     }
     if (this.config.inboundBoatOnly && this.config.accountKey !== null) {
       const network = await this.networkWrite();
-      if (network === false) found.push({ kind: "scope", cause: "network.write", reason: "BOAT_API_KEY lacks network.write, so boat refuses every create while inbound is boat-only (BOAT_INBOUND)" });
+      if (network === false) found.push({ kind: "scope", cause: "network.write", summary: "Boat's sandbox key is missing a permission",
+        reason: "BOAT_API_KEY needs the permission network.write: without it Boat refuses every create while inbound is boat-only (BOAT_INBOUND). Give the key that permission at Boat, or set one that has it on the server and restart the service" });
       else if (network === null) console.warn("Provider boat: whether BOAT_API_KEY has network.write couldn't be checked (boat lists no key that is plainly it); a refused create will say");
     }
     return found;
@@ -326,12 +347,11 @@ export class BoatClient {
         return start && start.limit > 0 && start.used >= 0.8 * start.limit;
       })) alarms.push({ kind: "rate_limit", reason: "Boat starts near included limits" });
     } catch (error) {
-      // The key may not read them: a missing scope, not boat refusing to make machines. The admin
-      // is alerted, nothing is paused (and a pause opened while they couldn't be read ends).
-      if (error instanceof BoatError && (error.status === 401 || error.status === 403)) {
-        alarms.push({ kind: "scope", cause: LIMITS_UNREADABLE,
-          reason: `BOAT_ACCOUNT_KEY can't read boat's limits (GET /limits answers ${error.detail}): it needs ${error.action ?? ACCOUNT_READ}. Funds and start checks are off until it can` });
-      } else {
+      // The account key's own trouble, not boat refusing to make machines. The admin is alerted,
+      // nothing is paused (and a pause opened while they couldn't be read ends).
+      const alarm = keyRefused("account", "/limits", "Boat's limits", ACCOUNT_READ, LIMITS_UNREADABLE, error);
+      if (alarm) alarms.push(alarm);
+      else {
         // boat can't be asked (an outage): paused until it can, and then not.
         alarms.push({ kind: "unreachable", cause: LIMITS_UNREADABLE, reason: `Boat limits could not be checked${error instanceof BoatError ? ` (${error.detail})` : ""}` });
       }
@@ -420,7 +440,7 @@ export class BoatProvider implements SandboxProvider {
   exportManifest(machineId: string): Promise<ExportManifest> { return mapped("read a machine's snapshot", this.client.exportManifest(machineId)); }
   release(machineId: string, _reason: ReleaseReason): Promise<void> { return mapped("delete a machine", this.client.delete(machineId)); }
   alarms(): Promise<ProviderAlarm[]> { return this.client.alarms(); }
-  checkAccess(): Promise<ProviderAlarm[]> { return this.client.checkAccess(); }
+  checkAccess(): Promise<KeyAlarm[]> { return this.client.checkAccess(); }
 }
 
 /** What a week of every live boat rental costs, in dollars, at the default size's rate. */

@@ -10,7 +10,8 @@ import { randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
 import { adminAlertMail } from "./mail.ts";
-import type { ProviderAlarm, ProviderPauseKind } from "./providers.ts";
+import { paidAudience } from "./owner-settings.ts";
+import type { KeyAlarm, ProviderAlarm, ProviderPauseKind } from "./providers.ts";
 import { clearAlert, raiseAlert } from "./spikes.ts";
 import { notifyWaitlist } from "./waitlist.ts";
 
@@ -193,7 +194,7 @@ export async function checkProviderAlarms(deps: Deps): Promise<void> {
  */
 export async function checkProviderAccess(deps: Deps): Promise<void> {
   for (const provider of deps.providers.all()) {
-    let found: ProviderAlarm[];
+    let found: KeyAlarm[];
     try { found = await provider.checkAccess?.() ?? []; }
     catch { console.error(`Provider ${provider.id}: its key's access couldn't be checked at start`); continue; }
     for (const alarm of found) console.error(`Provider ${provider.id}: ${alarm.reason}`);
@@ -201,14 +202,21 @@ export async function checkProviderAccess(deps: Deps): Promise<void> {
   }
 }
 
-/** A key without a scope the service uses: the admin hears (at most daily while it lasts). */
+/**
+ * A key the provider refuses, or without a permission the service uses: on the overview, and the
+ * admin is mailed (at most daily while it lasts). What only our checks need isn't mailed while
+ * paid rentals are off and nothing runs at the provider; it is once either changes.
+ */
 async function alertScope(deps: Deps, provider: string, alarms: ProviderAlarm[]): Promise<boolean> {
-  const scope = alarms.filter((alarm) => alarm.kind === "scope");
+  const scope = alarms.flatMap((alarm) => alarm.kind === "scope" ? [alarm] : []);
   if (!scope.length) return false;
+  const selling = paidAudience(deps) !== null;
   const text = [...scope.map((alarm) => `${alarm.reason}.`.replace(/\.\.$/, ".")),
-    "Fix it and restart the service. Nothing is paused for it: sales go on."].join("\n\n");
-  const summary = scope.find((alarm) => alarm.summary)?.summary ?? `${provider}'s key lacks a scope the service uses`;
-  await raiseAlert(deps, "provider_scope", summary, text, DAY, scope.map(alarm => `${provider}:${alarm.cause ?? alarm.reason}`));
+    selling ? "Nothing is paused for it: sales go on." : "Nothing is paused for it. New paid rentals are off."].join("\n\n");
+  const felt = scope.find((alarm) => !alarm.checksOnly);
+  const mailed = felt !== undefined || selling || deps.db.get(
+    "SELECT 1 FROM sandboxes s JOIN holds h ON h.id = s.hold_id WHERE s.state = 'live' AND h.provider = ?", provider) !== undefined;
+  await raiseAlert(deps, "provider_scope", (felt ?? scope[0]!).summary, text, DAY, scope.map(alarm => `${provider}:${alarm.cause}`), mailed);
   return true;
 }
 
