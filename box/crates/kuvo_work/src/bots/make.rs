@@ -573,7 +573,7 @@ impl Bots {
             let id = format!("ses_{}", id.trim_start_matches("bot_"));
             mark_making(folder, Some(&id)).map_err(fail)?;
             *session = Some(id.clone());
-            engine.agent_create_primary(&id, body, &super::primary::greeting(applied)).await
+            engine.agent_create_primary(&id, body, super::primary::GREETING).await
         } else {
             engine.agent_create(body).await
         }.map_err(|error| error.to_string())?;
