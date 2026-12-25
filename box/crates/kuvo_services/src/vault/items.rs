@@ -70,6 +70,10 @@ pub(super) struct ItemVersion {
     pub revision: Option<String>,
 }
 
+pub(super) fn name_taken(name: &str) -> Error {
+    Error::refused(409, format!("There's an item called “{name}” already."))
+}
+
 impl Item {
     pub(super) fn version(&self) -> ItemVersion {
         ItemVersion { id: self.id.clone(), changed: self.changed, revision: self.revision.clone() }
@@ -174,10 +178,7 @@ impl Item {
                 .iter()
                 .any(|item| item.id != self.id && item.name.to_lowercase() == folded)
             {
-                return Err(Error::refused(
-                    409,
-                    format!("There's an item called “{}” already.", self.name),
-                ));
+                return Err(name_taken(&self.name));
             }
         }
         if let Some(given) = given.get("sites") {

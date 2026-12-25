@@ -51,6 +51,8 @@ const SHOTS: &[Shot] = &[
     shot("waits"),
     shot("before"),
     shot("many"),
+    shot("rule-unreadable"),
+    ("rule-unreadable-ask", SIZE, &[(1077., 817.)]),
     shot("unread"),
     ("over-ask", SIZE, &[OVER]),
     ("over-alone-ask", SIZE, &[OVER]),
@@ -124,6 +126,7 @@ fn stands(state: &str) -> (Permissions, &'static str) {
             page.agents = vec![CLAUDE, CODEX, GROK_BUILD, ANTIGRAVITY];
             page.rules = json!([rule("shell", "git push *", "ask"), rule("read", "*.pem", "deny"), rule("shell", "npm test *", "allow")]);
         }
+        "rule-unreadable" | "rule-unreadable-ask" => page.rules = json!([rule("shell", "git push *", "ask"), { "action": "shell", "commands": ["rm *"], "effect": "deny" }, rule("shell", "npm test *", "allow")]),
         "alone" => page.computers.clear(),
         "first" => {
             page.computers[2].own = None;

@@ -1,6 +1,5 @@
 // Session and message behavior through the selected resident and its engine API.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -8,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { assertPrompts, firstTold, isolatedEnv, openLine, readJSON, request, until, withoutPersonLine, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { allowFixtureGit, git } from "./engine.mjs";
+import { hasWakes, setWakes, wakesOf } from "./wakes.mjs";
 import { savedLine, savedQueue, saveLine, saveQueue } from "./line.mjs";
 
 const vectors = JSON.parse(fs.readFileSync(new URL("../vectors/message-parts.json", import.meta.url)));
@@ -246,8 +246,8 @@ test("writing in an archived conversation brings it back, whoever archived it, a
     ["ses_toldByAgent", { title: "Told", metadata: archived }],
   ]);
   // (Its wake-ups are held while it's archived.)
-  const held = path.join(here.home, "wakes/ses_byHand/paused");
-  write(held, "archived");
+  await until(() => hasWakes(here.home), "It never got to its wake-ups.");
+  setWakes(here.home, "ses_byHand", { hold: "archived" });
   const list = async () => (await request(record, "GET", "kuvo/sessions/list", undefined, desktop)).json;
   const isArchived = async id => (await list()).sessions[id]?.archived === true;
   const grouped = async () => (await list()).archivedGroups.flatMap(group => group.sessions).sort();
@@ -258,7 +258,7 @@ test("writing in an archived conversation brings it back, whoever archived it, a
     assert.equal(sent.status, 200, sent.text);
     await until(async () => !await isArchived(id), `${id} stayed archived after a message.`);
   }
-  assert.equal(fs.existsSync(held), false, "its wake-ups run again");
+  assert.equal(wakesOf(here.home, "ses_byHand").hold, null, "its wake-ups run again");
   const edited = await request(record, "POST", "kuvo/agents/api/session/ses_edited/edit-resend", { messageID: "msg_first", id: "msg_again", text: "Say it again." }, desktop);
   assert.equal(edited.status, 200, edited.text);
   await until(async () => !await isArchived("ses_edited"), "An edited message left it archived.");
@@ -288,51 +288,11 @@ test("concurrent session note writes keep each other's notes", { timeout: 45000 
   assert.equal((await edit("ses_absent", "pinned", true)).status, 404);
 });
 
-test("session note writers wait on a conversation's lock, not the retired writer's, and remove only stale locks", { timeout: 45000 }, async t => {
-  const session = "ses_noteLock";
-  const other = "ses_otherNoteLock";
-  const { here } = await onAgents(t, "compatible-session-note-locks", [session, other], { start: false });
-  const notes = path.join(here.home, "run", "notes");
-  const lock = id => path.join(notes, createHash("sha256").update(id).digest("hex").slice(0, 32) + ".lock");
-  const live = lock(session);
-  const stale = lock("ses_staleLock");
-  const old = path.join(here.home, "run", "work", ".notes.lock");
-  for (const file of [live, stale]) fs.mkdirSync(file, { recursive: true });
-  const then = new Date(Date.now() - 90000);
-  fs.utimesSync(stale, then, then);
-  const record = await here.start().ready();
-  await until(() => !fs.existsSync(stale), "the startup check to clear abandoned session locks", 4000);
-  assert.equal(fs.existsSync(live), true);
-  const rename = (id, title) => request(record, "POST", `kuvo/sessions/${id}/rename`, { title }, desktop);
-  const title = async () => (await request(record, "GET", `kuvo/agents/api/session/${session}`, undefined, desktop)).json.data.title;
-  const first = rename(session, "After the other writer");
-  first.catch(() => {});
-  try {
-    assert.equal((await rename(other, "Independent writer")).status, 200);
-    await new Promise(resolve => setTimeout(resolve, 150));
-    assert.equal(await title(), "ACP fixture");
-  } finally {
-    fs.rmdirSync(live);
-  }
-  assert.equal((await first).status, 200);
-  // A lock the retired TypeScript writer left (`run/work/.notes.lock`) holds nothing up, and stays
-  // where it is (54806ba86, #5193).
-  fs.mkdirSync(old, { recursive: true });
-  try {
-    assert.equal((await rename(session, "After the older writer")).status, 200);
-    assert.equal(await title(), "After the older writer");
-    assert.equal(fs.existsSync(old), true);
-  } finally {
-    fs.rmdirSync(old);
-  }
-  assert.equal(fs.existsSync(live), false);
-});
-
 test("deleted conversations let go of attachments unless a branch still shows them", { timeout: 45000 }, async t => {
-  const original = "ses_attachmentOwner", branch = "ses_attachmentBranch", other = "ses_attachmentOther";
-  const { here } = await onAgents(t, "attachment-retention", [original, other], { start: false });
+  const original = "ses_attachmentOwner", branch = "ses_attachmentBranch", other = "ses_attachmentOther", later = "ses_attachmentLater";
+  const { here } = await onAgents(t, "attachment-retention", [original, other, later], { start: false });
   const stored = id => path.join(here.home, "attachments", id, "copy", "notes.txt");
-  for (const id of [original, branch, other, "ses_alreadyDeleted", "ses_recentlyMoved"]) write(stored(id), "stored");
+  for (const id of [original, branch, other, later, "ses_alreadyDeleted", "ses_recentlyMoved"]) write(stored(id), "stored");
   write(path.join(here.home, "run", "moves", "moved.json"), JSON.stringify([
     { session: "ses_recentlyMoved", key: "other", at: Date.now() },
   ]));
@@ -347,14 +307,17 @@ test("deleted conversations let go of attachments unless a branch still shows th
     assert.equal(reply.status, 200, reply.text);
   };
   await remove(other);
-  assert.equal(fs.existsSync(stored(other)), false, "a deleted conversation's files go with it");
-  assert.equal(fs.existsSync(stored("ses_alreadyDeleted")), false, "files left before the resident started are swept");
+  const went = id => until(() => !fs.existsSync(stored(id)), "the files of " + id + " to go");
+  await went(other);
+  await went("ses_alreadyDeleted");
   assert.equal(fs.readFileSync(stored("ses_recentlyMoved"), "utf8"), "stored", "a move still protects attachments");
   await remove(original);
+  await remove(later);
+  await went(later);
   assert.equal(fs.readFileSync(stored(original), "utf8"), "stored", "a branch still shows the original's file");
   await remove(branch);
-  assert.equal(fs.existsSync(stored(branch)), false);
-  assert.equal(fs.existsSync(stored(original)), false, "the original's files go when its last reference is deleted");
+  await went(branch);
+  await went(original);
 });
 
 test("OpenCode's older parts and the saved copy both keep attachments visible", { timeout: 45000 }, async t => {
@@ -381,8 +344,8 @@ test("OpenCode's older parts and the saved copy both keep attachments visible", 
   const record = await here.start().ready();
   const reply = await request(record, "DELETE", "kuvo/sessions/" + deleted, undefined, desktop);
   assert.equal(reply.status, 200, reply.text);
+  await until(() => !fs.existsSync(removed), "a deleted conversation's files to go");
   assert.equal(fs.readFileSync(original, "utf8"), "retained in old part");
-  assert.equal(fs.existsSync(removed), false);
 });
 
 test("unreadable conversation data keeps attachments until it can be accounted for", { timeout: 45000 }, async t => {

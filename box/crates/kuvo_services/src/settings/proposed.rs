@@ -235,6 +235,17 @@ impl ProposalKind for AgentSettings {
     }
 
     fn undo<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<Done, Refusal>> {
-        Box::pin(self.taken_back(payload))
+        Box::pin(async move { self.taken_back(payload).await.map(|(done, _)| done) })
+    }
+
+    fn with_message<'a>(&'a self, payload: &'a Value, back: bool, _left: Option<&'a Value>) -> Later<'a, Result<Option<Value>, Refusal>> {
+        Box::pin(async move {
+            let mut wanted = payload.clone();
+            if !back {
+                wanted["back"]["before"] = payload["back"]["set"].clone();
+                wanted["back"]["set"] = payload["back"]["before"].clone();
+            }
+            self.taken_back(&wanted).await.map(|(_, changed)| changed.then_some(Value::Null))
+        })
     }
 }

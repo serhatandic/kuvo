@@ -33,7 +33,7 @@ the writer is the desktop, a provider, Chromium or the retired Mac app.
 | Proposals waiting on the person | `Proposals::put`, `Proposals::done_at_once` | `machine/run/proposals/*.json` | Preserved pending proposal and Undo, both visible in the conversation |
 | Bot metadata and edits | `makeBot` with a loopback OpenCode stand-in | `machine/bots/bot_*/bot.json` | Preserved bot descriptor and list answer |
 | Bot text and ownership markers | `makeBot` | `machine/bots/bot_*/MEMORY.md` | Preserved bot memory |
-| Wake-ups and watches | `seedRoutine` | `machine/wakes/ses_golden/wakes/*` | Preserved schedule |
+| Wake-ups and watches | `seedRoutine` | `machine/wakes/ses_golden/wakes/*` | Kept in the database by its name, note and summary |
 | Whether the person is at a computer | Synthetic last word of this computer | `machine/run/at-computer.json` | Preserved last word until an app connects |
 | Group chats and bridge delivery | `GroupStore.saveGroup`, `saveMessages` | `machine/groups/grp_golden/*.json` | Preserved group and transcript |
 | Group chats | Synthetic waiting group chat and future delivery journal | `machine/group_chats/*/*.json` | Preserved group chat and journal |
@@ -53,6 +53,7 @@ the writer is the desktop, a provider, Chromium or the retired Mac app.
 | Vault key wrapper | `makeVault` | `machine/box/vault/key.json` | Preserved key wrapper |
 | Vault integrity records | `addItem`, `setGrant` | `machine/box/vault/grants.json` | Preserved authenticated grant |
 | Vault values, activity and pause | `addItem`, `setPaused` | `machine/box/vault/values/*` | Preserved sealed value |
+| Vault list | Synthetic list, in the current database | `machine/box/vault/lists/*` | Schema kept |
 | SSH trust and agent sockets | `keysIn`, `trustHostKeys` | `machine/ssh/known_hosts` | Preserved host key |
 | Sign-ins and integration credentials | `Accounts.add`, `adoptBox` | `machine/agents/accounts.json` | Preserved managed account index |
 | Plan limits and usage readings | `limitsRoutes` with a loopback Cursor stand-in | `machine/agents/usage/limits.json` | Preserved plan reading |

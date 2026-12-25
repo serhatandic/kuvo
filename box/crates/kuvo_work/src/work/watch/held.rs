@@ -1,6 +1,8 @@
 //! A report waiting on an unread turn or a wake-up scheduled as part of the request.
 
-use std::{path::Path, time::Duration};
+use std::time::Duration;
+
+use kuvo_store::wakes::Contents;
 
 use serde_json::Value;
 
@@ -12,10 +14,6 @@ use super::{
     told::{ENGINE, Waited},
     turns,
 };
-use crate::wakes::{
-    folder::{WakeName, names},
-    inbox,
-};
 
 /// How often a finish that waits looks whether that's over, in case its end wasn't heard.
 pub const WAITING_LOOK: Duration = Duration::from_secs(10 * 60);
@@ -24,78 +22,38 @@ pub const FIRST_LOOK: Duration = Duration::from_secs(60);
 /// How soon one that couldn't be looked at is looked at again.
 pub const AGAIN: Duration = Duration::from_secs(60);
 
-/// How far a file's time may fall short of a request's (a file system that keeps whole seconds).
-const FILE_TIME_SLACK: u64 = 1_000;
-
-/// When a file was last written (ms), if that can be read.
-fn written(file: &Path) -> Option<u64> {
-    let at = std::fs::metadata(file).and_then(|file| file.modified()).ok()?;
-    Some(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64)
+/// Whether what a session has (`all`) may hold its request asked at `asked` (ms): its limit not past,
+/// and none held.
+fn may_hold(all: &Contents, asked: u64, now: u64) -> bool {
+    now < asked.saturating_add(AT_WORK_LIMIT) && all.place.hold.is_none()
 }
 
-/// Whether a one-off wake-up named `name`, kept since `made` (ms), is of the request asked at
-/// `asked`: kept since it was asked, and due within `AT_WORK_LIMIT` of it.
-fn of_request(name: &str, made: Option<u64>, asked: u64) -> Option<WakeName> {
-    let wake = WakeName::parse(name).filter(|wake| wake.repeat.is_none())?;
-    let due = (wake.due * 1000.0) as u64;
-    let made = made?;
-    (made.saturating_add(FILE_TIME_SLACK) >= asked && due < asked.saturating_add(AT_WORK_LIMIT))
-        .then_some(wake)
-}
-
-/// The request's limit not past, and its wake-ups not held: where they're kept, and when it was
-/// asked.
-fn kept_for(folder: Option<&Path>, asked: Option<u64>, now: u64) -> Option<(&Path, u64)> {
-    let (folder, asked) = (folder?, asked?);
-    (now < asked.saturating_add(AT_WORK_LIMIT) && !folder.join("paused").exists())
-        .then_some((folder, asked))
+/// Whether a one-off set at `made` (ms) and due at `due` (s) is of the request asked at `asked`: set
+/// since, and due within `AT_WORK_LIMIT` of it.
+fn of_request(made: i64, due: i64, asked: u64) -> bool {
+    made as u64 >= asked && (due as u64).saturating_mul(1000) < asked.saturating_add(AT_WORK_LIMIT)
 }
 
 /// Whether a wake-up of the session's own holds the finish of its request, asked at `asked` (ms):
-/// one that comes once, kept in its wake-ups folder (`folder`, as `kuvo-wake` keeps them, or on its
-/// way in from its sandbox) since the request was asked, and due within `AT_WORK_LIMIT` of it. Its
+/// one that comes once, set since the request was asked, and due within `AT_WORK_LIMIT` of it. Its
 /// turn is then part of the request, and its reply can be the report. A repeating one, one due
-/// later, one from before the request, a watch, one cancelled, or any while its folder is held,
-/// doesn't hold it; none does past `AT_WORK_LIMIT` from the request, though it never came. (One on
-/// its way in counts from when it came in.)
-pub fn wake_holds(folder: Option<&Path>, asked: Option<u64>, now: u64) -> bool {
-    let Some((folder, asked)) = kept_for(folder, asked, now) else {
-        return false;
-    };
-    // (On their way in first: one moved in meanwhile is then found where it went.)
-    let places = ["inbox/wakes", ".taking/wakes", ".took/wakes", "wakes"];
-    places.iter().any(|place| {
-        let place = folder.join(place);
-        names(&place).into_iter().any(|name| {
-            of_request(&name, written(&place.join(&name)), asked).is_some_and(|wake| {
-                wake.letters.is_empty()
-                    || matches!(inbox::cancel_requested(folder, &wake.letters), Ok(false))
-            })
-        })
-    })
+/// later, one from before the request, a watch, or any while they're held, doesn't hold it; none does
+/// past `AT_WORK_LIMIT` from the request, though it never came.
+pub fn wake_holds(all: &Contents, asked: Option<u64>, now: u64) -> bool {
+    asked.is_some_and(|asked| may_hold(all, asked, now)
+        && all.wakes.iter().any(|wake| wake.repeat.is_none() && wake.due.is_some_and(|due| of_request(wake.made, due, asked))))
 }
 
 /// The one-off wake-ups of the session's own from its request (as for `wake_holds`) that were sent
 /// already: each one's name and the conversation it went to. Its message may still wait for its
 /// turn there, behind a turn under way, and so hold the finish too.
-pub fn wakes_sent(folder: Option<&Path>, asked: Option<u64>, now: u64, session: &str) -> Vec<(String, String)> {
-    let Some((folder, asked)) = kept_for(folder, asked, now) else {
-        return Vec::new();
-    };
-    let sent = folder.join(".occurrences");
-    let read = |letters: String| {
-        let file = sent.join(&letters);
-        let saved: Value = serde_json::from_str(&kuvo_store::files::text_of(&file)?).ok()?;
-        let name = saved["name"].as_str()?;
-        // (When it was kept, as its record says; a record from before that said it, when it
-        // was sent, which is later still.)
-        let made = saved["made"].as_u64().or_else(|| written(&file));
-        of_request(name, made, asked)?;
-        // (As `wakes::fire` keeps it.)
-        let to = saved["delivery_session"].as_str().unwrap_or(session);
-        Some((name.to_owned(), to.to_owned()))
-    };
-    names(&sent).into_iter().filter_map(read).collect()
+pub fn wakes_sent(all: &Contents, asked: Option<u64>, now: u64) -> Vec<(String, String)> {
+    let Some(asked) = asked.filter(|asked| may_hold(all, *asked, now)) else { return Vec::new() };
+    all.sent.iter()
+        // (`<due>-<letters>`, and a repeat after that.)
+        .filter(|sent| sent.name.split_once('-').is_some_and(|(due, rest)| !rest.contains('-') && due.parse().is_ok_and(|due| of_request(sent.made, due, asked))))
+        .map(|sent| (sent.name.clone(), sent.session.clone()))
+        .collect()
 }
 
 impl Watcher {
@@ -276,84 +234,57 @@ impl Drop for Settling<'_> {
 mod tests {
     use super::*;
 
+    use kuvo_store::wakes::{Place, Sent, Wake, name};
+
+    fn wake(due: u64, letters: &str, repeat: Option<&str>, made: u64) -> Wake {
+        let due = Some(due as i64);
+        Wake {
+            letters: letters.into(), name: name(due, letters, repeat), due, repeat: repeat.map(Into::into), note: "Check CI.".into(), summary: None,
+            made: made as i64, sending: None,
+        }
+    }
+
     // #5584: a session that schedules its own wake-up within the request ("I'll check CI in ten
     // minutes") is held until it comes; a repeating one, one due past the limit, one from before
-    // the request, one cancelled, or any while its wake-ups are held, isn't waited on; nor any
-    // once the limit from the request has gone by.
+    // the request, or any while its wake-ups are held, isn't waited on; nor any once the limit from
+    // the request has gone by.
     #[test]
     fn a_wake_up_of_its_own_from_the_request_holds_its_finish_until_its_limit() {
-        let home = tempfile::tempdir().unwrap();
-        let folder = home.path();
         let now = super::super::told::now();
         let asked = now - 1_000;
-        let wake = |place: &str, name: &str| {
-            std::fs::create_dir_all(folder.join(place)).unwrap();
-            std::fs::write(folder.join(place).join(name), "Check CI.").unwrap();
-        };
-        let clear = || {
-            for place in ["wakes", "inbox", ".cancelled", "paused"] {
-                let _ = std::fs::remove_dir_all(folder.join(place));
-                let _ = std::fs::remove_file(folder.join(place));
-            }
-        };
-        let soon = now / 1000 + 600;
-        let late = (asked + AT_WORK_LIMIT) / 1000 + 60;
-        assert!(!wake_holds(Some(folder), Some(asked), now), "none");
-        wake("wakes", &format!("{soon}-Soon1"));
-        assert!(wake_holds(Some(folder), Some(asked), now));
-        assert!(!wake_holds(None, Some(asked), now), "no folder");
-        assert!(!wake_holds(Some(folder), None, now), "no request");
-        assert!(!wake_holds(Some(folder), Some(now + 60_000), now), "kept before the request");
-        assert!(!wake_holds(Some(folder), Some(asked), asked + AT_WORK_LIMIT), "past the limit");
-        std::fs::write(folder.join("paused"), "").unwrap();
-        assert!(!wake_holds(Some(folder), Some(asked), now), "its wake-ups held");
-        std::fs::remove_file(folder.join("paused")).unwrap();
-        std::fs::create_dir_all(folder.join(".cancelled")).unwrap();
-        std::fs::write(folder.join(".cancelled/Soon1"), "").unwrap();
-        assert!(!wake_holds(Some(folder), Some(asked), now), "cancelled");
-        clear();
-        wake("wakes", &format!("{soon}-Again1-30m"));
-        assert!(!wake_holds(Some(folder), Some(asked), now), "a repeating one");
-        clear();
-        wake("wakes", &format!("{late}-Later1"));
-        assert!(!wake_holds(Some(folder), Some(asked), now), "due past the limit");
-        clear();
-        // On its way in from its sandbox: the same, unless its cancel is on its way too.
-        wake("inbox/wakes", &format!("{soon}-Boxed1"));
-        assert!(wake_holds(Some(folder), Some(asked), now));
-        wake("inbox/cancel", "Boxed1");
-        assert!(!wake_holds(Some(folder), Some(asked), now), "cancelled in the inbox");
-        clear();
-        wake(".taking/wakes", &format!("{soon}-Moving1"));
-        assert!(wake_holds(Some(folder), Some(asked), now), "being taken in");
-        let _ = std::fs::remove_dir_all(folder.join(".taking"));
+        let (soon, late) = (now / 1000 + 600, (asked + AT_WORK_LIMIT) / 1000 + 60);
+        let with = |wake: Wake| Contents { wakes: vec![wake], ..Contents::default() };
+        let holds = |all: &Contents| wake_holds(all, Some(asked), now);
+        assert!(!holds(&Contents::default()), "none");
+        let mut one = with(wake(soon, "Soon1", None, now));
+        assert!(holds(&one));
+        assert!(!wake_holds(&one, None, now), "no request");
+        assert!(!wake_holds(&one, Some(now + 60_000), now), "kept before the request");
+        assert!(!wake_holds(&one, Some(asked), asked + AT_WORK_LIMIT), "past the limit");
+        one.place = Place { hold: Some("paused".into()), ..Place::default() };
+        assert!(!holds(&one), "its wake-ups held");
+        assert!(!holds(&with(wake(soon, "Again1", Some("30m"), now))), "a repeating one");
+        assert!(!holds(&with(wake(late, "Later1", None, now))), "due past the limit");
+        assert!(!holds(&with(Wake { due: None, ..wake(soon, "Back1", None, now) })), "one that waits for the person");
     }
 
     // Sent already, its message may still wait for its turn behind one under way: each one-off of
     // the request that was sent is named with where it went, to be looked for there.
     #[test]
     fn the_wake_ups_of_the_request_sent_already_are_named_with_where_they_went() {
-        let home = tempfile::tempdir().unwrap();
-        let folder = home.path();
         let now = super::super::told::now();
         let asked = now - 1_000;
         let soon = now / 1000 + 600;
-        let sent = |letters: &str, record: Value| {
-            std::fs::create_dir_all(folder.join(".occurrences")).unwrap();
-            std::fs::write(folder.join(".occurrences").join(letters), record.to_string()).unwrap();
+        let sent = |letters: &str, repeat: Option<&str>, made: u64| {
+            let name = name(Some(soon as i64), letters, repeat);
+            Sent { letters: letters.into(), name: name.clone(), delivery: name, session: "ses_parent".into(), made: made as i64, at: now as i64 }
         };
-        sent("Once1", serde_json::json!({ "name": format!("{soon}-Once1"), "delivery_session": "ses_parent" }));
-        sent("Once2", serde_json::json!({ "name": format!("{soon}-Once2") }));
-        // (Kept before the request, though sent within it.)
-        sent("Early1", serde_json::json!({ "name": format!("{soon}-Early1"), "made": asked - 60_000 }));
-        sent("Daily1", serde_json::json!({ "name": format!("{soon}-Daily1-1d@0900"), "next": format!("{}-Daily1-1d@0900", soon + 86_400) }));
-        let mut found = wakes_sent(Some(folder), Some(asked), now, "ses_work");
-        found.sort();
-        assert_eq!(found, [
-            (format!("{soon}-Once1"), "ses_parent".to_owned()),
-            (format!("{soon}-Once2"), "ses_work".to_owned()),
-        ]);
-        assert!(wakes_sent(Some(folder), Some(now + 60_000), now, "ses_work").is_empty(), "sent before the request");
-        assert!(wakes_sent(Some(folder), Some(asked), asked + AT_WORK_LIMIT, "ses_work").is_empty(), "past the limit");
+        let all = Contents {
+            sent: vec![sent("Once1", None, now), sent("Early1", None, asked - 60_000), sent("Daily1", Some("1d@0900"), now)],
+            ..Contents::default()
+        };
+        assert_eq!(wakes_sent(&all, Some(asked), now), [(format!("{soon}-Once1"), "ses_parent".to_owned())]);
+        assert!(wakes_sent(&all, Some(now + 60_000), now).is_empty(), "sent before the request");
+        assert!(wakes_sent(&all, Some(asked), asked + AT_WORK_LIMIT).is_empty(), "past the limit");
     }
 }

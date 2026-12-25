@@ -1,4 +1,4 @@
-// Crash boundary scenarios: the actual resident, coding agents and schedule files.
+// Crash boundary scenarios: the actual resident, coding agents and saved wake-ups.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -6,6 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { boxBinary, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { setWakes, wakesOf } from "./wakes.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const opts = { timeout: 45000 };
@@ -14,11 +15,12 @@ async function home(t, name) {
   const here = await computer(name);
   const session = "ses_wakeDurability";
   here.agents.seed(session, {directory: here.home});
+  // (As a version before the database left it: this one takes it in as it starts.)
   const folder = path.join(here.home, "wakes", session);
   write(path.join(folder, "session"), session);
   write(path.join(folder, "directory"), here.home);
-  write(path.join(folder, "via"), "bridge");
-  const heard = text => here.agents.prompts().filter(prompt => prompt.includes(text)).length;
+  // (After a turn cut short, the next one also says what was in it, as context: that isn't sent again.)
+  const heard = text => here.agents.prompts().filter(prompt => prompt.split("User message:").at(-1).includes(text)).length;
   return {here, session, folder, heard};
 }
 
@@ -32,23 +34,95 @@ test("restart promotes a staged inbox, including cancellation before its due wak
   await here.start().ready();
   await until(() => heard("Kept wake") === 1, "A durable staged inbox was not replayed.", 20000);
   assert.equal(heard("Cancelled wake"), 0);
-  assert.equal(fs.existsSync(path.join(folder, ".taking")), false);
-  assert.equal(fs.existsSync(path.join(folder, ".took")), false);
+  assert.equal(fs.existsSync(folder), false, "the older files are in the trash");
 });
 
-test("an accepted occurrence whose old schedule returned after restart never fires twice", opts, async t => {
+test("Kuvo ending at any step of taking the older files in loses none and sends none twice", {timeout: 240000}, async t => {
+  for (const point of ["before-commit", "after-commit"]) {
+    for (let saves = 0; ; saves++) {
+      assert.ok(saves < 20, "it never got past taking them in");
+      const {here, session, folder, heard} = await home(t, `wake-cut-${point}-${saves}`);
+      const now = Math.floor(Date.now() / 1000);
+      write(path.join(folder, "wakes", now - 5 + "-Once01"), "Wake once");
+      write(path.join(folder, "wakes", now - 5 + "-Often1-1d"), "Every day");
+      write(path.join(folder, "wakes", now + 3600 + "-Later1"), "Later");
+      // (No turn begins before the cut: one cut off as it's handed to its agent is that message's own case.)
+      const child = here.start(undefined, {KUVO_TEST_DATABASE_STOP: `wakes.db:${point}:${saves}`, KUVO_TEST_ROUTINE_GATHER_MS: "3000"});
+      const sent = until(() => heard("Wake once") && heard("Every day") && wakesOf(here.home, session).wakes.length === 2, "They did not go.", 20000);
+      const ended = await Promise.race([child.exited.then(() => true), sent.then(() => false, () => false)]);
+      let last = child;
+      if (ended) {
+        sent.catch(() => {});
+        await (last = here.start()).ready();
+      }
+      await until(() => heard("Wake once") && heard("Every day") && wakesOf(here.home, session).wakes.length === 2, () => `One was lost (${point} ${saves}).\n${last.log()}`, 20000);
+      assert.deepEqual([heard("Wake once"), heard("Every day"), heard("Later")], [1, 1, 0], `${point} ${saves}`);
+      assert.deepEqual(wakesOf(here.home, session).wakes.map(wake => wake.letters), ["Later1", "Often1"]);
+      if (!ended) break;
+    }
+  }
+});
+
+test("the version that brings the database changes and sends nothing on trial, and the files count until it stays", {timeout: 90000}, async t => {
+  const {here, session, folder, heard} = await home(t, "wake-trial");
+  const now = Math.floor(Date.now() / 1000), wake = path.join(folder, "wakes", now - 5 + "-Once01");
+  write(wake, "Wake once");
+  // (As the keeper leaves it while the version before can still come back.)
+  const previous = path.join(here.home, "run/previous");
+  write(previous, "versions/0.8.0-beta.1-000000000000/bin");
+  const child = here.start(), record = await child.ready();
+  const wakes = async () => (await request(record, "GET", `kuvo/wakes/${session}`, undefined, headers)).json.wakes.map(wake => wake.note);
+  assert.deepEqual(await wakes(), ["Wake once"]);
+  const adding = request(record, "POST", `kuvo/wakes/${session}`, {due: now + 7200, note: "Added on trial"}, headers);
+  await new Promise(resolve => setTimeout(resolve, 6000));
+  assert.deepEqual([heard("Wake once"), fs.existsSync(wake)], [0, true]);
+  fs.rmSync(previous);
+  await until(() => heard("Wake once") === 1 && !fs.existsSync(folder), "It never went once the version stayed.", 10000);
+  assert.equal((await adding).status, 200, "what was asked meanwhile is done then");
+  assert.deepEqual(await wakes(), ["Added on trial"]);
+  // The next update has no older files: nothing waits for it.
+  write(previous, "versions/0.8.0-000000000000/bin");
+  await child.stop();
+  setWakes(here.home, session, {wakes: {[now + "-Next01"]: "Due on the next trial"}});
+  const next = await here.start().ready();
+  await until(() => heard("Due on the next trial") === 1, "It waited for a later update.", 10000);
+  const asked = Date.now();
+  assert.equal((await request(next, "POST", `kuvo/wakes/${session}`, {due: now + 7200, note: "Added at once"}, headers)).status, 200);
+  assert.ok(Date.now() - asked < 5000, "a change waited for a later update");
+});
+
+test("one whose older files can't be read keeps only its own waiting, says so, and goes on by itself", {timeout: 120000, skip: process.platform === "win32" && "a link that leads to itself takes a right there"}, async t => {
+  const {here, session, folder, heard} = await home(t, "wake-unread");
+  const now = Math.floor(Date.now() / 1000), other = "ses_wakeUnread", theirs = path.join(here.home, "wakes", other);
+  here.agents.seed(other, {directory: here.home});
+  write(path.join(folder, "wakes", now - 5 + "-Once01"), "Wake once");
+  write(path.join(theirs, "session"), other);
+  fs.symlinkSync("wakes", path.join(theirs, "wakes"));
+  const record = await here.start().ready();
+  await until(() => heard("Wake once") === 1, "One that can't be read held up another's.", 20000);
+  const said = await request(record, "GET", `kuvo/wakes/${other}`, undefined, headers);
+  assert.equal(said.status, 503);
+  assert.match(said.json.message, /can't be read yet\. That's tried again by itself/);
+  assert.equal((await request(record, "GET", `kuvo/wakes/${other}/events`, undefined, headers)).status, 503);
+  assert.equal((await request(record, "POST", `kuvo/wakes/${other}`, {due: now + 7200, note: "Added"}, headers)).status, 503, "it would be all it has");
+  assert.equal((await request(record, "GET", `kuvo/wakes/${session}`, undefined, headers)).status, 200);
+  assert.ok(fs.existsSync(theirs) && !fs.existsSync(folder), "its files stay, the others are in the trash");
+  fs.unlinkSync(path.join(theirs, "wakes"));
+  write(path.join(theirs, "wakes", now - 5 + "-Late01"), "Read at last");
+  await until(() => heard("Read at last") === 1, "It never went once it could be read.", 80000);
+  assert.equal(fs.existsSync(theirs), false);
+});
+
+test("one sent but not yet saved as sent when Kuvo stopped never fires twice", opts, async t => {
   const {here, session, folder, heard} = await home(t, "wake-occurrence");
-  const due = Math.floor(Date.now() / 1000) - 5;
-  const file = path.join(folder, "wakes", due + "-Once01");
-  write(file, "Wake once");
+  const name = Math.floor(Date.now() / 1000) - 5 + "-Once01", other = Number(name.split("-")[0]) + 1 + "-Other1";
+  write(path.join(folder, "wakes", name), "Wake once");
   const child = here.start();
   await child.ready();
-  await until(() => heard("Wake once") === 1 && !fs.existsSync(file), "The initial occurrence did not go.", 20000);
+  await until(() => heard("Wake once") === 1 && !wakesOf(here.home, session).wakes.length, "The initial occurrence did not go.", 20000);
   await child.stop();
-  // A cut after the conversation accepted the message but before the completion receipt.
-  fs.rmSync(path.join(folder, ".occurrences", "Once01"), {force: true});
-  write(file, "Wake once");
-  write(path.join(folder, "wakes", (due + 1) + "-Other1"), "Other wake");
+  // A cut after the conversation accepted the message but before that was saved.
+  setWakes(here.home, session, {wakes: {[name]: "Wake once", [other]: "Other wake"}, unsent: ["Once01"]});
   const record = await here.start().ready();
   await until(() => heard("Other wake") === 1, "The next occurrence did not go.", 20000);
   assert.equal(heard("Wake once"), 1);
@@ -56,99 +130,68 @@ test("an accepted occurrence whose old schedule returned after restart never fir
 });
 
 test("routine wake-ups due together reach one turn and every occurrence survives replay", opts, async t => {
-  const {here, folder, heard} = await home(t, "wake-batch");
+  const {here, session, folder, heard} = await home(t, "wake-batch");
   const due = Math.floor(Date.now() / 1000) - 5;
-  const first = path.join(folder, "wakes", due + "-First1");
-  const second = path.join(folder, "wakes", due + "-Second2");
-  write(first, "First batch result");
-  write(second, "Second batch result");
+  const wakes = {[due + "-First1"]: "First batch result", [due + "-Second2"]: "Second batch result"};
+  for (const [name, note] of Object.entries(wakes)) write(path.join(folder, "wakes", name), note);
+  const none = () => !wakesOf(here.home, session).wakes.length;
   const child = here.start(undefined, { KUVO_TEST_ROUTINE_GATHER_MS: "1000" });
   await child.ready();
-  await until(() => heard("First batch result") === 1 && heard("Second batch result") === 1
-    && !fs.existsSync(first) && !fs.existsSync(second), "The two accepted results did not arrive.", 20000);
+  await until(() => heard("First batch result") === 1 && heard("Second batch result") === 1 && none(), "The two accepted results did not arrive.", 20000);
   const batch = here.agents.prompts().filter(prompt => prompt.includes("First batch result") || prompt.includes("Second batch result"));
   assert.equal(batch.length, 1, `Both results should be in one turn: ${JSON.stringify(batch)}`);
   await child.stop();
 
-  // The schedule receipts were not sealed at the moment the aggregate's turn arrived.
+  // That they were sent wasn't saved at the moment the aggregate's turn arrived.
   // Replaying either original ID must find the same accepted message, including the second ID.
-  for (const name of ["First1", "Second2"]) fs.rmSync(path.join(folder, ".occurrences", name), { force: true });
-  write(first, "First batch result");
-  write(second, "Second batch result");
-  write(path.join(folder, "wakes", (due + 1) + "-Next1"), "Next batch result");
+  setWakes(here.home, session, {wakes: {...wakes, [due + 1 + "-Next1"]: "Next batch result"}, unsent: ["First1", "Second2"]});
   await here.start(undefined, { KUVO_TEST_ROUTINE_GATHER_MS: "1000" }).ready();
-  await until(() => heard("Next batch result") === 1 && !fs.existsSync(first) && !fs.existsSync(second),
-    "The next result or replay receipts did not arrive.", 20000);
+  await until(() => heard("Next batch result") === 1 && none(), "The next result or replay receipts did not arrive.", 20000);
   assert.equal(heard("First batch result"), 1);
   assert.equal(heard("Second batch result"), 1);
 });
 
-test("an occurrence cancelled by its ID cannot be restored by a staged inbox replay", opts, async t => {
-  const {here, session, folder, heard} = await home(t, "wake-cancel");
-  const due = Math.floor(Date.now() / 1000) + 3600;
-  const name = due + "-Cancel2";
-  write(path.join(folder, "wakes", name), "Never wake me");
-  const child = here.start();
-  const record = await child.ready();
-  const cancelled = await request(record, "POST", `kuvo/wakes/${session}/cancel`, {wake: name}, headers);
-  assert.equal(cancelled.status, 200, cancelled.text);
-  await child.stop();
-  // The cancelled occurrence was also saved in a stage that retirement hadn't yet sealed.
-  const stale = Math.floor(Date.now() / 1000) - 5;
-  write(path.join(folder, ".taking", "wakes", stale + "-Cancel2"), "Never wake me");
-  write(path.join(folder, ".taking", "wakes", stale + "-Keep002"), "Wake me");
-  await here.start().ready();
-  await until(() => heard("Wake me") === 1, "The unrelated wake was not replayed.", 20000);
-  assert.equal(heard("Never wake me"), 0);
-});
-
-test("a watch's durable pending alert is replayed before its next check and taken once", opts, async t => {
-  const {here, folder, heard} = await home(t, "watch-alert");
-  const now = Math.floor(Date.now() / 1000);
-  const watch = path.join(folder, "watches", "Watch1");
-  write(path.join(watch, "every"), "5m");
-  write(path.join(watch, "check"), "echo unchanged");
-  write(path.join(watch, "note"), "Watch");
-  write(path.join(watch, "next"), String(now + 3600));
-  const pending = JSON.stringify({ id: "aftercheck", sum: "2/kept", message: "Watch alert once", next: now + 3600 });
-  const journal = path.join(watch, "pending-v1.json");
-  write(journal, pending);
+test("a watch's saved alert is replayed before its next check and taken once", opts, async t => {
+  const {here, session, folder, heard} = await home(t, "watch-alert");
+  const now = Math.floor(Date.now() / 1000), next = now + 3600;
+  const alert = {id: "aftercheck", sum: "2/kept", message: "Watch alert once"};
+  for (const [part, value] of [["every", "5m"], ["check", "echo unchanged"], ["note", "Watch"], ["next", String(next)],
+    ["pending-v1.json", JSON.stringify({...alert, next})]]) write(path.join(folder, "watches/Watch1", part), value);
   // A due ordinary wake starts the round immediately without relying on a wall-clock minute.
-  write(path.join(folder, "wakes", (now - 5) + "-Start1"), "Start watch round");
+  write(path.join(folder, "wakes", now - 5 + "-Start1"), "Start watch round");
+  const reading = () => wakesOf(here.home, session).watches[0]?.reading;
   const child = here.start();
   await child.ready();
-  await until(() => heard("Watch alert once") === 1 && !fs.existsSync(journal), "The saved watch alert never went.", 20000);
+  await until(() => heard("Watch alert once") === 1 && reading().last === "2/kept", "The saved watch alert never went.", 20000);
   await child.stop();
-  write(journal, pending);
-  write(path.join(folder, "wakes", (now - 4) + "-Start2"), "Start next round");
+  setWakes(here.home, session, {wakes: {[now - 4 + "-Start2"]: "Start next round"}, watches: {Watch1: {check: "echo unchanged", note: "Watch", next, reading: {alert}}}});
   await here.start().ready();
-  await until(() => heard("Start next round") === 1 && !fs.existsSync(journal), "The replay did not finish.", 20000);
+  await until(() => heard("Start next round") === 1 && !reading().alert, "The replay did not finish.", 20000);
   assert.equal(heard("Watch alert once"), 1);
-  assert.equal(fs.readFileSync(path.join(watch, "last"), "utf8"), "2/kept");
+  assert.equal(reading().last, "2/kept");
 });
 
-test("a wake cancelled by the conversation's tool stays cancelled when its staged copy returns", opts, async t => {
-  const {here, session, folder, heard} = await home(t, "wake-tool-cancel");
-  const due = Math.floor(Date.now() / 1000) + 3600;
-  const name = due + "-Cancel3";
-  write(path.join(folder, "wakes", name), "Do not wake me");
+test("a cancelled wake-up stays so after a restart, also where the older files come back", opts, async t => {
+  const {here, session, folder, heard} = await home(t, "wake-cancelled");
+  const due = Math.floor(Date.now() / 1000) + 3600, [first, second] = [due + "-Cancel2", due + "-Cancel3"];
+  write(path.join(folder, "wakes", first), "Never wake me");
+  write(path.join(folder, "wakes", second), "Do not wake me");
   write(path.join(folder, "summaries", "Cancel3"), "Check the build");
   const child = here.start();
   const record = await child.ready();
-  const cancelled = await request(record, "POST", "kuvo/agent-tools",
-    {name: "cancel_wake_up", arguments: {id: name}, session, operation: "cancel-tool-cut"}, headers);
+  const cancelled = await request(record, "POST", `kuvo/wakes/${session}/cancel`, {wake: first}, headers);
   assert.equal(cancelled.status, 200, cancelled.text);
-  assert.equal(cancelled.json.isError, false, cancelled.text);
-  assert.equal(cancelled.json.text, "Canceled " + name + " (Check the build).");
+  const byTool = await request(record, "POST", "kuvo/agent-tools",
+    {name: "cancel_wake_up", arguments: {id: second}, session, operation: "cancel-tool-cut"}, headers);
+  assert.equal(byTool.json.isError, false, byTool.text);
+  assert.equal(byTool.json.text, "Canceled " + second + " (Check the build).");
   await child.stop();
-  // The cancellation was confirmed, but power loss restored an older inbox stage.
-  const stale = Math.floor(Date.now() / 1000) - 5;
-  write(path.join(folder, ".taking", "wakes", stale + "-Cancel3"), "Do not wake me");
-  write(path.join(folder, ".taking", "wakes", stale + "-Keep003"), "Wake me instead");
+  const now = Math.floor(Date.now() / 1000);
+  for (const letters of ["Cancel2", "Cancel3"]) write(path.join(folder, "wakes", now - 5 + "-" + letters), "Not me");
+  setWakes(here.home, session, {wakes: {[now - 5 + "-Keep002"]: "Wake me"}});
   await here.start().ready();
-  await until(() => heard("Wake me instead") === 1, "The unrelated wake was not replayed.", 20000);
-  assert.equal(heard("Do not wake me"), 0);
-  assert.equal(fs.existsSync(path.join(folder, ".cancelled", "Cancel3")), true);
+  await until(() => heard("Wake me") === 1, "The unrelated wake was not replayed.", 20000);
+  assert.equal(heard("Never wake me") + heard("Do not wake me") + heard("Not me"), 0);
 });
 
 /** `kuvo-wake` as an agent's shell finds it: on Windows the program Kuvo puts in the agents'
@@ -177,7 +220,7 @@ function commandOf(home, env, linked = process.platform === "win32") {
 }
 
 test("kuvo-wake asks the running Kuvo, waits through a restart, and does what it was asked once", {timeout: 90000}, async t => {
-  const {here, session, folder} = await home(t, "wake-command");
+  const {here, session} = await home(t, "wake-command");
   // Another conversation, without any wake-ups yet.
   here.agents.seed("ses_wakeOther", {directory: here.home});
   const typed = commandOf(here.home, here.env);
@@ -188,7 +231,7 @@ test("kuvo-wake asks the running Kuvo, waits through a restart, and does what it
   assert.equal(added.code, 0, added.err);
   assert.match(added.out, /^Scheduled \d+-\w{6} for /);
   const [, letters] = added.out.match(/-(\w{6}) for /);
-  assert.equal(fs.readFileSync(path.join(folder, "summaries", letters), "utf8"), "The build");
+  assert.equal(wakesOf(here.home, session).wakes[0].summary, "The build");
   assert.match((await typed(session, "list")).out, /  Check the build & 100% of its tests$/);
 
   const watch = await typed(session, "watch", "5m", "echo same", "Say what changed.");
@@ -220,6 +263,6 @@ test("kuvo-wake asks the running Kuvo, waits through a restart, and does what it
   assert.equal((await canceling).out, `Canceled ${letters} (The build).`, (await canceling).err);
   const listed = (await typed(session, "list")).out.split("\n");
   assert.deepEqual(listed.map(line => line.split("  ").at(-1).trim()), ["Typed in between", 'With "quotes" & R&D', "Say what changed."]);
-  const notes = fs.readdirSync(path.join(folder, "wakes")).map(name => fs.readFileSync(path.join(folder, "wakes", name), "utf8"));
+  const notes = wakesOf(here.home, session).wakes.map(wake => wake.note);
   assert.ok(notes.includes('With "quotes" & R&D\non two lines'), notes.join());
 });

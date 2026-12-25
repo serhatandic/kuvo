@@ -3,7 +3,7 @@
 //! small picture as it is.
 
 use base64::Engine as _;
-use kuvo_box::parts::{PICTURE_KEPT_MOST, PICTURE_SIDE_MOST, carried};
+use kuvo_box::parts::{CARRIED_FILE_MOST, File, PICTURE_KEPT_MOST, PICTURE_SIDE_MOST, carried, handed_over};
 
 /// A 2560×1640 PNG, noisy in its first `noisy` rows and flat below (a screenshot's weight).
 fn screenshot(path: &std::path::Path, noisy: u32) {
@@ -72,4 +72,21 @@ fn what_a_big_picture_leaves_see_through_arrives_white_not_black() {
     let sent = image::load_from_memory(&decoded(&files[0].uri)).unwrap().to_rgb8();
     let corner = sent.get_pixel(10, sent.height() - 10).0;
     assert!(corner.iter().all(|channel| *channel > 240), "white, not black: {corner:?}");
+}
+
+// This computer's box takes a message's files to the other computer itself (`delivery.files`): it's
+// told where they are, and only a big picture goes with its bytes, made smaller first.
+#[test]
+fn files_this_computers_box_takes_there_go_by_where_they_are_and_one_over_50_mb_is_said() {
+    let folder = tempfile::tempdir().unwrap();
+    let (big, small, notes) = (folder.path().join("big.png"), folder.path().join("small.png"), folder.path().join("notes.bin"));
+    screenshot(&big, 700);
+    screenshot(&small, 20);
+    std::fs::write(&notes, b"notes").unwrap();
+    let files = handed_over(&[big, small.clone(), notes.clone()]).unwrap();
+    assert!(files[0].uri.starts_with("data:image/jpeg;base64,"));
+    assert_eq!(files[1..], [File::at(&small), File::at(&notes)]);
+
+    std::fs::File::options().write(true).open(&notes).unwrap().set_len(CARRIED_FILE_MOST + 1).unwrap();
+    assert!(handed_over(&[notes]).unwrap_err().starts_with("“notes.bin” is over 50 MB"));
 }

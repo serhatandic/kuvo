@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import fs from "node:fs";
 import path from "node:path";
+import { randomBytes } from "node:crypto";
+import { pathToFileURL } from "node:url";
 import { openLine, readJSON, relayAddress, request, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { parkedTimers } from "./idle-counter.mjs";
@@ -590,6 +592,77 @@ test("a message sent just before this computer slept goes as soon as it wakes", 
   await committed(two, waiting, "The message waited after this computer woke.", 4000);
   two.owner.agents.go("turn-go");
   await reached(two.owner.agents, "Sent as the lid closed", "The message never reached the agent.");
+});
+
+test("a big file goes to another computer once, on from where its connection dropped or this computer stopped", { timeout: 180000 }, async t => {
+  const session = "ses_bigFile";
+  const two = await pair(t, session);
+  const size = 50 * 1024 * 1024;
+  const bytes = randomBytes(size);
+  const given = path.join(two.listing.home, "big.bin");
+  fs.writeFileSync(given, bytes);
+  const [from, to] = [addressOf(two.listing.home), addressOf(two.owner.home)];
+  let carried = 0;
+  const restore = two.relay.intercept(from, to, ({ payload }) => { carried += payload.length; return false; });
+  t.after(restore);
+  const outgoing = path.join(two.listing.home, "run/owned-data/outgoing");
+  const draft = { id: "msg_bigFile", text: "Read the big file", message: { files: [{ uri: pathToFileURL(given).href, name: "big.bin" }] } };
+  const saved = await two.primary("POST", `kuvo/sessions/${session}/delivery?computer=${two.key}`, draft, headers);
+  assert.equal(saved.status, 202, saved.text);
+  // (It has its own copy from here on: yours may change or go.)
+  fs.rmSync(given);
+
+  await until(() => carried > size / 4, "The file never started on its way.", 60000, 5);
+  const wake = two.relay.disconnect(from);
+  await outFor(1000);
+  wake();
+  await until(() => carried > size / 2, "The file didn't go on after the connection dropped.", 60000, 5);
+  await two.restartListing();
+  await committed(two, saved.json.operation, "The message never went after this computer started again.", 90000);
+  t.diagnostic(`${size} bytes of file, ${carried} bytes over the relay`);
+  assert.ok(carried < size * 1.6, `the relay carried ${carried} bytes for a file of ${size}`);
+
+  await reached(two.owner.agents, draft.text, "The message never reached the agent.");
+  const kept = fs.readdirSync(path.join(two.owner.home, "attachments", session), { recursive: true, withFileTypes: true }).filter(entry => entry.isFile());
+  assert.deepEqual(kept.map(entry => entry.name), ["big.bin"]);
+  assert.ok(fs.readFileSync(path.join(kept[0].parentPath, "big.bin")).equals(bytes), "the file came whole");
+  await until(() => !fs.existsSync(outgoing) || fs.readdirSync(outgoing).length === 0, "The copy kept for the other computer stayed.");
+});
+
+test("a file waiting for another computer comes back with its message, and one over 50 MB isn't taken", { timeout: 90000 }, async t => {
+  const session = "ses_fileWaits";
+  const two = await pair(t, session);
+  await two.stopOwner();
+  const route = `kuvo/sessions/${session}/delivery`;
+  const at = path.join(two.listing.home, "notes.bin");
+  const bytes = randomBytes(6 * 1024 * 1024);
+  fs.writeFileSync(at, bytes);
+  const draft = { id: "msg_fileWaits", text: "With my notes", message: { files: [{ uri: pathToFileURL(at).href, name: "notes.bin" }] } };
+  const saved = await two.primary("POST", `${route}?computer=${two.key}`, draft, headers);
+  assert.equal(saved.status, 202, saved.text);
+  fs.rmSync(at);
+  const waiting = await until(async () => (await two.primary("GET", `${route}?computer=${two.key}`, undefined, headers)).json?.items?.find(item => item.id === draft.id),
+    "The message isn't listed while it waits.");
+  assert.deepEqual(waiting.files, ["notes.bin"]);
+  // (Where it's kept here means nothing on the conversation's computer.)
+  assert.equal(waiting.attached, undefined);
+  assert.equal(waiting.attachments[0].uri, null);
+  assert.equal(waiting.attachments[0].size, bytes.length);
+  const back = await until(async () => {
+    const answer = await two.primary("DELETE", `${route}/${draft.id}?computer=${two.key}`, undefined, headers);
+    return answer.status === 200 && answer.json.removed;
+  }, "The waiting message couldn't be taken back.", 40000, 500);
+  assert.ok(Buffer.from(back.files[0].uri.split(",")[1], "base64").equals(bytes), "the file comes back with it");
+  assert.deepEqual(fs.readdirSync(path.join(two.listing.home, "run/owned-data/outgoing")), []);
+
+  const given = path.join(two.listing.home, "small.bin");
+  fs.writeFileSync(given, "small");
+  fs.writeFileSync(at, "");
+  fs.truncateSync(at, 50 * 1024 * 1024 + 1);
+  const refused = await two.primary("POST", `${route}?computer=${two.key}`, { id: "msg_tooBig", text: draft.text, message: { files: [{ uri: pathToFileURL(given).href, name: "small.bin" }, ...draft.message.files] } }, headers);
+  assert.equal(refused.status, 400, refused.text);
+  assert.match(refused.text, /“notes.bin” is over 50 MB/);
+  assert.deepEqual(fs.readdirSync(path.join(two.listing.home, "run/owned-data/outgoing")), []);
 });
 
 test("a message queued for a conversation on another computer stays in the queue its client follows until the agent has it", { timeout: 90000 }, async t => {

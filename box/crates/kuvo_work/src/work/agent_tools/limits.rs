@@ -4,12 +4,11 @@
 
 use std::{
     collections::{BTreeMap, HashSet},
+    io,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use kuvo_peers::work_rows::{Row, WorkState, for_lead};
-use kuvo_store::locks::{OnBusy, StaleLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -53,14 +52,9 @@ struct Counts {
     rest: Map<String, Value>,
 }
 
-/// The counts as `change` leaves them, under their lock, the old left out.
-fn change_counts<T>(run: &Path, change: impl FnOnce(&mut Counts) -> T) -> T {
-    let _lock = StaleLock::acquire(
-        &run.join(".tool-limits.lock"),
-        Duration::from_secs(10),
-        Duration::from_secs(3),
-        OnBusy::Proceed,
-    );
+/// The counts as `change` leaves them, in their turn, the old left out.
+fn change_counts<T>(run: &Path, change: impl FnOnce(&mut Counts) -> T) -> io::Result<T> {
+    let _turn = kuvo_store::locks::tool_limits(run)?;
     let file = run.join("tool-limits.json");
     let mut counts: Counts = std::fs::read(&file)
         .ok()
@@ -84,7 +78,15 @@ fn change_counts<T>(run: &Path, change: impl FnOnce(&mut Counts) -> T) -> T {
     counts.starting.retain(|_, starts| !starts.is_empty());
     let value = change(&mut counts);
     let _ = serde_json::to_vec(&counts).map(|bytes| kuvo_store::files::write_secret(&file, &bytes));
-    value
+    Ok(value)
+}
+
+/// A count that couldn't be changed: what it counted goes by itself after a while (`WITHIN`,
+/// `STARTING_FOR`).
+fn said_uncounted(changed: io::Result<()>) {
+    if let Err(error) = changed {
+        eprintln!("What the agents did lately couldn't be counted: {error}");
+    }
 }
 
 /// A start counted for its caller (and its bot's limits), until it's known how it went.
@@ -105,7 +107,7 @@ impl Counted {
 
     /// It didn't start: taken back, so one tried again isn't counted twice.
     pub fn back(&self) {
-        change_counts(&self.run, |counts| {
+        said_uncounted(change_counts(&self.run, |counts| {
             let times = if self.bot.is_some() {
                 &mut counts.bot_sessions
             } else {
@@ -116,7 +118,7 @@ impl Counted {
             {
                 lately.remove(index);
             }
-        });
+        }));
         self.note(None, false);
     }
 
@@ -129,7 +131,7 @@ impl Counted {
         let (Some(bot), Some(token)) = (&self.bot, &self.token) else {
             return;
         };
-        change_counts(&self.run, |counts| {
+        said_uncounted(change_counts(&self.run, |counts| {
             let Some(starts) = counts.starting.get_mut(bot) else {
                 return;
             };
@@ -144,7 +146,7 @@ impl Counted {
                     starts.remove(token);
                 }
             }
-        });
+        }));
     }
 }
 
@@ -201,10 +203,15 @@ fn past_limit(
     ))
 }
 
+/// Why a session isn't started, where it can't be counted.
+fn uncounted(error: io::Error) -> String {
+    format!("This computer couldn't count the start, so nothing was started. Try again: {error}")
+}
+
 impl Work {
     /// One more message from `key` (a conversation), twenty in ten minutes at most: when it's
     /// counted (to take back if it doesn't go), or none past that.
-    pub(super) fn count_message(&self, key: &str) -> Option<i64> {
+    pub(super) fn count_message(&self, key: &str) -> io::Result<Option<i64>> {
         let at = now();
         change_counts(&self.home.join("run"), |counts| {
             let lately = counts.messages.entry(key.to_owned()).or_default();
@@ -214,11 +221,11 @@ impl Work {
 
     /// One counted at `at` that didn't go.
     pub(super) fn message_back(&self, key: &str, at: i64) {
-        change_counts(&self.home.join("run"), |counts| {
+        said_uncounted(change_counts(&self.home.join("run"), |counts| {
             if let Some(lately) = counts.messages.get_mut(key) {
                 lately.retain(|when| *when != at);
             }
-        });
+        }));
     }
 
     /// A start by `caller` at `depth` counted: refused past the limits you set for its bot (its
@@ -256,7 +263,8 @@ impl Work {
                     },
                 );
                 before
-            });
+            })
+            .map_err(uncounted)?;
             counted.token = Some(token);
             if let Some((words, daily)) = self.past_bot_limit(bot, limits, depth, &before).await {
                 counted.note(None, false);
@@ -283,6 +291,13 @@ impl Work {
             let lately = times.entry(key.clone()).or_default();
             (lately.len() < most).then(|| lately.push(at)).is_some()
         });
+        let allowed = match allowed {
+            Ok(allowed) => allowed,
+            Err(error) => {
+                counted.note(None, false);
+                return Err(uncounted(error));
+            }
+        };
         counted.key = key;
         if !allowed {
             counted.note(None, false);

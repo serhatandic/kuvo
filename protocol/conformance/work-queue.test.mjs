@@ -231,7 +231,7 @@ test("Kuvo stopped at any point of a save leaves a change whole or not made, and
       const operation = `${point}-${saves}`;
       const add = ask => ask("POST", items, { operation, title: operation }, app);
       const link = (ask, id) => ask("PATCH", items + "/" + id, { itemRelation: { item: target, kind: "blocks" } }, app);
-      const stopping = studio.start(undefined, { KUVO_TEST_QUEUE_STOP: `${point}:${saves}` });
+      const stopping = studio.start(undefined, { KUVO_TEST_DATABASE_STOP: `queue.db:${point}:${saves}` });
       let made = false;
       try {
         const ask = await connectQueue(studio, await stopping.ready());
@@ -286,7 +286,7 @@ test("an agent's call Kuvo stopped in the middle of saving is made once when it'
         await studio.agents.finishTurn(session);
         return answer;
       };
-      const stopping = studio.start(undefined, { KUVO_TEST_QUEUE_STOP: `${point}:${saves}` });
+      const stopping = studio.start(undefined, { KUVO_TEST_DATABASE_STOP: `queue.db:${point}:${saves}` });
       let made = false;
       try {
         made = (await call(await connectQueue(studio, await stopping.ready()))).status === 200;

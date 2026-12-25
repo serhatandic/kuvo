@@ -12,6 +12,7 @@ use kuvo_protocol::routes::{
     post_kuvo_sessions_id_rename as rename,
 };
 use kuvo_server::{Access, Refusal, Registry, RouteCall, RouteReply};
+use kuvo_store::{sqlite, wakes};
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -366,7 +367,7 @@ async fn delete_held(
         eprintln!("Removing the deleted conversation's saved queue: {error}");
     }
     engine.forget_words(&id);
-    engine.deleted_attachments(&id).await;
+    engine.deleted_attachments(&id);
     Ok(RouteReply::json::<200>(typed(json!({ "session": id }))?))
 }
 
@@ -661,7 +662,10 @@ async fn change_info(
             }
         }
         if matches!(change, Change::Archive) {
-            hold_wakes(engine, &id, value == true).await;
+            let archived = value == true;
+            if let Err(error) = change_wakes(engine, &id, move |home, id| wakes::hold_archived(home, id, archived)).await {
+                eprintln!("Holding the archived conversation's wake-ups: {error}");
+            }
             if value == true && automatic.is_none() {
                 let _ = source.stop_if_waiting(&id).await;
             }
@@ -860,34 +864,21 @@ fn agent_patch(patch: Value) -> crate::AgentSessionPatch {
 
 /// A deleted conversation's wake-ups and saved queue go with it.
 async fn forget(engine: &Engine, id: &str) {
-    if let Some(folder) = wakes(engine, id) {
-        let _ = tokio::fs::remove_dir_all(folder).await;
+    if let Err(error) = change_wakes(engine, id, |home, id| wakes::Database::of(home).write(|tables| tables.remove_place(id))).await {
+        eprintln!("Removing the deleted conversation's wake-ups: {error}");
     }
     if let Err(error) = engine.queues.discard(id).await {
         eprintln!("Removing the deleted conversation's saved queue: {error}");
     }
     engine.forget_words(id);
-    engine.deleted_attachments(id).await;
+    engine.deleted_attachments(id);
 }
 
-fn wakes(engine: &Engine, id: &str) -> Option<std::path::PathBuf> {
-    id.strip_prefix("ses_")
-        .filter(|suffix| !suffix.is_empty() && suffix.bytes().all(|c| c.is_ascii_alphanumeric()))?;
-    Some(engine.home.join("wakes").join(id))
-}
-
-async fn hold_wakes(engine: &Engine, id: &str, archived: bool) {
-    if let Some(folder) = wakes(engine, id) {
-        let marker = folder.join("paused");
-        let held = tokio::fs::read_to_string(&marker).await;
-        if archived {
-            if matches!(held.as_deref(), Ok("moving"))
-                || held.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-            {
-                let _ = tokio::fs::write(marker, "archived").await;
-            }
-        } else if matches!(held.as_deref(), Ok("archived" | "")) {
-            let _ = tokio::fs::remove_file(marker).await;
-        }
-    }
+async fn change_wakes(
+    engine: &Engine,
+    id: &str,
+    change: impl FnOnce(&std::path::Path, &str) -> Result<(), sqlite::Error> + Send + 'static,
+) -> std::io::Result<()> {
+    let (home, id) = (engine.home.clone(), id.to_owned());
+    tokio::task::spawn_blocking(move || change(&home, &id)).await?.map_err(std::io::Error::other)
 }

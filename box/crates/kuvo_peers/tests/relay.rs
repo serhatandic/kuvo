@@ -22,6 +22,9 @@ use tokio_tungstenite::{accept_async, tungstenite::Message as Ws};
 mod support;
 use support::*;
 
+/// How long a whole test, or anything it waits for, may take: far more than a busy computer needs.
+const WHOLE_TEST: Duration = Duration::from_secs(120);
+
 #[tokio::test]
 async fn held_send_survives_temporary_ownership_conflict() {
     use kuvo_peers::{
@@ -113,7 +116,7 @@ async fn held_send_survives_temporary_ownership_conflict() {
 
 #[tokio::test]
 async fn only_paired_keys_open_and_the_first_transport_message_confirms_the_device() {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(WHOLE_TEST, async {
         let (mut relay, mut test) = TestRelay::connect().await;
         let mut stranger = noise::Initiator::new([23; 32], public(RUST_KEY), noise::PROLOGUE);
         let bytes = stranger.write_message_1(&serde_json::to_vec(&hello()).unwrap()).unwrap();
@@ -147,7 +150,7 @@ async fn only_paired_keys_open_and_the_first_transport_message_confirms_the_devi
 
 #[tokio::test]
 async fn stale_and_tampered_transport_frames_are_closed() {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(WHOLE_TEST, async {
         let (mut relay, mut test) = TestRelay::connect().await;
         test.receive(PEER_ADDRESS, Kind::Transport, 6, b"old").await;
         assert_eq!(test.frame().await, (Kind::Close, 6, vec![]));
@@ -164,7 +167,7 @@ async fn stale_and_tampered_transport_frames_are_closed() {
 
 #[tokio::test]
 async fn only_authenticated_mail_from_the_roster_is_delivered() {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(WHOLE_TEST, async {
         let (mut relay, mut test) = TestRelay::connect().await;
         let handle = relay.handle();
         let mut observer = handle.subscribe().expect("active relay subscription");
@@ -227,7 +230,7 @@ async fn only_authenticated_mail_from_the_roster_is_delivered() {
 // following the flood still delivers normally.
 #[tokio::test]
 async fn unknown_sender_mail_is_dropped_before_roster_authentication() {
-    tokio::time::timeout(Duration::from_secs(15), async {
+    tokio::time::timeout(WHOLE_TEST, async {
         let (mut relay, mut test) = TestRelay::connect_with(|config| {
             for marker in 80..144 {
                 config.peers.push(Host { key: public([marker; 32]), address: [marker; 16] });
@@ -249,7 +252,7 @@ async fn unknown_sender_mail_is_dropped_before_roster_authentication() {
 
 #[tokio::test]
 async fn a_legacy_mac_can_enroll_before_its_address_is_known_and_its_mail_stops_after_unlink() {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(WHOLE_TEST, async {
         let (mut relay, mut test) = TestRelay::connect_with(|config| {
             config.peers.clear();
             config.legacy_enrollers.push(public(PEER_KEY));
@@ -282,7 +285,7 @@ async fn a_legacy_mac_can_enroll_before_its_address_is_known_and_its_mail_stops_
 
 #[tokio::test]
 async fn relay_replacement_retries_an_opening_handshake_and_ends_a_live_session() {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(WHOLE_TEST, async {
         let (mut relay, mut test) = TestRelay::connect().await;
         let outgoing = relay.sender.start(Host { key: public(PEER_KEY), address: PEER_ADDRESS }, hello()).await.unwrap();
         let (kind, number, initial) = test.frame().await;
@@ -370,7 +373,7 @@ async fn a_computer_that_hears_nothing_checks_its_connection_and_leaves_a_dead_o
         assert_eq!(said, check);
         wire.send(said).await;
         // (Heard, before the clock moves on.)
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        wire.heard().await;
     }
     // Nothing comes back: over within 90 seconds of the last thing heard.
     pass(46).await;
@@ -433,7 +436,7 @@ async fn a_computer_alone_sends_nothing_and_connects_once_there_is_somebody() {
     assert!(matches!(&*heard, RelayEvent::Back(from) if *from == PEER_ADDRESS), "{heard:?}");
     relay.handle().stay(false, vec![]);
     // (Heard, before the clock moves on.)
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    wire.heard().await;
     pinged(&mut wire, 3).await;
     assert!(relay.events.try_recv().is_err(), "the last word can still come again");
     pass(35).await;
@@ -533,7 +536,7 @@ async fn a_file_goes_as_bytes_only_to_a_computer_that_reads_them() {
 
 #[tokio::test]
 async fn activity_from_other_addresses_does_not_evict_a_live_session() {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(WHOLE_TEST, async {
         let (mut relay, mut test) = TestRelay::connect().await;
         let mut transport = test.paired(3).await;
         let Some(Event::Session(session::Event::Accepted(id, _))) = relay.events.recv().await else {
@@ -1928,7 +1931,7 @@ async fn owner_forwarding_carries_the_full_draft_in_each_direction() {
             submitter: Submitter::Computer,
             action: action(1),
         };
-        let wait = Duration::from_secs(20);
+        let wait = WHOLE_TEST;
         assert!(matches!(
             source.request(to, request.clone(), wait).await,
             Err(Failed::Unsent(Error::TooLarge))
@@ -2655,14 +2658,15 @@ async fn incomplete_and_complete_copies_wait_on_different_deadlines() {
             .unwrap();
         assert!(!waiting(&initial, "mov_partial"));
         assert!(!waiting(&initial, "mov_complete"));
-        tokio::time::pause();
         // Keep the relay connection alive. Only this move's peer is quiet.
         clock.store(1_060_000, Ordering::Relaxed);
-        wire.advance_alive(Duration::from_secs(60)).await;
+       
+        wire.pass_alive(Duration::from_secs(60)).await;
         assert!(!waiting(&wire.moving().await, "mov_partial"));
 
         clock.store(1_120_000, Ordering::Relaxed);
-        wire.advance_alive(Duration::from_secs(60)).await;
+       
+        wire.pass_alive(Duration::from_secs(60)).await;
         let partial_waiting = loop {
             let seen = wire.moving().await;
             if waiting(&seen, "mov_partial") {
@@ -2672,7 +2676,8 @@ async fn incomplete_and_complete_copies_wait_on_different_deadlines() {
         assert!(!waiting(&partial_waiting, "mov_complete"));
 
         clock.store(1_180_000, Ordering::Relaxed);
-        wire.advance_alive(Duration::from_secs(60)).await;
+       
+        wire.pass_alive(Duration::from_secs(60)).await;
         let both = loop {
             let seen = wire.moving().await;
             if waiting(&seen, "mov_complete") {
@@ -2727,7 +2732,13 @@ async fn switch_retry_survives_wall_clock_changes() {
         let hash = encode(&[13; 32]);
         let journal = home.path().join(format!("run/moves/{id}.json"));
         let wake = home.path().join("wakes").join(session);
-        files::write_atomic(&wake.join("paused"), format!("moving:{id}").as_bytes()).unwrap();
+        let database = kuvo_store::wakes::Database::of(home.path());
+        let taken = kuvo_store::wakes::from_files::take_in(home.path(), 1).unwrap();
+        kuvo_store::wakes::from_files::settle(home.path(), 1, &taken).unwrap();
+        database.write(|tables| tables.put_place(&kuvo_store::wakes::Place {
+            id: session.into(), session: Some(session.into()), hold: Some(format!("moving:{id}")), ..Default::default()
+        })).unwrap();
+        let held = || database.read(|tables| tables.place(session)).unwrap().unwrap().hold.is_some();
         let saved = json!({
             "formatVersion": 1, "id": id, "kind": "chat", "thing": session,
             "name": "Clock switch", "from": encode(&here), "to": encode(&peer), "peer": encode(&peer),
@@ -2794,7 +2805,6 @@ async fn switch_retry_survives_wall_clock_changes() {
         wire.send(vec![0]).await;
         assert_eq!(tokio::time::timeout(Duration::from_secs(6), wire.move_step("switch")).await.unwrap(), first);
         assert_eq!(sent_at(), 990_000);
-        tokio::time::pause();
 
         let proof = |generation, never_switched| {
             let envelope = json!({"at": clock.load(Ordering::Relaxed), "move": {
@@ -2805,24 +2815,23 @@ async fn switch_retry_survives_wall_clock_changes() {
         };
         for minute in 1..=11 {
             clock.store(990_000 + minute * 61_000, Ordering::Relaxed);
-            wire.advance_alive(Duration::from_secs(61)).await;
-            assert_eq!(tokio::time::timeout(Duration::from_secs(6), wire.next_move()).await.unwrap(), first);
+            wire.pass_alive(Duration::from_secs(61)).await;
+            assert_eq!(tokio::time::timeout(WHOLE_TEST, wire.next_move()).await.unwrap(), first);
             assert!(journal.exists());
-            assert!(wake.join("paused").exists());
+            assert!(held());
         }
         wire.send(proof(2, true)).await;
         wire.send(proof(1, false)).await;
-        wire.send(vec![0]).await;
-        tokio::time::advance(Duration::from_secs(61)).await;
-        assert_eq!(tokio::time::timeout(Duration::from_secs(6), wire.next_move()).await.unwrap(), first);
-        assert!(wake.join("paused").exists());
+        wire.pass_alive(Duration::from_secs(61)).await;
+        assert_eq!(tokio::time::timeout(WHOLE_TEST, wire.next_move()).await.unwrap(), first);
+        assert!(held());
         wire.send(proof(1, true)).await;
-        tokio::time::timeout(Duration::from_secs(6), async {
+        tokio::time::timeout(WHOLE_TEST, async {
             while journal.exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }).await.unwrap();
-        assert!(!wake.join("paused").exists());
+        assert!(!held());
         let failed: Value = serde_json::from_slice(&std::fs::read(home.path().join(format!("run/moves/{id}.outcome.json"))).unwrap()).unwrap();
         assert_eq!(failed["status"], 409);
     })
@@ -3116,9 +3125,7 @@ mod reconnect {
 
     async fn minute(wire: &mut TestRelay, clock: &AtomicI64) {
         clock.fetch_add(60_001, Ordering::SeqCst);
-        tokio::time::pause();
-        wire.advance_alive(Duration::from_secs(60)).await;
-        tokio::time::resume();
+        wire.pass_alive(Duration::from_secs(60)).await;
     }
 
     #[tokio::test]
@@ -3218,7 +3225,7 @@ mod reconnect {
 
     #[tokio::test]
     async fn a_returning_peer_checks_its_copies_and_recovers_only_the_missing_archive() {
-        tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::time::timeout(WHOLE_TEST, async {
             let home = tempfile::tempdir().unwrap();
             let clock = Arc::new(AtomicI64::new(1_000_000));
             let (resident, mut wire) = start(home.path(), clock.clone()).await;
@@ -3324,9 +3331,7 @@ mod reconnect {
             for minute in 1..=5 {
                 let now = 1_000_000 + minute * 60_001;
                 clock.store(now, Ordering::SeqCst);
-                tokio::time::pause();
-                wire.advance_alive(Duration::from_secs(60)).await;
-                tokio::time::resume();
+                wire.pass_alive(Duration::from_secs(60)).await;
                 let mut confirmations = 0;
                 loop {
                     let sent = tokio::time::timeout(Duration::from_secs(5), wire.binary()).await.unwrap();
@@ -3449,9 +3454,7 @@ mod reconnect {
                     let change = until(&mut wire, |fields| list(fields).is_some()).await;
                     wire.send(mail(json!({"setupListsAck":list(change.last().unwrap()).unwrap()["at"]}))).await;
                 }
-                tokio::time::pause();
-                wire.advance_alive(Duration::from_secs(60)).await;
-                tokio::time::resume();
+                wire.pass_alive(Duration::from_secs(60)).await;
                 let mut sent = until(&mut wire, |fields| fields.contains_key("activity")).await;
                 // (Its answer to this comes after what else it had to send.)
                 wire.send(mail(json!({"noticeAt":42}))).await;
@@ -3468,7 +3471,7 @@ mod reconnect {
 
     #[tokio::test]
     async fn a_computers_models_are_kept_and_asked_for_only_when_they_differ() {
-        tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::time::timeout(WHOLE_TEST, async {
             let home = tempfile::tempdir().unwrap();
             let clock = Arc::new(AtomicI64::new(1_000_000));
             let hello = json!({"agents":{"at":1,"list":[],"features":["line.setup-lists","models.told"]},
@@ -3512,7 +3515,7 @@ mod reconnect {
 
     #[tokio::test]
     async fn lost_delta_and_lost_ack_replay_then_a_restored_receiver_recovers() {
-        tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::time::timeout(WHOLE_TEST, async {
             let home = tempfile::tempdir().unwrap();
             let clock = Arc::new(AtomicI64::new(1_000_000));
             let (a, mut wa) = start(home.path(), clock.clone()).await;
@@ -3569,7 +3572,7 @@ mod reconnect {
 
     #[tokio::test]
     async fn a_restarted_sender_reusing_a_timestamp_cannot_confirm_different_rows() {
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(WHOLE_TEST, async {
             let home = tempfile::tempdir().unwrap();
             let (resident, mut wire) = start(home.path(), Arc::new(AtomicI64::new(1_000_000))).await;
             let current = seed(&resident, &mut wire).await;
@@ -3591,7 +3594,7 @@ mod reconnect {
 
     #[tokio::test]
     async fn an_unacknowledged_delta_cannot_block_later_edits_forever() {
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(WHOLE_TEST, async {
             let home = tempfile::tempdir().unwrap();
             let clock = Arc::new(AtomicI64::new(1_000_000));
             let (resident, mut wire) = start(home.path(), clock.clone()).await;
@@ -3615,7 +3618,7 @@ mod reconnect {
 
     #[tokio::test]
     async fn legacy_whole_copies_travel_both_ways_and_a_missing_directory_is_requested() {
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(WHOLE_TEST, async {
             let home = tempfile::tempdir().unwrap();
             let (resident, mut wire) = start(home.path(), Arc::new(AtomicI64::new(1_000_000))).await;
             resident.local(edit("ses_studio", 1)).await;

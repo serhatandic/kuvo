@@ -298,11 +298,14 @@ fn held_in(view: &View, setup: &str) -> Result<Option<(steps::Position, String)>
 }
 
 /// The main's whole queue in place of the copy. What this computer changed later than it, under an
-/// earlier main, is kept until a copy from the new one has those rows.
+/// earlier main, is kept until a copy from the new one has those rows. (Two mains that didn't hear
+/// of each other can have the same term.)
 pub fn replace_marked(store: &Store, mark: Mark, rows: Vec<Row>) -> Result<(), Error> {
     validate_rows(&rows)?;
     store.change(|| {
-        if checked_mark(store)?.is_some_and(|kept| kept.setup == mark.setup && kept.term < mark.term) {
+        if checked_mark(store)?.is_some_and(|kept| {
+            kept.setup == mark.setup && (kept.term < mark.term || kept.term == mark.term && kept.main != mark.main)
+        }) {
             keep_merges(store, &mark.setup, newer_than(copy_rows(store)?, &rows))?;
         }
         replace(store, Place::Copy, rows)?;
@@ -674,6 +677,23 @@ mod tests {
         assert_eq!(copy_rows(&store).unwrap().len(), 3);
         assert_eq!(read_mark(&store), Some(Mark { setup: "set".into(), main: "key".into(), term: 2, seq: 7, check: was.check }));
         assert_eq!(read_main(&store), None);
+    }
+
+    #[test]
+    fn what_a_main_kept_alone_goes_to_another_that_led_in_the_same_term() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        put_own(&store, vec![row("usr_you", "a", 9, "Edited alone"), row("usr_you", "b", 5, "Added alone")]);
+        write_main(&store, &MainMark { setup: "lab".into(), term: 2, seq: 7, ready: true, check: String::new() }).unwrap();
+        step_down(&store, "lab".into(), "own".into(), (2, 7)).unwrap();
+        let theirs = Mark { setup: "lab".into(), main: "theirs".into(), term: 2, seq: 8, check: "theirs".into() };
+        let changed = [Diff { at: None, items: Vec::new(), check: "theirs".into() }];
+        assert!(matches!(take_steps(&store, "lab", "theirs", &changed).unwrap(), Took::Not(_)), "nothing of its own leads there");
+        replace_marked(&store, theirs.clone(), vec![row("usr_you", "a", 3, "Before"), row("usr_you", "c", 6, "Theirs")]).unwrap();
+        assert_eq!(titles(&pending_merges(&store, "lab").unwrap()), [("usr_you".into(), "Added alone".into()), ("usr_you".into(), "Edited alone".into())]);
+        // The same main's next whole queue brings nothing of an earlier one of its back.
+        replace_marked(&store, Mark { seq: 9, check: "later".into(), ..theirs }, vec![row("usr_you", "a", 9, "Edited alone"), row("usr_you", "b", 5, "Added alone")]).unwrap();
+        assert!(pending_merges(&store, "lab").unwrap().is_empty());
     }
 
     use super::super::{CatchUp, Holds};

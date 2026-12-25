@@ -34,6 +34,16 @@ pub(crate) async fn read_mcp_rules(
     read_rules(home, location, project_layers, "mcp.use").await
 }
 
+/// The rules `session` (as it's kept) goes by with yours (Settings › Permissions) as they are now.
+pub(crate) async fn rules_now(home: &Path, location: ConfigLocation, session: Value) -> io::Result<Vec<Rule>> {
+    let home = home.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let yours = kuvo_store::session_rules::yours(&home, matches!(location, ConfigLocation::Desktop));
+        kuvo_store::session_rules::now(&session, yours.as_deref()).into_iter()
+            .filter_map(|rule| serde_json::to_value(rule).and_then(serde_json::from_value).ok()).collect()
+    }).await.map_err(Into::into)
+}
+
 async fn read_rules(
     home: &Path,
     location: ConfigLocation,

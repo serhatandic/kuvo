@@ -13,6 +13,7 @@ import { boxBinary, readJSON, relayAddress, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { sessionOf } from "./engine.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
+import { carriedIn, setWakes, wakesOf } from "./wakes.mjs";
 
 const otherFile = process.env.KUVO_LEAD_BIN || process.env.KUVO_BOX_BIN;
 const other = fs.existsSync(otherFile) ? boxBinary(otherFile) : null;
@@ -207,14 +208,9 @@ test(`a bot with a held delete does not run overdue work on reconnect${unreadabl
   const { studio, lab, relay, ask } = await heldPair(t, true);
   const id = "bot_far1";
   const folder = path.join(studio.home, "bots", id);
-  const scheduled = path.join("wakes", "1700000000-Wake1");
-  const watch = path.join("watches", "Watch1");
-  write(path.join(folder, scheduled), "Due");
-  write(path.join(folder, watch, "every"), "5m");
-  write(path.join(folder, watch, "check"), "echo 1");
-  write(path.join(folder, watch, "note"), "Notify");
-  const live = path.join(studio.home, "bots", "bot_far2");
-  write(path.join(live, scheduled), "Due");
+  const scheduled = "1700000000-Wake1", watches = { Watch1: { check: "echo 1", note: "Notify" } };
+  setWakes(studio.home, id, { wakes: { [scheduled]: "Due" }, watches });
+  setWakes(studio.home, "bot_far2", { wakes: { [scheduled]: "Due" } });
   const deleting = await ask("DELETE", "kuvo/bots/" + id);
   assert.equal(deleting.status, 202);
   assert.equal(deleting.json.held.bot, id);
@@ -224,19 +220,17 @@ test(`a bot with a held delete does not run overdue work on reconnect${unreadabl
     const description = path.join(folder, "bot.json");
     const original = fs.readFileSync(description);
     write(description, "{");
-    for (const part of ["every", "check", "note"]) {
-      write(path.join(live, watch, part), fs.readFileSync(path.join(folder, watch, part)));
-    }
+    setWakes(studio.home, "bot_far2", { watches });
     const address = computer => relayAddress(Buffer.from(readJSON(path.join(computer.home, "run/link.json")).secret, "base64url"));
     const resume = relay.pause(address(lab), address(studio));
     const first = studio.start();
     try {
       await first.ready();
-      await until(() => fs.existsSync(path.join(live, watch, "last")), "The other watch did not run", 20000);
+      await until(() => wakesOf(studio.home, "bot_far2").watches[0].reading.last, "The other watch did not run", 20000);
       await first.stop();
       assert.deepEqual((await listed(ask)).held.map(row => row.bot), [id]);
-      assert.equal(fs.existsSync(path.join(folder, scheduled)), true);
-      assert.equal(fs.existsSync(path.join(folder, watch, "last")), false);
+      const { wakes: [wake], watches: [watch] } = wakesOf(studio.home, id);
+      assert.deepEqual([wake.name, watch.reading.last], [scheduled, undefined]);
     } finally {
       resume();
       write(description, original);
@@ -245,18 +239,13 @@ test(`a bot with a held delete does not run overdue work on reconnect${unreadabl
   const owner = studio.start();
   await owner.ready();
   await until(async () => !(await listed(ask)).held.length, "Delete not delivered", 90000);
-  const liveReceipt = path.join(live, ".occurrences", "Wake1");
-  await until(() => fs.existsSync(liveReceipt), "The other bot did not wake", 20000);
-  assert.equal(readJSON(liveReceipt).delivery_session, session("bot_far2"));
+  const [woke] = await until(() => { const { sent } = wakesOf(studio.home, "bot_far2"); return sent.length && sent; }, "The other bot did not wake", 20000);
+  assert.equal(woke.session, session("bot_far2"));
   const trash = path.join(studio.home, "trash");
   const moved = fs.readdirSync(trash).map(name => path.join(trash, name, id)).find(file => fs.existsSync(file));
   assert.equal(readJSON(path.join(moved, "bot.json")).id, id);
-  const receipt = path.join(moved, ".occurrences", "Wake1");
-  assert.deepEqual({
-    deliveredTo: fs.existsSync(receipt) ? readJSON(receipt).delivery_session : null,
-    wakePending: fs.existsSync(path.join(moved, scheduled)),
-    watchRan: fs.existsSync(path.join(moved, watch, "last")),
-  }, { deliveredTo: null, wakePending: true, watchRan: false });
+  const { wakes, watches: [watch], sent } = carriedIn(moved);
+  assert.deepEqual([wakes.map(wake => wake.name), watch.reading.last, sent], [[scheduled], undefined, []]);
 });
 
 // A computer that starts or wakes has work due at once, and its connection a moment later: it asks
@@ -275,7 +264,7 @@ test(`a bot deleted while its computer ${slept ? "slept" : "was off"} doesn't do
     }
     const letIn = relay.disconnect(address);
     try {
-      for (const id of ["bot_far1", "bot_far2"]) write(path.join(studio.home, "bots", id, "wakes", "1700000000-Wake1"), "Due");
+      for (const id of ["bot_far1", "bot_far2"]) setWakes(studio.home, id, { wakes: { "1700000000-Wake1": "Due" } });
       const deleting = await until(async () => {
         const answer = await ask("DELETE", "kuvo/bots/bot_far1");
         return answer.status === 202 && answer;
@@ -288,12 +277,11 @@ test(`a bot deleted while its computer ${slept ? "slept" : "was off"} doesn't do
       letIn();
       if (slept) process.kill(running.child.pid, "SIGCONT");
     }
-    const woke = folder => path.join(folder, ".occurrences", "Wake1");
-    await until(() => fs.existsSync(woke(path.join(studio.home, "bots", "bot_far2"))), "The other bot did not wake", 10000);
+    await until(() => wakesOf(studio.home, "bot_far2").sent.length, "The other bot did not wake", 10000);
     await until(async () => !(await listed(ask)).held.length, "Delete not delivered", 60000);
     const trash = path.join(studio.home, "trash");
     const moved = fs.readdirSync(trash).map(name => path.join(trash, name, "bot_far1")).find(file => fs.existsSync(file));
-    assert.equal(fs.existsSync(woke(moved)), false, "the deleted bot did what was due");
+    assert.deepEqual(carriedIn(moved).sent, [], "the deleted bot did what was due");
   });
 
 for (const offline of [true, false])
@@ -302,19 +290,13 @@ test(`a live bot wakes and checks its watch on the first round with ${offline ? 
   const address = computer => relayAddress(Buffer.from(readJSON(path.join(computer.home, "run/link.json")).secret, "base64url"));
   const resume = offline ? relay.disconnect(address(studio)) : relay.pause(address(lab), address(studio));
   const id = "bot_far1";
-  const folder = path.join(studio.home, "bots", id);
-  const receipt = path.join(folder, ".occurrences", "Wake1");
-  const watch = path.join(folder, "watches", "Watch1");
-  write(path.join(folder, "wakes/1700000000-Wake1"), "Due");
-  write(path.join(watch, "every"), "5m");
-  write(path.join(watch, "check"), "echo 1");
-  write(path.join(watch, "note"), "Notify");
+  setWakes(studio.home, id, { wakes: { "1700000000-Wake1": "Due" }, watches: { Watch1: { check: "echo 1", note: "Notify" } } });
   try {
     await studio.start().ready();
-    await until(() => fs.existsSync(receipt) && fs.existsSync(path.join(watch, "last")),
+    await until(() => { const { sent, watches: [watch] } = wakesOf(studio.home, id); return sent.length && watch.reading.last; },
       "The first round missed the live bot", 8000, 50);
     assert.equal(relay.has(address(studio)), !offline);
-    assert.equal(readJSON(receipt).delivery_session, session(id));
+    assert.equal(wakesOf(studio.home, id).sent[0].session, session(id));
   } finally {
     resume();
   }
@@ -355,7 +337,7 @@ test("a moving bot can't be deleted, there or from another computer, until its m
   assert.ok(fs.existsSync(path.join(folder, "bot.json")));
 
   // The move is given up: the bot stays on Studio, and Delete works again, from Lab too.
-  fs.unlinkSync(path.join(folder, "paused"));
+  setWakes(studio.home, "bot_far1", { hold: null });
   fs.unlinkSync(journal);
   await until(async () => !(await ask("GET", "kuvo/moves")).json?.elsewhere, "Lab still saw the move.", 30000, 200);
   await until(async () => (await listed(ask)).elsewhere?.some(each => each.id === "bot_far1"), "Lab never listed Studio's bot.", 60000, 500);
@@ -408,7 +390,7 @@ test("a delete held for a bot is done where it is once its move there is over", 
   // Its move to Lab placed it in Lab's bots, still held by the move, and it's gone from Studio's.
   const placed = path.join(lab.home, "bots", "bot_far1");
   fs.cpSync(path.join(studio.home, "bots", "bot_far1"), placed, { recursive: true });
-  write(path.join(placed, "paused"), "moving:mov_toLab");
+  setWakes(lab.home, "bot_far1", { hold: "moving:mov_toLab" });
   fs.rmSync(path.join(studio.home, "bots", "bot_far1"), { recursive: true });
   const again = asApp(lab.connect(await lab.start().ready()));
   await studio.start().ready();
@@ -418,7 +400,7 @@ test("a delete held for a bot is done where it is once its move there is over", 
   assert.deepEqual((await listed(again)).held.map(each => each.bot), ["bot_far1"], "the delete is kept while the bot is on its way here");
   assert.ok(fs.existsSync(path.join(placed, "bot.json")));
   // The move over here, the delete is done here.
-  fs.unlinkSync(path.join(placed, "paused"));
+  setWakes(lab.home, "bot_far1", { hold: null });
   await until(() => !fs.existsSync(placed), "Lab never deleted the bot it held a delete for.", 60000, 500);
   await until(async () => !(await listed(again)).held?.length, "Lab still held the delete.", 30000, 500);
 });

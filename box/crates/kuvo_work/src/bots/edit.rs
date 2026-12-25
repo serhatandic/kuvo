@@ -845,26 +845,16 @@ impl Bots {
                 };
                 // As for Cancel, let any delivery already in progress finish.
                 // The next round will see the intent even if moving to trash fails.
-                let wait = std::time::Duration::from_secs(2);
-                let _firing = crate::wakes::fire::lock(&here.folder, ".firing", wait).await
-                    .map_err(|error| (503, error.to_string()))?;
-                let _watching = crate::wakes::fire::lock(&here.folder, ".watching", wait).await
-                    .map_err(|error| (503, error.to_string()))?;
-                let roots = self.inner.wakes.roots();
-                let _schedule = roots.schedule_lock(&session).map_err(|error| (503, error.to_string()))?;
-                let own = roots.sessions.join(&session);
-                let _rounds = if !session.is_empty() && own.is_dir() {
-                    Some((
-                        crate::wakes::fire::lock(&own, ".firing", wait).await.map_err(|error| (503, error.to_string()))?,
-                        crate::wakes::fire::lock(&own, ".watching", wait).await.map_err(|error| (503, error.to_string()))?,
-                    ))
-                } else { None };
+                let _sent = self.inner.wakes.sent().await.map_err(|not| (503, not.words.unwrap_or_default()))?;
+                // Its wake-ups go to the trash with it, so they're to be known. (Older files that
+                // can't be read are in its folder, and go with that.)
+                self.inner.wakes.places().read(|_| Ok(()))
+                    .map_err(|error| (503, format!("The bot can't be deleted now, as its wake-ups can't be read: {error}")))?;
                 if super::primary::is_primary(id) {
                     self.seal_primary(id).map_err(|error| (503, error.to_string()))?;
                 }
                 self.keep_delete(&intent).map_err(|error| (503, error.to_string()))?;
                 self.changed();
-                self.inner.wakes.changed();
                 intent
             }
         };
@@ -874,19 +864,10 @@ impl Bots {
         Ok(json!({}))
     }
 
-    /// Older requests could leave a second schedule outside the bot folder.
-    /// Keep it in the same trash batch. Never move a different conversation.
-    fn retire_schedule(&self, intent: &DeleteIntent) -> io::Result<()> {
-        if intent.session.is_empty() { return Ok(()); }
-        let own = self.inner.wakes.roots().sessions.join(&intent.session);
-        if !own.try_exists()? { return Ok(()); }
-        if crate::wakes::folder::text(&own.join("session")).trim() != intent.session {
-            return Err(io::Error::other("The wake-up folder belongs to another conversation"));
-        }
-        let trash = self.inner.home.join("trash").join(&intent.trash);
-        kuvo_store::files::create_private_dirs(&trash)?;
-        kuvo_store::files::sync_folder_through(&trash, &self.inner.home)?;
-        kuvo_store::files::replace_synced(&own, &trash.join(&intent.session))
+    /// The wake-ups and watches of `id`, it or its conversation, go to the trash with it.
+    fn retire_schedule(&self, intent: &DeleteIntent, id: &str) -> io::Result<()> {
+        let folder = self.inner.home.join("trash").join(&intent.trash).join(id);
+        self.inner.wakes.places().retire(id, &folder).map_err(io::Error::other)
     }
 
     async fn finish_delete(&self, mut intent: DeleteIntent) -> io::Result<()> {
@@ -900,7 +881,7 @@ impl Bots {
                 if here.session != intent.session || here.moving() || destination.try_exists()? {
                     return Err(io::Error::other("The bot's saved deletion no longer matches its folder"));
                 }
-                self.retire_schedule(&intent)?;
+                if !intent.session.is_empty() { self.retire_schedule(&intent, &intent.session)?; }
                 if !files.is_mac { self.note_deleted(&intent.id)?; }
                 let trash = destination.parent().ok_or(io::ErrorKind::InvalidInput)?;
                 kuvo_store::files::create_private_dirs(trash)?;
@@ -919,6 +900,7 @@ impl Bots {
             } else if !destination.try_exists()? {
                 return Err(io::Error::other("The bot and its intended trash folder are both missing"));
             }
+            self.retire_schedule(&intent, &intent.id)?;
             kuvo_store::files::sync_folder_through(destination.parent().unwrap(), &files.home)?;
             kuvo_store::files::sync_folder_through(&files.bots, &files.home)?;
             intent.retired = true;
@@ -928,7 +910,6 @@ impl Bots {
             // A later restore or move brought it back. Its conversation now belongs to it.
             return kuvo_store::files::remove_file_synced(&self.intent_file(&intent.id));
         }
-        self.retire_schedule(&intent)?;
         if let Some(vault) = files.vault.get() {
             vault.withdraw_bot(&intent.id).map_err(io::Error::other)?;
         }

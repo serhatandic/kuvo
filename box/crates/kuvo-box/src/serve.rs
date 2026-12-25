@@ -110,6 +110,7 @@ pub async fn run(
     kuvo_keeper::note_startup(home, generation, "Tidying saved projects");
     tidy_projects(home).await;
     give_projects_ids(home).await;
+    let wakes_taken = kuvo_work::wakes::Taken::at_start(home).await?;
     // What Claude Code saved for each bot on its own, brought into the bot's memory once: before
     // any bot runs here (nothing else writes its memory meanwhile), and before any moves (one
     // moving right after an update takes it along).
@@ -123,6 +124,7 @@ pub async fn run(
     }
     // (What needs them says to ask again until they're in.)
     kuvo_store::messages::done::old_files::start(home);
+    kuvo_store::messages::done::old_receipts::start(home);
     let port = resident.record().port;
     let engine = Engine::new(home.to_owned(), std::env::vars_os().collect())?
     .with_worktree_git(Arc::new(kuvo_services::git::WorktreeGit));
@@ -429,6 +431,8 @@ pub async fn run(
         |(runtime, _)| runtime.sessions().clone(),
     );
     let saved_sessions = sessions.clone();
+    let unsettled = kuvo_work::work::unsettled(home);
+    sessions.expect_settled(unsettled.clone());
     tokio::spawn(sessions.clone().settle_arrays());
     // OpenCode's conversations from before it was a coding agent here, read from its database.
     let opencode_history = kuvo_agents::acp::opencode_history::OpenCodeHistory::new(
@@ -450,6 +454,7 @@ pub async fn run(
     );
     // (Swept once the box answers: it reads every conversation, seconds with thousands of them.)
     let attachments_engine = engine.clone();
+    let files_engine = engine.clone();
     let search_words_engine = engine.clone();
     let messages_waiting: kuvo_peers::routes::WaitingRead = {
         let engine = engine.clone();
@@ -936,6 +941,7 @@ pub async fn run(
     let skill_notices = kuvo_work::notices::Notices::new(home);
     let skill_notices_told = skill_notices.clone();
     let looked_told = skill_notices.clone();
+    let vault_told = skill_notices.clone();
     let resident_marketplace = kuvo_services::marketplace::ResidentMarketplace::start(
         &mut routes,
         home,
@@ -978,13 +984,16 @@ pub async fn run(
     .await;
     stamp("marketplace started");
     let _ = marketplace_reader.set(resident_marketplace.service.clone());
+    vault.attach_notices(Arc::new(move |title: &str, body: String| {
+        vault_told.tell(kuvo_work::notices::Notice { title: title.into(), body: Some(body), category: "vault-list".into(), ..Default::default() });
+    }));
     resident_marketplace.service.give_tool_relay(tools.clone());
     resident_marketplace.service.give_proposals(&proposals);
     if let Some(native) = browser_tools.as_ref() {
         native.set_marketplace(&resident_marketplace.service);
     }
     proposals.attach_engine(engine.clone());
-    let wakes = kuvo_work::wakes::Wakes::new(home, engine.clone());
+    let wakes = kuvo_work::wakes::Wakes::new(home, engine.clone(), wakes_taken);
     wakes.register(&mut routes);
     wakes.use_person(at_computer.presence());
     // (A machine names itself on its asks; a Mac's own aren't named.)
@@ -1077,6 +1086,12 @@ pub async fn run(
     work.propose_moves();
     let agent_settings = archives.for_agents(app_settings);
     agent_settings.register(&proposals);
+    if let Some((runs, _)) = &agent_handover {
+        let own = kuvo_work::work::OwnUndo::new(home, saved_sessions.clone(), proposals.clone(), wakes.clone());
+        runs.use_own_changes(Arc::new(own.clone()));
+        // (Its turns wait for it, and nothing else does.)
+        tokio::spawn(async move { own.recover(unsettled).await });
+    }
     work.attach_agent_settings(agent_settings.clone());
     work.follow_settings_cards();
     bots.set_notices(work.notices.clone());
@@ -1605,6 +1620,7 @@ pub async fn run(
         let source = Arc::new(kuvo_work::work::placements::Given(work.placements.clone()));
         let (link, answering) = kuvo_peers::project_link::Link::start(peers.reader(), relay, source)?;
         let looking = work.placements.attach(link.with_rentals(owners.clone()));
+        files_engine.attach_file_source(Arc::new(work.placements.clone()));
         // (A key added, or one shared with every bot: those waiting for one try again.)
         let (mut keys, placements) = (vault.changes(), work.placements.clone());
         let keys = tokio::spawn(async move {
@@ -1823,11 +1839,13 @@ pub async fn run(
         )
         .await
         {
-            Ok(failures) => {
+            // (Stopping for good, the agents were just ended: there's nothing to keep of them.)
+            Ok(failures) if next_resident_coming => {
                 for (provider, error) in failures {
                     eprintln!("Kuvo could not checkpoint {provider}: {error}");
                 }
             }
+            Ok(_) => {}
             Err(_) => {
                 eprintln!("Kuvo timed out checkpointing the coding agents.");
                 // (OpenCode's server goes on for the next resident all the same once its turns'

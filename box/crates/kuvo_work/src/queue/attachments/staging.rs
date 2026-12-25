@@ -98,7 +98,9 @@ impl ClientFiles {
                 return Err(refused("That file needs a name."));
             }
             let path = folder.path().join(index.to_string());
-            files::write_new(&path, &bytes).map_err(internal)?;
+            // (<home>/run/work-queue)
+            let home = store.root.ancestors().nth(2).unwrap_or(&store.root);
+            kuvo_store::once::write(home, &path, &bytes, None).map_err(internal)?;
             staged.push(Entry {
                 name,
                 size: bytes.len(),
@@ -190,7 +192,9 @@ impl ClientFiles {
         for (index, given) in names.into_iter().enumerate() {
             let (name, bytes) = places.read_file(given)?;
             let path = folder.path().join(index.to_string());
-            files::write_new(&path, &bytes).map_err(internal)?;
+            // (<home>/run/work-queue)
+            let home = store.root.ancestors().nth(2).unwrap_or(&store.root);
+            kuvo_store::once::write(home, &path, &bytes, None).map_err(internal)?;
             entries.push(Entry {
                 digest: kuvo_wire::keys::encode(&Sha256::digest(&bytes)),
                 size: bytes.len(),

@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use kuvo_store::{messages, work_queue};
+use kuvo_store::{messages, wakes, work_queue};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::Error;
@@ -29,6 +29,12 @@ impl Files {
     /// Reads the Work Queue as it was last saved. None: there's none here.
     pub fn queue<T>(&self, read: impl FnOnce(&work_queue::Tables<'_>) -> Result<T, work_queue::Error>) -> Result<Option<T>, Error> {
         work_queue::read(&self.home, read).map_err(|error| file_error(&self.path(work_queue::FILE), "read", io::Error::other(error)))
+    }
+
+    /// Reads the wake-ups and watches as they were last saved: each bot's and conversation's that has any.
+    pub fn wakes(&self) -> Result<Vec<wakes::Contents>, Error> {
+        let all = wakes::from_files::saved(&self.home).map_err(|error| file_error(&self.path(wakes::FILE), "read", io::Error::other(error)))?;
+        Ok(all.into_iter().filter(|all| !all.wakes.is_empty() || !all.watches.is_empty()).collect())
     }
 
     pub fn queue_state<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, Error> {

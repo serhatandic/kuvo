@@ -649,6 +649,7 @@ impl Background {
             let mut written = None;
             loop {
                 let work = background.work(true);
+                let mut again = false;
                 if written.as_ref() != Some(&work) {
                     let place = serde_json::json!({ "sessions": &work, "folders": [] });
                     let file = file.clone();
@@ -658,18 +659,23 @@ impl Background {
                     match saved {
                         Ok(Ok(())) => written = Some(work),
                         Ok(Err(error)) => {
+                            again = true;
                             eprintln!("Kuvo could not say what its agents keep going: {error}")
                         }
                         Err(_) => return,
                     }
                 }
-                if changes.changed().await.is_err() {
-                    return;
+                tokio::select! {
+                    changed = changes.changed() => if changed.is_err() { return },
+                    () = tokio::time::sleep(SAID_AGAIN), if again => {}
                 }
             }
         })
     }
 }
+
+/// How long until what couldn't be saved is tried again, where nothing changes sooner.
+const SAID_AGAIN: Duration = Duration::from_secs(5);
 
 /// `place`'s part of the work file, the others' as they are.
 fn write_place(
@@ -677,8 +683,7 @@ fn write_place(
     from: &str,
     place: serde_json::Value,
 ) -> std::io::Result<()> {
-    // (Under the file's lock, as the engine's place is written beside it.)
-    // Do not create the work directory or a lock for an empty pristine place.
+    // (Only `publish` writes the file, one at a time.) No work directory for an empty pristine place.
     let empty = place["sessions"]
         .as_object()
         .is_some_and(|rows| rows.is_empty())
@@ -688,17 +693,6 @@ fn write_place(
     if empty && !file.exists() {
         return Ok(());
     }
-    let lock = file.with_file_name(".background.lock");
-    let (stale, wait) = (
-        std::time::Duration::from_secs(10),
-        std::time::Duration::from_secs(3),
-    );
-    let _lock = kuvo_store::locks::StaleLock::acquire(
-        &lock,
-        stale,
-        wait,
-        kuvo_store::locks::OnBusy::Proceed,
-    );
     let mut all = std::fs::read(file)
         .ok()
         .and_then(|bytes| {
@@ -733,6 +727,21 @@ mod tests {
         fn stop(&self) -> BoxFuture<'_, ()> {
             Box::pin(async {})
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_runs_is_saved_later_where_it_couldnt_be() {
+        let run = tempfile::tempdir().unwrap();
+        let file = run.path().join("work/background.json");
+        // (A folder that can't be made yet.)
+        std::fs::write(run.path().join("work"), "").unwrap();
+        let background = Background::default();
+        background.add("ses_a", "/work", "npm run dev", Arc::new(Printing("", 0)), 10, WorkOrder::next(), false);
+        let _saying = background.publish(file.clone());
+        tokio::time::sleep(SAID_AGAIN / 2).await;
+        std::fs::remove_file(run.path().join("work")).unwrap();
+        tokio::time::sleep(SAID_AGAIN * 2).await;
+        assert!(std::fs::read_to_string(&file).unwrap().contains("npm run dev"));
     }
 
     #[tokio::test]

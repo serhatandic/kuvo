@@ -342,6 +342,13 @@ agents' versions, and tries a failed update again.
   reached it. It stays the same across retries while that computer is away. The queue's existing `deliveryLine` summarizes these drafts. Draw the item's
   words verbatim with the waiting message; neither treat it as delivered nor as a terminal
   failure. An item already present in the owner's queue takes precedence.
+  - **Its files** (`delivery.files`). A draft's `files` may name files on that box's own computer
+    (`file://`) or carry them (`data:`): at most 50 MB each and 100 MB together. The box keeps its
+    own copy of each at once, and the owner gets the message with `kept: {id, size}` for each (`id`:
+    its SHA-256). The owner brings them itself over the project link, in parts and on from where it
+    stopped, before it takes the message, and answers `503` until it has them all. The
+    copies go once the message is settled. An owner without the feature gets the files in the
+    message, at most 5 MiB of them; more is refused before anything is sent.
 
 ## Features and mixed versions
 
@@ -481,7 +488,11 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   those requests to it. Renames and removals can go to any member.
 - **Conflicts.** A member refuses a lower epoch of its setup. If another enroller offers the same
   epoch, the member keeps its main and records `conflict`. A discovery card is a hint and grants no
-  trust.
+  trust. Two computers that didn't hear of each other can each take over as the same epoch, one after
+  the other. The relay counts each turn (`relayTerm` in the certificate), so a computer on the
+  earlier one takes the certificate of the later turn, from the one that holds the lease. It asks for
+  it (`wantsTip`), as the other can't tell from the epoch that it's missing. Where the earlier turn
+  had the higher epoch, the one that holds the lease signs its next certificate above it.
 - **Saving setup-wide changes.** The main that holds the lease commits membership, device grants,
   settings, personalities, labels and your starred models, then signs and publishes the accepted snapshot. Members verify
   it, keep it for the next main, and forward setup-wide changes to the main. When authority is stale
@@ -904,6 +915,11 @@ are no longer kept. A file that changed since the Undo stays as it is: the answe
 `left` and `warning` for those, as above. (A box from before this overwrites it, and has no `data`.) Send all three requests to the owning computer, using its
 ordinary authenticated connection (including through the relay).
 
+What the agent changed about itself in the messages that go is taken back with them, and Redo puts it
+back: a bot's job, name, personality and model, a setting or skill (whatever offers `undo`, below), its
+memory, and the wake-ups and watches it set. What someone else changed since stays as it is, and
+`warning` names it (`left` is only files). A box from before this leaves all of it as it is.
+
 For computers advertising `agents.edit-resend`, each user entry returned by the
 conversation transcript has a boolean `canEdit`, recalculated on each read from
 the retained snapshots (also present in delivered user message events). A saved
@@ -925,7 +941,7 @@ the original message and everything following it, including waiting messages.
 The accepted reply is `{data:{id}}`: the replacement is durably in the delivery
 line and resumes the native conversation at the cut when possible, otherwise starting
 from the retained transcript. Where files stayed as they were, `data` also has `left` and
-`warning`, as Undo's answer does (and again to a retry).
+`warning`, as Undo's answer does (and again to a retry). What the agent changed about itself goes too, as with Undo.
 No staged revert is shown. Before acceptance, an interrupted edit rolls back
 the cut and file restoration; an already-stopped turn remains stopped. After
 acceptance ordinary prompt delivery and agent failures follow the usual rules. Retry with the same replacement ID
@@ -1856,8 +1872,9 @@ to the box on loopback ([one client process](../docs/architecture/one-client-pro
   only where the next one can write its files. Its agents run apart from it and go on.
 - A server that hangs (it doesn't answer, sleeps and uses under 2% of a CPU, at every look for ten
   minutes) is stopped and started again by whatever keeps it, at most three times in six hours.
-- OpenCode writes a session's metadata whole. So every writer reads it, changes only its own keys
-  and writes it back, taking its turn by a lock folder per session (`run/notes`).
+- OpenCode writes a session's metadata whole. So only the computer's box changes
+  Kuvo's keys in it, one change to a session at a time: it reads it all, changes its own keys and
+  writes it back.
 
 ## Per area
 
@@ -2011,8 +2028,9 @@ What a client must know that the routes don't say.
   (clears an already-seen finished run), retry one failed bot with `POST kuvo/bot-import/run/retry`,
   and finish with `POST kuvo/bot-import/run/done`. Live missing Vault keys are computed by the box
   on every run snapshot and on `GET kuvo/bot-import/reminders` (`bots.import.reminders`).
-- **Vault.** The main computer keeps the setup's list of items (names, sites, who may use each,
-  never values), and every box keeps a sealed copy of each value it's shared with (`vault.copies`):
+- **Vault.** The main computer decides the setup's list of items (names, sites, who may use each,
+  never values). Every box keeps the list in a database beside the setup document, and the signed
+  document says what it comes to (`vaultList`, with `vault.list`). Every box also keeps a sealed copy of each value it's shared with (`vault.copies`):
   a value goes between computers only as peer mail sealed to the one computer it's for, an item
   marked `onlyHere` stays on its own computer, and the activity stays in each box's own journal
   ([vault-08](../docs/architecture/vault-08.md)). No answer an agent or another computer can get holds

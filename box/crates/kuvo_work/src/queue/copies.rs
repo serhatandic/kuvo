@@ -285,6 +285,15 @@ impl Copies {
         }
     }
 
+    /// This computer isn't the main any more: `main` is. Where that one leads by the number this one
+    /// led by (neither heard of the other), the copy stays marked as this one's own: nothing of it is
+    /// the new one's, and what it kept goes there (`files::replace_marked`).
+    fn step_down(&self, setup: String, main: &ComputerKey, was: &MainMark) -> Result<(), Error> {
+        let same = self.0.setup.queue_setup().is_some_and(|setup| setup.epoch == was.term);
+        let own = self.0.peers.view().roster.here.filter(|_| same);
+        files::step_down(&self.0.store, setup, kuvo_wire::keys::encode(own.as_ref().unwrap_or(main)), was.position())
+    }
+
     /// The main, where writes go from here: a member whose main keeps the queue (it says so, or
     /// this computer holds a copy of it). None: write here, as before.
     pub fn main_for_writes(&self) -> Option<(ComputerKey, Value)> {
@@ -453,7 +462,7 @@ impl Copies {
                     files::remove_copy(store)?;
                 }
                 let Some(was) = was_main.filter(stepping_down) else { return Ok(Some(false)) };
-                files::step_down(store, held, kuvo_wire::keys::encode(&main), was.position())?;
+                copies.step_down(held, &main, &was)?;
                 Ok(Some(true))
             }).await?;
             match stepped_down {
@@ -898,7 +907,7 @@ impl Copies {
                 return Ok(None);
             }
             if let Some(was) = files::checked_main(store)?.filter(|was| was.setup == held) {
-                files::step_down(store, held.clone(), sender.clone(), was.position())?;
+                copies.step_down(held.clone(), &main, &was)?;
             }
             if let Some((mark, rows)) = whole {
                 // (Where the copy went on from it since, it was an answer that came twice.)

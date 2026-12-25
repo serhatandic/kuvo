@@ -113,6 +113,7 @@ data.mutation-identity
 data.offline-edits
 data.ownership
 data.session-notes
+delivery.files
 devices.pair
 devices.remove.forward
 engine.restart
@@ -347,6 +348,7 @@ vault.grants-default
 vault.holder-changes
 vault.holder-conditional
 vault.import
+vault.list
 vault.pause-setup
 vault.request-key
 vault.request-save

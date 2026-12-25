@@ -282,19 +282,7 @@ fn read(home: &Path) -> Result<Records, Refusal> {
 }
 
 async fn change(home: &Path, f: impl FnOnce(&mut Records) + Send) -> Result<(), Refusal> {
-    let lock = home.join("box/worktrees.json.lock");
-    let _lock = tokio::task::spawn_blocking(move || {
-        kuvo_store::locks::StaleLock::acquire(
-            &lock,
-            Duration::from_secs(10),
-            Duration::from_secs(3),
-            kuvo_store::locks::OnBusy::Refuse,
-        )
-    })
-    .await
-    .map_err(storage)?
-    .map_err(storage)?
-    .ok_or_else(|| storage("Could not lock worktree records"))?;
+    let _lock = kuvo_store::locks::worktree_records(home).await.map_err(storage)?;
     let mut records = read(home)?;
     f(&mut records);
     let unread = std::mem::take(&mut records.unread);
@@ -1322,6 +1310,22 @@ mod sweep_tests {
                     .collect())
             })
         }
+    }
+
+    /// What a killed box left locked is changed at once; what another change holds is refused, not
+    /// changed beside it.
+    #[tokio::test]
+    async fn worktree_records_a_killed_box_left_locked_are_changed() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("box/worktrees.json.lock")).unwrap();
+        std::fs::write(home.path().join("box/.worktrees-edit.lock"), "").unwrap();
+        let note = |name: &'static str| change(home.path(), move |records| drop(records.removed.insert(name.into(), json!("/project"))));
+        assert!(note("/one").await.is_ok());
+        let held = kuvo_store::locks::worktree_records(home.path()).await.unwrap();
+        assert!(note("/two").await.is_err());
+        drop(held);
+        let Ok(records) = read(home.path()) else { panic!("records read") };
+        assert_eq!(records.removed.keys().collect::<Vec<_>>(), ["/one"]);
     }
 
     /// With thousands of conversations and worktrees, comparing each with each took a sweep

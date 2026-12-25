@@ -68,6 +68,21 @@ pub trait ProposalKind: Send + Sync {
     fn undo<'a>(&'a self, _payload: &'a Value) -> Later<'a, Result<Done, Refusal>> {
         Box::pin(async { Err(Refusal::new(StatusCode::NOT_FOUND, NO_UNDO)) })
     }
+    /// Takes it back as its message goes (`back`), or does it again as that comes back. None: it was
+    /// that way already, so nothing was done. Where someone else changed it since, it's refused. What
+    /// taking it back answers is given (`left`) to doing it again.
+    fn with_message<'a>(&'a self, _payload: &'a Value, _back: bool, _left: Option<&'a Value>) -> Later<'a, Result<Option<Value>, Refusal>> {
+        Box::pin(async { Err(Refusal::new(StatusCode::NOT_FOUND, NO_UNDO)) })
+    }
+    /// Whether `with_message` needs nothing but this computer: no other computer, service or app
+    /// that may be long in answering, or away.
+    fn here(&self, _payload: &Value) -> bool {
+        false
+    }
+    /// What it changed, in a few words ("Mira’s job"). None: its title says it.
+    fn thing(&self, _payload: &Value) -> Option<String> {
+        None
+    }
     /// Whether open offers should still appear in this conversation.
     fn offers_enabled(&self) -> bool { true }
 
@@ -355,6 +370,17 @@ pub struct AtOnce {
     pub open: Option<String>,
     /// The kind's own, for `ProposalKind::undo`.
     pub payload: Value,
+}
+
+/// What was done at once in a conversation, as it's kept to be taken back.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DoneAtOnce {
+    pub id: String,
+    pub at: u64,
+    kind: String,
+    /// What it changed.
+    pub thing: String,
+    payload: Value,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -704,6 +730,34 @@ impl Proposals {
     /// Whether anything of this kind can still be taken back in some conversation.
     pub fn undo_payloads(&self, kind: &str) -> Vec<Value> {
         self.undos().into_iter().filter(|(_, record)| record.kind == kind).map(|(_, record)| record.payload).collect()
+    }
+
+    /// What was done at once in `session` and can still be taken back, the newest first.
+    pub fn done_in(&self, session: &str) -> Vec<DoneAtOnce> {
+        let mut done: Vec<DoneAtOnce> = self.undos().into_iter().filter(|(_, record)| record.session == session && !record.offer).map(|(_, record)| {
+            let thing = self.kind(&record.kind).and_then(|kind| kind.thing(&record.payload)).unwrap_or(record.title);
+            DoneAtOnce { id: record.id, at: record.at, kind: record.kind, thing, payload: record.payload }
+        }).collect();
+        done.sort_by(|a, b| (b.at, &b.id).cmp(&(a.at, &a.id)));
+        done
+    }
+
+    /// `ProposalKind::with_message` for what was done at once. Nothing is said of it: its line goes
+    /// and comes with the message.
+    pub async fn take_with_message(&self, done: &DoneAtOnce, back: bool, left: Option<&Value>) -> Result<Option<Value>, Refusal> {
+        let kind = self.kind(&done.kind).ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, UNREAD))?;
+        kind.with_message(&done.payload, back, left).await
+    }
+
+    /// `ProposalKind::here`.
+    pub fn is_here(&self, done: &DoneAtOnce) -> bool {
+        self.kind(&done.kind).is_some_and(|kind| kind.here(&done.payload))
+    }
+
+    /// Its message is gone for good, and what was done with it.
+    pub fn forget_done(&self, id: &str) {
+        let _writing = self.0.writing.lock().expect("proposals");
+        if let Some((file, _)) = self.undos().into_iter().find(|(_, record)| record.id == id) { let _ = std::fs::remove_file(file); }
     }
 
     /// The open proposals of `sessions`, as their cards.

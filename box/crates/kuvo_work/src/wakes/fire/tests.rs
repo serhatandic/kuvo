@@ -1,11 +1,11 @@
-use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
+use std::{collections::BTreeMap, path::PathBuf, sync::Mutex, time::Duration};
 
 use serde_json::json;
 
 use super::*;
 
 /// What the stand-in was sent: the conversation, the note, its summary, and how it went.
-type Sent = (String, String, Option<String>, WakeDelivered);
+type Told = (String, String, Option<String>, WakeDelivered);
 
 /// A stand-in engine: its sessions, what's stopped, what waits in its inbox, what it was sent,
 /// and whether it takes anything now.
@@ -14,12 +14,23 @@ struct Stand {
     sessions: BTreeMap<String, Value>,
     stopped: Vec<String>,
     inbox: Vec<(String, String)>,
-    sent: Mutex<Vec<Sent>>,
+    sent: Mutex<Vec<Told>>,
     down: bool,
+    /// Done as it's first asked something.
+    meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl Stand {
+    fn asked(&self) {
+        if let Some(meanwhile) = self.meanwhile.lock().unwrap().take() {
+            meanwhile();
+        }
+    }
 }
 
 impl Reach for Stand {
     async fn session(&self, id: &str) -> Result<Option<Value>, Unreachable> {
+        self.asked();
         if self.down {
             return Err(Unreachable("down".into()));
         }
@@ -29,6 +40,7 @@ impl Reach for Stand {
         self.stopped.iter().any(|each| each == session)
     }
     async fn waits_occurrence(&self, session: &str, occurrence: &str) -> Result<bool, Unreachable> {
+        self.asked();
         Ok(self.inbox.iter().any(|(id, key)| id == session && key == occurrence))
     }
     async fn deliver(
@@ -57,31 +69,83 @@ impl Reach for Stand {
 }
 
 struct Home {
-    _root: tempfile::TempDir,
-    roots: Roots,
+    root: tempfile::TempDir,
+    places: Places,
+    turn: tokio::sync::Mutex<()>,
 }
 
 fn home() -> Home {
     let root = tempfile::tempdir().unwrap();
-    let roots = Roots::of(root.path());
-    fs::create_dir_all(&roots.run).unwrap();
-    Home { _root: root, roots }
+    let places = Places::of(root.path());
+    fs::create_dir_all(&places.run).unwrap();
+    let _taken = from_files::take_in(root.path(), 0).unwrap();
+    Home { root, places, turn: Default::default() }
 }
 
-fn session_folder(roots: &Roots, session: &str) -> PathBuf {
-    let folder = roots.sessions.join(session);
-    fs::create_dir_all(folder.join("wakes")).unwrap();
-    fs::write(folder.join("session"), session).unwrap();
-    fs::write(folder.join("directory"), "/work").unwrap();
-    folder
+fn wake(name: &str, note: &str) -> Wake {
+    let mut parts = name.splitn(3, '-');
+    let due = parts.next().unwrap().parse().ok();
+    let letters = parts.next().unwrap().to_owned();
+    Wake { name: name.to_owned(), letters, due, repeat: parts.next().map(Into::into), note: note.to_owned(), summary: None, made: 1, sending: None }
 }
 
-fn bot_folder(roots: &Roots, id: &str, session: &str) -> PathBuf {
-    let folder = roots.bots.join(id);
-    fs::create_dir_all(folder.join("wakes")).unwrap();
-    fs::write(folder.join("session"), session).unwrap();
-    fs::write(folder.join("bot.json"), json!({"kuvo": 1, "id": id, "name": id}).to_string()).unwrap();
-    folder
+fn watch(check: &str) -> Watch {
+    Watch {
+        letters: "Wt1".into(), every: "5m".into(), check: check.into(), note: "Tell me".into(), summary: None, next: NOW, reading: Default::default(),
+    }
+}
+
+impl Home {
+    fn chat(&self, session: &str, wakes: &[Wake]) {
+        self.keep(Place { id: session.into(), session: Some(session.into()), directory: "/work".into(), ..Place::default() }, wakes);
+    }
+
+    fn bot(&self, id: &str, session: &str, wakes: &[Wake]) -> PathBuf {
+        let folder = self.places.bots.join(id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("session"), session).unwrap();
+        fs::write(folder.join("bot.json"), json!({"kuvo": 1, "id": id, "name": id}).to_string()).unwrap();
+        self.keep(Place { id: id.into(), ..Place::default() }, wakes);
+        folder
+    }
+
+    fn keep(&self, place: Place, wakes: &[Wake]) {
+        self.places.database.write(|tables| {
+            tables.put_place(&place)?;
+            wakes.iter().try_for_each(|wake| tables.put_wake(&place.id, wake))
+        }).unwrap();
+    }
+
+    /// `change` to what's kept, while a round asks the engine something.
+    fn meanwhile(&self, reach: &Stand, change: impl FnOnce(&kept::Tables<'_>) -> Kept<()> + Send + 'static) {
+        let database = self.places.database.clone();
+        *reach.meanwhile.lock().unwrap() = Some(Box::new(move || database.write(change).unwrap()));
+    }
+
+    fn hold(&self, id: &str, hold: Option<&str>) {
+        self.places.database.write(|tables| tables.put_place(&Place { hold: hold.map(Into::into), ..tables.place(id)?.unwrap() })).unwrap();
+    }
+
+    fn place(&self, id: &str) -> Option<Place> {
+        self.places.database.read(|tables| tables.place(id)).unwrap()
+    }
+
+    /// The names of `id`'s wake-ups, the soonest first.
+    fn left(&self, id: &str) -> Vec<String> {
+        self.places.database.read(|tables| tables.wakes(id)).unwrap().into_iter().map(|wake| wake.name).collect()
+    }
+
+    fn put_watch(&self, id: &str, watch: &Watch) {
+        self.places.database.write(|tables| tables.put_watch(id, watch)).unwrap();
+    }
+
+    fn watch(&self, id: &str) -> Watch {
+        self.places.database.read(|tables| tables.watch(id, "Wt1")).unwrap().unwrap()
+    }
+
+    fn round<'a>(&'a self, reach: &'a Stand, now: i64) -> Round<'a, Stand> {
+        Round { places: &self.places, turn: &self.turn, reach, now, held: BTreeSet::new() }
+    }
 }
 
 fn engine_with(sessions: &[(&str, Value)]) -> Stand {
@@ -96,88 +160,74 @@ fn engine_with(sessions: &[(&str, Value)]) -> Stand {
 
 const NOW: i64 = 1_893_456_000;
 
-#[test]
-fn lateness_keeps_milliseconds_after_the_due_second() {
-    assert_eq!(late_ms(NOW as f64, NOW as i64 * 1000 + 250), Some(250));
-    assert_eq!(late_ms(1_700_000_000.5, 1_700_000_001_250), Some(750));
-    assert_eq!(late_ms(NOW as f64, (NOW - 1) as i64 * 1000), Some(0));
-}
-
 #[tokio::test]
 async fn an_unreadable_bot_waits_while_its_sibling_runs() {
     let home = home();
-    let roots = &home.roots;
-    let bot = bot_folder(roots, "bot_ada", "ses_ada");
-    let separate = session_folder(roots, "ses_ada");
-    let live = bot_folder(roots, "bot_ben", "ses_ben");
+    let due = format!("{}-Ab1", NOW - 5);
+    let bot = home.bot("bot_ada", "ses_ada", &[wake(&due, "Due")]);
+    home.chat("ses_ada", &[wake(&due, "Due")]);
+    home.bot("bot_ben", "ses_ben", &[wake(&due, "Due")]);
+    for id in ["bot_ada", "ses_ada", "bot_ben"] {
+        home.put_watch(id, &watch("echo 1"));
+    }
     let description = bot.join("bot.json");
     let original = fs::read(&description).unwrap();
     fs::write(&description, "{").unwrap();
-    let due = format!("wakes/{}-Ab1", NOW - 5);
-    for folder in [&bot, &separate, &live] {
-        fs::write(folder.join(&due), "Due").unwrap();
-        let watch = folder.join("watches/Wt1");
-        fs::create_dir_all(&watch).unwrap();
-        fs::write(watch.join("every"), "5m").unwrap();
-        fs::write(watch.join("note"), "Tell me").unwrap();
-        fs::write(watch.join("check"), "echo 1").unwrap();
-    }
     let engine = engine_with(&[("ses_ada", json!({"id": "ses_ada"}))]);
-    let round = Round { roots, reach: &engine, now: NOW };
-    round.wakes().await;
-    round.watches(&Fence::Off, &check::environment()).await;
-    assert!(live.join(".occurrences/Ab1").exists());
-    assert!(live.join("watches/Wt1/last").exists());
-    for folder in [&bot, &separate] {
-        assert!(folder.join(&due).exists());
-        assert!(!folder.join("watches/Wt1/last").exists());
+    assert!(home.round(&engine, NOW).wakes().await);
+    home.round(&engine, NOW).watches(&check::environment()).await;
+    assert!(home.left("bot_ben").is_empty());
+    assert!(home.watch("bot_ben").reading.last.is_some());
+    for id in ["bot_ada", "ses_ada"] {
+        assert_eq!(home.left(id), [due.clone()]);
+        assert!(home.watch(id).reading.last.is_none());
     }
     assert!(engine.sent.lock().unwrap().iter().all(|row| row.0 == "ses_ben"));
 
     // A failed read is temporary. Without a deletion, recovery releases the work.
     fs::write(&description, original).unwrap();
-    round.wakes().await;
-    assert!(bot.join(".occurrences/Ab1").exists());
-    assert!(separate.join(".occurrences/Ab1").exists());
+    home.round(&engine, NOW).wakes().await;
+    assert!(home.left("bot_ada").is_empty() && home.left("ses_ada").is_empty());
 }
 
 /// A bot is being deleted (or another change saved) as the round begins: what's due for the others
-/// goes in that same round. Where it takes longer than a round waits, the round says so.
+/// goes in that same round, however long that takes, and one cancelled meanwhile isn't sent.
 #[tokio::test(start_paused = true)]
-async fn a_round_waits_for_a_change_being_saved_and_says_when_it_could_not_look() {
+async fn a_round_waits_for_a_change_being_made_and_sends_what_is_kept_by_then() {
     let home = home();
-    let live = bot_folder(&home.roots, "bot_ben", "ses_ben");
-    fs::write(live.join(format!("wakes/{}-Ab1", NOW - 5)), "Due").unwrap();
+    home.bot("bot_ben", "ses_ben", &[wake(&format!("{}-Ab1", NOW - 5), "Due"), wake(&format!("{}-Cd2", NOW - 4), "Cancelled")]);
     let engine = engine_with(&[]);
-    let round = Round { roots: &home.roots, reach: &engine, now: NOW };
-    let deleting = || lock(&live, ".firing", Duration::ZERO);
+    let turn = home.turn.lock().await;
+    let changed = async {
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        assert!(engine.sent.lock().unwrap().is_empty());
+        home.places.database.write(|tables| tables.remove_wake("bot_ben", "Cd2")).unwrap();
+        drop(turn);
+    };
+    let round = home.round(&engine, NOW);
+    let (whole, ()) = tokio::join!(round.wakes(), changed);
+    assert!(whole);
+    assert_eq!(engine.sent.lock().unwrap().iter().map(|row| row.1.as_str()).collect::<Vec<_>>(), ["Due"]);
+}
 
-    let long = deleting().await.unwrap();
-    assert!(!round.wakes().await, "a round that looked at nobody passed for a whole one");
-    assert!(engine.sent.lock().unwrap().is_empty());
-    drop(long);
-
-    let short = deleting().await.unwrap();
-    let saved = async { tokio::time::sleep(Duration::from_millis(500)).await; drop(short); };
-    let (whole, ()) = tokio::join!(round.wakes(), saved);
-    assert!(whole && live.join(".occurrences/Ab1").exists());
+/// Its database can't be read or written: the round says so, and what's due stays due.
+#[tokio::test]
+async fn a_round_says_when_it_could_not_look() {
+    let home = tempfile::tempdir().unwrap();
+    fs::create_dir_all(home.path().join(kept::FILE)).unwrap();
+    let (places, turn, engine) = (Places::of(home.path()), Default::default(), engine_with(&[]));
+    assert!(!Round { places: &places, turn: &turn, reach: &engine, now: NOW, held: BTreeSet::new() }.wakes().await);
 }
 
 #[tokio::test]
 async fn a_committed_bot_delete_stops_wakes_and_watches_before_trash_on_restart() {
     let home = home();
-    let folder = bot_folder(&home.roots, "bot_ada", "ses_ada");
-    let other = bot_folder(&home.roots, "bot_ben", "ses_ben");
-    let separate = session_folder(&home.roots, "ses_ada");
-    for bot in [&folder, &other, &separate] {
-        fs::write(bot.join("wakes").join(format!("{}-Ab1-1d", NOW - 5)), "Due").unwrap();
-    }
-    let watch = folder.join("watches/Wt1");
-    fs::create_dir_all(&watch).unwrap();
-    fs::write(watch.join("every"), "5m").unwrap();
-    fs::write(watch.join("note"), "Tell me").unwrap();
-    fs::write(watch.join("check"), "echo 1").unwrap();
-    let deleting = home.roots.run.join("bots-deleting");
+    let due = wake(&format!("{}-Ab1-1d", NOW - 5), "Due");
+    home.bot("bot_ada", "ses_ada", std::slice::from_ref(&due));
+    home.bot("bot_ben", "ses_ben", std::slice::from_ref(&due));
+    home.chat("ses_ada", std::slice::from_ref(&due));
+    home.put_watch("bot_ada", &watch("echo 1"));
+    let deleting = home.places.run.join("bots-deleting");
     fs::create_dir_all(&deleting).unwrap();
     fs::write(deleting.join("bot_ada.json"), json!({
         "id":"bot_ada","session":"ses_ada","trash":"20261203-010000-123",
@@ -185,261 +235,219 @@ async fn a_committed_bot_delete_stops_wakes_and_watches_before_trash_on_restart(
     }).to_string()).unwrap();
 
     let engine = engine_with(&[("ses_ada", json!({"id": "ses_ada"}))]);
-    let roots = Roots::of(home._root.path());
-    let round = Round { roots: &roots, reach: &engine, now: NOW };
-    round.wakes().await;
-    round.watches(&Fence::Off, &check::environment()).await;
+    home.round(&engine, NOW).wakes().await;
+    home.round(&engine, NOW).watches(&check::environment()).await;
     let sent = engine.sent.lock().unwrap();
     assert_eq!(sent.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(), ["ses_ben"]);
-    assert!(!watch.join("next").exists());
-    assert!(!watch.join("last").exists());
-    assert_eq!(roots.folder_of("ses_ada"), None);
-    assert!(!wanted_by(&roots, NOW));
-    assert!(next_wake(&roots).unwrap() > NOW as f64);
+    assert_eq!(home.watch("bot_ada"), watch("echo 1"));
+    assert_eq!(home.places.place_of("ses_ada").unwrap(), None);
+    assert!(home.places.next_due().unwrap().unwrap() > NOW);
 }
 
 #[tokio::test]
 async fn a_due_wake_up_goes_and_a_repeating_one_comes_back_on_your_clock() {
     let home = home();
-    let folder = bot_folder(&home.roots, "bot_ada", "ses_ada");
+    let folder = home.bot("bot_ada", "ses_ada", &[
+        Wake { summary: Some("Digest".into()), ..wake(&format!("{}-Ab1-1d", NOW - 5), "Morning digest") },
+        wake(&format!("{}-Cd2", NOW - 5), "Once"),
+        wake(&format!("{}-Ef3", NOW + 600), "Later"),
+    ]);
     fs::write(folder.join("timezone"), "Asia/Tokyo").unwrap();
-    fs::write(
-        folder.join("wakes").join(format!("{}-Ab1-1d", NOW - 5)),
-        "Morning digest\n",
-    )
-    .unwrap();
-    fs::write(
-        folder.join("wakes").join(format!("{}-Cd2", NOW - 5)),
-        "Once",
-    )
-    .unwrap();
-    fs::write(
-        folder.join("wakes").join(format!("{}-Ef3", NOW + 600)),
-        "Later",
-    )
-    .unwrap();
-    fs::create_dir_all(folder.join("summaries")).unwrap();
-    fs::write(folder.join("summaries/Ab1"), "Digest").unwrap();
     let engine = engine_with(&[]);
-    Round {
-        roots: &home.roots,
-        reach: &engine,
-        now: NOW,
-    }
-    .wakes()
-    .await;
+    home.round(&engine, NOW).wakes().await;
     let sent = engine.sent.lock().unwrap().clone();
     assert_eq!(sent.len(), 2);
-    assert_eq!(
-        sent[0],
-        (
-            "ses_ada".into(),
-            "Morning digest".into(),
-            Some("Digest".into()),
-            WakeDelivered::Sent
-        )
-    );
+    assert_eq!(sent[0], ("ses_ada".into(), "Morning digest".into(), Some("Digest".into()), WakeDelivered::Sent));
     assert_eq!(sent[1].1, "Once");
     // 09:00 in Tokyo the next day, its letters and time of day kept.
-    let left = names(&folder.join("wakes"));
-    assert_eq!(
-        left,
-        [
-            format!("{}-Ef3", NOW + 600),
-            format!("{}-Ab1-1d@0859", NOW - 60 + 86_400)
-        ]
-    );
-    assert!(
-        folder.join("summaries/Ab1").exists(),
-        "a repeating one keeps its summary"
-    );
-    assert!(!folder.join(".retry").exists());
+    assert_eq!(home.left("bot_ada"), [format!("{}-Ef3", NOW + 600), format!("{}-Ab1-1d@0859", NOW - 60 + 86_400)]);
+    let next = home.places.database.read(|tables| tables.wake("bot_ada", "Ab1")).unwrap().unwrap();
+    assert_eq!((next.summary.as_deref(), next.sending), (Some("Digest"), None));
+    assert_eq!(home.place("bot_ada").unwrap().retry, None);
 }
 
 #[tokio::test]
 async fn one_that_cant_go_waits_longer_each_time() {
     let home = home();
-    let folder = bot_folder(&home.roots, "bot_ada", "ses_ada");
-    fs::write(folder.join("wakes").join(format!("{}-Ab1", NOW - 5)), "Hi").unwrap();
-    let engine = Stand {
-        down: true,
-        ..Stand::default()
-    };
-    Round {
-        roots: &home.roots,
-        reach: &engine,
-        now: NOW,
-    }
-    .wakes()
-    .await;
-    assert_eq!(text(&folder.join(".retry")), format!("{} 60\n", NOW + 60));
+    home.bot("bot_ada", "ses_ada", &[wake(&format!("{}-Ab1", NOW - 5), "Hi")]);
+    let engine = Stand { down: true, ..Stand::default() };
+    let retry = || home.place("bot_ada").unwrap().retry;
+    home.round(&engine, NOW).wakes().await;
+    assert_eq!(retry(), Some((NOW + 5, 5)), "soon at first");
     // Not tried again before then.
-    Round {
-        roots: &home.roots,
-        reach: &engine,
-        now: NOW + 30,
-    }
-    .wakes()
-    .await;
-    assert_eq!(text(&folder.join(".retry")), format!("{} 60\n", NOW + 60));
-    Round {
-        roots: &home.roots,
-        reach: &engine,
-        now: NOW + 61,
-    }
-    .wakes()
-    .await;
-    assert_eq!(
-        text(&folder.join(".retry")),
-        format!("{} 120\n", NOW + 61 + 120)
-    );
-    assert_eq!(next_wake(&home.roots), Some((NOW + 61 + 120) as f64));
+    home.round(&engine, NOW + 4).wakes().await;
+    assert_eq!(retry(), Some((NOW + 5, 5)));
+    home.round(&engine, NOW + 6).wakes().await;
+    assert_eq!(retry(), Some((NOW + 6 + 10, 10)));
+    assert_eq!(home.places.next_due().unwrap(), Some(NOW + 6 + 10));
+}
+
+/// Kuvo stopped between sending one and saving that: it goes again by the same name, which its
+/// conversation takes once, to the conversation it was sent to.
+#[tokio::test]
+async fn one_cut_off_goes_again_to_the_conversation_it_was_sent_to() {
+    let home = home();
+    let due = Wake { sending: Some("ses_before".into()), ..wake(&format!("{}-Ab1", NOW - 5), "Hi") };
+    home.bot("bot_ada", "ses_ada", &[due]);
+    let engine = engine_with(&[]);
+    home.round(&engine, NOW).wakes().await;
+    assert_eq!(engine.sent.lock().unwrap()[0].0, "ses_before");
+    assert!(home.left("bot_ada").is_empty());
 }
 
 #[tokio::test]
 async fn a_repeating_one_still_waiting_from_last_time_isnt_sent_again() {
     let home = home();
-    let folder = bot_folder(&home.roots, "bot_ada", "ses_ada");
-    fs::write(
-        folder.join("wakes").join(format!("{}-Ab1-30m", NOW - 5)),
-        "Check",
-    )
-    .unwrap();
+    home.bot("bot_ada", "ses_ada", &[wake(&format!("{}-Ab1-30m", NOW - 5), "Check")]);
     let previous = format!("{}-Ab1-30m", NOW - 5 - 1800);
     // The previous occurrence of this very series was accepted and remains queued.
-    files::write_atomic_through(&folder.join(".occurrences/Ab1"), &serde_json::to_vec(&Completion {
-        name: previous.clone(), next: Some(format!("{}-Ab1-30m", NOW - 5)), delivery: None, delivery_session: None, made: None,
-    }).unwrap(), &folder).unwrap();
-    let engine = Stand {
-        inbox: vec![("ses_ada".into(), previous)],
-        ..Stand::default()
-    };
-    Round {
-        roots: &home.roots,
-        reach: &engine,
-        now: NOW,
-    }
-    .wakes()
-    .await;
+    home.places.database.write(|tables| tables.put_sent("bot_ada", &Sent {
+        letters: "Ab1".into(), name: previous.clone(), delivery: previous.clone(), session: "ses_ada".into(), made: 1, at: 2,
+    })).unwrap();
+    let engine = Stand { inbox: vec![("ses_ada".into(), previous)], ..Stand::default() };
+    home.round(&engine, NOW).wakes().await;
     assert!(engine.sent.lock().unwrap().is_empty());
-    assert_eq!(
-        names(&folder.join("wakes")),
-        [format!("{}-Ab1-30m", NOW - 5 + 1_800)]
-    );
+    assert_eq!(home.left("bot_ada"), [format!("{}-Ab1-30m", NOW - 5 + 1_800)]);
+}
+
+/// Stop ends a conversation's wake-ups without waiting: one just being looked at doesn't come back.
+#[tokio::test]
+async fn one_cancelled_as_its_last_is_looked_for_is_neither_sent_nor_kept() {
+    let home = home();
+    home.chat("ses_a", &[wake(&format!("{}-Ab1-30m", NOW - 5), "Check")]);
+    let last = format!("{}-Ab1-30m", NOW - 1_805);
+    home.places.database.write(|tables| tables.put_sent("ses_a", &Sent {
+        letters: "Ab1".into(), name: last.clone(), delivery: last, session: "ses_a".into(), made: 1, at: 2,
+    })).unwrap();
+    let engine = engine_with(&[("ses_a", json!({"id": "ses_a"}))]);
+    let round = home.round(&engine, NOW);
+    let place = home.place("ses_a").unwrap();
+    let due = home.places.database.read(|tables| tables.wake("ses_a", "Ab1")).unwrap().unwrap();
+    home.meanwhile(&engine, |tables| tables.cancel_all("ses_a"));
+    assert!(round.send(&place, "ses_a", &due).await.unwrap());
+    assert!(engine.sent.lock().unwrap().is_empty() && home.left("ses_a").is_empty());
+}
+
+/// A move or the person holds a place as its conversation is looked up: that hold stays.
+#[tokio::test]
+async fn a_hold_set_as_its_conversation_is_looked_up_stays() {
+    for (was, now, archived) in [(Some("archived"), "moving:mov_abc", false), (Some("archived"), "paused", false), (None, "moving:mov_abc", true)] {
+        let home = home();
+        home.chat("ses_a", &[wake(&format!("{}-Ab1", NOW - 5), "Hi")]);
+        home.hold("ses_a", was);
+        let engine = engine_with(&[("ses_a", json!({"id": "ses_a", "metadata": {"kuvo.archived": archived}}))]);
+        home.meanwhile(&engine, move |tables| tables.put_place(&Place { hold: Some(now.into()), ..tables.place("ses_a")?.unwrap() }));
+        home.round(&engine, NOW).wakes().await;
+        assert_eq!(home.place("ses_a").unwrap().hold.as_deref(), Some(now));
+        assert!(engine.sent.lock().unwrap().is_empty() && home.left("ses_a").len() == 1);
+    }
+}
+
+/// A bot that just came back with its own keeps them beside those of its subagent.
+#[tokio::test]
+async fn a_bots_own_are_taken_in_before_its_subagents() {
+    for trial in [false, true] {
+        let home = home();
+        if !trial {
+            from_files::settle(home.root.path(), 0, &from_files::take_in(home.root.path(), 0).unwrap()).unwrap();
+        }
+        home.chat("ses_child", &[wake(&format!("{}-Ab3", NOW + 900), "Later")]);
+        let folder = home.bot("bot_ada", "ses_ada", &[]);
+        home.places.database.write(|tables| tables.remove_place("bot_ada")).unwrap();
+        kept::Contents { wakes: vec![wake(&format!("{}-Own", NOW + 600), "Mine")], ..Default::default() }.save_as_files(&folder).unwrap();
+        home.round(&engine_with(&[("ses_child", json!({"id": "ses_child", "parentID": "ses_ada"}))]), NOW).wakes().await;
+        assert_eq!(home.left("bot_ada"), [format!("{}-Own", NOW + 600), format!("{}-Ab3", NOW + 900)], "on trial: {trial}");
+    }
+}
+
+/// A subagent's wait where they are while the conversation that started it moves away.
+#[tokio::test]
+async fn a_subagents_are_not_given_to_one_that_moves() {
+    let home = home();
+    home.chat("ses_child", &[wake(&format!("{}-Ab3", NOW + 900), "Later")]);
+    home.chat("ses_parent", &[]);
+    home.hold("ses_parent", Some("moving:mov_abc"));
+    let engine = engine_with(&[("ses_child", json!({"id": "ses_child", "parentID": "ses_parent"})), ("ses_parent", json!({"id": "ses_parent"}))]);
+    home.round(&engine, NOW).wakes().await;
+    assert_eq!((home.left("ses_child").len(), home.left("ses_parent").len()), (1, 0));
+    home.hold("ses_parent", None);
+    home.round(&engine, NOW).wakes().await;
+    assert_eq!((home.place("ses_child"), home.left("ses_parent").len()), (None, 1));
 }
 
 #[tokio::test]
 async fn a_stopped_conversations_wake_up_waits_on_the_box() {
     let home = home();
-    let folder = session_folder(&home.roots, "ses_plan");
-    fs::write(folder.join("wakes").join(format!("{}-Ab1", NOW - 5)), "Hi").unwrap();
+    home.chat("ses_plan", &[wake(&format!("{}-Ab1", NOW - 5), "Hi")]);
     let mut engine = engine_with(&[("ses_plan", json!({"id": "ses_plan"}))]);
     engine.stopped.push("ses_plan".into());
-    Round {
-        roots: &home.roots,
-        reach: &engine,
-        now: NOW,
-    }
-    .wakes()
-    .await;
+    home.round(&engine, NOW).wakes().await;
     assert_eq!(engine.sent.lock().unwrap()[0].3, WakeDelivered::Held);
-    assert!(names(&folder.join("wakes")).is_empty());
+    assert!(home.left("ses_plan").is_empty());
 }
 
 #[tokio::test]
-async fn gone_archived_and_subagents_folders_settle() {
+async fn gone_archived_and_subagents_places_settle() {
     let home = home();
-    let gone = session_folder(&home.roots, "ses_gone");
-    fs::write(gone.join("wakes").join(format!("{}-Ab1", NOW - 5)), "Hi").unwrap();
-    let archived = session_folder(&home.roots, "ses_away");
-    fs::write(
-        archived.join("wakes").join(format!("{}-Ab2", NOW - 5)),
-        "Hi",
-    )
-    .unwrap();
-    let child = session_folder(&home.roots, "ses_child");
-    fs::write(
-        child.join("wakes").join(format!("{}-Ab3", NOW + 900)),
-        "Later",
-    )
-    .unwrap();
-    bot_folder(&home.roots, "bot_ada", "ses_ada");
+    home.chat("ses_gone", &[wake(&format!("{}-Ab1", NOW - 5), "Hi")]);
+    home.chat("ses_away", &[wake(&format!("{}-Ab2", NOW - 5), "Hi")]);
+    home.chat("ses_child", &[wake(&format!("{}-Ab3", NOW + 900), "Later")]);
+    home.bot("bot_ada", "ses_ada", &[]);
     let engine = engine_with(&[
-        (
-            "ses_away",
-            json!({"id": "ses_away", "metadata": {"kuvo.archived": true}}),
-        ),
-        (
-            "ses_child",
-            json!({"id": "ses_child", "parentID": "ses_ada", "location": {"directory": "/moved"}}),
-        ),
+        ("ses_away", json!({"id": "ses_away", "metadata": {"kuvo.archived": true}})),
+        ("ses_child", json!({"id": "ses_child", "parentID": "ses_ada", "location": {"directory": "/moved"}})),
     ]);
-    Round {
-        roots: &home.roots,
-        reach: &engine,
-        now: NOW,
-    }
-    .wakes()
-    .await;
+    assert!(!home.round(&engine, NOW).wakes().await, "what the bot was given is looked at soon");
     assert!(engine.sent.lock().unwrap().is_empty());
-    assert!(!gone.exists());
-    assert!(
-        home.roots
-            .trash
-            .join(format!("wakes-ses_gone-{NOW}"))
-            .is_dir()
-    );
-    assert_eq!(text(&archived.join("paused")), "archived");
-    assert!(!child.exists());
-    assert_eq!(
-        names(&home.roots.bots.join("bot_ada/wakes")),
-        [format!("{}-Ab3", NOW + 900)],
-        "a subagent's go to its bot"
-    );
+    assert_eq!(home.place("ses_gone"), None);
+    let trashed = kept::Contents::carried(&home.root.path().join(format!("trash/wakes-ses_gone-{NOW}")), "ses_gone").unwrap().unwrap();
+    assert_eq!(trashed.wakes[0].note, "Hi");
+    assert_eq!(home.place("ses_away").unwrap().hold.as_deref(), Some("archived"));
+    assert_eq!(home.place("ses_child"), None);
+    assert_eq!(home.left("bot_ada"), [format!("{}-Ab3", NOW + 900)], "a subagent's go to its bot");
     // Brought back: let go of, and sent.
     let engine = engine_with(&[("ses_away", json!({"id": "ses_away"}))]);
-    Round {
-        roots: &home.roots,
-        reach: &engine,
-        now: NOW + 1,
-    }
-    .wakes()
-    .await;
-    assert!(!archived.join("paused").exists());
+    home.round(&engine, NOW + 1).wakes().await;
+    assert_eq!(home.place("ses_away").unwrap().hold, None);
     assert_eq!(engine.sent.lock().unwrap().len(), 1);
 }
 
+/// A subagent's go to the conversation that started it only once what that one has is known: a place
+/// made for it before would pass for all of it.
 #[tokio::test]
-async fn held_moving_and_restoring_folders_wait() {
+async fn a_subagents_wait_while_its_parents_cant_be_read() {
+    for parent in ["ses_lead", "ses_ada"] {
+        let home = home();
+        fs::create_dir_all(home.places.bots.join("bot_ada")).unwrap();
+        fs::write(home.places.bots.join("bot_ada/session"), "ses_ada").unwrap();
+        fs::write(home.places.bots.join("bot_ada/bot.json"), json!({"kuvo": 1, "id": "bot_ada", "name": "Ada"}).to_string()).unwrap();
+        home.chat("ses_child", &[wake(&format!("{}-Ab3", NOW - 5), "Now")]);
+        let unread = |ids: &str| home.places.database.write(|tables| tables.put_state("unread", ids)).unwrap();
+        unread(r#"["bot_ada","ses_lead"]"#);
+        let engine = engine_with(&[("ses_child", json!({"id": "ses_child", "parentID": parent})), ("ses_lead", json!({"id": "ses_lead"}))]);
+        assert!(home.round(&engine, NOW).wakes().await, "not looked at again at once");
+        assert_eq!((home.place("ses_lead"), home.place("bot_ada"), home.left("ses_child").len()), (None, None, 1));
+        unread("[]");
+        home.round(&engine, NOW).wakes().await;
+        home.round(&engine, NOW).wakes().await;
+        assert_eq!(engine.sent.lock().unwrap()[0].0, parent);
+    }
+}
+
+#[tokio::test]
+async fn held_moving_and_restoring_places_wait() {
     let home = home();
-    let folder = bot_folder(&home.roots, "bot_ada", "ses_ada");
-    fs::write(folder.join("wakes").join(format!("{}-Ab1", NOW - 5)), "Hi").unwrap();
-    fs::write(folder.join("paused"), "moving:mov_abc").unwrap();
+    home.bot("bot_ada", "ses_ada", &[wake(&format!("{}-Ab1", NOW - 5), "Hi")]);
+    home.hold("bot_ada", Some("moving:mov_abc"));
     let engine = engine_with(&[]);
-    Round {
-        roots: &home.roots,
-        reach: &engine,
-        now: NOW,
-    }
-    .wakes()
-    .await;
+    home.round(&engine, NOW).wakes().await;
     assert!(engine.sent.lock().unwrap().is_empty());
-    assert!(!wanted_by(&home.roots, NOW));
-    fs::remove_file(folder.join("paused")).unwrap();
-    assert!(wanted_by(&home.roots, NOW));
-    fs::create_dir_all(home.roots.run.parent().unwrap().join("backup")).unwrap();
-    fs::write(
-        home.roots.run.parent().unwrap().join("backup/restoring"),
-        "",
-    )
-    .unwrap();
-    Round {
-        roots: &home.roots,
-        reach: &engine,
-        now: NOW,
-    }
-    .wakes()
-    .await;
+    assert_eq!(home.places.next_due().unwrap(), None);
+    home.hold("bot_ada", None);
+    assert_eq!(home.places.next_due().unwrap(), Some(NOW - 5));
+    fs::create_dir_all(home.root.path().join("backup")).unwrap();
+    fs::write(home.root.path().join("backup/restoring"), "").unwrap();
+    home.round(&engine, NOW).wakes().await;
     assert!(engine.sent.lock().unwrap().is_empty());
 }
 
@@ -447,62 +455,67 @@ async fn held_moving_and_restoring_folders_wait() {
 #[tokio::test]
 async fn a_watch_wakes_its_conversation_once_a_change_is_seen_twice() {
     let home = home();
-    let folder = bot_folder(&home.roots, "bot_ada", "ses_ada");
-    let watch = folder.join("watches/Wt1");
-    fs::create_dir_all(&watch).unwrap();
-    fs::write(watch.join("every"), "5m").unwrap();
-    fs::write(watch.join("note"), "Tell me").unwrap();
-    fs::write(watch.join("check"), "cat value").unwrap();
+    let folder = home.bot("bot_ada", "ses_ada", &[]);
+    home.put_watch("bot_ada", &watch("cat value"));
     fs::write(folder.join("directory"), "/nowhere").unwrap();
     fs::write(folder.join("value"), "one").unwrap();
     let engine = engine_with(&[]);
     let env = check::environment();
-    let round = |now| Round {
-        roots: &home.roots,
-        reach: &engine,
-        now,
-    };
     // The first reading is what it heard.
-    round(NOW).watches(&Fence::Off, &env).await;
-    assert_eq!(text(&watch.join("last")), check::sum("one"));
+    home.round(&engine, NOW).watches(&env).await;
+    assert_eq!(home.watch("bot_ada").reading.last, Some(check::sum("one")));
     fs::write(folder.join("value"), "two").unwrap();
     // A change seen once is looked at again two minutes later.
-    round(NOW + 300).watches(&Fence::Off, &env).await;
-    assert_eq!(text(&watch.join("next")), (NOW + 420).to_string());
+    home.round(&engine, NOW + 300).watches(&env).await;
+    assert_eq!(home.watch("bot_ada").next, NOW + 420);
     assert!(engine.sent.lock().unwrap().is_empty());
-    round(NOW + 420).watches(&Fence::Off, &env).await;
+    home.round(&engine, NOW + 420).watches(&env).await;
     let sent = engine.sent.lock().unwrap().clone();
     assert_eq!(
         sent[0].1,
         "Tell me\n\nYour watch (Wt1, every 5m) saw a change. Its check, cat value, now prints:\ntwo"
     );
-    assert_eq!(text(&watch.join("last")), check::sum("two"));
-    assert!(!watch.join("message").exists());
-    assert_eq!(text(&watch.join("next")), (NOW + 600).to_string());
+    let told = home.watch("bot_ada");
+    assert_eq!((told.reading.last, told.reading.alert, told.next), (Some(check::sum("two")), None, NOW + 600));
+}
+
+/// A watch cancelled while its check ran stays cancelled.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_watch_cancelled_during_its_check_is_not_brought_back() {
+    let home = home();
+    let folder = home.bot("bot_ada", "ses_ada", &[]);
+    home.put_watch("bot_ada", &watch("touch started; while [ ! -e go ]; do sleep 0.05; done; echo done"));
+    let engine = engine_with(&[]);
+    let env = check::environment();
+    let cancelled = async {
+        while !folder.join("started").exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        home.places.database.write(|tables| tables.remove_watch("bot_ada", "Wt1")).unwrap();
+        fs::write(folder.join("go"), "").unwrap();
+    };
+    let round = home.round(&engine, NOW);
+    tokio::join!(round.watches(&env), cancelled);
+    assert!(home.places.database.read(|tables| tables.watches("bot_ada")).unwrap().is_empty());
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn a_watch_whose_check_prints_something_new_every_run_is_paused_and_its_conversation_told_why() {
     let home = home();
-    let folder = bot_folder(&home.roots, "bot_ada", "ses_ada");
-    let watch = folder.join("watches/Wt1");
-    fs::create_dir_all(&watch).unwrap();
-    fs::write(watch.join("every"), "5m").unwrap();
-    fs::write(watch.join("note"), "Tell me when the deploy is done").unwrap();
-    fs::write(watch.join("check"), "cat value").unwrap();
-    fs::write(folder.join("directory"), "/nowhere").unwrap();
+    let folder = home.bot("bot_ada", "ses_ada", &[]);
+    home.put_watch("bot_ada", &Watch { note: "Tell me when the deploy is done".into(), ..watch("cat value") });
     let engine = engine_with(&[]);
     let env = check::environment();
-    let round = |now| Round { roots: &home.roots, reach: &engine, now };
     // Like a page with a clock on it: each run prints something it didn't before.
     for (now, value) in [(NOW, "10:00"), (NOW + 300, "10:05"), (NOW + 420, "10:07")] {
         fs::write(folder.join("value"), value).unwrap();
-        round(now).watches(&Fence::Off, &env).await;
+        home.round(&engine, now).watches(&env).await;
         assert!(engine.sent.lock().unwrap().is_empty(), "a change that doesn't hold isn't one ({value})");
     }
     fs::write(folder.join("value"), "10:09").unwrap();
-    round(NOW + 540).watches(&Fence::Off, &env).await;
+    home.round(&engine, NOW + 540).watches(&env).await;
     let sent = engine.sent.lock().unwrap().clone();
     assert_eq!(sent.len(), 1);
     assert_eq!(
@@ -511,54 +524,40 @@ async fn a_watch_whose_check_prints_something_new_every_run_is_paused_and_its_co
     );
     // Paused, it isn't run again.
     fs::write(folder.join("value"), "10:20").unwrap();
-    round(NOW + 1200).watches(&Fence::Off, &env).await;
+    home.round(&engine, NOW + 1200).watches(&env).await;
     assert_eq!(engine.sent.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
 async fn a_saved_watch_alert_is_replayed_before_its_future_check() {
     let home = home();
-    let folder = bot_folder(&home.roots, "bot_ada", "ses_ada");
-    let watch = folder.join("watches/Wt1");
-    fs::create_dir_all(&watch).unwrap();
-    for (key, value) in [("every", "5m"), ("check", "echo unchanged"), ("note", "Watch")] {
-        fs::write(watch.join(key), value).unwrap();
-    }
-    let pending = WatchPending {
-        id: "restored".into(), sum: check::sum("changed"), message: "A kept alert".into(), next: NOW + 300, observation: None, delivery_session: None,
-    };
-    fs::write(watch.join("next"), pending.next.to_string()).unwrap();
-    fs::write(watch.join("pending-v1.json"), serde_json::to_vec(&pending).unwrap()).unwrap();
+    home.bot("bot_ada", "ses_ada", &[]);
+    let alert = Alert { id: "restored".into(), sum: check::sum("changed"), message: "A kept alert".into(), observation: None, sending: None };
+    let reading = kept::Reading { alert: Some(alert.clone()), ..Default::default() };
+    home.put_watch("bot_ada", &Watch { next: NOW + 300, reading, ..watch("echo unchanged") });
     let engine = engine_with(&[]);
-    let env = check::environment();
-    Round { roots: &home.roots, reach: &engine, now: NOW }.watches(&Fence::Off, &env).await;
-    assert_eq!(engine.sent.lock().unwrap()[0].1, pending.message);
-    assert_eq!(text(&watch.join("last")), pending.sum);
-    assert!(!watch.join("pending-v1.json").exists());
-    assert_eq!(text(&watch.join("next")), pending.next.to_string());
+    home.round(&engine, NOW).watches(&check::environment()).await;
+    assert_eq!(engine.sent.lock().unwrap()[0].1, alert.message);
+    let told = home.watch("bot_ada");
+    assert_eq!((told.reading.last, told.reading.alert, told.next), (Some(alert.sum), None, NOW + 300));
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn an_edit_without_a_changed_watch_result_does_not_wake_the_conversation() {
     let home = home();
-    let folder = bot_folder(&home.roots, "bot_ada", "ses_ada");
-    let watch = folder.join("watches/Wt1");
-    fs::create_dir_all(&watch).unwrap();
-    for (key, value) in [("every", "5m"), ("check", "head -n 1 value"), ("note", "Watch result")] {
-        fs::write(watch.join(key), value).unwrap();
-    }
+    let folder = home.bot("bot_ada", "ses_ada", &[]);
+    home.put_watch("bot_ada", &watch("head -n 1 value"));
     fs::write(folder.join("value"), "same result\nold file contents").unwrap();
     let engine = engine_with(&[]);
     let env = check::environment();
-    let round = |now| Round { roots: &home.roots, reach: &engine, now };
-    round(NOW).watches(&Fence::Off, &env).await;
+    home.round(&engine, NOW).watches(&env).await;
     fs::write(folder.join("value"), "same result\nnew file contents").unwrap();
-    round(NOW + 300).watches(&Fence::Off, &env).await;
+    home.round(&engine, NOW + 300).watches(&env).await;
     assert!(engine.sent.lock().unwrap().is_empty());
     fs::write(folder.join("value"), "new result\nnew file contents").unwrap();
-    round(NOW + 600).watches(&Fence::Off, &env).await;
-    round(NOW + 720).watches(&Fence::Off, &env).await;
+    home.round(&engine, NOW + 600).watches(&env).await;
+    home.round(&engine, NOW + 720).watches(&env).await;
     assert_eq!(engine.sent.lock().unwrap().len(), 1);
     assert!(engine.sent.lock().unwrap()[0].1.contains("new result"));
 }

@@ -196,6 +196,8 @@ enum Delay {
     Unread,
     /// Its agent has yet to say something of what it left running.
     Completion,
+    /// Its own wake-ups can't be read.
+    Wakes,
 }
 
 /// What's said of a session whose last turn was cut short and never went on.
@@ -1329,11 +1331,19 @@ impl Watcher {
     /// Whether a wake-up `session` scheduled for itself within its request, asked at `asked`, holds
     /// its finish (`held::wake_holds`, `held::wakes_sent`).
     async fn own_wake_holds(&self, session: &str, asked: Option<u64>) -> bool {
-        let folder = self.work().list.wakes().roots().folder_of(session);
-        if held::wake_holds(folder.as_deref(), asked, now()) {
+        let places = self.work().list.wakes().places();
+        let all = places.place_of(session)
+            .and_then(|place| place.map_or(Ok(None), |place| places.database.read(|tables| tables.all(&place.id))));
+        let for_long = self.long(session, Delay::Wakes, all.is_err());
+        let all = match all {
+            Ok(all) => all.unwrap_or_default(),
+            // (It may have one: looked at again.)
+            Err(_) => return !for_long,
+        };
+        if held::wake_holds(&all, asked, now()) {
             return true;
         }
-        let sent = held::wakes_sent(folder.as_deref(), asked, now(), session);
+        let sent = held::wakes_sent(&all, asked, now());
         let Some(engine) = self.work().list.engine().agents_wake_engine().filter(|_| !sent.is_empty()) else {
             return false;
         };

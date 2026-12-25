@@ -11,10 +11,12 @@ use std::{
 
 use reqwest::Method;
 use serde_json::Value;
-use tokio::time::Instant;
+use tokio::{sync::Notify, time::Instant};
 
 use super::server::Caller;
 
+/// How often a refusal looks soon for an ask OpenCode has and this box hasn't heard of yet.
+const UNHEARD: usize = 40;
 /// The answered asks remembered, so one heard again isn't asked again.
 const SETTLED: usize = 512;
 /// How soon a turn that waits looks at what's asked, and again where that couldn't be read.
@@ -26,11 +28,13 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(30);
 
 /// One conversation's asks, shared by its turns.
 #[derive(Clone, Default)]
-pub(super) struct Ledger(Arc<Mutex<Book>>);
+pub(super) struct Ledger(Arc<Mutex<Book>>, Arc<Notify>);
 
 #[derive(Default)]
 struct Book {
-    held: HashSet<String>,
+    /// Each with the native session that waits for a permission: none for a question, or once it's
+    /// to be refused.
+    held: HashMap<String, Option<String>>,
     settled: VecDeque<String>,
 }
 
@@ -40,16 +44,23 @@ impl Ledger {
     }
 
     /// The ask is the caller's to answer, unless someone holds it or it has its answer.
-    fn claim(&self, id: &str) -> Option<Claim> {
+    fn claim(&self, id: &str, permission: Option<&str>) -> Option<Claim> {
         let mut book = self.book();
-        if book.settled.iter().any(|settled| settled == id) || !book.held.insert(id.to_owned()) {
+        if book.knows(id) {
             return None;
         }
+        book.held.insert(id.to_owned(), permission.map(str::to_owned));
         Some(Claim { ledger: self.clone(), id: id.to_owned() })
     }
 
     fn holds(&self, id: &str) -> bool {
-        self.book().held.contains(id)
+        self.book().held.contains_key(id)
+    }
+}
+
+impl Book {
+    fn knows(&self, id: &str) -> bool {
+        self.held.contains_key(id) || self.settled.iter().any(|settled| settled == id)
     }
 }
 
@@ -60,6 +71,33 @@ pub(super) struct Claim {
 }
 
 impl Claim {
+    /// Waits until its session waits for no other permission: OpenCode refuses them all with one.
+    pub async fn alone(&self, caller: &Caller, session: &str) {
+        self.ledger.book().held.insert(self.id.clone(), None);
+        self.ledger.1.notify_waiters();
+        let mut unheard = UNHEARD;
+        loop {
+            let settled = self.ledger.1.notified();
+            tokio::pin!(settled);
+            settled.as_mut().enable();
+            if self.ledger.book().held.values().flatten().any(|other| other == session) {
+                settled.await;
+                continue;
+            }
+            // (One it asked just now may still be on its way here, or is another holder's to answer.)
+            let at = format!("api/session/{}/permission", super::server::encode(session));
+            if let Ok(open) = caller.call(Method::GET, &at, None, None).await {
+                let mut all = open["data"].as_array().into_iter().flatten().filter_map(|ask| ask["id"].as_str());
+                let book = self.ledger.book();
+                if all.all(|id| book.knows(id)) {
+                    return;
+                }
+            }
+            tokio::time::sleep(if unheard > 0 { Duration::from_millis(50) } else { Duration::from_secs(1) }).await;
+            unheard = unheard.saturating_sub(1);
+        }
+    }
+
     /// OpenCode has its answer, or no longer waits for one.
     pub fn settle(self) {
         let mut book = self.ledger.book();
@@ -73,6 +111,7 @@ impl Claim {
 impl Drop for Claim {
     fn drop(&mut self) {
         self.ledger.book().held.remove(&self.id);
+        self.ledger.1.notify_waiters();
     }
 }
 
@@ -99,8 +138,8 @@ impl Asking {
         }
     }
 
-    pub fn claim(&mut self, id: &str, session: &str) -> Option<Claim> {
-        let claim = self.ledger.claim(id)?;
+    pub fn claim(&mut self, id: &str, session: &str, permission: bool) -> Option<Claim> {
+        let claim = self.ledger.claim(id, permission.then_some(session))?;
         self.taken.insert(id.to_owned(), session.to_owned());
         Some(claim)
     }

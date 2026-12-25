@@ -12,7 +12,7 @@ function identity(seed, prefix) {
 // How others name the computer with that key (link.json's `key`).
 export const publicKey = key => identity(Buffer.from(key, "base64url"), "302e020100300506032b656e04220420").pub;
 
-export function seedPeerSetup(home, relay, own = 1, count = 2, retired, additional = {}, adjustMembership = () => {}) {
+export function seedPeerSetup(home, relay, own = 1, count = 2, retired, additional = {}, adjustMembership = () => {}, which = 1) {
   const bytes = (value, size = 32) => Buffer.alloc(size, value);
   const computers = Array.from({ length: count }, (_, index) => index + 1).map(number => {
     const seed = bytes(number);
@@ -20,7 +20,7 @@ export function seedPeerSetup(home, relay, own = 1, count = 2, retired, addition
     const noise = identity(seed, "302e020100300506032b656e04220420");
     const signer = identity(seed, "302e020100300506032b657004220420");
     const row = { key: noise.pub, address: relayAddress(secret).toString("base64url"),
-      name: ["Studio", "Lab", "Spare"][number - 1], kind: "machine", sign: signer.pub };
+      name: ["Studio", "Lab", "Spare", "Attic"][number - 1], kind: "machine", sign: signer.pub };
     const signed = (kind, body, n = 1) => {
       const document = Buffer.from(JSON.stringify({ v: 1, kind, origin: signer.pub, n, body }));
       const signature = sign(null, Buffer.concat([Buffer.from("kuvo-link doc v1\0"), document]), signer.key);
@@ -30,7 +30,7 @@ export function seedPeerSetup(home, relay, own = 1, count = 2, retired, addition
   });
   const [main, member] = computers;
   const here = computers[own - 1];
-  const id = "set_" + bytes(1, 16).toString("base64url");
+  const id = "set_" + bytes(which, 16).toString("base64url");
   const setup = { id, epoch: 1, primary: main.row.key };
   const shared = { ...additional, membershipAndAccess: { sequence: 1, value: {
     boxes: computers.map(({ row }) => row), left: retired ? [retired] : [], moved: [], devices: { phones: [], removed: [] }, removalRevisions: {},
@@ -46,7 +46,7 @@ export function seedPeerSetup(home, relay, own = 1, count = 2, retired, addition
     setup: { ...setup, managed: true, checkpointed: true, role: own === 1 ? "primary" : "member", sign: main.row.sign },
     sharedSetup: id, shared, leadership: { 1: main.signed("leadership", { setup, relayTerm: 1, checkpoint: hash }) },
   });
-  return { main: main.row, member: member.row, spare: computers[2]?.row, save, signHere: here.signed };
+  return { main: main.row, member: member?.row, spare: computers[2]?.row, rows: computers.map(each => each.row), save, signHere: here.signed };
 }
 
 export function seedAwaySession(home, relay) {

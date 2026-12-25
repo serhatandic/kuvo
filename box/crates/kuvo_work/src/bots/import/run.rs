@@ -430,7 +430,7 @@ impl RunManager {
         let id = identity(plan.source, &plan.identity, &bot.key);
         bot.existing = find(&self.bots, &id);
         if let Some(existing) = bot.existing.clone() {
-            mark_have(&self.bots, &mut bot, &existing, &id);
+            mark_have(&self.bots, &mut bot, &existing, &id)?;
         }
         Ok(bot)
     }

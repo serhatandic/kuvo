@@ -160,11 +160,11 @@ fn snapshot(
         .map(|f| f.catalogue())
         .transpose()?
         .flatten();
-    let stamp = |c: Option<super::copies::Catalogue>| {
+    let stamp = |c: Option<std::sync::Arc<super::copies::Catalogue>>| {
         c.map(|c| {
             c.items
-                .into_iter()
-                .map(|i| (i.id, i.revision, i.changed))
+                .iter()
+                .map(|i| (i.id.clone(), i.revision.clone(), i.changed))
                 .collect::<Vec<_>>()
         })
     };

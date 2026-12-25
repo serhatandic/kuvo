@@ -404,8 +404,4 @@ test("the released 0.7 Mac leaves a machine running after authenticated activity
   const expired = new Date(Date.now() - 8 * 24 * 3600_000);
   fs.utimesSync(seen, expired, expired);
   assert.equal(leavesRunning(), false);
-  if (process.platform !== "win32") {
-    write(path.join(home, "wakes/ses_fixture/wakes/wake"), "waiting");
-    assert.equal(leavesRunning(), true);
-  }
 });

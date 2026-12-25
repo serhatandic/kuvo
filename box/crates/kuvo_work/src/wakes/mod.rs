@@ -1,20 +1,24 @@
-//! Wake-ups and watches (PROTOCOL.md, `kuvo/wakes`): a conversation's or a bot's, kept in its
-//! folder, listed, added, held, cancelled and sent now from any client, and sent at their time by
-//! the resident itself, with no client connected. Only the resident changes them: an agent's tools
-//! and its `kuvo-wake` (`command`) both ask it.
+//! Wake-ups and watches (PROTOCOL.md, `kuvo/wakes`): a conversation's or a bot's, kept in this
+//! computer's one database of them (`kuvo_store::wakes`), listed, added, held, cancelled and sent
+//! now from any client, and sent at their time by the resident itself, with no client connected.
+//! Only the resident changes them: an agent's tools and its `kuvo-wake` (`command`) both ask it.
 
 mod back;
+pub(crate) mod changes;
 pub mod check;
 pub mod clock;
 pub mod command;
 pub(crate) mod fire;
 pub mod folder;
-pub(crate) mod inbox;
-pub(crate) mod routes;
+pub mod listing;
+mod places;
+mod routes;
+mod undone;
 pub mod verbs;
 
-use kuvo_os::timer_fires::{self, Timer};
+use kuvo_os::{timer_fires::{self, Timer}, watch::{FileSet, WatchHub}};
 use std::{
+    collections::BTreeSet,
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
@@ -22,11 +26,12 @@ use std::{
 
 use kuvo_engine::Engine;
 use kuvo_server::Registry;
-use kuvo_store::at_computer::Presence;
+use kuvo_store::{at_computer::Presence, kuvo_updates::on_trial, sqlite, wakes::from_files};
 use tokio::{sync::watch, task::JoinHandle};
 
-pub use fire::{next_wake, now};
-pub use folder::{Listing, Roots};
+pub use fire::now;
+pub use places::{Places, Scheduled};
+pub(crate) use undone::Canceled;
 
 /// What these routes answer whole.
 pub const FEATURES: &[&str] = &["wakes", "wakes.edit", "wakes.events"];
@@ -34,8 +39,12 @@ pub const FEATURES: &[&str] = &["wakes", "wakes.edit", "wakes.events"];
 /// Active watches run their check once a minute, and blocked wake-ups retry no sooner.
 const ROUND: Duration = Duration::from_secs(60);
 
-/// After a round that couldn't look at every folder, the next one comes this soon.
+/// What couldn't be read or saved is tried again this soon.
 const SOON: Duration = Duration::from_secs(5);
+
+/// How long wake-ups wait for a version on trial to stay. (One sent by then isn't sent again should
+/// the version before come back: it goes by its name, which its conversation takes once.)
+const TRIAL: Duration = Duration::from_secs(180);
 
 /// This computer's wake-ups and watches.
 #[derive(Clone)]
@@ -44,29 +53,98 @@ pub struct Wakes {
 }
 
 struct Inner {
-    roots: Roots,
+    places: Places,
     engine: Engine,
-    changes: watch::Sender<u64>,
+    /// Held as one is sent and settled, and by each change that must not cross that.
+    turn: tokio::sync::Mutex<()>,
+    taken: watch::Sender<Taken>,
     /// One that waits for the person was kept.
     waiting: watch::Sender<u64>,
     person: std::sync::OnceLock<watch::Receiver<Presence>>,
 }
 
+/// What the version before kept as files.
+#[derive(Clone, Copy, Debug)]
+pub enum Taken {
+    /// Not taken in yet: nothing is known.
+    No,
+    /// Taken in, while the files still count should this version go back.
+    Tried(from_files::TakenIn),
+    Yes,
+}
+
+impl Taken {
+    /// Whether what's due goes, this long after Kuvo started.
+    fn goes(&self, since: Duration) -> bool {
+        match self {
+            Self::No => false,
+            Self::Tried(_) => since >= TRIAL,
+            Self::Yes => true,
+        }
+    }
+
+    /// Taken in as Kuvo starts at `home`, before anything asks for them. An error: this version, on
+    /// trial, has no room to keep them, so the one before is to go on.
+    pub async fn at_start(home: &Path) -> Result<Self, sqlite::Error> {
+        let to = home.to_owned();
+        match tokio::task::spawn_blocking(move || Self::No.go_on(&to)).await.map_err(std::io::Error::other)? {
+            Err(error) if error.full() && on_trial(home) => Err(error),
+            Err(error) => {
+                eprintln!("Kuvo could not take in the wake-ups of the version before yet: {error}");
+                Ok(Self::No)
+            }
+            taken => taken,
+        }
+    }
+
+    /// Takes them in, and settles that once this version stays for good. Blocking.
+    fn go_on(self, home: &Path) -> Result<Self, sqlite::Error> {
+        let now = kuvo_store::now_ms();
+        let taken = match self {
+            Self::Yes => return Ok(self),
+            Self::Tried(taken) => taken,
+            Self::No => from_files::take_in(home, now)?,
+        };
+        // (A later update changes nothing: both versions keep them in the database.)
+        if on_trial(home) && from_files::tried(home)? {
+            return Ok(Self::Tried(taken));
+        }
+        from_files::settle(home, now, &taken)?;
+        Ok(Self::Yes)
+    }
+}
+
 impl Wakes {
-    pub fn new(home: &Path, engine: Engine) -> Self {
+    pub fn new(home: &Path, engine: Engine, taken: Taken) -> Self {
         Self {
             inner: Arc::new(Inner {
-                roots: Roots::of(home),
+                places: Places::of(home),
                 engine,
-                changes: watch::channel(0).0,
+                turn: Default::default(),
+                taken: watch::channel(taken).0,
                 waiting: watch::channel(0).0,
                 person: std::sync::OnceLock::new(),
             }),
         }
     }
 
-    pub fn roots(&self) -> &Roots {
-        &self.inner.roots
+    /// What a bot's folder brought with it, taken in where the bot is whole. False where some
+    /// couldn't be yet. Blocking.
+    pub(crate) fn take_carried(&self) -> Result<bool, sqlite::Error> {
+        use crate::bots::{deleting, here::BotHere};
+        let places = self.places();
+        from_files::take_carried(&places.home, |id| BotHere::read(&places.bots, id).is_none() || !matches!(deleting(&places.bots.join(id)), Ok(false)))
+    }
+
+    pub(crate) fn places(&self) -> &Places {
+        &self.inner.places
+    }
+
+    /// When one goes or a watch's check runs next (s), as far as that's known. Blocking.
+    pub fn next(&self) -> Option<i64> {
+        let watches = (now() + 60, self.places().waiting().map_or(1, |(_, watches)| watches));
+        let due = self.places().next_due().unwrap_or(Some(watches.0));
+        due.into_iter().chain((watches.1 > 0).then_some(watches.0)).min()
     }
 
     /// Whether the person is at one of their computers, for those that wait for them.
@@ -78,14 +156,9 @@ impl Wakes {
         self.inner.person.get().cloned()
     }
 
-    /// Tells those following wake-ups (and bots) that some changed here.
-    pub fn changed(&self) {
-        self.inner.changes.send_modify(|count| *count += 1);
-    }
-
-    /// A change made here, as it's made.
+    /// Told after each change to them.
     pub fn changes(&self) -> watch::Receiver<u64> {
-        self.inner.changes.subscribe()
+        self.places().database.changes()
     }
 
     pub fn register(&self, routes: &mut Registry) {
@@ -108,31 +181,61 @@ impl Wakes {
     async fn fire(self, mut stopping: watch::Receiver<bool>, bots: crate::bots::Bots) {
         let mut env = check::environment();
         kuvo_agents::login_path::for_agent(&mut env);
+        let started = Instant::now();
         let mut changes = self.changes();
-        let mut pace = Pace::new(Instant::now());
+        let mut pace = Pace::new(started);
         let mut watching: Option<JoinHandle<()>> = None;
-        let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
+        let mut files = FileSet::new(WatchHub::default());
+        let places = self.places();
+        files.set_targets(["previous", "keeper-rollback"].map(|mark| places.run.join(mark)).into(), vec![(places.bots.clone(), false)]);
+        let mut said = String::new();
+        // Whether all older files were taken in.
+        let mut all_in = true;
         // Whether the next round is the first since this computer started or woke. (What came due as
         // it slept goes as it wakes: the time asleep isn't in the wait below.)
         let mut first = true;
         let mut resumes = kuvo_os::power::watch_resumes();
         loop {
-            let roots = self.inner.roots.clone();
-            let Watched { paths, folders, has_watches } = watched(&roots);
-            // (The same list is bound already: `changed` binds again after each change it tells.)
-            files.retarget(paths, folders);
+            changes.borrow_and_update();
+            let wakes = self.clone();
+            let upcoming = tokio::task::spawn_blocking(move || wakes.upcoming()).await;
             let now = fire::now();
-            let due = tokio::task::spawn_blocking(move || next_wake(&roots))
-                .await
-                .ok()
-                .flatten();
-            let delay = pace.delay(due, now, has_watches);
+            let delay = match upcoming {
+                Ok(Ok((due, watches, whole))) => {
+                    said.clear();
+                    all_in = whole;
+                    let next = match *self.inner.taken.borrow() {
+                        Taken::Yes => pace.delay(due, now, watches),
+                        // (Watches wait on, and so do those that wait for the person.)
+                        _ => pace.delay(due, now, false).map(|delay| delay.max(TRIAL.saturating_sub(started.elapsed()))),
+                    };
+                    next.into_iter().chain((!whole).then_some(ROUND)).min()
+                }
+                Ok(Err(error)) => {
+                    let error = error.to_string();
+                    if error != said {
+                        eprintln!("Kuvo could not read the wake-ups: {error}");
+                        said = error;
+                    }
+                    Some(SOON)
+                }
+                Err(_) => Some(SOON),
+            };
             tokio::select! {
                 _ = stopping.changed() => break,
                 _ = changes.changed() => {},
                 _ = files.changed() => {},
                 Ok(()) = resumes.changed() => first = true,
                 () = async { match delay { Some(delay) => timer_fires::sleep(Timer::WakesDue, delay).await, None => std::future::pending().await } } => {
+                    // (On trial they wait, also where some are only tried to be read again.)
+                    if !said.is_empty() || !self.inner.taken.borrow().goes(started.elapsed()) {
+                        continue;
+                    }
+                    if !all_in {
+                        // (What can be read by now goes in this round.)
+                        let wakes = self.clone();
+                        let _ = tokio::task::spawn_blocking(move || wakes.take_carried()).await;
+                    }
                     let now = fire::now();
                     pace.ran(Instant::now(), now);
                     if !self.round(now, &env, &mut watching, &bots, std::mem::take(&mut first)).await {
@@ -149,7 +252,18 @@ impl Wakes {
         }
     }
 
-    /// False where it couldn't look at every folder (`fire::Round::wakes`).
+    /// When the next one is due (s), whether there are watches, and whether all was taken in.
+    fn upcoming(&self) -> Result<(Option<i64>, bool, bool), sqlite::Error> {
+        let taken = *self.inner.taken.borrow();
+        if !matches!(taken, Taken::Yes) {
+            self.inner.taken.send_replace(taken.go_on(&self.places().home)?);
+        }
+        let whole = self.take_carried()?;
+        let places = self.places();
+        Ok((places.next_due()?, places.waiting()?.1 > 0, whole))
+    }
+
+    /// False where something couldn't be read or saved (`fire::Round::wakes`).
     async fn round(
         &self,
         now: i64,
@@ -158,132 +272,38 @@ impl Wakes {
         bots: &crate::bots::Bots,
         first: bool,
     ) -> bool {
-        let roots = self.inner.roots.clone();
-        let wanted = tokio::task::spawn_blocking(move || fire::wanted_by(&roots, now))
-            .await
-            .unwrap_or_default();
-        let Some(engine) = wanted
-            .then(|| self.inner.engine.agents_wake_engine())
-            .flatten()
-        else {
+        let Some(engine) = self.inner.engine.agents_wake_engine() else {
             return true;
         };
-        let engine = Arc::new(engine);
-        let mut roots = self.inner.roots.clone();
-        if folder::names(&roots.bots).iter().any(|id| crate::bots::here::bot_id(id)) {
+        let places = self.places();
+        let mut held = BTreeSet::new();
+        if folder::names(&places.bots).iter().any(|id| crate::bots::here::bot_id(id)) {
             for id in bots.scheduled_deletes(first).await {
-                let session = folder::text(&roots.bots.join(&id).join("session"));
-                if !session.trim().is_empty() {
-                    roots.held.insert(session.trim().to_owned());
-                }
-                roots.held.insert(id);
+                let session = folder::text(&places.bots.join(&id).join("session"));
+                held.extend([session.trim().to_owned(), id]);
             }
         }
-        let whole = fire::Round {
-            roots: &roots,
-            reach: engine.as_ref(),
-            now,
-        }
-        .wakes()
-        .await;
-        self.changed();
-        if watching.as_ref().is_some_and(|task| !task.is_finished()) {
+        let whole = fire::Round { places, turn: &self.inner.turn, reach: &engine, now, held: held.clone() }.wakes().await;
+        if !matches!(*self.inner.taken.borrow(), Taken::Yes) || watching.as_ref().is_some_and(|task| !task.is_finished()) {
             return whole;
         }
         let (wakes, env) = (self.clone(), env.clone());
-        let home = self.inner.roots.run.parent().map(Path::to_owned);
         *watching = Some(tokio::spawn(async move {
-            let fence = home.as_deref().map_or(check::Fence::Off, check::Fence::of);
-            fire::Round {
-                roots: &roots,
-                reach: engine.as_ref(),
-                now,
-            }
-            .watches(&fence, &env)
-            .await;
-            wakes.changed();
+            fire::Round { places: wakes.places(), turn: &wakes.inner.turn, reach: &engine, now, held }.watches(&env).await;
         }));
         whole
     }
 }
 
-/// The files and folders whose change can change when the next round is due.
-struct Watched {
-    paths: Vec<std::path::PathBuf>,
-    /// Each with whether its subfolders are watched too.
-    folders: Vec<(std::path::PathBuf, bool)>,
-    /// Whether any watch is active.
-    has_watches: bool,
-}
-
-fn watched(roots: &Roots) -> Watched {
-    let mut paths = vec![
-        roots.run.join("off"),
-        roots.run.join("paused"),
-        roots.run.join("stopped"),
-    ];
-    // A Windows directory watch keeps a handle to the directory. Holding
-    // one inside a bot's folder prevents moving that bot to Trash. Watch
-    // the two stable roots recursively there, not the removable children.
-    let mut folders = vec![
-        (roots.bots.clone(), cfg!(windows)),
-        (roots.sessions.clone(), cfg!(windows)),
-    ];
-    let mut has_watches = false;
-    for (_, folder) in roots.folders() {
-        if !cfg!(windows) {
-            paths.extend(["session", "paused", "via", ".retry"].map(|name| folder.join(name)));
-            folders.push((folder.join("wakes"), false));
-            folders.push((folder.join("inbox"), true));
-            paths.extend([".taking", ".took"].map(|name| folder.join(name)));
-            folders.push((folder.join("watches"), true));
-        }
-        has_watches |= folder.join("session").exists()
-            && !folder.join("paused").exists()
-            && !folder::names(&folder.join("watches")).is_empty();
-    }
-    Watched { paths, folders, has_watches }
-}
-
-/// The wake-ups and watches that wait on this computer (held ones left out), followed as they change.
-pub struct Scheduled {
-    roots: Roots,
-    files: kuvo_os::watch::FileSet,
-}
-
-impl Scheduled {
-    pub fn new(home: &Path) -> Self {
-        Self { roots: Roots::of(home), files: kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default()) }
-    }
-
-    /// How many there are now. What's asked last is what [`Self::changed`] follows.
-    pub fn count(&mut self) -> usize {
-        let Watched { paths, folders, .. } = watched(&self.roots);
-        self.files.retarget(paths, folders);
-        self.roots
-            .folders()
-            .filter(|(_, folder)| folder.join("session").exists() && !folder.join("paused").exists())
-            .map(|(_, folder)| {
-                let wakes = folder::names(&folder.join("wakes"));
-                wakes.iter().filter(|name| folder::WakeName::parse(name).is_some()).count() + folder::names(&folder.join("watches")).len()
-            })
-            .sum()
-    }
-
-    pub async fn changed(&mut self) {
-        self.files.changed().await;
-    }
-}
-
 /// When the resident's next round is due: at the soonest wake-up's time (one overdue goes at
 /// once, unless it was already due at the last round, when it couldn't go: then a minute after
-/// it, or `SOON` where that round couldn't look at every folder), and while there are watches, a minute after the last round, or after the resident
-/// started (as the TypeScript box's first round was a minute on, unless a wake-up was due).
+/// it, or `SOON` where that round couldn't read or save something), and while there are watches, a
+/// minute after the last round, or after the resident started.
 struct Pace {
     started: Instant,
     /// The last round: when, by the clock here and in seconds since 1970.
     last: Option<(Instant, i64)>,
-    /// When what the last round couldn't look at is tried again.
+    /// When what the last round couldn't settle is tried again.
     soon: Option<Instant>,
 }
 
@@ -301,18 +321,18 @@ impl Pace {
         self.soon = None;
     }
 
-    /// The round that ended `at` couldn't look at every folder.
+    /// The round that ended `at` couldn't read or save something.
     fn held_up(&mut self, at: Instant) {
         self.soon = Some(at + SOON);
     }
 
-    fn delay(&self, due: Option<f64>, now: i64, has_watches: bool) -> Option<Duration> {
+    fn delay(&self, due: Option<i64>, now: i64, has_watches: bool) -> Option<Duration> {
         let since = self.last.map_or(self.started, |last| last.0);
         let retry = ROUND.saturating_sub(since.elapsed());
         let wake = due.map(|due| {
-            if due > now as f64 {
-                Duration::from_secs_f64(due - now as f64)
-            } else if self.last.is_some_and(|last| due <= last.1 as f64) {
+            if due > now {
+                Duration::from_secs((due - now) as u64)
+            } else if self.last.is_some_and(|last| due <= last.1) {
                 self.soon.map_or(retry, |soon| soon.saturating_duration_since(Instant::now()).min(retry))
             } else {
                 Duration::ZERO
@@ -342,117 +362,69 @@ impl Firing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kuvo_store::wakes::{Contents, Place, Watch};
 
     const NOW: i64 = 1_800_000_000;
+
+    /// While the update is on trial, looking again at files that couldn't be read sends nothing early.
+    #[test]
+    fn on_trial_what_is_due_waits() {
+        let home = tempfile::tempdir().unwrap();
+        let tried = Taken::Tried(from_files::take_in(home.path(), NOW).unwrap());
+        assert_eq!([Taken::No.goes(TRIAL), tried.goes(ROUND), tried.goes(TRIAL), Taken::Yes.goes(Duration::ZERO)], [false, false, true, true]);
+    }
+
+    /// What can't be read yet isn't none: not in how many wait, nor for a conversation while its bot
+    /// can't be told.
+    #[test]
+    fn what_cant_be_read_isnt_said_to_be_none() {
+        let home = tempfile::tempdir().unwrap();
+        let _taken = from_files::take_in(home.path(), NOW).unwrap();
+        let (places, mut scheduled) = (Places::of(home.path()), Scheduled::new(home.path()));
+        let unread = |ids: &str| places.database.write(|tables| tables.put_state("unread", ids)).unwrap();
+        assert_eq!((scheduled.count(), places.place_of("ses_a").unwrap()), (Some(0), None));
+        unread(r#"["ses_b"]"#);
+        assert_eq!((scheduled.count(), places.place_of("ses_a").unwrap(), places.place_of("ses_b").is_err()), (None, None, true));
+        unread(r#"["bots/"]"#);
+        assert!(places.place_of("ses_a").is_err());
+        // One that has its own is no bot's.
+        let own = Place { id: "ses_a".into(), session: Some("ses_a".into()), ..Place::default() };
+        places.database.write(|tables| tables.put_place(&own)).unwrap();
+        assert_eq!(places.place_of("ses_a").unwrap(), Some(own));
+        // A bot whose conversation can't be read can be anyone's.
+        unread("[]");
+        std::fs::create_dir_all(places.bots.join("bot_a/session")).unwrap();
+        assert_eq!((places.place_of("ses_a").is_ok(), places.place_of("ses_c").is_err()), (true, true));
+    }
 
     /// Quit Kuvo says what waits here: each wake-up and watch of a bot or conversation that isn't held.
     #[tokio::test]
     async fn scheduled_counts_what_waits_here_and_says_when_it_changes() {
         let home = tempfile::tempdir().unwrap();
-        let folder = |kind: &str, id: &str, session: bool| {
-            let folder = home.path().join(kind).join(id);
-            for inner in ["wakes", "watches/deploy"] {
-                std::fs::create_dir_all(folder.join(inner)).unwrap();
-            }
-            std::fs::write(folder.join("wakes/1800000000-Wk1-1d@0900"), "Go").unwrap();
-            if session {
-                std::fs::write(folder.join("session"), id).unwrap();
-            }
-            folder
-        };
-        let bot = folder("bots", "bot_scout", true);
-        let own = folder("wakes", "ses_own", true);
-        folder("wakes", "ses_gone", false);
+        let places = Places::of(home.path());
         let mut scheduled = Scheduled::new(home.path());
-        assert_eq!(scheduled.count(), 4, "a folder without its conversation waits for nothing");
-        std::fs::write(own.join("paused"), "").unwrap();
-        tokio::time::timeout(Duration::from_secs(20), async {
-            while scheduled.count() != 2 {
-                scheduled.changed().await;
-            }
-            std::fs::remove_file(bot.join("wakes/1800000000-Wk1-1d@0900")).unwrap();
-            while scheduled.count() != 1 {
-                scheduled.changed().await;
-            }
-        })
-        .await
-        .unwrap();
-    }
-
-    /// What a wake-up round costs in its folders, at 192 of them (#5260): listing what to watch,
-    /// binding it (each file and folder looked at), and asking for the same list again.
-    /// `cargo test -p kuvo_work --lib wakes::tests::cost -- --ignored --nocapture`
-    #[tokio::test]
-    #[ignore = "a measurement"]
-    async fn cost_of_a_round_among_192_wake_folders() {
-        let home = tempfile::tempdir().unwrap();
-        let roots = Roots::of(home.path());
-        for n in 0..192 {
-            let folder = roots.sessions.join(format!("ses_{n:026}"));
-            std::fs::create_dir_all(folder.join("wakes")).unwrap();
-            std::fs::create_dir_all(folder.join("watches")).unwrap();
-            std::fs::write(folder.join("session"), format!("ses_{n:026}")).unwrap();
-            std::fs::write(folder.join("wakes/1800000000-a.json"), b"{}").unwrap();
-        }
-        let Watched { paths, folders, .. } = watched(&roots);
-        println!("{} files and {} folders watched", paths.len(), folders.len());
-        let rounds = 50;
-        let started = Instant::now();
-        for _ in 0..rounds {
-            std::hint::black_box(watched(&roots));
-        }
-        let listing = started.elapsed() / rounds;
-        let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::new(
-            Duration::from_millis(500),
-            Duration::from_secs(1),
-            false,
-        ));
-        files.set_targets(paths.clone(), folders.clone());
-        let started = Instant::now();
-        for _ in 0..rounds {
-            files.set_targets(paths.clone(), folders.clone());
-        }
-        let binding = started.elapsed() / rounds;
-        let started = Instant::now();
-        for _ in 0..rounds {
-            assert!(!files.retarget(paths.clone(), folders.clone()));
-        }
-        let same = started.elapsed() / rounds;
-        println!("listing {listing:?}, binding {binding:?}, the same list again {same:?}");
-        println!(
-            "a round woken by a change: before {:?} (listing and two bindings), after {:?} (listing, the same list, one binding)",
-            listing + binding * 2,
-            listing + same + binding
-        );
-    }
-
-    // (On Windows the two stable roots are watched whole, whatever folders they hold.)
-    #[cfg(not(windows))]
-    #[tokio::test]
-    async fn a_new_wake_folder_is_watched_and_an_unchanged_list_is_not_bound_again() {
-        let home = tempfile::tempdir().unwrap();
-        let roots = Roots::of(home.path());
-        let folder = roots.sessions.join("ses_first");
-        std::fs::create_dir_all(folder.join("wakes")).unwrap();
-        std::fs::write(folder.join("session"), "ses_first").unwrap();
-        let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::new(
-            Duration::from_millis(100),
-            Duration::from_secs(1),
-            false,
-        ));
-        let Watched { paths, folders, .. } = watched(&roots);
-        assert!(files.retarget(paths, folders));
-        let Watched { paths, folders, .. } = watched(&roots);
-        assert!(!files.retarget(paths, folders), "the same folders");
-        // Another conversation's wake-ups: its folder is in the list, which is bound again.
-        let later = roots.sessions.join("ses_later");
-        std::fs::create_dir_all(later.join("wakes")).unwrap();
-        std::fs::write(later.join("session"), "ses_later").unwrap();
-        let Watched { paths, folders, .. } = watched(&roots);
-        assert!(folders.contains(&(later.join("wakes"), false)));
-        assert!(files.retarget(paths, folders));
-        let Watched { paths, folders, .. } = watched(&roots);
-        assert!(!files.retarget(paths, folders));
+        assert_eq!(scheduled.count(), None, "the files of the version before aren't read yet");
+        let _taken = from_files::take_in(home.path(), 0).unwrap();
+        let kept = |id: &str, session: Option<&str>| {
+            let wake = changes::new_wake(&jiff::tz::TimeZone::UTC, "Wk1".into(), now() + 600, None, None, "Go").unwrap();
+            let watch = Watch {
+                letters: "Wt1".into(), every: "5m".into(), check: "date".into(), note: "Go".into(), summary: None, next: NOW, reading: Default::default(),
+            };
+            let place = Place { id: id.into(), session: session.map(Into::into), ..Place::default() };
+            places.database.write(|tables| tables.put_all(&Contents { place, wakes: vec![wake], watches: vec![watch], sent: vec![] })).unwrap();
+        };
+        std::fs::create_dir_all(home.path().join("bots/bot_scout")).unwrap();
+        std::fs::write(home.path().join("bots/bot_scout/session"), "ses_scout").unwrap();
+        kept("bot_scout", None);
+        kept("ses_own", Some("ses_own"));
+        kept("bot_gone", None);
+        assert_eq!(scheduled.count(), Some(4), "a bot that's gone waits for nothing");
+        kuvo_store::wakes::hold_archived(home.path(), "ses_own", true).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), scheduled.changed()).await.unwrap();
+        assert_eq!(scheduled.count(), Some(2));
+        places.database.write(|tables| tables.remove_wake("bot_scout", "Wk1")).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), scheduled.changed()).await.unwrap();
+        assert_eq!(scheduled.count(), Some(1));
     }
 
     #[test]
@@ -461,7 +433,7 @@ mod tests {
         let delay = pace.delay(None, NOW, true).expect("watches are checked");
         assert!(delay > Duration::from_secs(55), "checked after {delay:?}");
         // (A wake-up later than that doesn't bring them forward.)
-        let later = pace.delay(Some((NOW + 7_200) as f64), NOW, true).unwrap();
+        let later = pace.delay(Some(NOW + 7_200), NOW, true).unwrap();
         assert!(later > Duration::from_secs(55), "checked after {later:?}");
     }
 
@@ -469,11 +441,11 @@ mod tests {
     fn a_wake_up_overdue_at_start_goes_at_once_with_the_watches() {
         let pace = Pace::new(Instant::now());
         assert_eq!(
-            pace.delay(Some((NOW - 10) as f64), NOW, true),
+            pace.delay(Some(NOW - 10), NOW, true),
             Some(Duration::ZERO)
         );
         assert_eq!(
-            pace.delay(Some((NOW - 10) as f64), NOW, false),
+            pace.delay(Some(NOW - 10), NOW, false),
             Some(Duration::ZERO)
         );
     }
@@ -482,11 +454,11 @@ mod tests {
     fn a_wake_up_is_waited_for_and_nothing_waits_for_nothing() {
         let pace = Pace::new(Instant::now());
         assert_eq!(
-            pace.delay(Some((NOW + 30) as f64), NOW, false),
+            pace.delay(Some(NOW + 30), NOW, false),
             Some(Duration::from_secs(30))
         );
         assert_eq!(
-            pace.delay(Some((NOW + 30) as f64), NOW, true),
+            pace.delay(Some(NOW + 30), NOW, true),
             Some(Duration::from_secs(30))
         );
         assert_eq!(pace.delay(None, NOW, false), None);
@@ -496,21 +468,21 @@ mod tests {
     fn one_that_couldnt_go_tries_a_minute_after_its_round_and_a_new_one_goes_at_once() {
         let mut pace = Pace::new(Instant::now());
         pace.ran(Instant::now(), NOW);
-        let again = pace.delay(Some((NOW - 5) as f64), NOW + 1, false).unwrap();
+        let again = pace.delay(Some(NOW - 5), NOW + 1, false).unwrap();
         assert!(
             again > Duration::from_secs(55),
             "tried again after {again:?}"
         );
         assert_eq!(
-            pace.delay(Some((NOW + 1) as f64), NOW + 1, false),
+            pace.delay(Some(NOW + 1), NOW + 1, false),
             Some(Duration::ZERO)
         );
-        // Where something else had the folders all along, it's tried again within seconds, not at once.
+        // Where something couldn't be read or saved, it's tried again within seconds, not at once.
         pace.held_up(Instant::now());
-        let soon = pace.delay(Some((NOW - 5) as f64), NOW + 3, true).unwrap();
+        let soon = pace.delay(Some(NOW - 5), NOW + 3, true).unwrap();
         assert!(soon <= SOON && soon > SOON - Duration::from_secs(1), "{soon:?}");
         pace.ran(Instant::now(), NOW + 8);
-        assert!(pace.delay(Some((NOW - 5) as f64), NOW + 9, false).unwrap() > SOON);
+        assert!(pace.delay(Some(NOW - 5), NOW + 9, false).unwrap() > SOON);
         pace.ran(Instant::now(), NOW);
         let watches = pace.delay(None, NOW + 1, true).unwrap();
         assert!(

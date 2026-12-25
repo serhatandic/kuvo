@@ -5,7 +5,6 @@ use std::time::Duration;
 use http::{HeaderMap, Method, StatusCode};
 use kuvo_server::{Caller, DispatchRequest, Refusal};
 use percent_encoding::percent_decode_str;
-use serde::Deserialize;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -88,13 +87,6 @@ pub(crate) async fn raw(
     live(engine, &request.caller, cancel, [&session, ""])
 }
 
-#[derive(Deserialize)]
-struct Rule {
-    action: String,
-    resource: String,
-    effect: String,
-}
-
 pub(crate) async fn grant(
     engine: &Engine,
     lease: &Lease,
@@ -135,12 +127,7 @@ pub(crate) async fn allowed(
         .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "It isn’t waiting any more."))?;
     let saved = kuvo_store::settings::value_async(&engine.home, kuvo_os::mac_box::mac_home(&engine.home)).await
         .map_err(|error| Refusal::new(StatusCode::CONFLICT, error.to_string()))?;
-    let Ok(rules) = serde_json::from_value::<Vec<Rule>>(saved["permissions"].clone()) else {
-        return Ok(());
-    };
-    if rules.iter().any(|rule| rule.effect.is_empty()) {
-        return Ok(());
-    }
+    let rules = kuvo_store::session_rules::read(saved["permissions"].as_array().map(Vec::as_slice).unwrap_or_default());
     let action = request["action"].as_str().unwrap_or_default();
     let edits = ["edit", "write", "patch", "apply_patch", "multiedit"];
     let shell = matches!(action, "bash" | "shell");

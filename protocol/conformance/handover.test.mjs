@@ -246,3 +246,129 @@ test("a member forwards an unfamiliar setup value with Chief and notices while t
   assert.deepEqual(link(desk).setupReplica, cached.setupReplica);
   assert.deepEqual(link(desk).shared.setupFuture, cached.shared.setupFuture);
 });
+
+/** Four computers of one setup, none started yet: Studio, its main, stays off. */
+async function usedInTurn(t) {
+  const { computer, relay, leases } = await bench(t);
+  const all = [], names = ["Studio", "Lab", "Spare", "Attic"];
+  let seeded;
+  for (const [n, name] of names.entries()) {
+    all.push(await computer(name));
+    const row = seedPeerSetup(all[n].home, relay.url, n + 1, names.length);
+    seeded ??= row;
+  }
+  const link = box => readJSON(path.join(box.home, "run/link.json"));
+  const { id } = link(all[0]).setup;
+  leases.seed({ id, primary: seeded.main.key, sign: seeded.main.sign },
+    Object.fromEntries(seeded.rows.map(row => [row.key, row.sign])), 1);
+  const [, lab, spare, attic] = all.map((box, n) => ({
+    box, key: seeded.rows[n].key,
+    link: () => link(box),
+    async start() {
+      this.process = box.start();
+      this.ask = box.connect(await this.process.ready());
+    },
+    follows(main, epoch) {
+      const { setup } = link(box);
+      return setup?.primary === main.key && setup.epoch === epoch;
+    },
+    /** The main has been gone for long: this one takes over from what it knows. */
+    async leads(epoch) {
+      leases.advance(400_000);
+      await this.start();
+      await until(() => this.follows(this, epoch), `it never led as ${epoch}`, 120_000, 250);
+    },
+    async writes(value) {
+      const route = "kuvo/settings/instructions";
+      const at = (await this.ask("GET", route)).json.groups[0].rows[0];
+      const change = await this.ask("PATCH", route, { row: at.id, was: at.revision, value });
+      assert.equal(change.status, 200, change.text);
+    },
+    has(value) {
+      return until(() => link(box).shared.setupInstructions?.value.text === value, `“${value}” never came`, 60_000, 250);
+    },
+    async adds(title) {
+      let answer;
+      await until(async () => (answer = await this.ask("POST", "kuvo/work-queue/items", { operation: title.replace(/[^a-z]+/gi, "-"), title }, { "x-kuvo-from": "app" })).status === 200,
+        () => answer.text, 60_000, 500);
+    },
+    async lists(...titles) {
+      let now;
+      await until(async () => {
+        now = (await this.ask("GET", "kuvo/work-queue?owner=all")).json?.items?.map(item => item.title).sort();
+        return JSON.stringify(now) === JSON.stringify(titles.sort());
+      }, () => `it lists ${now}, not ${titles}`, 60_000, 500);
+    },
+  }));
+  return { lab, spare, attic, holder: () => leases.leaseFor(id).holder };
+}
+
+// Three laptops used in turn: each takes over from the last one it heard of, so two lead by the
+// same number. The relay's later turn counts for everyone.
+test("a computer that led alone follows the one that took over by the same number, with what it added, and so does one that followed it", {
+  timeout: 420_000,
+}, async t => {
+  const { lab, spare, attic, holder } = await usedInTurn(t);
+  await lab.leads(2);
+  await spare.start();
+  await until(() => spare.follows(lab, 2), "Spare never followed Lab", 60_000, 250);
+  await lab.writes("From Lab, alone.");
+  await spare.has("From Lab, alone.");
+  await lab.adds("Lab's, alone");
+  await spare.lists("Lab's, alone");
+  await spare.process.stop();
+  await lab.process.stop();
+
+  // Attic was off all along.
+  await attic.leads(2);
+  await attic.writes("From Attic.");
+  await attic.adds("Attic's");
+
+  await lab.start();
+  await until(() => lab.follows(attic, 2), "Lab went on leading by itself", 60_000, 250);
+  assert.equal(lab.link().setup.role, "member");
+  await lab.has("From Attic.");
+  await lab.writes("From Lab, with Attic.");
+  await attic.has("From Lab, with Attic.");
+  // What Lab added while it led is on both.
+  for (const each of [attic, lab]) await each.lists("Lab's, alone", "Attic's");
+  await lab.adds("Lab's, with Attic");
+  for (const each of [attic, lab]) await each.lists("Lab's, alone", "Attic's", "Lab's, with Attic");
+  await lab.process.stop();
+  await lab.start();
+  assert.ok(lab.follows(attic, 2), "it's kept over a restart");
+
+  await spare.start();
+  await until(() => spare.follows(attic, 2), "Spare went on following Lab", 60_000, 250);
+  await spare.has("From Lab, with Attic.");
+  await spare.lists("Lab's, alone", "Attic's", "Lab's, with Attic");
+  assert.ok(attic.follows(attic, 2) && holder() === attic.key);
+});
+
+// One more turn, and the last to lead has the lower number: it leads on above the ones it missed.
+test("the last to take over is followed by one that led by a higher number, and by one that led before it", {
+  timeout: 420_000,
+}, async t => {
+  const { lab, spare, attic, holder } = await usedInTurn(t);
+  await lab.leads(2);
+  await spare.start();
+  await until(() => spare.follows(lab, 2), "Spare never followed Lab", 60_000, 250);
+  await spare.process.stop();
+  await lab.process.stop();
+  await spare.leads(3);
+  await spare.adds("Spare's, alone");
+  await spare.process.stop();
+
+  await attic.leads(2);
+  await attic.adds("Attic's");
+  await spare.start();
+  await until(() => attic.follows(attic, 4) && spare.follows(attic, 4), "Spare went on leading by itself", 60_000, 250);
+  await spare.writes("From Spare, with Attic.");
+  await attic.has("From Spare, with Attic.");
+  for (const each of [attic, spare]) await each.lists("Spare's, alone", "Attic's");
+
+  await lab.start();
+  await until(() => lab.follows(attic, 4), "Lab went on leading by itself", 60_000, 250);
+  await lab.lists("Spare's, alone", "Attic's");
+  assert.ok(attic.follows(attic, 4) && holder() === attic.key);
+});
