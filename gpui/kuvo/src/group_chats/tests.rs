@@ -395,6 +395,40 @@ fn a_chat_says_who_it_waits_for_and_why(cx: &mut TestAppContext) {
     assert_eq!(words(cx), "Waiting for Neon since 12:58 · no reply yet");
 }
 
+/// A member that stands still for you is asked for right there, and answered in its own conversation.
+#[gpui::test]
+fn what_the_member_at_work_asks_you_is_answered_in_the_chat(cx: &mut TestAppContext) {
+    let host = Host::new();
+    let line = |look: &str, words: &str| json!({"phase":"did","mark":"other","title":words,"order":1,"line":{"step":"group","object":words,"running":false,"look":look,"nods":0}});
+    {
+        let mut state = host.state.lock().unwrap();
+        let d = &mut state.detail;
+        d["summary"]["state"] = "discussing".into();
+        d["summary"]["waitsForYou"] = 0.into();
+        d["status"] = "Neon is answering…".into();
+        d["members"].as_array_mut().unwrap().push(fixture()["members"][1].clone());
+        d["speaker"] = json!({"session":"ses_neon"});
+        d["line"] = line("work", "Reading files");
+        d["page"] = page(&[("question", mira(), "Which titles?")]);
+    }
+    let mut ask = crate::stand_in::redis_permission();
+    ask["session"] = "ses_neon".into();
+    host.base.add_agent_session("ses_neon");
+    host.base.set_asks("ses_neon", vec![ask]);
+    let (workspace, cx) = open(cx, host.clone(), Appearance::Light);
+    click(cx, "group-group_chat_search");
+    const CARD: &str = "group-chat-ask-ses_neon-ask-card";
+    assert!(cx.debug_bounds(CARD).is_none(), "nothing is followed while it works");
+    host.state.lock().unwrap().detail["line"] = line("you", "Needs your answer");
+    reread(&workspace, cx);
+    let card = cx.debug_bounds(CARD).expect("its ask");
+    assert!(card.bottom() <= cx.debug_bounds("composer-card").unwrap().top());
+    assert!(cx.debug_bounds("group-chat-go-on").is_none());
+    host.state.lock().unwrap().detail["line"] = line("work", "Running a command");
+    reread(&workspace, cx);
+    assert!(cx.debug_bounds(CARD).is_none());
+}
+
 /// The leader is missing: another bot can lead, and which one is yours to say.
 #[gpui::test]
 fn you_choose_who_leads_when_the_leader_is_missing(cx: &mut TestAppContext) {
@@ -486,6 +520,35 @@ fn its_line_in_a_members_own_chat_opens_it_even_on_a_narrow_screen(cx: &mut Test
     cx.run_until_parked();
     assert!(cx.debug_bounds("group-chat-choice-0").is_none());
     assert!(host.writes("kuvo/group_chats/group_chat_search/send").is_empty());
+}
+
+/// One made for the chat is in no list of sessions, so its face, its name and its row among the
+/// members each open its own conversation.
+#[gpui::test]
+fn a_members_own_conversation_opens_from_the_chat(cx: &mut TestAppContext) {
+    let host = Host::new();
+    {
+        let detail = &mut host.state.lock().unwrap().detail;
+        let mut neon = fixture()["members"][1].clone();
+        neon["person"]["member"] = json!({"session":"ses_dark"});
+        neon["person"]["name"] = "Neon".into();
+        neon["person"].as_object_mut().unwrap().remove("conversation");
+        detail["members"] = json!([detail["members"][0], neon]);
+        detail["page"] = page(&[("speech", json!({"session":"ses_dark"}), "Titles first.")]);
+    }
+    let (workspace, cx) = open(cx, host.clone(), Appearance::Light);
+    let at = |cx: &mut VisualTestContext| workspace.read_with(cx, |w, _| (w.area(), w.opened().map(str::to_owned)));
+    for steps in [&["face-group-chat-message-1"][..], &["name-group-chat-message-1"], &["group-chat-roster", "group-chat-choice-1"], &["group-chat-roster", "key:down enter"]] {
+        click(cx, "group-group_chat_search");
+        assert_eq!(at(cx).0, Area::Bots);
+        for step in steps {
+            match step.strip_prefix("key:") {
+                Some(keys) => { cx.simulate_keystrokes(keys); cx.run_until_parked(); }
+                None => click(cx, step),
+            }
+        }
+        assert_eq!(at(cx), (Area::Sessions, Some("ses_dark".into())), "{steps:?}");
+    }
 }
 
 #[gpui::test]

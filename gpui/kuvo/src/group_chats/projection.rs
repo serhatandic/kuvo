@@ -193,6 +193,12 @@ impl Projection {
         Some(crate::entries::said_line(activity, None)).filter(|(_, look, _)| *look != Look::Start)
     }
 
+    /// Whoever works for the chat, while its line says it needs your answer.
+    pub(super) fn stands_still<'a>(&self, d: &'a GroupChatDetail) -> Option<&'a Person> {
+        self.said(d).filter(|(_, look, _)| *look == Look::You)?;
+        person(d, d.speaker.as_ref()?)
+    }
+
     /// Who the chat waits for, unless their turn has just begun or says what it does.
     pub(super) fn waits<'a>(&self, d: &'a GroupChatDetail) -> Option<&'a Waiting> {
         d.waiting.as_ref().filter(|waiting| d.wait.is_none() && !waiting.why_words.is_empty() && self.said(d).is_none())

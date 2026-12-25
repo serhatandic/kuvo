@@ -1105,7 +1105,8 @@ pub async fn run(
     }
     if let Some(open) = group_chats {
         let service = open(home, &peers, &work, &work_queue, engine.clone()).await;
-        kuvo_work::group_chats::routes::register_resident(&mut routes, service, peers.reader().view().roster.local().id, Some(Arc::new(engine.clone())));
+        let lines = kuvo_work::group_chats::routes::Everywhere { engine: engine.clone(), peers: peers.reader() };
+        kuvo_work::group_chats::routes::register_resident(&mut routes, service, peers.reader().view().roster.local().id, Some(Arc::new(lines)));
     }
     let groups = if let Some(source) = engine.agent_source() {
         let voices = Arc::new(kuvo_work::groups::voice::Voices::new(

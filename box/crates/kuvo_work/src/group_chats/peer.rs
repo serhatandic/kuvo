@@ -91,7 +91,7 @@ fn journal(
         peer: peer.to_owned(),
         direction,
         digest: digest(&mail)?,
-        unsent: direction == Direction::Outgoing && matches!(mail.body, MailKind::StartTask { .. }),
+        unsent: direction == Direction::Outgoing && matches!(mail.body, MailKind::StartTask { .. } | MailKind::Start { .. }),
         mail,
         acknowledged,
     })
@@ -409,6 +409,28 @@ impl GroupChats {
         Some(first)
     }
 
+    /// `mail`, as it leaves. A new session's start carries what its leader may do at that moment:
+    /// it can have waited for its computer for days. Once it left, it stays as it was sent.
+    async fn with_lead(&self, key: &Key, mail: &GroupChatMail) -> Reply<GroupChatMail> {
+        let MailKind::Start { invitation, fresh, .. } = &mail.body else { return Ok(mail.clone()) };
+        let kept = self.0.network.book.lock().unwrap().sent.get(key).cloned().ok_or(GroupChatError::Missing)?;
+        if !kept.unsent {
+            return Ok(kept.mail);
+        }
+        let lead = match &self.0.native {
+            Some(native) => native.work.group_chat_start_lead(invitation).await?,
+            None => None,
+        };
+        let body = MailKind::Start { invitation: invitation.clone(), fresh: fresh.clone(), lead };
+        let left = journal(&key.0, GroupChatMail { body, ..mail.clone() }, Direction::Outgoing, false)?;
+        let left = PeerJournal { unsent: false, ..left };
+        let mut b = self.0.network.book.lock().unwrap();
+        let sent = b.sent.get_mut(key).filter(|j| j.unsent).ok_or(GroupChatError::Conflict)?;
+        self.0.store.save_journal(&left)?;
+        *sent = left;
+        Ok(sent.mail.clone())
+    }
+
     /// The start that left didn't get anywhere, and none did before it.
     fn stayed(&self, key: &Key) {
         let mut b = self.0.network.book.lock().unwrap();
@@ -543,7 +565,7 @@ impl GroupChats {
                     && matches!(computer, Err(GroupChatError::Missing))
                 {
                     // It left, so it never says how that turn went.
-                    let settled = Command::Settled { key: grant.key.clone(), outcome: Settlement::Unavailable };
+                    let settled = Command::Settled { key: grant.key.clone(), outcome: Settlement::Unavailable, unposted: None };
                     if group_chats.submit(grant.key.group_chat.clone(), settled).await.is_ok() {
                         let _ = group_chats.mark_sent(&key);
                         break;
@@ -612,7 +634,9 @@ impl GroupChats {
                         MailKind::Result { member, .. } => group_chats.require_owner(member, &peer),
                         _ => Ok(()),
                     };
-                    if allowed.is_ok() {
+                    if allowed.is_ok()
+                        && let Ok(mail) = group_chats.with_lead(&key, &mail).await
+                    {
                         let _ = group_chats.send(&peer, &mail).await;
                     }
                     next = Some(tokio::time::Instant::now() + delay);
@@ -772,15 +796,20 @@ impl GroupChats {
                 group_chats.0.network.book.lock().unwrap().following.remove(&id);
                 return;
             };
+            // (That it can't be read any more changes nothing about how the turn ended.)
+            let unposted = match outcome {
+                Settlement::NoReply | Settlement::Failed => voice.unposted(key.clone()).await.ok().flatten(),
+                _ => None,
+            };
             if key.group_chat.host == group_chats.here() {
                 let _ = group_chats
-                    .submit(key.group_chat.clone(), Command::Settled { key, outcome })
+                    .submit(key.group_chat.clone(), Command::Settled { key, outcome, unposted })
                     .await;
             } else {
                 let _ = group_chats.enqueue(
                     key.group_chat.host.clone(),
                     id.clone(),
-                    MailKind::Settle { key, outcome },
+                    MailKind::Settle { key, outcome, unposted },
                 );
             }
             group_chats.0.network.book.lock().unwrap().following.remove(&id);
@@ -1116,6 +1145,7 @@ impl GroupChats {
                         Command::Settled {
                             key: grant.key.clone(),
                             outcome: Settlement::Unavailable,
+                            unposted: None,
                         },
                     )
                     .await?;
@@ -1176,13 +1206,13 @@ impl GroupChats {
                 if invitation.group_chat.host == sender
                     && invitation.computer == self.here() =>
             {
-                let fresh = if let Start { fresh, .. } = &mail.body {
-                    Some(fresh.clone())
+                let (fresh, lead) = if let Start { fresh, lead, .. } = &mail.body {
+                    (Some(fresh.clone()), lead.clone())
                 } else {
                     self.require_owner(&invitation.member, &self.here())?;
-                    None
+                    (None, None)
                 };
-                let receipt = self.0.voice.admit(invitation.clone(), fresh).await?;
+                let receipt = self.0.voice.admit(invitation.clone(), fresh, lead).await?;
                 if receipt.status == Admission::Joined {
                     self.0
                         .voice
@@ -1228,12 +1258,13 @@ impl GroupChats {
                 Ok(ack)
             }
             // (The turn was given to that computer, even if the member has moved since.)
-            Settle { key, outcome } if key.computer == sender && key.group_chat.host == self.here() => {
+            Settle { key, outcome, unposted } if key.computer == sender && key.group_chat.host == self.here() => {
                 self.submit(
                     key.group_chat.clone(),
                     Command::Settled {
                         key: key.clone(),
                         outcome: *outcome,
+                        unposted: unposted.clone(),
                     },
                 )
                 .await?;

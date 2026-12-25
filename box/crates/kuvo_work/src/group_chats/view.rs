@@ -67,6 +67,19 @@ pub fn owner(reader: &Reader, member: &MemberId) -> Reply<String> {
     }
 }
 
+/// The bot as the computer it's on tells of it. None: it's on this one.
+pub fn bot_elsewhere(reader: &Reader, bot: &str) -> Reply<Option<kuvo_peers::directory::AnnouncedAgent>> {
+    let there = owner(reader, &MemberId::Bot(bot.to_owned()))?;
+    let v = reader.view();
+    if there == v.roster.local().id {
+        return Ok(None);
+    }
+    let key = v.roster.members.iter().map(|m| m.key).find(|key| encode(key) == there);
+    let found = v.group_chat_candidates(key.as_ref()).into_iter()
+        .find(|a| a.kind == AgentKind::Bot && a.id.as_deref() == Some(bot));
+    found.map(Some).ok_or_else(|| GroupChatError::Unavailable("Checking where this conversation is…".into()))
+}
+
 pub fn computers(reader: &Reader) -> Vec<Computer> {
     let v = reader.view();
     let here = v.roster.local();
@@ -121,15 +134,25 @@ fn session_provider(view: &View, peer: Option<&ComputerKey>, session: &str) -> O
 /// finishes sending its session list after the chat first appears.
 pub(super) fn session_faces(summary: &mut GroupChatSummary, reader: &Reader) {
     let view = reader.view();
-    let providers: std::collections::BTreeMap<_, _> = summary.other_members.iter().flatten()
-        .filter_map(|member| {
-            let Pick::Session(s) = member else { return None };
-            let owner = view.owner_of(RecordScope::Session, &s.session, reader.now())?;
-            let peer = if owner.local { None } else { Some(owner.key.as_ref()?) };
-            Some((s.session.clone(), session_provider(&view, peer, &s.session)?))
-        })
-        .collect();
+    let mut providers = std::collections::BTreeMap::new();
+    let mut asking = 0;
+    for member in summary.other_members.iter().flatten() {
+        let Pick::Session(s) = member else { continue };
+        let Some(owner) = view.owner_of(RecordScope::Session, &s.session, reader.now()) else { continue };
+        let peer = if owner.local { None } else { owner.key.as_ref() };
+        if !owner.local && peer.is_none() {
+            continue;
+        }
+        if let Some(provider) = session_provider(&view, peer, &s.session) {
+            providers.insert(s.session.clone(), provider);
+        }
+        asking += u64::from(view.asks_in_group_chat(peer, &s.session));
+    }
     summary.session_providers = (!providers.is_empty()).then_some(providers);
+    if asking > 0 {
+        let own = summary.waits_for_you.as_ref().and_then(|own| own.as_u64()).unwrap_or(0);
+        summary.waits_for_you = Some((own + asking).into());
+    }
 }
 
 pub(super) fn detail_faces(detail: &mut GroupChatDetail, reader: &Reader) {

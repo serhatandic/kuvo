@@ -600,7 +600,6 @@ impl Work {
         caller: Option<&Caller>,
         args: &Map<String, Value>,
         operation: Option<&super::receipts::Operation>,
-        source: &mut Option<crate::group_chats::WorkSource>,
     ) -> Result<Said, String> {
         let text = |field: &str| {
             args.get(field)
@@ -637,12 +636,6 @@ impl Work {
             Ok(found) => found,
             Err(said) => return Ok(said),
         };
-        if let Some(caller) = caller {
-            match self.action_source(caller, words, Some(&target.session), None, false).await {
-                Ok(verified) => *source = verified,
-                Err(reason) => return Ok(refused(reason.to_string())),
-            }
-        }
         // Its starter hears of it once it's done, and only that way.
         if let Some(caller) = caller
             && reports_to(&caller.data) == Some(target.session.as_str())

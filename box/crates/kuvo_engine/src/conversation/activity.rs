@@ -206,14 +206,18 @@ impl Turns {
     /// Those with a question or an approval the turn stands still for.
     fn asks(&mut self, asks: &[crate::AgentWaiting], now: Instant) {
         for (id, turn) in &mut self.0 {
-            let asks = asks.iter().any(|ask| ask.session == *id && ask.ask != AgentAsk::PostedQuestion);
-            turn.evidence.asks(asks, now);
+            turn.evidence.asks(stands_still(asks, id), now);
         }
     }
 
     fn next(&self, now: Instant) -> Option<Instant> {
         self.0.values().filter_map(|turn| turn.next(now)).min()
     }
+}
+
+/// Whether `session`'s turn stands still for a question or an approval.
+fn stands_still(asks: &[crate::AgentWaiting], session: &str) -> bool {
+    asks.iter().any(|ask| ask.session == session && ask.ask != AgentAsk::PostedQuestion)
 }
 
 /// The line of every running turn here, and its changes as they're told.
@@ -245,17 +249,41 @@ impl Activities {
         if id.as_ref() != prompt {
             return GroupActivity::Busy;
         }
-        let (verb, object) = said.line.group;
+        said.public()
+    }
+}
+
+impl Said {
+    /// As a group reads it: the kind of work alone.
+    fn public(&self) -> GroupActivity {
+        let (verb, object) = self.line.group;
         let mut line = Line {
-            step: "group".into(), verb: verb.into(), object: object.into(), ..said.line.clone()
+            step: "group".into(), verb: verb.into(), object: object.into(), ..self.line.clone()
         };
         if let Some(time) = &mut line.timed {
             time.from = pace::LONG;
         }
-        let public = Said { prompt: None, line, steps: None, agent: None, order: said.order };
+        let public = Said { prompt: None, line, steps: None, agent: None, order: self.order };
         GroupActivity::Answers(public.json(Instant::now()))
     }
+}
 
+impl GroupActivity {
+    /// What's known of a turn without its steps: that it stands still for the person's answer, or
+    /// only that it goes on.
+    pub fn known(asks: bool) -> Self {
+        let now = Instant::now();
+        let mut evidence = Evidence::new(false, now);
+        evidence.asks(asks, now);
+        let mut line = Pace::default().line(&evidence, now);
+        if !asks {
+            line = Line { group: ("Working", ""), look: pace::Look::Work, timed: None, ..line };
+        }
+        Said { prompt: None, line, steps: None, agent: None, order: 0 }.public()
+    }
+}
+
+impl Activities {
     fn tell(&self, turns: &mut Turns, streamed: impl Fn(&str) -> Option<Duration>, now: Instant) {
         let mut kept = self.now.lock().unwrap_or_else(PoisonError::into_inner);
         kept.retain(|id, _| {
@@ -376,6 +404,24 @@ impl crate::Engine {
     /// Read the prompt id and its activity together. No transcript lookup can race this turn.
     pub fn group_activity(&self, session: &str, prompt: &str) -> GroupActivity {
         self.activities.group(session, prompt)
+    }
+
+    /// As `group_activity`, and where its events don't say (they were missed, or came before this
+    /// started) from what the conversation itself says: whether that turn runs, and asks.
+    pub async fn group_doing(&self, session: &str, prompt: &str) -> GroupActivity {
+        let said = self.group_activity(session, prompt);
+        let Some(source) = self.agent_source().filter(|_| said == GroupActivity::Unknown) else { return said };
+        if !source.running_changes().is_some_and(|running| running.borrow().contains(session)) {
+            return said;
+        }
+        let Ok(rows) = source.recent(session, 64).await else { return said };
+        // (Newest first: what came since the turn before.)
+        let Some(asked) = rows.iter().position(|row| row["id"] == prompt) else { return said };
+        if rows[..asked].iter().any(|row| row["type"] == "idle") {
+            return GroupActivity::Busy;
+        }
+        let asks = source.waiting().is_some_and(|asks| stands_still(&asks.borrow(), session));
+        GroupActivity::known(asks)
     }
 
     /// What `session`'s running turn is doing, as its line says it now (`activity`).

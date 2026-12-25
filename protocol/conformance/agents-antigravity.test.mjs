@@ -409,10 +409,12 @@ describe("Antigravity and Kuvo's tools", () => {
     const sessions = [["ses_agyToolsOne", "Agy One"], ["ses_agyToolsTwo", "Agy Two"]];
     await withAgy({}, async (acp) => {
       // (agy calls a tool by its name, `mcp_kuvo_…`, or through its `call_mcp_tool`.)
+      // Both run in one agy, which renames the second one's `kuvo` (as agy 1.6.2 does).
+      const server = (session) => session === "ses_agyToolsTwo" ? "kuvo_e012729c" : "kuvo";
       const kuvo = (session, call, name, args, summary, wrapped = false) => [
         { update: { sessionUpdate: "tool_call", toolCallId: `${session}-${call}`, status: "in_progress", ...(wrapped
-          ? { name: "call_mcp_tool", kind: "execute", title: `MCP Tool ${name}`, rawInput: { Arguments: args, ServerName: "kuvo", ToolName: name } }
-          : { name: `mcp_kuvo_${name}`, kind: "other", title: `Run mcp_kuvo_${name}`, rawInput: { ...args, toolSummary: summary } }) } },
+          ? { name: "call_mcp_tool", kind: "execute", title: `MCP Tool ${name}`, rawInput: { Arguments: args, ServerName: server(session), ToolName: name } }
+          : { name: `mcp_${server(session)}_${name}`, kind: "other", title: `Run mcp_${server(session)}_${name}`, rawInput: { ...args, toolSummary: summary } }) } },
         { mcp: { name, arguments: args } },
         { update: { sessionUpdate: "tool_call_update", toolCallId: `${session}-${call}`, status: "completed", content: [{ type: "content", content: { type: "text", text: "(said)" } }] } },
       ];
@@ -431,6 +433,7 @@ describe("Antigravity and Kuvo's tools", () => {
       await until(() => answers().length >= 2, () => ["Neither added its item.", JSON.stringify(answers()), acp.log()].join("\n"), 30000);
       acp.go("both-going");
       for (const [id] of sessions) await acp.idles(id);
+      assert.equal(new Set(acp.heard().filter((line) => line.message?.method === "session/new").map((line) => line.pid)).size, 1, "both in one agy");
       const natives = Object.fromEntries(sessions.map(([id]) => [id, acp.sent("session/prompt").find((message) => message.params.prompt.some((part) => part.text?.includes(`go ${id}`))).params.sessionId]));
       const said = (id) => Object.fromEntries(answers().filter((line) => line.mcp.session === natives[id]).map((line) => [line.mcp.name, line.mcp]));
       const numbers = {};

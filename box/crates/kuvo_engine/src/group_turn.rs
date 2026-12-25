@@ -4,7 +4,6 @@
 //! is the group's; what the bot asks in its other work never is.
 
 use serde_json::Value;
-use kuvo_protocol::group_chats::WorkSource;
 
 use crate::Engine;
 
@@ -125,24 +124,6 @@ pub trait GroupAnswers: Send + Sync {
     fn answered(&self, answer: GroupAnswer);
 }
 
-// A group discussion can propose a split. Only a dispatched task can
-// delegate. An information-only letter is no discussion: it holds nothing back.
-fn discusses(row: &Value) -> bool {
-    let marks = &row["metadata"]["kuvo"];
-    row["type"] == "user" && (marks["groupChatGrant"].is_object() || marks["groupResult"].is_object()
-        || (group_of_row(row).is_some() && marks["groupWork"] != true))
-}
-
-/// A decision for one start or letter. Only a separately verified assignment
-/// or standing job can supply missing evidence. Never cache a turn verdict.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Delegation {
-    Ordinary,
-    Verified(WorkSource),
-    NeedsSource,
-    Refused,
-}
-
 fn from_user(row: &Value) -> bool {
     row["delivery"] != "queue" && by_user(row)
 }
@@ -257,71 +238,12 @@ impl Engine {
         }
     }
 
-    /// Look for a matching start on this or another computer. Limit the
-    /// receipt search to two pages. Older starts need independent evidence.
-    async fn own_assignment(&self, session: &str, target: &str, task: &str) -> Option<WorkSource> {
-        for row in self.agent_source()?.recent(session, 2 * READ).await.ok()? {
-            let Some(starts) = row["metadata"]["kuvo"]["startedSessions"].as_object() else { continue };
-            for step in row["content"].as_array().into_iter().flatten() {
-                let Some(start) = step["id"].as_str().and_then(|id| starts.get(id)) else { continue };
-                if start["session"] == target && step["type"] == "tool"
-                    && step["name"].as_str().is_some_and(|name| kuvo_store::own_tools::calls(name, "start_session"))
-                    && step["state"]["input"]["task"].as_str().map(str::trim) == Some(task)
-                {
-                    return Some(WorkSource::SessionLineage(target.to_owned()));
-                }
-            }
-        }
-        None
-    }
-
-    /// Whether `session` may start or write `words` now. Only a group discussion holds work back:
-    /// there the whole requested action must match its source. A substring, quoted claim or
-    /// earlier approval of another task is insufficient.
-    ///
-    /// A proposal must still be independently supported when dispatch runs,
-    /// even when the leader is now idle or on an entirely different turn.
-    pub async fn check_work(&self, session: &str, words: &str, target: Option<&str>, proposal: bool) -> Delegation {
-        let Some(prompts) = self.turn_prompts(session).await else { return Delegation::Refused };
-        let discussion = prompts.iter().any(discusses);
-        if prompts.iter().any(|row| group_of_row(row).is_some()) {
-            return if discussion || proposal { Delegation::Refused } else { Delegation::Ordinary };
-        }
-        // News from our own sessions and information-only letters neither
-        // hold work back nor count as a source for it.
-        if !proposal && !discussion {
-            return Delegation::Ordinary;
-        }
-        let words = words.trim();
-        if words.is_empty() {
-            return Delegation::NeedsSource;
-        }
-        for row in &prompts {
-            let Some(id) = row["id"].as_str() else { continue };
-            let marks = &row["metadata"]["kuvo"];
-            if from_user(row) && row["text"].as_str().map(str::trim) == Some(words) {
-                return Delegation::Verified(WorkSource::UserMessage(id.to_owned()));
-            }
-            if marks["informationOnly"] == false && marks["parts"]["mail"]["session"].is_string()
-                && marks["parts"]["words"].as_str().map(str::trim) == Some(words)
-            {
-                return Delegation::Verified(WorkSource::Delegation(id.to_owned()));
-            }
-        }
-        if let Some(target) = target
-            && let Some(source) = self.own_assignment(session, target, words).await
-        {
-            return Delegation::Verified(source);
-        }
-        Delegation::NeedsSource
-    }
-
     /// Whether this turn may change the bot's job, which only the user can: they wrote something in
-    /// it, whether that began it or arrived during it, or answered a card. Never in a group
-    /// discussion, or when the turn can't be read.
+    /// it, whether that began it or arrived during it, or answered a card. What a group chat's
+    /// members say is never that. No when the turn can't be read.
     pub async fn can_change_job(&self, session: &str) -> bool {
         self.turn_prompts(session).await.is_some_and(|prompts| {
-            !prompts.iter().any(discusses) && prompts.iter().any(|row| from_user(row) || users_answer(row))
+            prompts.iter().any(|row| from_user(row) || users_answer(row))
         })
     }
 
@@ -413,29 +335,6 @@ pub(crate) async fn read_from(source: &dyn crate::AgentSessionSource, session: &
 mod tests {
     use super::of_turn;
     use serde_json::json;
-
-    #[test]
-    fn only_a_group_discussion_holds_work_back() {
-        let discussion = json!({"type":"user","metadata":{"kuvo":{"news":[{"group":"grp_team"}]}}});
-        assert!(super::discusses(&discussion));
-        let work = json!({"type":"user","metadata":{"kuvo":{"groupCard":"grp_team","groupWork":true}}});
-        assert!(!super::discusses(&work));
-        let to = json!({"metadata":{"kuvo":{"startedBy":"ses_parent"}}});
-        for waiting in [false, true] {
-            for (id, chief, listed, information) in [
-                ("ses_parent", false, false, false),
-                ("ses_lead", false, true, false),
-                ("ses_chief", true, false, false),
-                ("ses_other", false, false, true),
-            ] {
-                let letter = crate::LetterText::from_agent("Lead", id, "Approved work source", &to, chief, Some(listed), waiting);
-                let row = json!({"type":"user","metadata":letter.metadata});
-                assert_eq!(row["metadata"]["kuvo"]["parts"]["mail"]["session"], id);
-                assert_eq!(row["metadata"]["kuvo"]["informationOnly"], information);
-                assert!(!super::discusses(&row));
-            }
-        }
-    }
 
     #[test]
     fn what_the_user_wrote_is_unread_until_its_turn_ends() {

@@ -175,6 +175,22 @@ pub struct Assignment {
     pub task: String,
     #[serde(default)]
     pub depends_on: Vec<MemberId>,
+    /// In a finish only: Kuvo checks it, and a result never keeps it. Only to a computer that
+    /// reads it (`FROM_FEATURE`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<PartFrom>,
+}
+
+/// What a part comes from, as the leader says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PartFrom {
+    /// What the person asked for.
+    Request,
+    /// The member's own job. A session has none: the leader's.
+    Job,
+    /// The open Work Queue item with that number.
+    Item(u64),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
