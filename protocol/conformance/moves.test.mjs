@@ -1424,7 +1424,8 @@ test("a switched move keeps the original until its backup can be written", {
         return true;
       }
     }
-    return Boolean(mail.agents?.list?.some(agent => agent.session === session));
+    // (Whole, or only what changed.)
+    return JSON.stringify([mail.agents, mail.agentsDelta]).includes(session);
   });
   t.after(stop);
   t.after(relay.intercept(from, to, packet => {
