@@ -1,34 +1,49 @@
-//! The conversation's line of waiting messages, kept in `agent.json`.
+//! The conversation's line of waiting messages, and what goes with it.
 
-use super::{SessionStore, read_agent, read_header, slots};
+pub(super) mod kept;
+
+use super::{SessionStore, read_header};
 use crate::inbox::{Delivery, Input, Left, Start, StartState};
 use kuvo_store::files;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::{
-    collections::BTreeSet,
-    io::{self, ErrorKind},
-};
+use std::io::{self, ErrorKind};
 
-/// The saved line and what goes with it, read and written together.
+/// The line and what goes with it, read and written together. Its JSON is how `agent.json` keeps
+/// it for a Kuvo without the database, and in what a move carries.
+#[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
 pub struct Line {
+    #[serde(rename = "inbox")]
     pub inputs: Vec<Input>,
     /// What the box holds (a Stop held it): it stays in line until it's steered or let go.
+    #[serde(rename = "inboxHeld", skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<String>,
     /// The box hands what's queued over in its own order (it keeps a message or an
     /// ordering of its own): after a turn only what's steered starts by itself.
+    #[serde(rename = "inboxInTurn", skip_serializing_if = "std::ops::Not::not")]
     pub in_turn: bool,
-    /// Handoff tokens whose late POST must not arrive (`cancelledPromptHandoffs`).
+    /// Handoff tokens whose late POST must not arrive.
+    #[serde(rename = "cancelledPromptHandoffs", skip_serializing_if = "Map::is_empty")]
     pub cancelled_handoffs: Map<String, Value>,
-    seen: Vec<(String, String)>,
-    /// Stable native completions admitted by this line, even if already selected or canceled.
-    completion_admissions: BTreeSet<String>,
-    /// What a subagent's turns took and never read (`unreadInputs`): in its conversation, and
-    /// given again to its next turn, which nothing else tells what came before.
+    /// What a subagent's turns took and never read: in its conversation, and given again to its
+    /// next turn, which nothing else tells what came before.
+    #[serde(rename = "unreadInputs", skip_serializing_if = "Vec::is_empty")]
     unread: Vec<Input>,
-    /// The message the turn under way starts with, out of the line, until its agent has it
-    /// (`starting`). A restart in between puts it back.
+    /// The message the turn under way starts with, out of the line, until its agent has it. A
+    /// restart in between puts it back.
+    #[serde(skip_serializing_if = "Option::is_none")]
     starting: Option<Input>,
+    /// Completions the line had before the database, or admitted in this change. (Each has its row
+    /// there, and its place in the file only where that's still kept.)
+    #[serde(rename = "nativeCompletionAdmissions", skip_serializing)]
+    completions: Vec<String>,
+    /// Those that left it for the conversation, in this change.
+    #[serde(skip)]
+    sent: Vec<String>,
+    #[serde(skip)]
+    seen: Vec<(String, String)>,
+    #[serde(skip)]
     child: bool,
 }
 
@@ -48,7 +63,7 @@ impl Line {
 
     /// The turn `turn` starts with was stopped: no restart begins it again.
     pub(crate) fn stop_start(&mut self, turn: &str) -> bool {
-        let starting = self.starting.take_if(|starting| starting.id == turn).is_some();
+        let starting = self.settle_start(turn);
         let waiting = self.find_mut(turn).is_some_and(|input| {
             input.held &= input.starts.is_none();
             input.starts.take().is_some()
@@ -56,9 +71,30 @@ impl Line {
         starting || waiting
     }
 
+    /// What became of the message `turn` starts with is known: its conversation has it.
+    fn settle_start(&mut self, turn: &str) -> bool {
+        let settled = self.starting.take_if(|starting| starting.id == turn);
+        self.sent.extend(settled.as_ref().map(|input| input.id.clone()));
+        settled.is_some()
+    }
+
+    /// The message a turn was starting with is at the line's front again: to begin again where its
+    /// agent never had it, else with its handoff to be settled.
+    fn take_start_back(&mut self) {
+        if let Some(mut input) = self.starting.take()
+            && self.find(&input.id).is_none()
+        {
+            input.keep_for_next();
+            let handed = input.starts.as_ref().is_some_and(|start| !start.handed.is_empty());
+            input.start_state = handed.then_some(StartState::Handing);
+            self.inputs.insert(0, input);
+        }
+    }
+
     /// Nothing in the line is to begin by itself any more.
     pub(crate) fn stop_starts(&mut self) -> bool {
-        let mut changed = self.starting.take().is_some();
+        let turn = self.starting.as_ref().map(|starting| starting.id.clone());
+        let mut changed = turn.is_some_and(|turn| self.settle_start(&turn));
         for input in &mut self.inputs {
             changed |= input.starts.take().is_some();
         }
@@ -75,7 +111,10 @@ impl Line {
     pub(crate) fn leave(&mut self, id: &str, how: &Left) -> bool {
         let Some(input) = self.take(id) else { return false };
         match how {
-            Left::Read(agent) => self.note_seen_steer(agent, id),
+            Left::Read(agent) => {
+                self.note_seen_steer(agent, id);
+                self.sent.push(id.to_owned());
+            }
             // (Any other conversation's agent is told what came after its last reply.)
             Left::Unread if self.child => self.unread.push(input),
             // (Unless its turn was stopped meanwhile.)
@@ -83,7 +122,7 @@ impl Line {
                 let starts = Some(Start { agent: agent.clone(), handed: Vec::new() });
                 self.starting = Some(Input { starts, ..input });
             }
-            Left::Starts(_) | Left::Unread | Left::Began => {}
+            Left::Starts(_) | Left::Unread | Left::Began => self.sent.push(id.to_owned()),
         }
         true
     }
@@ -185,8 +224,7 @@ impl SessionStore {
                 "A message edit is being settled.",
             ));
         }
-        self.edit_line(id, |line| (line.inputs.clone(), false))
-            .await
+        self.read_line(id, |line| line.inputs).await
     }
 
     /// What the box holds in the conversation's line now, and whether it hands what's queued
@@ -231,13 +269,13 @@ impl SessionStore {
     pub(crate) async fn start_settled(&self, session: &str, turn: &str) -> io::Result<()> {
         let turn = turn.to_owned();
         self.edit_line(session, move |line| {
-            ((), line.starting.take_if(|starting| starting.id == turn).is_some())
+            ((), line.settle_start(&turn))
         }).await.map(drop)
     }
 
     /// Whether a message left the line to start a turn and its agent isn't known to have it.
     pub(crate) async fn start_left(&self, session: &str) -> bool {
-        self.edit_line(session, |line| (line.starting.is_some(), false)).await
+        self.read_line(session, |line| line.starting.is_some()).await
             .is_ok_and(|left| left.unwrap_or_default())
     }
 
@@ -245,20 +283,17 @@ impl SessionStore {
     /// whose start the one before left unfinished back at its front, to begin again where its
     /// agent never had it, else with its handoff to be settled.
     pub(crate) async fn line_after_restart(&self, session: &str) -> io::Result<Option<Vec<Input>>> {
-        let Some((line, starting)) = self.edit_line(session, |line| ((line.inputs.clone(), line.starting.clone()), false)).await? else {
+        let Some((line, starting)) = self.read_line(session, |line| (line.inputs, line.starting)).await? else {
             return Ok(None);
         };
         let Some(starting) = starting else { return Ok(Some(line)) };
         // (A turn whose end is written is over: what became of its message is said there.)
         let open = self.open_turn_for(session, &starting.id).await?.is_some();
         self.edit_line(session, move |line| {
-            if let Some(mut input) = line.starting.take()
-                && open && line.find(&input.id).is_none()
-            {
-                input.keep_for_next();
-                let handed = input.starts.as_ref().is_some_and(|start| !start.handed.is_empty());
-                input.start_state = handed.then_some(StartState::Handing);
-                line.inputs.insert(0, input);
+            if open {
+                line.take_start_back();
+            } else {
+                line.settle_start(&starting.id);
             }
             (line.inputs.clone(), true)
         }).await
@@ -268,9 +303,9 @@ impl SessionStore {
     /// again already.
     pub(crate) async fn unread_by_child(&self, child: &str, turn: &str) -> io::Result<Vec<Input>> {
         let turn = turn.to_owned();
-        Ok(self.edit_line(child, move |line| {
+        Ok(self.read_line(child, move |line| {
             let given = |input: &Input| input.steer_receipt.as_ref().is_some_and(|saved| saved.receipt.turn == turn);
-            (line.unread.iter().filter(|input| !given(input)).cloned().collect(), false)
+            line.unread.into_iter().filter(|input| !given(input)).collect()
         }).await?.unwrap_or_default())
     }
 
@@ -294,6 +329,7 @@ impl SessionStore {
         self.edit_line(child, move |line| {
             let before = line.unread.len();
             line.unread.retain(|input| !ids.contains(&input.id));
+            line.sent.extend(ids);
             ((), line.unread.len() != before)
         }).await.map(drop)
     }
@@ -310,19 +346,14 @@ impl SessionStore {
         kuvo_store::message_origin::mark_unsaid(&mut input.metadata);
         let saved = input.clone();
         let waiting = self
-            .edit_line(session, move |line| {
-                if !line.completion_admissions.insert(saved.id.clone()) {
-                    // Sync the receipt again if an earlier write's answer was lost.
-                    return (
-                        line.inputs
-                            .iter()
-                            .find(|item| item.acknowledges(&saved.id))
-                            .cloned(),
-                        true,
-                    );
+            .edit_line_knowing(session, Some(input.id), move |line, known| {
+                if known {
+                    let waiting = line.inputs.iter().find(|item| item.acknowledges(&saved.id));
+                    return (waiting.cloned(), false);
                 }
                 let at = crate::inbox::place_in_line(&line.inputs, &saved);
                 line.inputs.insert(at, saved.clone());
+                line.completions.push(saved.id.clone());
                 (Some(saved), true)
             })
             .await?
@@ -335,16 +366,11 @@ impl SessionStore {
 
     /// A holder may reconnect without having recorded the admission response.
     pub(crate) async fn confirm_completion(&self, session: &str, id: &str) -> io::Result<bool> {
-        let id = id.to_owned();
+        let wanted = id.to_owned();
         let (admitted, waiting) = self
-            .edit_line(session, move |line| {
-                let admitted = line.completion_admissions.contains(&id);
-                let waiting = line
-                    .inputs
-                    .iter()
-                    .find(|item| item.acknowledges(&id))
-                    .cloned();
-                ((admitted, waiting), admitted)
+            .edit_line_knowing(session, Some(id.to_owned()), move |line, admitted| {
+                let waiting = line.inputs.iter().find(|item| item.acknowledges(&wanted)).cloned();
+                ((admitted, waiting), false)
             })
             .await?
             .ok_or(ErrorKind::NotFound)?;
@@ -380,124 +406,75 @@ impl SessionStore {
         Ok(removed)
     }
 
-    /// Change the saved line of a conversation that still exists, and write
-    /// it to disk before returning when `change` says it changed.
+    /// Change the saved line of a conversation that still exists: it's on disk before this
+    /// returns, when `change` says it changed.
     pub async fn edit_line<T: Send + 'static>(
         &self,
         id: &str,
         change: impl FnOnce(&mut Line) -> (T, bool) + Send + 'static,
     ) -> io::Result<Option<T>> {
-        let session = id.to_owned();
-        let edited = self.mutate_existing_with(id, move |folder| {
-            let header = read_header(folder, &session)?.ok_or(ErrorKind::NotFound)?;
-            let mut agent = read_agent(folder)?;
-            let inputs = match agent.get("inbox") {
-                Some(Value::Array(items)) => items
-                    .iter()
-                    .map(|item| serde_json::from_value(item.clone()))
-                    .collect::<Result<Vec<Input>, _>>()
-                    .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?,
-                _ => Vec::new(),
-            };
-            let cancelled_handoffs = agent
-                .get("cancelledPromptHandoffs")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
-            let held = agent
-                .get("inboxHeld")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect();
-            let in_turn = agent.get("inboxInTurn") == Some(&Value::Bool(true));
-            let completion_admissions = agent.get("nativeCompletionAdmissions")
-                .cloned().map(serde_json::from_value).transpose()?.unwrap_or_default();
-            let unread = agent.get("unreadInputs")
-                .cloned().map(serde_json::from_value).transpose()?.unwrap_or_default();
-            let starting = agent.get("starting")
-                .cloned().map(serde_json::from_value).transpose()?;
-            let mut line = Line {
-                unread,
-                starting,
-                child: header.parent().is_some(),
-                inputs,
-                held,
-                in_turn,
-                cancelled_handoffs,
-                seen: Vec::new(),
-                completion_admissions,
-            };
-            let (value, changed) = change(&mut line);
-            if changed {
-                agent.insert("inbox".into(), serde_json::to_value(&line.inputs)?);
-                if !line.completion_admissions.is_empty() {
-                    agent.insert("nativeCompletionAdmissions".into(), serde_json::to_value(&line.completion_admissions)?);
-                }
-                if line.unread.is_empty() {
-                    agent.remove("unreadInputs");
-                } else {
-                    agent.insert("unreadInputs".into(), serde_json::to_value(&line.unread)?);
-                }
-                match &line.starting {
-                    Some(starting) => agent.insert("starting".into(), serde_json::to_value(starting)?),
-                    None => agent.remove("starting"),
-                };
-                if line.held.is_empty() {
-                    agent.remove("inboxHeld");
-                } else {
-                    agent.insert("inboxHeld".into(), serde_json::to_value(&line.held)?);
-                }
-                if line.in_turn {
-                    agent.insert("inboxInTurn".into(), Value::Bool(true));
-                } else {
-                    agent.remove("inboxInTurn");
-                }
-                if !line.cancelled_handoffs.is_empty() {
-                    agent.insert(
-                        "cancelledPromptHandoffs".into(),
-                        Value::Object(line.cancelled_handoffs),
-                    );
-                }
-                if !line.seen.is_empty() {
-                    let threads = slots(folder, &header, &mut agent)?;
-                    for (provider, input) in line.seen {
-                        let Some(slot) = threads.get_mut(&provider).and_then(Value::as_object_mut)
-                        else {
-                            continue;
-                        };
-                        // Its turn ended first, with it missed: the agent never got it.
-                        if let Some(Value::Array(missed)) = slot.get_mut("missedSteers")
-                            && let Some(at) = missed.iter().position(|id| id == input.as_str())
-                        {
-                            missed.remove(at);
-                            if missed.is_empty() {
-                                slot.remove("missedSteers");
-                            }
-                            continue;
-                        }
-                        let seen = slot
-                            .entry("seenSteers")
-                            .or_insert_with(|| Value::Array(Vec::new()));
-                        if let Value::Array(seen) = seen
-                            && !seen.iter().any(|id| id == input.as_str())
-                        {
-                            seen.push(Value::String(input));
-                        }
-                    }
-                }
-                files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
-            }
-            Ok((value, changed))
-        })
-        .await?;
+        self.edit_line_knowing(id, None, |line, _| change(line)).await
+    }
+
+    /// `change` is also told whether this line has or ever had the message `about`.
+    async fn edit_line_knowing<T: Send + 'static>(
+        &self,
+        id: &str,
+        about: Option<String>,
+        change: impl FnOnce(&mut Line, bool) -> (T, bool) + Send + 'static,
+    ) -> io::Result<Option<T>> {
+        let (session, lines) = (id.to_owned(), self.kept_lines.clone());
+        let edited = self.mutate_existing_with_access(id, false, move |folder, header| {
+            lines.edit(&session, folder, header, about, change)
+        }).await?;
         Ok(edited.map(|(value, changed)| {
             if changed {
                 self.lines.send_modify(|count| *count = count.wrapping_add(1));
             }
             value
         }))
+    }
+
+    /// What the conversation's line has now. None when it isn't here.
+    async fn read_line<T: Send + 'static>(&self, id: &str, read: impl FnOnce(Line) -> T + Send + 'static) -> io::Result<Option<T>> {
+        let Some(folder) = self.folder(id) else { return Ok(None) };
+        let (session, lines) = (id.to_owned(), self.kept_lines.clone());
+        let kept = tokio::task::spawn_blocking(move || {
+            io::Result::Ok(match read_header(&folder, &session)? {
+                Some(_) => Some(lines.read(&session)?),
+                None => None,
+            })
+        }).await??;
+        match kept {
+            Some(Some(line)) => Ok(Some(read(line))),
+            // (Its file couldn't be read as it was taken in: it may be by now.)
+            Some(None) => self.edit_line(id, |line| (line.clone(), true)).await.map(|line| line.map(read)),
+            None => Ok(None),
+        }
+    }
+
+    /// Once no update is on trial, no file keeps a line any more.
+    pub fn take_lines_out_of_files(&self) -> tokio::task::JoinHandle<()> {
+        let store = self.clone();
+        tokio::spawn(async move {
+            while kuvo_store::kuvo_updates::on_trial(store.kept_lines.home()) {
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            }
+            if let Err(error) = store.unfile_lines().await {
+                eprintln!("Taking what waits out of the conversations' files: {error}");
+            }
+        })
+    }
+
+    pub(crate) async fn unfile_lines(&self) -> io::Result<()> {
+        let lines = self.kept_lines.clone();
+        for id in tokio::task::spawn_blocking(move || lines.filed()).await?? {
+            let (session, lines) = (id.clone(), self.kept_lines.clone());
+            let done = self.mutate_existing_with_access(&id, false, move |folder, _| lines.unfile(&session, folder)).await;
+            if let Err(error) = done {
+                eprintln!("Taking what waits out of the file of {id}: {error}");
+            }
+        }
+        Ok(())
     }
 }

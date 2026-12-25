@@ -447,6 +447,7 @@ pub async fn run(
             .background()
             .publish(home.join("run/work/background.json"));
         let _snapshots_kept_small = sessions.keep_snapshots_small();
+        let _lines_out_of_files = sessions.take_lines_out_of_files();
         agents::register(accounts.clone(), &mut routes);
         let location = if kind == ComputerKind::Mac {
             kuvo_agents::permissions::ConfigLocation::Desktop

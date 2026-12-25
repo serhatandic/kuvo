@@ -2,7 +2,7 @@
 //! accepts the new input, a rollback record covers both the repository and the
 //! removed transcript. No native turn is started while that record exists.
 use super::snapshot_notes::{FILES_GONE, Going, Marks, NOT_EDITABLE, REVERT, notes, written_by_you};
-use super::{SessionStore, TRANSCRIPT, open_transcript, read_agent, write_messages};
+use super::{SessionStore, TRANSCRIPT, line::Line, open_transcript, read_agent, write_messages};
 use crate::{inbox::Input, session_runs::EditNameLookup};
 use kuvo_store::files;
 use serde::{Deserialize, Serialize};
@@ -67,6 +67,9 @@ struct Rollback {
     tree: Option<String>,
     paths: Vec<String>,
     agent: Map<String, Value>,
+    /// What waited. (None from a Kuvo that kept it in `agent`.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    line: Option<Line>,
     rows: Vec<Value>,
 }
 
@@ -137,13 +140,14 @@ impl SessionStore {
                 .restore_edit_rollback(&backup.directory, tree, &backup.paths)
                 .await?;
         }
+        let (session, lines) = (id.to_owned(), self.kept_lines.clone());
         let restored = self
             .mutate_during_edit(id, move |folder| {
                 write_messages(folder, backup.rows)?;
-                files::write_atomic(
-                    &folder.join("agent.json"),
-                    &serde_json::to_vec(&backup.agent)?,
-                )?;
+                let mut agent = backup.agent;
+                let filed = Line::take_from(&mut agent)?;
+                files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
+                lines.set(&session, folder, backup.line.unwrap_or(filed))?;
                 retire_settled(folder)
             })
             .await?;
@@ -267,6 +271,7 @@ impl SessionStore {
         let backup_paths = restoring.as_ref().map(|back| back.paths.clone()).unwrap_or_default();
         let backup_directory = directory.clone();
         let names = names.cloned();
+        let (waited, lines) = (id.to_owned(), self.kept_lines.clone());
         let journal = self.mutate_existing_with(id, move |folder| {
             let db = folder.join(TRANSCRIPT);
             if !db.exists() { write_messages(folder, vec![])?; }
@@ -281,7 +286,7 @@ impl SessionStore {
             carry_over(&rows[0], &mut input, names.as_ref());
             if empty(&input) { return Err(empty_edit()); }
             kuvo_store::message_origin::mark_person(&mut input.metadata, person);
-            let backup = Rollback { directory: backup_directory, tree: backup_tree, paths: backup_paths, agent: read_agent(folder)?, rows };
+            let backup = Rollback { directory: backup_directory, tree: backup_tree, paths: backup_paths, agent: read_agent(folder)?, line: lines.read(&waited)?, rows };
             files::write_atomic(&folder.join(JOURNAL), &serde_json::to_vec(&backup)?)?;
             Ok(input)
         }).await;
@@ -301,6 +306,7 @@ impl SessionStore {
         input.keep_for_next();
         let accepted = input.clone();
         let expected_receipt = receipt.clone();
+        let lines = self.kept_lines.clone();
         let result = async {
             if let Some(back) = &restoring {
                 self.snapshots.restore(&directory, &back.before, &back.paths, back.at).await?;
@@ -329,24 +335,26 @@ impl SessionStore {
                 // What you had waiting after the edited message leaves too. Another agent's
                 // letter, a wake-up or a note of the box's waiting there didn't follow it: it
                 // waits on, after the new words.
-                let others: Vec<Input> = agent.get("inbox").and_then(Value::as_array).into_iter().flatten()
-                    .filter_map(|waiting| serde_json::from_value::<Input>(waiting.clone()).ok())
-                    .filter(|waiting| waiting.id != input.id && waiting.synthetic.is_none() && waiting.card_answer.is_none() && !yours(waiting))
+                let mut line = lines.read(&session)?.ok_or(ErrorKind::InvalidData)?;
+                let edited = input.id.clone();
+                let others = std::mem::take(&mut line.inputs).into_iter()
+                    .filter(|waiting| waiting.id != edited && waiting.synthetic.is_none() && waiting.card_answer.is_none() && !yours(waiting))
                     .map(|mut waiting| {
                         waiting.held = false;
                         waiting.send_now = false;
                         waiting.start_state = None;
                         waiting.steer_receipt = None;
                         waiting
-                    })
-                    .collect();
-                for key in ["inboxHeld", "inboxInTurn", LEFT].into_iter().chain(REVERT) { agent.remove(key); }
-                let line: Vec<Input> = std::iter::once(input).chain(others).collect();
-                agent.insert("inbox".into(), json!(line));
+                    });
+                line.inputs = std::iter::once(input).chain(others).collect();
+                line.held.clear();
+                line.in_turn = false;
+                for key in [LEFT].into_iter().chain(REVERT) { agent.remove(key); }
                 agent.insert("editResendReceipt".into(), receipt);
                 if !left.is_null() { agent.insert(LEFT.into(), left); }
                 files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
                 tx.commit().map_err(io::Error::other)?;
+                lines.set(&session, folder, line)?;
                 retire_settled(folder)
             }).await?;
             if !saved { return Err(ErrorKind::NotFound.into()); }

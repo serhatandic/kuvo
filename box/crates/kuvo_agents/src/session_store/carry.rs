@@ -730,6 +730,9 @@ fn read(
         let threads = slots(&folder, &header, &mut agent)?.clone();
         // (Those its agents had before stay on this computer, and so does their record.)
         agent.shift_remove(super::native_earlier::KEY);
+        if let Some(line) = store.kept_lines.read(id)? {
+            line.put_in(&mut agent)?;
+        }
         let fields = header.into_fields();
         let metadata = fields.get("metadata").cloned();
         let archived = fields
@@ -1381,6 +1384,7 @@ fn place_now(
         files::private_folder(&destination)?;
         placed.sessions.push(session.id.clone());
         placed.save(keep)?;
+        store.kept_lines.arrives(&session.id, &mut agent)?;
         files::write_new(
             &destination.join("agent.json"),
             &serde_json::to_vec(&agent)?,
@@ -1558,6 +1562,7 @@ fn undo_now(store: &SessionStore, keep: &Path) -> io::Result<()> {
     while let Some(id) = placed.sessions.last() {
         let folder = store.folder(id).ok_or(ErrorKind::InvalidData)?;
         let rewriting = super::rewrites::begin(&folder);
+        store.kept_lines.forget(id)?;
         sqlite::retire_agent_session(&folder)?;
         drop(rewriting);
         placed.sessions.pop();
@@ -1651,6 +1656,11 @@ mod tests {
             b"The user remembered something new"
         );
     }
+    /// These wait for the disk, as `spawn_blocking` has them do.
+    fn blocking<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+        std::thread::scope(|threads| threads.spawn(work).join().unwrap())
+    }
+
     #[tokio::test]
     async fn portable_transcript_family_and_undo_are_independent_of_sqlite_pages() {
         let temp = tempfile::tempdir().unwrap();
@@ -1678,17 +1688,8 @@ mod tests {
         }
         let stage = temp.path().join("stage");
         files::private_folder(&stage).unwrap();
-        let (counted, _) = read(&source, &roster, &ids[0], &ids, false, None, u64::MAX).unwrap();
-        let (packed, _) = read(
-            &source,
-            &roster,
-            &ids[0],
-            &ids,
-            false,
-            Some(&stage),
-            u64::MAX,
-        )
-        .unwrap();
+        let (counted, _) = blocking(|| read(&source, &roster, &ids[0], &ids, false, None, u64::MAX)).unwrap();
+        let (packed, _) = blocking(|| read(&source, &roster, &ids[0], &ids, false, Some(&stage), u64::MAX)).unwrap();
         assert_eq!(counted.digest, packed.digest);
         // The threads its agents had before stay on the computer that has them.
         let packed_agent = stage.join("sessions/ses_root/agent.json");
@@ -1706,18 +1707,11 @@ mod tests {
         let checked = manifest(&stage, &ids[0]).unwrap();
         let dest = temp.path().join("new");
         let keep = temp.path().join("undo");
-        let placed = place_now(
-            &target,
-            &roster,
-            &BTreeMap::new(),
-            &checked,
-            &stage,
-            &keep,
-            &dest,
-            &BTreeMap::new(),
-            &BTreeSet::new(),
-            true,
-        )
+        let placed = blocking(|| {
+            place_now(
+                &target, &roster, &BTreeMap::new(), &checked, &stage, &keep, &dest, &BTreeMap::new(), &BTreeSet::new(), true,
+            )
+        })
         .unwrap();
         assert_eq!(placed.sessions, ids);
         assert_eq!(
@@ -1731,12 +1725,12 @@ mod tests {
         let agent = read_agent(&target.folder(&ids[0]).unwrap()).unwrap();
         assert_eq!(agent["threads"]["codex-cli"]["state"], json!({}));
         assert!(!agent.contains_key("earlierThreads"));
-        assert_eq!(agent["inboxHeld"], json!(["msg_next"]));
-        assert_eq!(agent["inboxInTurn"], true);
+        assert!(!agent.contains_key("inboxHeld"), "its line is in the database");
+        assert_eq!(target.edit_line(&ids[0], |line| ((line.held.clone(), line.in_turn), false)).await.unwrap(), Some((vec!["msg_next".to_owned()], true)));
         assert!(!target.folder(&ids[0]).unwrap().join("messages.json").exists(), "it's kept as its database only");
         let page = target.message_page(&ids[0], None, 10, MessageOrder::OldestFirst).await.unwrap().unwrap();
         assert_eq!(page.messages[0]["text"], "A request");
-        undo_now(&target, &keep).unwrap();
+        blocking(|| undo_now(&target, &keep)).unwrap();
         assert!(target.read(&ids[0]).await.unwrap().is_none());
         assert!(target.read(&ids[1]).await.unwrap().is_none());
         assert!(source.read(&ids[0]).await.unwrap().is_some());
@@ -1759,21 +1753,23 @@ mod tests {
             .unwrap();
         let stage = temp.path().join("stage");
         files::private_folder(&stage).unwrap();
-        let (packed, _) = read(&source, &roster, &ids[0], &ids, false, Some(&stage), u64::MAX).unwrap();
+        let (packed, _) = blocking(|| read(&source, &roster, &ids[0], &ids, false, Some(&stage), u64::MAX)).unwrap();
         files::write_new(&stage.join("carry.json"), &serde_json::to_vec(&packed).unwrap()).unwrap();
         let checked = manifest(&stage, &ids[0]).unwrap();
         let place = |keep: &str| {
-            place_now(
-                &target, &roster, &BTreeMap::new(), &checked, &stage, &temp.path().join(keep),
-                &temp.path().join("new"), &BTreeMap::new(), &BTreeSet::new(), true,
-            )
+            blocking(|| {
+                place_now(
+                    &target, &roster, &BTreeMap::new(), &checked, &stage, &temp.path().join(keep),
+                    &temp.path().join("new"), &BTreeMap::new(), &BTreeSet::new(), true,
+                )
+            })
         };
         // Stopped at its messages: whoever lists the conversations then doesn't see it yet.
         let (messages, aside) = (stage.join("sessions/ses_root/messages.json"), temp.path().join("aside"));
         fs::rename(&messages, &aside).unwrap();
         assert!(place("stopped").is_err());
         assert!(target.listing().await.unwrap().is_empty());
-        undo_now(&target, &temp.path().join("stopped")).unwrap();
+        blocking(|| undo_now(&target, &temp.path().join("stopped"))).unwrap();
         // Whole, it's listed at when it was last used.
         fs::rename(&aside, &messages).unwrap();
         // (While an update is on trial, the release before may still need the array.)

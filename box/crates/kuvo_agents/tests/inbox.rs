@@ -1622,19 +1622,9 @@ async fn what_waits_outlasts_the_resident_and_is_confirmed_by_its_id() {
     let line = case.inbox(&id).await;
     assert_eq!(line.len(), 1);
     assert_eq!(line[0].text, "second");
-    let saved: Value = serde_json::from_slice(
-        &std::fs::read(
-            case.root
-                .join("agents/sessions")
-                .join(&id)
-                .join("agent.json"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(saved["inbox"][0]["id"], waiting.as_str());
+    assert_eq!(line[0].id, waiting);
     // The requested next-step delivery is durable, not downgraded to after-turn.
-    assert_eq!(saved["inbox"][0]["delivery"], "steer");
+    assert_eq!(line[0].delivery, Delivery::Steer);
 }
 
 // "a message sent while a session is being deleted starts nothing";

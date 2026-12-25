@@ -170,6 +170,7 @@ pub struct SessionStore {
     listed: listed::Listed,
     /// Counts each saved change to any conversation's line, for those listing what waits there.
     lines: tokio::sync::watch::Sender<u64>,
+    kept_lines: line::kept::KeptLines,
     /// Durable transcript writes, for a tool that reaches its MCP server
     /// before the native event stream has projected its running block.
     messages: tokio::sync::watch::Sender<u64>,
@@ -189,6 +190,7 @@ impl SessionStore {
             root.join(".snapshots")
         };
         Self {
+            kept_lines: line::kept::KeptLines::of(&root),
             root,
             ask_book: Default::default(),
             child_settings: tokio::sync::watch::channel(None).0,
@@ -1143,7 +1145,7 @@ impl SessionStore {
         }
         native.await;
         self.release_opencode_ownership(id, false).await?;
-        let root = self.root.clone();
+        let (root, lines) = (self.root.clone(), self.kept_lines.clone());
         let id_owned = id.to_owned();
         self.mutate_existing(id, move |folder| {
             // Ambiguous, inaccessible or old native state must never prevent
@@ -1152,6 +1154,7 @@ impl SessionStore {
                 eprintln!("Could not identify native conversation files for {id_owned}: {error}");
             }
             let _rewriting = rewrites::begin(folder);
+            lines.forget(&id_owned)?;
             sqlite::retire_agent_session(folder)
         }).await
     }
@@ -1269,8 +1272,10 @@ impl SessionStore {
             return Err(io::Error::new(ErrorKind::WouldBlock, "A message edit is being settled."));
         }
         self.release_opencode_ownership(id, true).await?;
-        self.mutate_existing(id, |folder| {
+        let (session, lines) = (id.to_owned(), self.kept_lines.clone());
+        self.mutate_existing(id, move |folder| {
             let _rewriting = rewrites::begin(folder);
+            lines.forget(&session)?;
             sqlite::retire_agent_session(folder)
         }).await
     }
