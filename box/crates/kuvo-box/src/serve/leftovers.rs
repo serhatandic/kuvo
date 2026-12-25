@@ -39,11 +39,7 @@ pub(super) fn follow(home: Home, sessions: SessionStore) -> JoinHandle<()> {
 /// folder of its own. (Just updated, that's too early: it goes with a later pass.)
 async fn let_go(home: &Home, sessions: &SessionStore) {
     let run = home.run();
-    let swept = async {
-        let waiting = tokio::task::spawn_blocking(move || kuvo_peers::moves::keeping(&run)).await??;
-        folders::sweep(home, sessions, &waiting).await
-    };
-    if let Err(error) = swept.await {
+    if let Err(error) = folders::sweep(home, sessions, move || kuvo_peers::moves::keeping(&run)).await {
         eprintln!("What Grok Build kept of deleted conversations stays for now: {error}");
     }
     if let Err(error) = folders::retire_shared(home).await {

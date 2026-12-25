@@ -10,7 +10,7 @@ use std::{
     collections::{BTreeSet, HashSet},
     fs, io,
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex, PoisonError},
+    sync::LazyLock,
     time::Duration,
 };
 
@@ -22,7 +22,7 @@ use serde_json::Value;
 
 use crate::{
     accounts::{Accounts, AgentKind},
-    hold::Directory,
+    hold::{Directory, Record},
     session_store::{SessionStore, native_delete::plain_chain, valid_id},
 };
 
@@ -103,67 +103,77 @@ async fn take(home: PathBuf, session: String) -> io::Result<()> {
     let home = Home::new(home)?;
     let (listed, of) = (home.clone(), session.clone());
     let folders = tokio::task::spawn_blocking(move || {
-        io::Result::Ok(own_folders(&listed)?.into_iter().filter(|(id, _)| *id == of).collect::<Vec<_>>())
+        let mut folders = own_folders(&listed)?;
+        folders.retain(|(id, _)| *id == of);
+        io::Result::Ok(folders)
     })
     .await??;
-    if folders.is_empty() {
+    if folders.is_empty() || !is_gone(&home, &session)? {
         return Ok(());
     }
     // (One stopped in the middle of a turn may write a little longer, and make the folder again.)
     stop_workers(&home, "session", &session).await?;
-    kuvo_os::threads::own_thread("grok-build-folder", move || {
-        let user = user_folder();
-        folders.iter().try_for_each(|(_, folder)| remove(&home, user.as_deref(), &session, folder))
-    })
-    .await?
+    let user = user_folder();
+    for (_, folder) in folders {
+        remove(&home, user.clone(), &session, folder).await?;
+    }
+    Ok(())
+}
+
+/// Whether this computer has no conversation `session`, certainly.
+fn is_gone(home: &Home, session: &str) -> io::Result<bool> {
+    match fs::symlink_metadata(home.root().join("agents/sessions").join(session)) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error),
+    }
 }
 
 /// How long a worker told to stop may take: its holder ends it by force after 15 seconds.
 const STOPS_WITHIN: Duration = Duration::from_secs(30);
 
 /// Has each of Grok Build's workers that still runs with `value` as its note `name` stopped, and
-/// waits until it's gone. (One that was closed but ignored it would go on for 15 minutes.)
+/// waits until it's gone. (One that was closed but ignored it would go on for 15 minutes.) An error
+/// if one may still run.
 pub(super) async fn stop_workers(home: &Home, name: &str, value: &str) -> io::Result<()> {
     let holders = Directory::for_home(home);
-    let mut asked = HashSet::new();
-    let mut unsure = None;
+    let runs = |record: &Record| {
+        let note = |name: &str| record.meta.get(name).and_then(Value::as_str);
+        record.exited.is_none() && note("kind") == Some("cursor") && note(name) == Some(value)
+    };
+    let (mut asked, mut unread) = (HashSet::new(), 0);
     let stopped = async {
         loop {
-            // (A record that goes as they're read makes reading them fail: they're read again.)
-            match holders.retention_records().await {
-                Ok(mut left) => {
-                    left.retain(|record| {
-                        let note = |name: &str| record.meta.get(name).and_then(Value::as_str);
-                        record.exited.is_none() && note("kind") == Some("cursor") && note(name) == Some(value)
-                    });
-                    if left.is_empty() {
-                        return;
-                    }
-                    unsure = None;
-                    for record in left {
-                        if !asked.contains(&record.id) {
-                            match holders.stop(&record) {
-                                Ok(()) => drop(asked.insert(record.id)),
-                                Err(error) => unsure = Some(error),
-                            }
-                        }
-                    }
+            // One that can't be read keeps none that can from being stopped, but it may be one of them.
+            // (A record that goes as they're read makes reading them fail too: they're read again.)
+            for record in holders.records().await?.into_iter().filter(runs) {
+                if !asked.contains(&record.id) {
+                    holders.stop(&record)?;
+                    asked.insert(record.id);
                 }
-                Err(error) => unsure = Some(error),
+            }
+            match holders.retention_records().await {
+                Ok(records) if !records.iter().any(runs) => return Ok(()),
+                Ok(_) => unread = 0,
+                Err(error) if unread >= 20 => return Err(error),
+                Err(_) => unread += 1,
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     };
-    if tokio::time::timeout(STOPS_WITHIN, stopped).await.is_ok() {
-        return Ok(());
-    }
-    Err(unsure.unwrap_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "its worker still runs")))
+    tokio::time::timeout(STOPS_WITHIN, stopped)
+        .await
+        .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "its worker still runs")))
 }
 
 /// Takes the folders of conversations this computer doesn't have. Does nothing where that can't
 /// be told for certain: the conversations or the agents that run can't all be read, or there are
-/// none at all. `waiting`: those a move still keeps the files of.
-pub async fn sweep(home: &Home, sessions: &SessionStore, waiting: &BTreeSet<String>) -> io::Result<()> {
+/// none at all. `waiting` reads those a move still keeps the files of.
+pub async fn sweep(
+    home: &Home,
+    sessions: &SessionStore,
+    waiting: impl FnOnce() -> io::Result<BTreeSet<String>> + Send + 'static,
+) -> io::Result<()> {
     sweep_for(home, user_folder(), sessions, waiting).await
 }
 
@@ -171,8 +181,10 @@ async fn sweep_for(
     home: &Home,
     user: Option<PathBuf>,
     sessions: &SessionStore,
-    waiting: &BTreeSet<String>,
+    waiting: impl FnOnce() -> io::Result<BTreeSet<String>> + Send + 'static,
 ) -> io::Result<()> {
+    // The order matters. A conversation that comes meanwhile has no folder listed yet, and one that
+    // a move takes away meanwhile is still known, or waits.
     let listed = home.clone();
     let folders = tokio::task::spawn_blocking(move || own_folders(&listed)).await??;
     if folders.is_empty() {
@@ -183,21 +195,14 @@ async fn sweep_for(
     if known.is_empty() {
         return Ok(());
     }
+    let waiting = tokio::task::spawn_blocking(waiting).await??;
     for (id, folder) in folders {
-        if known.contains(&id) || waiting.contains(&id) || running(home).await?.contains(&id) {
-            continue;
+        if !known.contains(&id)
+            && !waiting.contains(&id)
+            && let Err(error) = remove(home, user.clone(), &id, folder).await
+        {
+            eprintln!("What Grok Build kept of {id} stays for now: {error}");
         }
-        let (home, user, saved) = (home.clone(), user.clone(), sessions.folder(&id));
-        kuvo_os::threads::own_thread("grok-build-folder", move || {
-            // (Asked again right before: it may have come back since they were listed.)
-            let gone = saved.is_some_and(|saved| {
-                matches!(fs::symlink_metadata(saved), Err(error) if error.kind() == io::ErrorKind::NotFound)
-            });
-            if gone && let Err(error) = remove(&home, user.as_deref(), &id, &folder) {
-                eprintln!("What Grok Build kept of {id} stays for now: {error}");
-            }
-        })
-        .await?;
     }
     Ok(())
 }
@@ -268,21 +273,45 @@ fn remove_folder(home: &Home, folder: &Path) -> io::Result<()> {
 }
 
 /// One goes at a time, so none is being taken while another's records are compared with it.
-static TAKING: Mutex<()> = Mutex::new(());
+static TAKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// A conversation's own folder, and the long tool output only it names (`outputs`).
-fn remove(home: &Home, user: Option<&Path>, session: &str, folder: &Path) -> io::Result<()> {
-    let _taking = TAKING.lock().unwrap_or_else(PoisonError::into_inner);
-    let taken = user.map_or(Ok(()), |user| {
-        for file in outputs(home, user, session, folder)? {
-            kuvo_os::files::remove_plain_beneath(user, file.strip_prefix(user).map_err(io::Error::other)?, false)?;
-        }
-        io::Result::Ok(())
-    });
-    if let Err(error) = taken {
-        eprintln!("The long tool output Grok Build kept of {session} stays: {error}");
+/// A conversation's own folder, and the long tool output it had written (`outputs`). Nothing goes
+/// while the conversation is here or its worker runs: it may have come back meanwhile.
+async fn remove(home: &Home, user: Option<PathBuf>, session: &str, folder: PathBuf) -> io::Result<()> {
+    let _taking = TAKING.lock().await;
+    if !is_gone(home, session)? || running(home).await?.contains(session) {
+        return Ok(());
     }
-    remove_folder(home, folder)
+    let (at, id, own, of) = (home.clone(), session.to_owned(), folder.clone(), user.clone());
+    let outputs = kuvo_os::threads::own_thread("grok-build-outputs", move || {
+        of.map_or(Ok(Vec::new()), |user| outputs(&at, &user, &id, &own))
+    })
+    .await?
+    .unwrap_or_else(|error| {
+        eprintln!("The long tool output Grok Build kept of {session} stays: {error}");
+        Vec::new()
+    });
+    // (Asked again right before: reading all that can take a while.)
+    if running(home).await?.contains(session) {
+        return Ok(());
+    }
+    let (home, session) = (home.clone(), session.to_owned());
+    kuvo_os::threads::own_thread("grok-build-folder", move || {
+        if !is_gone(&home, &session)? {
+            return Ok(());
+        }
+        for (user, file) in user.iter().flat_map(|user| outputs.iter().map(move |file| (user, file))) {
+            let taken = file
+                .strip_prefix(user)
+                .map_err(io::Error::other)
+                .and_then(|file| kuvo_os::files::remove_plain_beneath(user, file, false));
+            if let Err(error) = taken {
+                eprintln!("Long tool output Grok Build kept of {session} stays: {error}");
+            }
+        }
+        remove_folder(&home, &folder)
+    })
+    .await?
 }
 
 /// The user's folder as the SDK finds it (the worker is given the same environment).
@@ -294,7 +323,7 @@ fn user_folder() -> Option<PathBuf> {
 /// The tool output too long for the conversation, which the SDK writes to
 /// `~/.cursor/projects/<project>/agent-tools/<uuid>.txt` whatever its data folder is. That folder
 /// is the user's own Cursor's too: only plain files of this conversation's projects that its own
-/// records name and no other conversation does. An error where that can't be told for certain.
+/// SDK noted as written (`written`) and no other conversation names. An error where that can't be told for certain.
 fn outputs(home: &Home, user: &Path, session: &str, folder: &Path) -> io::Result<Vec<PathBuf>> {
     let mut found: Vec<(String, PathBuf)> = Vec::new();
     let transcripts = folder.join("data/projects");
@@ -320,8 +349,7 @@ fn outputs(home: &Home, user: &Path, session: &str, folder: &Path) -> io::Result
     if found.is_empty() {
         return Ok(Vec::new());
     }
-    let named = names_in(folder)?;
-    found.retain(|(name, _)| named.contains(name));
+    written(folder, &mut found)?;
 
     let mut others = shared_folders(home)?;
     others.extend(own_folders(home)?.into_iter().map(|(_, other)| other).filter(|other| other != folder));
@@ -339,6 +367,65 @@ fn outputs(home: &Home, user: &Path, session: &str, folder: &Path) -> io::Result
         found.retain(|(name, _)| names.contains(name));
     }
     Ok(found.into_iter().map(|(_, path)| path).collect())
+}
+
+/// Leaves in `found` the files that the SDK's store in `folder` has a note of writing: its
+/// `OutputLocation`, with the file's path and its size as it is now. A path that was only talked
+/// about, by the user or in what a tool printed, isn't that.
+fn written(folder: &Path, found: &mut Vec<(String, PathBuf)>) -> io::Result<()> {
+    let mut noted = HashSet::new();
+    each_blob(&kuvo_store::files::read(&folder.join("store/checkpoints.ndjson"))?.unwrap_or_default(), |blob| {
+        for named in NAMED.captures_iter(blob) {
+            let end = named.get(0).expect("the whole match").end();
+            for (_, file) in found.iter().filter(|(name, _)| name.as_bytes() == &named[1]) {
+                if !noted.contains(file) && is_noted(blob, end, file) {
+                    noted.insert(file.clone());
+                }
+            }
+        }
+    })?;
+    found.retain(|(_, file)| noted.contains(file));
+    Ok(())
+}
+
+/// Whether the path that ends at `end` is that of an `OutputLocation` (field 1: the path, field 2:
+/// the size in bytes) of `file`.
+fn is_noted(blob: &[u8], end: usize, file: &Path) -> bool {
+    let Ok(size) = fs::symlink_metadata(file).map(|file| file.len()) else { return false };
+    let mut sized = vec![0x10];
+    sized.extend(varint(size));
+    // (Sizes go on while a byte has its top bit: this one ends with its last.)
+    if !blob[end..].starts_with(&sized) {
+        return false;
+    }
+    (1..=end.min(4096)).any(|length| {
+        let mut before = vec![0x0a];
+        before.extend(varint(length as u64));
+        blob[..end - length].ends_with(&before)
+            && std::str::from_utf8(&blob[end - length..end])
+                .is_ok_and(|path| Path::new(path).canonicalize().is_ok_and(|path| path == file))
+    })
+}
+
+fn varint(mut value: u64) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    while value >= 0x80 {
+        bytes.push(value as u8 | 0x80);
+        value >>= 7;
+    }
+    bytes.push(value as u8);
+    bytes
+}
+
+/// What each line of a store's `checkpoints.ndjson` holds, which is kept as base64.
+fn each_blob(lines: &[u8], mut each: impl FnMut(&[u8])) -> io::Result<()> {
+    for line in lines.split(|byte| *byte == b'\n').filter(|line| !line.trim_ascii().is_empty()) {
+        let row: Value = serde_json::from_slice(line)?;
+        if let Some(blob) = row.get("dataBase64").and_then(Value::as_str) {
+            each(&base64::engine::general_purpose::STANDARD.decode(blob).map_err(io::Error::other)?);
+        }
+    }
+    Ok(())
 }
 
 fn is_output(name: &str) -> bool {
@@ -396,14 +483,7 @@ fn names_in(folder: &Path) -> io::Result<HashSet<String>> {
                 let Some(bytes) = kuvo_store::files::read(&entry.path())? else { continue };
                 named.extend(names_among(&bytes));
                 if entry.path().extension().is_some_and(|kind| kind == "ndjson") {
-                    for line in bytes.split(|byte| *byte == b'\n').filter(|line| !line.trim_ascii().is_empty()) {
-                        let row: Value = serde_json::from_slice(line)?;
-                        // (What a checkpoint holds is kept as base64.)
-                        if let Some(blob) = row.get("dataBase64").and_then(Value::as_str) {
-                            let blob = base64::engine::general_purpose::STANDARD.decode(blob).map_err(io::Error::other)?;
-                            named.extend(names_among(&blob));
-                        }
-                    }
+                    each_blob(&bytes, |blob| named.extend(names_among(blob)))?;
                 }
             }
         }
@@ -411,10 +491,11 @@ fn names_in(folder: &Path) -> io::Result<HashSet<String>> {
     Ok(named)
 }
 
-/// Each `<uuid>` of an `agent-tools/<uuid>.txt` in `bytes`, whichever way its separator is written.
+/// The `<uuid>` of an `agent-tools/<uuid>.txt`, whichever way its separator is written.
+static NAMED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"agent-tools[/\\]+([0-9a-fA-F-]{36})\.txt").expect("a valid pattern"));
+
 fn names_among(bytes: &[u8]) -> HashSet<String> {
-    static NAMED: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"agent-tools[/\\]+([0-9a-fA-F-]{36})\.txt").expect("a valid pattern"));
     NAMED
         .captures_iter(bytes)
         .filter_map(|found| std::str::from_utf8(&found[1]).ok().map(str::to_owned))

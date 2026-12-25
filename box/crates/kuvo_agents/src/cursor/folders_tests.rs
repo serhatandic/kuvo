@@ -12,6 +12,14 @@ const SHARED: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const TOLD: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const YOURS: &str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 
+/// Tool output too long for a conversation (its size takes two bytes to write).
+static LONG: LazyLock<String> = LazyLock::new(|| "long output ".repeat(40));
+
+fn blob(said: &[u8]) -> String {
+    let said = base64::engine::general_purpose::STANDARD.encode(said);
+    format!("{}\n", json!({"agentId":"agent","blobId":"blob","dataBase64":said}))
+}
+
 struct Fixture {
     _root: tempfile::TempDir,
     home: Home,
@@ -58,9 +66,15 @@ impl Fixture {
         let blobs: String = names
             .iter()
             .map(|name| {
-                let said = format!("\u{1}Written to: {}\u{2}", self.output(name).display());
-                let blob = base64::engine::general_purpose::STANDARD.encode(said);
-                format!("{}\n", json!({"agentId":"agent","blobId":"blob","dataBase64":blob}))
+                let path = self.output(name).to_str().unwrap().to_owned();
+                // The SDK's `OutputLocation` in a tool's result: the path, its size, its lines.
+                let mut said = b"\x12\x05Shell\x0a".to_vec();
+                said.extend(varint(path.len() as u64));
+                said.extend(path.as_bytes());
+                said.push(0x10);
+                said.extend(varint(LONG.len() as u64));
+                said.extend(b"\x18\x01\x22\x02ok");
+                blob(&said)
             })
             .collect();
         put(&folder.join("store/checkpoints.ndjson"), blobs);
@@ -76,7 +90,7 @@ impl Fixture {
     }
 
     fn write(&self, name: &str) -> PathBuf {
-        put(&self.output(name), "long output");
+        put(&self.output(name), LONG.as_str());
         self.output(name)
     }
 
@@ -92,7 +106,7 @@ impl Fixture {
 
     async fn sweep(&self, waiting: &[&str]) -> io::Result<()> {
         let waiting = waiting.iter().map(|id| (*id).to_owned()).collect();
-        sweep_for(&self.home, Some(self.user.clone()), &self.sessions, &waiting).await
+        sweep_for(&self.home, Some(self.user.clone()), &self.sessions, move || Ok(waiting)).await
     }
 }
 
@@ -202,12 +216,35 @@ async fn a_sweep_takes_nothing_while_the_conversations_cant_all_be_read() {
     fs::remove_file(&accounts).unwrap();
     let record = made.home.run().join("agents/hold/a0f7f8ca58ab.json");
     put(&record, "{");
-    assert!(made.sweep(&[]).await.is_err());
+    made.sweep(&[]).await.unwrap();
     assert!(folder.exists());
     fs::remove_file(&record).unwrap();
 
+    // What moves still wait with.
+    let unread = || Err(io::Error::other("damaged"));
+    assert!(sweep_for(&made.home, None, &made.sessions, unread).await.is_err());
+    assert!(folder.exists());
+
     made.sweep(&[]).await.unwrap();
     assert!(!folder.exists());
+}
+
+/// It may arrive from another computer just as its old folder is about to go.
+#[tokio::test]
+async fn the_folder_of_a_conversation_that_came_back_stays() {
+    let made = Fixture::new().await;
+    let folder = made.keep(&made.account(), GONE, &[]);
+    let (home, sessions) = (made.home.root().to_owned(), made.home.root().join("agents/sessions"));
+    let comes = move || {
+        fs::create_dir_all(sessions.join(GONE))?;
+        Ok(BTreeSet::new())
+    };
+    sweep_for(&made.home, None, &made.sessions, comes).await.unwrap();
+    assert!(folder.join("store/agents.ndjson").is_file());
+    // Nor does what's left of its deletion take it, or stop its worker.
+    let record = made.hold(json!({"kind":"cursor","session":GONE,"cursorAdapter":4}));
+    take(home, GONE.to_owned()).await.unwrap();
+    assert!(folder.join("store/agents.ndjson").is_file() && !record.with_extension("stop").exists());
 }
 
 /// A message edit that isn't settled can still be undone: its conversation is there all along.
@@ -271,6 +308,35 @@ async fn long_tool_output_goes_only_where_the_conversation_alone_names_it() {
     }
 }
 
+/// The user's own Cursor writes there too. What was only said or listed here wasn't written here.
+#[tokio::test]
+async fn output_of_the_users_own_cursor_stays_whatever_a_conversation_says_of_it() {
+    let made = Fixture::new().await;
+    let folder = made.keep(&made.account(), GONE, &[SHARED]);
+    let (yours, other) = (made.write(YOURS), made.write(SHARED));
+    let path = yours.display();
+    // Asked about, listed by a tool with its size, and as a text of its own in a record.
+    let mut own_text = vec![0x0a];
+    own_text.extend(varint(path.to_string().len() as u64));
+    own_text.extend(path.to_string().as_bytes());
+    let said: String = [
+        format!("What does {path} say? Output has been written to: {path}").into_bytes(),
+        format!("-rw-r--r-- 1 you staff {} {path}\n{path}\n", LONG.len()).into_bytes(),
+        own_text,
+    ]
+    .iter()
+    .map(|said| blob(said))
+    .collect();
+    let checkpoints = folder.join("store/checkpoints.ndjson");
+    put(&checkpoints, [fs::read_to_string(&checkpoints).unwrap(), said].concat());
+    put(&folder.join("store/run_events.ndjson"), format!("{}\n", json!({"text":path.to_string()})));
+    // One it did write, but that isn't what it wrote any more.
+    put(&other, "something else");
+
+    made.sweep(&[]).await.unwrap();
+    assert!(!folder.exists() && yours.is_file() && other.is_file());
+}
+
 #[tokio::test]
 async fn long_tool_output_stays_where_the_records_cant_be_read() {
     let made = Fixture::new().await;
@@ -308,7 +374,7 @@ async fn long_tool_output_is_never_reached_through_a_link() {
     fs::remove_file(&link).unwrap();
     let real = made.user.join("elsewhere");
     fs::rename(link.parent().unwrap(), &real).unwrap();
-    put(&real.join(format!("{OWN}.txt")), "long output");
+    put(&real.join(format!("{OWN}.txt")), LONG.as_str());
     std::os::unix::fs::symlink(&real, link.parent().unwrap()).unwrap();
     made.keep(&made.account(), GONE, &[OWN]);
     made.sweep(&[]).await.unwrap();

@@ -213,7 +213,9 @@ mod tests {
         std::fs::write(run.join("moves/mov_two.json"), "{").unwrap();
         assert!(super::super::keeping(&run).is_err());
         std::fs::remove_file(run.join("moves/mov_two.json")).unwrap();
-        std::fs::write(run.join("moves/left.json"), "{").unwrap();
-        assert!(super::super::keeping(&run).is_err());
+        for damaged in ["{", "{}"] {
+            std::fs::write(run.join("moves/left.json"), damaged).unwrap();
+            assert!(super::super::keeping(&run).is_err(), "{damaged}");
+        }
     }
 }

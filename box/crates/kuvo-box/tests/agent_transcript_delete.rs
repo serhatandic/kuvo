@@ -719,6 +719,14 @@ fn unreadable_ownership_from_symlinked_session_records_never_deletes_native_file
     assert!(outside.join("session.json").is_file());
 }
 
+/// The start of a text of `size` bytes, below 16 KB, in the SDK's records.
+fn length(size: usize) -> Vec<u8> {
+    match size {
+        0..128 => vec![0x0a, size as u8],
+        _ => vec![0x0a, size as u8 | 0x80, (size >> 7) as u8],
+    }
+}
+
 fn until_gone(path: &Path) {
     for _ in 0..500 {
         if !path.exists() {
@@ -753,7 +761,9 @@ fn deleting_a_grok_build_conversation_or_bot_leaves_nothing_of_it() {
         let output = tools.join(format!("{output}.txt"));
         put(&output, "long output");
         let folder = grok.join("sessions").join(id);
-        let blob = STANDARD.encode(format!("Written to: {}", output.display()));
+        // (The SDK's note of a file it wrote: its path, then its size.)
+        let path = output.to_str().unwrap();
+        let blob = STANDARD.encode([&length(path.len())[..], path.as_bytes(), b"\x10\x0b\x18\x01"].concat());
         put(&folder.join("store/checkpoints.ndjson"), format!("{}\n", json!({"dataBase64": blob})));
         put(&folder.join("data/projects/made-up/agent-transcripts/agent/subagents/other.jsonl"), "{}\n");
         kept.insert(id, (folder, output));

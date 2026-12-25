@@ -975,7 +975,7 @@ fn run_cursor_own_folders() {
         assert!(!kuvo_agents::cursor::folders::retire_shared(&home).await.unwrap());
         old.input.bye().await.unwrap();
         let (runtime, agent) = activate().await;
-        while !runtime.holders().records().await.unwrap().is_empty() {
+        while runtime.holders().records().await.unwrap().iter().any(|record| record.exited.is_none()) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(kuvo_agents::cursor::folders::retire_shared(&home).await.unwrap());
