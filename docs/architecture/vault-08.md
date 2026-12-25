@@ -344,7 +344,7 @@ advertise `vault.run`.
 - **What's logged.** The activity journal keeps the item, conversation, bot, computer, the program's name
   (the command's first word past any `NAME=value`, left out where it holds a quote, `$` or backtick),
   `why`, and how it was allowed; never a value, the command's text or its output. The box's log and the
-  replay ledger (`run/owned-data/mutations`) hold only the masked answer.
+  replay ledger (`done` in `run/messages/messages.db`, kind `vault`) hold only the masked answer.
 - **Hiding in output.** The whole output (stdout and stderr, at most 4 MB kept) is masked once it ends,
   every form of every value in one pass (leftmost, longest), so a value split across chunks is still
   found. Forms: as written, standard, unpadded and URL-safe base64 (also with a line break, and wrapped

@@ -124,6 +124,7 @@ pub async fn run(
     }
     // (What needs them says to ask again until they're in.)
     kuvo_store::messages::done::old_files::start(home);
+    kuvo_store::messages::done::old_receipts::start(home);
     let port = resident.record().port;
     let engine = Engine::new(home.to_owned(), std::env::vars_os().collect())?
     .with_worktree_git(Arc::new(kuvo_services::git::WorktreeGit));

@@ -2,23 +2,17 @@
 //! these records with their original addresses, so a retry keeps its identity.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeMap,
     io,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use kuvo_store::{files, format::ObjectFormat, locks::OwnedLock};
-use serde::{Deserialize, Serialize};
+use kuvo_store::{files, format::ObjectFormat, locks::OwnedLock, messages::{self, Messages, done::old_receipts}};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 const OWNED: ObjectFormat = ObjectFormat::additive("Owned data");
-const INDEX_FILE: &str = "receipt-index-v1/move-addresses-v4.json";
-/// How long receipts are read at a time.
-const TURN: Duration = Duration::from_millis(200);
-const BETWEEN: Duration = Duration::from_millis(20);
-/// How long a move waits until all of them are read.
-const MOST_WAIT: Duration = Duration::from_secs(120);
 
 #[derive(Deserialize)]
 struct DraftFence {
@@ -66,276 +60,30 @@ impl Scope {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Index {
-    checkpoint: Checkpoint,
-    loaded: bool,
-    warming: bool,
-}
-
-#[derive(Default, Deserialize, Serialize)]
-struct Checkpoint {
-    mutations: CandidateIndex,
-    submissions: CandidateIndex,
-}
-
-/// Which record belongs to which session. What was read stays read: a folder that changed costs only
-/// the records that are new or were written again since.
-#[derive(Default, Deserialize, Serialize)]
-struct CandidateIndex {
-    /// The folder as it was listed last.
-    revision: Option<Stamp>,
-    read: BTreeMap<String, Read>,
-    /// Still to be read, as each was when it was listed.
-    #[serde(skip)]
-    unread: VecDeque<(String, Stamp)>,
-    #[serde(skip)]
-    sessions: BTreeMap<String, Vec<String>>,
-}
-
-#[derive(Deserialize, Serialize)]
-struct Read {
-    stamp: Stamp,
-    /// None: it belongs to no session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    session: Option<String>,
-}
-
-#[derive(Deserialize, Eq, PartialEq, Serialize)]
-struct Stamp {
-    device: u64,
-    file: u128,
-    modified: i128,
-    changed: i128,
-}
-
-impl Stamp {
-    fn read(path: &Path) -> io::Result<Option<Self>> {
-        Ok(files::file_stamp(path)?.map(|stamp| Self {
-            device: stamp.device,
-            file: stamp.file,
-            modified: stamp.modified_ns,
-            // Windows reapplies private folder ACLs at resident startup,
-            // advancing ChangeTime without changing any directory entries.
-            // The directory's write time and identity still fence additions,
-            // removals and atomic replacement of receipt records.
-            changed: stamp.retained_change_ns(),
-        }))
-    }
-}
-
-impl CandidateIndex {
-    /// Lists the folder again where it changed, or `whatever` its times say. Whether its records did.
-    fn refresh(&mut self, folder: &Path, whatever: bool) -> io::Result<bool> {
-        let revision = Stamp::read(folder)?;
-        if !whatever && self.revision == revision {
-            return Ok(false);
-        }
-        let mut read = BTreeMap::new();
-        let mut unread = VecDeque::new();
-        for key in records(folder)? {
-            // (Gone since it was listed.)
-            let Some(stamp) = Stamp::read(&record_path(folder, &key))? else {
-                continue;
-            };
-            match self.read.remove(&key).filter(|known| known.stamp == stamp) {
-                Some(known) => {
-                    read.insert(key, known);
-                }
-                None => unread.push_back((key, stamp)),
-            }
-        }
-        let changed = !unread.is_empty() || !self.read.is_empty();
-        (self.read, self.unread, self.revision) = (read, unread, revision);
-        self.by_session();
-        Ok(changed)
-    }
-
-    fn by_session(&mut self) {
-        self.sessions.clear();
-        for (key, read) in &self.read {
-            if let Some(session) = &read.session {
-                self.sessions.entry(session.clone()).or_default().push(key.clone());
-            }
-        }
-    }
-
-    fn scan(
-        &mut self,
-        folder: &Path,
-        until: Instant,
-        session_of: impl Fn(&str, &Map<String, Value>) -> io::Result<Option<String>>,
-    ) -> io::Result<bool> {
-        let before = self.unread.len();
-        while let Some((key, _)) = self.unread.front() {
-            let session = match OWNED.read(&record_path(folder, key)).map_err(io::Error::other)? {
-                Some(object) => session_of(key, &object.fields)?,
-                None => None,
-            };
-            let (key, stamp) = self.unread.pop_front().expect("the one just read");
-            if let Some(session) = &session {
-                self.sessions.entry(session.clone()).or_default().push(key.clone());
-            }
-            self.read.insert(key, Read { stamp, session });
-            if Instant::now() >= until {
-                break;
-            }
-        }
-        Ok(self.unread.len() < before)
-    }
-
-    fn keys<'a>(&'a self, sessions: &'a [String]) -> impl Iterator<Item = &'a str> {
-        sessions
-            .iter()
-            .filter_map(|session| self.sessions.get(session))
-            .flatten()
-            .map(String::as_str)
-    }
-
-    fn current(&self, folder: &Path) -> io::Result<bool> {
-        Ok(self.unread.is_empty() && Stamp::read(folder)? == self.revision)
-    }
-}
-
-impl Index {
-    pub(super) fn pack(
-        &mut self,
-        run: &Path,
-        setup: Option<&str>,
-        sessions: &[String],
-    ) -> io::Result<Option<BTreeMap<String, Value>>> {
-        let Some(setup) = setup else {
-            return Ok(None);
-        };
-        let root = run.join("owned-data");
-        let started = Instant::now();
-        let mut first = true;
-        loop {
-            // (Before the lock: a disk that's slow the first time isn't waited for by whoever writes.)
-            self.advance(&root, std::mem::take(&mut first))?;
-            if !self.warming {
-                let _guard = lock(&root)?;
-                // Listed once more, whatever the folder's times say: they move in steps, and one
-                // written within the same step as the last listing changes nothing in them.
-                self.advance(&root, true)?;
-                if !self.warming {
-                    let packed = pack(&root, setup, sessions, &self.checkpoint)?;
-                    // Each result comes from the current receipt. A new record can
-                    // invalidate the checkpoint between reading its keys and records.
-                    if self.current(&root)? {
-                        return Ok(packed);
-                    }
-                    self.warming = true;
-                }
-            }
-            if started.elapsed() >= MOST_WAIT {
-                return Err(io::Error::other(
-                    "Kuvo Code is still indexing the receipts or can’t read them. Try the move again in a moment.",
-                ));
-            }
-            std::thread::sleep(BETWEEN);
-        }
-    }
-
-    /// Reads on in what's still to be read, from when Kuvo started: a move then finds it done.
-    pub(super) fn warm(&mut self, run: &Path) -> io::Result<()> {
-        if self.loaded && !self.warming {
-            return Ok(());
-        }
-        let root = run.join("owned-data");
-        if !root.is_dir() {
-            self.loaded = true;
-            return Ok(());
-        }
-        self.advance(&root, false)
-    }
-
-    pub(super) fn is_warming(&self) -> bool { self.warming }
-
-    /// One turn of reading, no longer than `TURN`, of what's new since the last (`again`: whatever the
-    /// folders' times say).
-    fn advance(&mut self, root: &Path, again: bool) -> io::Result<()> {
-        self.warming = false;
-        let cache = root.join(INDEX_FILE);
-        if !self.loaded {
-            self.loaded = true;
-            if let Ok(Some(bytes)) = files::read(&cache)
-                && let Ok(saved) = serde_json::from_slice::<Checkpoint>(&bytes)
-                && [&saved.mutations, &saved.submissions].into_iter().all(|index| index.read.keys().all(|key| valid_key(key)))
-            {
-                self.checkpoint = saved;
-                self.checkpoint.mutations.by_session();
-                self.checkpoint.submissions.by_session();
-            }
-        }
-        let mutations = root.join("mutations");
-        let submissions = root.join("submissions");
-        let until = Instant::now() + TURN;
-        let mut changed = self.checkpoint.mutations.refresh(&mutations, again)?;
-        changed |= self.checkpoint.submissions.refresh(&submissions, again)?;
-        changed |= self.checkpoint
-            .mutations
-            .scan(&mutations, until, |key, fields| {
-                Ok(match address(key, fields)? {
-                    Scope::Session { id, .. } | Scope::Group { id, .. } => Some(id),
-                    Scope::Other => None,
-                })
-            })?;
-        changed |= self.checkpoint
-            .submissions
-            .scan(&submissions, until, |_, fields| {
-                Ok(fields
-                    .get("submission")
-                    .and_then(|saved| saved["session"].as_str())
-                    .map(str::to_owned))
-            })?;
-        self.warming = !self.current(root)?;
-        // (Saved once all is read: with very many it's too large to write at every turn.)
-        if changed && !self.warming {
-            let bytes = serde_json::to_vec(&self.checkpoint)?;
-            if let Err(error) = files::write_atomic(&cache, &bytes) {
-                eprintln!("Saving a move receipt index checkpoint: {error}");
-            }
-        }
-        Ok(())
-    }
-
-    fn current(&self, root: &Path) -> io::Result<bool> {
-        Ok(self.checkpoint.mutations.current(&root.join("mutations"))?
-            && self
-                .checkpoint
-                .submissions
-                .current(&root.join("submissions"))?)
-    }
-}
-
-fn lock(root: &Path) -> io::Result<OwnedLock> {
-    OwnedLock::acquire(&root.join(".mutations.lock"), Duration::from_secs(3))
-}
-
-fn pack(
-    root: &Path,
-    setup: &str,
+/// What goes with `sessions`: all of it read again, in one turn with whoever writes here.
+pub(super) fn pack(
+    run: &Path,
+    setup: Option<&str>,
     sessions: &[String],
-    checkpoint: &Checkpoint,
 ) -> io::Result<Option<BTreeMap<String, Value>>> {
+    let root = run.join("owned-data");
+    let Some(setup) = setup.filter(|_| root.is_dir()) else {
+        return Ok(None);
+    };
+    let _guard = lock(&root)?;
     let mut entries = BTreeMap::new();
-    let mutations = root.join("mutations");
-    let submissions = root.join("submissions");
-    for key in checkpoint.mutations.keys(sessions) {
-        let Some(object) = OWNED
-            .read(&record_path(&mutations, key))
-            .map_err(io::Error::other)?
-        else {
+    let (mutations, submissions) = (root.join("mutations"), root.join("submissions"));
+    for key in forwarded(run, &mutations)? {
+        let Some(object) = OWNED.read(&record_path(&mutations, &key)).map_err(io::Error::other)? else {
             continue;
         };
-        if address(key, &object.fields)?.follows(setup, sessions) {
-            entries.insert(key.to_owned(), OWNED.encode(object.fields));
+        if address(&key, &object.fields)?.follows(setup, sessions) {
+            entries.insert(key, OWNED.encode(object.fields));
         }
     }
     // Before the replay fence acquired a typed address, the stable submission
     // identified the same mutation record by its original digest.
-    for key in checkpoint.submissions.keys(sessions) {
+    for key in &records(&submissions)? {
         let Some(object) = OWNED
             .read(&record_path(&submissions, key))
             .map_err(io::Error::other)?
@@ -366,7 +114,7 @@ fn pack(
             || saved["origin"] != origin
             || !valid_key(origin)
             || !id_safe(id, 80)
-            || key != digest(&["draft-submission", setup, session, handle])
+            || *key != digest(&["draft-submission", setup, session, handle])
         {
             return Err(invalid());
         }
@@ -403,7 +151,7 @@ pub(super) fn place(
 ) -> io::Result<()> {
     let setup = setup.ok_or_else(invalid)?;
     let root = run.join("owned-data");
-    let _guard = OwnedLock::acquire(&root.join(".mutations.lock"), Duration::from_secs(3))?;
+    let _guard = lock(&root)?;
     let mut write = Vec::new();
     for (key, raw) in records {
         if !valid_key(&key) {
@@ -601,6 +349,26 @@ fn id_safe(id: &str, max: usize) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
 }
 
+/// The records but those the table has: their files are only what an update on trial may go back to.
+fn forwarded(run: &Path, mutations: &Path) -> io::Result<Vec<String>> {
+    let keys = records(mutations)?;
+    let home = run.parent().unwrap_or(run);
+    if keys.is_empty() || !home.join(messages::FOLDER).try_exists()? {
+        return Ok(keys);
+    }
+    Messages::of(home).read_blocking(move |db| {
+        let mut left = Vec::new();
+        for key in keys {
+            if !old_receipts::in_table(db, &key)? { left.push(key); }
+        }
+        Ok(left)
+    })
+}
+
+fn lock(root: &Path) -> io::Result<OwnedLock> {
+    OwnedLock::acquire(&root.join(".mutations.lock"), Duration::from_secs(3))
+}
+
 fn invalid() -> io::Error {
     io::Error::other("Unreadable forwarded decisions in the move.")
 }
@@ -632,58 +400,47 @@ mod tests {
         (digest(&["typed-draft", SETUP, "ses_1", "msg_1"]), row)
     }
 
-    fn found(index: &mut Index, run: &Path) -> usize {
-        index.pack(run, Some(SETUP), &["ses_1".into()]).unwrap().map_or(0, |found| found.len())
+    fn found(run: &Path) -> usize {
+        pack(run, Some(SETUP), &["ses_1".into()]).unwrap().map_or(0, |found| found.len())
     }
 
     #[test]
-    fn one_new_receipt_costs_only_itself_also_after_a_restart() {
-        let run = tempfile::tempdir().unwrap();
-        let root = run.path().join("owned-data");
+    fn what_was_written_last_goes_along() {
+        let home = tempfile::tempdir().unwrap();
+        let run = &home.path().join("run");
+        let root = run.join("owned-data");
+        assert_eq!(found(run), 0);
         (0..500).for_each(|n| receipt(&root, n));
         let (key, row) = guarded(false);
         write(&root.join("mutations"), &key, row);
-        let mut index = Index::default();
-        assert_eq!(found(&mut index, run.path()), 0);
-        for mut index in [index, Index::default()] {
-            receipt(&root, 1_000 + usize::from(index.loaded));
-            if !index.loaded {
-                index.warm(run.path()).unwrap();
-                assert!(!index.is_warming());
-                receipt(&root, 2_000);
-            }
-            assert!(index.checkpoint.mutations.refresh(&root.join("mutations"), false).unwrap());
-            assert_eq!(index.checkpoint.mutations.unread.len(), 1, "of {}", index.checkpoint.mutations.read.len());
-            assert_eq!(found(&mut index, run.path()), 0);
-        }
-        // Written again under its own name, it's read again: it's this session's now.
-        let mut index = Index::default();
-        assert_eq!(found(&mut index, run.path()), 0);
+        assert_eq!(found(run), 0);
+        // Written again under its own name, it's this session's now.
         let (key, row) = guarded(true);
         write(&root.join("mutations"), &key, row);
-        assert_eq!(found(&mut index, run.path()), 1);
-        assert_eq!(found(&mut Index::default(), run.path()), 1);
+        assert_eq!(found(run), 1);
         std::fs::remove_file(record_path(&root.join("mutations"), &key)).unwrap();
-        assert_eq!(found(&mut index, run.path()), 0);
+        assert_eq!(found(run), 0);
     }
 
+    /// Those of an update on trial are in the table and in their files.
     #[test]
-    fn one_written_as_the_folders_time_stood_still_goes_along() {
-        let run = tempfile::tempdir().unwrap();
-        let folder = run.path().join("owned-data/mutations");
-        receipt(&run.path().join("owned-data"), 1);
-        let mut index = Index::default();
-        assert_eq!(found(&mut index, run.path()), 0);
+    fn receipts_in_the_table_arent_read_again() {
+        let home = tempfile::tempdir().unwrap();
+        let run = &home.path().join("run");
+        let root = run.join("owned-data");
+        (0..500).for_each(|n| receipt(&root, n));
         let (key, row) = guarded(true);
-        write(&folder, &key, row);
-        index.checkpoint.mutations.revision = Stamp::read(&folder).unwrap();
-        assert_eq!(found(&mut index, run.path()), 1);
+        write(&root.join("mutations"), &key, row);
+        old_receipts::bring(home.path()).unwrap();
+        assert_eq!(forwarded(run, &root.join("mutations")).unwrap(), [key]);
+        assert_eq!(found(run), 1);
     }
 
     #[test]
     fn a_move_goes_through_while_receipts_are_written() {
-        let run = tempfile::tempdir().unwrap();
-        let root = run.path().join("owned-data");
+        let home = tempfile::tempdir().unwrap();
+        let run = &home.path().join("run");
+        let root = run.join("owned-data");
         (0..5_000).for_each(|n| receipt(&root, n));
         let (key, row) = guarded(true);
         write(&root.join("mutations"), &key, row);
@@ -698,10 +455,43 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(100));
                 }
             });
-            let mut index = Index::default();
-            let twice = [found(&mut index, run.path()), found(&mut index, run.path())];
+            let twice = [found(run), found(run)];
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
             assert_eq!(twice, [1, 1]);
         });
+    }
+
+    /// Run by hand, with `--ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement"]
+    fn a_move_with_seventeen_thousand_old_receipts() {
+        let home = tempfile::tempdir().unwrap();
+        let run = &home.path().join("run");
+        let root = run.join("owned-data");
+        for n in 0..17_000 {
+            write(&root.join("mutations"), &digest(&["made-up", &n.to_string()]), json!({ "formatVersion": 1, "digest": digest(&["of", &n.to_string()]),
+                "answer": { "status": 200, "value": { "text": "x".repeat(400), "isError": false } }, "at": 5 }));
+        }
+        for n in 0..340 {
+            let (session, id) = (format!("ses_other{n}"), format!("msg_{n}"));
+            write(&root.join("mutations"), &digest(&["typed-draft", SETUP, &session, &id]), json!({ "formatVersion": 1, "digest": format!("scoped:{}", digest(&[&id])),
+                "draftReplayFence": { "setup": SETUP, "session": session, "id": id } }));
+        }
+        let (key, row) = guarded(true);
+        write(&root.join("mutations"), &key, row);
+        let packs = |when: &str| {
+            let took: Vec<_> = (0..5).map(|_| {
+                let began = std::time::Instant::now();
+                assert_eq!(found(run), 1);
+                began.elapsed()
+            }).collect();
+            println!("{when}: {took:?}");
+        };
+        packs("none in the table yet");
+        old_receipts::bring(home.path()).unwrap();
+        packs("in the table, their files still there");
+        old_receipts::start(home.path());
+        while root.join("mutations").read_dir().unwrap().count() > 341 { std::thread::sleep(Duration::from_millis(5)); }
+        packs("their files gone");
     }
 }
