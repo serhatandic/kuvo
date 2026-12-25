@@ -136,11 +136,14 @@ pub fn apply_marked(store: &Store, mark: Mark, rows: Vec<Row>, gone: &[String]) 
 }
 
 /// The main's whole queue in place of the copy. What this computer changed later than it, under an
-/// earlier main, is kept until a copy from the new one has those rows.
+/// earlier main, is kept until a copy from the new one has those rows. (Two mains that didn't hear
+/// of each other can have the same term.)
 pub fn replace_marked(store: &Store, mark: Mark, rows: Vec<Row>) -> Result<(), Error> {
     validate_rows(&rows)?;
     store.change(|| {
-        if checked_mark(store)?.is_some_and(|kept| kept.setup == mark.setup && kept.term < mark.term) {
+        if checked_mark(store)?.is_some_and(|kept| {
+            kept.setup == mark.setup && (kept.term < mark.term || kept.term == mark.term && kept.main != mark.main)
+        }) {
             keep_merges(store, &mark.setup, newer_than(copy_rows(store)?, &rows))?;
         }
         replace(store, Place::Copy, rows)?;
@@ -342,8 +345,12 @@ pub fn merge_own(store: &Store, rows: Vec<Row>) -> Result<Vec<RetiredMerge>, Err
 }
 
 /// A main that's no longer the main: its queue becomes its read copy (merged with any copy it has),
-/// to be brought up to date by the new main.
-pub fn step_down(store: &Store, mark: Mark) -> Result<(), Error> {
+/// to be brought up to date by the new main, which leads in `term`. Where that's the term this one
+/// led in too, the copy stays marked as `own` count's: nothing of it is the new one's.
+pub fn step_down(store: &Store, mut mark: Mark, term: u64, own: Option<String>) -> Result<(), Error> {
+    if term == mark.term && let Some(own) = own {
+        mark.main = own;
+    }
     store.change(|| {
         replace(store, Place::Copy, merged_rows(copy_rows(store)?, own_rows(store)?))?;
         store.put_state(state::COPY, &mark)?;
@@ -469,11 +476,26 @@ mod tests {
         assert!(copy_rows(&store).unwrap().is_empty() && read_mark(&store).is_none());
         let mark = Mark { setup: "set".into(), main: "key".into(), term: 2, seq: 7 };
         write_main(&store, &MainMark { setup: "set".into(), term: 2, seq: 7, ready: true, known: None }).unwrap();
-        step_down(&store, mark.clone()).unwrap();
+        step_down(&store, mark.clone(), 3, Some("own".into())).unwrap();
         assert!(own_rows(&store).unwrap().is_empty());
         assert_eq!(copy_rows(&store).unwrap().len(), 3);
         assert_eq!(read_mark(&store), Some(mark));
         assert_eq!(read_main(&store), None);
+    }
+
+    #[test]
+    fn what_a_main_kept_alone_goes_to_another_that_led_in_the_same_term() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        put_own(&store, vec![row("usr_you", "a", 9, "Edited alone"), row("usr_you", "b", 5, "Added alone")]);
+        write_main(&store, &MainMark { setup: "lab".into(), term: 2, seq: 7, ready: true, known: None }).unwrap();
+        let theirs = Mark { setup: "lab".into(), main: "theirs".into(), term: 2, seq: 7 };
+        step_down(&store, theirs.clone(), 2, Some("own".into())).unwrap();
+        replace_marked(&store, Mark { seq: 8, ..theirs.clone() }, vec![row("usr_you", "a", 3, "Before"), row("usr_you", "c", 6, "Theirs")]).unwrap();
+        assert_eq!(titles(&pending_merges(&store, "lab").unwrap()), [("usr_you".into(), "Added alone".into()), ("usr_you".into(), "Edited alone".into())]);
+        // The same main's next whole copy brings nothing of an earlier one of its back.
+        replace_marked(&store, Mark { seq: 9, ..theirs }, vec![row("usr_you", "a", 9, "Edited alone"), row("usr_you", "b", 5, "Added alone")]).unwrap();
+        assert!(pending_merges(&store, "lab").unwrap().is_empty());
     }
 
     fn deliver(catching: &mut super::super::CatchUp, key: [u8; 32], at: (u64, u64), rows: Vec<Row>) {

@@ -535,7 +535,8 @@ impl Owner {
         };
         let setup = self.link.setup()?.clone();
         let same = setup.position.id == intent.setup;
-        if same && setup.position.epoch == intent.epoch {
+        // (Another main with that number isn't the one that asked for it.)
+        if same && setup.position.epoch == intent.epoch && setup.position.primary == intent.key {
             return Ok(());
         }
         if same && setup.position.epoch == intent.epoch + 1 && setup.role == Role::Primary {

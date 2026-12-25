@@ -304,6 +304,12 @@ impl Copies {
         }
     }
 
+    /// The setup's number, and this computer's own key.
+    fn standing(&self) -> (u64, Option<String>) {
+        let term = self.0.setup.queue_setup().map_or(0, |setup| setup.epoch);
+        (term, self.0.peers.view().roster.here.map(|key| kuvo_wire::keys::encode(&key)))
+    }
+
     /// The main, where writes go from here: a member whose main keeps the queue (it says so, or
     /// this computer holds a copy of it). None: write here, as before.
     pub fn main_for_writes(&self) -> Option<(ComputerKey, Value)> {
@@ -506,7 +512,9 @@ impl Copies {
                             files::remove_copy(store)?;
                         }
                         let Some(was) = was_main.filter(stepping_down) else { return Ok(Some(false)) };
-                        files::step_down(store, Mark { setup: held, main: kuvo_wire::keys::encode(&main), term: was.term, seq: was.seq })?;
+                        let mark = Mark { setup: held, main: kuvo_wire::keys::encode(&main), term: was.term, seq: was.seq };
+                        let (term, own) = copies.standing();
+                        files::step_down(store, mark, term, own)?;
                         Ok(Some(true))
                     }).await?;
                     match stepped_down {
@@ -664,9 +672,9 @@ impl Copies {
     /// gets the whole queue, and it holds nothing until then. True where it counted past. (Every other
     /// computer before the new position gets the whole queue too, so it's counted past once for all.)
     ///
-    /// Only for a main that's caught up: its rows are the ones that count in its term (a copy of this
-    /// term is only ever of them), and a computer's own changes are on their way to it apart from its
-    /// copy. Taking the queue over, the furthest copy is caught up from as before.
+    /// Only for a main that's caught up: its rows are the ones that count in its term, and a
+    /// computer's own changes are on their way to it apart from its copy, as are those of another
+    /// main that led in this term (`replace_marked`). Taking the queue over, the furthest copy is caught up from as before.
     async fn count_past(&self, setup: &str, term: u64, from: ComputerKey, at: (u64, u64)) -> Result<bool, Error> {
         let mut main = self.0.main.lock().await;
         if main.setup != setup || main.term != term {
@@ -1113,6 +1121,7 @@ impl Copies {
                     return Ok(None);
                 }
                 if let Some(was) = files::checked_main(store)?.filter(|was| was.setup == mark.setup) {
+                    let (_, own) = copies.standing();
                     files::step_down(
                         store,
                         Mark {
@@ -1120,6 +1129,8 @@ impl Copies {
                             seq: was.seq,
                             ..mark.clone()
                         },
+                        at.0,
+                        own,
                     )?;
                 }
                 let kept = files::checked_mark(store)?.filter(|kept| kept.setup == mark.setup);

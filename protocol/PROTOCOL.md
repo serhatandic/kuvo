@@ -487,7 +487,11 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   those requests to it. Renames and removals can go to any member.
 - **Conflicts.** A member refuses a lower epoch of its setup. If another enroller offers the same
   epoch, the member keeps its main and records `conflict`. A discovery card is a hint and grants no
-  trust.
+  trust. Two computers that didn't hear of each other can each take over as the same epoch, one after
+  the other. The relay counts each turn (`relayTerm` in the certificate), so a computer on the
+  earlier one takes the certificate of the later turn, from the one that holds the lease. It asks for
+  it (`wantsTip`), as the other can't tell from the epoch that it's missing. Where the earlier turn
+  had the higher epoch, the one that holds the lease signs its next certificate above it.
 - **Saving setup-wide changes.** The main that holds the lease commits membership, device grants,
   settings, personalities, labels and your starred models, then signs and publishes the accepted snapshot. Members verify
   it, keep it for the next main, and forward setup-wide changes to the main. When authority is stale

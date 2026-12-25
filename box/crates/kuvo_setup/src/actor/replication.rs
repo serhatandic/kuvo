@@ -386,7 +386,9 @@ impl Owner {
             {
                 self.send_authority(
                     &lease.holder,
-                    json!({"kind": "relay-leadership", "term": lease.term}),
+                    // (Its tip, asked for: it may lead by the very number the one here has, and
+                    // takes this computer to have it then.)
+                    json!({"kind": "relay-leadership", "term": lease.term, "wantsTip": true}),
                 )
                 .await;
             }
@@ -412,6 +414,23 @@ impl Owner {
     }
 
     async fn promote(&mut self) -> Result<(), Error> {
+        let next = self.link.setup()?.position.epoch + 1;
+        self.lead_as(next).await
+    }
+
+    /// Whether another main led by a higher number in an earlier turn, while this one didn't hear of
+    /// it: whoever followed it takes this one only by a number above that. (Each turn raises the
+    /// number by one at most, so one above its turn's isn't followed. Only a setup brought over from
+    /// before the relay counted turns can have one.)
+    fn outnumbered(&self, cert: &checkpoint::Certificate) -> Result<bool, Error> {
+        let position = &self.link.setup()?.position;
+        Ok(self.can_write().is_ok()
+            && cert.setup.primary != position.primary
+            && cert.setup.epoch > position.epoch
+            && self.lease.seen.as_ref().is_some_and(|lease| cert.relay_term < lease.term && cert.setup.epoch < lease.term))
+    }
+
+    async fn lead_as(&mut self, epoch: u64) -> Result<(), Error> {
         // A granted lease already excludes other candidates. Even after
         // a restart or transfer we must honour it and continue renewal.
         let old = &self.link.setup()?.position;
@@ -419,7 +438,7 @@ impl Owner {
         let term = self.lease.seen.as_ref().ok_or(Error::Conflict)?.term;
         let position = Position {
             id: old.id.clone(),
-            epoch: old.epoch + 1,
+            epoch,
             primary: own.public.clone(),
         };
         let doc = checkpoint::build(
@@ -448,15 +467,28 @@ impl Owner {
                 && setup.extra.get("leadershipHash").and_then(Value::as_str)
                     == Some(doc.digest().as_str()));
         }
-        // (Its main still holds the lease, under a later term once it had to claim it again after
-        // its own lapsed, as a sandbox does that was stopped as main and woken: a computer that
-        // missed its tip takes it then too. One that no longer holds the lease is refused.)
-        Ok(cert.setup.epoch > setup.position.epoch
+        // (Its main leads by a later number, or by the same in a later turn. It still holds the
+        // lease, under a later term once it had to claim it again after its own lapsed, as a
+        // sandbox does that was stopped as main and woken: a computer that missed its tip takes it
+        // then too. One that no longer holds the lease is refused.)
+        Ok((cert.setup.epoch > setup.position.epoch || self.later_turn(cert)?)
             && self.lease.seen.as_ref().is_some_and(|lease| {
                 lease.term >= cert.relay_term
                     && lease.holder == cert.setup.primary
                     && lease.sign == encode(&doc.origin)
             }))
+    }
+
+    /// Whether this is another main with the number of the one here, whose turn came later: it took
+    /// over without having heard of the one here. The relay counts each turn, so its number tells.
+    fn later_turn(&self, cert: &checkpoint::Certificate) -> Result<bool, Error> {
+        let position = &self.link.setup()?.position;
+        if cert.setup.epoch != position.epoch || cert.setup.primary == position.primary {
+            return Ok(false);
+        }
+        let Some(ours) = self.link.leadership.get(&position.epoch) else { return Ok(false) };
+        let ours = checkpoint::certificate(&documents::verify(ours.clone())?)?;
+        Ok(ours.setup == *position && cert.relay_term > ours.relay_term)
     }
 
     async fn take_tip(&mut self, doc: Document) -> Result<(), Error> {
@@ -534,7 +566,7 @@ impl Owner {
             {
                 claim.insert("adopted".into(), json!(true));
             }
-            for field in ["leadershipPending", "peerNames", "pairing", "appPairing"] {
+            for field in ["leadershipPending", "peerNames", "pairing", "appPairing", "marketplaceHead"] {
                 next.extra.shift_remove(field);
             }
         } else {
@@ -918,7 +950,9 @@ impl Owner {
                         checkpoint::preserve(&self.files, &doc)?;
                     }
                 } else if self.lease.seen.as_ref().is_some_and(|lease| {
-                    lease.sign == encode(&doc.origin) && doc.n > setup.position.epoch
+                    // (As many as the one here: `later_turn` tells once its tip is here.)
+                    lease.sign == encode(&doc.origin)
+                        && (doc.n > setup.position.epoch || doc.n == setup.position.epoch && lease.sign != setup.sign)
                 }) || (doc.n == setup.position.epoch
                     && setup.extra.contains_key("leadershipHash")
                     && encode(&doc.origin) == setup.sign)
@@ -938,9 +972,12 @@ impl Owner {
                 let cert = checkpoint::certificate(&doc)?;
                 if cert.setup.id != self.link.setup()?.position.id
                     || cert.setup.epoch < self.link.setup()?.position.epoch
-                    || self.link.leadership.contains_key(&cert.setup.epoch)
+                    || self.link.leadership.contains_key(&cert.setup.epoch) && !self.later_turn(&cert)?
                 {
                     return Ok(());
+                }
+                if self.outnumbered(&cert)? {
+                    return self.lead_as(cert.setup.epoch + 1).await;
                 }
                 if self.take_tip(doc.clone()).await.is_err()
                     && !self.pending_tips.iter().any(|old| old.hash == doc.hash)
