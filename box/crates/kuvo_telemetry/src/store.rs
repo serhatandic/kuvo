@@ -66,12 +66,17 @@ pub struct PendingOff {
     pub taken: Option<Taken>,
 }
 
-/// Where the main computer took an "off": the setup's ID and the change of its value.
+/// Where the main computer took an "off": the setup's ID and the change of its value. `at` is the
+/// "off"'s own number there and `epoch` which main computer took it (none from one that doesn't say).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Taken {
     pub setup_id: String,
     pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epoch: Option<u64>,
 }
 
 #[derive(Clone, Debug)]

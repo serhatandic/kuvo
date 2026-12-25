@@ -262,6 +262,12 @@ pub(super) fn lists_for(known: &Announcement, lists: &Arc<Lists>, older: &mut Ol
 /// they read a primary bot's facts, accounts, and what was asked.
 pub(super) type OlderLists = BTreeMap<(bool, bool, bool), Arc<Lists>>;
 
+fn say_usage(fields: &mut Value, heartbeat: &Mutex<Heartbeat>) {
+    if let Some(usage) = heartbeat.lock().unwrap().usage {
+        fields["usageAt"] = json!(usage);
+    }
+}
+
 async fn publish_round(
     relay: &relay::Sender,
     view: View,
@@ -463,6 +469,7 @@ async fn publish_round(
                     && now.saturating_sub(sent.at) < ANNOUNCEMENT_REFRESH
             }) {
                 let mut fields = json!({"at": now, "agentsAt": sent.at});
+                say_usage(&mut fields, heartbeat);
                 if ask { fields["ask"] = json!("agents"); }
                 let _ = relay.mail(host.clone(), envelope(fields)).await;
             } else {
@@ -474,6 +481,7 @@ async fn publish_round(
                         .collect(),
                 );
                 let mut fields = json!({"at": now, "agents": state});
+                say_usage(&mut fields, heartbeat);
                 fields["agents"]["at"] = json!(at);
                 if ask {
                     fields["ask"] = json!("agents");
@@ -637,7 +645,7 @@ async fn publish_round(
 /// Budget for timestamps and a possible request as well as the state itself.
 pub(super) fn fit_announcement(mut state: Value) -> Value {
     let fits = |state: &Value| {
-        envelope(json!({"at": i64::MAX, "ask": "agents", "agents": state}))
+        envelope(json!({"at": i64::MAX, "ask": "agents", "usageAt": [u64::MAX, u64::MAX], "agents": state}))
             .encode().len() <= MAX_PLAINTEXT - 32
     };
     if fits(&state) {

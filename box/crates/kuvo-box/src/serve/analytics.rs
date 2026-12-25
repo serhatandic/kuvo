@@ -9,9 +9,9 @@ use kuvo_protocol::routes::{
     get_kuvo_analytics, get_kuvo_analytics_sent, post_kuvo_analytics_events, put_kuvo_analytics,
 };
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
-use kuvo_setup::{AnalyticsChanged, SetupAnalytics, SetupHandle, SharedAnalytics};
+use kuvo_setup::{AnalyticsChanged, AnalyticsHere, SetupAnalytics, SetupHandle, SharedAnalytics};
 use kuvo_telemetry::{
-    Analytics, Config, OffTaken, PendingOff, SetupSwitch,
+    Analytics, Config, PendingOff, SetupSwitch,
     catalog::{
         BoxStarted, ComputerDisconnected, CrashPhase, DailyInventory, DisconnectReason,
         UpdateCode, UpdateStage, UpdateStep,
@@ -123,7 +123,18 @@ pub(super) fn started(analytics: &Analytics, steps: &[(&str, Instant)], began: I
     });
 }
 
-fn switch_of(shared: SharedAnalytics) -> SetupSwitch {
+/// The setup's switch as it stands on this computer now, held there once this returns.
+async fn hand_on(analytics: &Analytics, setup: &SetupHandle) {
+    let here = setup.analytics_here();
+    let switch = switch_of(setup.analytics(), &here);
+    if here.heard {
+        analytics.setup_switch(switch).await;
+    } else {
+        analytics.setup_unheard(switch).await;
+    }
+}
+
+fn switch_of(shared: SharedAnalytics, here: &AnalyticsHere) -> SetupSwitch {
     match shared {
         SharedAnalytics::Local => SetupSwitch::Local,
         SharedAnalytics::Kept(kept) => SetupSwitch::Kept {
@@ -132,6 +143,8 @@ fn switch_of(shared: SharedAnalytics) -> SetupSwitch {
             setup_id: kept.setup_id,
             setup_since: kept.setup_since,
             revision: kept.revision,
+            taken: here.taken,
+            epoch: here.epoch,
         },
         SharedAnalytics::Unreadable => SetupSwitch::Unreadable,
     }
@@ -152,13 +165,15 @@ fn local(analytics: &Analytics) -> SetupAnalytics {
             .identity_created_day()
             .unwrap_or_else(kuvo_telemetry::store::today_utc),
     );
-    SetupAnalytics { enabled: status.enabled, noted: status.noted, setup_id, setup_since, revision: 0 }
+    SetupAnalytics { enabled: status.enabled, noted: status.noted, setup_id, setup_since, revision: 0, by: None, taken: None }
 }
 
 /// How soon a pending "off" is passed to the main computer again after it couldn't take it, at
 /// first and at most.
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const LAST_RETRY: Duration = Duration::from_secs(60);
+/// How long turning it off waits to be the setup's before it's answered. It holds here anyway.
+const PASSED_ON: Duration = Duration::from_secs(5);
 
 /// What the keeper did since this computer last said: it runs apart, so the next run says it
 /// from the append-only steps log (`run/update-steps.jsonl`).
@@ -265,10 +280,10 @@ fn in_setup(setup: &SetupHandle) -> bool {
 
 /// The main computer's answer to a pending "off" passed on: whether it was taken (then the
 /// sender holds it until the setup's value here has that change).
-fn taken(analytics: &Analytics, pending: &PendingOff, changed: &AnalyticsChanged) -> bool {
+async fn taken(analytics: &Analytics, pending: &PendingOff, changed: &AnalyticsChanged) -> bool {
     match changed.kept.as_ref().filter(|_| changed.setup_wide) {
-        Some((setup_id, revision)) => {
-            analytics.taken(pending.id, OffTaken { setup_id: setup_id.clone(), revision: *revision });
+        Some(taken) => {
+            analytics.taken(pending.id, taken.clone()).await;
             true
         }
         None => false,
@@ -278,16 +293,15 @@ fn taken(analytics: &Analytics, pending: &PendingOff, changed: &AnalyticsChanged
 /// Follow the setup's switch; on the main computer, give the setup its value the first time; and
 /// pass an "off" made here to the main computer until it's taken (it holds here meanwhile).
 pub(super) fn follow(analytics: Analytics, mut setup: SetupHandle) -> tokio::task::JoinHandle<()> {
-    // The sender starts, and clears, nothing until it has the setup's switch: given here, before
-    // anything later in start-up records.
-    analytics.setup_switch(switch_of(setup.analytics()));
     tokio::spawn(async move {
+        // The sender starts, and clears, nothing until it has the setup's switch.
+        hand_on(&analytics, &setup).await;
         let mut status = analytics.watch_status();
         // The pending "off" last passed on without needing another try, and when to try again.
         let mut passed: Option<u64> = None;
         let (mut retry, mut due) = (FIRST_RETRY, None::<tokio::time::Instant>);
         // The setup's value as last seen, and the pending "off" last said couldn't be passed on.
-        let mut seen = setup.analytics();
+        let mut seen = (setup.analytics(), setup.analytics_here());
         let mut logged: Option<u64> = None;
         loop {
             // A note shown here before the setup kept a value, or an older setup value without
@@ -301,7 +315,7 @@ pub(super) fn follow(analytics: Analytics, mut setup: SetupHandle) -> tokio::tas
             if needs_setup_value {
                 let _ = setup.change_analytics(None, false, local(&analytics)).await;
             }
-            analytics.setup_switch(switch_of(setup.analytics()));
+            hand_on(&analytics, &setup).await;
             let pending = analytics.status().pending_off;
             match &pending {
                 Some(off)
@@ -309,9 +323,10 @@ pub(super) fn follow(analytics: Analytics, mut setup: SetupHandle) -> tokio::tas
                         && passed != Some(off.id)
                         && due.is_none_or(|due| due <= tokio::time::Instant::now()) =>
                 {
-                    let answer = setup.change_analytics(Some(false), false, local(&analytics)).await;
+                    let noted = analytics.status().noted;
+                    let answer = setup.change_analytics(Some(false), noted, local(&analytics)).await;
                     let failed = match answer {
-                        Ok(changed) if taken(&analytics, off, &changed) => None,
+                        Ok(changed) if taken(&analytics, off, &changed).await => None,
                         // Outside a setup: passed on again when it joins one.
                         Ok(_) if !in_setup(&setup) => None,
                         Ok(_) => Some("your main computer doesn't read it yet".to_owned()),
@@ -338,7 +353,7 @@ pub(super) fn follow(analytics: Analytics, mut setup: SetupHandle) -> tokio::tas
                     }
                     // The setup's value changed (joined, or a change from the main computer): an
                     // "off" still not taken is passed on now.
-                    let now = setup.analytics();
+                    let now = (setup.analytics(), setup.analytics_here());
                     if std::mem::replace(&mut seen, now.clone()) != now {
                         (passed, retry, due) = (None, FIRST_RETRY, None);
                     }
@@ -365,7 +380,7 @@ async fn pending_changes(status: &mut tokio::sync::watch::Receiver<kuvo_telemetr
 fn answer(analytics: &Analytics) -> serde_json::Value {
     let status = analytics.status();
     let mut value = json!({
-        "enabled": status.enabled, "noted": status.noted, "noteDue": status.note_due(), "sending": status.sending, "setupWide": status.setup_wide,
+        "enabled": status.enabled, "noted": status.noted, "noteDue": status.note_due(), "sending": status.sending && !status.waiting, "setupWide": status.setup_wide,
         "log": analytics.store().log_path().display().to_string(),
         // What's sent, in plain words, for the first-launch note's link.
         "list": LIST,
@@ -401,16 +416,19 @@ pub(super) fn register(analytics: Analytics, setup: SetupHandle, routes: &mut Re
             // an "off" stays pending here, and `follow` passes it on until the setup takes it.
             // (Applied here even where it couldn't be written: said after it's passed on.)
             let written = analytics.change(enabled, noted).await;
-            let pending = analytics.status().pending_off.filter(|_| enabled == Some(false));
-            match setup.change_analytics(enabled, noted, local(&analytics)).await {
-                Ok(changed) => {
-                    if let Some(off) = &pending {
-                        taken(&analytics, off, &changed);
-                    }
+            match analytics.status().pending_off.filter(|_| enabled == Some(false)) {
+                // (Passed on by `follow` alone: twice, the second could undo an "on" made between.)
+                Some(off) if in_setup(&setup) => {
+                    let mut status = analytics.watch_status();
+                    let _ = tokio::time::timeout(PASSED_ON, status.wait_for(|status| {
+                        status.pending_off.as_ref().is_none_or(|now| now.id != off.id || now.taken.is_some())
+                    })).await;
                 }
-                Err(message) => eprintln!("analytics switch for all computers: {message}"),
+                _ => if let Err(message) = setup.change_analytics(enabled, noted, local(&analytics)).await {
+                    eprintln!("analytics switch for all computers: {message}");
+                },
             }
-            analytics.setup_switch(switch_of(setup.analytics()));
+            hand_on(&analytics, &setup).await;
             written.map_err(internal)?;
             serde_json::from_value(answer(&analytics)).map(RouteReply::json::<200>).map_err(internal)
         }
@@ -944,7 +962,7 @@ mod tests {
         drop(analytics);
         ended.wait().await;
         let (analytics, _) = Analytics::start(home_path.join("run/analytics"), test_config(&url));
-        analytics.setup_switch(SetupSwitch::Local);
+        analytics.setup_switch(SetupSwitch::Local).await;
         analytics.sending_starts().await;
         updates(&home_path, &analytics);
         updates(&home_path, &analytics);

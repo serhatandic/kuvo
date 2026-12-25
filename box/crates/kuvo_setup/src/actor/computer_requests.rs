@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 use sha2::Sha256;
 use tokio::{sync::oneshot, task::JoinSet, time::Instant};
 
-use super::{Command, Owner, Response, SetupHandle, Unlink};
+use super::{changes, Command, Owner, Response, SetupHandle, Unlink};
 use crate::{
     Error,
     edits::Submitter,
@@ -57,7 +57,8 @@ pub(crate) enum ComputerRequest {
         name: String,
     },
     /// The analytics switch, or that the first-launch note was shown, for all the setup's computers.
-    Analytics { enabled: Option<bool>, noted: bool },
+    /// `seen`: which change of the setup's value this computer had when it was made.
+    Analytics { enabled: Option<bool>, noted: bool, seen: u64 },
     /// Your instructions for every session, for all the setup's computers.
     Instructions { text: String },
     Subagents { before: Value, after: Value },
@@ -98,8 +99,8 @@ impl ComputerRequest {
             let (area, method, item) = ("instructions".into(), "PUT".into(), "text".into());
             return Outgoing { act: Act { id, at, area, method, item, body: json!({"text": text}) }, grant: None };
         }
-        if let Self::Analytics { enabled, noted } = self {
-            let mut body = json!({"noted": noted});
+        if let Self::Analytics { enabled, noted, seen } = self {
+            let mut body = json!({"noted": noted, "seen": seen});
             if let Some(enabled) = enabled {
                 body["enabled"] = json!(enabled);
             }
@@ -501,7 +502,14 @@ impl Owner {
         let sent = Instant::now();
         let deadline = sent + request.allowed_for();
         let id = format!("wqa_{}", encode(&random::<16>()?));
-        let outgoing = request.outgoing(lease::wall(), id.clone(), &position, by);
+        // COMPAT(2027-03-11): An older main computer takes a repeated "on" again, after a newer
+        // "off" too, so it's sent there once.
+        // Goes when all supported peers take each change once.
+        let once = matches!(request, ComputerRequest::Analytics { enabled: Some(true), .. })
+            && !self.knows_feature(&target.key, changes::FEATURE);
+        let at = self.changes.number(lease::wall());
+        let outgoing = request.outgoing(at, id.clone(), &position, by);
+        self.replace_pending(&outgoing.act);
         let spool = if request.mutates() {
             let path = format!("run/work-queue/forward/{id}.json");
             if self
@@ -524,7 +532,7 @@ impl Owner {
                 position,
                 outgoing,
                 deadline,
-                next: sent + RETRY,
+                next: if once { deadline } else { sent + RETRY },
                 reply,
                 spool,
             },
@@ -701,6 +709,7 @@ impl Owner {
             act.area == "computers" && matches!(act.method.as_str(), "DELETE" | "PATCH") && act.valid_id()
         };
         let own_change = |act: &Act| change(act) || (matches!(act.area.as_str(), "analytics" | "instructions" | "queueUse" | "subagents" | "whatsNewSeen") && act.method == "PUT" && act.valid_id());
+        let mut last = None;
         let (id, answer) = match (unscoped, scoped) {
             (Some(value), None) => {
                 let Some(act) = parse_change_act(value).filter(|act| {
@@ -709,12 +718,8 @@ impl Owner {
                     return Ok(());
                 };
                 let id = act.id.clone();
-                let answer = if act.area == "subagents" && act.item == "import" {
-                    match act.body["agents"].as_object() {
-                        Some(agents) => self.keep_subagent_import(from, agents.clone()).await.unwrap_or_else(|error| refused(503, &error.to_string())),
-                        None => refused(400, "Send the subagents to import."),
-                    }
-                } else { self.forwarded_change(act, Submitter::Computer).await };
+                let answer;
+                (answer, last) = self.take_change(from, act).await;
                 (id, answer)
             }
             (None, Some(value)) => {
@@ -729,8 +734,109 @@ impl Owner {
             }
             _ => return Ok(()),
         };
-        self.send(&peer, json!({"acted": {"id": id, "status": answer.status, "value": answer.value}, "at": lease::wall()})).await;
+        let mut acted = json!({"id": id, "status": answer.status, "value": answer.value});
+        if let Some(last) = last {
+            acted["last"] = json!(last);
+        }
+        self.send(&peer, json!({"acted": acted, "at": lease::wall()})).await;
         Ok(())
+    }
+
+    /// The one change on its way from here, as it goes.
+    #[cfg(test)]
+    pub(super) fn pending_act(&self) -> Option<Value> {
+        self.forwarding.pending.values().next().map(|pending| json!(pending.outgoing.act))
+    }
+
+    /// What this main computer answers `act` from another one with.
+    #[cfg(test)]
+    pub(super) async fn answer_to(&mut self, from: &str, act: &Value) -> Value {
+        let act = parse_change_act(act).unwrap();
+        let id = act.id.clone();
+        let (answer, last) = self.take_change(from, act).await;
+        json!({"id": id, "status": answer.status, "value": answer.value, "last": last})
+    }
+
+    /// A computer's own change, taken once: the answer, and the last number taken from it for the
+    /// same thing where this one is no newer.
+    async fn take_change(&mut self, from: &str, act: Act) -> (Response, Option<u64>) {
+        if let Some(answer) = self.changes.answered(from, &act.id) {
+            return (answer, None);
+        }
+        let id = act.id.clone();
+        if act.area == "analytics" {
+            let (answer, last) = self.take_analytics(from, act.at, &act.body).await;
+            if answer.status != 503 && last.is_none() {
+                self.changes.remember(from, &id, &answer);
+            }
+            return (answer, last);
+        }
+        if act.area == "subagents" && act.item == "import" {
+            let answer = match act.body["agents"].as_object() {
+                Some(agents) => self.keep_subagent_import(from, agents.clone()).await.unwrap_or_else(|error| refused(503, &error.to_string())),
+                None => refused(400, "Send the subagents to import."),
+            };
+            return (answer, None);
+        }
+        if let Some(place) = changes::place(&act.area, &act.method, &act.item) {
+            let last = changes::last(&self.link, from, &place);
+            if act.at <= last {
+                return match self.already(&act).await {
+                    Some(answer) => (answer, None),
+                    None => (refused(409, "It changed since you read it."), Some(last)),
+                };
+            }
+            self.changes.taking = Some(changes::Taking { computer: from.to_owned(), place, at: act.at });
+        }
+        let mut answer = self.forwarded_change(act, Submitter::Computer).await;
+        // (Written with the value; by itself where the value was that already.)
+        if answer.status == 200 && self.changes.taking.is_some()
+            && let Err(error) = self.commit(self.link.clone()).await
+        {
+            answer = refused(503, &error.to_string());
+        }
+        self.changes.taking = None;
+        if answer.status != 503 {
+            self.changes.remember(from, &id, &answer);
+        }
+        (answer, None)
+    }
+
+    /// The answer to a change taken before, or that another has made since: what it asks is so.
+    async fn already(&mut self, act: &Act) -> Option<Response> {
+        let sequence = |of: Option<(String, u64)>| of.map(|(setup, sequence)| Response::ok(json!({"setup": setup, "sequence": sequence})));
+        match act.area.as_str() {
+            "instructions" => super::instructions::is_kept(&self.link, act.body["text"].as_str()?).then(|| Response::ok(json!({}))),
+            "queueUse" => (self.link.value(crate::SharedKind::SetupQueueUse)?["enabled"] == act.body["enabled"])
+                .then(|| sequence(super::queue_use::revision(&self.link))).flatten(),
+            "subagents" => (self.link.value(crate::SharedKind::SetupSubagents)?["agents"] == act.body["after"])
+                .then(|| sequence(super::subagents::revision(&self.link))).flatten(),
+            "computers" => {
+                let name = act.body["name"].as_str()?;
+                if self.link.value(crate::SharedKind::SetupNames)?[&act.item] != name {
+                    return None;
+                }
+                Some(self.rename_computer(act.item.clone(), name.to_owned(), Submitter::Computer).await
+                    .unwrap_or_else(|error| refused(503, &error.to_string())))
+            }
+            _ => None,
+        }
+    }
+
+    /// A newer choice for the same thing takes the place of one still on its way, which is never
+    /// sent again.
+    fn replace_pending(&mut self, act: &Act) {
+        let place = |act: &Act| if act.area == "analytics" && act.body.get("enabled").is_some() { Some("analytics".to_owned()) } else { changes::place(&act.area, &act.method, &act.item) };
+        let Some(changed) = place(act) else { return };
+        let older: Vec<_> = self.forwarding.pending.iter()
+            .filter(|(_, pending)| pending.outgoing.grant.is_none() && place(&pending.outgoing.act).as_ref() == Some(&changed))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in older {
+            if let Some(pending) = self.forwarding.pending.remove(&id) {
+                pending.finish(&self.files, refused(409, "A newer change took its place."));
+            }
+        }
     }
 
     fn scoped_change(&self, value: &Value) -> Option<ScopedAct> {
@@ -832,24 +938,6 @@ impl Owner {
                 return refused(400, "Send the instructions' text.");
             };
             self.keep_instructions(text.to_owned()).await
-        } else if act.area == "analytics" {
-            let enabled = act.body["enabled"].as_bool();
-            let noted = act.body["noted"] == true;
-            if enabled.is_none() && !noted {
-                return refused(400, "Say whether analytics are on, or that the note was shown.");
-            }
-            let local = super::analytics::SetupAnalytics {
-                enabled: enabled.unwrap_or(true),
-                noted,
-                revision: 0,
-                setup_id: random::<16>()
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect(),
-                setup_since: Some(kuvo_telemetry::store::today_utc()),
-            };
-            self.keep_analytics(enabled, noted, local).await
         } else if act.method == "PATCH" {
             let name = act.body["name"].as_str().unwrap_or_default().to_owned();
             self.rename_computer(act.item, name, by).await
@@ -862,7 +950,7 @@ impl Owner {
         done.unwrap_or_else(|error| refused(503, &error.to_string()))
     }
 
-    pub(super) fn receive_computer_answer(&mut self, from: &str, value: &Value) {
+    pub(super) async fn receive_computer_answer(&mut self, from: &str, value: &Value) {
         let Some(id) = value["id"].as_str() else {
             return;
         };
@@ -874,7 +962,20 @@ impl Owner {
                         && pending.position == setup.position
                 })
         });
-        if matches && let Some(pending) = self.forwarding.pending.remove(id) {
+        if matches && let Some(mut pending) = self.forwarding.pending.remove(id) {
+            // (Not a later change of this computer's: its numbers began again, so this one is
+            // the newer. It goes once more, numbered after them.)
+            if value["last"].as_u64().is_some_and(|last| self.changes.go_on_from(last, lease::wall()))
+                && let Ok(bytes) = random::<16>()
+                && let Some(peer) = self.host(from)
+            {
+                let id = format!("wqa_{}", encode(&bytes));
+                pending.outgoing.act.at = self.changes.number(lease::wall());
+                pending.outgoing.act.id.clone_from(&id);
+                self.send(&peer, pending.outgoing.envelope(from, &self.link)).await;
+                self.forwarding.pending.insert(id, pending);
+                return;
+            }
             let status = value["status"]
                 .as_u64()
                 .and_then(|status| u16::try_from(status).ok());

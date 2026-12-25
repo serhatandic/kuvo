@@ -1602,6 +1602,9 @@ handshake; older receivers ignore it.
   `closesAfterMs` counted only while the window is in front and the pointer isn't over the note,
   sends `{"noted": true}`. Following the link changes nothing. Until one of those is sent the
   box sends nothing, and the note is due again at the next launch.
+- `sending: false` with `why: "waiting"`: the switch is on in this computer's copy, but its main
+  computer hasn't said since it connected that it still is, so nothing is sent yet. A client says
+  so and reads it again.
 
 ## Notifications
 

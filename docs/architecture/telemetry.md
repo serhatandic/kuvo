@@ -152,18 +152,34 @@ Neither includes IDs, addresses or other details.
   reached is never lost. While it stands, that computer is off and sends nothing, whatever the
   setup's value says. The box passes it to the main computer until it's taken: again after 1
   second, doubling to a minute, and at once when the setup's value changes. Each try may wait up
-  to 20 seconds for the main computer. The main computer keeps sets in the order it gets them
-  and numbers each change of the setup's value (`revision`). Its answer names the setup and the
-  change that took the "off", and the "off" stops being pending once the value this computer
-  has is that setup's and has reached that change (`kuvo_telemetry::pending_off_stands`). Taken
-  by another setup than the one the computer is in now, it's passed on again. A late, older
+  to 20 seconds for the main computer, which numbers each change of the setup's value
+  (`revision`). Its answer names the setup, the change that took the "off", the "off"'s own number
+  and the main computer's term, and the "off" stops being pending once the value here is that
+  setup's and has that very "off" (`kuvo_telemetry::pending_off_stands`). Taken by another setup
+  than the one the computer is in now, or by a main computer whose value the next one never had,
+  it's passed on again. Only the box's `follow` passes it, never the route too. A late, older
   "on" of the same setup never replaces a newer value in the sender, and an unreadable
   `switch.json` counts as off. From then on the setup's value holds: off, or an "on"
-  made after it on any computer. No computer's clock is compared with another's. Because sets
-  apply in the order they arrive, an "off" that arrives late undoes an "on" made elsewhere in
-  the meantime, or one made on the same computer while a try was still on its way. The note's Keep On only marks the note as shown, so it never ends a pending
+  made after it on any computer. The note's Keep On only marks the note as shown, so it never ends a pending
   "off". Turning it on here ends a pending "off" here. An "off" made outside a setup stays
   pending, and when the computer joins a setup it's passed on there: off for all its computers.
+- **Which choice is newer:** a forwarded change goes again until it's answered, so it can arrive
+  twice, or after a newer one. Each carries its own computer's number (the act's `at`: that
+  computer's clock, always past its last), and the setup's value keeps the last one taken from
+  each computer (`taken`) and whose choice it has now (`by`). No computer's clock is compared with
+  another's. An "off" always counts, a late one too, unless it's the one already taken. An "on"
+  counts only where it's surely the newer: it says which change its computer had seen (`seen`),
+  and that has the "off", or the "off" was the same computer's. An older computer doesn't say; its
+  "on" counts once the "off" is a minute old, longer than a change can be on its way. Otherwise it
+  stays off, and the answer says so. To a main computer that doesn't advertise
+  `setup.changes-once`, an "on" is sent once and never again. A newer choice takes the place of one
+  still on its way. The other values a member can change (instructions, the Work Queue's switch,
+  subagents, names) keep the same numbers in `link.json` (`changesTaken`). A rename asked by a
+  paired device is taken once by its own receipt instead, without a number.
+- **Numbers that began again** (a clock set back, an older copy of the folder): the main computer
+  answers an older number with the last one it has. A computer that never gave that number since it
+  started goes on after it and sends its change once more. One removed and added again has a new
+  key, so its numbers are new too, and the old ones go with the old key.
 - **Sending:** one task. Events wait in memory for 3 minutes (or until 100 are waiting) and go
   in one batch; failures, crashes and update steps also wait on disk (`run/analytics/queue.jsonl`:
   1,000 events or 1 MiB, 7 days), backing off from 1 second to 5 minutes. At shutdown, what waits
@@ -180,10 +196,17 @@ Neither includes IDs, addresses or other details.
   (the box gives it before the rest of start-up records) or the switch is changed here: this
   computer's own switch may be out of date, on or off. Events meanwhile wait in memory (at most
   100). The switch it's given is this computer's copy of the setup's value, which may itself be
-  behind: once that copy has an "off", nothing kept from before is sent and it's cleared. A
-  computer that was away when sharing was turned off elsewhere, and starts before the relay brings
-  that "off", still sends what it kept and its start-up events in between. One whose own switch is
-  stale off keeps a crash to report once the setup says it's on.
+  behind: once that copy has an "off", nothing kept from before is sent and it's cleared. One whose
+  own switch is stale off keeps a crash to report once the setup says it's on.
+- **Heard from the main computer:** in a setup, a copy that says on isn't enough. After each start,
+  and from when its connection to the relay ends (at a wake too), a member sends nothing until its main computer has said
+  which value it has now and the copy here is that one. Meanwhile the switch says `sending: false`
+  and `why: "waiting"`, and Settings says that nothing is sent yet. What's recorded waits within the limits
+  above, and an "off" deletes it. The main computer says it in mail it sends anyway (`usageAt` with
+  its agents, `usage` with its lease; a copy of the setup from it counts too), so this costs no
+  message. Told of a newer value than its copy, it waits again. The main computer itself sends only while its lease holds. A computer in no setup, or alone
+  in it, doesn't wait. An older main computer doesn't say, but sends a changed value right after
+  its lease: 5 seconds after that, the copy here counts as its own.
 - **Lifecycles across restarts:** a turn that stopped at a limit keeps its conversation, the
   agent's fixed word, a hash of the model id and time in `limits.json` (never the raw model or
   provider); the next turn you start in that conversation reports `limit_followed` from it, even

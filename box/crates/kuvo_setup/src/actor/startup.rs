@@ -255,6 +255,8 @@ impl PreparedSetup {
             next_whats_new_offer: pending_whats_new.as_ref().map(|_| Instant::now()),
             pending_whats_new,
             forwarding: computer_requests::Forwarding::default(),
+            changes: changes::Changes::default(),
+            usage: analytics::Heard::default(),
             subagents_dirty,
             ssh,
             forwarded_handover: None,

@@ -39,6 +39,7 @@ impl Owner {
     /// panics leaves what's in memory half changed, so the owner starts again from what it saved.
     pub(super) async fn run(mut self) {
         let mut watching = self.watching();
+        self.usage.note_off(&self.link);
         loop {
             match kuvo_server::supervised::guard("This computer's setup", self.step(&mut watching)).await {
                 Ok(true) => {}
@@ -70,6 +71,7 @@ impl Owner {
         }
         self.subagents_dirty = super::subagents::mirror(&self.files, &link).inspect_err(|error| eprintln!("keeping your subagents: {error}")).is_err();
         self.link = link;
+        self.changes.taking = None;
         self.identity = identity;
         self.exports.clear();
         self.inventories.clear();
@@ -139,7 +141,7 @@ impl Owner {
             number_files,
             maintenance,
         } = watching;
-        let until = [self.next, self.next_edits, *maintenance, self.next_whats_new_offer]
+        let until = [self.next, self.next_edits, *maintenance, self.next_whats_new_offer, self.usage.quiet_until]
             .into_iter()
             .flatten()
             .min();
@@ -159,6 +161,8 @@ impl Owner {
                     if let Err(error) = self.receive(&event).await { eprintln!("setup relay message: {error}"); }
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
+                    // (That the connection ended may be among those missed.)
+                    self.unhear_usage();
                     self.next = Some(Instant::now());
                     self.next_edits = Some(Instant::now());
                     *maintenance = Some(Instant::now());
@@ -208,6 +212,9 @@ impl Owner {
                 }
                 self.refresh();
             }
+        }
+        if self.hear_usage() {
+            self.refresh();
         }
         if self.pending_maintenance() && maintenance.is_none() {
             *maintenance = Some(Instant::now() + Duration::from_secs(2));
