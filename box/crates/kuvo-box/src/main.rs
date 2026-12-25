@@ -114,6 +114,7 @@ fn run() -> Outcome {
             }
             Ok(ExitCode::SUCCESS)
         }
+        Command::AgentsOpenCode(args) => Ok(kuvo_agents::opencode::from_agents::run(args)),
         Command::Bun(args) => {
             let home = named_home()?;
             let environment = env::vars_os().collect();

@@ -1457,6 +1457,22 @@ pub fn opencode_definition(home: &Path) -> Option<Definition> {
     opencode::definition(home)
 }
 
+/// Whether the OpenCode at `executable` is older than Kuvo runs: as last checked in `home`, or as
+/// it says itself.
+pub(crate) fn opencode_is_older(home: Option<&Path>, executable: &Path) -> bool {
+    let checked = home.zip(file_stamp(executable)).and_then(|(home, stamp)| {
+        let folder = home.join("run/agents/program-cache");
+        [check_file(&folder, executable), check_file(&folder.join("launch"), executable)].iter()
+            .find_map(|file| kept_check(file, &stamp)?.value.installed)
+    });
+    let version = checked.or_else(|| {
+        let said = std::process::Command::new(executable).arg("--version")
+            .stdin(std::process::Stdio::null()).output().ok()?;
+        version_in(&String::from_utf8_lossy(&said.stdout))
+    });
+    version.is_some_and(|version| compare_versions(&version, opencode::MINIMUM).is_lt())
+}
+
 /// Install on PATH. Former callers of the private installer now use the same
 /// installer as Accounts.
 pub async fn install_opencode(home: &Path) -> InstallResult {

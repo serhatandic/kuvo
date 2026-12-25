@@ -140,6 +140,9 @@ export async function standInModel(script = [], { authorize = () => true } = {})
   };
 }
 
+/** A stand-in server's answer that Kuvo's own plugin ran, which the box waits for at its start. */
+export const PLUGIN_RAN = `if (at === "/api/plugin") return res.writeHead(200, { "content-type": "application/json" }).end('{"data":[{"id":"kuvo-code.withheld","state":{"status":"active"}}]}');`;
+
 /**
  * A stand-in for the computer's own OpenCode, on its PATH as Kuvo runs it (#5540): it says it's
  * 2.2.6, answers the box's checks of its commands and of its HTTP surface (run with an in-memory
@@ -162,6 +165,7 @@ http.createServer((req, res) => {
   if (at === "/openapi.json") return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(schema));
   if (checking && at === "/api/event") return res.writeHead(200, { "content-type": "text/event-stream" }).write('data: {"type":"server.connected","data":{}}\\n\\n');
   if (checking) return res.writeHead(200, { "content-type": "application/json" }).end('{"data":[]}');
+  ${PLUGIN_RAN}
 ${serve}
 }).listen(port, "127.0.0.1");
 `);
