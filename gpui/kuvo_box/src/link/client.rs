@@ -622,7 +622,8 @@ impl LinkClient {
                     self.end(&mut state, &address, Error::Unreachable(words::CLOSED.into()), false);
                 }
             }
-            FromRelay::Welcome(_) => {}
+            // (The app never renews a lease: that's the main computer's own.)
+            FromRelay::Welcome(_) | FromRelay::Lease { .. } => {}
         }
     }
 
