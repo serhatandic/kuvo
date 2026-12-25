@@ -61,6 +61,9 @@ use publish::*;
 const LIST_FILE: &str = "lists-v1.json";
 const NOTICE_FILE: &str = "notices-v1.json";
 const ARCHIVE_FILE: &str = "archives-v1.json";
+const MODELS_FILE: &str = "models-v1.json";
+/// How long a list of models asked for may take, before it's asked for again.
+const MODELS_ASKED: Millis = 60_000;
 pub const ARCHIVE_FEATURE: &str = "line.merged-archives";
 
 pub type ArchiveGroup = kuvo_protocol::routes::types::GetKuvoSettingsSectionStatus200GroupsItem;
@@ -758,6 +761,9 @@ struct Resident {
     bell_revisions: BTreeMap<ComputerKey, Millis>,
     archive_parts: BTreeMap<ComputerKey, Parts>,
     activity_parts: BTreeMap<ComputerKey, activity::Receiving>,
+    model_parts: BTreeMap<ComputerKey, Parts>,
+    /// The list of models each was asked for last, by its fingerprint, and when.
+    models_asked: BTreeMap<ComputerKey, (String, Millis)>,
     move_parts: crate::moves::transfer::Receiving,
 }
 
@@ -780,6 +786,11 @@ impl Resident {
             Default::default()
         });
         let archive_copies = read_copies(&run, &roster, ARCHIVE_FILE);
+        let models = roster
+            .members
+            .iter()
+            .filter_map(|peer| Some((peer.key, Arc::new(kept::read(&copy_path(&run, &peer.key, MODELS_FILE))?))))
+            .collect();
         let activities = roster
             .members
             .iter()
@@ -797,6 +808,7 @@ impl Resident {
             queue_waiting: None,
             reach: Arc::new(Reach::load(&run)),
             lists,
+            models,
             earlier_accounts: BTreeMap::new(),
             notice_copies,
             local_archives: None,
@@ -836,6 +848,8 @@ impl Resident {
             bell_revisions: BTreeMap::new(),
             archive_parts: BTreeMap::new(),
             activity_parts: BTreeMap::new(),
+            model_parts: BTreeMap::new(),
+            models_asked: BTreeMap::new(),
             move_parts: crate::moves::transfer::Receiving::default(),
         }
     }
@@ -1430,6 +1444,23 @@ impl Resident {
                         missing.push("archiveCopy");
                     }
                 }
+                let (told, partly) = later::partly(|| decode_told::<lists::ToldModels>(key, payload.remove("models"), &mut self.model_parts));
+                if let Some(mut told) = told {
+                    self.models_asked.remove(&key);
+                    told.value.short = partly.then(|| KNOWS.to_owned());
+                    if self.view.models.get(&key).is_none_or(|kept| **kept != told.value) {
+                        kept::write(&copy_path(&self.run, &key, MODELS_FILE), &told.value)?;
+                        self.view.models.insert(key, Arc::new(told.value));
+                    }
+                }
+                if let Some(named) = payload.get("modelsAre").and_then(Value::as_str)
+                    && self.view.models.get(&key).is_none_or(|kept| kept.fingerprint != named || kept.short.as_deref().is_some_and(|by| by != KNOWS))
+                    // (Said again while the list is on its way.)
+                    && self.models_asked.get(&key).is_none_or(|(asked, at)| asked != named || now.saturating_sub(*at) >= MODELS_ASKED)
+                {
+                    self.models_asked.insert(key, (named.to_owned(), now));
+                    missing.push("models");
+                }
                 if let Some(at) = payload.get("activity").and_then(|v| v.get("same")).and_then(Value::as_i64) {
                     if let Some(copy) = self.view.activities.get_mut(&key).filter(|copy| copy.at == at) {
                         Arc::make_mut(copy).heard = now;
@@ -1483,7 +1514,7 @@ impl Resident {
                     full_directory,
                     missing: match payload.get("ask").and_then(Value::as_str) {
                         Some("archive") => vec!["archiveCopy"],
-                        Some("copies") => ["activity", "archiveCopy", "noticeCopy", "noticeMarks"]
+                        Some("copies") => ["activity", "archiveCopy", "noticeCopy", "noticeMarks", "models"]
                             .into_iter().filter(|field| payload.get("missing").and_then(Value::as_array)
                                 .is_none_or(|fields| fields.iter().any(|name| name == *field))).collect(),
                         _ => Vec::new(),

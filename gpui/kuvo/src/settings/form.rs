@@ -204,7 +204,13 @@ pub(super) fn choice_catalog(choices: &[Choice], chosen: &str) -> crate::model_p
         }).collect(),
         ..Default::default()
     };
-    let catalog = crate::model_picker::Catalog::new(&offered, |_| true);
+    let mut catalog = crate::model_picker::Catalog::new(&offered, |_| true);
+    for entry in &mut catalog.entries {
+        let choice = choices.iter().find(|choice| choice.model.as_ref().is_some_and(|model| entry.is(&model.provider_id, &model.id)));
+        if let Some(place) = choice.and_then(|choice| choice.place.as_ref()) {
+            entry.detail = Some(entry.detail.as_ref().map_or_else(|| place.clone(), |detail| format!("{detail} · {place}")).into());
+        }
+    }
     match choices.iter().find(|choice| choice.model.is_none()) {
         Some(unset) => catalog.with_unset(unset.title.clone(), unset.line.clone().unwrap_or_default(), unset.id == chosen),
         None => catalog,

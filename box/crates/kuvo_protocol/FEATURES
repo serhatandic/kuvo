@@ -214,6 +214,7 @@ models.offered.sides
 models.readiness
 models.speed
 models.starred
+models.told
 moves
 moves.agents
 moves.check

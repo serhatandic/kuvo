@@ -818,6 +818,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "suggest-settings-signed-out", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(yours_agents) },
     Screen { slug: "suggest-settings-quota", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(yours_agents) },
     Screen { slug: "suggest-settings-elsewhere", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(yours_agents) },
+    Screen { slug: "suggest-settings-places", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(yours_agents) },
     Screen { slug: "suggest-settings-narrow-signed-out", width: 720., height: 1500., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(yours_agents) },
     Screen { slug: "suggest-settings-narrow-quota", width: 720., height: 1500., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(yours_agents) },
     Screen { slug: "composer5269-session-empty", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(composer_session_empty) },
@@ -2653,6 +2654,7 @@ fn presses(slug: &str) -> &'static [&'static str] {
         "bots-add-menu" | "column-new" => &["new-menu"],
         "column-more" => &["column-more"],
         "queue-filter-menu" => &["queue-filter"],
+        "suggest-settings-places" => &["row-suggestion-model-menu"],
         "column-help" | "help-menu" => &["column-more", "key:up", "key:enter"],
         _ => &[],
     }
@@ -3022,12 +3024,17 @@ fn next_prompt_said(stand_in: &StandIn, slug: &'static str) {
         stand_in.send(&Request { method: "PATCH".into(), path: "kuvo/settings/models".into(), headers: Vec::new(), body: Some(body) }).expect("a model picked");
     }
     if slug.ends_with("-signed-out") {
-        stand_in.stop_suggestions("Codex isn’t signed in on this Mac, so nothing is suggested.", Some(("codex-cli", "Codex")));
+        stand_in.stop_suggestions("Codex isn’t signed in on this Mac, so Kuvo picks the model here.", Some(("codex-cli", "Codex")));
     }
     if slug.ends_with("-elsewhere") {
         stand_in.set_everywhere(|said| {
             said.changed.insert("suggestion-model".into(), ("studio-mini".into(), "just now".into(), serde_json::json!("automatic")));
-            said.cant.insert("suggestion-model".into(), "devbox isn’t signed in to Codex, so nothing is suggested there.".into());
+            said.cant.insert("suggestion-model".into(), "devbox isn’t signed in to Codex, so Kuvo picks the model there.".into());
+        });
+    }
+    if slug.ends_with("-places") {
+        stand_in.set_everywhere(|said| {
+            said.places.insert("openai/gpt-6".into(), "Only on This Mac, old-mini".into());
         });
     }
     if slug.ends_with("-quota") {

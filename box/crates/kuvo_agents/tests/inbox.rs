@@ -171,9 +171,9 @@ impl Agent for StandAgent {
     }
 
     fn models(&self, _: bool) -> AdapterCall<'_, Models> {
-        let models = {
+        let (models, complete) = {
             let script = self.0.lock().unwrap();
-            match &script.models {
+            let models = match &script.models {
                 Some(models) => models.clone(),
                 None if script.judgment.is_some() => {
                     let mut models = vec![kuvo_agents::catalog::Model {
@@ -190,9 +190,10 @@ impl Agent for StandAgent {
                     models
                 }
                 None => Vec::new(),
-            }
+            };
+            (models, script.models.is_some())
         };
-        Box::pin(async move { Ok(Models { models, ..Default::default() }) })
+        Box::pin(async move { Ok(Models { models, complete, ..Default::default() }) })
     }
 
     fn can_generate(&self) -> bool { self.0.lock().unwrap().judgment.is_some() }
@@ -4712,6 +4713,38 @@ async fn a_model_kuvo_picks_is_a_small_one_of_the_same_agent() {
     assert_eq!(on.case.with(|script| (script.judged[0].1.clone(), script.judged_at[0].clone())), ("stand-mini".into(), Some("low".into())));
 }
 
+// Chosen for every computer, and this one doesn't have it: Kuvo picks one here (#6791).
+#[tokio::test]
+async fn a_picked_model_this_computer_does_not_have_leaves_the_pick_to_kuvo() {
+    use kuvo_agents::suggestions::Standing;
+    let mut on = Suggesting::new("Run the tests again").await;
+    let id = on.case.create("ses_elsewhere_only");
+    let mut shown = on.suggestions.watch(&id);
+    for (picked, missing) in [("codex-cli/stand-large", "stand-large"), ("claude-code/haiku", "Claude Code")] {
+        on.pick(Some(picked));
+        assert_eq!(on.suggestions.standing().await, Standing::Missing { name: missing.into() });
+        let asked = on.asked();
+        on.case.send(&id, &format!("Fix the login for {picked}"), Delivery::Steer).await;
+        suggested(&mut shown).await;
+        assert_eq!((on.asked(), on.case.with(|script| script.judged[asked].0.clone().contains(picked))), (asked + 1, true));
+        assert_eq!(on.case.with(|script| script.judged[asked].1.clone()), "stand-mini");
+    }
+}
+
+// What a session it started reports lands after its answer, or while it answers: the person is
+// still to write next, so what it said last is followed by one (#6791).
+#[tokio::test]
+async fn a_report_after_the_answer_does_not_cost_the_suggestion() {
+    let mut on = Suggesting::new("Run the tests again").await;
+    let id = on.case.create("ses_leads");
+    let mut shown = on.suggestions.watch(&id);
+    on.case.send(&id, "Fix the login", Delivery::Steer).await;
+    let first = suggested(&mut shown).await;
+    let report = on.case.send(&id, "[Message from Mira] The login is fixed.", Delivery::Steer).await;
+    let after = tokio::time::timeout(Duration::from_secs(10), shown.wait_for(|shown| shown.as_ref().is_some_and(|shown| shown.id != first.id))).await;
+    assert_eq!(after.expect("another suggestion").unwrap().clone().unwrap().id, report);
+}
+
 // Turned off on another computer, what's shown here goes too.
 #[tokio::test]
 async fn a_suggestion_goes_when_another_computer_turns_them_off() {
@@ -4808,7 +4841,7 @@ async fn a_newer_message_stops_a_suggestion_being_made() {
     assert_eq!(shown.borrow().clone(), None);
 }
 
-// Signed out, or its limit used up: nothing is suggested, by any model, and it can say why.
+// Its limit used up: nothing is suggested, by any model. Signed out, or not here: it can say so.
 #[tokio::test]
 async fn a_model_that_cannot_answer_suggests_nothing_and_says_why() {
     use kuvo_agents::suggestions::{Held, Standing};

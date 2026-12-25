@@ -130,6 +130,8 @@ pub struct Everywhere {
     pub waits: BTreeMap<String, (String, bool)>,
     /// What a row says of computers that can't use it.
     pub cant: BTreeMap<String, String>,
+    /// Where a model runs that isn't on all of them, by its choice's id.
+    pub places: BTreeMap<String, String>,
     /// Computers on an older Kuvo, that keep their own.
     pub older: Vec<String>,
     /// What this computer had different before, until it's seen.

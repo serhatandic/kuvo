@@ -687,6 +687,9 @@ pub struct Choice {
     /// The model it is, where it's one: a client draws its model picker for the field.
     #[serde(default)]
     pub model: Option<crate::models::Starred>,
+    /// Where it can be used, in words, for one that isn't on all of your computers.
+    #[serde(default)]
+    pub place: Option<String>,
     /// The provider's picker description, given once for its list of models.
     #[serde(default, rename = "modelProvider")]
     pub model_provider: Option<crate::models::Provider>,
