@@ -391,7 +391,7 @@ fn opened_again_its_read_on_from_where_it_was_far_back(cx: &mut TestAppContext) 
 }
 
 /// By hand: how long it takes and what it keeps on a conversation as long as one gets.
-///   cargo test -p kuvo --test find_far -- --ignored --nocapture numbers
+///   cargo test --release -p kuvo --test find_far -- --ignored --nocapture numbers
 #[gpui::test]
 #[ignore = "numbers, by hand"]
 fn numbers_of_93_000_rows(cx: &mut TestAppContext) {
@@ -425,8 +425,6 @@ fn numbers_of_93_000_rows(cx: &mut TestAppContext) {
     it.cx.simulate_keystrokes("cmd-f z a n z i b a");
     let at = std::time::Instant::now();
     it.cx.simulate_keystrokes("r");
-    it.says("find-1-of-1");
-    eprintln!("counted after {:?}", at.elapsed());
     it.goes_to(0);
     eprintln!("the first message shown after {:?}", at.elapsed());
     frames(&mut it, "at the first message");

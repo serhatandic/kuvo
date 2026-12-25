@@ -16,6 +16,8 @@ gpui::actions!(conversation, [Find]);
 const PLACES: usize = 500;
 /// How long a search goes on before it's said.
 const SLOW: Duration = Duration::from_millis(200);
+/// How long after one that failed it's asked again.
+const AGAIN: Duration = Duration::from_secs(2);
 
 pub(super) struct Search {
     field: Entity<TextField>,
@@ -47,6 +49,8 @@ pub(super) struct Search {
     /// The search on its way, and whether it's taking long.
     asking: Option<Task<()>>,
     slow: bool,
+    /// It couldn't be asked, and may be by now: a moment later, or once its computer is back.
+    waits: bool,
 }
 
 struct Row {
@@ -167,7 +171,7 @@ impl ConversationView {
                 field, _changes: changes, return_to: window.focused(cx).unwrap_or_else(|| self.focus_handle(cx)),
                 return_at: self.read_at(), went: false, by: kuvo_box::BoxClient::new_id(),
                 rows: HashMap::new(), items: None, dirty: true, query: String::new(), words: None,
-                hits: Vec::new(), answer: Answer::None, since: Vec::new(), at: 0, current: None, show: false, asking: None, slow: false,
+                hits: Vec::new(), answer: Answer::None, since: Vec::new(), at: 0, current: None, show: false, asking: None, slow: false, waits: false,
             });
         }
         let field = &self.search.as_ref().unwrap().field;
@@ -231,7 +235,7 @@ impl ConversationView {
         let Some(search) = self.search.as_mut() else { return };
         let Some(reader) = reader else { return };
         let (words, by) = (search.query.clone(), search.by.clone());
-        search.slow = false;
+        (search.slow, search.waits) = (false, false);
         search.asking = Some(cx.spawn(async move |this, cx| {
             let asked = cx.background_executor().spawn(async move { reader.find(&words, &by, from) });
             let late = cx.background_executor().timer(SLOW);
@@ -261,7 +265,18 @@ impl ConversationView {
                         Answer::There { found, until, newest }
                     }
                     Ok(None) => Answer::Here { places: Vec::new(), whole: false },
-                    Err(_) => Answer::Failed,
+                    Err(_) => {
+                        search.asking = Some(cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(AGAIN).await;
+                            this.update(cx, |this, cx| {
+                                if let Some(search) = &mut this.search {
+                                    (search.asking, search.waits, search.dirty) = (None, true, true);
+                                    cx.notify();
+                                }
+                            }).ok();
+                        }));
+                        Answer::Failed
+                    }
                 };
                 cx.notify();
             }).ok();
@@ -417,10 +432,11 @@ impl ConversationView {
             let now = self.beside().map_or_else(|| self.settled.clone(), settled);
             let Some(search) = self.search.as_mut() else { return };
             search.since = since;
+            search.waits |= away && matches!(search.answer, Answer::Failed);
             // (Asked again once what it looked through isn't all that's done any more, and once a
             // computer that wasn't answering is back.)
             let ask = match &search.answer {
-                Answer::Failed => !away,
+                Answer::Failed => search.waits && !away,
                 Answer::There { .. } => until != Some(now),
                 _ => true,
             };
