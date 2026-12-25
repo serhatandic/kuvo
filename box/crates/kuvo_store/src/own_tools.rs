@@ -78,6 +78,9 @@ pub fn listed_shared(tool: &str) -> bool {
 pub const FIND: &str = "find_tools";
 /// Runs one of them by its name.
 pub const CALL: &str = "call_tool";
+/// Not for a model, and in no list: an agent's program asks it before a step whether you said
+/// anything of it. It waits as long as you take to answer.
+pub const WEIGH: &str = "weigh_step";
 
 /// A step of [`CALL`] as the tool it ran: `kuvo_call_tool` with `{"name":"queue_labels",
 /// "arguments":{…}}` is `kuvo_queue_labels` with those arguments, under the step's own spelling of

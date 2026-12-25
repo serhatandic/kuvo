@@ -995,6 +995,14 @@ impl crate::turn_sink::TurnPolicy for ChildRules {
             crate::turn_sink::TurnPolicy::preflight(&self.rules().await?, ask, native_plan).await
         })
     }
+    fn by_what_you_said(
+        &self,
+        ask: crate::session::PermissionAsk,
+    ) -> crate::runtime::AdapterCall<'_, crate::session::Preflight> {
+        Box::pin(async move {
+            crate::turn_sink::TurnPolicy::by_what_you_said(&self.rules().await?, ask).await
+        })
+    }
     fn permission(
         &self,
         ask: &crate::session::PermissionAsk,

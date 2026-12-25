@@ -44,6 +44,14 @@ pub trait TurnPolicy: Send + Sync {
     fn for_role(&self, _rules: Vec<crate::permissions::Rule>) -> Option<Arc<dyn TurnPolicy>> {
         None
     }
+    /// See [`AskSink::said`].
+    fn said(&self) -> AdapterCall<'_, bool> {
+        Box::pin(async { Ok(false) })
+    }
+    /// See [`AskSink::by_what_you_said`].
+    fn by_what_you_said(&self, ask: PermissionAsk) -> AdapterCall<'_, Preflight> {
+        self.preflight(ask, true)
+    }
 
     /// The card you're shown for an ask the policy leaves to you: the ask as
     /// it is, unless the policy asks it as something else.
@@ -284,6 +292,16 @@ impl AskSink for AskPort {
     fn held(&self) -> AdapterCall<'_, Vec<crate::permissions::Rule>> {
         self.policy.held()
     }
+    fn said(&self) -> AdapterCall<'_, bool> {
+        self.policy.said()
+    }
+    fn by_what_you_said(&self, ask: PermissionAsk) -> AdapterCall<'_, Preflight> {
+        if self.asks.is_ended() {
+            Box::pin(async { Ok(Preflight::Deny) })
+        } else {
+            self.policy.by_what_you_said(ask)
+        }
+    }
     fn preflight(&self, ask: PermissionAsk, native_plan: bool) -> AdapterCall<'_, Preflight> {
         if self.asks.is_ended() {
             Box::pin(async { Ok(Preflight::Deny) })
@@ -463,6 +481,12 @@ impl AskSink for ResidentSink {
     }
     fn held(&self) -> AdapterCall<'_, Vec<crate::permissions::Rule>> {
         self.port.held()
+    }
+    fn said(&self) -> AdapterCall<'_, bool> {
+        self.port.said()
+    }
+    fn by_what_you_said(&self, ask: PermissionAsk) -> AdapterCall<'_, Preflight> {
+        self.port.by_what_you_said(ask)
     }
     fn preflight(&self, ask: PermissionAsk, native_plan: bool) -> AdapterCall<'_, Preflight> {
         self.port.preflight(ask, native_plan)
