@@ -6,6 +6,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- On a Mac, Kuvo starts again after you deleted the app, its folder or both by hand, also while part of it was still running. If something stops it from setting up, it says what to do in plain words.
+- A session with OpenCode no longer shows as working for hours on a command that never ran. What OpenCode asks before it runs a command always reaches you, also when it goes on by itself after a command it left running, and your messages no longer wait behind it unseen.
+- Kuvo tells you about a session whose agent has gone quiet also while a command it left running still runs, and about a command an OpenCode session waits on that never started.
 - Kuvo no longer keeps a processor core busy on a computer with many old worktrees.
 - On Linux, Kuvo no longer keeps processor cores busy reading your accounts over and over.
 - Kuvo no longer leaves dozens of small `kuvo-box` processes behind: a folder where nothing has happened for five minutes is let go in OpenCode, which frees its memory too, and is back with your next message.
@@ -17,7 +20,10 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Sessions your bots start no longer fill your list. One line under each project says how many there are and opens them all, and one that needs you still stands at the top.
 - In the Work Queue, labels are in the **Filter** menu, and you change them from the **⋯** menu.
 - The Bots list has no headings any more and nothing in it moves while bots work. Your bots come first, then your group chats, the newest on top. Each bot names its computer once your bots live on more than one, and a face says who it is, where it runs and what it said last when you point at it.
+- A group chat with one bot and sessions shows the sessions’ logos too, in the sidebar, in **⌘K** and in its title. Faces and words stand on the same lines all the way down the chat.
+- When an agent proposes a bot that would run on another of your computers, the card says so at once: “Runs on Lab”. It was behind Details before.
 - **+** in the sidebar makes everything new: a session, a bot, a group chat, or a project from a folder.
+- Where a new session starts is one list of every project on all your computers. Pick one and the session runs on its computer. Type to find one by name, and add one with **New Project…** right there: it’s picked as soon as it’s made.
 - Settings › Permissions is one page for all your computers. Choose how new sessions start, Full Access too, and let one computer be different.
 - In Settings › Permissions you can name a command, a file or a website and say never ask, always ask or never allow. It holds in every session, in Full Access too, and the row names the agents it can’t hold for.
 - **Asked Most This Week** in Settings › Permissions shows what your agents asked you about most, on all your computers. **Stop Asking** ends it for every session, with **Undo** beside it. The counts stay on your computers.
@@ -124,6 +130,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A new list of model prices no longer makes Kuvo work out the cost of your whole usage history again. With a long history that kept a core busy for up to a minute, twice an hour. Now only the usage of models whose price changed is priced again.
 - The steps of a reply, like “12 steps”, now open right above the line you press, and that line stays where it is. They used to open further up, between the paragraphs, and push the line out of view. A quiet line says what the agent wrote before each run of steps. A long turn shows its latest 20 steps first, with **Show 39 earlier steps** above them. You can open them with the keyboard too.
 - Kuvo makes room by itself. A session’s worktree that nobody used for 14 days is put away, or sooner when your disk is almost full. Your commits, changes, new files and settings files like `.env` are kept, and it all comes back as it was when the session goes on. Only installed packages and build output don’t come back. One that’s in use is never touched.
+- Kuvo no longer keeps two more copies of every message and picture you sent. The ones it had go by themselves, a few at a time.
 - **Storage** in Settings is one page now: how much is free, what Kuvo takes, the worktrees you’re done with and those still in use, old sessions and downloads, each with what it frees. Worktrees moved here from Projects. If one can’t be put away, it says why.
 - A worktree Kuvo put away is kept for a week after its session was deleted, unless you agreed that it goes too. Put it back from **Storage** in Settings.
 - A computer’s page in Settings shows what matters first: what macOS still blocks and how to allow it, how much is free, whether it stays awake while agents work, and whether your other computers can start work on it. Under its name it says what’s running there, and **Rename…** and **Remove…** are in the **…** menu beside it. When a computer is away, its page says since when. **Reset to Defaults**, **Restart** and **Stop Kuvo** are gone.
@@ -164,7 +171,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A bot’s Delete card waits for the computer it runs on. If the bot was renamed, you see its new name before deciding again.
 - Ask for a team, and its bots come on one card with a line each. Untick the ones you don’t want, or click one to read and change all of it, then create the rest together. If one can’t be made, the card says which and **Try Again** makes only those.
 - When you ask for something a bot could do by itself, a line under the answer may offer one: **Show Me** opens its card, and after **No, Thanks** it isn’t suggested again. That’s once a week at most, with no notification. **Suggest bots** in Settings › Sessions turns it off and hides open suggestions.
-- In **New Bot**, start typing what the bot should do as soon as the page opens. Chief puts it on a card for you to read, change and create. If Chief’s computer is offline, its account is at its limit or you have no Chief, a session on this computer does it, and the line under the field says why. You can still fill in the form yourself.
+- **New Bot** is a new chat: say what the bot should do and press Return. It’s made, its chat opens and it starts on it, files and pasted pictures too. Leave the name out and it names itself. Its face is random: shuffle it, or press it to pick a color and shape. What you write stays until the bot is made.
 - Cursor answers again on plans that run its models only with fixed settings, like Plus. Kuvo now sends every setting Cursor asks for, with the effort you picked, and offers only the efforts your plan runs. If your plan stops running an effort you picked, the conversation goes on at the model’s default and says so.
 - When Cursor turns a model down, the conversation says so and asks you to pick another. It used to be taken for a used-up limit, and waited for a reset that never came.
 - Cursor no longer repeats a finished answer again and again when its connection drops at the end of a turn.
@@ -2225,6 +2232,16 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Kuvo Light is calmer: a soft off-white with a breath of warmth instead of white and blue-grey, a sidebar that sits closer to the page, a lighter selected row, and a clear amber for what waits on you.
 - In a narrow window the title at the top stays readable: what stands beside it, like “Group Chat”, a project’s name or some of a group chat’s faces, makes room before the title is cut. On Windows a group chat’s title could disappear altogether.
 - On a Work Queue item’s page, a note shows who wrote it: a bot’s face or a session’s agent logo stands before the name, and the sessions working on the item have theirs too. An item for a bot on another of your computers shows that bot’s face instead of a letter.
+- A usage card at the sidebar’s foot stays open while you press something in it, also one opened through **+2**, and what you press does its work.
+- **Archived** has your chats under one **Chats** heading for each computer, newest first, instead of a heading over every chat.
+- On the pages of archived sessions and sessions started by bots, pointing at a row no longer opens a preview over the list and the sidebar.
+- When sessions nobody used are archived, usage notices and usage caps can be changed on any of your computers, not only the main one. If the main computer can’t be reached, Settings says so by its name under the row you changed, and nothing changes.
+- When a change in Settings is refused, the reason stands under its own row instead of over the top of the page.
+- Settings says correctly which of your computers have a model. The menus of models show it before you pick: a model that isn’t on all of them says where it is, like “Only on This Mac”. On a computer without the model you picked for “Suggest what to write next”, Kuvo picks one there, so suggestions still come.
+- A bot’s name and its few words have no filled bar behind them while you type.
+- **New Skill** and **Ask an Agent to Find It** in Marketplace open the new session on **No project**, and your other new sessions keep starting in the project you last picked.
+- The Work Queue’s menus show each bot’s face beside its name, as your bots’ list has it, and the names line up with the labels over them.
+- An open app keeps showing your group chats and lists when one of your computers updates before it does, and computers on different versions keep reading each other’s. When something can only be read by a newer Kuvo, the app says so and offers **Restart to Update** once that’s ready.
 
 ## 0.7.2
 

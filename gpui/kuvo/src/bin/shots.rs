@@ -53,6 +53,8 @@ mod column;
 mod bot_chat;
 #[path = "shots/live_line.rs"]
 mod live_line;
+#[path = "shots/group_rows.rs"]
+mod group_rows;
 
 /// A turn's steps opened above its line, in every state (`steps-*`).
 #[path = "shots/turn_steps.rs"]
@@ -74,6 +76,8 @@ mod every_permission;
 mod every_own;
 #[path = "shots/search.rs"]
 mod every_search;
+#[path = "shots/start_in.rs"]
+mod every_start;
 
 /// The moment the stand-in's sessions are seen at, so the times read the same in every shot.
 const NOW: f64 = 1_794_650_000_000.0;
@@ -755,7 +759,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "mode-once-narrow", width: 760., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "mode-once-group", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat) },
     Screen { slug: "model-picker-larger", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(model_picker_open) },
-    Screen { slug: "bot-new-model-picker-larger", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new) },
     Screen { slug: "model-picker-side", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(side_model_picker) },
     Screen { slug: "model-picker-side-larger", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(side_model_picker) },
     Screen { slug: "model-picker", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(model_picker_open) },
@@ -814,6 +817,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "suggest-settings-signed-out", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(yours_agents) },
     Screen { slug: "suggest-settings-quota", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(yours_agents) },
     Screen { slug: "suggest-settings-elsewhere", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(yours_agents) },
+    Screen { slug: "suggest-settings-places", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(yours_agents) },
     Screen { slug: "suggest-settings-narrow-signed-out", width: 720., height: 1500., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(yours_agents) },
     Screen { slug: "suggest-settings-narrow-quota", width: 720., height: 1500., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(yours_agents) },
     Screen { slug: "composer5269-session-empty", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(composer_session_empty) },
@@ -1266,9 +1270,28 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-page-there-offline", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_page_there) },
     Screen { slug: "bot-page-there-opened", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_page_there) },
     Screen { slug: "bot-chat", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_chat) },
-    // New Bot (#5338): empty, filled in, started from a suggestion, and in a narrow window.
-    Screen { slug: "bot-new", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new) },
-    // Import Bots (#831): full 3-step flow (01–08b), Details, ZIP, and New Bot's link.
+    // New Bot, in every state (`bot_new`).
+    Screen { slug: "bot-new", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new) },
+    Screen { slug: "bot-new-looks", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new) },
+    Screen { slug: "bot-new-named", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new) },
+    Screen { slug: "bot-new-suggestion", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new) },
+    Screen { slug: "bot-new-files", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new) },
+    Screen { slug: "bot-new-making", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new) },
+    Screen { slug: "bot-new-failed", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new) },
+    Screen { slug: "bot-new-refused", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new) },
+    Screen { slug: "bot-new-loading", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new) },
+    Screen { slug: "bot-new-unread", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new) },
+    Screen { slug: "bot-new-no-model", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new) },
+    Screen { slug: "bot-new-long", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new) },
+    Screen { slug: "bot-new-model-picker", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new) },
+    Screen { slug: "bot-new-one-computer", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new) },
+    Screen { slug: "bot-new-older", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new) },
+    Screen { slug: "bot-new-narrow", width: 560., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new) },
+    Screen { slug: "bot-new-narrow-typed", width: 560., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new) },
+    Screen { slug: "bot-new-narrow-looks", width: 560., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new) },
+    Screen { slug: "bot-new-narrow-long", width: 560., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new) },
+    Screen { slug: "bot-new-short", width: 1280., height: 400., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new) },
+    // Import Bots (#831): full 3-step flow (01–08b), Details and ZIP.
     Screen { slug: "import-01-choose", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(import_page) },
     Screen { slug: "import-02-bringing-over", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(import_apply_now) },
     Screen { slug: "import-03-done", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(import_apply_now) },
@@ -1283,23 +1306,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "import-page", width: 1280., height: 1240., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(import_page) },
     Screen { slug: "import-page-details", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(import_page_details) },
     Screen { slug: "import-zip", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(import_zip) },
-    Screen { slug: "import-new-bot-link", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new) },
-    // New Bot's model picker open: its first row, the model the box starts a bot on (#5454).
-    Screen { slug: "bot-new-model-picker", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new) },
-    // New Bot's model picked, at an effort of its own: the picker open on it, and the form after.
-    Screen { slug: "bot-new-model-effort", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new_effort) },
-    Screen { slug: "bot-new-effort-chosen", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new_effort) },
-    Screen { slug: "bot-new-filled", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new_filled) },
-    Screen { slug: "bot-new-suggestion", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new_suggestion) },
-    Screen { slug: "bot-new-narrow", width: 620., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new_suggestion) },
-    Screen { slug: "bot-describe-chief", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_describe) },
-    Screen { slug: "bot-describe-looking", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_describe) },
-    Screen { slug: "bot-describe-offline", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_describe) },
-    Screen { slug: "bot-describe-used", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_describe) },
-    Screen { slug: "bot-describe-none", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_describe) },
-    Screen { slug: "bot-describe-older", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_describe) },
-    Screen { slug: "bot-describe-narrow", width: 620., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_describe) },
-    Screen { slug: "bot-new-refused", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_new_refused) },
     Screen { slug: "bot-rename", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_rename) },
     // A bot's page while its computer is slow, silent, away, or asleep and woken (`bot_on_devbox_states`).
     Screen { slug: "bot-on-devbox-work-loading", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_on_devbox_held) },
@@ -1498,6 +1504,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "queue-label", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_label) },
     Screen { slug: "queue-label-status", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_label_status) },
     Screen { slug: "queue-done", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_done) },
+    // The Filter menu’s faces: bots here and elsewhere, one whose computer is off.
+    Screen { slug: "queue-filter-menu", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_all) },
     Screen { slug: "queue-filtered", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_filtered) },
     Screen { slug: "queue-search", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_search) },
     Screen { slug: "queue-item", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_item) },
@@ -2646,9 +2654,32 @@ fn presses(slug: &str) -> &'static [&'static str] {
     match slug {
         "bots-add-menu" | "column-new" => &["new-menu"],
         "column-more" => &["column-more"],
+        "queue-filter-menu" => &["queue-filter"],
+        "suggest-settings-places" => &["row-suggestion-model-menu"],
         "column-help" | "help-menu" => &["column-more", "key:up", "key:enter"],
         _ => &[],
     }
+}
+
+/// Ready-made bots for New Bot, as a catalog has them.
+fn new_bot_suggestions() -> Vec<serde_json::Value> {
+    [
+        ("garden-log", "Morning Brief", "What needs you today, at 9", "amber", "round"),
+        ("bug-watch", "Bug Watch", "Checks new bug reports", "coral", "gem"),
+        ("release-notes", "Release Notes", "Writes up each release in plain words for the people who use it", "violet", "bloom"),
+        ("supplier-watch", "Supplier Watch", "Reads what suppliers send", "sky", "pebble"),
+    ]
+    .into_iter()
+    .map(|(id, title, summary, color, shape)| {
+        let mut bot = StandIn::catalog_bot();
+        bot["id"] = id.into();
+        bot["title"] = title.into();
+        bot["summary"] = summary.into();
+        bot["look"]["color"] = color.into();
+        bot["look"]["shape"] = shape.into();
+        bot
+    })
+    .collect()
 }
 
 fn bots_page(workspace: &Workspace, cx: &gpui::App) -> gpui::Entity<BotsView> {
@@ -3015,12 +3046,17 @@ fn next_prompt_said(stand_in: &StandIn, slug: &'static str) {
         stand_in.send(&Request { method: "PATCH".into(), path: "kuvo/settings/models".into(), headers: Vec::new(), body: Some(body) }).expect("a model picked");
     }
     if slug.ends_with("-signed-out") {
-        stand_in.stop_suggestions("Codex isn’t signed in on this Mac, so nothing is suggested.", Some(("codex-cli", "Codex")));
+        stand_in.stop_suggestions("Codex isn’t signed in on this Mac, so Kuvo picks the model here.", Some(("codex-cli", "Codex")));
     }
     if slug.ends_with("-elsewhere") {
         stand_in.set_everywhere(|said| {
             said.changed.insert("suggestion-model".into(), ("studio-mini".into(), "just now".into(), serde_json::json!("automatic")));
-            said.cant.insert("suggestion-model".into(), "devbox isn’t signed in to Codex, so nothing is suggested there.".into());
+            said.cant.insert("suggestion-model".into(), "devbox isn’t signed in to Codex, so Kuvo picks the model there.".into());
+        });
+    }
+    if slug.ends_with("-places") {
+        stand_in.set_everywhere(|said| {
+            said.places.insert("openai/gpt-6".into(), "Only on This Mac, old-mini".into());
         });
     }
     if slug.ends_with("-quota") {
@@ -3127,50 +3163,78 @@ fn import_bot_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
     }
 }
 
+/// New Bot in the state `slug` is named after.
 fn bot_new(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    const TYPED: &str = "Every Monday at 9, tell me what changed in our repositories";
+    let (slug, devbox) = NEW_BOT.with(|shot| shot.borrow().clone()).expect("set up");
+    let state = slug.trim_start_matches("bot-new").trim_start_matches("-narrow").trim_start_matches('-');
+    if state == "loading" {
+        std::mem::forget(bots_page(workspace, cx).update(cx, |page, cx| page.new_bot(cx).update(cx, |new, _| new.hold_next())));
+    }
     pick(workspace, Area::Bots, "new", window, cx);
+    let new = bots_page(workspace, cx).update(cx, |page, cx| page.new_bot(cx));
+    let (name, composer) = new.read_with(cx, |new, _| (new.name().clone(), new.composer().clone()));
+    let say = |name_said: &str, words: &str, cx: &mut Context<Workspace>| {
+        name.update(cx, |field, cx| field.set_text(name_said.to_owned(), cx));
+        composer.read(cx).field().clone().update(cx, |field, cx| field.set_text(words.to_owned(), cx));
+    };
+    new.update(cx, |new, cx| new.pick_look(Some("mint"), Some("loaf"), cx));
+    match state {
+        "looks" => new.update(cx, |new, cx| {
+            new.pick_look(Some("coral"), Some("bloom"), cx);
+            new.open_looks(window, cx);
+        }),
+        "named" => {
+            composer.update(cx, |composer, cx| composer.pick_computer(Some("key_devbox".into()), cx));
+            new.update(cx, |new, cx| new.pick_look(Some("sky"), Some("round"), cx));
+            say("Mira", TYPED, cx);
+        }
+        "model-picker" => {
+            composer.update(cx, |composer, cx| composer.open_model_picker(window, cx));
+        }
+        "suggestion" => new.update(cx, |new, cx| new.pick_template("garden-log", cx)),
+        "files" => {
+            say("", "Keep this list up to date", cx);
+            composer.update(cx, |composer, cx| composer.attach(vec!["/Users/sam/Documents/suppliers.csv".into()], cx));
+        }
+        "making" => {
+            say("", TYPED, cx);
+            std::mem::forget(new.update(cx, |new, _| new.hold_next()));
+            composer.update(cx, |composer, cx| composer.send(cx));
+        }
+        "failed" => {
+            composer.update(cx, |composer, cx| composer.pick_computer(Some("key_devbox".into()), cx));
+            say("", TYPED, cx);
+            // (Its models read first, then it stops.)
+            cx.defer(move |cx| {
+                devbox.set_down(true);
+                composer.update(cx, |composer, cx| composer.send(cx));
+            });
+        }
+        "typed" | "refused" | "no-model" => {
+            say("", TYPED, cx);
+            if state != "typed" {
+                composer.update(cx, |composer, cx| composer.send(cx));
+            }
+        }
+        "long" => say(
+            "The one that reads every supplier’s newsletter and tells the shop what’s worth ordering",
+            "Every Monday at 9, read what our suppliers sent since last week, compare their prices with what we paid, and tell me what’s worth ordering again.\n\nLeave out anything we already have more than twenty of, and anything that was returned more than once this year. If a price went up by more than a tenth, say so first.\n\nPut the rest in a table: what it is, who sells it, last price, new price.\nAsk me before you write to anyone.",
+            cx,
+        ),
+        _ => {}
+    }
 }
-/// New Bot's sentence, written, for whoever takes it.
-fn bot_describe(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Bots, "new", window, cx);
-    bots_page(workspace, cx).update(cx, |page, cx| page.describe_field().clone().update(cx, |field, cx| field.set_text("Every Monday, tell me what changed in our repositories", cx)));
-}
-/// New Bot, filled in by hand: a name, a job, its face and a personality.
-fn bot_new_filled(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Bots, "new", window, cx);
-    bots_page(workspace, cx).update(cx, |page, cx| {
-        let (name, job) = page.new_fields();
-        let (name, job) = (name.clone(), job.clone());
-        name.update(cx, |field, cx| field.set_text("Bug Watch", cx));
-        job.update(cx, |field, cx| field.set_text("Watch new bug reports in the website project, check whether they reproduce on main, and send a short morning summary with the files likely involved.", cx));
-        page.act(BotAct::FormColor("coral".into()), cx);
-        page.act(BotAct::FormShape("gem".into()), cx);
-        page.act(BotAct::FormPersonality(Some("preset.straight".into())), cx);
-    });
-}
-/// New Bot with a model picked, at one of its efforts (made up: GPT-6 at Extra).
-fn bot_new_effort(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Bots, "new", window, cx);
-    bots_page(workspace, cx).update(cx, |page, cx| {
-        let name = page.new_fields().0.clone();
-        name.update(cx, |field, cx| field.set_text("Watchman", cx));
-        page.act(BotAct::FormModel(Some(kuvo_box::typed::ModelRef { provider_id: "openai".into(), id: "gpt-6".into(), variant: None })), cx);
-        page.act(BotAct::FormEffort(Some("xhigh".into())), cx);
-    });
-}
-/// New Bot, started from a catalog suggestion.
-fn bot_new_suggestion(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Bots, "new", window, cx);
-    bots_page(workspace, cx).update(cx, |page, cx| page.act(BotAct::PickTemplate(Some("garden-log".into())), cx));
-}
-/// New Bot, turned down by the box (no name).
-fn bot_new_refused(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Bots, "new", window, cx);
-    bots_page(workspace, cx).update(cx, |page, cx| page.act(BotAct::Create, cx));
+thread_local! {
+    /// Which of New Bot's shots is being taken, and the computer that stops answering in one.
+    static NEW_BOT: std::cell::RefCell<Option<(&'static str, StandIn)>> = const { std::cell::RefCell::new(None) };
 }
 fn bot_rename(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     bots(workspace, window, cx);
-    bots_page(workspace, cx).update(cx, |page, cx| page.act(BotAct::Rename, cx));
+    bots_page(workspace, cx).update(cx, |page, cx| {
+        page.show_tab("settings", cx);
+        page.act(BotAct::Rename, cx);
+    });
 }
 fn bot_memory(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     // (Mira is on devbox where its computer matters.)
@@ -7387,19 +7451,19 @@ fn main() -> anyhow::Result<()> {
                 ]),
                 _ => {}
             },
-            _ if screen.slug.starts_with("bot-describe-") => {
-                stand_in.with_chief(true);
-                let session = |words: &str| serde_json::json!({ "to": "session", "words": words, "button": "Start a Session", "asks": "Make a bot: ", "bot": "bot_chief", "session": "ses_chief" });
-                stand_in.describe_bots(match screen.slug.trim_start_matches("bot-describe-") {
-                    "looking" => Some(serde_json::json!({ "looking": true, "words": "Looking for Chief" })),
-                    "offline" | "narrow" => Some(session("Chief is on studio-mini, offline since 12:03. A session on this Mac can do it now.")),
-                    "used" => Some(session("Chief’s Claude account is at its usage limit until 17:40. A session with Codex can do it now.")),
-                    "older" => Some(session("Chief can do this once studio-mini has updated. A session on this Mac can do it now.")),
-                    "none" => { let mut said = session("Describe it in a session. You see the bot before it’s made."); let fields = said.as_object_mut().unwrap(); fields.remove("bot"); fields.remove("session"); Some(said) }
-                    _ => Some(serde_json::json!({ "to": "chief", "words": "Describe it to Chief. You see the bot before it’s made.", "button": "Ask Chief", "asks": "Make a bot: ", "bot": "bot_chief", "session": "ses_chief" })),
-                });
+            _ if screen.slug.starts_with("bot-new") => {
+                let slug = screen.slug;
+                stand_in.catalog_bots(new_bot_suggestions());
+                stand_in.share_setup_lists();
+                NEW_BOT.with(|shot| *shot.borrow_mut() = Some((slug, stand_in.peer_box("key_devbox").expect("devbox"))));
+                match slug {
+                    "bot-new-unread" => stand_in.catalog_readable(false),
+                    "bot-new-refused" => stand_in.bots_changeable(false),
+                    "bot-new-one-computer" => stand_in.computers_alone(),
+                    "bot-new-no-model" => stand_in.nothing_runs(),
+                    _ => {}
+                }
             },
-            "bot-new-suggestion" | "bot-new-narrow" => stand_in.catalog_bots(vec![StandIn::catalog_bot()]),
             _ if screen.slug.starts_with("settings-agents") => stand_in.show_agents(),
             _ if screen.slug.starts_with("settings-vault-topic-") => {
                 let state=screen.slug.trim_start_matches("settings-vault-topic-");
@@ -9322,21 +9386,6 @@ fn main() -> anyhow::Result<()> {
                 cx.run_until_parked();
                 cx.update(|cx| { cx.remove_global::<kuvo::shot_points::ShotPoints>(); });
             }
-            // A click on New Bot's model picker, open over the page.
-            if matches!(screen.slug, "bot-new-model-picker" | "bot-new-model-picker-larger" | "bot-new-model-effort") {
-                use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
-                cx.update(|cx| cx.set_global(kuvo::shot_points::ShotPoints::default()));
-                cx.update_window(any, |_, window, _| window.refresh())?;
-                cx.run_until_parked();
-                let position = cx.update(|cx| cx.global::<kuvo::shot_points::ShotPoints>().0.borrow().get("new-model-menu").copied()).expect("the model picker is drawn").center();
-                cx.update_window(any, |_, window, cx| {
-                    mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
-                    mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 }));
-                    window.refresh();
-                })?;
-                cx.run_until_parked();
-                cx.update(|cx| { cx.remove_global::<kuvo::shot_points::ShotPoints>(); });
-            }
             if screen.slug.starts_with("pins-") {
                 pins::then(screen.slug, any, &mut cx)?;
             }
@@ -9758,8 +9807,10 @@ fn main() -> anyhow::Result<()> {
     every_permission::shots(&mut cx, &only, &out)?;
     every_own::shots(&mut cx, &only, &out)?;
     every_search::shots(&mut cx, &only, &out)?;
+    every_start::shots(&mut cx, &only, &out)?;
     dots_shots(&mut cx, &only, &out)?;
     pieces::shots(&mut cx, &only, &out)?;
+    group_rows::shots(&mut cx, &only, &out)?;
     live_line::shots(&mut cx, &only, &out)?;
     bot_chat::shots(&mut cx, &only, &out)?;
     usage_card::shots(&mut cx, &only, &out)?;

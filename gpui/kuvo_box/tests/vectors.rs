@@ -125,7 +125,7 @@ fn a_list_taken_line_by_line_ends_as_the_box_says() {
     let whole: Line = serde_json::from_value(serde_json::json!({ "archivedGroups": [], "unreadSessions": [], "at": "1", "full": true, "sessions": case["expect"]["sessions"], "projects": case["expect"]["projects"] })).unwrap();
     let mut listing = Listing::new();
     assert!(listing.take(whole));
-    assert_eq!(listing.sidebar(), sessions::sidebar(&sessions, &projects));
+    assert_eq!(*listing.sidebar(), sessions::sidebar(&sessions, &projects));
 
     // One session changed and one deleted: the rest stay as they were.
     let (changed, gone) = {

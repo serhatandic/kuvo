@@ -38,10 +38,10 @@ impl Workspace {
     /// Hands the Work Queue what the lists say of whom its items name.
     pub(super) fn wire_queue(&self, cx: &mut Context<Self>) {
         let Some(queue) = self.area_view(Area::Queue).and_then(|view| view.read(cx).queue_page().cloned()) else { return };
-        let (whose, looks) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let (whose, bots) = (cx.entity().downgrade(), cx.entity().downgrade());
         let known = crate::queue::Known {
             session: std::rc::Rc::new(move |session, cx| whose.read_with(cx, |workspace, cx| workspace.session_of(session, cx)).ok().flatten()),
-            look: std::rc::Rc::new(move |bot, cx| looks.read_with(cx, |workspace, cx| workspace.bot_look(bot, cx)).ok().flatten()),
+            bot: std::rc::Rc::new(move |bot, cx| bots.read_with(cx, |workspace, cx| workspace.area_view(Area::Bots)?.read(cx).bot_seen(bot)).ok().flatten()),
         };
         queue.update(cx, |queue, _| queue.set_known(known));
     }

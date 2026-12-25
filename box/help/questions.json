@@ -41,12 +41,12 @@
     ]
   },
   {
-    "question": "How do I create a new bot after filling out its job?",
+    "question": "How do I give a new bot another face?",
     "path": [
       "Sidebar",
       "New",
       "New Bot",
-      "Create Bot"
+      "Shuffle"
     ],
     "platforms": [
       "mac",
@@ -93,11 +93,11 @@
     ]
   },
   {
-    "question": "Where do I open a folder?",
+    "question": "Where do I start a new project?",
     "path": [
       "Menu bar",
       "File",
-      "Open Folder…"
+      "New Project…"
     ],
     "platforms": [
       "mac",

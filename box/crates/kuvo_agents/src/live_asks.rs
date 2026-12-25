@@ -278,6 +278,12 @@ impl TurnAsks {
         }
     }
 
+    pub(crate) fn any_pending(&self) -> bool {
+        let pending = self.book.pending();
+        let pending = pending.borrow();
+        pending.keys().any(|key| key.session == self.session && key.turn == self.turn)
+    }
+
     pub(crate) async fn wait_for_pending(&self, id: &str) -> io::Result<()> {
         let key = self.key(id);
         let mut pending = self.book.pending();

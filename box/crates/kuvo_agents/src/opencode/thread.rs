@@ -32,6 +32,7 @@ use crate::{
 };
 
 use super::{
+    asks::{self, Asking, Ledger},
     carried::{Carried, Under},
     events::{Ended, Projection, model_ref},
     own_runs::OwnRuns,
@@ -66,6 +67,8 @@ struct Inner {
     own: Arc<OwnRuns>,
     /// Commands it left running, with what became of them.
     commands: Arc<Shells>,
+    /// What it asked, each answered once whichever turn heard it.
+    asks: Ledger,
     /// Cold recovery may need one native read. Don't repeatedly start an idle server
     /// for a message whose outcome remains unknown.
     read_receipt_attempts: AtomicU8,
@@ -122,6 +125,7 @@ impl Conversation {
             carried,
             own,
             commands,
+            asks: Ledger::default(),
             read_receipt_attempts: AtomicU8::new(0),
         }))
     }
@@ -310,6 +314,7 @@ impl Inner {
             first: String::new(),
             compact: matches!(input.kind, TurnKind::Compact { .. }),
             asks: tokio::task::JoinSet::new(),
+            asking: Asking::new(self.asks.clone()),
             shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
             commands: Some(self.commands.clone()),
             turn: turn.clone(),
@@ -479,6 +484,7 @@ impl Inner {
             first: run.report,
             compact: false,
             asks: tokio::task::JoinSet::new(),
+            asking: Asking::new(self.asks.clone()),
             shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
             commands: Some(self.commands.clone()),
             turn: turn.clone(),
@@ -563,6 +569,7 @@ impl Inner {
             first: under.first.clone(),
             compact: under.compact,
             asks: tokio::task::JoinSet::new(),
+            asking: Asking::new(self.asks.clone()),
             shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
             commands: Some(self.commands.clone()),
             turn: turn.clone(),
@@ -604,39 +611,8 @@ impl Inner {
             tokio::spawn(listener.finish(ended.outcome(None)));
             return Ok(turn);
         }
-        let mut sessions = vec![native.clone()];
-        sessions.extend(
-            listener
-                .children
-                .iter()
-                .filter(|(_, child)| child.run.is_some())
-                .map(|(native, _)| native.clone()),
-        );
-        for session in sessions {
-            for (path, key) in [("permission", "permission"), ("form", "form")] {
-                let open = turn
-                    .caller
-                    .call(
-                        Method::GET,
-                        &format!("api/session/{session}/{path}"),
-                        None,
-                        Some(&self.directory),
-                    )
-                    .await
-                    .ok();
-                for ask in open
-                    .as_ref()
-                    .and_then(|open| open["data"].as_array())
-                    .into_iter()
-                    .flatten()
-                {
-                    match key {
-                        "permission" => listener.permission(ask.clone()),
-                        _ => listener.question(ask.clone()),
-                    }
-                }
-            }
-        }
+        listener.asking.missed();
+        listener.look().await;
         tokio::spawn(listener.run(events, controls));
         Ok(turn)
     }
@@ -1183,6 +1159,7 @@ struct Listener {
     first: String,
     compact: bool,
     asks: tokio::task::JoinSet<()>,
+    asking: Asking,
     /// Its running commands, followed for what they print.
     shells: Followers,
     /// Commands it left running when a turn ends, to wake it once.
@@ -1190,7 +1167,7 @@ struct Listener {
     turn: Arc<Live>,
 }
 
-fn active_id(active: &Value, session: &str) -> Option<bool> {
+pub(super) fn active_id(active: &Value, session: &str) -> Option<bool> {
     Some(match active {
         Value::Array(ids) => ids.iter().any(|id| id.as_str() == Some(session)),
         Value::Object(ids) => ids.get(session).is_some_and(|busy| busy.as_bool() != Some(false)),
@@ -1249,6 +1226,7 @@ impl Listener {
                     },
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         self.gap_pending = true;
+                        self.asking.missed();
                         if let Some(outcome) = self.settled().await {
                             break outcome;
                         }
@@ -1257,8 +1235,13 @@ impl Listener {
                 },
                 // Only while a success may have been followed by another
                 // native run: a delayed response or transient read can clear it.
+                // Or while it waits for something it may not have been told of.
                 _ = recheck.tick(),
-                    if self.gap_pending || self.stopping || self.pending_success && self.submitting.is_empty() => {
+                    if self.gap_pending || self.stopping || self.pending_success && self.submitting.is_empty()
+                        || self.may_be_asked() => {
+                    if self.may_be_asked() && self.asking.due() {
+                        self.look().await;
+                    }
                     if self.gap_pending {
                         if let Some(outcome) = self.settled().await {
                             break outcome;
@@ -1272,7 +1255,8 @@ impl Listener {
                         // A failed native interrupt must not abandon an active
                         // child or leave the root's completion turn running.
                         let _ = self.stop_root().await;
-                    } else if self.background_waiting.is_empty()
+                    } else if self.pending_success && self.submitting.is_empty()
+                        && self.background_waiting.is_empty()
                         && !self.awaiting_delivery().await && self.native_work_pending().await == Some(false) {
                         break Outcome::Succeeded;
                     }
@@ -1340,6 +1324,7 @@ impl Listener {
             Kind::Exited => return Ok(Some(Outcome::AgentExited(None))),
             Kind::Reconnected => {
                 self.gap_pending = true;
+                self.asking.missed();
                 return Ok(self.settled().await);
             }
             _ => {}
@@ -1357,16 +1342,29 @@ impl Listener {
         let child =
             self.children.contains_key(session) || self.pending_children.contains_key(session);
         // The native server may still be running an older, autonomous
-        // shell-completion turn. Its steps, asks and end do not belong to our
+        // shell-completion turn. Its steps and end do not belong to our
         // queued first input. On a healthy feed the exact inbox delivery
         // event is the boundary; after a gap reconcile_after_gap proves it
         // from the native transcript. Compaction has no user inbox receipt.
+        // What that run asks is answered here, though: no other turn hears
+        // it, and our input waits behind it.
+        let asks = matches!(
+            event.kind,
+            Kind::PermissionAsked | Kind::FormCreated
+                | Kind::PermissionReplied | Kind::FormReplied | Kind::FormCancelled
+        );
+        let waiting = !self.stopping && self.waiting_for_first();
         let under_root = ours || child || data["parentID"].as_str() == Some(&self.native);
-        if under_root && !self.stopping && self.waiting_for_first()
+        if under_root && waiting && !asks
             && !matches!(event.kind, Kind::InboxEnqueued | Kind::InboxDelivered)
         {
+            if ours && Ended::of(event.kind, data).is_some() {
+                // (Its asks went with it.)
+                self.sink.cancel_asks().await?;
+            }
             return Ok(None);
         }
+        let child = child || asks && !ours && self.is_older_child(session, waiting).await;
         match event.kind {
             Kind::SessionCreated if data["parentID"].as_str() == Some(&self.native) => {
                 self.pending_children
@@ -1495,7 +1493,7 @@ impl Listener {
                 .and_then(|input| input["command"].as_str())
                 .unwrap_or("")
                 .to_owned();
-            commands.started(&self.turn.caller, call, shell, &command);
+            commands.started(&self.turn.caller, &self.native, shell, &command);
         }
         if event.kind == Kind::ExecutionStarted || event.kind == Kind::StepStarted {
             if self.delivered.contains(&self.first) {
@@ -1515,6 +1513,116 @@ impl Listener {
             self.sink.event(envelope(event)).await?;
         }
         Ok(None)
+    }
+
+    /// Whether something of it may wait for an answer it wasn't told of: its events had a gap, the
+    /// run before it holds it up, or a command it called hasn't started.
+    fn may_be_asked(&self) -> bool {
+        !self.stopping
+            && (self.asking.after_gap() || self.waiting_for_first()
+                || self.projection.unstarted().next().is_some()
+                || self.children.values().filter_map(|child| child.run.as_ref())
+                    .any(|run| run.projection.unstarted().next().is_some()))
+    }
+
+    /// Whether `session` is a subagent of the run under way before this turn's own.
+    /// Found only while that run holds this one up (`find`); it can go on in this turn after.
+    async fn is_older_child(&mut self, session: &str, find: bool) -> bool {
+        if let Some(known) = self.asking.others.get(session) {
+            return *known;
+        }
+        if !find {
+            return false;
+        }
+        let info = self.turn.caller.call(
+            Method::GET, &format!("api/session/{}", server::encode(session)),
+            None, Some(&self.turn.directory),
+        ).await;
+        let Ok(info) = info else { return false };
+        let own = info["data"]["parentID"] == self.native;
+        self.asking.others.insert(session.to_owned(), own);
+        own
+    }
+
+    /// Reads what OpenCode waits for from OpenCode itself: asks this turn wasn't told of are asked
+    /// now, those closed meanwhile go, and commands it never started are known as that.
+    async fn look(&mut self) {
+        let Some((permissions, forms)) = self.open_asks().await else {
+            return self.asking.looked(false);
+        };
+        let open: HashSet<&str> = permissions.iter().chain(&forms).filter_map(|ask| ask["id"].as_str()).collect();
+        for (id, session) in self.asking.closed(&open) {
+            let _ = self.ask_port(&session).native_closed(&id).await;
+        }
+        let waiting: HashSet<String> = permissions.iter().map(|ask| &ask["source"]["id"])
+            .chain(forms.iter().map(|form| &form["metadata"]["tool"]["id"]))
+            .filter_map(Value::as_str).map(str::to_owned).collect();
+        for ask in permissions {
+            self.permission(ask);
+        }
+        for form in forms {
+            self.question(form);
+        }
+        let whole = self.find_unstarted(&waiting).await;
+        self.asking.looked(whole);
+    }
+
+    /// The permissions and forms OpenCode waits for an answer to, in its session and its running
+    /// subagents'. None where one couldn't be read.
+    async fn open_asks(&mut self) -> Option<(Vec<Value>, Vec<Value>)> {
+        let running = self.children.iter().filter(|(_, child)| child.run.is_some()).map(|(native, _)| native);
+        let older = self.asking.others.iter().filter(|(_, own)| **own).map(|(native, _)| native);
+        let sessions: Vec<String> = std::iter::once(&self.native).chain(running).chain(older).cloned().collect();
+        let (mut permissions, mut forms) = (Vec::new(), Vec::new());
+        for session in sessions {
+            for (path, found) in [("permission", &mut permissions), ("form", &mut forms)] {
+                let open = self.turn.caller.call(
+                    Method::GET, &format!("api/session/{}/{path}", server::encode(&session)),
+                    None, Some(&self.turn.directory),
+                ).await.ok()?;
+                found.extend(open["data"].as_array()?.iter().cloned());
+            }
+        }
+        Some((permissions, forms))
+    }
+
+    /// The commands called and never started, though nothing is asked about them (`waiting`: the
+    /// steps that do wait). OpenCode names a command's shell in its step as it starts, so its own
+    /// record of the step says. False where that couldn't be read.
+    async fn find_unstarted(&mut self, waiting: &HashSet<String>) -> bool {
+        let Some(commands) = self.commands.clone() else { return true };
+        let mut whole = true;
+        let mut sessions = vec![(self.native.clone(), self.session.clone())];
+        sessions.extend(self.children.iter().filter(|(_, child)| child.run.is_some())
+            .map(|(native, child)| (native.clone(), child.id.clone())));
+        for (native, session) in sessions {
+            let projection = if native == self.native {
+                Some(&self.projection)
+            } else {
+                self.children.get(&native).and_then(|child| child.run.as_ref()).map(|run| &run.projection)
+            };
+            let steps: Vec<String> = projection.into_iter().flat_map(Projection::unstarted)
+                .filter(|call| !waiting.contains(*call)).map(str::to_owned).collect();
+            let mut never = HashSet::new();
+            if !steps.is_empty() {
+                let read = self.turn.caller.call(
+                    Method::GET, &format!("api/session/{}/message?limit=10&order=desc", server::encode(&native)),
+                    None, Some(&self.turn.directory),
+                ).await;
+                let rows = read.ok().and_then(|read| read["data"].as_array().cloned());
+                whole &= rows.is_some();
+                for part in rows.iter().flatten().flat_map(|row| row["content"].as_array().into_iter().flatten()) {
+                    if part["type"] == "tool" && part["state"]["status"] == "running"
+                        && part["state"]["metadata"]["shellID"].is_null()
+                        && let Some(call) = part["id"].as_str().filter(|id| steps.iter().any(|step| step == id))
+                    {
+                        never.insert(call.to_owned());
+                    }
+                }
+            }
+            commands.never_started(&session, never);
+        }
+        whole
     }
 
     /// Its commands running now in `session` (its own or a subagent's), each followed.
@@ -1867,7 +1975,7 @@ impl Listener {
             }
         }
         if let Some(commands) = &self.commands {
-            commands.restore(&self.turn.caller, all_rows, &self.first).await;
+            commands.restore(&self.turn.caller, &self.native, all_rows, &self.first).await;
         }
         Ok(())
     }
@@ -2048,6 +2156,9 @@ impl Listener {
         self.shells.stop_all();
         if let Some(commands) = &self.commands {
             commands.turn_ended(self.stopping || matches!(outcome, Outcome::Interrupted));
+            for session in self.children.values().map(|child| &child.id).chain([&self.session]) {
+                commands.never_started(session, HashSet::new());
+            }
         }
         let ended = match &outcome {
             Outcome::Succeeded => Ended::Succeeded,
@@ -2098,7 +2209,7 @@ impl Listener {
         }
     }
 
-    /// One of its permission asks, answered by the conversation's rules or by you.
+    /// One of its permission asks, answered by the conversation's rules or by you, once.
     fn permission(&mut self, data: Value) {
         let sink = self.ask_port(data["sessionID"].as_str().unwrap_or(""));
         let turn = self.turn.clone();
@@ -2113,6 +2224,7 @@ impl Listener {
         };
         let id = data["id"].as_str().unwrap_or("").to_owned();
         let session = data["sessionID"].as_str().unwrap_or("").to_owned();
+        let Some(claim) = self.asking.claim(&id, &session) else { return };
         let ask = PermissionAsk {
             id: id.clone(),
             tool_call_id: data["source"]["id"].as_str().map(str::to_owned),
@@ -2129,19 +2241,18 @@ impl Listener {
                 Ok(Preflight::Deny) => Ok(PermissionReply::denied(None)),
                 _ => sink.permission(ask).await,
             };
-            // (The box going away: it's asked again by the next one.)
-            let Ok(reply) = reply else {
-                return;
+            let reply = match reply {
+                Ok(reply) => reply,
+                Err(error) if left_to_another(&error) => return,
+                // (Never let go unchecked, and never left waiting for a decision that won't come.)
+                Err(error) => PermissionReply::denied(Some(format!(
+                    "Kuvo couldn't check this against your permissions, so it didn't allow it: {error}"
+                ))),
             };
-            let _ = turn
-                .caller
-                .call(
-                    Method::POST,
-                    &format!("api/session/{session}/permission/{id}/reply"),
-                    Some(&permission_reply(&reply)),
-                    None,
-                )
-                .await;
+            let at = format!("api/session/{session}/permission/{id}/reply");
+            if asks::answer(&turn.caller, Method::POST, &at, Some(&permission_reply(&reply))).await {
+                claim.settle();
+            }
         });
     }
 
@@ -2151,6 +2262,7 @@ impl Listener {
         let turn = self.turn.clone();
         let id = form["id"].as_str().unwrap_or("").to_owned();
         let session = form["sessionID"].as_str().unwrap_or("").to_owned();
+        let Some(claim) = self.asking.claim(&id, &session) else { return };
         let mut metadata = Map::new();
         metadata.insert("kind".into(), "form".into());
         if let Some(own) = form["metadata"].as_object() {
@@ -2176,38 +2288,39 @@ impl Listener {
             } else {
                 sink.question(ask).await
             };
-            match answer {
+            let dismissal = |words: Option<String>| match words {
+                Some(words) => format!("{at}?message={}", server::encode(&words)),
+                None => at.clone(),
+            };
+            let taken = match answer {
                 Ok(Answer::Submitted(answer)) => {
-                    let _ = turn
-                        .caller
-                        .call(
-                            Method::POST,
-                            &format!("{at}/reply"),
-                            Some(&json!({"answer": answer})),
-                            None,
-                        )
-                        .await;
+                    let body = json!({"answer": answer});
+                    asks::answer(&turn.caller, Method::POST, &format!("{at}/reply"), Some(&body)).await
                 }
                 Ok(Answer::Dismissed { reason }) => {
-                    let at = match reason {
-                        Some(words) => format!("{at}?message={}", server::encode(&words)),
-                        None => at,
-                    };
-                    let _ = turn.caller.call(Method::DELETE, &at, None, None).await;
+                    asks::answer(&turn.caller, Method::DELETE, &dismissal(reason), None).await
                 }
-                // (The resident is going away: leave the form for the next one to ask again.)
-                Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {}
-                // (Saving the card failed: release the form with the failure so the agent
+                Err(error) if left_to_another(&error) => return,
+                // (Showing the card failed: release the form with the failure so the agent
                 // sees it and its turn goes on.)
-                Err(error) if ask_is_question => {
-                    let words = format!("Kuvo couldn't show your question: {error}");
-                    let at = format!("{at}?message={}", server::encode(&words));
-                    let _ = turn.caller.call(Method::DELETE, &at, None, None).await;
+                Err(error) => {
+                    let what = if ask_is_question { "question" } else { "request" };
+                    let words = format!("Kuvo couldn't show your {what}: {error}");
+                    asks::answer(&turn.caller, Method::DELETE, &dismissal(Some(words)), None).await
                 }
-                Ok(Answer::Queued { .. }) | Err(_) => {}
+                Ok(Answer::Queued { .. }) => return,
+            };
+            if taken {
+                claim.settle();
             }
         });
     }
+}
+
+/// An ask that failed here and still has someone to answer it: the next resident, where this one is
+/// going away, or whoever waits for its answer already.
+fn left_to_another(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::AlreadyExists)
 }
 
 /// One of a form's fields, as the app's card shows it.
@@ -2292,6 +2405,144 @@ mod tests {
         let is = |resource: &str, effect: &str| (resource.to_owned(), effect.to_owned());
         assert_eq!(said(&[rule("notes", Effect::Deny), rule("deploy", Effect::Ask), rule("team-*", Effect::Deny)]), [is("deploy", "ask"), is("team-*", "ask"), is("notes", "deny")]);
     }
+
+    /// A conversation whose decisions come as told, the next one each time.
+    struct Decides(std::sync::Mutex<std::collections::VecDeque<io::Result<PermissionReply>>>);
+    impl AskSink for Decides {
+        fn preflight(&self, _: PermissionAsk, _: bool) -> AdapterCall<'_, Preflight> { Box::pin(async { Ok(Preflight::NoOverride) }) }
+        fn permission(&self, _: PermissionAsk) -> AdapterCall<'_, PermissionReply> {
+            let next = self.0.lock().unwrap().pop_front().expect("asked once too often");
+            Box::pin(async move { next })
+        }
+        fn question(&self, _: QuestionAsk) -> AdapterCall<'_, Answer> { Box::pin(async { Err(io::Error::other("the disk is full")) }) }
+        fn cancel_ask<'a>(&'a self, _: &'a str) -> AdapterCall<'a, ()> { Box::pin(async { Ok(()) }) }
+    }
+    impl TurnSink for Decides {
+        fn event(&self, _: EventEnvelope) -> AdapterCall<'_, ()> { Box::pin(async { Ok(()) }) }
+        fn save_state(&self, _: VendorState) -> AdapterCall<'_, ()> { Box::pin(async { Ok(()) }) }
+    }
+
+    // Only OpenCode's HTTP server is a stand-in: it fails to take the first answer it's sent.
+    #[tokio::test]
+    async fn an_ask_is_answered_once_and_a_decision_that_fails_refuses_it_with_the_reason() {
+        use http_body_util::{BodyExt, Full};
+        use hyper::{Request, Response, body::{Bytes, Incoming}, service::service_fn};
+
+        let heard = Arc::new(std::sync::Mutex::new(Vec::<(String, Value)>::new()));
+        let tcp = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = tcp.local_addr().unwrap().port();
+        let said = heard.clone();
+        let http = tokio::spawn(async move {
+            while let Ok((stream, _)) = tcp.accept().await {
+                let said = said.clone();
+                tokio::spawn(async move {
+                    let service = service_fn(move |request: Request<Incoming>| {
+                        let said = said.clone();
+                        async move {
+                            let at = format!("{} {}", request.method(), request.uri());
+                            let bytes = request.into_body().collect().await.unwrap().to_bytes();
+                            let mut said = said.lock().unwrap();
+                            said.push((at, serde_json::from_slice(&bytes).unwrap_or(Value::Null)));
+                            let status = if said.len() == 1 { 500 } else { 200 };
+                            Ok::<_, std::convert::Infallible>(
+                                Response::builder().status(status).body(Full::new(Bytes::from("{}"))).unwrap(),
+                            )
+                        }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+        });
+        let scratch = tempfile::tempdir().unwrap();
+        let server = Server::new(
+            scratch.path(),
+            super::super::OpenCodeProgram { executable: scratch.path().join("unused-opencode"), env: Default::default() },
+        );
+        let used = Use::test_http(server, port);
+        let sink = Arc::new(Decides(std::sync::Mutex::new(std::collections::VecDeque::from([
+            Err(io::Error::other("the rules can't be read")),
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "going away")),
+            Ok(Decision::Once.into()),
+        ]))));
+        let (control, _controls) = mpsc::unbounded_channel();
+        let turn = Arc::new(Live {
+            caller: used.caller(),
+            native: "ses_a".into(),
+            directory: scratch.path().into(),
+            control,
+            own: None,
+        });
+        let mut listener = Listener {
+            session: "ses_a".into(),
+            carried: Arc::new(Carried::load(scratch.path())),
+            _used: used,
+            after: Box::pin(async {}),
+            sink: sink.clone(),
+            native: "ses_a".into(),
+            model: ModelRef { provider: "opencode-agent".into(), id: "default".into(), variant: None },
+            projection: Projection::default(),
+            children: HashMap::new(),
+            pending_children: HashMap::new(),
+            delivered: HashSet::new(),
+            sent: HashSet::new(),
+            submitting: HashSet::new(),
+            admitted: HashSet::new(),
+            background_waiting: HashSet::new(),
+            background_notified: HashSet::new(),
+            background_reports: HashSet::new(),
+            stopping: false,
+            gap_pending: false,
+            pending_success: false,
+            first: String::new(),
+            compact: false,
+            asks: tokio::task::JoinSet::new(),
+            asking: Asking::new(Ledger::default()),
+            shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
+            commands: None,
+            turn: turn.clone(),
+        };
+        let ask = |id: &str| json!({"id": id, "sessionID": "ses_a", "action": "shell", "resources": ["touch a"]});
+        let answered = || std::mem::take(&mut *heard.lock().unwrap());
+
+        // Heard twice, as its event and read again: one decision. It failed, so it's refused, and
+        // the same answer is sent until OpenCode has it.
+        listener.permission(ask("per_a"));
+        listener.permission(ask("per_a"));
+        while listener.asks.join_next().await.is_some() {}
+        let sent = answered();
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent[0], sent[1]);
+        assert_eq!(sent[0].0, "POST /api/session/ses_a/permission/per_a/reply");
+        assert_eq!(sent[0].1["decision"], "reject");
+        assert!(sent[0].1["message"].as_str().unwrap().contains("the rules can't be read"), "{sent:?}");
+        heard.lock().unwrap().push(Default::default());
+        // Read once more after that, it has its answer.
+        listener.permission(ask("per_a"));
+        assert!(listener.asks.is_empty());
+
+        // One this resident leaves to the next isn't answered, and can be asked again.
+        listener.permission(ask("per_b"));
+        while listener.asks.join_next().await.is_some() {}
+        assert_eq!(answered().len(), 1, "a resident going away answered");
+        heard.lock().unwrap().push(Default::default());
+        listener.permission(ask("per_b"));
+        while listener.asks.join_next().await.is_some() {}
+        let sent = answered();
+        assert_eq!(sent[1..].iter().map(|(_, body)| &body["decision"]).collect::<Vec<_>>(), ["once"]);
+
+        // A form that can't be shown is let go with why.
+        heard.lock().unwrap().push(Default::default());
+        listener.question(json!({"id": "frm_a", "sessionID": "ses_a", "fields": []}));
+        while listener.asks.join_next().await.is_some() {}
+        let sent = answered();
+        assert_eq!(sent.len(), 2);
+        assert!(sent[1].0.starts_with("DELETE /api/session/ses_a/form/frm_a?message="), "{sent:?}");
+        assert!(sent[1].0.contains("disk"), "{sent:?}");
+        http.abort();
+    }
+
 
     // The store, cut, native-slot handling and request builder are real.
     // Only the OpenCode executable's HTTP server is replaced.
@@ -2523,6 +2774,7 @@ mod tests {
             first: String::new(),
             compact: false,
             asks: tokio::task::JoinSet::new(),
+            asking: Asking::new(Ledger::default()),
             shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
             commands: None,
             turn: turn.clone(),
@@ -2883,6 +3135,7 @@ mod tests {
             first: String::new(),
             compact: false,
             asks: tokio::task::JoinSet::new(),
+            asking: Asking::new(Ledger::default()),
             shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
             commands: None,
             turn: turn.clone(),
@@ -3070,6 +3323,7 @@ mod tests {
             first: String::new(),
             compact: false,
             asks: tokio::task::JoinSet::new(),
+            asking: Asking::new(Ledger::default()),
             shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
             commands: None,
             turn: turn.clone(),
@@ -3170,6 +3424,7 @@ mod tests {
             first: "msg_1".into(),
             compact: false,
             asks: tokio::task::JoinSet::new(),
+            asking: Asking::new(Ledger::default()),
             shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
             commands: None,
             turn: turn.clone(),
@@ -3266,6 +3521,7 @@ mod tests {
                 first: "msg_first".into(),
                 compact: false,
                 asks: tokio::task::JoinSet::new(),
+                asking: Asking::new(Ledger::default()),
                 shells: Followers::new(turn.caller.clone(), turn.directory.clone()),
                 commands: None,
                 turn: turn.clone(),

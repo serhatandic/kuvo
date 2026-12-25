@@ -59,19 +59,19 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Opens a bot's conversation and sends it `text`, as typed there: one that can't go says so there.
-    pub(super) fn ask_bot(&mut self, bot: &str, session: &str, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_bot_chat(bot, session, None, window, cx);
-        let Some(composer) = self.bot_chat.as_ref().map(|chat| chat.view.read(cx).composer().clone()) else { return };
-        composer.update(cx, |composer, cx| composer.queue_first(session, kuvo_box::client::Draft::new(BoxClient::new_id(), text), Vec::new(), cx));
-    }
-
-    /// Opens a session just started on this computer and sends its first message.
-    pub(super) fn open_started(&mut self, started: &kuvo_box::models::Started, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.started.insert(started.session.clone(), started.project.clone());
-        let composer = self.composer_on(&started.session, self.client.clone(), None, window, cx);
-        composer.update(cx, |composer, cx| composer.queue_first(&started.session, kuvo_box::client::Draft::new(BoxClient::new_id(), text), Vec::new(), cx));
-        self.open_session_now(&started.session, window, cx);
+    /// A bot New Bot just made: told what it's for, in its conversation, which opens where you're
+    /// still at New Bot. One that can't go says so there.
+    pub(super) fn bot_made(&mut self, made: &crate::bots::BotMade, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let crate::bots::BotMade { bot, session, computer, first } = made;
+        if let Some(computer) = computer {
+            self.started_on.insert(session.clone(), computer.clone());
+        }
+        if open {
+            self.open_bot_chat(bot, session, None, window, cx);
+        }
+        let (client, computer) = self.bot_client(bot, session, cx);
+        let composer = self.composer_on(session, client, computer, window, cx);
+        composer.update(cx, |composer, cx| composer.queue_first(session, first.draft.clone(), first.files.clone(), cx));
     }
 
     /// Reads the open bot chat's import reminder from its owning computer and attaches the quiet

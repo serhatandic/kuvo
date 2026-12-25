@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// Where new sessions started, whether it was picked, and on which computer (none: this one).
+pub(super) struct Before {
+    place: Option<StartIn>,
+    picked: bool,
+    on: Option<String>,
+}
+
 impl Workspace {
     pub fn is_landing(&self) -> bool {
         matches!(self.open, Open::Landing)
@@ -303,9 +310,27 @@ impl Workspace {
         if self.client.gate().is_held() {
             return;
         }
+        self.landing_before = None;
         self.landing_place = Some(StartIn::Chat);
         self.landing_picked = true;
         self.new_session(None, window, cx);
+    }
+
+    /// The landing's place again as it was before something was begun there in no project
+    /// (`draft_chat`), once that's sent or cleared.
+    fn place_as_before(&mut self, cx: &App) {
+        let landing = self.landing.read(cx);
+        if !landing.field().read(cx).text().trim().is_empty() || !landing.attached().is_empty() {
+            return;
+        }
+        let on = landing.runs_on().map(str::to_owned);
+        let Some(before) = self.landing_before.take() else { return };
+        (self.landing_place, self.landing_picked) = (before.place, before.picked);
+        // (Another computer picked meanwhile: that project there, else that computer's own.)
+        if before.on != on {
+            self.landing_place = self.landing_place.take().and_then(|place| self.same_place_on(&place, on.as_deref()));
+            self.landing_picked &= self.landing_place.is_some();
+        }
     }
 
     /// The landing view, for a new conversation in `project` (or the one picked last). A project's
@@ -326,6 +351,11 @@ impl Workspace {
         self.session_menu.active_popover = None;
         self.session_menu.action_error = None;
         self.record(Nav::Landing, cx);
+        if project.is_some() {
+            self.landing_before = None;
+        } else {
+            self.place_as_before(cx);
+        }
         if let Some(project) = project {
             self.landing_place = Some(StartIn::Project(project));
             self.landing_picked = true;
@@ -351,6 +381,18 @@ impl Workspace {
         self.place_panel(cx);
         window.focus(&self.landing.focus_handle(cx), cx);
         cx.notify();
+    }
+
+    /// `draft_session` in no project. One can still be picked for it, and new sessions after it
+    /// start where they did (`landing_before`).
+    pub fn draft_chat(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.client.gate().is_held() {
+            return;
+        }
+        self.draft_session(words, window, cx);
+        let on = self.landing.read(cx).runs_on().map(str::to_owned);
+        self.landing_before.get_or_insert(Before { place: self.landing_place.clone(), picked: self.landing_picked, on });
+        self.pick_place(StartIn::Chat, cx);
     }
 
     /// A new session with `words` typed and the cursor after them, nothing sent. What was already
@@ -413,10 +455,11 @@ impl Workspace {
     fn same_place_on(&self, place: &StartIn, computer: Option<&str>) -> Option<StartIn> {
         match place {
             StartIn::Project(directory) => {
-                let projects = self.landing_projects(computer);
-                if projects.iter().any(|(key, _)| key == directory) {
+                // (By its key, not by what's listed: one just made isn't in the lists yet.)
+                if kuvo_box::sessions::project_elsewhere(directory).map(|(on, _)| on) == computer {
                     return Some(place.clone());
                 }
+                let projects = self.landing_projects(computer);
                 let name = self.project_name(directory);
                 projects.into_iter().find(|(_, other)| *other == name).map(|(key, _)| StartIn::Project(key))
             }
@@ -432,26 +475,84 @@ impl Workspace {
         self.runs_on.iter().find(|row| row.here).map(|row| row.computer.id.as_str())
     }
 
-    /// The projects a new one can start in on a computer (none: this one), as the landing's
-    /// project menu lists them, and whether more of them are still being read: on another
-    /// computer, its own then this one's it has none of yet (put there as it starts), as this
-    /// computer's box lists them; until it has, or where it can't, its own as the lists have them.
-    pub fn landing_rows(&self, computer: Option<&str>) -> (Vec<StartRow>, bool) {
-        if let (Some(on), Some((listed, rows))) = (computer, &self.startable)
-            && listed == on
-        {
-            let rows = rows
-                .iter()
-                .map(|row| StartRow {
-                    place: row.start_in(on),
-                    name: row.name.clone(),
-                    from: (row.computer != on).then(|| self.runs_on.iter().find(|computer| computer.computer.id == row.computer).map(|computer| computer.computer.name.clone())).flatten(),
-                })
-                .collect();
-            return (rows, false);
+    /// Every project a new one can start in, by computer: this one's first, then the others' in Runs
+    /// on's order. One that isn't answering keeps its projects, saying why none can be picked; one
+    /// with none isn't there.
+    pub fn start_groups(&self, cx: &App) -> Vec<StartGroup> {
+        let landing = self.landing.read(cx);
+        let mut by_computer: HashMap<Option<String>, Vec<StartProject>> = HashMap::new();
+        for group in self.listing.sidebar().projects.iter().cloned() {
+            let computer = kuvo_box::sessions::project_elsewhere(&group.directory).map(|(on, _)| on.to_owned());
+            if computer.is_some() != group.elsewhere {
+                continue;
+            }
+            by_computer.entry(computer).or_default().push(StartProject { key: group.directory, name: group.name, folder: None });
         }
-        let rows = self.landing_projects(computer).into_iter().map(|(directory, name)| StartRow { place: StartIn::Project(directory), name, from: None }).collect();
-        (rows, computer.is_some() && self.startable_read.is_some())
+        for projects in by_computer.values_mut() {
+            tell_apart(projects);
+        }
+        let mut groups = vec![StartGroup {
+            computer: None,
+            name: landing.runs_on_name(None),
+            away: None,
+            reading: !self.listing.is_read(),
+            projects: by_computer.remove(&None).unwrap_or_default(),
+        }];
+        groups.extend(self.runs_on.iter().filter(|row| !row.here).map(|row| {
+            let key = row.computer.id.clone();
+            let away = row.away.then(|| match row.last_seen {
+                _ if row.updating => "updating".to_owned(),
+                Some(seen) => format!("offline · seen {}", crate::time::relative(seen, self.now(), crate::time::Direction::Past).short),
+                None => "offline".to_owned(),
+            });
+            StartGroup {
+                name: landing.runs_on_name(Some(&key)),
+                away,
+                reading: self.listing.pending_computers().iter().any(|pending| pending.id == key),
+                projects: by_computer.remove(&Some(key.clone())).unwrap_or_default(),
+                computer: Some(key),
+            }
+        }));
+        groups.retain(|group| group.reading || !group.projects.is_empty());
+        groups
+    }
+
+    /// The project a new one starts in, by its key in the lists: one put on another computer as it
+    /// starts, where it is now.
+    pub fn start_project(&self) -> Option<String> {
+        match self.landing_place() {
+            StartIn::Project(key) => Some(key),
+            StartIn::Placed(placed) if self.here_key().is_none_or(|here| here == placed.from) => Some(placed.source),
+            StartIn::Placed(placed) => Some(format!("{}:{}", placed.from, placed.source)),
+            StartIn::Chat | StartIn::Side(_) => None,
+        }
+    }
+
+    /// Starts a new one in `project` (its key in the lists), on that project's computer: Runs on
+    /// goes there with it. Whether it could: not while that computer isn't answering.
+    pub fn pick_project(&mut self, project: &str, cx: &mut Context<Self>) -> bool {
+        // (Where it starts already, also put on another computer as it starts: it stays so, and as
+        // your pick from here on.)
+        if self.start_project().as_deref() == Some(project) && self.landing_place.is_some() {
+            self.landing_picked = true;
+            return true;
+        }
+        let computer = kuvo_box::sessions::project_elsewhere(project).map(|(on, _)| on.to_owned());
+        let place = StartIn::Project(project.to_owned());
+        if self.landing.read(cx).runs_on() == computer.as_deref() {
+            self.pick_place(place, cx);
+            return true;
+        }
+        self.landing.update(cx, |composer, cx| composer.pick_computer(computer.clone(), cx));
+        if self.landing.read(cx).runs_on() != computer.as_deref() {
+            return false;
+        }
+        // (What the change of computer brings, `ComposerEvent::RunsOn`, keeps it and reads what it
+        // offers there.)
+        self.landing_place = Some(place);
+        self.landing_picked = true;
+        cx.notify();
+        true
     }
 
     /// The name of where a new one starts, as the landing's project chip says it.
@@ -653,4 +754,29 @@ impl Workspace {
         }
     }
 
+}
+
+/// Projects of one computer with the same name each say the end of their folder's path, as much of
+/// it as tells them apart ("work/website", "old/website").
+fn tell_apart(projects: &mut [StartProject]) {
+    let mut named: HashMap<String, Vec<usize>> = HashMap::new();
+    for (at, project) in projects.iter().enumerate() {
+        named.entry(project.name.clone()).or_default().push(at);
+    }
+    for same in named.into_values().filter(|same| same.len() > 1) {
+        let paths: Vec<Vec<String>> = same
+            .iter()
+            .map(|at| {
+                let key = &projects[*at].key;
+                let folder = kuvo_box::sessions::project_elsewhere(key).map_or(key.as_str(), |(_, folder)| folder);
+                folder.split(['/', '\\']).filter(|part| !part.is_empty()).map(str::to_owned).collect()
+            })
+            .collect();
+        let end = |path: &[String], parts: usize| path[path.len().saturating_sub(parts)..].join("/");
+        let longest = paths.iter().map(Vec::len).max().unwrap_or(1);
+        let parts = (1..=longest).find(|parts| paths.iter().map(|path| end(path, *parts)).collect::<std::collections::HashSet<_>>().len() == paths.len()).unwrap_or(longest);
+        for (at, path) in same.into_iter().zip(&paths) {
+            projects[at].folder = Some(end(path, parts));
+        }
+    }
 }

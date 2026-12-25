@@ -283,7 +283,7 @@ fn working() -> impl IntoElement {
     };
     let noted = |words: LineWords, note: &'static str| LineWords { note: Some(note.into()), ..words };
     let states = [
-        (Look::Start, says("Starting", "", false)),
+        (Look::Start, says("Thinking", "", false)),
         (Look::Think, says("Thinking", "", false)),
         (Look::Work, says("Running", "the tests", true)),
         (Look::Work, long(says("Running", "the tests", true), "{}", 80)),

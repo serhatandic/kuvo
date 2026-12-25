@@ -1024,6 +1024,11 @@ pub trait AskSink: Send + Sync {
         self.question(ask)
     }
 
+    /// Whether an ask of this turn waits for the person now.
+    fn waits_for_an_answer(&self) -> bool {
+        false
+    }
+
     /// During a handover, distinguish a request still waiting for the person from one
     /// whose answer is being computed or delivered. External sinks without an ask book
     /// may conservatively leave their requests for the next resident.

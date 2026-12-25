@@ -48,6 +48,7 @@ bots.job-base
 bots.job-fields
 bots.make
 bots.make.job
+bots.make.unnamed
 bots.memory
 bots.memory.remove
 bots.now
@@ -214,6 +215,7 @@ models.offered.sides
 models.readiness
 models.speed
 models.starred
+models.told
 moves
 moves.agents
 moves.check

@@ -178,6 +178,21 @@ pub fn is(name: &str, tool: &str) -> bool {
     self::tool(name) == Some(tool)
 }
 
+/// Whether a step is Kuvo's own `tool`: by the server's name, its old one, or the old one as
+/// some agents spelled it.
+pub fn own(name: &str, tool: &str) -> bool {
+    is(name, tool)
+        || ["kuvo_browser_", "mcp__kuvo_browser__"].iter().any(|old| name.strip_prefix(old) == Some(tool))
+}
+
+/// The tool a step runs, by its bare name: Kuvo's own without its server, and the one
+/// `call_tool` runs once its input names it.
+pub fn bare_tool(name: &str, input: &serde_json::Value) -> String {
+    let called = called(name, input).map(|(name, _)| name);
+    let name = called.as_deref().unwrap_or(name);
+    self::tool(name).unwrap_or(name).to_ascii_lowercase()
+}
+
 /// Whether a step named `name` is a call of Kuvo's `tool`, where that decides what it may do: by
 /// the tool's name alone, or with Kuvo's server before it. Another server can have a tool of the
 /// same name (`other_queue_show`), so how a name ends says nothing of whose tool it is.

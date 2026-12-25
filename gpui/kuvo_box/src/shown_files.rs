@@ -3,7 +3,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::client::{BoxClient, decode};
+use crate::client::BoxClient;
 use crate::error::{Error, Refusal, Result};
 use crate::messages::{Content, Step};
 use crate::paths;
@@ -228,17 +228,13 @@ impl BoxClient {
     }
 
     fn info_of(&self, uri: &str, extra: &str) -> Result<FileInfo> {
-        let response = self.send(&Request::get(format!(
-            "kuvo/file/info?uri={}{extra}",
-            paths::query_value(uri)
-        )))?;
-        let reply: InfoReply = decode(&response)?;
+        let reply: InfoReply = self.get(&format!("kuvo/file/info?uri={}{extra}", paths::query_value(uri)))?;
         if !reply.exists {
             return Err(Error::NotFound);
         }
         reply
             .info
-            .ok_or_else(|| Error::BadAnswer("The box did not send file metadata.".into()))
+            .ok_or(Error::Unreadable)
     }
 }
 

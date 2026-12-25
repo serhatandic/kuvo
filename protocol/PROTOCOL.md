@@ -229,6 +229,13 @@ check a signed document inventory (`docs.same`) and the main computer’s Work Q
 position (`workQueue.copyAt` with `check`). Older readers keep their separate exchanges.
 Client topics are unchanged.
 
+With `models.told`, a computer's models travel apart from its lists, whose `catalog` stays empty.
+`modelsAre` is a short fingerprint of them. It goes along with the activity mail on a new
+connection. After that it's repeated only on an activity mail that goes anyway, every ten minutes at
+most: unchanged models never make a mail of their own. A receiver that keeps another list, or none, asks with
+`ask: "copies"` and `missing: ["models"]`, and gets `models`: `{fingerprint, catalog}`. A list that
+changed goes by itself. The same list never goes twice to a computer that has it.
+
 With `line.asked`, `setupLists` also carries `asked`: `{asked: [{action, resource, project?, days}],
 unread?}`, what that computer's agents asked the person most in the last eight days, by day
 (`YYYY-MM-DD`, there), at most 40. A `resource` is what a rule would name (`npm test *`, a website, a
@@ -257,7 +264,9 @@ agents' versions, and tries a failed update again.
 - **Runs on.** `kuvo/setup/runs-on/events` lists where a conversation can start. This computer
   comes first (`here`), with `pending` until its own catalog is read. To start one, send
   `POST kuvo/sessions` to the chosen box with its id as `computer`. A wrong box answers `409`
-  before it makes anything.
+  before it makes anything. `offered` has each computer's models with their names and levels, an
+  agent's once for all its accounts. One without the feature `models.told` may send a list from
+  long ago, so its models aren't said to be known (`known` false on both sides).
 - `kuvo/setup/waiting/counts` gives setup totals. `kuvo/waiting/events` stays per computer.
 - **Another computer's conversation.** `GET kuvo/sessions/<session>/location`, asked of the
   nearest box, says where a conversation lives from that box's kept lists. Before answering `404`,
@@ -1127,6 +1136,9 @@ the line with `tried=1` to show `retry`. The general offline list still omits st
   project, or `chats` or `pinned`. An opened one is asked for again when the list's own line changes
   (`updated`: its newest session's time, as order past the first few may have changed).
   Vectors: `vectors/session-lists.json`.
+- `archivedGroups` are the archived sessions, newest first in each: one group for a project (its
+  `directory`), and one for all of a computer's chats, whose `directory` is empty (a box from
+  before December 2026 sends one for each chat's folder).
 - A client calls a session its `displayTitle` and a project its `displayName`, never words of its
   own. `title` and `name` are what someone gave them, none until then: what a rename starts from,
   and never sent back from the display words. Both, `chats` and `pinned` are optional: an older box
@@ -1771,7 +1783,8 @@ What a client must know that the routes don't say.
   have an `aside`, a `note` and their own `submit` words.
   A choice row with `look: "rows"` has its choices one under the other, each with its `line`. A
   choice with `confirm` (`title`, `body`, `button`) is asked first, and one with `divider` stands
-  after a line in the menu. A title with `mono` is what someone typed. A row whose
+  after a line in the menu. A choice that is a model has a `place` ("Only on This Mac, old-mini")
+  when one of your computers certainly doesn't have it. A title with `mono` is what someone typed. A row whose
   `value.layout` is `add` is itself the button of its one action. A form's choice with `look: "menu"`
   is picked from a menu, and `deletes` names the row's action that its Delete button runs. A client
   that knows none of these draws the row as any other.
@@ -1852,7 +1865,11 @@ What a client must know that the routes don't say.
 - **Bots on another computer** (`bots.held`). Any box takes a change to a bot that lives elsewhere
   (`202 {held}`), and delivers it by id, once. Each field carries its age, so no box reads another's
   clock, and a field changed there since is never overwritten by an older one.
-- **A bot described in a sentence** (`bots.describe`). `GET kuvo/bots/describe` says who New Bot's one
+- **A bot without a name** (`bots.make.unnamed`). `POST kuvo/bots` takes one with no `name`: a template's
+  has the template's, any other is called after the start of its `job`, with a number where one of your
+  bots is called that already, and is asked to name itself. An empty `name` is still refused (`400`).
+  Without `startJob`, a bot with a job is told nothing yet: send it its first message yourself.
+- **A bot described in a sentence** (`bots.describe`), as clients up to 0.8.0-beta.103 have it. `GET kuvo/bots/describe` says who New Bot's one
   sentence goes `to` now, with the line under the field (`words`) and its `button`. `chief`: send it in
   Chief's `session`, `asks` in front of it. `session`: start one on this computer (on `model`, where one
   is named) and send it there the same way. `accounts`: open Accounts. The bot then comes as a proposal
@@ -2216,6 +2233,16 @@ A conversation's pasted pictures are listed as soon as they're found and recorde
 A row's `latest.hash` is null until recording finishes. Its ID, version and bytes already work,
 and the events stream sends the rows again with their hashes.
 
+
+### Usage settings from any computer
+
+PUT `kuvo/agents/api/kuvo/usage/settings` works on every computer. One that isn't the setup's main
+one sends the units it's given to it as one edit (`scopedOfflineEdit`, whose `fields` are all kept or none)
+and answers once the receipt (`offlineEditReceipt`) and the main computer's copy are back. If that computer
+is away or doesn't answer in 8 s, the edit is taken back and the PUT is refused (`503`), its message
+naming the computer; one whose Kuvo doesn't know the unit gives `409`. A unit changed meanwhile is in
+`stale`, and then none of them is kept. An agent's change (`settings_change`) isn't taken back: it's
+made once the main computer has it.
 
 ### User-set usage caps (`usage.pause-caps`)
 

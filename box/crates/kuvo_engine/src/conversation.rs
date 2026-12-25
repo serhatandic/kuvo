@@ -1,7 +1,7 @@
 //! Shared treatment of stored and streaming conversation summaries.
 
 pub(crate) mod activity;
-pub mod bot_turns;
+mod bot_turns;
 pub(crate) mod group_steps;
 pub(crate) mod live_words;
 mod moments;

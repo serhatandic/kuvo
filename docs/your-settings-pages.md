@@ -46,7 +46,8 @@ The computer describes it (`kuvo_protocol::settings_pages::models`) and keeps wh
 The setup-wide preferences use the existing
 `GET/PUT kuvo/agents/api/kuvo/usage/settings` contract (independently versioned
 units in `data.settings`, with revisions in `data.versions`). Send only the
-changed unit; as with other usage settings, PUT goes to the main computer.
+changed unit. PUT works on every computer: one that isn’t the main one sends the change on to it, and answers
+once it has the main computer’s, or refuses with its name.
 Missing units mean off, including for older computers.
 
 | Field | Values | Default |

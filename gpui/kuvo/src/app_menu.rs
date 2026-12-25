@@ -107,7 +107,7 @@ pub fn menus_for(updates: bool, library: bool) -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Quit Kuvo", Quit),
         ])),
-        Menu::new("File").items([MenuItem::action("New Session", NewSession), MenuItem::action("Open Folder…", OpenFolder)]),
+        Menu::new("File").items([MenuItem::action("New Session", NewSession), MenuItem::action("New Project…", OpenFolder)]),
         Menu::new("Edit").items([
             MenuItem::os_action("Undo", Undo, OsAction::Undo),
             MenuItem::os_action("Redo", Redo, OsAction::Redo),

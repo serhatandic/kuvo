@@ -228,7 +228,7 @@ impl Workspace {
             PopoverAnchor::Row(key) => self.session_menu.row_menu_handle(key),
         };
         let owner = self.action_owner(session).map(str::to_owned);
-        let projects: Vec<_> = self.listing().sidebar().projects.into_iter().filter_map(|group| {
+        let projects: Vec<_> = self.listing().sidebar().projects.iter().cloned().filter_map(|group| {
             match kuvo_box::sessions::project_elsewhere(&group.directory) {
                 Some((key, directory)) if Some(key) == owner.as_deref() => Some((directory.to_owned(), group.name)),
                 None if owner.is_none() && !group.elsewhere => Some((group.directory, group.name)),
@@ -328,32 +328,39 @@ impl Workspace {
         }
     }
 
-    /// Create Project (the + at Projects, File › Open Folder…): its sheet, with the project's name
-    /// and its folders, all on one computer (see [`crate::create_project`]); made, the list shows
-    /// it as the box says.
-    pub fn add_project(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    /// New Project (the + in the sidebar, File › New Project…, Start in): its sheet, with the
+    /// project's name and its folders, all on one computer (see [`crate::create_project`]); made,
+    /// the list shows it as the box says, and the new session on screen starts in it.
+    pub fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_add_project() || self.create_project.is_some() {
             return;
         }
         let (client, live, computers) = (self.client.clone(), self.live, self.runs_on.clone());
         let sheet = cx.new(|cx| crate::create_project::CreateProject::new(client, live, computers, cx));
-        let events = cx.subscribe(&sheet, |this: &mut Self, _, event: &crate::create_project::CreateProjectEvent, cx| {
-            if let crate::create_project::CreateProjectEvent::Created = event {
-                this.refresh_list_after_action(cx);
-            }
+        let events = cx.subscribe_in(&sheet, window, |this: &mut Self, _, event: &crate::create_project::CreateProjectEvent, window, cx| {
             this.create_project = None;
+            let starting = this.area == Area::Sessions && this.is_landing();
+            if let crate::create_project::CreateProjectEvent::Created(project) = event {
+                this.refresh_list_after_action(cx);
+                if starting {
+                    this.pick_project(project, cx);
+                }
+            }
+            if starting {
+                window.focus(&this.landing.focus_handle(cx), cx);
+            }
             cx.notify();
         });
         self.create_project = Some((sheet, events));
         cx.notify();
     }
 
-    /// Create Project's sheet, while it's open.
+    /// New Project's sheet, while it's open.
     pub fn create_project(&self) -> Option<&Entity<crate::create_project::CreateProject>> {
         self.create_project.as_ref().map(|(sheet, _)| sheet)
     }
 
-    /// Whether Create Project can open: while the window's box takes changes.
+    /// Whether New Project can open: while the window's box takes changes.
     pub fn can_add_project(&self) -> bool {
         !self.client.gate().is_held()
     }

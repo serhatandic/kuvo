@@ -144,6 +144,22 @@ fn it_never_restarts_by_itself(cx: &mut TestAppContext) {
     assert_eq!(app.went(), 0);
 }
 
+/// Group chats only a newer app can read: asking again would change nothing, so it's offered to
+/// restart once one is ready, and says so in words of its own.
+#[gpui::test]
+fn what_only_a_newer_app_can_read_offers_the_restart(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = open(cx, folder.path());
+    app.kuvo.live_group_chat();
+    app.kuvo.set_group_chats_unreadable();
+    app.home.update_in(app.cx, |home, _, cx| home.read_at_once(cx));
+    assert!(app.shows("group-chats-error"));
+    assert!(!app.shows("group-chats-error-retry") && !app.shows("restart-to-read"));
+    app.waits(Some("0.8.1"));
+    app.click("restart-to-read");
+    assert_eq!(app.went(), 1);
+}
+
 /// Restart appears beside the Updates menu only while a version waits.
 #[gpui::test]
 fn restart_to_update_goes_at_once_and_the_line_is_there_again(cx: &mut TestAppContext) {

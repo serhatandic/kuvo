@@ -13,6 +13,7 @@ mod feedback;
 mod help;
 mod library_artifacts;
 mod marketplace;
+mod models_told;
 mod usage;
 mod usage_history_peers;
 mod usage_peers;
@@ -1698,6 +1699,10 @@ pub async fn run(
     let sign_in_source = tokio::spawn(follow_agent_sign_ins(
         bots.engine().clone(), agent_shutdown.clone(), accounts_told, dispatcher.clone(), signed_in,
     ));
+    let (models_told, models) = tokio::sync::watch::channel(None);
+    let models_source = tokio::spawn(models_told::follow(
+        home.to_owned(), bots.engine().clone(), sessions.clone(), agent_shutdown.clone(), models_told,
+    ));
     let (asked, asks) = tokio::sync::watch::channel(read_asked(home).await);
     let asked_source = tokio::spawn(follow_asked(home.to_owned(), asked));
     let session_source = tokio::spawn(publish_local_sessions(
@@ -1707,6 +1712,7 @@ pub async fn run(
         bots.clone(),
         wakes.changes(),
         sign_ins,
+        models,
         asks,
     ));
     let firing = wakes.start(bots);
@@ -1854,6 +1860,7 @@ pub async fn run(
     session_prs.abort();
     session_source.abort();
     sign_in_source.abort();
+    models_source.abort();
     asked_source.abort();
     queue_waiting_source.abort();
     let _ = queue_waiting_source.await;
@@ -2109,6 +2116,7 @@ async fn publish_local_sessions(
     bots: kuvo_work::bots::Bots,
     mut wakes: tokio::sync::watch::Receiver<u64>,
     mut sign_ins: tokio::sync::watch::Receiver<SignIns>,
+    mut models: tokio::sync::watch::Receiver<models_told::Told>,
     mut asks: tokio::sync::watch::Receiver<Option<Arc<kuvo_peers::lists::asked::Week>>>,
 ) {
     let mut views = peers.reader();
@@ -2130,12 +2138,14 @@ async fn publish_local_sessions(
                 followed = Some(list.clone());
                 let (run, listed) = (run.clone(), bots.clone());
                 let known = sign_ins.borrow_and_update().clone();
+                let offered = models.borrow_and_update().clone();
                 let asked = asks.borrow_and_update().clone();
                 if let Ok(local) = tokio::task::spawn_blocking(move || {
                     let mut local = Local::load_with_list(&run, Some(list));
                     local.bots = bot_activity(&listed).0;
                     local.agent_signed_in = known.any;
                     local.accounts = known.accounts;
+                    local.models = offered;
                     local.asked = asked;
                     local
                 })
@@ -2191,6 +2201,7 @@ async fn publish_local_sessions(
                 if changed.is_ok() { list_changed = true } else { wakes_open = false }
             }
             changed = sign_ins.changed() => if changed.is_ok() { list_changed = true } else { break },
+            changed = models.changed() => if changed.is_ok() { list_changed = true } else { break },
             changed = asks.changed() => if changed.is_ok() { list_changed = true } else { break },
             changed = views.changed(), if settle.is_none() => {
                 if changed.is_err() { break }

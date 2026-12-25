@@ -89,10 +89,11 @@ impl Card {
 }
 
 /// The pointer moved onto `row` (or off every row): its card shows once the pointer rests, and
-/// its model is read meanwhile.
+/// its model is read meanwhile. A page's row has none: it's as wide as the page, so its title is
+/// whole and there's no room for a card beside it.
 pub fn rest_on_row(workspace: &mut Workspace, row: Option<&str>, cx: &mut Context<Workspace>) {
     workspace.card_mut().hide();
-    let Some(row) = row.filter(|row| row.starts_with("session-")) else { return };
+    let Some(row) = row.filter(|row| row.strip_prefix("session-").and_then(|row| row.split(':').next()).is_some_and(|section| !crate::sidebar::on_page(section))) else { return };
     let Some(id) = session_from_row_key(row).map(str::to_owned) else { return };
     if workspace.client().gate().is_held() {
         return;

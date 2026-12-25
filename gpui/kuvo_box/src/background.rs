@@ -276,7 +276,7 @@ impl BoxClient {
                 let gone = response.status == 404 && (said.message.starts_with("Shell command not found") || said.message.starts_with("No such command"));
                 return Err(if gone { 404 } else { response.status });
             }
-            serde_json::from_slice::<Located<Stretch>>(&response.body).map(|located| located.data).map_err(|_| 0)
+            crate::client::read::<Located<Stretch>>(&request, &response).map(|located| located.data).map_err(|_| 0)
         };
         let size = match read(None, 1) {
             Ok(stretch) => stretch.size,

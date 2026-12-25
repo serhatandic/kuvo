@@ -6,6 +6,7 @@ pub mod at_computer;
 pub mod attachment_changes;
 pub mod background;
 pub mod bot_note;
+pub mod bot_turns;
 pub mod credentials;
 #[cfg(all(unix, debug_assertions))]
 pub mod debug_timer_report;
@@ -35,6 +36,7 @@ pub mod new_sessions;
 pub mod pins;
 pub mod your_instructions;
 pub mod own_tools;
+pub mod shown;
 pub mod queue_preferences;
 
 /// The time since 1970 on this computer's clock (none before it): the one place the box reads

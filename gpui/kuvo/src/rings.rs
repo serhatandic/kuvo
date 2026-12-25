@@ -8,7 +8,7 @@ use kuvo_ui::anchor::{Placement, Popover};
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{
-    AnyElement, App, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString,
+    AnyElement, App, Context, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Task, Window, canvas, div, prelude::FluentBuilder as _, px, relative,
 };
 use kuvo_box::areas::{Account, Card, CardLine, CardResets, CardTone, CardWord, Level, RingItem, RingPinOutcome, UsageSnapshot};
@@ -150,9 +150,11 @@ pub struct Rings {
     opening: Option<Task<()>>,
     closing: Option<Task<()>>,
     /// The rings past the room for them, open in a popover beside "+N"; whether the pointer is on
-    /// "+N" or that popover; how many rings were drawn (the rest are the popover's).
+    /// "+N", and whether it's on that popover (it comes onto one before it's heard to leave the
+    /// other); how many rings were drawn (the rest are the popover's).
     more: bool,
     on_more: bool,
+    on_tray: bool,
     more_closing: Option<Task<()>>,
     drawn: usize,
     /// Redraws the rings when the next one's reading stops being current (its `freshUntil`), so it
@@ -171,7 +173,7 @@ pub struct Rings {
 
 impl Rings {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> Rings {
-        let mut rings = Rings { controls: Default::default(), client, live, accounts: None, waiting_for_row: None, items: Vec::new(), pointed_at: false, shape: Shape::Strip, drawn_keys: Vec::new(), selected: None, plans: ScrollHandle::new(), reveal: false, tallest: Rc::default(), ring_pins_version: None, pin_task: None, pin_wait: None, pointed: None, confirming: None, resetting: None, reset_said: None, agents: None, trying: None, refreshing: None, refresh_held: false, box_reading: false, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, more_closing: None, drawn: 0, greying: None, words_change_at: None, wording: None, attended: None, attending: None, _waking: None };
+        let mut rings = Rings { controls: Default::default(), client, live, accounts: None, waiting_for_row: None, items: Vec::new(), pointed_at: false, shape: Shape::Strip, drawn_keys: Vec::new(), selected: None, plans: ScrollHandle::new(), reveal: false, tallest: Rc::default(), ring_pins_version: None, pin_task: None, pin_wait: None, pointed: None, confirming: None, resetting: None, reset_said: None, agents: None, trying: None, refreshing: None, refresh_held: false, box_reading: false, now: None, _following: None, fallback: None, again: None, again_pending: false, card: None, on_ring: None, on_card: false, opening: None, closing: None, more: false, on_more: false, on_tray: false, more_closing: None, drawn: 0, greying: None, words_change_at: None, wording: None, attended: None, attending: None, _waking: None };
         if live {
             if rings.client.streams() {
                 let follow = rings.client.follow_usage();
@@ -673,14 +675,13 @@ impl Rings {
         }
         // The rings behind "+N" stay out while the pointer is on "+N", their popover, one of them
         // or its card; off all of them, they go after the same moment.
-        let drawn = self.drawn;
-        if self.more && !self.on_more && !self.on_card && !self.on_ring.is_some_and(|ix| ix >= drawn) {
+        if self.more && !self.keeps_more() {
             if self.more_closing.is_none() {
                 self.more_closing = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(CARD_GRACE).await;
                     this.update(cx, |this, cx| {
                         this.more_closing = None;
-                        if !this.on_more && !this.on_card && !this.on_ring.is_some_and(|ix| ix >= this.drawn) {
+                        if !this.keeps_more() {
                             this.more = false;
                             cx.notify();
                         }
@@ -694,12 +695,23 @@ impl Rings {
         cx.notify();
     }
 
-    /// The pointer came onto "+N" or its popover, or left: the rest of the rings open at once.
+    /// Whether the pointer is where it keeps the rings behind "+N" out.
+    fn keeps_more(&self) -> bool {
+        self.on_more || self.on_tray || self.on_card || self.on_ring.is_some_and(|ix| ix >= self.drawn)
+    }
+
+    /// The pointer came onto "+N", or left: the rest of the rings open at once.
     fn more_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
         self.on_more = hovered;
         if hovered {
             self.more = true;
         }
+        self.settle(cx);
+    }
+
+    /// The pointer came onto the popover of the rings behind "+N", or left.
+    fn tray_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.on_tray = hovered;
         self.settle(cx);
     }
 
@@ -799,6 +811,7 @@ impl Rings {
         self.on_card = false;
         self.more = false;
         self.on_more = false;
+        self.on_tray = false;
         self.more_closing = None;
         cx.notify();
     }
@@ -832,6 +845,7 @@ impl Render for Rings {
         if accounts.len() <= most {
             self.more = false;
             self.on_more = false;
+            self.on_tray = false;
             self.more_closing = None;
         }
         if self.card.is_some_and(|ix| ix >= accounts.len()) || self.on_ring.is_some_and(|ix| ix >= accounts.len()) {
@@ -861,32 +875,29 @@ impl Render for Rings {
             let hover = c.hover;
             let open = self.more;
             let rest: Vec<AnyElement> = accounts.iter().enumerate().skip(most).map(|(ix, shown)| ring_button(ix, shown, now, card == Some(ix), updating.clone(), &state, cx)).collect();
-            rings.push(
-                div()
-                    .id("more-rings")
-                    .debug_selector(|| "more-rings".into())
-                    .relative()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(RING)
-                    .rounded(radius::PILL)
-                    .border_1()
-                    .border_color(c.border)
-                    .cursor_pointer()
-                    .when(open, |d| d.bg(hover))
-                    .hover(move |s| s.bg(hover))
-                    .text_ui(TypeSize::Caption)
-                    .medium()
-                    .text_color(c.text_muted)
-                    .child(format!("+{more}"))
-                    .when(!open, |d| d.tooltip(move |_, cx| Tooltip::new(format!("{more} more")).build(cx)))
-                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.more_hovered(*hovered, cx)))
-                    .on_click(cx.listener(|this, _, _, cx| this.show_more(cx)))
-                    .when(open, |d| d.child(more_above(rest, cx)))
-                    .into_any_element(),
-            );
+            let more_rings = div()
+                .id("more-rings")
+                .debug_selector(|| "more-rings".into())
+                .relative()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(RING)
+                .rounded(radius::PILL)
+                .border_1()
+                .border_color(c.border)
+                .cursor_pointer()
+                .when(open, |d| d.bg(hover))
+                .hover(move |s| s.bg(hover))
+                .text_ui(TypeSize::Caption)
+                .medium()
+                .text_color(c.text_muted)
+                .child(format!("+{more}"))
+                .when(!open, |d| d.tooltip(move |_, cx| Tooltip::new(format!("{more} more")).build(cx)))
+                .on_click(cx.listener(|this, _, _, cx| this.show_more(cx)))
+                .when(open, |d| d.child(more_above(rest, cx)));
+            rings.push(hover_area("more-rings-area", more_rings, cx.listener(|this, hovered: &bool, _, cx| this.more_hovered(*hovered, cx))));
         }
         // None signed in: an empty ring that says where to sign in. (Signed in with nothing read yet: the box places its ring, empty.)
         if accounts.is_empty() && !self.client.gate().is_held() {
@@ -931,7 +942,7 @@ fn state_ring(state: &Refusal, open: bool, trying: bool, cx: &mut Context<Rings>
     let down = !state.agents_restarting();
     let inside: AnyElement = if down { Icon::new(IconName::Warning).color(c.warning).into_any_element() } else { spinner("rings-restarting-spinner", IconSize::Nav, c.text_muted).into_any_element() };
     let selector = if down { "rings-agents-down" } else { "rings-agents-restarting" };
-    div()
+    let ring = div()
         .id(selector)
         .debug_selector(move || selector.into())
         .relative()
@@ -944,13 +955,19 @@ fn state_ring(state: &Refusal, open: bool, trying: bool, cx: &mut Context<Rings>
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
         .child(div().flex().flex_none().items_center().justify_center().size(RING).rounded(radius::PILL).border_1().border_color(c.border).child(inside))
-        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.ring_hovered(0, *hovered, cx)))
         .on_click(cx.listener(|this, _, window, cx| {
             this.close_card(cx);
             window.dispatch_action(Box::new(ShowUsage), cx);
         }))
-        .when(open, |ring| ring.child(state_card_above(state, trying, cx)))
-        .into_any_element()
+        .when(open, |ring| ring.child(state_card_above(state, trying, cx)));
+    hover_area("rings-state-area", ring, cx.listener(|this, hovered: &bool, _, cx| this.ring_hovered(0, *hovered, cx)))
+}
+
+/// Tells when the pointer comes onto `inside` or leaves it, also while it's pressed. GPUI ends the
+/// hover of an element that takes clicks at the first move of a press on it, as if the pointer had
+/// left, so what closes on leaving is never told by the element that's pressed.
+fn hover_area(id: impl Into<ElementId>, inside: impl IntoElement, hovered: impl Fn(&bool, &mut Window, &mut App) + 'static) -> AnyElement {
+    div().id(id).flex_none().child(inside).on_hover(hovered).into_any_element()
 }
 
 /// The rings behind "+N": over it, a few beside each other, each opening its card.
@@ -960,7 +977,7 @@ fn more_above(rest: Vec<AnyElement>, cx: &mut Context<Rings>) -> impl IntoElemen
         .id("more-rings-card")
         .occlude()
         .pb(space::S2)
-        .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.more_hovered(*hovered, cx)))
+        .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.tray_hovered(*hovered, cx)))
         .child({
             div().popover_surface(cx).child(rings)
         });
@@ -1082,7 +1099,7 @@ fn ring_button(ix: usize, shown: &Shown, now: f64, open: bool, updating: Option<
         None => div().text_ui(TypeSize::Caption).medium().text_color(c.text_muted).child(account.service.chars().next().map(|first| first.to_uppercase().to_string()).unwrap_or_default()).into_any_element(),
     };
     let selector = format!("ring-{ix}");
-    div()
+    let ring = div()
         .id(SharedString::from(format!("ring-{ix}")))
         .debug_selector(move || selector)
         .relative()
@@ -1131,12 +1148,11 @@ fn ring_button(ix: usize, shown: &Shown, now: f64, open: bool, updating: Option<
                         .child(count.to_string())
                 })),
         )
-        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.ring_hovered(ix, *hovered, cx)))
         .on_click(cx.listener(move |this, _, _, cx| {
             if !this.on_card { this.click_ring(ix, cx); }
         }))
-        .when(open, |ring| ring.child(card_above(shown, now, updating, state, cx)))
-        .into_any_element()
+        .when(open, |ring| ring.child(card_above(shown, now, updating, state, cx)));
+    hover_area(("ring-area", ix), ring, cx.listener(move |this, hovered: &bool, _, cx| this.ring_hovered(ix, *hovered, cx)))
 }
 
 /// A ring's card: above it (by the rule in `kuvo_ui::anchor`), over
@@ -1177,8 +1193,8 @@ fn card_above(shown: &Shown, now: f64, updating: Option<String>, state: &CardSta
         }))
         .occlude()
         .pb(space::S2)
+        // (It takes no clicks of its own: see `hover_area`.)
         .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.card_hovered(*hovered, cx)))
-        .on_click(|_, _, cx| cx.stop_propagation())
         .child(framed);
     Popover::new(SharedString::from(format!("ring-card-motion-{key}")), Placement::above().flush(), content)
 }

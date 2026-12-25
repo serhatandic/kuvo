@@ -172,6 +172,11 @@ fn without_computer(name: &str, computer: Option<&str>) -> String {
     computer.and_then(|computer| name.strip_suffix(&format!(" ({computer})"))).unwrap_or(name).to_owned()
 }
 
+/// The group of a group chat's row, whose faces follow its hover.
+fn faces_group(id: &str) -> SharedString {
+    format!("faces-{id}").into()
+}
+
 impl AreaView {
     /// The list as the box says it, with the pins as they're being changed here.
     pub(super) fn listing(&self, cx: &App) -> Option<Listing> {
@@ -316,7 +321,7 @@ impl AreaView {
     fn led_chat(&self, chat: &kuvo_box::group_chats::GroupChatSummary, bots: &Bots) -> Entry {
         let key = group_chats::key(&chat.group_chat);
         let id = chat.group_chat.id.clone();
-        self.chat_entry(id, key, chat.name.clone(), chat.time_words.clone(), chat.activity.clone(), chat.mark(), avatars::bots_of(chat, bots))
+        self.chat_entry(id, key, chat.name.clone(), chat.time_words.clone(), chat.activity.clone(), chat.mark(), avatars::members_of(chat, bots))
     }
 
     fn group(&self, group: &Group, bots: &Bots) -> Entry {
@@ -368,8 +373,9 @@ impl AreaView {
             Face::Bot(look) => bot_face(&entry.id, look, size),
             Face::Unknown => kuvo_ui::AvatarFrame::blank(size).into_any_element(),
             Face::Chat(places) => {
-                let behind = if entry.selected { c.sidebar.blend(c.selected) } else { c.sidebar };
-                avatars::pair(&entry.id, places.clone(), size, behind, cx)
+                let (rest, hovered) = if entry.selected { (c.selected, c.selected) } else { (c.sidebar, c.hover) };
+                let behind = avatars::Behind { rest: c.sidebar.blend(rest), hovered: c.sidebar.blend(hovered), group: faces_group(&entry.id) };
+                avatars::pair(&entry.id, places.clone(), size, &behind, cx)
             }
         }
     }
@@ -378,7 +384,7 @@ impl AreaView {
     fn alive(&self, entry: &Entry, row: gpui::Stateful<gpui::Div>, focus: gpui::FocusHandle, pinned: bool, cx: &mut Context<Self>) -> AnyElement {
         let row = row.on_click(self.row_click(entry.key.clone(), cx));
         let row = self.draggable(entry, row, pinned, cx);
-        let row = if entry.chat { row } else { crate::bot_face::wakes(row, &entry.id, Some(focus)) };
+        let row = if entry.chat { row.group(faces_group(&entry.id)) } else { crate::bot_face::wakes(row, &entry.id, Some(focus)) };
         let row = self.noting_bounds(&entry.key, row);
         self.with_menu(entry, row, pinned, cx)
     }

@@ -83,6 +83,8 @@ pub struct Settings {
     bots_not_suggested: bool,
     /// When sessions are archived can't be read.
     pub archive_unread: bool,
+    /// Why the main computer didn't take a change of it, while it doesn't.
+    pub archive_refused: Option<String>,
     /// It's from before a box suggested what to write next.
     pub no_suggestions: bool,
     /// How sessions start on your computers, and your own rules (`kuvo/settings/permissions`).
@@ -128,6 +130,8 @@ pub struct Everywhere {
     pub waits: BTreeMap<String, (String, bool)>,
     /// What a row says of computers that can't use it.
     pub cant: BTreeMap<String, String>,
+    /// Where a model runs that isn't on all of them, by its choice's id.
+    pub places: BTreeMap<String, String>,
     /// Computers on an older Kuvo, that keep their own.
     pub older: Vec<String>,
     /// What this computer had different before, until it's seen.
@@ -347,6 +351,7 @@ impl Default for Settings {
             new_thinking: None,
             bots_not_suggested: false,
             archive_unread: false,
+            archive_refused: None,
             no_suggestions: false,
             permissions: permissions::Permissions::default(),
             everywhere: Everywhere::default(),

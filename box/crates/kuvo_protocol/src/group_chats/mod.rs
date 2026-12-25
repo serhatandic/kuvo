@@ -69,6 +69,20 @@ impl GroupChatSummary {
     }
 }
 
+/// How a word this version doesn't know is read where its row must stay: a chat's list, page and
+/// messages. Each claims nothing: a state with nothing going on (its `status` says what does), a
+/// computer still being checked, and a message drawn as what was said (its page can't miss one).
+pub(crate) fn read_as(set: &crate::shape::Shape) -> Option<&'static str> {
+    use crate::later::Shaped;
+    [
+        (GroupChatState::SHAPE, "resting"),
+        (Freshness::SHAPE, "checking"),
+        (MessageKind::SHAPE, "speech"),
+    ]
+    .into_iter()
+    .find_map(|(known, word)| (known == set).then_some(word))
+}
+
 pub const FEATURE: &str = "group_chats";
 /// Shapes are read strictly, so computers take part together only on the same version.
 pub const PEER_FEATURE: &str = "group_chats.v2";

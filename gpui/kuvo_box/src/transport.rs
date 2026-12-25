@@ -12,7 +12,7 @@ use kuvo_protocol::version::ROUTE_VERSION;
 pub(crate) fn check_route_version(given: Option<&str>) -> Result<()> {
     match given {
         None | Some(ROUTE_VERSION) => Ok(()),
-        Some(_) => Err(Error::BadAnswer("The box's route format version is unsupported (this client reads version 1).".into())),
+        Some(_) => Err(Error::Unreadable),
     }
 }
 
@@ -273,8 +273,8 @@ mod version_tests {
         assert_eq!(request.wire_headers().collect::<Vec<_>>(), [("other", "value"), (ROUTE_VERSION_HEADER, "1")]);
         assert!(check_route_version(None).is_ok());
         assert!(check_route_version(Some("1")).is_ok());
-        assert!(matches!(check_route_version(Some("2")), Err(Error::BadAnswer(_))));
-        assert!(matches!(check_route_version(Some("")), Err(Error::BadAnswer(_))));
+        assert!(matches!(check_route_version(Some("2")), Err(Error::Unreadable)));
+        assert!(matches!(check_route_version(Some("")), Err(Error::Unreadable)));
     }
 
     #[test]

@@ -24,7 +24,7 @@ struct Piece {
     quiet: bool,
     /// It's close to the one above it.
     close: bool,
-    /// Whose work it is.
+    /// Whose work it is: their face is by the first line of it.
     who: Option<Member>,
     end: End,
 }
@@ -134,7 +134,7 @@ fn result_words(d: &GroupChatDetail, result: &GroupChatResult) -> (Vec<String>, 
         let end = if task.words.is_empty() { End::Nothing } else { End::Says(task.words.clone()) };
         work.push(Piece { close: true, who: Some(task.member.clone()), end, ..part });
         let after = task.depends_on.iter().filter_map(|id| result.tasks.iter().find(|t| &t.id == id));
-        work.extend(after.map(|first| add(format!("After {}", first.task), true)));
+        work.extend(after.map(|first| Piece { who: Some(task.member.clone()), ..add(format!("After {}", first.task), true) }));
     }
     let parts = [("Decided", decided), ("Recommended", recommended), ("Still open", open), ("Answered", answered), ("Who does what", work)];
     (words, parts.into_iter().filter(|(_, pieces)| !pieces.is_empty()).collect())
@@ -210,6 +210,14 @@ impl Chat {
         let Some(row) = self.rows.get(i) else { return div().into_any_element() };
         let data = self.data.read(cx);
         let Some(d) = &data.detail else { return div().into_any_element() };
+        let starts = |what| {
+            let selector = format!("starts-{}", row.key);
+            lead(what).debug_selector(move || selector)
+        };
+        let words_of = |words: Div| {
+            let selector = format!("words-{}", row.key);
+            words.min_w_0().debug_selector(move || selector)
+        };
         let body = if row.key == STATUS {
             self.status(d, view, cx)
         } else if let Some(m) = row.message.as_ref().filter(|_| row.result.is_none()) {
@@ -235,10 +243,11 @@ impl Chat {
                         .child(
                             line()
                                 .flex_wrap()
-                                .when_some(author, |v, p| v.child(face(p, S6, cx)).child(label(p.name.clone())))
+                                .child(starts(author.map(|p| face(p, FACE, cx))))
+                                .children(author.map(|p| label(p.name.clone())))
                                 .child(note(m.time_words.clone(), cx)),
                         )
-                        .child(div().min_w_0().pl(S8).child(drawn))
+                        .child(div().pl(WORDS).child(words_of(div()).child(drawn)))
                         .into_any_element()
                 }
             } else {
@@ -247,15 +256,10 @@ impl Chat {
                     MessageKind::Request => Some(I::Hand),
                     _ => None,
                 };
+                let mark = mark.map(|mark| icon(mark, cx).into_any_element());
                 line()
-                    .pl(S8)
-                    .when_some(mark, |r, i| r.child(icon(i, cx)))
-                    .when_some(author.filter(|_| m.kind == MessageKind::Added), |r, p| r.child(face(p, S5, cx)))
-                    .child(
-                        row.text(&m.text, &self.selection)
-                            .text_ui(T::Caption)
-                            .text_color(cx.theme().colors.text_muted),
-                    )
+                    .child(starts(mark.or_else(|| author.filter(|_| m.kind == MessageKind::Added).map(|p| face(p, FACE, cx)))))
+                    .child(words_of(row.text(&m.text, &self.selection)).text_ui(T::Caption).text_color(cx.theme().colors.text_muted))
                     .child(note(m.time_words.clone(), cx))
                     .into_any_element()
             }
@@ -267,7 +271,8 @@ impl Chat {
             let newer = result.newer.as_ref().and_then(|id| self.rows.iter().position(|r| r.result.as_ref() == Some(id)));
             let head = line()
                 .flex_wrap()
-                .when_some(by, |r, p| r.child(face(p, S6, cx)).child(label(p.name.clone())))
+                .child(starts(by.map(|p| face(p, FACE, cx))))
+                .children(by.map(|p| label(p.name.clone())))
                 .child(note("Result", cx))
                 .child(note(m.time_words.clone(), cx))
                 .when_some(newer, |r, at| {
@@ -305,8 +310,8 @@ impl Chat {
             col()
                 .gap(S2)
                 .child(head)
-                .child(div().min_w_0().pl(S8).children(words(0, false)))
-                .children(card)
+                .child(div().pl(WORDS).child(words_of(div()).children(words(0, false))))
+                .children(card.map(|card| div().pl(WORDS).child(card)))
                 .into_any_element()
         } else {
             return div().into_any_element();
@@ -329,7 +334,7 @@ impl Chat {
             .w_full()
             .when(!quiet, |v| v.flex_wrap())
             .child(div().when(quiet, |v| v.flex_1()).when(!quiet, |v| v.flex_auto()).min_w_0().child(data.status(d, cx)))
-            .children(way.map(|way| div().flex_none().when(!quiet, |v| v.pl(S6)).when(quiet, |v| v.invisible().group_hover(GROUP, |v| v.visible())).child(way)))
+            .children(way.map(|way| div().flex_none().when(!quiet, |v| v.pl(WORDS)).when(quiet, |v| v.invisible().group_hover(GROUP, |v| v.visible())).child(way)))
             .into_any_element()
     }
 
@@ -387,7 +392,10 @@ impl Chat {
         line()
             .items_start()
             .when(!first, |v| v.pt(if piece.close { S1 } else { S3 }))
-            .when_some(piece.who.as_ref().and_then(|id| person(d, id)), |v, p| v.child(div().flex_none().pt(S0_5).child(face(p, S5, cx))))
+            .children(piece.who.as_ref().map(|id| {
+                let who = person(d, id).filter(|_| !piece.quiet);
+                div().w(S5).flex_none().pt(S0_5).children(who.map(|p| face(p, S5, cx)))
+            }))
             .child(div().min_w_0().when(!beside, |v| v.flex_1()).children(words))
             .children(end.map(|end| div().flex_none().pt(S0_5).child(end)))
     }

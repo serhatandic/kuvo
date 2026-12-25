@@ -30,7 +30,7 @@ pub fn button(client: &BoxClient, reached: bool, plain: bool) -> AnyElement {
                 menu = menu.entry(MenuEntry::new("New Group Chat").icon(IconName::Message).disabled(!reached).on_select(|window, cx| window.dispatch_action(Box::new(NewGroupChat), cx)));
             }
             menu = menu.separator()
-                .entry(MenuEntry::new("Open a Folder…").icon(IconName::Folder).shortcut("⌘O").on_select(|window, cx| window.dispatch_action(Box::new(OpenFolder), cx)));
+                .entry(MenuEntry::new("New Project…").icon(IconName::Folder).shortcut("⌘O").on_select(|window, cx| window.dispatch_action(Box::new(OpenFolder), cx)));
             if imports {
                 menu = menu.entry(MenuEntry::new("Bring Your Bots Over…").icon(IconName::Download).on_select(|window, cx| window.dispatch_action(Box::new(BringBotsOver), cx)));
             }

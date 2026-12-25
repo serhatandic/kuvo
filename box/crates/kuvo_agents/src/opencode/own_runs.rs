@@ -84,10 +84,30 @@ struct Heard {
     sessions: HashMap<String, Native>,
     following: Vec<Following>,
     reported: VecDeque<String>,
-    /// Each shell report's command shell ID, until its run is followed.
+    /// Each shell report's command shell ID, until a turn here hears it taken.
     report_shells: HashMap<String, String>,
-    /// Shell commands whose own run OpenCode began and was followed.
-    started_shells: VecDeque<String>,
+    /// Ended commands whose report a turn here heard taken: the run it began, or the one it was
+    /// taken in.
+    told_shells: VecDeque<String>,
+}
+
+/// `report` was taken in a run a turn here hears: its command needs nothing more.
+fn told(report_shells: &mut HashMap<String, String>, told_shells: &mut VecDeque<String>, report: &str) {
+    if let Some(shell) = report_shells.remove(report) {
+        told_shells.push_back(shell);
+        if told_shells.len() > REPORTS {
+            told_shells.pop_front();
+        }
+    }
+}
+
+impl Native {
+    /// Whether a turn here hears what it does now, or will: a run whose beginning nobody heard
+    /// belongs to no turn, unless one listens meanwhile.
+    fn is_heard(&self) -> bool {
+        !matches!(self.run, Run::Other)
+            || self.listener.as_ref().is_some_and(|listener| !listener.is_closed())
+    }
 }
 
 impl Heard {
@@ -103,6 +123,7 @@ impl Heard {
                     session.reports.clear();
                     session.prompts.clear();
                 }
+                self.report_shells.clear();
                 return None;
             }
             // (What began meanwhile wasn't heard: each is known again from its next beginning.)
@@ -159,7 +180,11 @@ impl Heard {
             Kind::InboxDelivered => {
                 let id = id?;
                 if session.prompts.remove(id) {
-                    // From here on the run is that message's: its own turn hears it.
+                    // From here on the run is that message's: its own turn hears it, and a report
+                    // taken just before it.
+                    if let Run::Opening { report: Some(report), .. } = &session.run {
+                        told(&mut self.report_shells, &mut self.told_shells, report);
+                    }
                     session.run = Run::Other;
                     let over = Arc::new(Event {
                         kind: Kind::Succeeded,
@@ -190,7 +215,13 @@ impl Heard {
                             heard.push(event.clone());
                         }
                         // (One taken partway is part of the run under way.)
-                        Run::Own(_) | Run::Other => {}
+                        Run::Own(_) | Run::Other => {
+                            if session.is_heard() {
+                                told(&mut self.report_shells, &mut self.told_shells, id);
+                            } else {
+                                self.report_shells.remove(id);
+                            }
+                        }
                     }
                 } else if let Run::Opening { heard, .. } = &mut session.run {
                     heard.push(event.clone());
@@ -205,12 +236,7 @@ impl Heard {
                     session.run = Run::Other;
                     return None;
                 };
-                if let Some(shell) = self.report_shells.remove(&report) {
-                    self.started_shells.push_back(shell);
-                    if self.started_shells.len() > REPORTS {
-                        self.started_shells.pop_front();
-                    }
-                }
+                told(&mut self.report_shells, &mut self.told_shells, &report);
                 heard.push(event.clone());
                 let (sender, events) = broadcast::channel(BUFFER);
                 for event in heard {
@@ -368,13 +394,18 @@ impl OwnRuns {
         some
     }
 
-    /// Whether OpenCode began its own run for the command `shell` (its report was followed as a
-    /// turn of its own), so Kuvo must not start a second one.
-    pub fn native_started(&self, shell: &str) -> bool {
-        self.heard()
-            .started_shells
-            .iter()
-            .any(|started| started == shell)
+    /// Whether a turn here heard OpenCode take the end of the command `shell`, so Kuvo must not
+    /// start a second one for it.
+    pub fn told(&self, shell: &str) -> bool {
+        self.heard().told_shells.iter().any(|told| told == shell)
+    }
+
+    /// Whether `native`, at work now, has the end of the command `shell` still to take, in a run a
+    /// turn here will hear.
+    pub fn will_tell(&self, native: &str, shell: &str) -> bool {
+        let heard = self.heard();
+        heard.report_shells.values().any(|reported| reported == shell)
+            && heard.sessions.get(native).is_some_and(Native::is_heard)
     }
 
     fn heard(&self) -> MutexGuard<'_, Heard> {
@@ -582,7 +613,7 @@ mod tests {
                 feed.delivered("ses_a", "msg_shell");
             }
             assert_eq!(feed.step("ses_a").as_deref(), Some("ses_a"));
-            assert!(feed.0.started_shells.contains(&"sh_1".to_owned()), "its shell wasn't noted as started");
+            assert!(feed.0.told_shells.contains(&"sh_1".to_owned()), "its command's end wasn't noted as told");
             feed.say("permission.asked", "ses_a", json!({"id": "per_1"}));
             feed.say("session.execution.succeeded", "ses_a", json!({}));
             let mut run = feed.take("ses_a");
@@ -673,6 +704,23 @@ mod tests {
         feed.started("ses_a");
         feed.delivered("ses_a", "msg_second");
         assert_eq!(feed.step("ses_a").as_deref(), Some("ses_a"));
+    }
+
+    #[test]
+    fn a_report_taken_in_a_run_no_turn_hears_isnt_told_and_one_a_turn_hears_is() {
+        for listened in [false, true] {
+            let mut feed = Feed(Heard::default());
+            feed.report("ses_a", "msg_shell", "shell");
+            let (control, controls) = mpsc::unbounded_channel();
+            feed.0.sessions.get_mut("ses_a").unwrap().listener = Some(control);
+            if !listened {
+                drop(controls);
+            }
+            assert_eq!(feed.0.sessions["ses_a"].is_heard(), listened);
+            feed.delivered("ses_a", "msg_shell");
+            assert_eq!(feed.0.told_shells.len(), usize::from(listened));
+            assert!(feed.0.report_shells.is_empty());
+        }
     }
 
     #[test]

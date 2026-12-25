@@ -722,7 +722,7 @@ fn point_outside_sidebar() -> Point<Pixels> {
     gpui::point(px(900.), px(400.))
 }
 
-/// Create Project (#823): the + at Projects opens its sheet, with the project's name and its
+/// New Project (#823): the + in the sidebar opens its sheet, with the project's name and its
 /// folders. This computer's come from the system's picker, several at once; the first names the
 /// project and is its folder, the others its folders, all on one computer.
 #[gpui::test]
@@ -732,7 +732,7 @@ fn create_project_takes_a_name_and_several_folders_on_this_computer(cx: &mut Tes
     assert!(bounds(cx, "project-Garden").is_none());
 
     click(cx, "new-menu");
-    click(cx, "menu-item-Open a Folder…");
+    click(cx, "menu-item-New Project…");
     assert!(bounds(cx, "create-project").is_some(), "its sheet opens");
     let sheet = workspace.read_with(cx, |workspace, _| workspace.create_project().cloned()).expect("the sheet");
     assert!(!sheet.read_with(cx, |sheet, cx| sheet.ready(cx)), "nothing to create yet");
@@ -766,7 +766,7 @@ fn create_project_on_another_computer_lists_its_folders_and_makes_it_there(cx: &
     let devbox = stand_in.peer_box("key_devbox").unwrap();
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "new-menu");
-    click(cx, "menu-item-Open a Folder…");
+    click(cx, "menu-item-New Project…");
     click(cx, "create-project-computer");
     click(cx, "menu-item-devbox");
     let sheet = workspace.read_with(cx, |workspace, _| workspace.create_project().cloned()).expect("the sheet");
@@ -806,7 +806,7 @@ fn create_project_makes_a_new_folder_on_the_computer_picked_and_adds_it(cx: &mut
     let devbox = stand_in.peer_box("key_devbox").unwrap();
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "new-menu");
-    click(cx, "menu-item-Open a Folder…");
+    click(cx, "menu-item-New Project…");
     click(cx, "create-project-computer");
     click(cx, "menu-item-devbox");
     click(cx, "create-project-add");

@@ -307,6 +307,17 @@ impl Projection {
             .collect()
     }
 
+    /// Its commands called with no shell named for them yet: waiting to be let go, or never
+    /// started.
+    pub fn unstarted(&self) -> impl Iterator<Item = &str> {
+        self.tools
+            .iter()
+            .filter(|(_, tool)| {
+                tool.name == "shell" && tool.input["command"].is_string() && !tool.metadata.contains_key("shellID")
+            })
+            .map(|(call, _)| call.as_str())
+    }
+
     /// More of what a running command printed (`restart`: in place of what it showed), told
     /// as its step's running output. Nothing for a step that ended.
     pub fn printed(&mut self, call: &str, text: &str, restart: bool) -> Option<TurnEvent> {

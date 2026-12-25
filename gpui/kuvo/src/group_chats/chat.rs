@@ -531,7 +531,7 @@ impl Chat {
         div()
             .relative()
             .flex_none()
-            .child(trigger.around(div().debug_selector(|| "group-chat-roster".into()).child(button)))
+            .child(trigger.around(div().debug_selector(|| "group-chat-roster".into()).group("group-chat-members").child(button)))
             .children(popover)
             .into_any_element()
     }
@@ -540,7 +540,7 @@ impl Chat {
         let data = self.data.read(cx);
         let mut out = vec![];
         if let Some(why) = &data.problem {
-            out.push(Projection::retry(&self.data, why));
+            out.push(Projection::retry(&self.data, why, cx));
         }
         if let Some(why) = &self.error {
             let mut notice = Notice::inline("group-chat-command-error", Tone::Warning, why.clone()).callout();
@@ -622,7 +622,7 @@ impl Render for Chat {
         let data = self.data.read(cx);
         let Some(d) = data.detail.clone() else {
             return match &data.problem {
-                Some(why) => Projection::retry(&self.data, why),
+                Some(why) => Projection::retry(&self.data, why, cx),
                 None => LoadingLabel::new("group-chat-loading", "Loading group chat…").fill().into_any_element(),
             };
         };

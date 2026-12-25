@@ -9,6 +9,7 @@ use std::{
 use kuvo_engine::Beside;
 use kuvo_protocol::{
     json::{Null, Nullable},
+    later,
     routes::{self, types::*},
 };
 use serde::{Deserialize, Serialize};
@@ -60,7 +61,9 @@ pub fn coding_agent(provider: &str) -> Option<&'static str> {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Session {
     pub id: String,
+    #[serde(deserialize_with = "later::field")]
     pub facts: Facts,
+    #[serde(deserialize_with = "later::field")]
     pub actions: Vec<SessionAction>,
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "hasRun")]
     pub has_run: Option<bool>,
@@ -73,6 +76,7 @@ pub struct Session {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Project {
     pub directory: String,
+    #[serde(deserialize_with = "later::field")]
     pub facts: ProjectFacts,
 }
 
@@ -84,20 +88,50 @@ pub struct Waiting {
     pub since: Number,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(deserialize_with = "later::field")]
     pub asks: Ask,
+    #[serde(deserialize_with = "later::field")]
     pub actions: Vec<GetKuvoSetupWaitingEventsStatus200WaitingItemActionsItem>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Queued {
     pub session: String,
+    #[serde(deserialize_with = "later::field")]
     pub queue: Queue,
+    #[serde(deserialize_with = "later::field")]
     pub actions: Vec<GetKuvoSetupQueuesEventsStatus200QueuesItemActionsItem>,
 }
 
+/// What a computer says that tells the others its models as they are. One that doesn't may still send
+/// a list from long ago.
+pub const MODELS_FEATURE: &str = "models.told";
+
+/// A computer's models as the others keep them (`run/peers/<key>/models-v1.json`), under a short
+/// fingerprint of what they are: two lists with the same one are the same, whenever they were told.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct ToldModels {
+    pub fingerprint: String,
+    /// The version here that couldn't read all of it: a later one asks for it once more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short: Option<String>,
+    pub catalog: Catalog,
+}
+
+impl ToldModels {
+    pub fn new(catalog: Catalog) -> Self {
+        use sha2::{Digest, Sha256};
+        let hash = Sha256::digest(serde_json::to_vec(&catalog).expect("models serialize"));
+        Self { fingerprint: hash[..8].iter().map(|byte| format!("{byte:02x}")).collect(), short: None, catalog }
+    }
+}
+
+/// The models a computer can run (`models.told`).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Catalog {
+    #[serde(deserialize_with = "later::field")]
     pub offered: GetKuvoSetupRunsOnEventsStatus200ComputersItemOffered,
+    #[serde(deserialize_with = "later::field")]
     pub agents: Vec<Computer>,
 }
 
@@ -139,6 +173,7 @@ pub struct BotActivity {
     /// The name of a bot here, for the menu announcements (not sent with its activity).
     #[serde(default, skip_serializing)]
     pub name: Option<String>,
+    #[serde(deserialize_with = "later::field")]
     pub now: GetKuvoBotsStatus200BotsItemNow,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paused: Option<bool>,
@@ -175,10 +210,16 @@ pub struct FirstWork {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Lists {
     /// (In the order of their ids, each shared with the lists told before while it's the same.)
+    #[serde(deserialize_with = "later::rows")]
     pub sessions: Vec<std::sync::Arc<Session>>,
+    #[serde(deserialize_with = "later::rows")]
     pub projects: Vec<Project>,
+    #[serde(deserialize_with = "later::rows")]
     pub waiting: Vec<Waiting>,
+    #[serde(deserialize_with = "later::rows")]
     pub queues: Vec<Queued>,
+    /// Empty from a computer with `models.told`, which tells its models by themselves (`ToldModels`).
+    #[serde(deserialize_with = "later::part")]
     pub catalog: Catalog,
     /// A confirmed account on this computer, independent of whether its model catalog is ready.
     #[serde(default, rename = "agentSignedIn", skip_serializing_if = "Option::is_none")]
@@ -189,7 +230,7 @@ pub struct Lists {
     /// What was asked on it this week. None until it's read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked: Option<std::sync::Arc<asked::Week>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "later::rows", skip_serializing_if = "Option::is_none")]
     pub bots: Option<BTreeMap<String, BotActivity>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pull_reason: Option<String>,
@@ -418,8 +459,8 @@ impl LocalList {
 #[derive(Clone, Debug, Default)]
 pub struct Local {
     pub list: Option<LocalList>,
-    pub catalog: Catalog,
-    pub catalog_pending: bool,
+    /// The models it can run. None until they're read.
+    pub models: Option<std::sync::Arc<ToldModels>>,
     pub agent_signed_in: Option<bool>,
     pub accounts: Option<std::sync::Arc<accounts::Accounts>>,
     pub asked: Option<std::sync::Arc<asked::Week>>,
@@ -465,11 +506,8 @@ impl Local {
     }
 
     pub fn load_with_list(run: &Path, list: Option<LocalList>) -> Self {
-        let catalog = kept::read(&run.join("lists/runs-on.json"));
         Self {
             list,
-            catalog_pending: catalog.is_some(),
-            catalog: catalog.unwrap_or_default(),
             ownership: load_ownership(run),
             ..Self::default()
         }
@@ -593,7 +631,7 @@ impl Local {
             projects,
             waiting,
             queues,
-            catalog: self.catalog.clone(),
+            catalog: Catalog::default(),
             agent_signed_in: self.agent_signed_in,
             accounts: self.accounts.clone(),
             asked: self.asked.clone(),
@@ -1038,27 +1076,34 @@ impl View {
     }
 
     pub fn runs_on(&self, now: Millis) -> routes::get_kuvo_setup_runs_on_events::Status200 {
+        let models = |told: Option<&std::sync::Arc<ToldModels>>| told.map(|told| told.catalog.clone()).unwrap_or_default();
+        let own = models(self.local.models.as_ref());
         let here = GetKuvoSetupRunsOnEventsStatus200ComputersItem {
             computer: self.roster.local(),
-            agents: self.local.catalog.agents.clone(),
-            offered: self.local.catalog.offered.clone(),
+            agents: own.agents,
+            offered: own.offered,
             here: Some(true),
-            pending: self.local.catalog_pending.then_some(true),
+            pending: self.local.models.is_none().then_some(true),
             away: None,
             last_seen: None,
             updating: None,
         };
         let computers = std::iter::once(here)
-            .chain(self.list_origins(now).map(|(lists, origin)| {
+            .chain(self.list_origins(now).map(|(_, origin)| {
                 let catching_up = self.in_bridge_handoff(&origin.computer.id);
                 let standing = match origin.standing {
                     Standing::Live if catching_up => Standing::Updating,
                     current => current,
                 };
+                // (What its lists carry may be from long ago.)
+                let told = kuvo_wire::keys::decode_exact::<32>(&origin.computer.id)
+                    .filter(|key| self.advertises(key, MODELS_FEATURE))
+                    .and_then(|key| self.models.get(&key));
+                let catalog = models(told);
                 GetKuvoSetupRunsOnEventsStatus200ComputersItem {
                     computer: origin.computer.clone(),
-                    agents: lists.catalog.agents.clone(),
-                    offered: lists.catalog.offered.clone(),
+                    agents: catalog.agents,
+                    offered: catalog.offered,
                     here: None,
                     pending: None,
                     away: (standing != Standing::Live && !(origin.rental && standing.away())).then_some(true),
@@ -1559,10 +1604,14 @@ fn archived(
             Kind::Bot => Archive::Bot,
             _ => continue,
         };
-        let directory = facts.project.as_ref().unwrap_or(&facts.directory);
+        // (Chats have no folder in common, often one each: a computer's are one group.)
+        let directory = match kind {
+            Archive::Chat => "",
+            _ => facts.project.as_ref().unwrap_or(&facts.directory),
+        };
         if let Some(group) = groups
             .iter_mut()
-            .find(|group| group.kind == kind && &group.directory == directory)
+            .find(|group| group.kind == kind && group.directory == directory)
         {
             group.sessions.push(id.clone());
             continue;
@@ -1576,7 +1625,7 @@ fn archived(
                 .unwrap_or_else(|| base_name(directory).into())
         };
         groups.push(GetKuvoSessionsListStatus200ArchivedGroupsItem {
-            directory: directory.clone(),
+            directory: directory.to_owned(),
             kind,
             title,
             sessions: vec![id.clone()],

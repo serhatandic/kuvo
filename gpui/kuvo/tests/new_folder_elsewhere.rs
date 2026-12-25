@@ -1,4 +1,4 @@
-//! New Folder… in Create Project's folder chooser, on another of your
+//! New Folder… in New Project's folder chooser, on another of your
 //! computers: two real boxes joined as a real setup joins
 //! (`kuvo_box/tests/two_computers/harness.rs`), the app's window on A, the folders made on B's disk
 //! by B's own box, reached over the relay as the app reaches it.
@@ -93,7 +93,7 @@ fn create_project_on_b_makes_a_new_folder_there_and_the_project_in_it(cx: &mut T
     let (workspace, cx) = window(cx, two.app());
     until(cx, "B to run on", |cx| workspace.read_with(cx, |workspace, _| workspace.runs_on().iter().any(|row| row.computer.id == two.b.key && !row.away)));
     click(cx, "new-menu");
-    click(cx, "menu-item-Open a Folder…");
+    click(cx, "menu-item-New Project…");
     click(cx, "create-project-computer");
     click(cx, &format!("menu-item-{name}"));
     click(cx, "create-project-add");

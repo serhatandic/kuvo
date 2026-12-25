@@ -109,6 +109,7 @@ pub struct Kit {
     job_details: String,
     project_note: String,
     identity_note: String,
+    unnamed: String,
     pub memory: String,
     pub greeting: String,
 }
@@ -266,6 +267,7 @@ impl Kit {
             job_details: text(&words["job"]["details"]),
             project_note: text(&words["projectNote"]),
             identity_note: text(&words["identityNote"]),
+            unnamed: text(&words["unnamed"]),
             memory: text(&words["memory"]),
             greeting: text(&words["greeting"]),
         })
@@ -290,6 +292,11 @@ impl Kit {
 
     pub fn identity_note(&self) -> &str {
         &self.identity_note
+    }
+
+    /// What one nobody named is told after the rest, until it has a name of its own.
+    pub fn unnamed_note(&self, unnamed: bool) -> String {
+        if unnamed && !self.unnamed.is_empty() { format!("\n\n{}", self.unnamed) } else { String::new() }
     }
 
     /// A bot's memory file as it's made, for its name.

@@ -290,7 +290,8 @@ The server blocks in `nginx/kuvo-account.conf` use the shared http-level setting
 `../relay/nginx/01-kuvo-common.conf`, the edge listen and TLS includes, and Let’s Encrypt
 certificates (the edge mounts `data/letsencrypt` at `/etc/letsencrypt`). HTTP serves ACME
 challenges and redirects to HTTPS. In Cloudflare:
-`api.kuvo.run` proxied (orange cloud), SSL mode Full (strict); protect `/v1/admin/*` with Zero Trust.
+`api.kuvo.run` proxied (orange cloud), SSL mode Full (strict), and a custom rule that blocks `/v1/admin`
+and `/v1/admin/*` there: the admin API is used only on the server. `/admin` stays reachable.
 
 To start or update:
 
@@ -534,11 +535,11 @@ and `ascii-snapshots-par-21` on that exact domain. Every chunk must match a list
 ### Grants: sandboxes for the owner
 
 An admin grant lets one email's account take sandboxes with no payment, through the same rent
-flow as a buyer:
+flow as a buyer (on the server, as every `/v1/admin` call: Cloudflare blocks them from outside):
 
 ```sh
 curl -H "Authorization: Bearer $ADMIN_KEY" -H 'content-type: application/json' \
-  -d '{"email":"owner@example.com","plan":"starter","count":1}' https://api.kuvo.run/v1/admin/grants
+  -d '{"email":"owner@example.com","plan":"starter","count":1}' http://127.0.0.1:8791/v1/admin/grants
 ```
 
 - Signed in as that email, the app shows the granted plan on sale, even while sales are paused.

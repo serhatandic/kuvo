@@ -777,6 +777,10 @@ impl Work {
             None if account.is_empty() => format!("Uses {model}"),
             None => format!("Uses your {account} account with {model}"),
         }));
+        // (Another computer than this one is said at once.)
+        let there = payload["computer"]["name"].as_str();
+        let runs_on = |name: &str| fact("computer", "computer", "Runs on", format!("Runs on {name}"));
+        changes.extend(there.map(runs_on));
         // (What it's told each time, whole: the person says yes to that too.)
         let one = wakes.len() == 1;
         changes.extend(wakes.iter().enumerate().map(|(at, (when, note))| {
@@ -786,9 +790,8 @@ impl Work {
         let more = |change: Change| Change { more: true, ..change };
         if let Some(words) = field("personalityWords") { changes.push(more(fact("personality", "personality", "Personality", format!("Personality: {words}")))); }
         if let Some(words) = field("projectWords") { changes.push(more(fact("project", "project", "Project", format!("Works in {words}")))); }
-        let there = payload["computer"]["name"].as_str();
-        if there.is_some() || !self.members_now().is_empty() {
-            changes.push(more(fact("computer", "computer", "Runs on", format!("Runs on {}", there.unwrap_or(&self.own_name())))));
+        if there.is_none() && !self.members_now().is_empty() {
+            changes.push(more(runs_on(&self.own_name())));
         }
         let different: Vec<String> = payload["changed"].as_array().into_iter().flatten().filter_map(|key| key.as_str().map(str::to_owned)).collect();
         for change in &mut changes {

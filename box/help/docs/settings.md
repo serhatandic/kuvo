@@ -55,7 +55,7 @@ If the other computer is off, the agent tells you, and nothing is changed later 
 | Shortcut | What it does |
 |---|---|
 | ⌘N | New session |
-| ⌘O | Open a folder as a project |
+| ⌘O | New project |
 | Return | Send, or steer while the agent works |
 | ⌘Return | Queue for after this run |
 | ⇧⌘M | Choose a model |

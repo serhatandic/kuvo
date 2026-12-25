@@ -60,6 +60,48 @@ fn holds(merged: &MergedList, told: &BTreeMap<String, Facts>, view: &View) {
     assert_eq!(merged.waiting_counts(view, NOW), view.waiting_counts(NOW));
 }
 
+/// Archived chats, each in a folder of its own, are one group for each computer, newest first: also
+/// another computer's on an earlier Kuvo, whose rows are grouped here.
+#[test]
+fn archived_chats_are_one_group_for_each_computer() {
+    let run = tempfile::tempdir().unwrap();
+    let member = Member { id: None, key: PEER, address: None, name: "Other".into(), kind: ComputerKind::Machine };
+    let roster = Roster { here: Some([1; 32]), main: Some([1; 32]), name: "Here".into(), members: vec![member] };
+    let bridge = BridgeAdmission { release: PreparedRelease { version: "0.8.0".into(), sha256: "fixture".into() }, local_trial: false };
+    let (reader, _published) = controlled_reader(run.path().to_owned(), roster, bridge, NOW);
+    let mut view = (*reader.view()).clone();
+    let more = |place: &str, n: u64| json!({"directory": format!("/{place}/chat{n}"), "archived": true, "updated": n + 10});
+    let mut list = LocalList { epoch: "fixture".into(), seq: 1, needs_you: Some(vec![]), ..LocalList::default() };
+    for n in 0..9 {
+        list.sessions.insert(format!("ses_here{n}"), here("chat", "Here", more("here", n)));
+    }
+    view.local = Arc::new(Local { list: Some(list.clone()), ..(*view.local).clone() });
+    view.lists.insert(PEER, Arc::new(ListCopy::new(NOW, NOW, Lists {
+        sessions: (0..9).map(|n| there(&format!("ses_there{n}"), "There", more("there", n))).collect(),
+        projects: vec![], waiting: vec![], queues: vec![],
+        catalog: Catalog::default(),
+        agent_signed_in: None, accounts: None, asked: None, bots: None, pull_reason: None,
+    })));
+    let group = |place: &str, newest: u64| json!({
+        "directory": "", "kind": "chat", "title": "Chats",
+        "sessions": (0..=newest).rev().map(|n| format!("ses_{place}{n}")).collect::<Vec<_>>(),
+    });
+    let mut merged = MergedList::default();
+    let mut told = BTreeMap::new();
+    let mut said = |view: &View| {
+        let next = merged.next(view, NOW);
+        take(&mut told, &merged, next);
+        holds(&merged, &told, view);
+        serde_json::to_value(&merged.line().unwrap().archived_groups).unwrap()
+    };
+    assert_eq!(said(&view), json!([group("here", 8), group("there", 8)]));
+    // One more put away here, told as a change.
+    list.sessions.insert("ses_here9".into(), here("chat", "Here", more("here", 9)));
+    list.seq += 1;
+    view.local = Arc::new(Local { list: Some(list), ..(*view.local).clone() });
+    assert_eq!(said(&view), json!([group("here", 9), group("there", 8)]));
+}
+
 #[test]
 fn a_merged_list_kept_row_by_row_is_the_list_made_whole() {
     let run = tempfile::tempdir().unwrap();
@@ -88,10 +130,7 @@ fn a_merged_list_kept_row_by_row_is_the_list_made_whole() {
         rows.push(there("ses_there4", "Put away there", json!({"archived": true})));
         rows.push(there("ses_there5", "Peer app", json!({"kind": "project", "directory": "/work/peer", "project": "/work/peer", "updated": 30})));
         rows.sort_by(|a, b| a.id.cmp(&b.id));
-        Arc::new(ListCopy {
-            at: NOW,
-            seen: NOW,
-            value: Lists {
+        Arc::new(ListCopy::new(NOW, NOW, Lists {
                 sessions: rows,
                 projects: vec![Project { directory: "/work/peer".into(), facts: project("Peer", 1) }],
                 waiting: vec![serde_json::from_value(json!({"session": "ses_there2", "since": 20, "asks": {"kind": "question", "summary": "asks there"}, "actions": []})).unwrap()],
@@ -100,8 +139,7 @@ fn a_merged_list_kept_row_by_row_is_the_list_made_whole() {
                 agent_signed_in: None, accounts: None, asked: None,
                 bots: None,
                 pull_reason: Some("signed out".into()),
-            },
-        })
+            }))
     };
     let mut over_there = there("ses_there1", "Over there", json!({}));
     Arc::make_mut(&mut over_there).agent = Some("codex-cli".into());
@@ -272,7 +310,7 @@ fn chats_and_pinned_are_cut_across_computers_with_an_older_ones_rows_named() {
             projects: vec![Project { directory: r"C:\work\billing".into(), facts: serde_json::from_value(json!({"asking": 0, "working": 0})).unwrap() }],
             waiting: vec![], queues: vec![], catalog: Catalog::default(), agent_signed_in: None, accounts: None, asked: None, bots: None, pull_reason: None,
         };
-        view.lists.insert(PEER, Arc::new(ListCopy { at: NOW, seen: NOW, value }));
+        view.lists.insert(PEER, Arc::new(ListCopy::new(NOW, NOW, value)));
         view.sidebar(NOW).unwrap()
     };
     let more = |count: usize| json!({"cursor": "m5000.0", "count": count});
@@ -337,11 +375,11 @@ fn a_sandbox_is_on_standby_only_while_it_said_so_and_its_plan_is_live() {
     let mut view = (*reader.view()).clone();
     // Heard from long ago, and since then not answering.
     let then = NOW - 24 * 60 * 60_000;
-    view.lists.insert(PEER, Arc::new(ListCopy { at: then, seen: then, value: Lists {
+    view.lists.insert(PEER, Arc::new(ListCopy::new(then, then, Lists {
         sessions: vec![there("ses_sandbox", "On the sandbox", json!({}))],
         projects: vec![], waiting: vec![], queues: vec![], catalog: Catalog::default(),
         agent_signed_in: None, accounts: None, asked: None, bots: None, pull_reason: None,
-    } }));
+    })));
     let away = |view: &View| {
         let (_, origin) = view.list_origins(NOW).next().unwrap();
         origin.remote(&[SessionAction::Open]).away
@@ -403,14 +441,10 @@ fn a_session_lists_everything_it_started_and_says_so_only_when_that_changes() {
     put(&mut list, "ses_bots", "chat", json!({"line": ["ses_bot"]}));
     put(&mut list, "ses_chats", "subagent", json!({"parent": "ses_talk"}));
     // One of them runs on the other computer.
-    let copy = |rows: Vec<Arc<Session>>| Arc::new(ListCopy {
-        at: NOW,
-        seen: NOW,
-        value: Lists {
+    let copy = |rows: Vec<Arc<Session>>| Arc::new(ListCopy::new(NOW, NOW, Lists {
             sessions: rows, projects: vec![], waiting: vec![], queues: vec![], catalog: Catalog::default(),
             agent_signed_in: None, accounts: None, asked: None, bots: None, pull_reason: None,
-        },
-    });
+        }));
     view.lists.insert(PEER, copy(vec![there("ses_there", "Over there", json!({"line": ["ses_lead"], "created": 9}))]));
     let mut merged = MergedList::default();
     let mut told = BTreeMap::new();
@@ -655,11 +689,11 @@ fn sessions_bots_started_are_counted_and_paged_apart_from_yours() {
         there("ses_there2", "A bot's there", json!({"kind": "project", "directory": "/work/peer", "project": "/work/peer", "updated": 40, "bot": "bot_there"})),
     ];
     rows.sort_by(|a, b| a.id.cmp(&b.id));
-    view.lists.insert(PEER, Arc::new(ListCopy { at: NOW, seen: NOW, value: Lists {
+    view.lists.insert(PEER, Arc::new(ListCopy::new(NOW, NOW, Lists {
         sessions: rows,
         projects: vec![Project { directory: "/work/peer".into(), facts: project("Peer", 2) }],
         waiting: vec![], queues: vec![], catalog: Catalog::default(), agent_signed_in: None, accounts: None, asked: None, bots: None, pull_reason: None,
-    } }));
+    })));
 
     let mut merged = MergedList::new(Beside::BotsApart);
     let step = |merged: &mut MergedList, view: &mut View, list: &LocalList| {

@@ -49,7 +49,7 @@ use now::{Rest, Told};
 use setup::{Setup, ZoneFiles};
 
 /// What these routes answer whole.
-pub const FEATURES: &[&str] = &["bots.describe", "bots.import", "bots.import.reminders", "bots.elsewhere", "bots.held", "bots.job-base", "bots.make", "bots.make.job", "bots.memory", "bots.memory.remove", "bots.page", pins::FEATURE, "bots.primary", "bots.primary.dismiss", "bots.state"];
+pub const FEATURES: &[&str] = &["bots.describe", "bots.import", "bots.import.reminders", "bots.elsewhere", "bots.held", "bots.job-base", "bots.make", "bots.make.job", "bots.make.unnamed", "bots.memory", "bots.memory.remove", "bots.page", pins::FEATURE, "bots.primary", "bots.primary.dismiss", "bots.state"];
 
 /// What's said while a bot runs with the coding agents, whose bridge isn't in this box yet.
 pub const AGENTS_DOWN: &str = "The coding agents are restarting. This takes a few seconds.";
@@ -78,6 +78,8 @@ struct Inner {
     approvals: Approvals,
     conversations: crate::approval::ApprovalService,
     requests: make::SharedRequests,
+    /// The names given to bots being made without one, until each is listed under it.
+    naming: Mutex<std::collections::HashSet<String>>,
     telling: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     wakes: Wakes,
     peers: Reader,
@@ -159,6 +161,7 @@ impl Bots {
                 wakes,
                 peers,
                 sessions,
+                naming: Mutex::default(),
                 told: Mutex::new(Told::default()),
                 replies: replies::Replies::default(),
                 changes: watch::channel(0).0,

@@ -267,7 +267,7 @@ struct State {
     suggestions: HashMap<String, (String, String)>,
     /// It's from before there were any (`sessions.suggestion`).
     no_suggestions: bool,
-    /// Why nothing is suggested, in Settings: its words, and its Sign In.
+    /// Why the picked model makes no suggestions here, in Settings: its words, and its Sign In.
     suggestions_stopped: Option<(String, Option<Value>)>,
     /// The answered proposals' cards, for Show Again; and how the next answer to one is turned down.
     proposals_kept: HashMap<String, Value>,
@@ -580,7 +580,7 @@ impl StandIn {
     fn runs_on(&self) -> Value {
         let state = self.state();
         let mut computers = vec![json!({ "computer": { "id": "key_stand_in", "name": state.name() }, "here": true, "offered": { "models": [], "known": { "engine": true, "agents": true } }, "agents": [] })];
-        let mut peers: Vec<(String, StandIn)> = state.peers.iter().chain(&state.asleep).map(|(key, peer)| (key.clone(), peer.clone())).collect();
+        let mut peers: Vec<(String, StandIn)> = state.peers.iter().chain(&state.asleep).filter(|_| !state.areas.computers_alone).map(|(key, peer)| (key.clone(), peer.clone())).collect();
         peers.sort_by(|a, b| a.0.cmp(&b.0));
         let standing = state.setup_standing.clone();
         drop(state);
@@ -642,7 +642,8 @@ impl StandIn {
         elsewhere.sort_by(|a, b| a.0.cmp(&b.0).then(b.2["updated"].as_f64().unwrap_or(0.).total_cmp(&a.2["updated"].as_f64().unwrap_or(0.))));
         let mut groups: Vec<(String, Value)> = Vec::new();
         for (computer, id, facts) in elsewhere {
-            let directory = facts["project"].as_str().or_else(|| facts["directory"].as_str()).unwrap_or_default().to_owned();
+            let folder = facts["project"].as_str().or_else(|| facts["directory"].as_str()).unwrap_or_default();
+            let directory = if facts["kind"] == "chat" { String::new() } else { folder.to_owned() };
             if let Some((_, group)) = groups.iter_mut().find(|(on, group)| *on == computer && group["directory"] == directory && group["kind"] == facts["kind"]) {
                 group["sessions"].as_array_mut().unwrap().push(json!(id));
                 continue;
@@ -664,6 +665,11 @@ impl StandIn {
     /// `kuvo/computers`): what a test changes or reads there.
     pub fn peer_box(&self, key: &str) -> Option<StandIn> {
         self.state().peers.get(key).cloned()
+    }
+
+    /// Another of your computers, `peer`, by its key.
+    pub fn add_peer(&self, key: &str, peer: StandIn) {
+        self.state().peers.insert(key.to_owned(), peer);
     }
 
     /// Your computer `key` is a rented one asleep on standby: not reached until its box wakes it.
@@ -1965,11 +1971,6 @@ impl StandIn {
     /// `kuvo/bots` while it can't check its seals).
     pub fn bots_held_sayable(&self, sayable: bool) {
         self.state().bots.unsealed = !sayable;
-    }
-
-    /// Who New Bot's sentence goes to, as its box says it (none: a box from before).
-    pub fn describe_bots(&self, said: Option<Value>) {
-        self.state().bots.describe = said;
     }
 
     /// Chief, made as a fresh setup makes it, first among its bots: its greeting there, with
@@ -3324,12 +3325,17 @@ impl StandIn {
         state.settings.no_suggestions = true;
     }
 
+    /// A change of when sessions are archived is refused with these words (or taken, again).
+    pub fn refuse_archive(&self, why: Option<&str>) {
+        self.state().settings.archive_refused = why.map(str::to_owned);
+    }
+
     /// When sessions are archived can't be read (or can, again).
     pub fn set_archive_unread(&self, unread: bool) {
         self.state().settings.archive_unread = unread;
     }
 
-    /// Settings says why nothing is suggested, with `sign_in`'s Sign In where that helps.
+    /// Settings says why the picked model makes no suggestions here, with `sign_in`'s Sign In where that helps.
     pub fn stop_suggestions(&self, why: &str, sign_in: Option<(&str, &str)>) {
         let sign_in = sign_in.map(|(account, name)| json!({ "id": "signIn", "title": "Sign In", "placement": "button", "style": "default", "busyWords": "Signing in…",
             "accountAction": { "kind": "signIn", "account": account, "side": "agents", "name": name, "label": name } }));
@@ -4183,8 +4189,9 @@ impl State {
         archived.sort_by(|a, b| b.1["updated"].as_f64().unwrap_or(0.).partial_cmp(&a.1["updated"].as_f64().unwrap_or(0.)).unwrap_or(std::cmp::Ordering::Equal));
         let mut groups: Vec<Value> = Vec::new();
         for (id, facts) in archived {
-            let directory = facts["project"].as_str().unwrap_or_else(|| facts["directory"].as_str().unwrap_or(""));
             let kind = facts["kind"].as_str().unwrap_or("project");
+            // (Chats have no folder in common: one group.)
+            let directory = if kind == "chat" { "" } else { facts["project"].as_str().unwrap_or_else(|| facts["directory"].as_str().unwrap_or("")) };
             if let Some(group) = groups.iter_mut().find(|group| group["directory"] == directory && group["kind"] == kind) {
                 group["sessions"].as_array_mut().unwrap().push(json!(id));
             } else {
@@ -5369,6 +5376,7 @@ impl StandIn {
             return answer(404, json!({}));
         }
         state.bots.keeps_job = !state.older && !state.lacks.iter().any(|name| name == kuvo_box::bots::MAKE_JOB);
+        state.bots.names_itself = !state.older && !state.lacks.iter().any(|name| name == kuvo_box::bots::MAKE_UNNAMED);
         let cut = if method != "GET" && route.starts_with("kuvo/bots/") && (route.ends_with("/memory") || route.ends_with("/memory/restore")) { state.bots.notes.cut } else { bot_notes::Cut::No };
         // COMPAT(2027-06-22): a box from before `bots.memory.remove`.
         if method == "DELETE" && route.starts_with("kuvo/bots/") && route.ends_with("/memory") && state.bots.notes.keeps_all {
@@ -5388,10 +5396,6 @@ impl StandIn {
                 value["sections"][1]=kuvo_protocol::bot_page::page(&value["bot"],&Value::Null,schedule,&Value::Null,now)["sections"][1].clone();
             }
             state.sync_bots();
-            if let Some((session, text)) = state.bots.started_job.take() {
-                state.messages.entry(session.clone()).or_default().push(user(&format!("msg_{session}"), now, &text));
-                state.running.insert(session);
-            }
             return answer(status, value);
         }
         let (name, here) = (state.name(), !state.elsewhere);
@@ -5483,6 +5487,7 @@ impl StandIn {
                 None => answer(404, json!({ "message": "Its steps aren’t there any more." })),
             },
             ("GET", ["kuvo", "group_chats"]) if state.search.chats_fail => answer(503, json!({ "message": "The group chats couldn’t be read." })),
+            ("GET", ["kuvo", "group_chats"]) if state.search.chats_unreadable => answer(200, json!({ "chats": [] })),
             ("GET", ["kuvo", "group_chats"]) if let Some(chat) = &state.live_group_chat => {
                 let mut rows = [&[chat["summary"].clone()], state.group_chat_rows.as_slice()].concat();
                 let now = state.made.unwrap_or_else(now_ms);
@@ -5527,6 +5532,7 @@ impl StandIn {
                 if state.bot_import.on { features.extend([kuvo_box::bot_import::FEATURE, kuvo_box::bot_import::REMINDERS]); }
                 features.push(crate::insights::SUMMARY);
                 features.push(kuvo_box::bots::MAKE_JOB);
+                features.push(kuvo_box::bots::MAKE_UNNAMED);
                 features.push(kuvo_box::bots::JOB_BASE);
                 features.push(kuvo_box::bots::PINS);
                 features.push(kuvo_box::vault::RUN);

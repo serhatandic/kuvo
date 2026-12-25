@@ -610,6 +610,27 @@ fn settings_model_rows_open_the_shared_picker_without_nested_controls(cx: &mut T
     }
 }
 
+/// A model that isn't on all of your computers says where it is, wherever one is picked for all of
+/// them; the others say nothing.
+#[gpui::test]
+fn a_model_not_on_every_computer_says_where_it_is_before_its_picked(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_everywhere(|said| {
+        said.places.insert("openai/gpt-6".into(), "Only on This Mac, old-mini".into());
+    });
+    let (workspace, cx) = open(cx, stand_in);
+    section(&workspace, cx, "new-sessions");
+    for row in ["new-model", "subagent-model", "suggestion-model"] {
+        click(cx, &format!("row-{row}-menu"));
+        click(cx, "model-rail-openai");
+        assert!(shown(cx, "model-detail-openai/gpt-6-Only on This Mac, old-mini"), "{row}");
+        click(cx, "model-rail-google");
+        assert!(shown(cx, "model-row-google/gemini-3-pro") && !shown(cx, "model-detail-google/gemini-3-pro-Only on This Mac, old-mini"), "{row}");
+        cx.simulate_keystrokes("escape");
+        park(cx);
+    }
+}
+
 #[gpui::test]
 fn a_row_changed_since_it_was_read_is_turned_down_and_the_page_shows_what_it_is_now(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW).with_projects();
@@ -618,7 +639,7 @@ fn a_row_changed_since_it_was_read_is_turned_down_and_the_page_shows_what_it_is_
     // Another app turned it off meanwhile.
     stand_in.set_added_row("worktrees", "fetches", json!(false));
     click(cx, "row-fetches-switch");
-    assert!(shown(cx, "settings-problem"));
+    assert!(shown(cx, "row-fetches-problem") && !shown(cx, "settings-problem"));
     assert_eq!(view.read_with(cx, |view, _| view.problem().map(str::to_owned)).as_deref(), Some("It changed since you read it."));
     // The page is the box's now: the next flip is from its revision, and turns it on.
     click(cx, "row-fetches-switch");
@@ -626,11 +647,11 @@ fn a_row_changed_since_it_was_read_is_turned_down_and_the_page_shows_what_it_is_
     assert_eq!(sent.len(), 2);
     assert_eq!((sent[0]["value"].clone(), sent[1]["value"].clone()), (json!(false), json!(true)));
     assert_ne!(sent[0]["was"], sent[1]["was"]);
-    assert!(!shown(cx, "settings-problem"));
+    assert!(!shown(cx, "row-fetches-problem"));
     // A change to one row never turns down another's.
     stand_in.set_added_row("worktrees", "fetches", json!(false));
     click(cx, "row-starts-from-segment-1");
-    assert!(!shown(cx, "settings-problem"));
+    assert!(view.read_with(cx, |view, _| view.problem().is_none()));
 }
 
 /// A row of every kind a box may describe, drawn and changed with nothing known of what it is.
@@ -3805,6 +3826,31 @@ fn archiving_and_suggesting_bots_are_chosen_on_sessions(cx: &mut TestAppContext)
     assert!(shown(cx, "row-archive") && !shown(cx, "row-archive-menu"));
 }
 
+/// A change the box refuses is said under its own row, with what's saved shown again: over nothing,
+/// and gone with the next press.
+#[gpui::test]
+fn a_refused_change_is_said_under_its_own_row(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let why = "Can’t reach studio-mini, so this wasn’t changed. Try again when studio-mini is on.";
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "models");
+    stand_in.refuse_archive(Some(why));
+    let next = bounds(cx, "row-subagents").unwrap();
+    click(cx, "row-archive-menu");
+    click(cx, "menu-item-After 30 days");
+    assert_eq!(view.read_with(cx, |view, _| (view.problem().map(str::to_owned), view.row_shown("row-archive"))), (Some(why.to_owned()), Some("Never".into())));
+    assert!(!shown(cx, "settings-problem"), "nothing lies over the page");
+    let (row, said) = (bounds(cx, "row-archive").unwrap(), bounds(cx, "row-archive-problem").expect("said on its row"));
+    assert!(row.contains(&said.origin) && said.bottom() <= row.bottom(), "{said:?} in {row:?}");
+    let after = bounds(cx, "row-subagents").unwrap();
+    assert!(after.top() >= row.bottom() && after.top() > next.top(), "the row below makes room: {after:?} under {row:?}");
+    stand_in.refuse_archive(None);
+    click(cx, "row-archive-menu");
+    click(cx, "menu-item-After 30 days");
+    assert!(!shown(cx, "row-archive-problem"));
+    assert_eq!(view.read_with(cx, |view, _| (view.problem().map(str::to_owned), view.row_shown("row-archive"))), (None, Some("After 30 days".into())));
+}
+
 /// Suggest what to write next: Off until a model is picked, which its computer is told; signed out, the
 /// row says so with Sign In, the model still picked; and a computer from before has no such row.
 #[gpui::test]
@@ -3823,7 +3869,7 @@ fn next_prompt_suggestions_take_a_model_and_say_why_they_stopped(cx: &mut TestAp
     let model = picked(cx);
     assert_ne!(model.as_deref(), Some("Off"));
 
-    stand_in.stop_suggestions("Codex isn’t signed in on this Mac, so nothing is suggested.", Some(("codex-cli", "Codex")));
+    stand_in.stop_suggestions("Codex isn’t signed in on this Mac, so Kuvo picks the model here.", Some(("codex-cli", "Codex")));
     section(&workspace, cx, "browser");
     section(&workspace, cx, "new-sessions");
     assert!(shown(cx, "row-suggestion-model-notice"));

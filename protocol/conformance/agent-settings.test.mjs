@@ -557,3 +557,46 @@ test("a limit sent to a main computer that's away is answered: it can't be turne
   const primary = await startStudio();
   await until(async () => String(row((await primary("GET", "kuvo/settings/usage")).json, "cap-default-weekly").value).includes("80"), "The main computer never took the limit.", 60000);
 });
+
+test("a person changes the archive choice, usage notices and caps from any computer: one edit to the main one, or its name and nothing changed", { timeout: 240000 }, async t => {
+  const { lab, primary, startLab, stopStudio, startStudio } = await two(t);
+  const ask = await startLab();
+  const page = async id => (await ask("GET", `kuvo/settings/${id}`, undefined, app)).json;
+  const put = async (id, setting, value) => ask("PATCH", `kuvo/settings/${id}`, { row: setting, value, was: row(await page(id), setting).revision }, app);
+  const usage = "kuvo/agents/api/kuvo/usage/settings";
+  const kept = async call => (await call("GET", usage, undefined, app)).json.data.settings;
+  const outbox = path.join(lab.home, "run", "owned-data", "edit-outbox");
+  const sent = () => (fs.existsSync(outbox) ? fs.readdirSync(outbox) : []).filter(name => name.endsWith(".json")).map(name => readJSON(path.join(outbox, name))).filter(edit => edit.ref.kind === "setupUsageDisplay");
+  await until(async () => row(await page("models"), "archive")?.value === "never" && row(await page("usage"), "cap-default-weekly"), "Lab never read the setup's settings.", 30000);
+
+  // Its answer is the page as the main computer has it, both parts of the choice in one edit.
+  const archived = await put("models", "archive", "30");
+  assert.equal(archived.status, 200, archived.text);
+  assert.equal(row(archived.json.page ?? archived.json, "archive").value, "30");
+  const both = await kept(primary);
+  assert.deepEqual([both.autoArchiveDays, both.autoArchiveMerged], [30, true]);
+  assert.equal(sent().length, 1);
+  for (const [setting, value] of [["underTenPercent", true], ["cap-default-weekly", "80"]]) {
+    assert.equal(row(await page("usage"), setting).can, true, setting);
+    const done = await put("usage", setting, value);
+    assert.equal(done.status, 200, done.text);
+  }
+  const main = await kept(primary);
+  assert.deepEqual([main.notifications.underTenPercent, main.pauseCaps.default.weekly], [true, 80]);
+  assert.equal(sent().length, 3);
+
+  // While it's off: refused with its name, the choice as it was, and never made later.
+  await stopStudio();
+  for (const [id, setting, value] of [["models", "archive", "7"], ["usage", "underTenPercent", false], ["usage", "cap-default-weekly", "60"]]) {
+    const refused = await put(id, setting, value);
+    assert.equal(refused.status, 503, refused.text);
+    assert.match(refused.json.message, /Studio.*Try again when Studio is on\.$/);
+  }
+  assert.equal(row(await page("models"), "archive").value, "30");
+  assert.equal(sent().length, 3, "Nothing waits to be made behind the person's back.");
+  const again = await startStudio();
+  const late = await until(async () => { const done = await put("models", "archive", "14"); return done.status === 200 && done; }, "Lab never reached Studio again.", 60000);
+  assert.equal(row(late.json.page ?? late.json, "archive").value, "14");
+  const after = await kept(again);
+  assert.deepEqual([after.autoArchiveDays, after.notifications.underTenPercent, after.pauseCaps.default.weekly], [14, true, 80]);
+});

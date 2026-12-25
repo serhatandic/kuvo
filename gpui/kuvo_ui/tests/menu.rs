@@ -227,3 +227,42 @@ fn opening_one_menu_from_another_still_returns_focus_to_where_it_was(cx: &mut Te
     cx.simulate_keystrokes("escape");
     assert!(cx.update(|window, cx| host.focus_handle(cx).is_focused(window)));
 }
+
+struct Marks;
+
+impl Render for Marks {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(PopoverMenu::new("marks", div().w(px(120.)).h(px(30.)), |_, cx| {
+            let drawn = |side: f32| move || div().debug_selector(move || format!("drawn-{side}")).size(px(side)).into_any_element();
+            cx.new(|cx| {
+                Menu::new(cx)
+                    .entry(MenuEntry::new("A face").leading(drawn(20.)))
+                    .entry(MenuEntry::new("A dot").leading(drawn(16.)))
+                    .entry(MenuEntry::new("Picked").checked(true))
+                    .entry(MenuEntry::new("An icon").icon(kuvo_ui::IconName::User))
+                    .entry(MenuEntry::new("Nothing"))
+            })
+        }))
+    }
+}
+
+/// One column leads every row, whatever each has in it: names start on one line, marks share a middle.
+#[gpui::test]
+fn every_name_starts_on_one_line_beside_faces_dots_checks_and_nothing(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo_ui::bind_keys(cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Marks);
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+    cx.simulate_click(point(px(20.), px(15.)), Modifiers::default());
+    let first = cx.debug_bounds("menu-label-0").expect("the first name").left();
+    for name in ["menu-label-1", "menu-label-2", "menu-label-3", "menu-label-4"] {
+        assert_eq!(cx.debug_bounds(name).unwrap().left(), first, "{name}");
+    }
+    let middle = cx.debug_bounds("drawn-20").unwrap().center().x;
+    for mark in ["drawn-16", "menu-item-An icon-icon"] {
+        assert_eq!(cx.debug_bounds(mark).unwrap().center().x, middle, "{mark}");
+    }
+}

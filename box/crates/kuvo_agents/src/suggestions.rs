@@ -76,7 +76,7 @@ pub trait Plans: Send + Sync {
 pub enum Standing {
     Off,
     Ready,
-    /// Its agent, or the account it was picked on, isn't on this computer.
+    /// It isn't on this computer (`name`), or its agent or the account it was picked on isn't.
     Missing { name: String },
     SignedOut { provider: String, name: String },
     Held { name: String, held: Held },
@@ -102,6 +102,9 @@ struct Conversation {
     compactions: Vec<String>,
     /// The turn that answered the person, until the conversation is idle.
     answered: Option<String>,
+    /// The person's last message was answered, and they wrote nothing since: another turn (a
+    /// session's report, a wake-up) is followed by a suggestion too.
+    owed: bool,
     /// The answer a suggestion is still to be made for.
     due: Option<String>,
     epoch: u64,
@@ -173,7 +176,7 @@ impl Suggestions {
         }
     }
 
-    /// Whether suggestions are made now, by the picked model alone: never another in its place.
+    /// Whether the picked model makes the suggestions here.
     pub async fn standing(&self) -> Standing {
         match self.0.picked() {
             Some(Picked::Model(model)) => self.0.standing(&model, None).await,
@@ -230,6 +233,7 @@ async fn follow(
             for conversation in service.conversations().values_mut() {
                 conversation.clear();
                 conversation.answered = None;
+                conversation.owed = false;
             }
         }
     }
@@ -255,6 +259,7 @@ impl Inner {
         if let Some(conversation) = self.conversations().get_mut(session) {
             conversation.clear();
             conversation.answered = None;
+            conversation.owed = false;
         }
     }
 
@@ -295,10 +300,12 @@ impl Inner {
                 }
                 let whole = matches!(outcome, Some(Outcome::Succeeded))
                     && !stopped && !resuming && !interrupted_followup;
-                let typed = |found: Option<&(String, bool)>| found.is_some_and(|(_, typed)| *typed);
-                let asked = typed(conversation.delivered.iter().find(|(id, _)| *id == turn))
-                    && typed(conversation.delivered.last());
-                conversation.answered = (whole && asked).then_some(turn);
+                if conversation.delivered.iter().any(|(_, typed)| *typed) {
+                    conversation.owed = whole;
+                } else if stopped {
+                    conversation.owed = false;
+                }
+                conversation.answered = (whole && conversation.owed).then_some(turn);
             }
             InboxEvent::Idle { session } => {
                 if let Some(conversation) = conversations.get_mut(&session) {
@@ -367,6 +374,14 @@ impl Inner {
         Ok(cheap_model(provider.kind, named, &models.models).map(|id| ModelRef { provider: named.to_owned(), id, variant: None }))
     }
 
+    /// Whether `agent` has `model`: false only where it listed them all.
+    async fn lists(&self, agent: &Arc<dyn crate::roster::Agent>, model: &ModelRef) -> bool {
+        match tokio::time::timeout(CHECK, agent.choice_models()).await {
+            Ok(Ok(models)) => !models.complete || models.models.iter().any(|listed| is(listed, model)),
+            _ => true,
+        }
+    }
+
     async fn standing(&self, model: &ModelRef, session: Option<&str>) -> Standing {
         let Some(provider) = Provider::of_model(&model.provider) else {
             return Standing::Missing { name: model.provider.clone() };
@@ -386,6 +401,9 @@ impl Inner {
                 return Standing::SignedOut { provider: provider.to_string(), name };
             }
         }
+        if !self.lists(&entry.agent, model).await {
+            return Standing::Missing { name: model.id.clone() };
+        }
         match self.plans.held(&model.provider, &model.id, session) {
             Some(held) => Standing::Held { name, held },
             None => Standing::Ready,
@@ -403,16 +421,22 @@ impl Inner {
         {
             return Ok(None);
         }
-        let mut model = match &picked {
-            Picked::Model(model) => model.clone(),
-            Picked::KuvoPicks => match self.small_model(session, &header).await? {
-                Some(model) => model,
-                None => return Ok(None),
+        let own = match &picked {
+            Picked::Model(model) => match self.standing(model, Some(session)).await {
+                Standing::Ready => Some(model.clone()),
+                // (It's chosen for every computer, and this one can't run it.)
+                Standing::Missing { .. } | Standing::SignedOut { .. } => None,
+                Standing::Off | Standing::Held { .. } => return Ok(None),
+            },
+            Picked::KuvoPicks => None,
+        };
+        let mut model = match own {
+            Some(model) => model,
+            None => match self.small_model(session, &header).await? {
+                Some(model) if self.standing(&model, Some(session)).await == Standing::Ready => model,
+                _ => return Ok(None),
             },
         };
-        if self.standing(&model, Some(session)).await != Standing::Ready {
-            return Ok(None);
-        }
         let messages = self.recent(session).await?;
         if !matches!(messages.last(), Some(Said::Agent(_))) {
             return Ok(None);
@@ -423,9 +447,8 @@ impl Inner {
             return Ok(None);
         };
         if let Ok(Ok(models)) = tokio::time::timeout(CHECK, entry.agent.choice_models()).await {
-            let whole = format!("{}/{}", model.provider, model.id);
             model.variant = models.models.iter()
-                .find(|listed| listed.id == model.id || listed.id == whole)
+                .find(|listed| is(listed, &model))
                 .and_then(|listed| lowest(&listed.efforts));
         }
         let prompt = prompt(&messages);
@@ -476,7 +499,12 @@ impl Inner {
     }
 }
 
-/// Whether both are the same model, at whatever effort.
+/// Whether an agent's list has `model` as `listed`, at whatever effort.
+fn is(listed: &crate::catalog::Model, model: &ModelRef) -> bool {
+    listed.id == model.id || listed.aliases.contains(&model.id)
+        || listed.id.strip_prefix(&model.provider).and_then(|id| id.strip_prefix('/')) == Some(&model.id)
+}
+
 /// Forgets conversations nobody has open: at once where nothing is due, else past `UNOPENED`.
 fn tidy(conversations: &mut HashMap<String, Conversation>) {
     let open = |conversation: &Conversation| conversation.shown.receiver_count() > 0 || conversation.turn.is_some();

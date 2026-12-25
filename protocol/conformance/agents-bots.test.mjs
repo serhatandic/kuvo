@@ -201,6 +201,73 @@ test("Create Bot starts the saved job once, even when retried", { timeout: 12000
   }
 });
 
+// New Bot's name can be left out: it's called after its job, and asked to name itself until it does.
+test("a bot made without a name is called after its job and asked to name itself", { timeout: 120000 }, async () => {
+  const harness = await scriptedClaude({});
+  try {
+    seedCatalog(harness.home);
+    write(path.join(harness.home, "bin", "bot-words.json"), fs.readFileSync(words));
+    write(path.join(harness.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
+    const listener = await harness.start();
+    const ask = (method, route, body) => request(listener, method, route, body, headers, 45000);
+    const model = { providerID: claude, id: "opus" };
+    await until(async () => (await ask("GET", "kuvo/models/offered")).json?.models?.some(each => each.providerID === model.providerID && each.id === model.id),
+      "Claude Code's model was never offered.", 45000);
+    const { unnamed } = JSON.parse(fs.readFileSync(words, "utf8"));
+    const told = bot => readJSON(path.join(harness.home, "agents", "sessions", bot.session, "agent.json")).kuvoInstructions["kuvo.bot"];
+    const details = "Watch new bug reports in the website project";
+
+    const made = await ask("POST", "kuvo/bots", { model, job: { details }, request: "nameless-one" });
+    assert.equal(made.status, 201, made.text);
+    const { bot, firstMessage } = made.json;
+    assert.equal(bot.name, "Watch new bug reports");
+    assert.equal(bot.jobDetails, details);
+    assert.ok(firstMessage.startsWith(details), "its first message is the client's to send");
+    assert.ok(told(bot).includes(unnamed));
+    assert.deepEqual(harness.heard().filter(row => row.type === "user"), [], "it was told something already");
+    assert.equal((await ask("POST", "kuvo/bots", { model, job: { details }, request: "nameless-one" })).json.bot.id, bot.id);
+    // Another with the same words is told apart, and an empty name is still refused.
+    const second = await ask("POST", "kuvo/bots", { model, job: { details } });
+    assert.equal(second.json.bot.name, "Watch new bug reports 2");
+    assert.equal((await ask("POST", "kuvo/bots", { name: "", model, job: { details } })).status, 400);
+    // So are those made at the same moment.
+    const atOnce = await Promise.all([1, 2, 3].map(() => ask("POST", "kuvo/bots", { model, job: { details: "Read the build logs" } })));
+    assert.deepEqual(atOnce.map(each => each.json.bot?.name).sort(), ["Read the build logs", "Read the build logs 2", "Read the build logs 3"]);
+
+    // One whose agent never gets to name itself (its first turn fails) keeps that name, after a
+    // restart too, and is yours to rename.
+    const silent = (await ask("POST", "kuvo/bots", { model, job: { details: "Sort the photos by year, then by place" } })).json.bot;
+    harness.stopsAsItStarts("Claude Code couldn't reach its service", { repeat: true });
+    await harness.prompt(silent.session, "Sort the photos by year, then by place");
+    await harness.idles(silent.session);
+    fs.rmSync(path.join(harness.env.HOME, "claude-start.json"), { force: true });
+    const named = async id => (await ask("GET", "kuvo/bots")).json.bots.find(each => each.id === id)?.name;
+    assert.equal(await named(silent.id), "Sort the photos by year");
+    assert.ok(told(silent).includes(unnamed), "it's still asked, for its next turn");
+    assert.equal((await ask("PATCH", `kuvo/bots/${silent.id}`, { name: "Photo sorter" })).status, 200);
+    assert.equal(await named(silent.id), "Photo sorter");
+    await until(() => !told(silent).includes(unnamed), "It's asked to name itself over your name.", 15000, 100);
+
+    // An app from before always sends a name, and starts the job itself: nothing asks it for one.
+    const before = await ask("POST", "kuvo/bots", { name: "Scout", model, startJob: true, job: { details } });
+    assert.equal(before.status, 201, before.text);
+    assert.deepEqual([before.json.bot.name, before.json.firstMessage], ["Scout", null]);
+    assert.ok(!told(before.json.bot).includes(unnamed));
+
+    // Once it has a name, it isn't asked again.
+    assert.equal((await ask("PATCH", `kuvo/bots/${bot.id}`, { name: "Bug watch" })).status, 200);
+    await until(() => told(bot).includes("Bug watch") && !told(bot).includes(unnamed), "It's still asked to name itself.", 15000, 100);
+
+    // A suggestion has a name to be called by.
+    const template = await ask("POST", "kuvo/bots", { model, template: fixtureAgent.id });
+    assert.equal(template.status, 201, template.text);
+    assert.equal(template.json.bot.name, fixtureAgent.title);
+    assert.ok(!told(template.json.bot).includes(unnamed));
+  } finally {
+    await harness.close();
+  }
+});
+
 // New Bot's typed field is authoritative even after a suggestion was picked.
 test("New Bot saves the edited job and clears a suggestion's personality", {
   timeout: 120000

@@ -72,12 +72,29 @@ OpenCode can deliver a synthetic inbox item with `source: shell`. The watcher in
 resident, even if the conversation has been parked. It ignores duplicate reports and runs that
 already belong to a prompt. If the resident refuses the turn after Stop or during Undo, the
 watcher interrupts it. The watcher can miss a run that begins during a gap in the event feed or a
-resident restart. See `agents-opencode-own-turns.test.mjs`.
+resident restart; the next turn then waits behind that run. See `agents-opencode-own-turns.test.mjs`.
 
 A shell command it left running also keeps the conversation and its server alive. When it ends, Kuvo
-reports it in the conversation's background work, and if OpenCode doesn't continue on its own, Kuvo
-starts one turn with the command's exit status and last lines of output (`opencode/shells.rs`). A
-conversation you stopped starts none.
+ends it in the conversation's background work, and OpenCode's own state decides who goes on
+(`let_go` in `opencode/shells.rs`). Nothing more is started once a turn here heard OpenCode take the
+command's report. While the session is in `api/session/active` with the report still to take, in a
+run a turn here will hear, Kuvo waits, however long the first step takes. When the session is idle,
+or runs something no turn here follows, for 5 seconds, Kuvo starts one turn with the command's exit
+status and last lines of output. When the state can't be read, Kuvo starts nothing for a minute and
+then starts that one turn: OpenCode runs one turn of a session at a time, so it joins or follows
+whatever began meanwhile. When the server is gone, nothing can run there, and Kuvo starts the turn.
+A conversation you stopped starts none.
+
+**Asks.** OpenCode asks before a command and waits with no time limit, so an ask that's lost holds
+the session for good. A turn answers what its session and its subagents ask, also what the run
+before it asks while the turn's message waits behind it; that run's steps and its end stay out of
+the turn. Besides hearing the events, the turn reads OpenCode's open asks again after a gap in the
+feed, and once a minute while it waits for its message to be taken or while a command it called has
+no shell yet. `opencode/asks.rs` keeps which asks are held or answered for the whole conversation,
+so each shows one card and gets one answer, sent again until OpenCode has it or says the ask is
+gone. A decision that fails refuses the ask and tells the agent why; only a resident that's going
+away leaves it, for the next one. A command that has no shell though nothing is asked about it was
+never started, and after 10 minutes the session is reported as stuck.
 
 The retired engine-conversation test (`engine-steering.test.mjs`) no longer applies: Kuvo
 does not run turns through that path. `agents-opencode.test.mjs` checks next-step steering on

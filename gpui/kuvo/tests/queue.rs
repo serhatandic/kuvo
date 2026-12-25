@@ -580,6 +580,50 @@ fn the_owner_filter_lists_bots_and_coding_agents_and_no_session_or_group_chat(cx
     assert!(shown(cx, "item-session-ses_limits"));
 }
 
+/// Each bot in the queue's menus has its face before its name, as its row in the sidebar has it now
+/// (Scout's computer is off); your own the person's mark, a coding agent its logo. The names
+/// start on one line with the labels'.
+#[gpui::test]
+fn the_queues_menus_show_each_bots_face_beside_its_name(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, _page, cx) = queue(cx, &stand_in);
+    let beside = |cx: &mut VisualTestContext, face: &str, row: &str| {
+        let (row, drawn) = (bounds(cx, row).unwrap_or_else(|| panic!("{row}")), bounds(cx, face).unwrap_or_else(|| panic!("{row} has no {face}")));
+        assert!(row.contains(&drawn.center()) && (drawn.center().y - row.center().y).abs() <= px(1.), "{face}: {drawn:?} in {row:?}");
+        drawn
+    };
+    // ("Your own" is there once an item is.)
+    click(cx, "queue-new");
+    cx.simulate_input("Mine");
+    keys(cx, "cmd-enter");
+    click(cx, "queue-filter");
+    let faces = [("owner-face-bot_mira", "Mira"), ("owner-face-bot_scout-offline", "Scout"), ("owner-face-bot_wren", "Wren"), ("owner-face-claude-code", "Claude Code"), ("menu-item-Your own-icon", "Your own")];
+    let middle = bounds(cx, "menu-leading-1").expect("the first label's dot").center().x;
+    for (face, name) in faces {
+        let drawn = beside(cx, face, &format!("menu-item-{name}"));
+        assert!((drawn.center().x - middle).abs() < px(1.), "{name}'s mark is under the labels' dots: {drawn:?}, {middle:?}");
+    }
+    let starts: Vec<Pixels> = (0..40).filter_map(|ix| bounds(cx, &format!("menu-label-{ix}"))).map(|label| label.left()).collect();
+    assert!(starts.len() > faces.len() && starts.iter().all(|start| *start == starts[0]), "{starts:?}");
+    keys(cx, "escape");
+    // Who an item is for.
+    click(cx, "item-wqi_234");
+    click(cx, "chip-assignee");
+    for (face, id) in [("bot_mira", "bot_mira"), ("bot_scout-offline", "bot_scout"), ("codex-cli", "codex-cli")] {
+        beside(cx, &format!("pick-face-{face}"), &format!("pick-{id}"));
+    }
+}
+
+/// COMPAT(2027-03-11): a box that names an owner by its conversation, not by the bot.
+#[gpui::test]
+fn an_older_boxs_bots_have_their_faces_in_the_filter_too(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.older_queue();
+    let (_workspace, _page, cx) = queue(cx, &stand_in);
+    click(cx, "queue-filter");
+    assert!(shown(cx, "owner-face-bot_mira") && shown(cx, "owner-face-bot_wren"));
+}
+
 /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
 #[gpui::test]
 fn an_older_boxs_sessions_are_not_owners_to_filter_by_either(cx: &mut TestAppContext) {

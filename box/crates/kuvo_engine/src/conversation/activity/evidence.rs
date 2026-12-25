@@ -84,8 +84,6 @@ pub(super) struct Evidence {
     asked: Vec<(String, String)>,
     /// How many answers the agent has finished: calls of the same one run side by side.
     answer: u32,
-    /// When the agent first said or did anything.
-    pub(super) woke: Option<Instant>,
     /// Whether the agent's words came since its last step.
     pub(super) flows: bool,
     /// When its thinking began, while that's the last thing it said.
@@ -111,7 +109,6 @@ impl Evidence {
             steps: Vec::new(),
             asked: Vec::new(),
             answer: 0,
-            woke: None,
             flows: false,
             thinks: None,
             since: now,
@@ -127,7 +124,7 @@ impl Evidence {
     pub(super) fn restart(&mut self, now: Instant) {
         let mut steps = std::mem::take(&mut self.steps);
         steps.retain(|step| step.ended.is_some());
-        *self = Self { steps, agent: self.agent, asks: self.asks, woke: self.woke, ..Self::new(self.whole, now) };
+        *self = Self { steps, agent: self.agent, asks: self.asks, ..Self::new(self.whole, now) };
     }
 
     /// Whether an event only comes from a turn under way.
@@ -222,9 +219,6 @@ impl Evidence {
             }
             "session.reasoning.ended" | "session.tool.input.ended" => {}
             _ => return,
-        }
-        if kind != "session.step.started" {
-            self.woke.get_or_insert(now);
         }
         self.last_word = now;
     }

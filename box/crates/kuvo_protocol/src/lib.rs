@@ -15,6 +15,10 @@ pub mod group_chats;
 pub mod update_menu;
 #[doc(hidden)]
 pub mod json;
+pub mod later;
+#[cfg(any(test, feature = "later-cases"))]
+pub mod later_cases;
+pub mod new_bot;
 pub mod notices;
 pub mod paid;
 pub mod shape;
@@ -40,6 +44,8 @@ pub mod routes {
     include!(concat!(env!("OUT_DIR"), "/routes.rs"));
 }
 
+#[cfg(test)]
+mod later_tests;
 #[cfg(test)]
 mod tests;
 

@@ -38,7 +38,13 @@ and the message says so. Its line under Bots is the start of the real job, not t
 says how that goes (`first`, `bots::first_work`), on the person's other computers too, and the start of
 its first answer is kept in `firstWork.result`, so the card doesn't change with what it says later.
 
-**New Bot takes a sentence too.** It's sent to Chief as a message of the person's own ("Make a bot: …"),
+**New Bot is a chat.** What's written first makes the bot, with those words as its job, and is then sent
+to it as any message is (the app's composer sends it, files too, so `startJob` stays off). It needs no
+name: with `bots.make.unnamed` the box calls it after its first words (`kuvo_protocol::new_bot`), marks
+that name in `bot.json` (`provisionalName`), and asks it to name itself with `bot_change` for as long as
+it's still called that. A box without it is sent the same first-words name by the app.
+
+**Kuvo up to 0.8.0-beta.103 sent the sentence on.** It's sent to Chief as a message of the person's own ("Make a bot: …"),
 and Chief's agent proposes the bot on a card, as anywhere else. The box says who takes it and why
 (`GET kuvo/bots/describe`, `bots::describe`): a session on the computer in use while Chief's computer is
 offline, updating or older, while nobody is signed in there, or while its account is used up and

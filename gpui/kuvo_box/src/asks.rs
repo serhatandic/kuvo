@@ -890,13 +890,14 @@ impl BoxClient {
         let mut reserve = action(if save { "reserveSave" } else { "reserveKey" });
         if save { reserve["name"] = json!(name); }
         if let SaveMode::Replace(stamp) = &mode { reserve["replaceSaved"] = json!(stamp); }
-        match self.send(&Request::post(&path, reserve)) {
+        let request = Request::post(&path, reserve);
+        match self.send(&request) {
             Ok(reply) if reply.is_success() => {}
             Ok(reply) => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase")]
                 struct Taken { save_conflict: SaveConflict }
-                return Err(match serde_json::from_slice::<Taken>(&reply.body) {
+                return Err(match crate::client::read::<Taken>(&request, &reply) {
                     Ok(taken) if save => SaveError::Taken(taken.save_conflict),
                     _ => refused(Refusal::from_answer(reply.status, &reply.body), &offer.save_failed),
                 });
@@ -968,7 +969,7 @@ impl BoxClient {
     /// Answers `ask` in `session`. A refusal says why (an answer that didn't fit, or one already
     /// answered: `404`).
     pub fn answer_ask(&self, session: &str, ask: &str, answer: &Answer) -> Result<()> {
-        let body = serde_json::to_value(answer).map_err(|error| Error::BadAnswer(error.to_string()))?;
+        let body = serde_json::to_value(answer).map_err(|_| Error::BadAnswer("That couldn’t be sent.".into()))?;
         let response = self.send(&Request::post(format!("{}/{}", route(session), paths::segment(ask)), body))?;
         if response.is_success() { Ok(()) } else { Err(Error::Refused(Refusal::from_answer(response.status, &response.body))) }
     }

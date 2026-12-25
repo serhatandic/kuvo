@@ -20,6 +20,7 @@ mod shell;
 #[cfg(test)]
 mod tests;
 
+use kuvo_store::own_tools::bare_tool;
 use serde_json::Value;
 
 use super::tool_words;
@@ -193,13 +194,13 @@ impl Words {
 
 /// Whether a tool stands still until you've done something.
 pub(super) fn waits_for_you(name: &str, input: &Value) -> bool {
-    matches!(tool_words::bare_tool(name, input).as_str(), "browser_ask_code" | "browser_ask_user")
+    matches!(bare_tool(name, input).as_str(), "browser_ask_code" | "browser_ask_user")
 }
 
 /// Whether a tool's call stays open for as long as its turn runs, and each time it's told is all
 /// there is to it: an agent's plan.
 pub(super) fn is_plan(name: &str, input: &Value) -> bool {
-    matches!(tool_words::bare_tool(name, input).as_str(), "todowrite" | "update_plan")
+    matches!(bare_tool(name, input).as_str(), "todowrite" | "update_plan")
 }
 
 /// Only these fixed words can describe a tool in a group. Its name and input stay private.
@@ -225,7 +226,7 @@ pub(super) fn words(name: &str, input: &Value) -> Words {
     if let Some((called, arguments)) = kuvo_store::own_tools::called(name, input) {
         return words(&called, &arguments);
     }
-    let bare = tool_words::bare_tool(name, input);
+    let bare = bare_tool(name, input);
     let tool = bare.split_once('.').map_or(bare.as_str(), |(_, tool)| tool);
     let work = Work::of(tool);
     let mut words = detail(name, input, tool);
