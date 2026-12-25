@@ -1,6 +1,6 @@
-// The main computer lets in only a computer somebody approved: with a setup code, over SSH
-// (ssh-adding.test.mjs) or as a sandbox of this setup. The test switch that hands out whole
-// invitations is off on every main here.
+// The main computer lets in only a computer somebody approved: with a setup code or
+// as a sandbox of this setup. The test switch that hands out whole invitations is off on every main
+// here.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createServer } from "node:http";
@@ -15,7 +15,8 @@ const app = { "x-kuvo-from": "app" };
 const listening = async (t, handle) => {
   const server = createServer(handle);
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise(resolve => server.close(resolve)));
+  // (A computer still running keeps its connection in use: closing alone would wait for it.)
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
   return server.address().port;
 };
 const linkOf = box => readJSON(path.join(box.home, "run", "link.json"));

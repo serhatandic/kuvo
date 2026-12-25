@@ -189,6 +189,9 @@ test("vault import reads an export, adds 2 of 5 with chosen permissions, leaks n
   if (hasWire()) {
     const link = readJSON(path.join(box.home, "run", "link.json"));
     const address = relayAddress(Buffer.from(link.secret, "base64url"));
+    // (A computer alone stays off the relay until a code to add another runs.)
+    const code = await ask("POST", "kuvo/computers/add/code", {}, app);
+    assert.equal(code.status, 201, code.text);
     await until(() => fixture.relay.has(address), "box did not connect to fixture relay", 20000);
     const desktop = await relayDesktop(t, fixture.relay, box, ask, Buffer.alloc(32, 83), 511, "Import desktop");
     for (const [route, body] of [

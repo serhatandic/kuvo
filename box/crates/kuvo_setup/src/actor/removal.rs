@@ -410,9 +410,9 @@ impl Owner {
             ));
         }
         let mut next = self.link.clone();
-        if let Some(destination) = crate::ssh::saved_machines(&self.files)
+        if let Some(destination) = crate::saved_over_ssh::saved_machines(&self.files)
             .and_then(|saved| {
-                crate::ssh::saved_ssh_destination(
+                crate::saved_over_ssh::saved_ssh_destination(
                     &self.files,
                     &saved,
                     &self.link,
@@ -486,7 +486,7 @@ impl Owner {
         let Some(destination) = self.link.pending_machine_cleanup.get(key) else {
             return Ok(());
         };
-        crate::ssh::forget_ssh_destination(&self.files, &self.link, destination)?;
+        crate::saved_over_ssh::forget_ssh_destination(&self.files, &self.link, destination)?;
         let mut next = self.link.clone();
         next.pending_machine_cleanup.remove(key);
         self.commit(next).await

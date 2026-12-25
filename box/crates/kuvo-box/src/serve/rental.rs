@@ -10,8 +10,6 @@ use std::{
     time::Duration,
 };
 
-pub(crate) fn is_rental(home: &Path) -> bool { super::account_plans::is_rental(home) }
-
 /// The rented computers' plans, by key, from the account's rows.
 pub(crate) fn plans(rows: &[kuvo_protocol::routes::types::GetKuvoComputersStatus200ComputersItemSandbox]) -> kuvo_peers::setup_lists::RentalPlans {
     rows.iter()
@@ -74,7 +72,7 @@ impl Guest {
             .ok()?
             .pop_if_empty()
             .extend(["v1", "rentals", &id]);
-        let http = broker_client()?;
+        let http = broker_client(home)?;
         Some(Self {
             id,
             key,
@@ -223,10 +221,10 @@ impl Guest {
 
 /// How it reaches its broker. (The broker sits behind a proxy that may turn away requests naming
 /// no client.)
-fn broker_client() -> Option<reqwest::Client> {
+fn broker_client(home: &Path) -> Option<reqwest::Client> {
     reqwest::Client::builder()
         .no_proxy()
-        .user_agent("Kuvo")
+        .user_agent(kuvo_keeper::update_status::client_name(home))
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(15))
         .build()
@@ -580,7 +578,11 @@ mod tests {
 
     #[tokio::test]
     async fn it_names_itself_to_its_broker() {
-        assert_eq!(user_agent_of(broker_client().unwrap()).await.as_deref(), Some("Kuvo"));
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(user_agent_of(broker_client(home.path()).unwrap()).await.as_deref(), Some("Kuvo/0.0.0-dev"));
+        std::fs::create_dir_all(home.path().join("bin")).unwrap();
+        std::fs::write(home.path().join("bin/box-version"), "0.8.1\n").unwrap();
+        assert_eq!(user_agent_of(broker_client(home.path()).unwrap()).await.as_deref(), Some("Kuvo/0.8.1"));
     }
 
     #[test]

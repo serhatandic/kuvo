@@ -1,93 +1,5 @@
-//! What a join checks before it adopts: the staged home, the work already here, a kept link.
+//! What a join checks before it adopts: the work already here, a kept link.
 use super::*;
-
-pub fn open_staged_home(home: &Home) -> Result<(), Error> {
-    open_staged_home_at(home, None)
-}
-
-pub(crate) fn open_staged_home_at(
-    home: &Home,
-    ssh_account: Option<&crate::ssh::LocalReservation>,
-) -> Result<(), Error> {
-    use std::fs;
-
-    if layout::inspect(home)? != layout::Layout::Unmarked {
-        return Ok(layout::open(home)?);
-    }
-    let _guard = layout::lock_for_move(home, Duration::from_secs(3)).map_err(layout::Error::Io)?;
-    if layout::inspect(home)? != layout::Layout::Unmarked {
-        return Ok(layout::open(home)?);
-    }
-    let ordinary = || {
-        let entries = fs::read_dir(home.root()).ok()?;
-        for entry in entries {
-            let entry = entry.ok()?;
-            let kind = entry.file_type().ok()?;
-            // The record of the release the programs came from, which names the first release.
-            if entry.file_name() == "box.json" && kind.is_file() {
-                continue;
-            }
-            if !kind.is_dir() {
-                return None;
-            }
-            match entry.file_name().to_str()? {
-                ".folder-upgrade.lock" => (),
-                "run"
-                    if fs::read_dir(entry.path()).ok()?.all(|file| {
-                        file.is_ok_and(|file| {
-                            ssh_account.is_some_and(|account| {
-                                account.owns_layout_file(home.root(), &file.path())
-                            })
-                        })
-                    }) => {}
-                "bin"
-                    if fs::read_dir(entry.path()).ok()?.all(|file| {
-                        file.is_ok_and(|file| {
-                            matches!(
-                                file.file_name().to_str(),
-                                Some("kuvo-box" | "kuvo-box.exe" | "Kuvo.exe" | "libunwind.dll")
-                            ) && file.file_type().is_ok_and(|kind| kind.is_file())
-                        })
-                    }) => {}
-                "engine" if ssh_account.is_some() && only_cached_engine(&entry.path()) => (),
-                _ => return None,
-            }
-        }
-        Some(())
-    };
-    if ordinary().is_none() {
-        return Err(Error::Installer(
-            "An older installation needs the move before joining.".into(),
-        ));
-    }
-    Ok(layout::publish(home)?)
-}
-
-pub(super) fn only_cached_engine(folder: &std::path::Path) -> bool {
-    std::fs::read_dir(folder).is_ok_and(|mut versions| {
-        versions.all(|version| {
-            version.is_ok_and(|version| {
-                let name = version.file_name();
-                version.file_type().is_ok_and(|kind| kind.is_dir())
-                    && name.to_str().is_some_and(|name| {
-                        name.split('.').count() == 3
-                            && name.split('.').all(|number| {
-                                !number.is_empty()
-                                    && number.bytes().all(|byte| byte.is_ascii_digit())
-                            })
-                    })
-                    && std::fs::read_dir(version.path()).is_ok_and(|mut files| {
-                        files.all(|file| {
-                            file.is_ok_and(|file| {
-                                file.file_name() == "opencode"
-                                    && file.file_type().is_ok_and(|kind| kind.is_file())
-                            })
-                        })
-                    })
-            })
-        })
-    })
-}
 
 pub(super) struct SavedLink<'a> {
     pub(super) files: &'a Files,
@@ -127,7 +39,6 @@ pub(super) fn check_join(
     code: &Code,
     id: &str,
     claim: Option<&LocalClaim>,
-    ssh_account: Option<&crate::ssh::LocalReservation>,
 ) -> Result<(), Error> {
     check_standalone(link)?;
     if link
@@ -138,39 +49,17 @@ pub(super) fn check_join(
     {
         return Err(refused("This computer is already your main computer."));
     }
-    if let Some(ssh_account) = ssh_account {
-        ssh_account.check()?;
-    } else {
-        let adding = files.path("../.kuvo-code-adding");
-        match adding.symlink_metadata() {
-            Ok(_) => {
-                return Err(refused(
-                    "An SSH setup is already in progress on this computer.",
-                ));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-            Err(source) => {
-                return Err(Error::File {
-                    action: "reading",
-                    path: adding,
-                    source,
-                });
-            }
-        }
+    if files.root().parent().is_some_and(crate::saved_over_ssh::account_held) {
+        return Err(refused(
+            "Another of your computers is changing Kuvo on this one. Try again once that’s done.",
+        ));
     }
     let now = lease::wall();
     if let Some(claim) = claim {
         if !claim.adopted
             && claim.invite == id
             && !link.extra.contains_key("joinWork")
-            && has_work(
-                files,
-                link,
-                ssh_account.is_some_and(|account| {
-                    account.copying_for(files.root(), &code.setup, &code.primary)
-                }),
-            )
-            .unwrap_or(true)
+            && has_work(files, link).unwrap_or(true)
         {
             return Err(refused(
                 "This computer gained work during its unfinished enrollment. Get a new installer code.",
@@ -200,7 +89,7 @@ pub(super) fn check_join(
 
 // A previously empty, interrupted installer claim can be cancelled if new work appeared.
 // Ordinary standalone enrollment no longer refuses these records.
-pub(super) fn has_work(files: &Files, link: &Link, staged: bool) -> Result<bool, Error> {
+pub(super) fn has_work(files: &Files, link: &Link) -> Result<bool, Error> {
     let now = lease::wall();
     if link.installer_invites.values().any(|entry| entry.live(now))
         || (!link.shared.is_empty() && !bootstrap_only(link))
@@ -282,13 +171,7 @@ pub(super) fn has_work(files: &Files, link: &Link, staged: bool) -> Result<bool,
     }
     let databases = files.names("data/opencode")?;
     for name in databases {
-        if name.starts_with("opencode")
-            && name.ends_with(".db")
-            && (!staged
-                || !super::super::released::staged_database_has_no_sessions(
-                    &files.path("data/opencode").join(name),
-                ))
-        {
+        if name.starts_with("opencode") && name.ends_with(".db") {
             return Ok(true);
         }
     }

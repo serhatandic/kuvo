@@ -80,7 +80,9 @@ impl QueueView {
         }
         let opened = self.sheet_opened;
         if !self.live {
-            self.draft_mentions = (text.clone(), self.client.work_item_mentions(&text).unwrap_or_default());
+            if let Some(mentions) = super::chat_references::said_mentions(&self.client, &text) {
+                self.draft_mentions = (text, mentions);
+            }
             cx.notify();
             return;
         }
@@ -88,8 +90,13 @@ impl QueueView {
         let field = field.downgrade();
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(140)).await;
-            let typed = text.clone();
-            let mentions = cx.background_executor().spawn(async move { client.work_item_mentions(&typed).unwrap_or_default() }).await;
+            // (Not known while its computer can't say it: asked again until it can.)
+            let mentions = loop {
+                let (client, typed) = (client.clone(), text.clone());
+                let said = cx.background_executor().spawn(async move { super::chat_references::said_mentions(&client, &typed) }).await;
+                if let Some(mentions) = said { break mentions; }
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+            };
             this.update(cx, |this, cx| {
                 if this.sheet_opened == opened && field.upgrade().is_some_and(|field| field.read(cx).text() == text) {
                     this.draft_mentions = (text, mentions);

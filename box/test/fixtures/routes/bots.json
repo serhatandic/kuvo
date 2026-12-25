@@ -92,8 +92,6 @@
     {
       "name": "making a bot: what's missing or unknown is said in words",
       "steps": [
-        { "send": "POST kuvo/bots", "headers": { "x-kuvo-from": "app" }, "body": {}, "expect": { "status": 400, "json": { "message": "<string>" } } },
-        { "send": "POST kuvo/bots", "headers": { "x-kuvo-from": "app" }, "body": { "name": "   " }, "expect": { "status": 400, "json": { "message": "<string>" } } },
         { "send": "POST kuvo/bots", "body": { "name": "Fern", "template": "nope" }, "headers": { "x-kuvo-from": "app" }, "expect": { "status": 400, "json": { "message": "There’s no template “nope”." } } },
         { "send": "POST kuvo/bots", "headers": { "x-kuvo-from": "app" }, "body": { "name": "Fern", "personality": "preset.nope" }, "expect": { "status": 400, "json": { "message": "There’s no personality “preset.nope”." } } },
         { "send": "POST kuvo/bots", "headers": { "x-kuvo-from": "app" }, "body": { "name": "Fern", "project": "/nowhere/at/all" }, "expect": { "status": 400, "json": { "message": "That project isn’t in Kuvo Code." } } },

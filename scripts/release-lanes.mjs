@@ -12,6 +12,7 @@
 //   node scripts/release-lanes.mjs copies <version>                  "<copy> <of>" a line: staged under both names
 //   node scripts/release-lanes.mjs entries <plan.json> own|channel   "<name> <staged|scheduled|gateway> <source>" a line
 //   node scripts/release-lanes.mjs pins <appcast.xml> <boxes.json>   0.8.0's pins, as release-gateway.json has them
+//   node scripts/release-lanes.mjs notes <version>                   the text of its release on GitHub: what's new, then how to get it
 //   node scripts/release-lanes.mjs plan <version> <files.txt>        what goes where, as JSON (scripts/release.sh)
 //   node scripts/release-lanes.mjs pinned <file> <name>              the file is 0.8.0's pinned one, or it ends with 1
 //   node scripts/release-lanes.mjs whole <plan.json> own|channel <folder>
@@ -22,6 +23,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { faults, section } from "./release-notes.mjs";
 import { newerVersion } from "./release-version.mjs";
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
@@ -182,8 +184,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
     if (what === "lane" && rest.length === 1) console.log(lane(rest[0]));
     else if (what === "notes" && rest.length === 1 && valid(rest[0])) {
       const version = rest[0];
+      const missing = faults(version);
+      if (missing.length) throw new Error(missing.join("\n"));
       const url = `https://github.com/serhatandic/kuvo/releases/download/v${version}/install.sh`;
-      console.log(`Kuvo ${version}${isStable(version) ? "" : ", a beta"}.\n\nMac users can download KuvoCode.dmg. Windows users can choose KuvoSetup-x64.exe or KuvoSetup-arm64.exe.\n\nTo install on Linux, run \`curl -fsSL ${url} | sh\`.`);
+      console.log(`Kuvo ${version}${isStable(version) ? "" : ", a beta"}.\n\n${section(version)}\n\n### Download\n\nMac users can download KuvoCode.dmg. Windows users can choose KuvoSetup-x64.exe or KuvoSetup-arm64.exe.\n\nTo install on Linux, run \`curl -fsSL ${url} | sh\`.`);
     }
     else if (what === "staged" && rest.length === 2 && ["appcast", "boxes"].includes(rest[1])) console.log(staged(rest[0])[rest[1]]);
     else if (what === "copies" && rest.length === 1) for (const [copy, of] of stagedCopies(rest[0])) console.log(`${copy} ${of}`);

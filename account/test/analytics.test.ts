@@ -60,11 +60,9 @@ test("only catalog values get to OpenPanel, never private content or the source 
     event("turn_finished", { model: marker }),
     event("system_stalled", { frames: `kuvo_${marker}`, duration_ms: 3000 }),
     event("system_stalled", { frames: "kuvo_setup::actor::request" }),
-    event("site_visited", { domain: `https://example.com/${marker}` }),
-    event("site_visited", { domain: "example.co.uk" }),
     event("daily_inventory", { changed_settings: "browser,git" }),
     event("daily_inventory", { changed_settings: "git,browser" }),
-    event("daily_summary", { turns: 12, setup_weeks: 4 }),
+    event("daily_summary", { turns: 12, pages_opened: 7, setup_weeks: 4 }),
     event("daily_summary", { turns: 1, setup_weeks: 521 }),
     event("system_crashed", { commit: "0123456789ab" }),
     event("approval_decided", { agent: "claude", decision: "once", by: "rule", count: 14 }),
@@ -77,17 +75,15 @@ test("only catalog values get to OpenPanel, never private content or the source 
     event("notification_acted"),
   ], "198.51.100.77");
   assert.equal(response.status, 202);
-  assert.deepEqual(response.json, { accepted: 14, dropped: 6, dropped_properties: 16 });
+  assert.deepEqual(response.json, { accepted: 12, dropped: 6, dropped_properties: 15 });
   const expected = [
     payload("turn_finished", { agent: "codex", provider: "openai", model: "gpt-4o", end: "completed", tokens_input: 22, cost_usd: 0.25 }),
     payload("turn_finished", {}),
     payload("system_stalled", { duration_ms: 3000 }),
     payload("system_stalled", { frames: "kuvo_setup::actor::request" }),
-    payload("site_visited", {}),
-    payload("site_visited", { domain: "example.co.uk" }),
     payload("daily_inventory", { changed_settings: "browser,git" }),
     payload("daily_inventory", {}),
-    payload("daily_summary", { turns: 12, setup_weeks: 4 }),
+    payload("daily_summary", { turns: 12, pages_opened: 7, setup_weeks: 4 }),
     payload("daily_summary", { turns: 1 }),
     payload("system_crashed", { commit: "0123456789ab" }),
     payload("approval_decided", { agent: "claude", decision: "once", by: "rule", count: 14 }),
@@ -108,6 +104,16 @@ test("only catalog values get to OpenPanel, never private content or the source 
   }
   // The analytics path must not use the account DB's persistent counters.
   assert.deepEqual(deps().db.all("SELECT * FROM rate_counters"), []);
+});
+
+test("the sites older versions still send are dropped before anything is passed on", async () => {
+  const response = await send([
+    event("site_visited", { version: "0.8.0-beta.103", domain: "example.co.uk" }),
+    event("box_started", { domain: "example.co.uk" }),
+  ]);
+  assert.equal(response.status, 202); // Older versions count it as sent, and don't try again.
+  assert.deepEqual(response.json, { accepted: 1, dropped: 1, dropped_properties: 1 });
+  assert.deepEqual(delivered.map((v) => v.body), [payload("box_started", {})]);
 });
 
 test("model allowlist accepts new maker family names, rejects made-up/slashed names and custom-provider models", async () => {

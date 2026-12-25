@@ -1835,7 +1835,8 @@ test("opening a legacy picture keeps its bytes under attachments, and the next t
   const raw=Buffer.from("A screenshot with bytes. ".repeat(16384)),data=raw.toString("base64");
   const row={type:"user",id:"msg_legacyPicture",text:"Review this \\🌙",time:{created:1},files:[{mime:"image/png",name:"screen.png",source:{type:"uri",uri:"data:image/png;base64,"+data}}]};
   try{
-    claude.seed(id,{model:"opus"});write(old,JSON.stringify([row,{...row,id:"msg_againPicture"},{type:"idle",id:"msg_legacyPictureIdle",time:{created:2},outcome:"succeeded"}]));
+    const portable=JSON.stringify([row,{...row,id:"msg_againPicture"},{type:"idle",id:"msg_legacyPictureIdle",time:{created:2},outcome:"succeeded"}]);
+    claude.seed(id,{model:"opus"});write(old,portable);
     claude.script("Another screenshot",[
       ...streams("$UUID",[{type:"tool_use",id:"picture_call",name:"Read",input:{file_path:"screen.png"}}]),
       {type:"user",message:{content:[{type:"tool_result",tool_use_id:"picture_call",content:[{type:"image",source:{type:"base64",media_type:"image/png",data}}]}]},parent_tool_use_id:null},
@@ -1850,8 +1851,7 @@ test("opening a legacy picture keeps its bytes under attachments, and the next t
     assert.equal(opened[1].files[0].source.uri,uri);
     const pictures=path.join(claude.home,"attachments",id,"transcript-pictures");
     assert.equal(fs.readdirSync(pictures).length,1);
-    const portable=fs.readFileSync(old,"utf8");
-    assert.doesNotMatch(portable,/data:image\//);assert.match(portable,/screen.png/);
+    assert.equal(fs.readFileSync(old,"utf8"),portable,"the array stays as it was until it's checked");
     const db=new DatabaseSync(dbFile);
     try{db.exec("CREATE TRIGGER old_message_is_immutable BEFORE UPDATE ON message WHEN old.id IN ('msg_legacyPicture','msg_againPicture') BEGIN SELECT RAISE(ABORT,'old message rewritten'); END;");}finally{db.close();}
     await claude.prompt(id,"Another screenshot");

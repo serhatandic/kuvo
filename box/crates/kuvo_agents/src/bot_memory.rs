@@ -90,6 +90,11 @@ pub(crate) fn bot_folder(home: &Path, session: &str, header: &Map<String, Value>
     (named.trim() == session && plain_folder(&folder)).then_some(folder)
 }
 
+/// The folder of its own skills, for a bot's conversation.
+pub(crate) fn skills_folder(home: &Path, session: &str, header: &Map<String, Value>) -> Option<PathBuf> {
+    Some(bot_folder(home, session, header)?.join(kuvo_store::skills::BOT_SKILLS))
+}
+
 /// Which computer and home a conversation is given its memory on.
 pub(crate) fn place(home: &Path) -> String {
     let machine = kuvo_store::files::text_of(&home.join("machine-id")).unwrap_or_default();

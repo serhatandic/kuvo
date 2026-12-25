@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 use sha2::Sha256;
 use tokio::{sync::oneshot, task::JoinSet, time::Instant};
 
-use super::{Command, Owner, Response, SetupHandle, Unlink};
+use super::{changes, Command, Owner, Response, SetupHandle, Unlink};
 use crate::{
     Error,
     edits::Submitter,
@@ -25,7 +25,6 @@ use crate::{
     model::{Position, Role, safe_token},
     random,
     seed::source::{Consent, Inventory, Prepared, Selection},
-    ssh::Action,
     storage::Files,
 };
 
@@ -33,6 +32,7 @@ const AREA: &str = "addComputer";
 const CHANGED: &str = "The setup changed. Refresh it and try again.";
 const NO_MAIN: &str = "This computer can't reach your main computer.";
 const UNPAIRED: &str = "Pair this device before adding a computer.";
+pub(crate) const OVER_SSH: &str = "Computers are no longer added over SSH. Use the code in Add a Computer.";
 const RETRY: Duration = Duration::from_secs(5);
 /// How old and how far ahead a paired device's forwarded operation may be when it's decided.
 const ACT_MEMORY: u64 = 600_000;
@@ -49,7 +49,8 @@ pub(crate) enum ComputerRequest {
         /// adds it to the invitation it made.
         approved: Option<String>,
     },
-    Ssh(Action),
+    /// Whether the main computer can add another.
+    AddPage,
     Unlink {
         key: String,
         request: Unlink,
@@ -60,13 +61,13 @@ pub(crate) enum ComputerRequest {
         name: String,
     },
     /// The analytics switch, or that the first-launch note was shown, for all the setup's computers.
-    Analytics { enabled: Option<bool>, noted: bool },
+    /// `seen`: which change of the setup's value this computer had when it was made.
+    Analytics { enabled: Option<bool>, noted: bool, seen: u64 },
     /// Your instructions for every session, for all the setup's computers.
     Instructions { text: String },
     Subagents { before: Value, after: Value },
     ImportSubagents { agents: Map<String, Value> },
     QueueUse { enabled: bool },
-    WhatsNewSeen { version: String },
 }
 
 impl ComputerRequest {
@@ -74,17 +75,13 @@ impl ComputerRequest {
         Duration::from_secs(match self {
             Self::Checklist => 20,
             Self::Offer { .. } => 45,
-            Self::Ssh(Action::Page) => 20,
-            Self::Ssh(_) | Self::Unlink { .. } | Self::Rename { .. } => 45,
-            Self::Analytics { .. } | Self::Instructions { .. } | Self::Subagents { .. } | Self::ImportSubagents { .. } | Self::QueueUse { .. } | Self::WhatsNewSeen { .. } => 20,
+            Self::AddPage => 20,
+            Self::Unlink { .. } | Self::Rename { .. } => 45,
+            Self::Analytics { .. } | Self::Instructions { .. } | Self::Subagents { .. } | Self::ImportSubagents { .. } | Self::QueueUse { .. } => 20,
         })
     }
 
     fn outgoing(&self, at: u64, id: String, position: &Position, by: Submitter) -> Outgoing {
-        if let Self::WhatsNewSeen { version } = self {
-            let (area, method, item) = ("whatsNewSeen".into(), "PUT".into(), "release".into());
-            return Outgoing { act: Act { id, at, area, method, item, body: json!({"version": version}) }, grant: None };
-        }
         if let Self::QueueUse { enabled } = self {
             let (area, method, item) = ("queueUse".into(), "PUT".into(), "switch".into());
             return Outgoing { act: Act { id, at, area, method, item, body: json!({"enabled": enabled}) }, grant: None };
@@ -101,8 +98,8 @@ impl ComputerRequest {
             let (area, method, item) = ("instructions".into(), "PUT".into(), "text".into());
             return Outgoing { act: Act { id, at, area, method, item, body: json!({"text": text}) }, grant: None };
         }
-        if let Self::Analytics { enabled, noted } = self {
-            let mut body = json!({"noted": noted});
+        if let Self::Analytics { enabled, noted, seen } = self {
+            let mut body = json!({"noted": noted, "seen": seen});
             if let Some(enabled) = enabled {
                 body["enabled"] = json!(enabled);
             }
@@ -144,8 +141,8 @@ impl ComputerRequest {
                 }
                 ("POST", "code".into(), Some(input))
             }
-            Self::Ssh(action) => action.wire(),
-            Self::Unlink { .. } | Self::Rename { .. } | Self::Analytics { .. } | Self::Instructions { .. } | Self::Subagents { .. } | Self::ImportSubagents { .. } | Self::QueueUse { .. } | Self::WhatsNewSeen { .. } => unreachable!(),
+            Self::AddPage => ("GET", "add".into(), None),
+            Self::Unlink { .. } | Self::Rename { .. } | Self::Analytics { .. } | Self::Instructions { .. } | Self::Subagents { .. } | Self::ImportSubagents { .. } | Self::QueueUse { .. } => unreachable!(),
         };
         let actor = match by {
             Submitter::Computer => None,
@@ -171,10 +168,9 @@ impl ComputerRequest {
 
     fn mutates(&self) -> bool {
         match self {
-            Self::Checklist => false,
+            Self::Checklist | Self::AddPage => false,
             Self::Offer { .. } | Self::Unlink { .. } | Self::Rename { .. } => true,
-            Self::Analytics { .. } | Self::Instructions { .. } | Self::Subagents { .. } | Self::ImportSubagents { .. } | Self::QueueUse { .. } | Self::WhatsNewSeen { .. } => false,
-            Self::Ssh(action) => action.changes(),
+            Self::Analytics { .. } | Self::Instructions { .. } | Self::Subagents { .. } | Self::ImportSubagents { .. } | Self::QueueUse { .. } => false,
         }
     }
 }
@@ -214,8 +210,8 @@ impl Act {
                     },
                 })
             }
-            _ => Action::read(&self.method, &self.item, scope.input.clone())
-                .map(ComputerRequest::Ssh),
+            ("GET", "add") => Some(ComputerRequest::AddPage),
+            _ => None,
         }
     }
 }
@@ -322,7 +318,6 @@ pub(super) struct Forwarding {
     pub(super) jobs: JoinSet<Finished>,
     active: HashSet<(String, String)>,
     pending: HashMap<String, Pending>,
-    completed: HashMap<(String, String), Cached>,
 }
 
 impl Forwarding {
@@ -334,18 +329,11 @@ impl Forwarding {
     }
 }
 
-struct Cached {
-    digest: String,
-    expires: Instant,
-    answer: Response,
-}
-
 enum Where {
     Local(Reply),
     Peer {
         from: String,
         request: String,
-        cache: Option<String>,
     },
 }
 
@@ -358,7 +346,6 @@ pub(super) struct Finished {
 
 enum PreparedRequest {
     Checklist(Value),
-    Ssh(Response),
     Offer {
         invite: String,
         seed: Option<Prepared>,
@@ -436,6 +423,12 @@ impl Owner {
         by: Submitter,
         reply: Reply,
     ) -> Result<(), Error> {
+        if matches!(request, ComputerRequest::AddPage)
+            && !self.link.setup().is_ok_and(|setup| setup.role == Role::Member)
+        {
+            let _ = reply.send(Ok(self.add_page()));
+            return Ok(());
+        }
         let Ok(setup) = self.link.setup() else {
             let _ = reply.send(Ok(refused(409, CHANGED)));
             return Ok(());
@@ -505,15 +498,6 @@ impl Owner {
                 ComputerRequest::Offer { approved: Some(_), .. } => Some((
                     "approveMainAway", "the computer wasn't added".to_owned(),
                 )),
-                ComputerRequest::Ssh(Action::Start(_)) => Some((
-                    "addMainAway", "the computer wasn't added".to_owned(),
-                )),
-                ComputerRequest::Ssh(Action::Answer { .. }) => Some((
-                    "answerMainAway", "your answer wasn't sent".to_owned(),
-                )),
-                ComputerRequest::Ssh(Action::Cancel(_)) => Some((
-                    "cancelMainAway", "the request to add a computer wasn't canceled".to_owned(),
-                )),
                 _ => None,
             };
             if let Some((kind, outcome)) = change {
@@ -528,7 +512,14 @@ impl Owner {
         let sent = Instant::now();
         let deadline = sent + request.allowed_for();
         let id = format!("wqa_{}", encode(&random::<16>()?));
-        let outgoing = request.outgoing(lease::wall(), id.clone(), &position, by);
+        // COMPAT(2027-03-11): An older main computer takes a repeated "on" again, after a newer
+        // "off" too, so it's sent there once.
+        // Goes when all supported peers take each change once.
+        let once = matches!(request, ComputerRequest::Analytics { enabled: Some(true), .. })
+            && !self.knows_feature(&target.key, changes::FEATURE);
+        let at = self.changes.number(lease::wall());
+        let outgoing = request.outgoing(at, id.clone(), &position, by);
+        self.replace_pending(&outgoing.act);
         let spool = if request.mutates() {
             let path = format!("run/work-queue/forward/{id}.json");
             if self
@@ -551,7 +542,7 @@ impl Owner {
                 position,
                 outgoing,
                 deadline,
-                next: sent + RETRY,
+                next: if once { deadline } else { sent + RETRY },
                 reply,
                 spool,
             },
@@ -567,23 +558,11 @@ impl Owner {
         destination: Where,
     ) {
         let files = self.files.clone();
-        let ssh = self
-            .ssh
-            .borrow()
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade);
         self.forwarding.jobs.spawn(async move {
             let result = match request {
                 ComputerRequest::Checklist => {
                     PreparedRequest::Checklist(Inventory::read(&files).await.checklist())
                 }
-                ComputerRequest::Ssh(action) => match ssh {
-                    Some(ssh) => PreparedRequest::Ssh(ssh.execute(action, by.clone()).await),
-                    None => PreparedRequest::Failed(refused(
-                        503,
-                        "Kuvo’s local server hasn’t started yet. Try again in a moment.",
-                    )),
-                },
                 ComputerRequest::Offer { invite, selection, approved } if selection.empty() => {
                     PreparedRequest::Offer { invite, seed: None, approval: approved.map(Approval::Key) }
                 }
@@ -601,15 +580,15 @@ impl Owner {
                         Err((status, message)) => PreparedRequest::Failed(refused(status, message)),
                     }
                 }
-                ComputerRequest::Unlink { .. }
+                ComputerRequest::AddPage
+                | ComputerRequest::Unlink { .. }
                 | ComputerRequest::Rename { .. }
                 | ComputerRequest::Analytics { .. }
                 | ComputerRequest::Instructions { .. }
                 | ComputerRequest::Subagents { .. }
                 | ComputerRequest::ImportSubagents { .. }
-                | ComputerRequest::QueueUse { .. }
-                | ComputerRequest::WhatsNewSeen { .. } => {
-                    unreachable!("the setup owner commits computer changes")
+                | ComputerRequest::QueueUse { .. } => {
+                    unreachable!("the setup owner answers these itself")
                 }
             };
             Finished {
@@ -645,6 +624,11 @@ impl Owner {
             return Ok(());
         };
         let Some(request) = act.addition(&scope) else {
+            // COMPAT(2027-03-11): An older member still passes on an add over SSH, an answer to
+            // one and a stop. Goes when no supported release sends them.
+            if act.method == "DELETE" || act.method == "POST" && act.item != "code" {
+                self.add_answer(from, &act.id, refused(404, OVER_SSH)).await;
+            }
             return Ok(());
         };
         let now = lease::wall();
@@ -676,29 +660,10 @@ impl Owner {
             self.add_answer(from, &act.id, answer).await;
             return Ok(());
         }
-        let cache = if matches!(&request, ComputerRequest::Ssh(action) if action.changes()) {
-            let wire = serde_json::to_string(&act).expect("forwarded SSH request serializes");
-            let digest = installer::hash(&wire);
-            if let Some(old) = self
-                .forwarding
-                .completed
-                .get(&(from.into(), act.id.clone()))
-            {
-                let answer = if old.digest == digest {
-                    old.answer.clone()
-                } else {
-                    refused(
-                        409,
-                        "That operation id is already bound to another change or owner.",
-                    )
-                };
-                self.add_answer(from, &act.id, answer).await;
-                return Ok(());
-            }
-            Some(digest)
-        } else {
-            None
-        };
+        if matches!(request, ComputerRequest::AddPage) {
+            self.add_answer(from, &act.id, self.add_page()).await;
+            return Ok(());
+        }
         if self.forwarding.active.insert((from.into(), act.id.clone())) {
             self.prepare_add(
                 request,
@@ -707,7 +672,6 @@ impl Owner {
                 Where::Peer {
                     from: from.into(),
                     request: act.id,
-                    cache,
                 },
             );
         }
@@ -730,7 +694,8 @@ impl Owner {
         let change = |act: &Act| {
             act.area == "computers" && matches!(act.method.as_str(), "DELETE" | "PATCH") && act.valid_id()
         };
-        let own_change = |act: &Act| change(act) || (matches!(act.area.as_str(), "analytics" | "instructions" | "queueUse" | "subagents" | "whatsNewSeen") && act.method == "PUT" && act.valid_id());
+        let own_change = |act: &Act| change(act) || (matches!(act.area.as_str(), "analytics" | "instructions" | "queueUse" | "subagents") && act.method == "PUT" && act.valid_id());
+        let mut last = None;
         let (id, answer) = match (unscoped, scoped) {
             (Some(value), None) => {
                 let Some(act) = parse_change_act(value).filter(|act| {
@@ -739,12 +704,8 @@ impl Owner {
                     return Ok(());
                 };
                 let id = act.id.clone();
-                let answer = if act.area == "subagents" && act.item == "import" {
-                    match act.body["agents"].as_object() {
-                        Some(agents) => self.keep_subagent_import(from, agents.clone()).await.unwrap_or_else(|error| refused(503, &error.to_string())),
-                        None => refused(400, "Send the subagents to import."),
-                    }
-                } else { self.forwarded_change(act, Submitter::Computer).await };
+                let answer;
+                (answer, last) = self.take_change(from, act).await;
                 (id, answer)
             }
             (None, Some(value)) => {
@@ -759,8 +720,109 @@ impl Owner {
             }
             _ => return Ok(()),
         };
-        self.send(&peer, json!({"acted": {"id": id, "status": answer.status, "value": answer.value}, "at": lease::wall()})).await;
+        let mut acted = json!({"id": id, "status": answer.status, "value": answer.value});
+        if let Some(last) = last {
+            acted["last"] = json!(last);
+        }
+        self.send(&peer, json!({"acted": acted, "at": lease::wall()})).await;
         Ok(())
+    }
+
+    /// The one change on its way from here, as it goes.
+    #[cfg(test)]
+    pub(super) fn pending_act(&self) -> Option<Value> {
+        self.forwarding.pending.values().next().map(|pending| json!(pending.outgoing.act))
+    }
+
+    /// What this main computer answers `act` from another one with.
+    #[cfg(test)]
+    pub(super) async fn answer_to(&mut self, from: &str, act: &Value) -> Value {
+        let act = parse_change_act(act).unwrap();
+        let id = act.id.clone();
+        let (answer, last) = self.take_change(from, act).await;
+        json!({"id": id, "status": answer.status, "value": answer.value, "last": last})
+    }
+
+    /// A computer's own change, taken once: the answer, and the last number taken from it for the
+    /// same thing where this one is no newer.
+    async fn take_change(&mut self, from: &str, act: Act) -> (Response, Option<u64>) {
+        if let Some(answer) = self.changes.answered(from, &act.id) {
+            return (answer, None);
+        }
+        let id = act.id.clone();
+        if act.area == "analytics" {
+            let (answer, last) = self.take_analytics(from, act.at, &act.body).await;
+            if answer.status != 503 && last.is_none() {
+                self.changes.remember(from, &id, &answer);
+            }
+            return (answer, last);
+        }
+        if act.area == "subagents" && act.item == "import" {
+            let answer = match act.body["agents"].as_object() {
+                Some(agents) => self.keep_subagent_import(from, agents.clone()).await.unwrap_or_else(|error| refused(503, &error.to_string())),
+                None => refused(400, "Send the subagents to import."),
+            };
+            return (answer, None);
+        }
+        if let Some(place) = changes::place(&act.area, &act.method, &act.item) {
+            let last = changes::last(&self.link, from, &place);
+            if act.at <= last {
+                return match self.already(&act).await {
+                    Some(answer) => (answer, None),
+                    None => (refused(409, "It changed since you read it."), Some(last)),
+                };
+            }
+            self.changes.taking = Some(changes::Taking { computer: from.to_owned(), place, at: act.at });
+        }
+        let mut answer = self.forwarded_change(act, Submitter::Computer).await;
+        // (Written with the value; by itself where the value was that already.)
+        if answer.status == 200 && self.changes.taking.is_some()
+            && let Err(error) = self.commit(self.link.clone()).await
+        {
+            answer = refused(503, &error.to_string());
+        }
+        self.changes.taking = None;
+        if answer.status != 503 {
+            self.changes.remember(from, &id, &answer);
+        }
+        (answer, None)
+    }
+
+    /// The answer to a change taken before, or that another has made since: what it asks is so.
+    async fn already(&mut self, act: &Act) -> Option<Response> {
+        let sequence = |of: Option<(String, u64)>| of.map(|(setup, sequence)| Response::ok(json!({"setup": setup, "sequence": sequence})));
+        match act.area.as_str() {
+            "instructions" => super::instructions::is_kept(&self.link, act.body["text"].as_str()?).then(|| Response::ok(json!({}))),
+            "queueUse" => (self.link.value(crate::SharedKind::SetupQueueUse)?["enabled"] == act.body["enabled"])
+                .then(|| sequence(super::queue_use::revision(&self.link))).flatten(),
+            "subagents" => (self.link.value(crate::SharedKind::SetupSubagents)?["agents"] == act.body["after"])
+                .then(|| sequence(super::subagents::revision(&self.link))).flatten(),
+            "computers" => {
+                let name = act.body["name"].as_str()?;
+                if self.link.value(crate::SharedKind::SetupNames)?[&act.item] != name {
+                    return None;
+                }
+                Some(self.rename_computer(act.item.clone(), name.to_owned(), Submitter::Computer).await
+                    .unwrap_or_else(|error| refused(503, &error.to_string())))
+            }
+            _ => None,
+        }
+    }
+
+    /// A newer choice for the same thing takes the place of one still on its way, which is never
+    /// sent again.
+    fn replace_pending(&mut self, act: &Act) {
+        let place = |act: &Act| if act.area == "analytics" && act.body.get("enabled").is_some() { Some("analytics".to_owned()) } else { changes::place(&act.area, &act.method, &act.item) };
+        let Some(changed) = place(act) else { return };
+        let older: Vec<_> = self.forwarding.pending.iter()
+            .filter(|(_, pending)| pending.outgoing.grant.is_none() && place(&pending.outgoing.act).as_ref() == Some(&changed))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in older {
+            if let Some(pending) = self.forwarding.pending.remove(&id) {
+                pending.finish(&self.files, refused(409, "A newer change took its place."));
+            }
+        }
     }
 
     fn scoped_change(&self, value: &Value) -> Option<ScopedAct> {
@@ -845,12 +907,7 @@ impl Owner {
     }
 
     async fn forwarded_change(&mut self, act: Act, by: Submitter) -> Response {
-        let done = if act.area == "whatsNewSeen" {
-            let Some(version) = act.body["version"].as_str() else {
-                return refused(400, "Say which version What's New was shown for.");
-            };
-            self.keep_whats_new_seen(version.to_owned()).await
-        } else if act.area == "queueUse" {
+        let done = if act.area == "queueUse" {
             let Some(enabled) = act.body["enabled"].as_bool() else {
                 return refused(400, "Say whether to use the Work Queue.");
             };
@@ -862,24 +919,6 @@ impl Owner {
                 return refused(400, "Send the instructions' text.");
             };
             self.keep_instructions(text.to_owned()).await
-        } else if act.area == "analytics" {
-            let enabled = act.body["enabled"].as_bool();
-            let noted = act.body["noted"] == true;
-            if enabled.is_none() && !noted {
-                return refused(400, "Say whether analytics are on, or that the note was shown.");
-            }
-            let local = super::analytics::SetupAnalytics {
-                enabled: enabled.unwrap_or(true),
-                noted,
-                revision: 0,
-                setup_id: random::<16>()
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect(),
-                setup_since: Some(kuvo_telemetry::store::today_utc()),
-            };
-            self.keep_analytics(enabled, noted, local).await
         } else if act.method == "PATCH" {
             let name = act.body["name"].as_str().unwrap_or_default().to_owned();
             self.rename_computer(act.item, name, by).await
@@ -892,7 +931,7 @@ impl Owner {
         done.unwrap_or_else(|error| refused(503, &error.to_string()))
     }
 
-    pub(super) fn receive_computer_answer(&mut self, from: &str, value: &Value) {
+    pub(super) async fn receive_computer_answer(&mut self, from: &str, value: &Value) {
         let Some(id) = value["id"].as_str() else {
             return;
         };
@@ -904,7 +943,20 @@ impl Owner {
                         && pending.position == setup.position
                 })
         });
-        if matches && let Some(pending) = self.forwarding.pending.remove(id) {
+        if matches && let Some(mut pending) = self.forwarding.pending.remove(id) {
+            // (Not a later change of this computer's: its numbers began again, so this one is
+            // the newer. It goes once more, numbered after them.)
+            if value["last"].as_u64().is_some_and(|last| self.changes.go_on_from(last, lease::wall()))
+                && let Ok(bytes) = random::<16>()
+                && let Some(peer) = self.host(from)
+            {
+                let id = format!("wqa_{}", encode(&bytes));
+                pending.outgoing.act.at = self.changes.number(lease::wall());
+                pending.outgoing.act.id.clone_from(&id);
+                self.send(&peer, pending.outgoing.envelope(from, &self.link)).await;
+                self.forwarding.pending.insert(id, pending);
+                return;
+            }
             let status = value["status"]
                 .as_u64()
                 .and_then(|status| u16::try_from(status).ok());
@@ -941,7 +993,6 @@ impl Owner {
         } else {
             match result {
                 PreparedRequest::Checklist(value) => Ok(Response::ok(value)),
-                PreparedRequest::Ssh(answer) => Ok(answer),
                 PreparedRequest::Offer { invite, seed, approval } => {
                     let consent = seed.map_or(Consent::None, Consent::Selected);
                     self.issue_installer_offer(invite, consent, approval, by).await
@@ -953,27 +1004,11 @@ impl Owner {
             Where::Local(reply) => {
                 let _ = reply.send(response);
             }
-            Where::Peer {
-                from,
-                request,
-                cache,
-            } => {
+            Where::Peer { from, request } => {
                 self.forwarding
                     .active
                     .remove(&(from.clone(), request.clone()));
                 let response = response.unwrap_or_else(|error| refused(503, &error.to_string()));
-                if let Some(digest) = cache
-                    && self.forwarding.completed.len() < 64
-                {
-                    self.forwarding.completed.insert(
-                        (from.clone(), request.clone()),
-                        Cached {
-                            digest,
-                            expires: Instant::now() + Duration::from_secs(50),
-                            answer: response.clone(),
-                        },
-                    );
-                }
                 self.add_answer(&from, &request, response).await;
             }
         }
@@ -987,9 +1022,6 @@ impl Owner {
 
     pub(super) async fn retry_computer_requests(&mut self) {
         let now = Instant::now();
-        self.forwarding
-            .completed
-            .retain(|_, entry| entry.expires > now);
         let due: Vec<_> = self
             .forwarding
             .pending

@@ -120,7 +120,11 @@ test("Startup and opening Marketplace fetch privately, keeping the latest usable
   next.apps = [
     { ...next.apps[0], id: "future", auth: "passkey" },
     { ...next.apps[0], id: "garden", title: "Garden", url: "https://garden.invalid/mcp" },
+    // One entry with a mistake, or listed twice, is left out by itself.
+    { auth: "token" },
+    { ...next.apps[0], id: "garden", title: "Garden again", url: "https://garden.invalid/mcp" },
   ];
+  next.skills.push({ ...next.skills[0], id: "no-files", files: [] });
   held.writeHead(200, { ETag: '"next"' }).end(JSON.stringify(next));
   const fresh = await until(async () => {
     const page = await browse();
@@ -138,10 +142,8 @@ test("Startup and opening Marketplace fetch privately, keeping the latest usable
   for (const [status, body] of [
     [404, "missing"], [200, ""], [200, "{"], [200, { ...next, revision: newer, format: 2 }],
     [200, { ...next, revision: newer, skills: null }],
-    [200, { ...next, revision: newer, apps: [{ auth: "token" }] }],
-    [200, { ...next, revision: newer, skills: [{ ...next.skills[0], files: [] }] }],
+    [200, { format: 1, revision: newer, apps: [{ auth: "token" }], agents: [], skills: [{ ...next.skills[0], files: [] }] }],
     [200, { format: 1, revision: newer, apps: [next.apps[0]], agents: [], skills: [] }],
-    [200, { ...next, revision: newer, apps: [next.apps[1], next.apps[1]] }],
     [200, { format: 1, revision: newer, apps: [], skills: [], agents: [] }],
     [200, fixtureCatalog(0, [])], [200, fixtureCatalog(fixtureRevision, [])], [200, fixtureCatalog(next.revision, [])],
   ]) {

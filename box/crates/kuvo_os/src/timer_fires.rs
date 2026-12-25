@@ -75,6 +75,7 @@ timers! {
     WorktreesMakeRoom => "worktrees.make-room",
     WorktreesSweepRest => "worktrees.sweep-rest",
     ShortReceiptsRest => "receipts.shorten-rest",
+    TranscriptArraysRest => "transcripts.arrays-rest",
     SignInFilesLookAgain => "sign-ins.look-again",
     PeerCopyHeartbeat => "peers.copy-heartbeat",
     PeerMoveExpiry => "peers.move-expiry",

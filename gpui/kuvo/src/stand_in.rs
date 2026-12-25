@@ -184,7 +184,7 @@ struct State {
     /// that stands itself (no `computers.update.here`): the app brings it up with its installer.
     before_update_here: bool,
     /// The release its Help's What's New is for, where a test or shot names one (else 0.8.0).
-    news_version: Option<String>,
+    news: Option<Value>,
     feedback_draft: Option<Value>,
     feedback_offline: bool,
     feedback_unread: bool,
@@ -1166,59 +1166,6 @@ impl StandIn {
         }
     }
 
-    /// A try at adding `destination`, as far as `stage` (`asking`: its host key's question;
-    /// `recovery`: clearing an earlier attempt; `copying`: the engine going over; `done`).
-    pub fn adding_at(&self, destination: &str, stage: &str) {
-        let tried = {
-            let mut state = self.state();
-            let now = state.made.unwrap_or_else(now_ms);
-            let begun = areas::adding(&mut state.areas, "POST", "kuvo/computers/add", &serde_json::json!({ "destination": destination }), now);
-            let id = begun.and_then(|((_, value), _)| value["try"]["id"].as_str().map(str::to_owned));
-            if stage == "recovery"
-                && let Some(id) = id.as_deref()
-                && let Some(tried) = state.areas.tries.iter_mut().find(|tried| tried["id"].as_str() == Some(id))
-            {
-                tried["question"] = json!({
-                    "id": "recoverAccount", "at": tried["question"]["at"], "title": format!("Continue adding {destination}?"),
-                    "message": format!("An earlier attempt to add {destination} didn't finish, and it's no longer running. Kuvo can clear it and start again."),
-                    "facts": [],
-                    "answers": [{ "id": "cancel", "label": "Cancel", "kind": "plain" }, { "id": "recover", "label": "Clear and Continue", "kind": "primary" }]
-                });
-            }
-            id
-        };
-        if let (Some(id), "copying" | "done") = (tried, stage) {
-            let now = {
-                let state = self.state();
-                state.made.unwrap_or_else(now_ms)
-            };
-            areas::adding(&mut self.state().areas, "POST", &format!("kuvo/computers/add/{id}/answer"), &serde_json::json!({ "answer": "trust" }), now);
-            if stage == "done" {
-                self.adding_goes_on();
-            }
-        }
-    }
-
-    /// Its tries at adding a computer that are under way come to their end.
-    pub fn adding_goes_on(&self) {
-        let mut state = self.state();
-        if areas::adding_goes_on(&mut state.areas)
-            && let Some((_, now)) = state.area("GET", "kuvo/computers")
-        {
-            let line = now.to_string();
-            state.computers.retain(|_, sender| sender.send(line.clone()).is_ok());
-        }
-    }
-
-    /// It brings the Kuvo of the computer `key` up to date (`computers.update`): how that stands
-    /// (`waiting`, `updating`, `failed`), whether it has waited long, and how many sessions are
-    /// at work there.
-    pub fn bring_up_to_date(&self, key: &str, state: &'static str, long: bool, working: usize) {
-        let mut state_now = self.state();
-        state_now.areas.updates.retain(|updating| updating.key != key);
-        state_now.areas.updates.push(areas::Updating { key: key.to_owned(), state, long, working });
-    }
-
     /// The setup's update to its accepted release, as its list says it (`fleetUpdate`): the
     /// summary, and each computer's progress by key (one left out reports none, as a Kuvo older
     /// than that). It answers Update Now and Dismiss (`update.fleet`).
@@ -1336,9 +1283,11 @@ impl StandIn {
         }
     }
 
-    /// Its Help's What's New is for `version`, as a box that has just switched to it says.
-    pub fn news_for(&self, version: &str) {
-        self.state().news_version = Some(version.to_owned());
+    /// What's New as its box has it for this changelog, with `more` (`had`, `behind`, `due`).
+    pub fn whats_new(&self, changelog: &str, more: Value) {
+        let mut news = news_of(changelog);
+        news.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap_or_default());
+        self.state().news = Some(news);
     }
 
     /// Try Again for a computer is refused with `words`, as a box whose release moved on says.
@@ -1362,7 +1311,7 @@ impl StandIn {
     /// (`waiting`, `updating`, `failed`) with Update Now, asked first while `working` sessions are
     /// at work on it.
     pub fn own_update_waits(&self, state: &'static str, working: usize) {
-        self.state().areas.here_update = Some(areas::Updating { key: String::new(), state, long: false, working });
+        self.state().areas.here_update = Some(areas::Updating { state, working });
     }
 
     pub fn own_update_words(&self, title: String, detail: String) {
@@ -1371,30 +1320,6 @@ impl StandIn {
 
     pub fn finish_own_update(&self) {
         self.state().areas.here_update = None;
-    }
-
-    /// Its list offers to set the computer `key` up again over SSH (Set Up Again), as the box
-    /// that set it up does, without bringing it up to date itself.
-    pub fn sets_up_again(&self, key: &str) {
-        self.state().areas.set_up_again.push(key.to_owned());
-    }
-
-    /// Its try of `kind` (`setup`, `uninstall`, `update`) at `destination` failed, to be tried
-    /// again; `retry_key` names the computer it's about, as a box new enough says (none: older).
-    pub fn failed_try(&self, kind: &str, destination: &str, retry_key: Option<&str>) {
-        let mut state = self.state();
-        state.areas.tried += 1;
-        let title = match kind {
-            "uninstall" => format!("Couldn’t uninstall Kuvo Code from {destination}"),
-            "update" => format!("Couldn’t update Kuvo on {destination}"),
-            _ => format!("Couldn’t set up {destination} again"),
-        };
-        let mut tried = json!({ "id": format!("add_{}", state.areas.tried), "kind": kind, "destination": destination, "name": destination, "state": "failed",
-            "title": title, "steps": [], "failure": { "title": title, "message": format!("Couldn’t reach {destination}."), "again": true } });
-        if let Some(key) = retry_key {
-            tried["retryKey"] = json!(key);
-        }
-        state.areas.tries.insert(0, tried);
     }
 
     /// It lists the computer `key` at the SSH destination `id`.
@@ -1407,16 +1332,6 @@ impl StandIn {
     /// from here (its row's `update`, and `add`).
     pub fn needs_set_up_over_ssh(&self, key: &str) {
         self.state().areas.to_set_up.push(key.to_owned());
-    }
-
-    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
-    /// It says the older computer `key` needs an update it can't bring itself, in `why`'s words,
-    /// with nothing to press (a Linux box, or one a Mac's setup has as a member).
-    pub fn cant_bring_up(&self, key: &str, why: &str) {
-        let mut state = self.state();
-        state.areas.cant_bring_up.push((key.to_owned(), why.to_owned()));
-        // (It lists your computers then, as every box does.)
-        state.areas.lists_yours = true;
     }
 
     /// Sets the `system` string reported for computer `key` (or clears it when `None`).
@@ -2287,6 +2202,11 @@ impl StandIn {
     /// The anonymous usage note not shown yet: on, but nothing sent (`why: notShown`).
     pub fn analytics_unnoted(&self) {
         self.state().settings.analytics_unnoted = true;
+    }
+
+    /// The main computer hasn't said yet how the usage switch stands (`why: waiting`), or has.
+    pub fn analytics_waiting(&self, waiting: bool) {
+        self.state().settings.analytics_waiting = waiting;
     }
 
     /// The engine still reading its providers (`providersReading`), or done (`false`).
@@ -5472,23 +5392,23 @@ impl StandIn {
                 };
                 answer(200, json!({"state": result}))
             }
-            // What Help shows: the box's answer for a release whose changelog lists its highlights
-            // in groups, each a title and one sentence.
-            ("GET", ["kuvo", "help"]) | ("POST", ["kuvo", "help", "seen"]) => answer(200, json!({
-                "feedbackForm": true,
-                "version": "0.8.0",
-                "links": {
-                    "changelog": "https://github.com/serhatandic/kuvo/blob/main/CHANGELOG.md",
-                    "docs": "https://www.kuvo.run/code/docs/",
-                    "feedback": "https://github.com/serhatandic/kuvo/issues/new?template=feedback.yml&environment=Kuvo%200%2E8%2E0%20%C2%B7%20Mac%2C%20Linux",
-                },
-                "news": { "version": state.news_version.clone().unwrap_or_else(|| "0.8.0".to_owned()), "show": false, "highlights": [
-                    { "group": "Your computers", "title": "One window for all your computers", "body": "Sessions, bots and projects from every computer show together, each row naming its computer.", "icon": "computer" },
-                    { "group": "Your computers", "title": "Updates move together", "body": "Every computer gets ready, then all switch at once, and one that was off catches up by itself." },
-                    { "group": "Conversations", "title": "Messages while the agent works", "body": "What you send shows at once with a quiet line until the agent has it, and editing a waiting one never sends it twice.", "icon": "message" },
-                    { "group": "Work Queue", "title": "Items like an issue tracker's", "body": "Edit the title and description in place, with sub-items, links between items and an Activity timeline with comments." },
-                ] },
-            })),
+            ("GET", ["kuvo", "help"]) | ("POST", ["kuvo", "help", "seen"]) => {
+                let news = state.news.get_or_insert_with(|| news_of(include_str!("../../../CHANGELOG.md"))).clone();
+                // (Due until an app claims it, which is given it.)
+                if method == "POST" && let Some(news) = state.news.as_mut().and_then(Value::as_object_mut) {
+                    news.remove("due");
+                }
+                answer(200, json!({
+                    "feedbackForm": true,
+                    "version": news["version"],
+                    "links": {
+                        "changelog": "https://github.com/serhatandic/kuvo/blob/main/CHANGELOG.md",
+                        "docs": "https://www.kuvo.run/code/docs/",
+                        "feedback": "https://github.com/serhatandic/kuvo/issues/new?template=feedback.yml&environment=Kuvo%200%2E8%2E0%20%C2%B7%20Mac%2C%20Linux",
+                    },
+                    "news": news,
+                }))
+            }
             ("GET", ["kuvo", "group_chats"]) if state.search.chats_fail => answer(503, json!({ "message": "The group chats couldn’t be read." })),
             ("GET", ["kuvo", "group_chats"]) if state.search.chats_unreadable => answer(200, json!({ "chats": [] })),
             ("GET", ["kuvo", "group_chats"]) if let Some(chat) = &state.live_group_chat => {
@@ -5688,7 +5608,12 @@ impl StandIn {
                     return answer(200, state.queue_said(session));
                 }
                 // The owner's queue (while it answers), then what still waits here for it.
-                let mut items: Vec<Value> = state.peers.get(&computer).filter(|peer| !peer.state().down).map(|peer| peer.state().queue_said(session)["items"].as_array().cloned().unwrap_or_default()).unwrap_or_default();
+                let mut said = state.peers.get(&computer).filter(|peer| !peer.state().down).map(|peer| peer.state().queue_said(session)).unwrap_or_else(|| {
+                    let mut said = json!({ "paused": false, "held": [], "items": [] });
+                    waiting::bar(&mut said);
+                    said
+                });
+                let mut items = said["items"].as_array().cloned().unwrap_or_default();
                 // (One that hasn't left here while its computer is away says so, as a box does.)
                 let unsent = state.peers.get(&computer).map(|peer| peer.state()).filter(|peer| peer.down).map(|peer| format!("Not sent yet · waiting to reach {}", peer.name()));
                 items.extend(state.delivery_waiting.iter().filter(|(key, target, draft)| key == &computer && target.as_str() == *session && !items.iter().any(|item| item["id"] == draft["id"]))
@@ -5704,8 +5629,7 @@ impl StandIn {
                         item
                     }).collect::<Vec<_>>());
                 // (And the queue says it of them all, in the same words.)
-                let mut said = json!({ "paused": false, "held": [], "items": items });
-                waiting::bar(&mut said);
+                said["items"] = json!(items);
                 if let Some(line) = items_line(&said["items"]) {
                     said["deliveryLine"] = json!(line);
                 }
@@ -7319,6 +7243,12 @@ impl StandIn {
         let content_type = if lists { "application/x-ndjson" } else { "text/event-stream" };
         Ok(Stream { status: 200, content_type: Some(content_type.into()), reader: Box::new(Pieces { receiver, piece: Vec::new(), at: 0, sse: !lists }), closer })
     }
+}
+
+/// A changelog's versions from 0.8.0 on, as the box answers them.
+fn news_of(changelog: &str) -> Value {
+    let releases = kuvo_protocol::news::releases(changelog.split("\n## 0.7.").next().unwrap_or_default());
+    json!({ "version": releases[0].version, "highlights": releases[0].new, "releases": releases })
 }
 
 #[cfg(test)]

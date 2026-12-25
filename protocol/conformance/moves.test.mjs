@@ -1,5 +1,4 @@
 // Both residents read the same move journals and outcomes through the client routes.
-import { releasedFixture } from "./released-pack.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -10,6 +9,7 @@ import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import { boxBinary, firstTold, isolatedEnv, openLine, readJSON, request, scratch, until, withoutPersonLine, write } from "./adapter.mjs";
+import { loadWire, wireFixture } from "./paired.mjs";
 import { bench as conformanceBench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
@@ -222,22 +222,10 @@ test("a newer move announcement leads to the next computer until it expires", { 
 
 const mixed = process.env.KUVO_CONFORMANCE_MOVE_PEER;
 
-async function testMail(t, binary) {
+function testMail(t) {
   const root = scratch();
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
-  // The bundled crypto is the same implementation a TypeScript peer uses.
-  // Its module initialization reads the home once, so give it a scratch home.
-  const isolated = { ...isolatedEnv(root), KUVO_HOME: path.join(root, "box") };
-  const before = Object.fromEntries(Object.keys(isolated).map(key => [key, process.env[key]]));
-  Object.assign(process.env, isolated);
-  try {
-    return await import(pathToFileURL(binary.file).href);
-  } finally {
-    for (const [key, value] of Object.entries(before)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  }
+  return loadWire(path.join(root, "box"), isolatedEnv(root));
 }
 
 function cutMoveMail(relay, opens, source, destination, main, member) {
@@ -410,7 +398,6 @@ test("a moving or moved conversation fences session actions and live ask replies
 });
 
 const binary = boxBinary();
-const wireFixture = releasedFixture("kuvo-link.js");
 
 function receiptPeer(t, relay, observer, seed, { sealOneWay, openOneWay, readFrame, frame, Frame }) {
   const wire = relay.device(Buffer.alloc(32, 50 + seed));
@@ -462,7 +449,7 @@ test("a moved conversation's authoritative absence retires cached pages in reply
   save("run/peer-agents.json", { [member.key]: {
     at: Date.now(), list: [], features: ["data.ownership", "work-queue.forward.memory"], heard: Date.now(),
   } });
-  const peer = receiptPeer(t, relay, main, 2, await testMail(t, boxBinary(wireFixture)));
+  const peer = receiptPeer(t, relay, main, 2, await testMail(t));
   const child = observer.start();
   let resident = await child.ready();
   await until(async () => (await peer.receive())?.agents, "The member did not see the observer");
@@ -642,7 +629,7 @@ test("unlinking a destination with an unheard switch receipt leaves the source h
   fs.mkdirSync(directory, { recursive: true });
   const session = "ses_removedDestination";
   source.agents.seed(session, { title: "A held source", directory, messages: [{ id: "msg_original", type: "user", text: "Keep the original until it is safe." }] });
-  const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { openOneWay, Frame } = await testMail(t);
   let acknowledgement;
   t.after(relay.intercept(Buffer.from(member.address, "base64url"), Buffer.from(main.address, "base64url"), packet => {
     if (packet.payload[0] !== Frame.mail) return false;
@@ -1204,7 +1191,7 @@ test("a source resumes the original only after the destination proves it dropped
   fs.mkdirSync(directory, { recursive: true });
   here.agents.seed(session, { title: "Trip plans", directory });
   const from = Buffer.from(main.address, "base64url"), to = Buffer.from(member.address, "base64url");
-  const { sealOneWay, openOneWay, Frame, frame } = await testMail(t, boxBinary(wireFixture));
+  const { sealOneWay, openOneWay, Frame, frame } = await testMail(t);
   const key = peer => Buffer.from(peer.key, "base64url");
   let firstPart, switching, dropProof, holdPart = true;
   t.after(relay.intercept(from, to, packet => {
@@ -1294,7 +1281,7 @@ test("a destination rolls back the import that stopped before recording arrival 
   const chats = path.join(source.home, "chats");
   fs.mkdirSync(chats, { recursive: true });
   source.agents.seed(root, { directory: chats, messages: [{ type: "user", text: "The retained original" }] });
-  const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { openOneWay, Frame } = await testMail(t);
   let accepted;
   t.after(relay.intercept(Buffer.from(member.address, "base64url"), Buffer.from(main.address, "base64url"), packet => {
     if (packet.payload[0] !== Frame.mail) return false;
@@ -1377,7 +1364,7 @@ test("a failed old offer sends only its drop and waits for the destination's rec
     role: "from", stage: "copying", sessions: [session], failed: "It didn’t get there. Try again.",
     failedStatus: 409, started: Date.now() - 100000, ...extra,
   });
-  const { sealOneWay, openOneWay, readFrame, frame, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { sealOneWay, openOneWay, readFrame, frame, Frame } = await testMail(t);
   const secret = Buffer.alloc(32, 2), key = Buffer.from(main.key, "base64url"), address = Buffer.from(main.address, "base64url");
   const wire = relay.device(Buffer.alloc(32, 52));
   t.after(() => wire.leave());
@@ -1422,7 +1409,7 @@ test("a switched move keeps the original until its backup can be written", {
   fs.mkdirSync(directory, { recursive: true });
   here.agents.seed(session, { title: "Lead on the move", directory });
   here.agents.seed(local, { title: "Work at the source", directory });
-  const { openOneWay, sealOneWay, frame, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { openOneWay, sealOneWay, frame, Frame } = await testMail(t);
   const from = Buffer.from(main.address, "base64url"), to = Buffer.from(member.address, "base64url");
   const key = Buffer.from(member.key, "base64url"), secret = Buffer.alloc(32, 1);
   // A real filesystem failure stops native backup creation, before any original is retired.
@@ -1596,7 +1583,7 @@ test("retiring a source after a failed deletion keeps its complete backup", {
   // Hold a live writer's lock on the root only. Its child can retire, but the
   // root cannot, until the lock goes away.
   const rootLock = path.join(agentFolder(here), "." + root + ".lock");
-  const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { openOneWay, Frame } = await testMail(t);
   const [from, to] = [member, main].map(peer => Buffer.from(peer.address, "base64url"));
   const key = Buffer.from(member.key, "base64url"), secret = Buffer.alloc(32, 1);
   t.after(relay.intercept(from, to, packet => {
@@ -1641,7 +1628,7 @@ async function moveMail(t, relay, main, remote = 2) {
   const address = Buffer.from(main.address, "base64url");
   const sender = relay.device(Buffer.alloc(32, 50 + remote));
   t.after(() => sender.leave());
-  const { sealOneWay, openOneWay, readFrame, frame, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { sealOneWay, openOneWay, readFrame, frame, Frame } = await testMail(t);
   const receive = async () => {
     const datagram = readFrame((await sender.next(20000)).subarray(17));
     return datagram?.kind === Frame.mail && JSON.parse(openOneWay(datagram.body, from, to).payload);
@@ -1672,7 +1659,7 @@ test("a destination reports the same held copy and refuses an unknown arrival", 
   const id = "mov_recordedArrival", unknown = "mov_unknownArrival";
   const session = "ses_recordedArrival", hash = "A".repeat(43);
   const older = "mov_olderSwitch";
-  const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { openOneWay, Frame } = await testMail(t);
   const from = Buffer.from(main.address, "base64url"), to = Buffer.from(member.address, "base64url");
   const unknownReplies = [];
   t.after(relay.intercept(from, to, packet => {
@@ -1800,7 +1787,7 @@ test("a drop waits for a destination import that has already started", {
     directory: path.join(source.home, "chats"), title: "Importing chat",
     messages: [{ type: "user", text: "Keep the original" }],
   });
-  const { openOneWay, sealOneWay, frame, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { openOneWay, sealOneWay, frame, Frame } = await testMail(t);
   const a = Buffer.from(main.address, "base64url"), b = Buffer.from(member.address, "base64url");
   const secret = Buffer.alloc(32, 2), key = Buffer.from(main.key, "base64url");
   let binding, released = false, tooSoon = false, working = false, arrived = false;
@@ -2247,7 +2234,7 @@ test("a destination reports its first local reply after the carried transcript",
   const askRun = { op: "ran?", id, session, lane: true };
   // A following request drains the first query without a ran reply.
   let premature = false;
-  const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { openOneWay, Frame } = await testMail(t);
   t.after(relay.intercept(Buffer.from(main.address, "base64url"), Buffer.from(member.address, "base64url"), packet => {
     if (packet.payload[0] === Frame.mail) {
       const move = JSON.parse(openOneWay(packet.payload.subarray(5), Buffer.alloc(32, 2), Buffer.from(main.key, "base64url")).payload).move;
@@ -2405,7 +2392,7 @@ test("a move recovers when every part in its first window is lost", {
   fs.mkdirSync(directory, { recursive: true });
   const bytes = Buffer.concat(Array.from({ length: 18_000 }, (_, index) => createHash("sha256").update(String(index)).digest()));
   here.agents.seed(session, { title: "Long conversation", directory, messages: [{ id: "msg_lostWindow", type: "user", text: bytes.toString("base64") }] });
-  const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { openOneWay, Frame } = await testMail(t);
   const first = new Set(), retries = [];
   const a = Buffer.from(main.address, "base64url"), b = Buffer.from(member.address, "base64url");
   const receiver = Buffer.alloc(32, 2), sender = Buffer.from(main.key, "base64url");
@@ -2445,7 +2432,7 @@ test("a one-part move waits for the acknowledgement of part zero", {
   const session = "ses_onePart", directory = path.join(here.home, "chats");
   fs.mkdirSync(directory, { recursive: true });
   here.agents.seed(session, { directory });
-  const { openOneWay, sealOneWay, frame, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { openOneWay, sealOneWay, frame, Frame } = await testMail(t);
   const [from, to] = [main, member].map(peer => Buffer.from(peer.address, "base64url"));
   const [sourceKey, targetKey] = [main, member].map(peer => Buffer.from(peer.key, "base64url"));
   const [sourceSecret, targetSecret] = [here, there].map(peer =>
@@ -2505,7 +2492,7 @@ test("a brief relay drop during a move neither marks the peer away nor sends a d
   const session = "ses_briefDrop", directory = path.join(here.home, "chats");
   fs.mkdirSync(directory, { recursive: true });
   here.agents.seed(session, { directory });
-  const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { openOneWay, Frame } = await testMail(t);
   const [from, to] = [main, member].map(peer => Buffer.from(peer.address, "base64url"));
   const [sourceKey] = [main, member].map(peer => Buffer.from(peer.key, "base64url"));
   const [, targetSecret] = [here, there].map(peer =>
@@ -2578,7 +2565,7 @@ test("a destination resumes a partial move after restarting", {
     createHash("sha256").update(String(index)).digest())).toString("base64");
   here.agents.seed(session, { directory, messages: [{ type: "user", text: said }] });
   write(path.join(here.home, "wakes", session, "wakes", "4102444800-Part01"), "Later");
-  const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { openOneWay, Frame } = await testMail(t);
   const [from, to] = [main, member].map(peer => Buffer.from(peer.address, "base64url"));
   const [sourceKey, targetKey] = [main, member].map(peer => Buffer.from(peer.key, "base64url"));
   let remaining, firstAck, restarting = false, announced = false;
@@ -2652,7 +2639,7 @@ test("a move carries replay evidence saved after the first offer", {
   const evidence = { formatVersion: 1, digest: "scoped:" + "C".repeat(43),
     draftReplayFence: { setup, session, id: draft } };
   const file = path.join("run/owned-data/mutations", address + ".json");
-  const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { openOneWay, Frame } = await testMail(t);
   const [from, to] = [main, member].map(peer => Buffer.from(peer.address, "base64url"));
   const generations = new Set();
   t.after(relay.intercept(from, to, packet => {
@@ -2856,7 +2843,7 @@ test("a conversation that keeps changing stays with its source after three offer
   fs.mkdirSync(directory, { recursive: true });
   const messages = [{ id: "msg_original", type: "user", time: { created: 1 }, text: "Original." }];
   here.agents.seed(session, { title: "A changing chat", directory, messages });
-  const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { openOneWay, Frame } = await testMail(t);
   const [from, to] = [main, member].map(peer => Buffer.from(peer.address, "base64url"));
   const generations = new Set();
   t.after(relay.intercept(from, to, packet => {
@@ -2905,7 +2892,7 @@ test("an older incoming copy without import proof stays held after a drop", {
   save(file, { id, thing: session, name: "Existing conversation", kind: "chat", from: member.key,
     to: main.key, peer: member.key, role: "to", stage: "copying", sessions: [session],
     started: Date.now(), safeSwitch: true, complete: true, wasPaused: false, generation: 1, hash });
-  const { sealOneWay, openOneWay, frame, readFrame, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { sealOneWay, openOneWay, frame, readFrame, Frame } = await testMail(t);
   const secret = Buffer.alloc(32, 2), source = Buffer.from(main.key, "base64url");
   const peer = relay.device(Buffer.alloc(32, 52));
   t.after(() => peer.leave());
@@ -2936,7 +2923,7 @@ for (const reverse of [false, true]) {
     seedPeerSetup(destination.home, relay.url, reverse ? 1 : 2);
     const [from, to] = reverse ? [member, main] : [main, member];
     const cuts = !reverse && fs.existsSync(wireFixture)
-      ? cutMoveMail(relay, (await testMail(t, boxBinary(wireFixture))).openOneWay, source, destination, from, to) : null;
+      ? cutMoveMail(relay, (await testMail(t)).openOneWay, source, destination, from, to) : null;
     if (cuts) t.after(() => cuts.close());
     const job = "ses_liveChat", child = "ses_liveChild", waiting = "msg_pausedMessage";
     const chats = path.join(source.home, "chats");
@@ -3243,7 +3230,7 @@ test("a waiting move reports an unanswered destination as unavailable", {
   write(path.join(here.home, "wakes", session, "paused"), "user-paused");
   const [source] = await Promise.all([here.start().ready(), there.start().ready()]);
   await readyToMove(source, session, member);
-  const { openOneWay } = await testMail(t, boxBinary(wireFixture));
+  const { openOneWay } = await testMail(t);
   let checked = false;
   const remove = relay.intercept(Buffer.from(main.address, "base64url"), Buffer.from(member.address, "base64url"), packet => {
     if (packet.payload[0] !== 5) return false;
@@ -3373,7 +3360,7 @@ test("an unavailable destination or missing sign-in refuses before work is held"
   await until(() => readJSON(path.join(here.home,"run/peer-agents.json"))[member.key]?.at >= signedInAt, "The source did not hear the restarted destination");
   await readyToMove(source, id, member);
 
-  const { sealOneWay, openOneWay, frame, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { sealOneWay, openOneWay, frame, Frame } = await testMail(t);
   const note = `On ${place}, Account chat uses the account signed in there.`;
   const a = Buffer.from(member.address, "base64url"), b = Buffer.from(main.address, "base64url");
   t.after(relay.intercept(a, b, packet => {
@@ -3442,7 +3429,7 @@ test("a chat's wake-ups stay held until its new computer owns it", {
     wakes: wakes.map(wake => [wake.name, wake.summary, wake.note]), watches: watches.map(watch => [watch.letters, watch.every, watch.note, watch.reading.last]) });
   const kept = (directory, hold = "user-paused") => ({ hold, directory, wakes: [["4102444800-Keep01-1w", "The plan", wake]],
     watches: [["Plan01", "1h", "Say what changed.", "2/1 1"]] });
-  const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { openOneWay, Frame } = await testMail(t);
   const from = Buffer.from(main.address, "base64url"), to = Buffer.from(member.address, "base64url");
   const remote = Buffer.from(main.key, "base64url");
   let switchPacket;
@@ -3636,7 +3623,7 @@ test("a tool that gives up leaves its letter on the way without waiting", { time
     catch { return false; }
   }, "The destination did not learn the letter's sender");
   const id = "ltr_leaveWithoutWaiting", read = "ltr_cancelRead";
-  const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { openOneWay, Frame } = await testMail(t);
   let cancelledReadSent = false;
   t.after(relay.intercept(Buffer.from(main.address, "base64url"), Buffer.from(member.address, "base64url"), packet => {
     if (packet.payload[0] === Frame.mail) {
@@ -3703,7 +3690,7 @@ test("a letter that waits hears the authenticated answer after the sender restar
   const tool = path.join(here.home, "run/replies", letter);
   const file = path.join(here.home, "run/outbox/sending", letter + ".json");
   const address = Buffer.from(main.address, "base64url");
-  const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { openOneWay, Frame } = await testMail(t);
   let sent;
   t.after(relay.intercept(address, Buffer.from(member.address, "base64url"), packet => {
     if (packet.payload[0] !== Frame.mail) return false;
@@ -3834,7 +3821,7 @@ test("a letter waits until the recipient is told of its fresh sender", {
   const target = await there.start().ready();
   await until(async () => (await request(target, "GET", "kuvo/agents/api/session/" + recipient)).status === 200,
     "The destination's agent did not become ready");
-  const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { openOneWay, Frame } = await testMail(t);
   const sentBefore = new Map(), sent = new Set(), sourceAddress = Buffer.from(main.address, "base64url");
   const sourceKey = Buffer.from(main.key, "base64url"), secret = Buffer.alloc(32, 2);
   t.after(relay.intercept(sourceAddress, Buffer.from(member.address, "base64url"), packet => {
@@ -3903,7 +3890,7 @@ test("only its lead can address an old conversation that is no longer listed", {
     const id = index === 126 ? latest : "ses_filler" + index;
     here.agents.seed(id, { title: "Recent conversation " + index, directory, created: index, updated: index });
   }
-  const { sealOneWay, openOneWay, readFrame, frame, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { sealOneWay, openOneWay, readFrame, frame, Frame } = await testMail(t);
   const secret = Buffer.alloc(32, 2), key = Buffer.from(main.key, "base64url"), address = Buffer.from(main.address, "base64url");
   const wire = relay.device(Buffer.alloc(32, 52));
   t.after(() => wire.leave());
@@ -3957,7 +3944,7 @@ test("an authenticated note's address survives restart and routes later notes", 
   const { main, member, spare } = seedPeerSetup(here.home, relay.url, 1, 3);
   const local = "ses_noteReceiver", remote = "ses_unannouncedHome";
   here.agents.seed(local, { title: "Reservations", directory: path.join(here.home, "chats") });
-  const { sealOneWay, openOneWay, readFrame, frame, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { sealOneWay, openOneWay, readFrame, frame, Frame } = await testMail(t);
   const address = Buffer.from(main.address, "base64url"), localKey = Buffer.from(main.key, "base64url");
   const memberDevice = relay.device(Buffer.alloc(32, 52)), spareDevice = relay.device(Buffer.alloc(32, 53));
   t.after(() => { memberDevice.leave(); spareDevice.leave(); });
@@ -4029,7 +4016,7 @@ test("a letter survives a failed lookup and a restart after agent acceptance", {
   here.agents.seed(sender, { title: "Reader", directory: path.join(here.home, "chats") });
   const id = "ltr_unconfirmedAcceptance";
   const pending = path.join(here.home, "run/outbox/sending", id + ".json");
-  const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { openOneWay, Frame } = await testMail(t);
   const from = Buffer.from(main.address, "base64url"), to = Buffer.from(member.address, "base64url");
   const unpack = (packet, peer, secret) =>
     packet.payload[0] === Frame.mail && JSON.parse(openOneWay(packet.payload.subarray(5), Buffer.alloc(32, secret),
@@ -4128,7 +4115,7 @@ test("temporary refusals leave a peer's letter allowance intact", {
     role: "to", stage: "copying", peer: member.key, sessions: [held], started: Date.now(),
     complete: true, setUpAt: Date.now(), safeSwitch: true, twoComputers: true,
   });
-  const { sealOneWay, openOneWay, readFrame, frame, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { sealOneWay, openOneWay, readFrame, frame, Frame } = await testMail(t);
   const secret = Buffer.alloc(32, 2), key = Buffer.from(main.key, "base64url"), address = Buffer.from(main.address, "base64url");
   const wire = relay.device(Buffer.alloc(32, 52));
   t.after(() => wire.leave());
@@ -4174,7 +4161,7 @@ test("a letter whose agent says nothing yet is taken, once and after the one bef
   const reads = gate => [{ until: gate }, { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Read." } } }];
   here.agents.script("The first letter.", reads("read-first"));
   here.agents.script("The second letter.", reads("read-second"));
-  const { sealOneWay, openOneWay, readFrame, frame, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { sealOneWay, openOneWay, readFrame, frame, Frame } = await testMail(t);
   const secret = Buffer.alloc(32, 2), key = Buffer.from(main.key, "base64url"), address = Buffer.from(main.address, "base64url");
   const wire = relay.device(Buffer.alloc(32, 52));
   t.after(() => wire.leave());
@@ -4232,7 +4219,7 @@ test("a refused letter becomes one queued note to the conversation that sent it"
   there.agents.seed(recipient, { metadata: { "kuvo.archived": true }, directory: path.join(there.home, "chats") });
   const id = "ltr_refusedByOwner", sending = path.join(here.home, "run/outbox/sending");
   const file = path.join(sending, id + ".json");
-  const { sealOneWay, openOneWay, Frame, frame } = await testMail(t, boxBinary(wireFixture));
+  const { sealOneWay, openOneWay, Frame, frame } = await testMail(t);
   const ownKey = Buffer.from(main.key, "base64url"), address = Buffer.from(main.address, "base64url");
   const rejecting = Buffer.from(member.address, "base64url");
   let receipt;
@@ -4313,7 +4300,7 @@ test("an answer left by a tool reaches the new owner once", {
     { until: "respond-to-moved-conversation" },
     { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: localAnswer } } },
   ]);
-  const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { openOneWay, Frame } = await testMail(t);
   const from = Buffer.from(main.address, "base64url"), to = Buffer.from(member.address, "base64url");
   const sender = Buffer.from(main.key, "base64url"), secret = Buffer.alloc(32, 2);
   let switching;
@@ -4445,7 +4432,7 @@ test("a paused queue moves with its messages in order and resumes the first one"
   assert.equal(added.json?.waits, true, added.text);
   let released = false, offeredEarly = false, fenced = false;
   const delayed = [];
-  const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { openOneWay, Frame } = await testMail(t);
   const from = Buffer.from(main.address, "base64url"), to = Buffer.from(member.address, "base64url");
   t.after(relay.intercept(from, to, packet => {
     if (packet.payload[0] !== Frame.mail) return false;
@@ -4599,7 +4586,7 @@ test("a missing or unreadable queued payload leaves the conversation on its sour
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const directory = path.join(here.home, "chats");
-  const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
+  const { openOneWay, Frame } = await testMail(t);
   const a = Buffer.from(main.address, "base64url"), b = Buffer.from(member.address, "base64url");
   const key = peer => Buffer.from(peer.key, "base64url");
   const moveFrom = (packet, peer, seed) => packet.payload[0] === Frame.mail &&
@@ -4841,7 +4828,7 @@ test("a native rollout written after packing is offered again with the new bytes
   const original=JSON.stringify({type:"session_meta",payload:{id:native,cwd:chats}})+"\n";
   const later=original+JSON.stringify({type:"event_msg",payload:{type:"task_complete",last_agent_message:"Late native words."}})+"\n";
   write(sourceFile,original);
-  const {openOneWay,Frame}=await testMail(t,boxBinary(wireFixture));
+  const {openOneWay,Frame}=await testMail(t);
   const [from,to]=[main,member].map(peer=>Buffer.from(peer.address,"base64url"));
   const offers=new Set();
   t.after(relay.intercept(from,to,packet=>{
@@ -5084,7 +5071,7 @@ for (const change of [{title:"Renamed on the way"},{metadata:{"kuvo.archived":tr
   const sourceFile=path.join(source.env.CODEX_HOME,relative);
   const original=JSON.stringify({type:"session_meta",payload:{id:native,cwd:chats}})+"\n";
   write(sourceFile,original);
-  const {openOneWay,Frame}=await testMail(t,boxBinary(wireFixture));
+  const {openOneWay,Frame}=await testMail(t);
   const [from,to]=[main,member].map(peer=>Buffer.from(peer.address,"base64url"));
   const offers=new Set();let held, hold=true;
   t.after(relay.intercept(from,to,packet=>{
