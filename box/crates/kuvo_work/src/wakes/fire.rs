@@ -280,6 +280,9 @@ fn archived(session: &Value) -> bool {
         || session["time"]["archived"].is_number()
 }
 
+/// How long a round waits for a change that's being saved in these folders, such as a bot's delete.
+const BUSY: Duration = Duration::from_secs(2);
+
 /// How a folder stands once its conversation is looked at: it goes on, or not this round (gone to
 /// the trash, held as archived, or handed to the conversation that started it).
 enum Settled {
@@ -315,8 +318,9 @@ impl<R: Reach> Round<'_, R> {
     }
 
     /// Each due wake-up sent, root by root; then each root's watches, apart, so a slow check
-    /// never holds a wake-up up.
-    pub async fn wakes(&self) {
+    /// never holds a wake-up up. False where something else had a folder all along: what's due in
+    /// it didn't go, and is soon to be tried again.
+    pub async fn wakes(&self) -> bool {
         let _step = kuvo_telemetry::steps::step("kuvo_work::wakes::fire::wakes");
         // An interrupted restore must finish before its records can fire.
         if self
@@ -325,10 +329,11 @@ impl<R: Reach> Round<'_, R> {
             .parent()
             .is_some_and(|home| home.join("backup/restoring").exists())
         {
-            return;
+            return true;
         }
         expire_trash(&self.roots.trash);
         let held = self.held_schedules();
+        let mut whole = true;
         for (root, kind) in [
             (&self.roots.bots, Kind::Bot),
             (&self.roots.sessions, Kind::Session),
@@ -336,9 +341,14 @@ impl<R: Reach> Round<'_, R> {
             if !root.is_dir() {
                 continue;
             }
-            let Ok(_lock) = OwnedLock::acquire(&root.join(".firing"), Duration::ZERO)
-            else {
-                continue;
+            // (One bot's delete has it, as another's work is due: that waits, and isn't passed over.)
+            let _lock = match lock(&root.join("any"), ".firing", BUSY).await {
+                Ok(lock) => lock,
+                Err(error) => {
+                    eprintln!("Wake-ups in {} wait for another change there: {error}", root.display());
+                    whole = false;
+                    continue;
+                }
             };
             let deleting = crate::bots::deleting_sessions(&self.roots.run);
             for name in names(root) {
@@ -354,6 +364,7 @@ impl<R: Reach> Round<'_, R> {
                 }
             }
         }
+        whole
     }
 
     async fn folder(&self, folder: &Path, kind: Kind) {

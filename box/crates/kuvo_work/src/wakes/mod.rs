@@ -36,6 +36,9 @@ pub const FEATURES: &[&str] = &["wakes", "wakes.edit", "wakes.events"];
 /// Active watches run their check once a minute, and blocked wake-ups retry no sooner.
 const ROUND: Duration = Duration::from_secs(60);
 
+/// After a round that couldn't look at every folder, the next one comes this soon.
+const SOON: Duration = Duration::from_secs(5);
+
 /// This computer's wake-ups and watches.
 #[derive(Clone)]
 pub struct Wakes {
@@ -129,7 +132,9 @@ impl Wakes {
                 () = async { match delay { Some(delay) => timer_fires::sleep(Timer::WakesDue, delay).await, None => std::future::pending().await } } => {
                     let now = fire::now();
                     pace.ran(Instant::now(), now);
-                    self.round(now, &env, &mut watching, &bots).await;
+                    if !self.round(now, &env, &mut watching, &bots).await {
+                        pace.held_up(Instant::now());
+                    }
                 }
             }
             if *stopping.borrow() {
@@ -141,13 +146,14 @@ impl Wakes {
         }
     }
 
+    /// False where it couldn't look at every folder (`fire::Round::wakes`).
     async fn round(
         &self,
         now: i64,
         env: &kuvo_os::platform::Environment,
         watching: &mut Option<JoinHandle<()>>,
         bots: &crate::bots::Bots,
-    ) {
+    ) -> bool {
         let roots = self.inner.roots.clone();
         let wanted = tokio::task::spawn_blocking(move || fire::wanted_by(&roots, now))
             .await
@@ -156,7 +162,7 @@ impl Wakes {
             .then(|| self.inner.engine.agents_wake_engine())
             .flatten()
         else {
-            return;
+            return true;
         };
         let engine = Arc::new(engine);
         let mut roots = self.inner.roots.clone();
@@ -169,7 +175,7 @@ impl Wakes {
                 roots.held.insert(id);
             }
         }
-        fire::Round {
+        let whole = fire::Round {
             roots: &roots,
             reach: engine.as_ref(),
             now,
@@ -178,7 +184,7 @@ impl Wakes {
         .await;
         self.changed();
         if watching.as_ref().is_some_and(|task| !task.is_finished()) {
-            return;
+            return whole;
         }
         let (wakes, env) = (self.clone(), env.clone());
         let home = self.inner.roots.run.parent().map(Path::to_owned);
@@ -193,6 +199,7 @@ impl Wakes {
             .await;
             wakes.changed();
         }));
+        whole
     }
 }
 
@@ -266,12 +273,14 @@ impl Scheduled {
 
 /// When the resident's next round is due: at the soonest wake-up's time (one overdue goes at
 /// once, unless it was already due at the last round, when it couldn't go: then a minute after
-/// it), and while there are watches, a minute after the last round, or after the resident
+/// it, or `SOON` where that round couldn't look at every folder), and while there are watches, a minute after the last round, or after the resident
 /// started (as the TypeScript box's first round was a minute on, unless a wake-up was due).
 struct Pace {
     started: Instant,
     /// The last round: when, by the clock here and in seconds since 1970.
     last: Option<(Instant, i64)>,
+    /// When what the last round couldn't look at is tried again.
+    soon: Option<Instant>,
 }
 
 impl Pace {
@@ -279,11 +288,18 @@ impl Pace {
         Self {
             started,
             last: None,
+            soon: None,
         }
     }
 
     fn ran(&mut self, at: Instant, now: i64) {
         self.last = Some((at, now));
+        self.soon = None;
+    }
+
+    /// The round that ended `at` couldn't look at every folder.
+    fn held_up(&mut self, at: Instant) {
+        self.soon = Some(at + SOON);
     }
 
     fn delay(&self, due: Option<f64>, now: i64, has_watches: bool) -> Option<Duration> {
@@ -293,7 +309,7 @@ impl Pace {
             if due > now as f64 {
                 Duration::from_secs_f64(due - now as f64)
             } else if self.last.is_some_and(|last| due <= last.1 as f64) {
-                retry
+                self.soon.map_or(retry, |soon| soon.saturating_duration_since(Instant::now()).min(retry))
             } else {
                 Duration::ZERO
             }
@@ -485,6 +501,13 @@ mod tests {
             pace.delay(Some((NOW + 1) as f64), NOW + 1, false),
             Some(Duration::ZERO)
         );
+        // Where something else had the folders all along, it's tried again within seconds, not at once.
+        pace.held_up(Instant::now());
+        let soon = pace.delay(Some((NOW - 5) as f64), NOW + 3, true).unwrap();
+        assert!(soon <= SOON && soon > SOON - Duration::from_secs(1), "{soon:?}");
+        pace.ran(Instant::now(), NOW + 8);
+        assert!(pace.delay(Some((NOW - 5) as f64), NOW + 9, false).unwrap() > SOON);
+        pace.ran(Instant::now(), NOW);
         let watches = pace.delay(None, NOW + 1, true).unwrap();
         assert!(
             watches > Duration::from_secs(55),
