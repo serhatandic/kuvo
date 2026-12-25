@@ -20,11 +20,14 @@ export async function bench(t, { handover = false, orderedMessages = false, pres
   const children = [];
   const engines = [];
   const homes = [];
+  const runs = [];
   const leases = relayLeaseStandIn({ transferStartsNow: handover });
   const relay = ownRelay ? await ownRelay(path.join(root, "relay")) : await localRelay({ request: leases.request, presenceEvents });
   t.after(async () => {
     for (const child of children.reverse()) await child.stop();
     for (const home of homes) await stopFixtureHolders(home);
+    // What each computer said goes with its folder. A failure keeps it: in this file's own output.
+    if (!t.passed) for (const { name, run } of runs) console.error(`--- ${name} (${t.name}) ---\n${run.log().slice(-60_000).trimEnd()}`);
     await Promise.all([relay.close(), ...engines.map(engine => engine.close())]);
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
@@ -75,6 +78,7 @@ export async function bench(t, { handover = false, orderedMessages = false, pres
         }
         const child = startBox({ binary: runWith, home, env: { ...env, ...overrides }, relay });
         children.push(child);
+        runs.push({ name: `${name}, start ${runs.filter(each => each.name.startsWith(name + ",")).length + 1}`, run: child });
         return child;
       };
       const start = (runWith = implementation, overrides = {}, { bridge: withBridge = true } = {}) => {
