@@ -177,7 +177,7 @@ fn the_checklist_lists_each_computer_with_its_state_at_the_right(cx: &mut TestAp
     assert!(rows.windows(2).all(|pair| pair[0] < pair[1]), "in the box's order");
     assert_eq!(bounds(cx, "fleet-row-key_old").unwrap().size.height, px(32.), "one line each");
     assert!(shown(cx, "fleet-mark-checklist-key_old-off"));
-    assert!(!shown(cx, "fleet-card-news") && shown(cx, "fleet-card-open"));
+    assert!(shown(cx, "fleet-card-open"));
     click(cx, "fleet-card-open");
     let area = workspace(&home, cx).read_with(cx, |workspace, _| workspace.area());
     assert_eq!(area, Area::Settings, "Open in Settings opens them");
@@ -218,19 +218,6 @@ fn the_checklist_puts_the_reason_and_try_again_under_the_one_that_needs_you(cx: 
     }
 }
 
-/// Picks belong to one exact release, even while an older Help sheet is open.
-#[gpui::test]
-fn release_changes_keep_the_rows_and_both_actions(cx: &mut TestAppContext) {
-    installed(cx, "0.8.0-beta.65", false);
-    let server = StandIn::at(Replies::Never, NOW);
-    server.fleet_release(5, "0.8.0-beta.65", "0.8.0-beta.64");
-    server.news_for(PREVIOUS);
-    let (_, cx) = open(cx, server);
-    click(cx, "fleet-chip");
-    assert!(shown(cx, "fleet-card-news") && shown(cx, "fleet-card-changes"));
-    assert!(shown(cx, "fleet-row-key_stand_in") && shown(cx, "fleet-card-open"));
-}
-
 #[gpui::test]
 fn release_selection_checks_the_computer_picked_for_new_work(cx: &mut TestAppContext) {
     installed(cx, RELEASE, false);
@@ -253,12 +240,11 @@ fn release_selection_checks_the_computer_picked_for_new_work(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn whats_new_for_another_release_isnt_shown_in_the_checklist(cx: &mut TestAppContext) {
+fn the_checklist_has_the_rows_and_the_way_to_settings(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.fleet_phase(5);
     let (_home, cx) = open(cx, stand_in);
     click(cx, "fleet-chip");
-    assert!(!shown(cx, "fleet-card-news") && shown(cx, "fleet-card-changes"));
     assert!(shown(cx, "fleet-row-key_stand_in") && shown(cx, "fleet-card-open"));
 }
 

@@ -631,7 +631,7 @@ impl Owner {
                 let act = envelope.0.get("act");
                 let scoped = envelope.0.get("scopedAct");
                 // (A computer's own change: to the computers, or to the setup's values.)
-                let own = |act: &&Value| matches!(act["area"].as_str(), Some("computers" | "analytics" | "instructions" | "queueUse" | "subagents" | "whatsNewSeen"));
+                let own = |act: &&Value| matches!(act["area"].as_str(), Some("computers" | "analytics" | "instructions" | "queueUse" | "subagents"));
                 if scoped.is_some() || act.is_some_and(|act| own(&act)) {
                     self.receive_forwarded_change(&from, act, scoped).await?;
                 }
@@ -1257,7 +1257,6 @@ impl Owner {
             SharedKind::SetupUsageNotices => SETUP_USAGE_NOTICES,
             SharedKind::SetupChoices => SETUP_CHOICES,
             SharedKind::SetupSubagents => super::subagents::FEATURE,
-            SharedKind::SetupWhatsNewSeen => crate::WHATS_NEW_FEATURE,
             SharedKind::SetupPrimaryBot | SharedKind::SetupPrimaryBotReports => SETUP_PRIMARY_BOT,
             _ => return kind.published(),
         };
