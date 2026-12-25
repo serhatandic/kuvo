@@ -72,6 +72,17 @@ pub(super) async fn read(root: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// The commit a repository began with, the same in every copy of it wherever that is. (One with
+/// several says the first by name.) None where there's none yet, or a shallow copy doesn't have it.
+pub(crate) async fn root_commit(folder: &Path) -> Option<String> {
+    let shallow = read(folder, &["rev-parse", "--is-shallow-repository"]).await?;
+    if shallow.trim() != "false" {
+        return None;
+    }
+    let roots = read(folder, &["rev-list", "--max-parents=0", "HEAD"]).await?;
+    roots.lines().min().map(str::to_owned)
+}
+
 pub(super) async fn asked(root: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<(), String> {
     let intent = if args.first() == Some(&"--literal-pathspecs") {
         Intent::Asked
