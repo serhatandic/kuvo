@@ -303,9 +303,13 @@ test("an agent's call Kuvo stopped in the middle of saving is made once when it'
       assert.equal(answer.json.isError, false, answer.text);
       assert.deepEqual((await call(ask)).json, answer.json);
       await running.stop();
-      const rows = savedRows(queue).map(row => row.json).filter(item => item.title === title);
+      const all = savedRows(queue).map(row => row.json);
+      const rows = all.filter(item => item.title === title);
       assert.equal(rows.length, 1);
-      assert.equal(rows[0].relations?.length, 1);
+      // (A link is kept once, on the one of the two whose ID comes first.)
+      const target = all.find(item => item.title === "Target");
+      const links = [[rows[0], target], [target, rows[0]]].flatMap(([one, other]) => (one.relations ?? []).filter(link => link.item === other.id));
+      assert.equal(links.length, 1);
     }
     assert.ok(stops > 1, `only ${stops} saves were stopped at ${point}`);
   }
