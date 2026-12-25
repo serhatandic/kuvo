@@ -236,6 +236,8 @@ impl McpSignIns {
     /// Whether this separate local integration might have its own usable account.
     /// Unknown or unreadable credentials count as present: never retire them
     /// automatically in favor of a new shared app.
+    /// (An unreadable one in OpenCode's old database counts while that's there. The box never could
+    /// use it.)
     pub fn may_have_sign_in(&self, integration: &str) -> bool {
         !self.taken() || self.store.get(integration).map_or(true, |grant| grant.is_some_and(|g| g.usable() || g.refresh.is_some()))
     }

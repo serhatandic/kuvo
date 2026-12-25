@@ -331,6 +331,17 @@ fn on_linux_an_app_with_no_kuvo_behind_it_is_removed_alone() {
     assert!(!app.folder().exists() && !scratch.home().exists());
 }
 
+#[test]
+fn an_old_database_that_cant_be_cleared_doesnt_keep_the_rest_signed_in() {
+    let scratch = Scratch::new();
+    let home = scratch.home();
+    write(&home.join("data/opencode-migration/private.db"), "not a database, whatever its name says");
+    let _ = leaving::finish(&scratch.places(Platform::Mac), Choice::Keep, None, &mut startup_noted(&std::cell::Cell::new(false)));
+    for gone in ["data/opencode/auth.json", "agents/claude/tokens", "agents/antigravity/profile", "keys", "integrations"] {
+        assert!(!home.join(gone).exists(), "{gone} is signed out");
+    }
+}
+
 /// What a removal couldn't take away is heard by who waits for it, on either choice, and the note of it
 /// goes; meanwhile nothing else changes the app.
 #[test]

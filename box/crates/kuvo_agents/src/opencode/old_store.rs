@@ -13,6 +13,7 @@ use std::{
 
 use kuvo_store::{files, sqlite};
 use rusqlite::{Connection, OptionalExtension, params_from_iter, types::Value};
+use sha2::{Digest, Sha256};
 
 use super::migration::{Journal, MARKER, SNAPSHOT, WORKING, legacy_records_quiet, remove_if_empty, same_file};
 use crate::mcp_oauth::McpSignIns;
@@ -230,22 +231,10 @@ impl Table {
 /// Whether today's database has every message of this conversation, in the same order and with the
 /// same content, and whatever else the old one keeps for it. What came later there is fine.
 fn has_conversation(old: &Connection, new: &Connection, kinds: &[Table], id: &str) -> io::Result<bool> {
-    let row = |db| -> io::Result<Option<(Table, Row)>> {
-        let table = Table { name: "session_v2".into(), columns: columns(db, "session_v2").map_err(io::Error::other)? };
-        let mut found = None;
-        table.each(db, Some(("id", id)), |row| {
-            found = Some(row);
-            Ok(())
-        })?;
-        Ok(found.map(|row| (table, row)))
-    };
-    let (Some((table, ours)), Some((there, theirs))) = (row(old)?, row(new)?) else { return Ok(false) };
-    // (Its title and the like can have changed since, but nothing set may be missing.)
-    let lost = table.columns.iter().zip(&ours).any(|(name, value)| {
-        let passing = (name.starts_with("time_") && name != "time_archived") || name == "resume_attempts";
-        !passing && !blank(value) && there.value(&theirs, name).is_none_or(blank)
-    });
-    if lost {
+    let there: bool = new
+        .query_row("SELECT EXISTS(SELECT 1 FROM session_v2 WHERE id=?1)", [id], |row| row.get(0))
+        .map_err(io::Error::other)?;
+    if !there {
         return Ok(false);
     }
     let mut mine = old.prepare_cached("SELECT id, type, data FROM session_message WHERE session_id=?1 ORDER BY seq").map_err(io::Error::other)?;
@@ -276,6 +265,25 @@ fn has_conversation(old: &Connection, new: &Connection, kinds: &[Table], id: &st
         }
     }
     Ok(true)
+}
+
+/// Whether the conversation's own row says something that's not set in today's database any more.
+/// (Its title and the like can have changed since.)
+fn row_lost_something(old: &Connection, new: &Connection, id: &str) -> io::Result<bool> {
+    let row = |db| -> io::Result<Option<(Table, Row)>> {
+        let table = Table { name: "session_v2".into(), columns: columns(db, "session_v2").map_err(io::Error::other)? };
+        let mut found = None;
+        table.each(db, Some(("id", id)), |row| {
+            found = Some(row);
+            Ok(())
+        })?;
+        Ok(found.map(|row| (table, row)))
+    };
+    let (Some((table, ours)), Some((there, theirs))) = (row(old)?, row(new)?) else { return Ok(true) };
+    Ok(table.columns.iter().zip(&ours).any(|(name, value)| {
+        let passing = (name.starts_with("time_") && name != "time_archived") || name == "resume_attempts";
+        !passing && !blank(value) && there.value(&theirs, name).is_none_or(blank)
+    }))
 }
 
 /// Whether a column says nothing: not set, or what it is where nobody set it.
@@ -314,11 +322,13 @@ fn keep_the_rest(home: &Path, journal: &Journal, old: &[PathBuf]) -> io::Result<
             return Err(io::Error::other("one of them has conversations the first lacks"));
         }
     }
-    let mut different = BTreeSet::new();
+    let (mut different, mut rows_only) = (BTreeSet::new(), BTreeSet::new());
     for id in sessions.iter().filter(|id| !gone.contains(*id)) {
         let began = Instant::now();
         if !has_conversation(&db, &new, &kinds, id)? {
             different.insert(id.as_str());
+        } else if row_lost_something(&db, &new, id)? {
+            rows_only.insert(id.as_str());
         }
         std::thread::sleep((began.elapsed() * 20).min(Duration::from_secs(60)));
     }
@@ -337,7 +347,7 @@ fn keep_the_rest(home: &Path, journal: &Journal, old: &[PathBuf]) -> io::Result<
             }
         } else if table.name == "session_v2" || table.has("session_id") {
             let column = if table.name == "session_v2" { "id" } else { "session_id" };
-            for id in &different {
+            for id in different.iter().chain(rows_only.iter().filter(|_| column == "id")) {
                 table.each(&db, Some((column, id)), |row| rest.add(&db, table, row))?;
             }
             // (Of no conversation that's there.)
@@ -384,7 +394,7 @@ fn keep_the_rest(home: &Path, journal: &Journal, old: &[PathBuf]) -> io::Result<
             break;
         }
         // (A try before may have kept the same, and been stopped as the old files went.)
-        if fs::metadata(&there)?.len() == fs::metadata(&draft)?.len() && fs::read(&there)? == fs::read(&draft)? {
+        if digest(&there)? == digest(&draft)? {
             remove_database(&draft)?;
             break;
         }
@@ -395,6 +405,12 @@ fn keep_the_rest(home: &Path, journal: &Journal, old: &[PathBuf]) -> io::Result<
         ", except {} conversations, {} sign-ins and {} saved permissions, kept in {kept}",
         different.len(), count("credential"), count("permission"),
     ))
+}
+
+fn digest(file: &Path) -> io::Result<[u8; 32]> {
+    let mut digest = Sha256::new();
+    io::copy(&mut fs::File::open(file)?, &mut digest)?;
+    Ok(digest.finalize().into())
 }
 
 /// The database being written, and how many rows each of its tables got.
@@ -447,7 +463,7 @@ fn sign_ins(home: &Path, journal: &Journal, new: &Connection, table: &Table, old
         })?;
     }
     let there = sessions(new)?;
-    let same = journal.sessions.is_empty() || journal.sessions.iter().any(|id| there.contains(id));
+    let same = journal.sessions.iter().any(|id| there.contains(id));
     let mcp = McpSignIns::for_home(home);
     let mut rest = Vec::new();
     for (id, row) in latest {

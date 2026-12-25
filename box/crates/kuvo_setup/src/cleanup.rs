@@ -41,13 +41,13 @@ pub(crate) fn clear_with_copy_lock(files: &Files, _copy: &OwnedLock) -> io::Resu
 /// keyring's items its accounts named have been signed out and nothing of Kuvo's runs.
 pub(crate) fn clear_stores(files: &Files) -> io::Result<()> {
     let _copy = crate::seed::lock(files)?;
-    clear_in(files, false)?;
+    let cleared = clear_in(files, false);
     // (Antigravity's sign-ins are in its own profile, in the folder.)
     let profile = files.path("agents/antigravity/profile");
     if metadata(&profile)?.is_some() {
         remove_tree_synced(&profile)?;
     }
-    Ok(())
+    cleared
 }
 
 /// `mac_helper`: on a Mac, Claude Code's added accounts keep their sign-ins in the Keychain, which

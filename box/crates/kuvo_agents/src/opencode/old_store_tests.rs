@@ -120,7 +120,6 @@ fn a_conversation_with_a_lost_changed_or_moved_message_is_kept_whole_and_the_oth
         r#"UPDATE session_message SET data='{"text":"other words","n":1}' WHERE id='msg_ses_one_1'"#,
         "UPDATE session_message SET seq=7 WHERE id='msg_ses_one_1'",
         "DELETE FROM session_message WHERE session_id='ses_one'; DELETE FROM session_v2 WHERE id='ses_one'",
-        "UPDATE session_v2 SET title='' WHERE id='ses_one'",
     ] {
         let computer = Computer::moved();
         computer.change(&computer.native(), change);
@@ -131,6 +130,16 @@ fn a_conversation_with_a_lost_changed_or_moved_message_is_kept_whole_and_the_oth
         assert_eq!(ids(&kept, "project"), ["p"], "whose it was: {change}");
         assert_eq!(ids(&kept, "session_message"), ["msg_ses_one_0", "msg_ses_one_1", "msg_ses_one_2"], "{change}");
     }
+}
+
+#[test]
+fn of_a_conversation_whose_row_lost_something_only_the_row_is_kept() {
+    let computer = Computer::moved();
+    computer.change(&computer.native(), "UPDATE session_v2 SET title='' WHERE id='ses_one'; UPDATE session_v2 SET title='Another' WHERE id='ses_two'");
+    assert_eq!(retire(&computer.home()).unwrap(), Outcome::Done);
+    let kept = computer.kept();
+    assert_eq!((ids(&kept, "session_v2"), ids(&kept, "project")), (vec!["ses_one".into()], vec!["p".into()]));
+    assert!(columns(&kept, "session_message").unwrap().is_empty());
 }
 
 #[test]
