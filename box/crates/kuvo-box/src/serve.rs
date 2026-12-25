@@ -1719,7 +1719,7 @@ pub async fn run(
     ));
     let (models_told, models) = tokio::sync::watch::channel(None);
     let models_source = tokio::spawn(models_told::follow(
-        home.to_owned(), bots.engine().clone(), sessions.clone(), peers.reader(), agent_shutdown.clone(), models_told,
+        home.to_owned(), bots.engine().clone(), sessions.clone(), agent_shutdown.clone(), models_told,
     ));
     let (asked, asks) = tokio::sync::watch::channel(read_asked(home).await);
     let asked_source = tokio::spawn(follow_asked(home.to_owned(), asked));

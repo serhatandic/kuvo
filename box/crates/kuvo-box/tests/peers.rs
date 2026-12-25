@@ -1698,6 +1698,69 @@ async fn a_library_picture_opens_on_another_computer_after_its_original_is_delet
     }).await.expect("the other computer can see and open the Library picture");
 }
 
+/// What a person does on another computer that isn't about the Work Queue works while that is still
+/// opening on both, just after they started, and where it can't be read at all (#6888).
+#[tokio::test]
+async fn another_computers_library_is_changed_while_the_work_queue_is_closed() {
+    use kuvo_services::library::LibraryStore;
+    for unreadable in [false, true] {
+        time::timeout(Duration::from_secs(90), async {
+            let temp = tempfile::tempdir().unwrap();
+            let (a, b) = (temp.path().join("a"), temp.path().join("b"));
+            let listener = relay_socket().await;
+            let url = relay_url(&listener);
+            fixture(&a, &url, 1, Some(2));
+            fixture(&b, &url, 2, Some(1));
+            let original = a.join("worktree/notes.md");
+            fs::create_dir_all(original.parent().unwrap()).unwrap();
+            fs::write(&original, "Kept notes").unwrap();
+            let id = LibraryStore::id_of(&original.to_string_lossy());
+            fs::create_dir_all(a.join("library")).unwrap();
+            let row = json!({
+                "id": id, "path": original, "name": "notes.md", "kind": "document",
+                "type": "text/markdown", "how": "shown", "session": "ses_peer_notes",
+                "at": "2026-11-01T10:00:00.000Z", "formatVersion": 1,
+            });
+            fs::write(a.join("library/log.jsonl"), format!("{row}\n")).unwrap();
+            let held: Vec<_> = [&a, &b].into_iter().filter_map(|home| {
+                queue::put_items(home, queue::OWN, "usr_you", &json!([]));
+                if unreadable {
+                    fs::write(home.join(kuvo_store::work_queue::FILE), "not a database ".repeat(300)).unwrap();
+                    return None;
+                }
+                Some(queue::hold(home))
+            }).collect();
+
+            let _relay = run_relay(listener);
+            let (_a, _) = start(&a).await;
+            let (_b, record) = start(&b).await;
+            let key = encode(&public(1));
+            let (status, mut states) = request_start(&record, "GET", "kuvo/setup/library/events", None, true).await;
+            assert_eq!(status, 200);
+            loop {
+                let state = next_line(&mut states).await;
+                if state["items"].as_array().unwrap().iter().any(|item| item["id"] == id && item["computer"]["key"] == key)
+                    && state["computers"].as_array().unwrap().iter().any(|each| each["key"] == key && each["state"] == "there")
+                {
+                    break;
+                }
+            }
+            let (status, said) = request(&record, "POST", &format!("kuvo/library/{id}/hide?computer={key}"), Some(json!({})), true).await;
+            assert_eq!(status, 200, "unreadable: {unreadable}: {said}");
+            if !unreadable {
+                let (status, said) = request(&record, "GET", "kuvo/work-queue?owner=all", None, true).await;
+                assert_eq!((status, &said["message"]), (503, &json!("The Work Queue is still starting.")), "it was closed all along");
+            }
+            // It was done there, once, and nothing is left on its way.
+            let receipts = read(&a, "run/work-queue/acted.json");
+            let done = receipts.as_object().unwrap().values().filter(|receipt| receipt["answer"]["value"]["id"] == id && receipt["answer"]["status"] == 200);
+            assert_eq!(done.count(), 1, "{receipts}");
+            assert_eq!(fs::read_dir(b.join("run/work-queue/forward")).unwrap().count(), 0);
+            drop(held);
+        }).await.unwrap_or_else(|_| panic!("the other computer's Library is changed (unreadable: {unreadable})"));
+    }
+}
+
 /// A Library too large for one mail reaches your other computer whole, in parts: it was never
 /// sent, and the other computer showed the few items it had kept from long before (#5172).
 #[tokio::test]
