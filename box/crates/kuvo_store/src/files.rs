@@ -350,6 +350,7 @@ pub fn write_generated_new(
 /// `write_secret` as a clone of the first of `like` that holds `bytes`, where the disk can.
 pub(crate) fn write_like(path: &Path, bytes: &[u8], like: impl Iterator<Item = PathBuf>) -> io::Result<()> {
     let same_size = |file: &PathBuf| fs::symlink_metadata(file).is_ok_and(|found| found.is_file() && found.len() == bytes.len() as u64);
+    private_folder(parent(path)?)?;
     let _change = crate::attachment_changes::publishing(path, bytes);
     publish_draft(path, None, platform::replace, |folder| {
         for from in like.filter(same_size) {

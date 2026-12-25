@@ -651,11 +651,14 @@ test("a file waiting for another computer comes back with its message, and one o
   assert.ok(Buffer.from(back.files[0].uri.split(",")[1], "base64").equals(bytes), "the file comes back with it");
   assert.deepEqual(fs.readdirSync(path.join(two.listing.home, "run/owned-data/outgoing")), []);
 
+  const given = path.join(two.listing.home, "small.bin");
+  fs.writeFileSync(given, "small");
   fs.writeFileSync(at, "");
   fs.truncateSync(at, 50 * 1024 * 1024 + 1);
-  const refused = await two.primary("POST", `${route}?computer=${two.key}`, { ...draft, id: "msg_tooBig" }, headers);
+  const refused = await two.primary("POST", `${route}?computer=${two.key}`, { id: "msg_tooBig", text: draft.text, message: { files: [{ uri: pathToFileURL(given).href, name: "small.bin" }, ...draft.message.files] } }, headers);
   assert.equal(refused.status, 400, refused.text);
   assert.match(refused.text, /“notes.bin” is over 50 MB/);
+  assert.deepEqual(fs.readdirSync(path.join(two.listing.home, "run/owned-data/outgoing")), []);
 });
 
 test("a message queued for a conversation on another computer stays in the queue its client follows until the agent has it", { timeout: 90000 }, async t => {

@@ -116,6 +116,16 @@ pub fn attachment_name(name: &str) -> &str {
     if Path::new(last).file_name() == Some(std::ffi::OsStr::new(last)) { last } else { "attachment" }
 }
 
+/// `name` as a Windows disk takes it.
+pub(crate) fn windows_name(name: &str) -> String {
+    let name: String = name.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
+    let name = name.trim_end_matches(['.', ' ']);
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_lowercase();
+    let port = stem.strip_prefix("com").or_else(|| stem.strip_prefix("lpt"));
+    let device = matches!(stem.as_str(), "" | "con" | "prn" | "aux" | "nul") || port.is_some_and(|port| matches!(port.as_bytes(), [b'1'..=b'9']));
+    if device { format!("_{name}") } else { name.to_owned() }
+}
+
 /// The file kept here for others under that SHA-256: one shared in a group chat
 /// (`Engine::share_attachment`), or of a message on its way to another computer.
 pub fn shared_attachment(home: &Path, id: &str) -> Option<PathBuf> {
@@ -403,4 +413,14 @@ async fn model_input(engine: &Engine, session: &str, headers: &HeaderMap) -> Opt
             .input
     };
     tokio::time::timeout(MODEL_WAIT, read).await.ok().flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_name_from_another_computer_is_one_windows_takes() {
+        for (name, there) in [("shot 1.png", "shot 1.png"), ("what?.png", "what_.png"), ("12:30.txt", "12_30.txt"), ("notes. ", "notes"), ("aux.txt", "_aux.txt"), ("com1", "_com1"), ("community.md", "community.md"), ("...", "_")] {
+            assert_eq!(super::windows_name(name), there);
+        }
+    }
 }

@@ -129,7 +129,7 @@ pub fn may_reference(bytes: &[u8]) -> bool {
 }
 
 /// Read one saved payload at a time. An unreadable store stops reclamation.
-/// The roster covers transcripts separately, databases and arrays.
+/// The roster covers conversations' transcripts separately, databases and arrays.
 pub fn saved_payloads(home: &Path, mut visit: impl FnMut(&str)) -> io::Result<()> {
     fn entries(dir: &Path, mut each: impl FnMut(fs::DirEntry) -> io::Result<()>) -> io::Result<()> {
         let files = match fs::read_dir(dir) {
@@ -173,24 +173,25 @@ pub fn saved_payloads(home: &Path, mut visit: impl FnMut(&str)) -> io::Result<()
     for file in RECORDS {
         inspect(&home.join(file))?;
     }
-    let mut directory = |dir: &Path| {
+    // (`but`: a conversation's array is read with its database. A group chat's is all it has.)
+    let mut directory = |dir: &Path, but: &str| {
         entries(dir, |file| {
             let path = file.path();
-            if payload(&path) && file.file_name() != "messages.json" && file.file_type()?.is_file() {
+            if payload(&path) && file.file_name() != but && file.file_type()?.is_file() {
                 inspect(&path)?;
             }
             Ok(())
         })
     };
     for dir in DIRECTORIES {
-        directory(&home.join(dir))?;
+        directory(&home.join(dir), "")?;
     }
-    for root in ["agents/sessions", "groups"] {
+    for (root, but) in [("agents/sessions", "messages.json"), ("groups", "")] {
         entries(&home.join(root), |entry| {
             if entry.file_type()?.is_dir() {
-                directory(&entry.path())?;
+                directory(&entry.path(), but)?;
                 if root == "agents/sessions" {
-                    directory(&entry.path().join("ask-replies"))?;
+                    directory(&entry.path().join("ask-replies"), "")?;
                 }
             }
             Ok(())

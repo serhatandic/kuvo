@@ -3,7 +3,7 @@
 //! goes again when a try fails.
 
 use super::*;
-use crate::attachments::attachment_name;
+use crate::attachments::{attachment_name, windows_name};
 use kuvo_store::file_kinds::picture_mime;
 use base64::engine::general_purpose::STANDARD;
 use std::{future::Future, pin::Pin};
@@ -48,6 +48,12 @@ fn files(draft: &mut Value) -> &mut [Value] {
 
 fn folder(store: &Path, key: &str) -> PathBuf {
     store.join("outgoing").join(key)
+}
+
+/// Whether a computer with these features brings a message's files itself. None: it hasn't been
+/// heard from yet.
+pub(super) fn brings(features: &[String]) -> Option<bool> {
+    (!features.is_empty()).then(|| features.iter().any(|feature| feature == FEATURE))
 }
 
 /// The file kept under that SHA-256 for a computer a message waits for.
@@ -125,20 +131,32 @@ fn read(uri: &str, name: &str) -> Result<Vec<u8>, Refusal> {
     std::fs::read(&path).map_err(|_| unread())
 }
 
+/// Whether the files of `draft` can go in the message, to a computer that can't bring them.
+pub(super) fn fits(draft: &Value) -> bool {
+    let files = draft.pointer("/message/files").and_then(Value::as_array);
+    files.into_iter().flatten().filter_map(kept).map(|kept| kept.size).sum::<u64>() / 3 * 4 < OLDER_MOST as u64
+}
+
+/// `draft` with its files in it, for such a computer.
+pub(super) async fn in_message(draft: &mut Value) -> Result<(), Refusal> {
+    given_back(files(draft)).await
+}
+
 /// Whether `draft` has files its computer is to bring.
 pub(super) fn waits(draft: &Value) -> bool {
     draft.pointer("/message/files").and_then(Value::as_array).is_some_and(|files| files.iter().any(|file| kept(file).is_some()))
 }
 
 /// The files of a message taken back or opened to edit, with their bytes: what's kept goes.
-pub(super) async fn given_back(files: &mut [Value]) {
+pub(super) async fn given_back(files: &mut [Value]) -> Result<(), Refusal> {
     for file in files.iter_mut().filter(|file| kept(file).is_some()) {
-        let Some(path) = file["uri"].as_str().and_then(local) else { continue };
-        if let Ok(bytes) = tokio::fs::read(&path).await {
-            let mime = picture_mime(&bytes).unwrap_or("application/octet-stream");
-            *file = json!({"uri": format!("data:{mime};base64,{}", STANDARD.encode(bytes)), "name": file["name"]});
-        }
+        let unread = || Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "Its files couldn’t be read just now. Try again.");
+        let path = file["uri"].as_str().and_then(local).ok_or_else(unread)?;
+        let bytes = tokio::fs::read(&path).await.map_err(|_| unread())?;
+        let mime = picture_mime(&bytes).unwrap_or("application/octet-stream");
+        *file = json!({"uri": format!("data:{mime};base64,{}", STANDARD.encode(bytes)), "name": file["name"]});
     }
+    Ok(())
 }
 
 /// A waiting message's files as its row says them: without where they're kept, which would be read
@@ -169,6 +187,14 @@ pub(super) fn sweep(store: &Path) {
         let waits = message.file_name().to_str().is_some_and(|key| !matches!(file(store, "outbox", key).try_exists(), Ok(false)));
         if !waits { let _ = std::fs::remove_dir_all(message.path()); }
     }
+    // And what came of a file whose message never followed.
+    let old = std::time::SystemTime::now() - Duration::from_secs(7 * 24 * 3600);
+    for file in std::fs::read_dir(store.join("incoming")).into_iter().flatten().flatten() {
+        let mut parts = std::fs::read_dir(file.path()).into_iter().flatten().flatten();
+        if !parts.any(|part| part.metadata().and_then(|part| part.modified()).is_ok_and(|at| at > old)) {
+            let _ = std::fs::remove_dir_all(file.path());
+        }
+    }
 }
 
 /// Brings the files `draft` names from the computer `from` into the conversation's own folder. A
@@ -178,12 +204,13 @@ pub(super) async fn bring(engine: &Engine, from: crate::ComputerKey, session: &s
     let until = Instant::now() + BRING_WAIT;
     for file in files(draft) {
         let Some(kept) = kept(file) else { continue };
-        let name = attachment_name(file["name"].as_str().unwrap_or_default()).to_owned();
+        let name = attachment_name(file["name"].as_str().unwrap_or_default());
+        let name = if cfg!(windows) { windows_name(name) } else { name.to_owned() };
         let folder = engine.attachments_of(session).filter(|_| kept.size <= MOST_FILE)
             .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "That file can’t be brought here."))?.join(&kept.id[..12]);
         let target = folder.join(&name);
         // (On its own: a try that ends doesn't end the copy, and the next one finds it further on.)
-        let bringing = tokio::spawn(one(engine.clone(), encode(&from), kept, folder, target.clone()));
+        let bringing = tokio::spawn(one(engine.clone(), encode(&from), kept, target.clone()));
         if !matches!(tokio::time::timeout_at(until, bringing).await, Ok(Ok(Ok(())))) {
             return Err(on_the_way());
         }
@@ -192,14 +219,14 @@ pub(super) async fn bring(engine: &Engine, from: crate::ComputerKey, session: &s
     Ok(())
 }
 
-async fn one(engine: Engine, from: String, kept: Kept, folder: PathBuf, target: PathBuf) -> io::Result<()> {
-    let _one = engine.turn(&format!("bring {}", target.display())).await;
+async fn one(engine: Engine, from: String, kept: Kept, target: PathBuf) -> io::Result<()> {
+    let _one = engine.turn(&format!("bring {}", kept.id)).await;
     if tokio::fs::metadata(&target).await.is_ok_and(|there| there.is_file()) {
         return Ok(());
     }
     let source = engine.file_source.get().ok_or(io::ErrorKind::NotConnected)?;
     // (In a folder of its own, gone once it's whole.)
-    let parts = folder.join(&kept.id);
+    let parts = engine.home.join("run/owned-data/incoming").join(&kept.id);
     let whole = source.bring(&from, &kept.id, kept.size, &parts).await?;
     engine.keep_brought(&whole, &target).await?;
     let _ = tokio::fs::remove_dir(parts).await;

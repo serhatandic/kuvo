@@ -68,7 +68,10 @@ pub(crate) fn named(text: &str, names: &mut BTreeSet<String>) {
     let decoded = percent_encoding::percent_decode_str(text).decode_utf8_lossy();
     let mut text = decoded.replace('\\', "/");
     text.make_ascii_lowercase();
-    let text = text.replace("//", "/");
+    // (A path in text in text has its separators doubled more than once.)
+    while text.contains("//") {
+        text = text.replace("//", "/");
+    }
     for (at, _) in text.match_indices(FOLDER) {
         let name = text[at + FOLDER.len()..].split('/').next().unwrap_or_default();
         if at + FOLDER.len() + name.len() < text.len() && crate::attachments::session_folder(name) && !names.contains(name) {

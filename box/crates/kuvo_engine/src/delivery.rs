@@ -260,8 +260,8 @@ struct Target {
     name: Option<String>,
     /// How the conversation's computer takes what's held for it.
     mail: OwnerMail,
-    /// Whether it brings a message's files itself. One not heard from yet is taken to.
-    brings: bool,
+    /// Whether it brings a message's files itself. None: it hasn't been heard from yet.
+    brings: Option<bool>,
     submitter: Submitter,
 }
 
@@ -299,7 +299,7 @@ impl Target {
                 owner: "here".into(),
                 name: name.map(|here| here.name).filter(|name| !name.is_empty()),
                 mail: OwnerMail::Requests,
-                brings: false,
+                brings: None,
                 submitter,
             });
         }
@@ -331,7 +331,7 @@ impl Target {
             setup,
             owner: computer,
             mail: OwnerMail::of(&owner.features),
-            brings: owner.features.is_empty() || owner.features.iter().any(|feature| feature == files::FEATURE),
+            brings: files::brings(&owner.features),
             name: Some(owner.name),
             submitter,
         })
@@ -653,7 +653,7 @@ async fn retry_delivery(at: Option<Instant>) {
 /// `saved_at`: when it was saved here, for its computer to keep where it waited.
 async fn contact_owner(
     engine: &Engine,
-    op: Operation,
+    mut op: Operation,
     saved_at: u64,
     custody_only: bool,
 ) -> Result<Value, Unanswered> {
@@ -691,8 +691,12 @@ async fn contact_owner(
     if OwnerMail::of(&owner_features) == OwnerMail::Neither {
         return Err(unavailable().into());
     }
-    if files::waits(&op.body) && !owner_features.iter().any(|feature| feature == files::FEATURE) {
-        return Err(unavailable().into());
+    // (Saved before it was heard from, or it went back to an earlier Kuvo.)
+    if files::waits(&op.body) && files::brings(&owner_features) != Some(true) {
+        if owner_features.is_empty() || !files::fits(&op.body) {
+            return Err(unavailable().into());
+        }
+        files::in_message(&mut op.body).await?;
     }
     let awaiting_announcement = op.delivery && scope.owner.is_none();
     let request = OwnedRequest {
@@ -1294,7 +1298,20 @@ impl Delivery {
         }
     }
 
-    async fn save(
+    async fn save(&self, engine: &Engine, session: &str, body: Value, target: Target, kind: Form<'_>) -> Result<Saved, Refusal> {
+        if !matches!(kind, Form::Delivery) || target.owner == "here" {
+            return self.save_now(engine, session, body, target, kind).await;
+        }
+        let key = operation(&target.setup, session, body["id"].as_str().ok_or_else(gone)?);
+        let _one = engine.turn(&format!("save {key}")).await;
+        let saved = self.save_now(engine, session, body, target, kind).await;
+        if saved.is_err() && matches!(lookup(&self.store, &key).await, Ok(None)) {
+            files::forget(&self.store, &key).await;
+        }
+        saved
+    }
+
+    async fn save_now(
         &self,
         engine: &Engine,
         session: &str,
@@ -1329,7 +1346,7 @@ impl Delivery {
             ),
         };
         if matches!(kind, Form::Delivery) && owner != "here" && lookup(&self.store, &key).await.map_err(store_error)?.is_none() {
-            files::keep(&self.store, &key, &mut body, name.as_deref().unwrap_or("That computer"), brings).await?;
+            files::keep(&self.store, &key, &mut body, name.as_deref().unwrap_or("That computer"), brings != Some(false)).await?;
         }
         let _writer = engine
             .decision_writer
@@ -1557,7 +1574,7 @@ impl Delivery {
                     .as_array()
                     .cloned()
                     .unwrap_or_default();
-                files::given_back(&mut files).await;
+                files::given_back(&mut files).await?;
                 let removed = Removed {
                     id: id.to_owned(),
                     draft: words.to_owned(),
@@ -1586,7 +1603,7 @@ impl Delivery {
                     .as_array()
                     .cloned()
                     .unwrap_or_default();
-                files::given_back(&mut files).await;
+                files::given_back(&mut files).await?;
                 let attached = queue::sendable(&files);
                 return Ok(
                     json!({ "id": id, "words": words, "draft": words, "files": files,
@@ -1651,7 +1668,7 @@ impl Delivery {
         if let Some(files) = given.files {
             op.body["message"]["files"] = json!(files);
             if target.owner != "here" {
-                files::keep(&self.store, key, &mut op.body, target.named(), target.brings).await?;
+                files::keep(&self.store, key, &mut op.body, target.named(), target.brings != Some(false)).await?;
             }
         }
         saved.revision += 1;
@@ -1728,7 +1745,7 @@ impl Delivery {
             .iter()
             .filter_map(|row| row["id"].as_str().map(str::to_owned))
             .collect::<std::collections::BTreeSet<_>>();
-        let (mut unsent, mut getting) = (false, false);
+        let (mut unsent, mut getting) = (false, None);
         let mut unconfirmed = false;
         // (Each record read with whether its first try is out, under the writer a try marks
         // itself out and tried under, so they agree.)
@@ -1798,8 +1815,13 @@ impl Delivery {
                     item["deliveryLine"] = json!(format!("Waiting for {name} to confirm delivery"));
                     unconfirmed = true;
                 } else if files::waits(&op.body) && engine.is_some_and(|engine| target.reachable(engine, session)) {
-                    item["deliveryLine"] = json!(format!("Not sent yet · {name} is getting the files"));
-                    getting = true;
+                    let line = if target.brings == Some(false) && !files::fits(&op.body) {
+                        format!("Not sent yet · {name} needs a newer Kuvo for files over 5 MB")
+                    } else {
+                        format!("Not sent yet · {name} is getting the files")
+                    };
+                    item["deliveryLine"] = json!(line);
+                    getting = Some(line);
                 } else {
                     item["deliveryLine"] = json!(format!("Not sent yet · waiting to reach {name}"));
                     unsent = true;
@@ -1811,8 +1833,8 @@ impl Delivery {
         if let Some(name) = &target.name {
             if unsent {
                 shown["deliveryLine"] = json!(format!("Not sent yet · waiting to reach {name}"));
-            } else if getting {
-                shown["deliveryLine"] = json!(format!("Not sent yet · {name} is getting the files"));
+            } else if let Some(line) = getting {
+                shown["deliveryLine"] = json!(line);
             } else if unconfirmed {
                 shown["deliveryLine"] = json!(format!("Waiting for {name} to confirm delivery"));
             }
@@ -2042,7 +2064,7 @@ impl Delivery {
             owner: origin.into(),
             name: Some(owner.name.clone()),
             mail: OwnerMail::of(&owner.features),
-            brings: false,
+            brings: None,
             submitter,
         };
         if !body["id"].as_str().is_some_and(crate::send::valid_id)

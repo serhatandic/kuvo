@@ -117,10 +117,10 @@ async fn sweep(
             }
         }
         if !changed {
-            break;
+            return Ok(());
         }
     }
-    Ok(())
+    Err(io::Error::other("the conversations kept changing"))
 }
 
 /// Whose files the conversations of `inventory` name. Each that changed since it was read is read
@@ -216,6 +216,7 @@ impl Engine {
                 && let Err(error) = sweep(&engine, source.as_ref(), &deleted).await
             {
                 eprintln!("Kuvo could not release conversation attachments: {error}");
+                engine.deleted_now.lock().expect("deleted conversations").extend(deleted);
             }
         });
     }

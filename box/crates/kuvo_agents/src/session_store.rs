@@ -1892,7 +1892,8 @@ const RETENTION_BATCH_BYTES: usize = 1024 * 1024;
 fn transcript_stamp(folder: &Path) -> io::Result<Option<String>> {
     let settled = SystemTime::now() - Duration::from_secs(2);
     let mut stamp = String::new();
-    for name in [TRANSCRIPT, "messages-v1.sqlite-wal", "messages.json"] {
+    // (The log first: what's folded into the database meanwhile shows there.)
+    for name in ["messages-v1.sqlite-wal", TRANSCRIPT, "messages.json"] {
         match fs::metadata(folder.join(name)) {
             // (Reading a database can leave an empty log beside it.)
             Ok(file) if file.len() == 0 => stamp.push_str("- "),

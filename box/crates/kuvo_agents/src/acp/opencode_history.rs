@@ -249,9 +249,10 @@ impl OpenCodeHistory {
             let Some(db) = open_for_retention(&database)? else {
                 return Ok(Vec::new());
             };
-            // (A database from before one of these has no stamps: its conversations are read each time.)
+            // (None for one that's being written, and in a database from before one of these.)
+            let settled = kuvo_store::now_ms() - 2000;
             let mut stamps = ["session_message", "session_part"].map(|table| {
-                db.prepare(&format!("SELECT count(*) || '.' || ifnull(max(time_updated), 0) FROM {table} WHERE session_id = ?1")).ok()
+                db.prepare(&format!("SELECT count(*) || '.' || ifnull(sum(time_updated), 0), ifnull(max(time_updated), 0) FROM {table} WHERE session_id = ?1")).ok()
             });
             let mut query = db.prepare("SELECT id, parent_id, metadata FROM session_v2")
                 .map_err(io::Error::other)?;
@@ -271,7 +272,8 @@ impl OpenCodeHistory {
                     header.insert("metadata".into(), serde_json::from_str(&metadata)?);
                 }
                 let stamp: Option<Vec<String>> = stamps.iter_mut().map(|stamp| {
-                    stamp.as_mut()?.query_row([header["id"].as_str()], |row| row.get(0)).ok()
+                    let (stamp, last): (String, i64) = stamp.as_mut()?.query_row([header["id"].as_str()], |row| Ok((row.get(0)?, row.get(1)?))).ok()?;
+                    (last < settled).then_some(stamp)
                 }).collect();
                 if let Some(stamp) = stamp {
                     header.insert("stamp".into(), stamp.join(" ").into());

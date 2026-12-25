@@ -2045,6 +2045,7 @@ dependencies = [
  "jiff",
  "kuvo_os",
  "kuvo_protocol",
+ "libc",
  "regex",
  "rusqlite",
  "serde",

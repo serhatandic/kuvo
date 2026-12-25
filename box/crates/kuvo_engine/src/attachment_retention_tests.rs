@@ -113,6 +113,17 @@ async fn nothing_goes_while_a_conversation_cant_be_read_and_a_restart_goes_on_fr
 }
 
 #[tokio::test]
+async fn a_file_a_group_chat_names_stays() {
+    let here = Here::new();
+    let (posted, orphan) = (here.files("ses_posted"), here.files("ses_orphan"));
+    let group = here.home.path().join("groups/grp_x");
+    std::fs::create_dir_all(&group).unwrap();
+    std::fs::write(group.join("messages.json"), json!([{ "text": format!("Look at {}", posted.display()) }]).to_string()).unwrap();
+    here.engine().reconcile_attachments().await.unwrap();
+    assert!(posted.exists() && !orphan.exists());
+}
+
+#[tokio::test]
 async fn whats_kept_of_the_conversations_is_made_again_when_its_damaged() {
     let here = Here::new();
     let shared = here.files("ses_shared");
@@ -133,11 +144,12 @@ fn a_file_is_found_however_its_path_is_written() {
         "/home/me/.kuvo-code/attachments/ses_Plain/x.png",
         "file:///home/me/%2Ekuvo-code/%61ttachments/ses_encoded/x.png",
         r"C:\\Users\\me\\.kuvo-code\\attachments\\ses_windows\\x.png",
+        r"C:\\\\me\\\\attachments\\\\ses_nested\\\\x.png",
         "attachments/ses_one/a and attachments/ses_two/b",
         "attachments/ses_unfinished",
         "attachments/notes/x.png",
     ] {
         named(text, &mut names);
     }
-    assert_eq!(names.into_iter().collect::<Vec<_>>(), ["ses_encoded", "ses_one", "ses_plain", "ses_two", "ses_windows"]);
+    assert_eq!(names.into_iter().collect::<Vec<_>>(), ["ses_encoded", "ses_nested", "ses_one", "ses_plain", "ses_two", "ses_windows"]);
 }
