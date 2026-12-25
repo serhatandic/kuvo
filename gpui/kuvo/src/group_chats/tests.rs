@@ -963,6 +963,24 @@ fn an_attached_file_goes_with_the_message_and_shows_as_the_box_keeps_it(cx: &mut
     assert_eq!(tile.path.as_deref(), Some("/kept/Booking.pdf"));
 }
 
+/// All of an answer too long for a message is under its beginning.
+#[gpui::test]
+fn an_answers_file_is_under_its_words(cx: &mut TestAppContext) {
+    let host = Host::new();
+    {
+        let mut state = host.state.lock().unwrap();
+        state.detail["summary"]["state"] = "discussing".into();
+        state.detail["page"] = json!({"after":0,"through":1,"more":false,"messages":[
+            {"sequence":1,"at":123,"timeWords":"Now","kind":"speech","author":{"bot":"bot_mira"},"text":"This is only the beginning.","files":[
+                {"id":"a1","name":"Whole answer.md","size":4,"kind":"text","kindLabel":"Text","computer":"Studio","path":"/kept/Whole answer.md","uri":"file:///kept/Whole%20answer.md"}]}
+        ]});
+    }
+    let (_, cx) = open(cx, host, Appearance::Light);
+    click(cx, "group-group_chat_search");
+    let (words, file) = (cx.debug_bounds("words-group-chat-message-1").unwrap(), cx.debug_bounds("sent-file-/kept/Whole answer.md").unwrap());
+    assert!(file.top() >= words.bottom() && file.left() == words.left(), "{file:?} under {words:?}");
+}
+
 #[gpui::test]
 fn a_file_that_cant_be_read_stays_with_the_message(cx: &mut TestAppContext) {
     let host = Host::new();

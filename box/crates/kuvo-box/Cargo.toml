@@ -48,6 +48,10 @@ tokio-util = "0.7"
 tempfile = "3"
 tar = "0.4"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+mimalloc = "3.7"
+
 [dev-dependencies]
 ed25519-dalek = "3"
 rusqlite = "0.41"

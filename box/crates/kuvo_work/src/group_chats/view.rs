@@ -672,7 +672,7 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64, before: Optio
             } else if let Some(r) = m.result_id.as_ref().and_then(|id| group_chat.recorded(id)) {
                 super::result::words(group_chat, &r.result)
             } else {
-                m.text.clone()
+                files::words(&m.text)
             },
             reply_to: m.reply_to.map(Into::into),
             mentions: (!m.mentions.is_empty()).then(|| m.mentions.iter().map(pick).collect()),
