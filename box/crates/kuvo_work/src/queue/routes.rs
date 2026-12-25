@@ -1,17 +1,18 @@
 use kuvo_os::timer_fires::{self, Timer};
 use super::{
     github::{self, Seen},
-    items, labels, numbers,
+    items, labels,
     reads::Reads,
     refs::References,
+    saved::Shown,
     sessions::Sessions,
-    store::{Error, Item, Store, owner_id},
+    store::{Error, Store, owner_id},
     told,
     view::{self, Query},
 };
 use http::{HeaderValue, StatusCode, header::CONTENT_TYPE};
 use kuvo_engine::{Engine, LocalSessions};
-use kuvo_os::watch::{Options, Subscription, WatchHub};
+use kuvo_os::watch::WatchHub;
 use kuvo_peers::{
     memory_read::Handle as MemoryRead, ownership, relay::RelayHandle, setup_lists::Reader,
 };
@@ -29,7 +30,7 @@ use kuvo_server::{
 use kuvo_setup::SetupHandle;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::{io, path::Path, sync::{Arc, Weak}, time::Duration};
+use std::{io, path::Path, sync::Arc, time::Duration};
 
 pub struct Network {
     pub peers: Reader,
@@ -55,19 +56,7 @@ pub async fn register(
     let store = Store::deferred(home);
     let startup = store.clone();
     tokio::task::spawn_blocking(move || {
-        numbers::check(&startup)?;
-        let _ = kuvo_store::files::create_private_dirs(&startup.root.join("forward"));
         github::sign_in::prepare(&startup.root.with_file_name("github-sign-in"))?;
-        // Keep the cheap format fences on the startup path, but not the cold parse
-        // of every item and its history. The queue's routes stay closed until that read.
-        match super::migration::current(&startup.root).and_then(|_| {
-            if super::items::moved_path(&startup).exists() || super::copies::files::transition_pending(&startup)? { Ok(()) }
-            else { super::storage::check_headers(&startup.root.join("queues")) }
-        }) {
-            Err(error @ Error::Format(kuvo_store::format::Error::Unsupported { .. })) => return Err(error),
-            Err(error) => eprintln!("Work Queue unavailable on startup: {error}"),
-            Ok(()) => {}
-        }
         Ok::<_, Error>(())
     })
     .await??;
@@ -316,14 +305,11 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    /// Read the queue into memory once all resident routes can answer, then keep it true to
-    /// what other programs change in its files.
+    /// Read the queue into memory once all resident routes can answer.
     pub fn load(&self, stopping: tokio_util::sync::CancellationToken) -> tokio::task::JoinHandle<()> {
         let store = self.reads.store.clone();
         tokio::spawn(async move {
-            store.load(stopping.clone()).await;
-            // (On its own: what waits for the queue to be loaded doesn't wait for this to end.)
-            tokio::spawn(async move { stopping.run_until_cancelled(super::memory::follow(store)).await });
+            store.load(stopping).await;
         })
     }
 
@@ -448,12 +434,12 @@ impl Views {
     /// None where it can't be said: then it counts as changed.
     async fn standing(&self) -> Option<Standing> {
         let here = self.clone();
-        tokio::task::spawn_blocking(move || Standing::read(&here).ok().flatten()).await.ok().flatten()
+        tokio::task::spawn_blocking(move || Standing::read(&here).ok()).await.ok().flatten()
     }
 
     async fn changed_since(&self, before: Option<&Standing>) -> bool {
         let now = self.standing().await;
-        before.zip(now.as_ref()).is_none_or(|(before, now)| !before.same(now))
+        before.zip(now.as_ref()).is_none_or(|(before, now)| before != now)
     }
 
     async fn read(&self, query: Arc<Query>, wait: Duration) -> Result<Value, Refusal> {
@@ -496,14 +482,11 @@ impl Views {
 }
 
 /// What a list is made from on this computer, to tell whether it changed since without making the
-/// list: one change can be told of more than once (as it's written, by its files, by what read
-/// it), and what's told of may show in no list (a receipt, a journal, a turn that ended).
+/// list: one change can be told of more than once, and what's told of may show in no list (a turn
+/// that ended).
+#[derive(PartialEq)]
 struct Standing {
-    items: [Weak<Vec<Arc<Item>>>; 2],
-    /// The setup and the main the copy is of.
-    copied: Option<(String, String)>,
-    /// (Their contents: a file's stamp can repeat, in an inode just freed within one clock tick.)
-    beside: [u8; 32],
+    queue: Shown,
     /// When GitHub is asked again after a read that failed.
     retry: i64,
     /// What it shows of the bots and conversations here.
@@ -512,49 +495,19 @@ struct Standing {
     setup: Option<kuvo_setup::QueueSetup>,
 }
 
-/// The files beside the items that a list shows something of, and the folders of such files.
-const BESIDE: [&str; 5] = ["moved.json", "taken.json", "labels.json", "seen.json", "opened.json"];
-const BESIDE_FOLDERS: [&str; 3] = ["peers", "copy-merges", "to-main"];
-
 impl Standing {
-    fn read(views: &Views) -> Result<Option<Self>, Error> {
-        use sha2::{Digest, Sha256};
+    fn read(views: &Views) -> Result<Self, Error> {
         let store = &views.store;
-        let Some(items) = store.kept_lists()? else { return Ok(None) };
-        let mut files: Vec<_> = BESIDE.iter().map(|name| store.root.join(name)).collect();
-        for name in BESIDE_FOLDERS {
-            files.extend(super::store::queue_files_checked(&store.root.join(name))?);
-        }
-        // (What became of an agent's new item shows only on a change that still waits for the main.)
-        if files.last().is_some_and(|file| file.parent() == Some(&store.root.join("to-main"))) {
-            files.extend(super::store::queue_files_checked(&store.root.join("pending-items"))?);
-        }
-        let mut beside = Sha256::new();
-        for file in files {
-            if let Some(bytes) = kuvo_store::files::read(&file)? {
-                beside.update(file.as_os_str().as_encoded_bytes());
-                beside.update([0]);
-                beside.update(bytes.len().to_le_bytes());
-                beside.update(bytes);
-            }
-        }
-        let copied = super::copies::files::checked_mark(store)?.map(|mark| (mark.setup, mark.main));
+        store.check_ready()?;
         let assignees = super::assignees::Assignees::read(store);
         let mut bots = assignees.rows();
         bots.extend(assignees.bots().map(|(id, _, session)| json!([id, session])));
-        Ok(Some(Self {
-            items, copied, bots,
-            beside: beside.finalize().into(),
+        Ok(Self {
+            queue: store.view()?.shown(), bots,
             retry: views.github.retry(),
             conversations: view::conversations_shown(&Sessions::read(&views.sessions)),
             setup: views.setup.queue_setup(),
-        }))
-    }
-
-    fn same(&self, other: &Self) -> bool {
-        self.items.iter().zip(&other.items).all(|(mine, theirs)| Weak::ptr_eq(mine, theirs))
-            && self.copied == other.copied && self.beside == other.beside && self.retry == other.retry
-            && self.bots == other.bots && self.conversations == other.conversations && self.setup == other.setup
+        })
     }
 }
 
@@ -578,15 +531,11 @@ fn follow(registry: &mut Registry, views: Views) {
         async move {
             let query = Arc::new(requested?);
             let folder = &reader.store.root;
-            let peers = folder.join("peers");
-            let _ = tokio::task::spawn_blocking(move || kuvo_store::files::create_private_dirs(&peers)).await;
-            let mut files = watchers.subscribe(folder, Options { recursive: true, create: false }).await.ok();
             let mut catalog = reader.sessions.clone();
             let mut peers = reader.peers.clone();
             let mut peer_view = peers.view();
             let mut setup = reader.setup.clone();
             let mut readings = reader.github.changes();
-            // (Told once a change is finished, however many files it wrote.)
             let mut writes = super::store::writes();
             let mut bots_files = kuvo_os::watch::FileSet::new(watchers.clone());
             if let Some(home) = folder.parent().and_then(std::path::Path::parent) {
@@ -618,7 +567,6 @@ fn follow(registry: &mut Registry, views: Views) {
                         let deadline = [read_at, midnight, peer_deadline].into_iter().flatten().min();
                         let relevant = tokio::select! {
                             () = call.cancel.cancelled() => return,
-                            () = beside_change(&mut files) => reader.changed_since(standing.as_ref()).await,
                             _ = writes.changed() => reader.changed_since(standing.as_ref()).await,
                             _ = bots_files.changed() => reader.changed_since(standing.as_ref()).await,
                             changed = catalog.changed_beyond_moments() => {
@@ -660,31 +608,6 @@ async fn wait_follow(at: Option<i64>) {
     }
 }
 
-/// A change to the files beside the items. (The items' own are told of by `writes`, those another
-/// program changed included.)
-async fn beside_change(watcher: &mut Option<Subscription>) {
-    use kuvo_os::watch::Notice;
-    if let Some(watcher) = watcher {
-        while let Some(notice) = watcher.recv().await {
-            match notice {
-                Notice::Changed { paths }
-                    if !paths.iter().any(|path| {
-                        path.components().next().is_some_and(|part| {
-                            ["peers", "to-main", "moved.json", "labels.json", "seen.json"]
-                                .iter()
-                                .any(|name| part.as_os_str() == *name)
-                        })
-                    }) =>
-                {
-                    continue;
-                }
-                _ => return,
-            }
-        }
-    }
-    std::future::pending::<()>().await;
-}
-
 pub(super) fn decode(value: Option<&str>) -> String {
     percent_encoding::percent_decode_str(value.unwrap_or_default())
         .decode_utf8()
@@ -710,8 +633,7 @@ pub(super) fn storage_refusal(error: Error) -> Refusal {
                 "message": error.to_string(),
             }),
         ),
-        Error::Migration(message) => Refusal::new(StatusCode::BAD_REQUEST, message),
-        Error::Starting | Error::Transition => Refusal::json(
+        Error::Starting => Refusal::json(
             StatusCode::SERVICE_UNAVAILABLE,
             json!({"message":error.to_string(),"retryToolCall":true}),
         ),
@@ -721,6 +643,12 @@ pub(super) fn storage_refusal(error: Error) -> Refusal {
         // their own operation receipt and retry path.
         Error::Busy => Refusal::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string()),
         _ => internal(error),
+    }
+}
+
+impl From<Error> for Refusal {
+    fn from(error: Error) -> Self {
+        storage_refusal(error)
     }
 }
 

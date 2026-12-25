@@ -1,7 +1,6 @@
 mod account;
 mod command;
 pub mod session_prs;
-mod hold;
 mod readings;
 pub(super) mod sign_in;
 
@@ -11,12 +10,10 @@ pub(super) use readings::{Reader, WAIT};
 
 use super::{
     refs::{Issue, References},
-    store::{self, Error, Store},
+    store::{Error, Store},
 };
-use kuvo_store::format::{Fields, ObjectFormat};
+use kuvo_store::{format::Fields, work_queue::state};
 use serde_json::{Value, json};
-
-const CACHE: ObjectFormat = ObjectFormat::additive("GitHub readings cache");
 
 #[derive(Default)]
 pub(super) struct Seen {
@@ -25,7 +22,7 @@ pub(super) struct Seen {
 
 impl Seen {
     pub fn read(store: &Store) -> Result<Self, Error> {
-        let fields = store::read(&store.root.join("seen.json"), CACHE)?.unwrap_or_default();
+        let fields = store.fields(state::GITHUB)?;
         let mut reads = fields
             .get("reads")
             .and_then(Value::as_object)

@@ -6,6 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { request, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { savedChanges } from "./queue-store.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const ids = rows => rows.map(row => row.session);
@@ -223,8 +224,8 @@ test("setup search merges two residents, keeps the latest duplicate, and reports
     reconnect();
   }
   for (const here of [first, second]) {
-    const spool = path.join(here.home, "run/work-queue/forward");
-    assert.deepEqual(fs.existsSync(spool) ? fs.readdirSync(spool) : [], []);
+    const root = path.join(here.home, "run/work-queue"), spool = path.join(root, "forward");
+    assert.deepEqual([savedChanges(root, "forward"), fs.existsSync(spool) ? fs.readdirSync(spool) : []], [[], []]);
   }
 });
 

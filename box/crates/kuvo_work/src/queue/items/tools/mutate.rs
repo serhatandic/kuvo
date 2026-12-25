@@ -32,6 +32,7 @@ impl Writer {
         args: Value,
         caller: ActiveTool,
         operation: Option<String>,
+        links: relate::LinkChange,
     ) -> Result<Value, Refusal> {
         self.tool_owner(&caller, false)?;
         let reference = self.tool_item_reference(&args["item"])?;
@@ -40,15 +41,16 @@ impl Writer {
             return Err(not_yet_on_main(target));
         }
         let id = target["id"].as_str().expect("queue item id").to_owned();
-        self.update_local(id, args, caller, operation).await
+        self.update_local(id, args, caller, operation, links).await
     }
 
-    pub(super) async fn update_local(
+    async fn update_local(
         &self,
         id: String,
         args: Value,
         caller: ActiveTool,
         operation: Option<String>,
+        links: relate::LinkChange,
     ) -> Result<Value, Refusal> {
         let linked = if let Some(given) = args.get("issue") {
             let existing = self.store.clone();
@@ -91,9 +93,9 @@ impl Writer {
         .await
         .map_err(internal)??;
         let people = self.assignees().await?;
-        let prepare = edit::can_prepare(&args, &staged) && linked.is_none();
+        let prepare = edit::can_prepare(&args, &staged) && linked.is_none() && links.is_empty();
         let writer = self.clone();
-        tokio::task::spawn_blocking(move || writer.edit_existing(prepare, |all, changes| {
+        tokio::task::spawn_blocking(move || writer.edit_existing(prepare, |all, changes| writer.store.change(|| {
             let now = kuvo_store::now_ms();
             if let Some(answer) = operation.as_deref().map(|operation| receipt::kept_answer(&writer.store, all, operation)).transpose()?.flatten() {
                 return Ok(answer);
@@ -252,8 +254,8 @@ impl Writer {
                 result = Some(answer);
                 Ok(())
             })?;
-            Ok(result.expect("saved tool answer"))
-        })).await.map_err(internal)?
+            writer.link_with(&id, &links, operation.as_deref(), result.expect("saved tool answer"))
+        }))).await.map_err(internal)?
     }
     /// The other computer a conversation is on, where it isn't on this one.
     fn session_elsewhere(&self, session: &str) -> Option<kuvo_peers::directory::ComputerKey> {
@@ -354,12 +356,12 @@ impl Writer {
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
             let now = kuvo_store::now_ms();
-            let (all, compaction) = writer.changes(now)?;
+            let (all, compaction) = writer.changes()?;
             if let Some(answer) = operation
                 .as_deref()
                 .map(|operation| receipt::kept_answer(&writer.store, &all, operation)).transpose()?.flatten()
             {
-                compaction.finish(&writer, now)?;
+                compaction.finish(&writer)?;
                 return Ok(answer);
             }
             let item = all
@@ -409,29 +411,23 @@ impl Writer {
                 "Handed {display} to {name}: it's in its queue now{linked}, and stays in your view."
             ));
             keep_reply(&mut row, operation, &answer);
-            let mut destination = writer.read_owner(&owner, now)?;
-            destination.items.retain(|row| row["id"] != item.id);
-            destination.items.push(row);
-            let mut source = writer.read_owner(&item.owner, now)?;
-            source.items.retain(|row| row["id"] != item.id);
-            // An emptied queue is saved like any other (#5562): deleting only its
-            // owner file left the handed item's own file behind, without an owner.
-            // (In both queues or in neither, and never over an edit of it made outside meanwhile.)
-            Document::save_all(&writer.store, [destination, source]).map_err(storage_refusal)?;
-            compaction.finish(&writer, now)?;
+            let mut changes = replace::Changes::default();
+            changes.put(&owner, row);
+            writer.save(changes, compaction)?;
             Ok(answer)
         })
         .await
         .map_err(internal)?
     }
 
-    /// Adds an item, and says so; and its id.
+    /// Adds an item, with its links, and says so.
     pub(super) async fn add_ordinary(
         &self,
         mut args: Value,
         caller: ActiveTool,
         operation: Option<String>,
-    ) -> Result<(Value, String), Refusal> {
+        links: relate::LinkChange,
+    ) -> Result<Value, Refusal> {
         let role = self.copies.role();
         let owner = self.tool_owner(&caller, true)?;
         self.admit_async(&owner).await?;
@@ -460,10 +456,10 @@ impl Writer {
         let top = args["top"].as_bool() == Some(true);
         let writer = self.clone();
         let prepared = tokio::task::spawn_blocking(move || {
-            let all = writer.before_write()?;
+            let all = writer.own_items()?;
             if let Some(kept) = operation
                 .as_deref()
-                .map(|operation| receipt::kept(&writer.store, &all, operation)).transpose()?.flatten()
+                .map(|operation| receipt::kept_answer(&writer.store, &all, operation)).transpose()?.flatten()
             {
                 return Ok(AgentAdd::Replay(kept));
             }
@@ -513,10 +509,10 @@ impl Writer {
         let writer = self.clone();
         let added = tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            let (all, mut compaction) = writer.changes(now)?;
+            let (all, mut compaction) = writer.changes()?;
             if let Some(kept) = operation
                 .as_deref()
-                .map(|operation| receipt::kept(&writer.store, &all, operation)).transpose()?.flatten()
+                .map(|operation| receipt::kept_answer(&writer.store, &all, operation)).transpose()?.flatten()
             {
                 return Ok(kept);
             }
@@ -543,13 +539,14 @@ impl Writer {
             if let Some(number) = number {
                 answer["queueNumber"] = number.into();
             }
-            if let Some(operation) = operation {
-                row["toolReplies"] = json!({operation:answer});
-            }
+            keep_reply(&mut row, operation.clone(), &answer);
             published.commit();
-            writer.insert_item(&owner, row)?;
-            compaction.finish(&writer, now)?;
-            Ok::<_, Refusal>((answer, item.id))
+            let mut changes = replace::Changes::default();
+            changes.put(&owner, row);
+            writer.store.change(|| {
+                writer.save(changes, compaction)?;
+                writer.link_added(&item.id, &links, operation.as_deref(), answer)
+            })
         }).await.map_err(internal)??;
         kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
             feature: Some(kuvo_telemetry::catalog::Feature::WorkQueueAdded),
@@ -559,7 +556,7 @@ impl Writer {
 }
 
 enum AgentAdd {
-    Replay((Value, String)),
+    Replay(Value),
     New {
         all: Items,
         owner: String,

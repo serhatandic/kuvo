@@ -266,10 +266,11 @@ process.stdin.on("data", (chunk) => {
       const text = params.prompt.filter((part) => part.type === "text").map((part) => part.text).join("\n");
       const queue = read("acp-observe-queue.json", null);
       if (queue) {
-        const items = fs.readdirSync(queue).filter(file => file.endsWith(".json")).flatMap(file => {
-          try { return JSON.parse(fs.readFileSync(path.join(queue, file), "utf8")).items ?? []; }
-          catch (error) { if (error.code === "ENOENT") return []; throw error; }
-        }).map(({ id, sessions }) => ({ id, sessions }));
+        const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+        const db = new DatabaseSync(path.join(queue, "queue.db"), { readOnly: true });
+        const items = db.prepare("SELECT json FROM item WHERE place = 'own'").all()
+          .map(row => JSON.parse(row.json)).map(({ id, sessions }) => ({ id, sessions }));
+        db.close();
         heard({ queueAtPrompt: { text, items } });
       }
       const scripts = read("acp-script.json", {});

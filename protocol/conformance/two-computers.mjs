@@ -5,8 +5,8 @@
 // It prints one line, `{relay, A: {home, key}, B: {home, key}}`, once each lists the other as
 // connected. Then it takes one command a line, `{id, on, call, args}`, `call` being a method of that
 // computer's scripted agent (`agents.script`, `agents.go`, `agents.seed`: acp.mjs `agentsOn`) or of
-// its box (`box.stop`, `box.start`: that computer gone and back, in the same home), and answers each
-// with `{id, ok}` or `{id, error}`. When its input ends, at any point, or it's
+// its box (`box.stop`, `box.start`: that computer gone and back, in the same home) or its saved Work
+// Queue (`queue.saveItems`, `queue.savedItem`: queue-store.mjs), and answers each with `{id, ok}` or `{id, error}`. When its input ends, at any point, or it's
 // interrupted, it stops what it started and removes its folders; killed outright, what it started
 // goes with it all the same (adapter.mjs `tied`), and only its folder under /tmp stays.
 //
@@ -25,6 +25,7 @@ import { boxBinary, relayAddress, readJSON, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { claudeEnvironment, seedSession } from "./claude.mjs";
 import { standInCodex } from "./codex.mjs";
+import * as queue from "./queue-store.mjs";
 
 const cleanups = [];
 let ending;
@@ -146,6 +147,9 @@ try {
           running[on] = computers[on].start();
           await running[on].ready();
         }
+      } else if (object === "queue") {
+        assert.ok(typeof queue[method] === "function", `There's no ${call}.`);
+        result = queue[method](path.join(computers[on].home, "run/work-queue"), ...args);
       } else {
         assert.equal(object, "agents", `Only the scripted agents and the boxes take commands, not ${call}.`);
         const agents = computers[on].agents;

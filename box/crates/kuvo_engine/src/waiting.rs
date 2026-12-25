@@ -1,11 +1,9 @@
 //! Counts derived from the same local snapshot as the session list.
 
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{path::Path, sync::Arc};
 
 use kuvo_protocol::routes::{get_kuvo_waiting as read, get_kuvo_waiting_events as events};
 use kuvo_server::{Access, JsonLine, Registry, RouteReply};
-use serde::Deserialize;
-use serde_json::Value;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
@@ -38,11 +36,13 @@ impl Engine {
     }
 }
 
-/// The Work Queue's items as this computer keeps them (`run/work-queue/queues`).
+/// The Work Queue's items as this computer keeps them.
 pub trait QueueItems: Send + Sync {
     fn ready(&self) -> Result<(), kuvo_server::Refusal> { Ok(()) }
+    /// Told after each change of them.
+    fn changes(&self) -> watch::Receiver<u64>;
     /// How many open items need you, or are linked to a conversation `asking` says asks; none
-    /// when they can't be read just now. May block on the files.
+    /// when they can't be read just now. May block on the disk.
     fn waiting(&self, asking: &dyn Fn(&str) -> bool) -> Option<usize>;
 }
 
@@ -61,48 +61,6 @@ pub fn queue_item_waits(
         }))
 }
 
-#[derive(Deserialize)]
-struct Item {
-    id: String,
-    #[serde(rename = "title")]
-    _title: String,
-    status: Option<String>,
-    category: Option<String>,
-    #[serde(default)]
-    removed: Value,
-    #[serde(default)]
-    created: Value,
-    #[serde(default)]
-    updated: Value,
-    #[serde(default)]
-    sessions: Vec<Linked>,
-}
-
-#[derive(Deserialize)]
-struct Linked {
-    session: String,
-}
-
-impl Item {
-    fn status(&self) -> &str {
-        self.status
-            .as_deref()
-            .filter(|status| !status.is_empty())
-            .unwrap_or(match self.category.as_deref() {
-                Some("done") => "done",
-                Some("cat_waiting-on-you") => "needs-you",
-                _ => "todo",
-            })
-    }
-
-    fn updated(&self) -> f64 {
-        self.updated["at"]
-            .as_f64()
-            .or_else(|| self.created["at"].as_f64())
-            .unwrap_or_default()
-    }
-}
-
 fn prefixed_id(
     value: &str,
     prefix: &str,
@@ -114,106 +72,19 @@ fn prefixed_id(
         .is_some_and(|rest| size.contains(&rest.len()) && rest.bytes().all(valid))
 }
 
-fn queue_owner(owner: &str) -> bool {
-    owner == "usr_you"
-        || prefixed_id(owner, "ses_", 1..=60, |ch| ch.is_ascii_alphanumeric())
-        || prefixed_id(owner, "grp_", 1..=60, |ch| {
-            ch.is_ascii_lowercase() || ch.is_ascii_digit()
-        })
-}
-
-async fn queue_count(folder: &Path, list: Option<&Snapshot>) -> usize {
-    // (A computer whose own items went to the main keeps their files where they were, set
-    // aside: they're the main's now, and counted there, as the Work Queue's store reads them.)
-    if folder.parent().is_some_and(|root| root.join("moved.json").exists()) {
-        return 0;
-    }
-    let mut items = BTreeMap::<String, Item>::new();
-    let Ok(mut files) = tokio::fs::read_dir(folder).await else {
-        return 0;
-    };
-    let mut paths = Vec::new();
-    while let Ok(Some(file)) = files.next_entry().await {
-        if file
-            .file_name()
-            .to_str()
-            .and_then(|name| name.strip_suffix(".json"))
-            .is_some_and(|name| queue_owner(name.split_once('~').map_or(name, |(owner, _)| owner)))
-        {
-            paths.push(file.path());
-        }
-    }
-    paths.sort();
-    let mut split = std::collections::HashSet::new();
-    for path in paths {
-        let Ok(bytes) = tokio::fs::read(&path).await else {
-            continue;
-        };
-        let Ok(stored) = serde_json::from_slice::<Value>(&bytes) else {
-            continue;
-        };
-        let Some(name) = path.file_stem().and_then(|name| name.to_str()) else { continue };
-        if let Some((owner, _)) = name.split_once('~') {
-            if !split.contains(owner) { continue; }
-        } else if stored["formatVersion"] == 2 {
-            split.insert(name.to_owned());
-            continue;
-        }
-        let rows = stored["items"].as_array().into_iter().flatten();
-        let mut seen = std::collections::BTreeSet::new();
-        for item in rows.filter_map(|row| serde_json::from_value::<Item>(row.clone()).ok()) {
-            if !prefixed_id(&item.id, "wqi_", 20..=20, |ch| {
-                ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'-')
-            }) || !seen.insert(item.id.clone())
-            {
-                continue;
-            }
-            if items
-                .get(&item.id)
-                .is_none_or(|old| old.updated() <= item.updated())
-            {
-                items.insert(item.id.clone(), item);
-            }
-        }
-    }
-    let asking = |session: &str| list.is_some_and(|list| list.asking(session));
-    items
-        .values()
-        .filter(|item| {
-            queue_item_waits(
-                item.status(),
-                item.removed["at"].is_number(),
-                item.sessions.iter().map(|linked| &linked.session),
-                &asking,
-            )
-        })
-        .count()
-}
-
-/// The count as read from the files alone, for comparing with a `QueueItems` (tests).
-#[doc(hidden)]
-pub async fn queue_count_from_files(folder: &Path) -> usize {
-    queue_count(folder, None).await
-}
-
-/// Counted from the Work Queue store's items where it's attached, else from the files.
 async fn queue_waiting(
-    folder: &Path,
     items: Option<Arc<dyn QueueItems>>,
     list: Option<Arc<Snapshot>>,
 ) -> Result<usize, kuvo_server::Refusal> {
-    if let Some(items) = items {
-        items.ready()?;
-        let asked = list.clone();
-        let counted = tokio::task::spawn_blocking(move || {
-            items.waiting(&|session| asked.as_deref().is_some_and(|list| list.asking(session)))
-        })
-        .await;
-        return counted.ok().flatten().ok_or_else(|| kuvo_server::Refusal::new(
-            http::StatusCode::SERVICE_UNAVAILABLE, "The Work Queue couldn’t be read. Try again in a moment.",
-        ));
-    }
-    Ok(queue_count(folder, list.as_deref()).await)
+    let Some(items) = items else { return Ok(0) };
+    items.ready()?;
+    let counted = tokio::task::spawn_blocking(move || {
+        items.waiting(&|session| list.as_deref().is_some_and(|list| list.asking(session)))
+    })
+    .await;
+    counted.ok().flatten().ok_or_else(|| kuvo_server::Refusal::new(
+        http::StatusCode::SERVICE_UNAVAILABLE, "The Work Queue couldn’t be read. Try again in a moment.",
+    ))
 }
 
 async fn bot_count(folder: &Path, list: Option<&Snapshot>, peers: &[PeerWaiting]) -> usize {
@@ -240,10 +111,9 @@ async fn counts(
     peers: &[PeerWaiting],
 ) -> Result<read::Status200, kuvo_server::Refusal> {
     let bots = home.join("bots");
-    let queues = home.join("run/work-queue/queues");
     let (bots, queue) = tokio::join!(
         bot_count(&bots, list.as_deref(), peers),
-        queue_waiting(&queues, items, list.clone())
+        queue_waiting(items, list.clone())
     );
     let list = list.as_deref();
     Ok(read::Status200 {
@@ -318,11 +188,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
                 let mut last = None;
                 let hub = kuvo_os::watch::WatchHub::default();
-                let mut files = kuvo_os::watch::FileSet::new(hub.clone());
-                files.set_targets(
-                    vec![home.join("run/work-queue/moved.json")],
-                    vec![(home.join("run/work-queue/queues"), false)],
-                );
+                let mut queue = engine.queue_items.get().map(|items| items.changes());
                 let mut bots = kuvo_os::watch::FileSet::new(hub);
                 bots.set_child_files(home.join("bots"), ["bot.json", "session"]);
                 loop {
@@ -342,67 +208,16 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                             }
                         } => if changed.is_err() { activity = None; },
                         () = call.cancel.cancelled() => break,
-                        _ = files.changed() => {},
+                        changed = async {
+                            match &mut queue {
+                                Some(queue) => queue.changed().await,
+                                None => std::future::pending().await,
+                            }
+                        } => if changed.is_err() { queue = None; },
                         _ = bots.changed() => {},
                     }
                 }
             }))
         }
     });
-}
-
-#[cfg(test)]
-mod queue_storage_tests {
-    use super::*;
-    use serde_json::json;
-
-    #[tokio::test]
-    async fn waiting_count_reads_only_committed_item_files() {
-        let folder = tempfile::tempdir().unwrap();
-        let path = folder.path();
-        let put = |name: &str, value: Value| {
-            std::fs::write(path.join(name), serde_json::to_vec(&value).unwrap()).unwrap();
-        };
-        let id = "wqi_00000000000000000001";
-        let item = json!({"id":id,"title":"Waiting","status":"needs-you"});
-        let shard = format!("usr_you~{}.json", hex::encode(id));
-        put("usr_you.json", json!({"formatVersion":1,"owner":"usr_you","items":[item]}));
-        // COMPAT(2027-03-11): A migration that was cut before the header commit leaves a stale
-        // staged item file. The legacy file remains the truth.
-        // Goes when supported upgrades, restores and rollbacks no longer need the old records.
-        put(&shard, json!({"formatVersion":1,"owner":"usr_you","items":[{"id":id,"title":"Done","status":"done"}]}));
-        assert_eq!(queue_count(path, None).await, 1);
-        put("usr_you.json", json!({"formatVersion":2,"owner":"usr_you"}));
-        assert_eq!(queue_count(path, None).await, 0);
-        put(&shard, json!({"formatVersion":1,"owner":"usr_you","items":[item]}));
-        assert_eq!(queue_count(path, None).await, 1);
-    }
-
-    /// Reading the files for each count, at 1,000 items (#5260).
-    /// `cargo test -p kuvo_engine --lib queue_storage_tests::cost -- --ignored --nocapture`
-    #[tokio::test]
-    #[ignore = "a measurement"]
-    async fn cost_of_counting_1000_items_from_their_files() {
-        let folder = tempfile::tempdir().unwrap();
-        let path = folder.path();
-        std::fs::write(path.join("usr_you.json"), br#"{"formatVersion":2,"owner":"usr_you"}"#).unwrap();
-        for n in 0..1000 {
-            let id = format!("wqi_{n:020}");
-            let status = if n % 10 == 0 { "needs-you" } else { "todo" };
-            let item = json!({"id":id,"title":format!("Item {n}"),"status":status,"body":"x".repeat(400),
-                "created":{"at":n},"updated":{"at":n},"sessions":[{"session":format!("ses_{n}")}]});
-            std::fs::write(
-                path.join(format!("usr_you~{}.json", hex::encode(&id))),
-                serde_json::to_vec(&json!({"formatVersion":1,"owner":"usr_you","items":[item]})).unwrap(),
-            )
-            .unwrap();
-        }
-        assert_eq!(queue_count(path, None).await, 100);
-        let rounds = 20;
-        let started = std::time::Instant::now();
-        for _ in 0..rounds {
-            assert_eq!(queue_count(path, None).await, 100);
-        }
-        println!("queue count from files: {:?} per count of 1,000 items", started.elapsed() / rounds);
-    }
 }

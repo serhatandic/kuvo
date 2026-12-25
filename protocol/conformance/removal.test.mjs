@@ -11,6 +11,7 @@ import { boxBinary, boxCommand, holdWindowsFile, isolatedEnv, launch, localRelay
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";
+import { savedChanges } from "./queue-store.mjs";
 
 const fromMac = { "x-kuvo-from": "mac" };
 const applicant = process.env.KUVO_CONFORMANCE_JOIN_BIN
@@ -347,8 +348,8 @@ test("a member set aside by its main computer cannot pair a desktop", { timeout:
   });
   assert.deepEqual(readJSON(link).phones, []);
   assert.deepEqual((await ask("GET", "kuvo/phones")).json.phones, []);
-  const forwards = path.join(lab.home, "run", "work-queue", "forward");
-  assert.deepEqual(fs.existsSync(forwards) ? fs.readdirSync(forwards) : [], []);
+  const queue = path.join(lab.home, "run", "work-queue"), forwards = path.join(queue, "forward");
+  assert.deepEqual([savedChanges(queue, "forward"), fs.existsSync(forwards) ? fs.readdirSync(forwards) : []], [[], []]);
 });
 
 test("a live Unix member uninstalls after its main revokes the local desktop", {

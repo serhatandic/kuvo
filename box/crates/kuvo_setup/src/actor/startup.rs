@@ -8,26 +8,7 @@ impl SetupRuntime {
         mac: bool,
         relay: Option<String>,
     ) -> Result<PreparedSetup, Error> {
-        Self::prepare_from(Files::new(home.to_owned()), name, mac, relay).await
-    }
-
-    /// `prepare` for the resident, whose lease carries the Work Queue's numbers.
-    pub async fn prepare_with_queue(
-        home: &Path,
-        name: String,
-        mac: bool,
-        relay: Option<String>,
-        numbers: crate::QueueNumbers,
-    ) -> Result<PreparedSetup, Error> {
-        Self::prepare_from(Files::new(home.to_owned()).with_queue_numbers(numbers), name, mac, relay).await
-    }
-
-    async fn prepare_from(
-        files: Files,
-        name: String,
-        mac: bool,
-        relay: Option<String>,
-    ) -> Result<PreparedSetup, Error> {
+        let files = Files::new(home.to_owned());
         let kind = if mac {
             ComputerKind::Mac
         } else {
