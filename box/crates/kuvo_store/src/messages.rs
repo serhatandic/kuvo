@@ -17,6 +17,7 @@ use std::{
 use tokio::sync::oneshot;
 
 pub mod done;
+pub mod line;
 
 /// The database's folder: it's replaced as a whole where the database is damaged.
 pub const FOLDER: &str = "run/messages";
@@ -37,16 +38,27 @@ const STEPS: &[fn(&Connection) -> rusqlite::Result<()>] = &[|db| {
             kind TEXT NOT NULL, id TEXT NOT NULL, digest TEXT, progress TEXT, answer TEXT, at INTEGER,
             PRIMARY KEY (kind, id)) WITHOUT ROWID;
          CREATE INDEX done_at ON done (kind, at);
+         CREATE TABLE state (name TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID;
          CREATE TABLE damaged (at INTEGER PRIMARY KEY);",
     )
 }];
 /// Each table with the order its rows are in on disk, for what's read out of a damaged one.
-const TABLES: [(&str, &str); 4] = [("message", "rowid"), ("line", "session"), ("done", "kind, id"), ("damaged", "at")];
+const TABLES: [(&str, &str); 5] = [("message", "rowid"), ("line", "session"), ("done", "kind, id"), ("state", "name"), ("damaged", "at")];
 
 /// When this database last took the place of a damaged one: what that had may be missing here, so
 /// an ID that isn't known is no proof that it's new. The damaged one is kept beside it.
 pub fn damaged(db: &Connection) -> Result<Option<i64>, Error> {
     Ok(db.query_row("SELECT max(at) FROM damaged", [], |row| row.get(0)).optional()?.flatten())
+}
+
+/// What's kept of the database as a whole, by name.
+pub fn state(db: &Connection, name: &str) -> Result<Option<String>, Error> {
+    Ok(db.query_row("SELECT json FROM state WHERE name = ?1", [name], |row| row.get(0)).optional()?)
+}
+
+pub fn set_state(db: &Connection, name: &str, json: &str) -> Result<(), Error> {
+    db.execute("INSERT INTO state (name, json) VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET json = excluded.json", [name, json])?;
+    Ok(())
 }
 
 type Job = Box<dyn FnOnce(&mut Writer) + Send>;
@@ -128,6 +140,7 @@ impl Writer {
             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&mut self))).is_err() {
                 self.connection = None;
             }
+            crate::attachment_changes::saved();
         }
     }
 

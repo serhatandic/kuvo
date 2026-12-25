@@ -6,6 +6,8 @@ use std::sync::{
 };
 use std::{fs, io, path::Path};
 
+use crate::messages;
+
 static CHANGES: RwLock<()> = RwLock::new(());
 static REVISION: AtomicU64 = AtomicU64::new(0);
 
@@ -30,6 +32,23 @@ impl Drop for Change {
         // Publish before unlocking, including writes which started before inventory.
         REVISION.fetch_add(1, Ordering::Release);
     }
+}
+
+thread_local! {
+    /// For a database's transaction on this thread: held until it's saved.
+    static UNTIL_SAVED: std::cell::RefCell<Option<Change>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Part of a transaction that saves `bytes`: a sweep that began before it's saved looks again.
+pub(crate) fn publishing_until_saved(bytes: &[u8]) {
+    if may_reference(bytes) {
+        UNTIL_SAVED.with_borrow_mut(|held| _ = held.get_or_insert_with(begin));
+    }
+}
+
+/// The transaction on this thread is over.
+pub(crate) fn saved() {
+    drop(UNTIL_SAVED.take());
 }
 
 /// A busy writer or a changed inventory means the caller must scan again.
@@ -140,6 +159,11 @@ pub fn saved_payloads(home: &Path, mut visit: impl FnMut(&str)) -> io::Result<()
             each(file?)?;
         }
         Ok(())
+    }
+    if home.join(messages::FOLDER).try_exists()? {
+        for input in messages::Messages::of(home).read_blocking(|db| messages::line::inputs(db, may_reference))? {
+            visit(&input.replace("\\/", "/"));
+        }
     }
     let mut inspect = |path: &Path| -> io::Result<()> {
         let Some(bytes) = crate::files::read(path)? else {
