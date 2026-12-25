@@ -1900,8 +1900,6 @@ impl RetentionRows {
 const RETENTION_BATCH_ROWS: usize = 256;
 const RETENTION_BATCH_BYTES: usize = 1024 * 1024;
 
-/// Visit every transcript row in bounded batches. A malformed row stops the
-/// sweep so files referenced by unreadable data stay in place.
 /// Says when the transcript in `folder` changes: the size and time of each of its files. None while
 /// it's being written: a disk may give two changes at once the same time.
 fn transcript_stamp(folder: &Path) -> io::Result<Option<String>> {
@@ -1927,6 +1925,8 @@ fn transcript_stamp(folder: &Path) -> io::Result<Option<String>> {
     Ok(Some(stamp))
 }
 
+/// Visit every transcript row in bounded batches. A malformed row stops the
+/// sweep so files referenced by unreadable data stay in place.
 pub(crate) fn visit_retention_rows(
     db: &rusqlite::Connection,
     sql: &str,
