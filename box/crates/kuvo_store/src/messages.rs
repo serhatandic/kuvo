@@ -11,7 +11,7 @@ use std::{
     collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex, PoisonError, Weak, mpsc},
+    sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError, Weak, mpsc},
     time::Duration,
 };
 use tokio::sync::oneshot;
@@ -30,7 +30,7 @@ const STEPS: &[fn(&Connection) -> rusqlite::Result<()>] = &[|db| {
         // (`place` is its place in the line, none once it left; `input` goes once it's sent.)
         "CREATE TABLE message (
             session TEXT NOT NULL, id TEXT NOT NULL, state TEXT NOT NULL, place INTEGER,
-            input TEXT, digest TEXT, answer TEXT, at INTEGER NOT NULL, sent INTEGER,
+            input TEXT, at INTEGER NOT NULL, sent INTEGER,
             PRIMARY KEY (session, id));
          CREATE INDEX message_place ON message (session, place) WHERE place IS NOT NULL;
          CREATE TABLE line (session TEXT PRIMARY KEY, queue TEXT, line TEXT) WITHOUT ROWID;
@@ -38,18 +38,11 @@ const STEPS: &[fn(&Connection) -> rusqlite::Result<()>] = &[|db| {
             kind TEXT NOT NULL, id TEXT NOT NULL, digest TEXT, progress TEXT, answer TEXT, at INTEGER,
             PRIMARY KEY (kind, id)) WITHOUT ROWID;
          CREATE INDEX done_at ON done (kind, at);
-         CREATE TABLE state (name TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID;
-         CREATE TABLE damaged (at INTEGER PRIMARY KEY);",
+         CREATE TABLE state (name TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID;",
     )
 }];
 /// Each table with the order its rows are in on disk, for what's read out of a damaged one.
-const TABLES: [(&str, &str); 5] = [("message", "rowid"), ("line", "session"), ("done", "kind, id"), ("state", "name"), ("damaged", "at")];
-
-/// When this database last took the place of a damaged one: what that had may be missing here, so
-/// an ID that isn't known is no proof that it's new. The damaged one is kept beside it.
-pub fn damaged(db: &Connection) -> Result<Option<i64>, Error> {
-    Ok(db.query_row("SELECT max(at) FROM damaged", [], |row| row.get(0)).optional()?.flatten())
-}
+const TABLES: [(&str, &str); 4] = [("message", "rowid"), ("line", "session"), ("done", "kind, id"), ("state", "name")];
 
 /// What's kept of the database as a whole, by name.
 pub fn state(db: &Connection, name: &str) -> Result<Option<String>, Error> {
@@ -59,6 +52,12 @@ pub fn state(db: &Connection, name: &str) -> Result<Option<String>, Error> {
 pub fn set_state(db: &Connection, name: &str, json: &str) -> Result<(), Error> {
     db.execute("INSERT INTO state (name, json) VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET json = excluded.json", [name, json])?;
     Ok(())
+}
+
+/// When this database last took the place of a damaged one. What that had may be missing here, so an
+/// ID that isn't known is no proof that it's new.
+pub fn damaged(db: &Connection) -> Result<Option<i64>, Error> {
+    Ok(state(db, "damaged")?.and_then(|at| at.parse().ok()))
 }
 
 /// Reads what a home's database last saved, whether or not Kuvo runs there. None: it has none.
@@ -78,6 +77,29 @@ type Job = Box<dyn FnOnce(&mut Writer) + Send>;
 /// A home's database. The same one for everything in this program that uses the home.
 pub struct Messages {
     jobs: mpsc::Sender<Job>,
+    trial: Arc<Trial>,
+}
+
+/// The trial this Kuvo was started for. One that began since is a newer Kuvo's: this one's files
+/// aren't what that one may go back to, as this one has the database.
+struct Trial {
+    run: PathBuf,
+    of: OnceLock<Option<String>>,
+}
+
+impl Trial {
+    fn of(&self) -> io::Result<Option<&str>> {
+        if self.of.get().is_none() {
+            let _ = self.of.set(crate::kuvo_updates::trial(&self.run)?);
+        }
+        Ok(self.of.get().and_then(Option::as_deref))
+    }
+
+    fn goes_on(&self) -> io::Result<bool> {
+        let Some(mine) = self.of()? else { return Ok(false) };
+        Ok(crate::kuvo_updates::on_trial(self.run.parent().unwrap_or(&self.run))
+            && crate::kuvo_updates::trial(&self.run)?.is_none_or(|now| now == mine))
+    }
 }
 
 static OPEN: LazyLock<Mutex<HashMap<PathBuf, Weak<Messages>>>> = LazyLock::new(Default::default);
@@ -91,14 +113,28 @@ impl Messages {
         }
         open.retain(|_, messages| messages.strong_count() > 0);
         let (jobs, asked) = mpsc::channel::<Job>();
-        let writer = Writer { folder: folder.clone(), connection: None, damaged: false };
+        let trial = Arc::new(Trial { run: home.join("run"), of: OnceLock::new() });
+        if let Err(error) = trial.of() {
+            eprintln!("Whether this Kuvo is on trial can't be read yet: {error}");
+        }
+        let writer = Writer { folder: folder.clone(), connection: None, damaged: false, trial: trial.clone() };
         // (Without its thread, each request is answered that it can't be done.)
         if let Err(error) = std::thread::Builder::new().name("messages".into()).spawn(move || writer.work(&asked)) {
             eprintln!("Kuvo's messages can't be opened: {error}");
         }
-        let messages = Arc::new(Self { jobs });
+        let messages = Arc::new(Self { jobs, trial });
         open.insert(folder, Arc::downgrade(&messages));
         messages
+    }
+
+    /// The trial this Kuvo was started for, over or not. None: it was no update's.
+    pub fn trial(&self) -> io::Result<Option<&str>> {
+        self.trial.of()
+    }
+
+    /// Whether an earlier Kuvo may still take over from this one, and goes by its own files.
+    pub fn on_trial(&self) -> io::Result<bool> {
+        self.trial.goes_on()
     }
 
     /// All that `change` does is on disk once this answers, or none of it. Once asked, it's done
@@ -116,6 +152,16 @@ impl Messages {
         self.ask(true, change).blocking_recv().unwrap_or_else(|_| Err(stopped()))
     }
 
+    /// `change_blocking`, and once that's on disk `then`, which writes what else says the same. The
+    /// change stands where that fails: `then` is a transaction of its own.
+    pub fn change_then_blocking<T: Send + 'static>(
+        &self,
+        change: impl FnOnce(&Connection) -> Result<T, Error> + Send + 'static,
+        then: impl FnOnce(&Connection, &T) -> Result<(), Error> + Send + 'static,
+    ) -> io::Result<T> {
+        self.send(move |writer| writer.run(true, change, Some(then))).blocking_recv().unwrap_or_else(|_| Err(stopped()))
+    }
+
     pub fn read_blocking<T: Send + 'static>(&self, read: impl FnOnce(&Connection) -> Result<T, Error> + Send + 'static) -> io::Result<T> {
         self.ask(false, read).blocking_recv().unwrap_or_else(|_| Err(stopped()))
     }
@@ -125,10 +171,14 @@ impl Messages {
         saves: bool,
         work: impl FnOnce(&Connection) -> Result<T, Error> + Send + 'static,
     ) -> oneshot::Receiver<io::Result<T>> {
+        self.send(move |writer| writer.run(saves, work, None::<fn(&Connection, &T) -> Result<(), Error>>))
+    }
+
+    fn send<T: Send + 'static>(&self, work: impl FnOnce(&mut Writer) -> io::Result<T> + Send + 'static) -> oneshot::Receiver<io::Result<T>> {
         let (tell, told) = oneshot::channel();
         // (Not taken, or cut short: `tell` is dropped, and `told` says so.)
         let _ = self.jobs.send(Box::new(move |writer| {
-            let _ = tell.send(writer.run(saves, work));
+            let _ = tell.send(work(writer));
         }));
         told
     }
@@ -143,6 +193,7 @@ struct Writer {
     connection: Option<Connection>,
     /// SQLite said so: it's put right before it's used again.
     damaged: bool,
+    trial: Arc<Trial>,
 }
 
 impl Writer {
@@ -156,8 +207,19 @@ impl Writer {
         }
     }
 
-    fn run<T>(&mut self, saves: bool, work: impl FnOnce(&Connection) -> Result<T, Error>) -> io::Result<T> {
+    fn run<T>(
+        &mut self,
+        saves: bool,
+        work: impl FnOnce(&Connection) -> Result<T, Error>,
+        then: Option<impl FnOnce(&Connection, &T) -> Result<(), Error>>,
+    ) -> io::Result<T> {
         let done = self.transact(saves, work);
+        if saves
+            && let Ok(done) = &done
+            && let Err(error) = self.follow(then.map(|then| |db: &Connection| then(db, done)))
+        {
+            eprintln!("What waits is saved, but not in the files an earlier Kuvo reads: {error}");
+        }
         if let Err(Error::Sql(error) | Error::Open { source: error, .. }) = &done {
             self.damaged |= sqlite::is_damaged(error);
         }
@@ -182,6 +244,18 @@ impl Writer {
         crate::fence::check()?;
         transaction.commit()?;
         Ok(done)
+    }
+
+    /// What's saved is written to the files of an earlier Kuvo too.
+    fn follow(&mut self, then: Option<impl FnOnce(&Connection) -> Result<(), Error>>) -> Result<(), Error> {
+        let Some(connection) = self.connection.as_mut() else { return Ok(()) };
+        if let Some(then) = then {
+            crate::fence::check()?;
+            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            then(&transaction)?;
+            transaction.commit()?;
+        }
+        Ok(())
     }
 
     fn open(&mut self) -> Result<Connection, Error> {
@@ -231,7 +305,7 @@ impl Writer {
             Ok(damaged) => TABLES.iter().try_fold(0, |kept, (table, order)| Ok::<_, Error>(kept + read_out(&damaged, &transaction, table, order)?))?,
             Err(_) => 0,
         };
-        transaction.execute("INSERT OR REPLACE INTO damaged (at) VALUES (?1)", [now])?;
+        set_state(&transaction, "damaged", &now.to_string())?;
         transaction.commit()?;
         db.close().map_err(|(_, error)| error)?;
 

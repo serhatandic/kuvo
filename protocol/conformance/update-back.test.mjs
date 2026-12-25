@@ -57,17 +57,19 @@ const plans = {
   stopped: { first: [post("stop")], goes: resume },
 };
 
-/** The whole of it, with Kuvo ending the `time`th time it gets to `step`. Whether it got there. */
-async function run(t, plan, step, time) {
+/** The whole of it, with Kuvo ending the `time`th time it gets to `step`. Whether it got there.
+ * `stays`: it starts again and the update holds, in place of the version before taking over. */
+async function run(t, plan, step, time, stays = false) {
   const { first, goes } = plans[plan], works = plan === "busy";
   const steps = [...first, ...waiting, goes, send("msg_last")];
   const { computer } = await bench(t, { agents: true });
-  const here = await computer(`update-back-${plan}-${step}-${time}`);
+  const here = await computer(`update-back-${plan}-${step}-${time}${stays ? "-stays" : ""}`);
   here.agents.seed(session, { directory: here.home });
   here.agents.script(words.msg_work, [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working." } } }, { until: "worked" }]);
   const mark = path.join(here.home, "run/previous");
   const heard = text => here.agents.inputs().filter(prompt => prompt.includes(text)).length;
   const said = () => JSON.stringify(here.agents.inputs());
+  let failed = [];
 
   const started = async (binary, env) => {
     const child = here.start(binary, env);
@@ -86,8 +88,10 @@ async function run(t, plan, step, time) {
         await box.looksAt();
         // (What an earlier one stopped with isn't always this one's to begin: a person lets it go on.)
         if ((await box.items()).length) return void await box.ask("POST", "queue/resume", {});
-        const users = await here.agents.users(record, session);
-        return users.every(id => heard(id === "msg_changed" ? changed : words[id])) && (await here.agents.rows(record, session)).at(-1)?.type === "idle";
+        const rows = await here.agents.rows(record, session);
+        // (Its agent's program can be gone as a turn begins on it: the turn then failed, and says so.)
+        failed = rows.filter((row, at) => row.type === "user" && rows[at + 1]?.type === "idle" && rows[at + 1].outcome === "failed" && rows[at + 1].error?.message === "").map(row => row.id);
+        return rows.every(row => row.type !== "user" || failed.includes(row.id) || heard(row.id === "msg_changed" ? changed : words[row.id])) && rows.at(-1)?.type === "idle";
       }, async () => `What waited never went. ${said()} ${JSON.stringify(await box.items())} ${JSON.stringify(await here.agents.rows(record, session))}`, 40000, 200),
       goes: () => here.agents.go("worked"),
       /** One nobody can say the agent has is said so, and is the person's to send again or not. */
@@ -96,7 +100,8 @@ async function run(t, plan, step, time) {
           if (!/not confirmed/.test(item.deliveryLine ?? "")) continue;
           const text = item.id === "msg_changed" ? changed : words[item.id];
           const answer = heard(text) ? await box.ask("DELETE", `queue/${item.id}?receipt=${item.id.replace("msg_", "msg_again")}`) : await box.ask("POST", `queue/${item.id}/now`, {});
-          assert.equal(answer.status, 200, answer.text);
+          // (Or it said in between that it went.)
+          assert.ok([200, 404].includes(answer.status), answer.text);
         }
       },
     };
@@ -119,8 +124,8 @@ async function run(t, plan, step, time) {
   const reached = ended || await Promise.race([tried.child.exited.then(() => true), delay(at === steps.length ? 4000 : 0)]) === true;
   await tried.child.stop();
 
-  fs.rmSync(mark);
-  const before = await started(boxBinary(previous));
+  if (!stays) fs.rmSync(mark);
+  const before = await started(stays ? undefined : boxBinary(previous));
   if (at < steps.length) await steps[at++](before);
   // (What an older Kuvo loses where it ends as a turn starts was its own to mend.)
   if (at > 0 && works) await before.works();
@@ -130,13 +135,16 @@ async function run(t, plan, step, time) {
   if (at > steps.findIndex(step => step === goes)) await before.rests();
   await before.child.stop();
 
-  write(mark, "versions/0.8.0-beta.103-000000000000/bin\n");
+  // (Its next start is the next update's trial, or the first one after this one's.)
+  if (stays) fs.rmSync(mark);
+  else write(mark, "versions/0.8.0-beta.103-000000000000/bin\n");
   const again = await started();
   for (; at < steps.length; at++) await steps[at](again);
-  await until(async () => { await again.rests(); return heard(words.msg_last) > 0; }, "The last one never went.", 40000, 200);
+  await until(async () => { await again.rests(); return heard(words.msg_last) > 0 || failed.includes("msg_last"); }, "The last one never went.", 40000, 200);
   await delay(500);
-  const told = `${plan}, ${step}#${time}: ${said()}`;
-  assert.deepEqual([words.msg_work, words.msg_waits, words.msg_changed, changed, words.msg_back, words.msg_last].map(heard), [Number(works), 1, 0, 1, 0, 1], told);
+  const told = `${plan}, ${step}#${time}${stays ? ", stays" : ""}: ${said()}`;
+  const once = (id, text = words[id]) => heard(text) || Number(failed.includes(id));
+  assert.deepEqual([once("msg_work"), once("msg_waits"), heard(words.msg_changed), once("msg_changed", changed), heard(words.msg_back), once("msg_last")], [Number(works), 1, 0, 1, 0, 1], told);
   const users = await here.agents.users(again.record, session);
   assert.deepEqual([...users].sort(), ["msg_changed", "msg_last", "msg_waits", ...works ? ["msg_work"] : []], told);
   await again.child.stop();
@@ -144,15 +152,16 @@ async function run(t, plan, step, time) {
 }
 
 for (const [plan, steps] of Object.entries({
-  busy: ["line-filed", "line-saved"],
-  stopped: ["queue-filed", "queue-saved", "queue-in-line", "line-filed"],
-})) for (const step of steps) {
-  test(`what waits in a ${plan} conversation outlasts an update that goes back, wherever Kuvo ended ("${step}")`, { skip, timeout: 1500000 }, async t => {
-    for (let time = Number(process.env.FROM ?? 1), more = true; more; time++) {
-      assert.ok(time < 60, "It never ends by itself.");
-      await t.test(`the ${time}. time`, { timeout: 120000 }, async t => { more = await run(t, plan, step, time); });
-    }
-  });
+  busy: ["line-kept", "line-filed", "line-saved"],
+  stopped: ["queue-kept", "queue-filed", "queue-saved", "queue-in-line", "line-kept", "line-filed"],
+})) for (const step of steps) for (const stays of [false, true]) {
+  test(`what waits in a ${plan} conversation outlasts an update that ${stays ? "is started again" : "goes back"}, wherever Kuvo ended ("${step}")`,
+    { skip: stays ? process.platform === "win32" : skip, timeout: 1500000 }, async t => {
+      for (let time = Number(process.env.FROM ?? 1), more = true; more; time++) {
+        assert.ok(time < 60, "It never ends by itself.");
+        await t.test(`the ${time}. time`, { timeout: 120000 }, async t => { more = await run(t, plan, step, time, stays); });
+      }
+    });
 }
 
 /** The agents' part of a released 0.7.2 (its `kuvo-agents.js`) on a computer. */
@@ -174,7 +183,7 @@ async function earlier(t, here) {
 }
 
 const released = process.env.KUVO_CONFORMANCE_072;
-for (const step of [undefined, "line-filed#1", "line-filed#2", "line-saved#1", "line-saved#2"]) {
+for (const step of [undefined, "line-filed#1", "line-filed#2", "line-saved#1", "line-saved#2", "line-kept#1", "line-kept#2"]) {
   test(`what waits goes from 0.7.2 to an update, back and there again${step ? `, with Kuvo ended at "${step}"` : ""}`,
     { skip: process.platform === "win32" || (!released && "Set KUVO_CONFORMANCE_072 to the released 0.7.2's kuvo-agents.js."), timeout: 120000 }, async t => {
       const { computer } = await bench(t, { agents: true });
@@ -227,7 +236,8 @@ for (const step of [undefined, "line-filed#1", "line-filed#2", "line-saved#1", "
       assert.ok((step ? could : could.slice(-1)).some(line => JSON.stringify(line) === JSON.stringify(still)), JSON.stringify(still));
       await back.ask("DELETE", "inbox/msg_d");
       await back.ask("POST", "prompt", { id: "msg_e", text: waits("msg_e")[1], delivery: "queue" });
-      const left = await back.waits();
+      // (Taken out just before Kuvo ended, which that version never heard of: it stays out.)
+      const left = (await back.waits()).filter(([id]) => step !== "line-kept#1" || id !== "msg_b");
       await back.stop();
 
       write(mark, "versions/0.7.2-000000000000/bin\n");

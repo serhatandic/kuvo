@@ -31,6 +31,8 @@ impl Home {
     }
 
     fn restart(&mut self) {
+        // (The one before is gone first: this one is started for the trial there is now.)
+        self.store = Self::started(&self.folder.path().join("nowhere"));
         self.store = Self::started(self.folder.path());
     }
 
@@ -61,6 +63,13 @@ impl Home {
         self.agent()["inbox"].as_array().into_iter().flatten().map(|input| input["id"].as_str().unwrap().to_owned()).collect()
     }
 
+    /// The update went back, and is tried again.
+    fn tried_again(&self) {
+        self.on_trial(false);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        self.on_trial(true);
+    }
+
     /// An earlier Kuvo runs: what waits is as `change` leaves it.
     fn earlier(&self, change: impl FnOnce(&mut Vec<Value>)) {
         let mut agent = self.agent();
@@ -73,6 +82,16 @@ impl Home {
     async fn sends(&self, id: &str) {
         let input = input(id);
         self.store.edit_line(CHAT, |line| (line.inputs.push(input), true)).await.unwrap().unwrap();
+    }
+
+    /// Its file can't be written.
+    async fn sends_unfiled(&self, id: &'static str) {
+        let before = self.agent();
+        fs::remove_file(self.file()).unwrap();
+        fs::create_dir(self.file()).unwrap();
+        self.sends(id).await;
+        fs::remove_dir(self.file()).unwrap();
+        self.write(before);
     }
 
     async fn leaves(&self, id: &'static str, how: Left) {
@@ -128,6 +147,7 @@ async fn what_waited_in_a_file_is_taken_in_once_and_the_file_loses_it() {
 async fn a_kuvo_gone_back_to_has_what_waits_and_what_it_did_holds() {
     let mut home = Home::new(agent(&["msg_a", "msg_b"])).await;
     home.on_trial(true);
+    home.restart();
     home.sends("msg_c").await;
     assert_eq!(home.filed(), ["msg_a", "msg_b", "msg_c"]);
     assert_eq!(home.agent()["threads"]["codex-cli"]["state"]["codexThread"], "thr_1");
@@ -154,6 +174,7 @@ async fn a_kuvo_gone_back_to_has_what_waits_and_what_it_did_holds() {
     // It goes back again, and sends all of it.
     home.leaves("msg_c", Left::Began).await;
     home.earlier(Vec::clear);
+    home.tried_again();
     home.restart();
     assert_eq!(home.waits().await, [] as [&str; 0]);
 
@@ -165,6 +186,152 @@ async fn a_kuvo_gone_back_to_has_what_waits_and_what_it_did_holds() {
     home.on_trial(true);
     home.restart();
     assert_eq!(home.waits().await, ["msg_e"]);
+}
+
+// Kuvo ended between saving a change and writing its file, or couldn't write it. Whatever reads the
+// file next in the same trial goes by what was saved, and the file has that too before long.
+#[tokio::test]
+async fn a_file_that_is_behind_never_undoes_what_was_saved() {
+    let mut home = Home::new(agent(&["msg_a"])).await;
+    home.on_trial(true);
+    home.restart();
+    assert_eq!(home.waits().await, ["msg_a"]);
+    let before = home.agent();
+    fs::remove_file(home.file()).unwrap();
+    fs::create_dir(home.file()).unwrap();
+    home.sends("msg_b").await;
+    home.leaves("msg_a", Left::Began).await;
+    fs::remove_dir(home.file()).unwrap();
+    home.write(before);
+    assert_eq!(Home::started(home.folder.path()).line(CHAT).await.unwrap().unwrap().len(), 1);
+    home.restart();
+    assert_eq!(home.waits().await, ["msg_b"]);
+    assert_eq!(home.filed(), ["msg_a"]);
+    home.store.catch_files_up().await.unwrap();
+    assert_eq!(home.filed(), ["msg_b"]);
+    assert_eq!(home.agent()["threads"]["codex-cli"]["state"]["codexThread"], "thr_1");
+
+    // It goes back instead. What that Kuvo never had waits, without beginning by itself: nobody
+    // knows here that it didn't. What had left the line stays gone.
+    let mut before = home.agent();
+    fs::remove_file(home.file()).unwrap();
+    fs::create_dir(home.file()).unwrap();
+    home.sends("msg_c").await;
+    home.leaves("msg_b", Left::Began).await;
+    fs::remove_dir(home.file()).unwrap();
+    before["inbox"].as_array_mut().unwrap().push(json!({"id": "msg_d", "text": "msg_d", "files": [], "delivery": "queue"}));
+    home.write(before);
+    home.tried_again();
+    home.restart();
+    assert_eq!(home.waits().await, ["msg_d", "msg_c"]);
+    let line = home.store.line(CHAT).await.unwrap().unwrap();
+    assert_eq!(line.iter().map(crate::inbox::Input::begins_unanswered).collect::<Vec<_>>(), [false, true]);
+}
+
+// This version was up before the next one was tried, or its last trial's files were never cleared:
+// no earlier Kuvo went on from them.
+#[tokio::test]
+async fn what_waits_goes_on_to_the_next_update() {
+    for left in [false, true] {
+        let mut home = Home::new(agent(&["msg_a"])).await;
+        if left {
+            home.on_trial(true);
+            home.restart();
+            assert_eq!(home.waits().await, ["msg_a"]);
+            home.sends_unfiled("msg_b").await;
+            home.on_trial(false);
+            home.restart();
+            assert_eq!(home.waits().await, ["msg_a", "msg_b"]);
+        } else {
+            home.sends("msg_b").await;
+            home.store.unfile_lines().await.unwrap();
+        }
+        home.on_trial(true);
+        home.sends_unfiled("msg_c").await;
+        home.restart();
+        assert_eq!(home.waits().await, ["msg_a", "msg_b", "msg_c"], "{left}");
+        home.store.catch_files_up().await.unwrap();
+        home.sends("msg_d").await;
+        assert_eq!(home.filed(), ["msg_a", "msg_b", "msg_c", "msg_d"], "{left}");
+    }
+}
+
+// BETA ONLY. A beta gone back to moved a message from the queue to the line, whose file was behind.
+#[tokio::test]
+async fn what_a_beta_moved_to_the_line_waits_there() {
+    let mut home = Home::new(agent(&["msg_a"])).await;
+    home.on_trial(true);
+    home.restart();
+    assert_eq!(home.waits().await, ["msg_a"]);
+    home.store.kept_lines.database.change(|db| {
+        let kept = json!({"shown": {"id": "msg_x", "text": "msg_x"}, "message": {"id": "msg_x", "text": "msg_x"}});
+        rows::set_messages(db, Of::Queue, CHAT, &[Message { id: "msg_x".into(), state: State::Kept, input: kept.to_string() }], &[])?;
+        rows::set_whole(db, Of::Queue, CHAT, Some("{}"))
+    }).await.unwrap();
+    home.sends_unfiled("msg_b").await;
+    let index = home.folder.path().join("run/queues.json");
+    assert!(fs::read_to_string(&index).unwrap().contains("msg_x"));
+
+    home.earlier(|inbox| inbox.push(json!(input("msg_x"))));
+    fs::write(index, json!({CHAT: {"formatVersion": 1}}).to_string()).unwrap();
+    home.tried_again();
+    home.restart();
+    assert_eq!(home.waits().await, ["msg_a", "msg_x", "msg_b"]);
+}
+
+// A turn was starting as its file could no longer be written, and the update goes back.
+#[tokio::test]
+async fn a_start_that_kuvo_may_have_made_too_isnt_made_again() {
+    for (id, handed, beta_took_it) in [
+        ("msg_a", vec![], true),
+        ("msg_a", vec!["msg_a".to_owned()], true),
+        ("msg_a", vec!["msg_a".to_owned()], false),
+        ("msg_late", vec![], false),
+        ("msg_late", vec!["msg_late".to_owned()], false),
+    ] {
+        let mut home = Home::new(agent(&["msg_a", "msg_b"])).await;
+        home.on_trial(true);
+        home.restart();
+        home.sends("msg_c").await;
+        let before = home.agent();
+        fs::remove_file(home.file()).unwrap();
+        fs::create_dir(home.file()).unwrap();
+        if id == "msg_late" {
+            home.sends(id).await;
+        }
+        home.store.edit_line(CHAT, move |line| (line.find_mut(id).unwrap().starts = Some(Start::default()), true)).await.unwrap();
+        home.leaves(id, Left::Starts("codex-cli".into())).await;
+        home.store.edit_line(CHAT, |line| (line.starting.as_mut().unwrap().starts.as_mut().unwrap().handed = handed, true)).await.unwrap();
+        fs::remove_dir(home.file()).unwrap();
+        home.write(before);
+        home.earlier(|inbox| inbox.retain(|input| !beta_took_it || input["id"] != id));
+        home.tried_again();
+        home.restart();
+        let line = home.store.line(CHAT).await.unwrap().unwrap();
+        let first = line.iter().find(|input| input.id == id);
+        if beta_took_it {
+            // Its own: it sent it, or a person took it out there.
+            assert!(first.is_none(), "{first:?}");
+            assert!(home.knows(id).await);
+        } else {
+            // Nobody can say, so it waits for the person.
+            let first = first.unwrap();
+            assert!(first.begins_unanswered() && first.starts.is_none(), "{first:?}");
+        }
+        assert_eq!(home.waits().await.iter().filter(|waits| *waits != id).collect::<Vec<_>>(), ["msg_a", "msg_b", "msg_c"].iter().filter(|other| **other != id).collect::<Vec<_>>());
+    }
+}
+
+// The Kuvo it goes back to looks there before it takes a finished command in again.
+#[tokio::test]
+async fn a_finished_command_taken_in_on_trial_is_in_the_file() {
+    let mut home = Home::new(agent(&[])).await;
+    home.on_trial(true);
+    home.restart();
+    let done = crate::inbox::Input::new("msg_done".into(), "It's done.".into(), Vec::new(), Delivery::Queue);
+    home.store.admit_completion(CHAT, done).await.unwrap();
+    home.leaves("msg_done", Left::Began).await;
+    assert_eq!(home.agent()["nativeCompletionAdmissions"], json!(["msg_done"]));
 }
 
 #[tokio::test]

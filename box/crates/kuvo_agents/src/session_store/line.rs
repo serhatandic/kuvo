@@ -412,7 +412,10 @@ impl SessionStore {
     pub fn take_lines_out_of_files(&self) -> tokio::task::JoinHandle<()> {
         let store = self.clone();
         tokio::spawn(async move {
-            while kuvo_store::kuvo_updates::on_trial(store.kept_lines.home()) {
+            while store.kept_lines.on_trial().unwrap_or(true) {
+                if let Err(error) = store.catch_files_up().await {
+                    eprintln!("Writing what waits to the conversations' files: {error}");
+                }
                 tokio::time::sleep(std::time::Duration::from_secs(10)).await;
             }
             if let Err(error) = store.unfile_lines().await {
@@ -421,9 +424,25 @@ impl SessionStore {
         })
     }
 
+    pub(super) async fn catch_files_up(&self) -> io::Result<()> {
+        let lines = self.kept_lines.clone();
+        for id in tokio::task::spawn_blocking(move || lines.filed(true)).await?? {
+            let (session, lines) = (id.clone(), self.kept_lines.clone());
+            let done = self.mutate_existing_with_access(&id, false, move |folder, _| lines.catch_up(&session, folder)).await;
+            if let Err(error) = done {
+                eprintln!("Writing what waits to the file of {id}: {error}");
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) async fn unfile_lines(&self) -> io::Result<()> {
         let lines = self.kept_lines.clone();
-        for id in tokio::task::spawn_blocking(move || lines.filed()).await?? {
+        let filed = tokio::task::spawn_blocking(move || {
+            lines.stays()?;
+            lines.filed(false)
+        });
+        for id in filed.await?? {
             let (session, lines) = (id.clone(), self.kept_lines.clone());
             let done = self.mutate_existing_with_access(&id, false, move |folder, _| lines.unfile(&session, folder)).await;
             if let Err(error) = done {

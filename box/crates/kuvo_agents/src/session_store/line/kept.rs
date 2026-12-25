@@ -1,7 +1,9 @@
 //! Lines are kept in the messages' database (`kuvo_store::messages`). A Kuvo from before it (0.7.2
 //! and the first betas of 0.8.0) kept each in its conversation's `agent.json`. Those are taken in
-//! once, and while an update is on trial each file is written just before the database is: the
-//! Kuvo it may go back to finds all that waits, and after it ran its file says what still does.
+//! once. While an update is on trial each file is written just after the database is, before
+//! anything goes on from there: the Kuvo it may go back to finds all that waits. What that one did
+//! is taken in from its files as the next update is tried. In between only this Kuvo ran, and what
+//! the database has holds.
 //!
 //! COMPAT(2027-03-11): the files, but not `Line`'s JSON, which a move carries. They go when no
 //! supported upgrade or rollback has a Kuvo without the database.
@@ -9,11 +11,10 @@
 use super::{Admission, Line};
 use crate::{
     inbox::{Input, StartState},
-    session_store::{SessionHeader, read_agent, slots, valid_id},
+    session_store::{SessionHeader, read_agent, read_row, slots, valid_id},
 };
 use kuvo_store::{
     files,
-    kuvo_updates::on_trial,
     messages::{self, Messages, line::{self as rows, Message, Of, State}},
     sqlite::Error,
 };
@@ -34,7 +35,9 @@ const FILED: [&str; 7] = [
     "inbox", "inboxHeld", "inboxInTurn", "cancelledPromptHandoffs", "unreadInputs", "starting", COMPLETIONS,
 ];
 const COMPLETIONS: &str = "nativeCompletionAdmissions";
+/// The trial the files were last read for, or `ONCE`.
 const FILES_READ: &str = "files-read";
+const ONCE: &str = "true";
 
 /// What's kept of a line beside its messages.
 #[derive(Default, Deserialize, PartialEq, Serialize)]
@@ -42,11 +45,19 @@ const FILES_READ: &str = "files-read";
 struct Whole {
     #[serde(skip_serializing_if = "Map::is_empty")]
     cancelled_handoffs: Map<String, Value>,
-    /// The digest of what its file has of the line, where it's the same as here. A file with
-    /// anything else says what waits: it was written later, by this Kuvo or an earlier one. (Two
-    /// while the line is taken out of the file.)
+    /// The digest of what its file has of the line, as last written here. One with anything else
+    /// was written by an earlier Kuvo. (Two while the line is taken out of the file.)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     filed: Vec<String>,
+    /// What's here is newer than what its file has. (`messages::beta_queue` looks for it.)
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    behind: bool,
+    /// While it's `behind`: the messages its file has.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    in_file: Vec<String>,
+    /// Finished commands' messages taken in since its file was written, which says so of each.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    completions: Vec<String>,
     /// Its file couldn't be read: what waits isn't known until it can be.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     unread: bool,
@@ -54,9 +65,8 @@ struct Whole {
 
 #[derive(Clone)]
 pub(in crate::session_store) struct KeptLines {
-    home: PathBuf,
     root: PathBuf,
-    /// All but `of` and `home` go through `messages`, which first has what's in files.
+    /// What's read or changed goes through `messages`, which first has what's in files.
     database: Arc<Messages>,
     files_read: Arc<Mutex<bool>>,
 }
@@ -73,7 +83,27 @@ fn digest(filed: &Map<String, Value>) -> String {
     hex::encode(Sha256::digest(Value::Object(line).to_string()))
 }
 
+impl Whole {
+    /// `line`, as it was up to now, is about to change here first, and then in its file.
+    fn falls_behind(&mut self, line: &Line) {
+        if !self.behind && self.filed.len() == 1 {
+            self.in_file = line.starting.iter().chain(&line.inputs).chain(&line.unread).map(|input| input.id.clone()).collect();
+        }
+        self.behind = true;
+    }
+}
+
 impl Line {
+    fn has(&self, id: &str) -> bool {
+        self.starting.iter().chain(&self.inputs).chain(&self.unread).any(|input| input.id == id)
+    }
+
+    /// Whether its agent may have it to begin a turn.
+    fn handed(&self, id: &str) -> bool {
+        self.starting.iter().chain(&self.inputs).any(|input| input.id == id
+            && (input.start_state == Some(StartState::Handing) || input.starts.as_ref().is_some_and(|start| !start.handed.is_empty())))
+    }
+
     fn is_empty(&self) -> bool {
         *self == Self { completions: self.completions.clone(), queue: self.queue.clone(), ..Self::default() }
     }
@@ -163,8 +193,7 @@ fn load(db: &Connection, session: &str) -> Result<(Line, Whole), Error> {
     Ok((line, whole))
 }
 
-/// `on_trial`: its file has the same.
-fn save(db: &Connection, session: &str, line: &Line, mut whole: Whole, on_trial: bool) -> Result<(), Error> {
+fn save(db: &Connection, session: &str, line: &Line, mut whole: Whole) -> Result<(), Error> {
     let mut messages = Vec::new();
     let mut ids = HashSet::new();
     let states = line.starting.iter().map(|input| (input, State::Starting))
@@ -180,13 +209,71 @@ fn save(db: &Connection, session: &str, line: &Line, mut whole: Whole, on_trial:
     for completion in &line.completions {
         rows::note(db, session, completion)?;
     }
-    if on_trial {
-        let mut filed = Map::new();
-        line.put_in(&mut filed)?;
-        whole.filed = vec![digest(&filed)];
-    }
     whole.cancelled_handoffs.clone_from(&line.cancelled_handoffs);
+    if !whole.behind {
+        whole.in_file.clear();
+    }
     set_whole(db, session, &whole)
+}
+
+/// Writes the line as it's saved to its file, where that's behind. Its caller has the conversation.
+fn file_behind(db: &Connection, session: &str, folder: &Path) -> Result<(), Error> {
+    let (mut line, mut whole) = load(db, session)?;
+    if !whole.behind {
+        return Ok(());
+    }
+    line.completions = std::mem::take(&mut whole.completions);
+    #[cfg(debug_assertions)]
+    kuvo_store::test_stop::at("line-kept");
+    let mut agent = read_agent(folder)?;
+    line.put_in(&mut agent)?;
+    write(folder, &agent)?;
+    #[cfg(debug_assertions)]
+    kuvo_store::test_stop::at("line-filed");
+    save(db, session, &line, Whole { filed: vec![digest(&agent)], behind: false, ..whole })
+}
+
+/// The line that waits after an earlier Kuvo went on from a file that was behind: what its file
+/// has, but not what left the line here since; and what only this line has, unless the file had it:
+/// then that Kuvo sent it, or took it out. It may have had any other from elsewhere, so the person
+/// is asked about it.
+fn both(db: &Connection, session: &str, folder: &Path, here: Line, mut filed: Line, whole: &Whole, admitted: &[String]) -> Result<Line, Error> {
+    for part in [&mut filed.inputs, &mut filed.unread] {
+        for mut input in std::mem::take(part) {
+            if !here.has(&input.id) && rows::known(db, session, &input.id)? {
+                continue;
+            }
+            // (Handed to its agent since.)
+            if here.handed(&input.id) {
+                ask_about(&mut input);
+            }
+            part.push(input);
+        }
+    }
+    for mut input in here.starting.into_iter().chain(here.inputs).chain(here.unread) {
+        if filed.has(&input.id) {
+            continue;
+        }
+        // (One that was starting is in the conversation before its agent has it.)
+        let begun = input.starts.is_some() || input.start_state.is_some();
+        if whole.in_file.contains(&input.id) || admitted.contains(&input.id) || !begun && read_row(folder, &input.id)?.is_some() {
+            filed.sent.push(input.id);
+            continue;
+        }
+        if !whole.completions.contains(&input.id) {
+            input.keep_for_next();
+            ask_about(&mut input);
+        }
+        filed.inputs.push(input);
+    }
+    Ok(filed)
+}
+
+/// It waits as not confirmed, until its conversation shows that its agent answered it or the person
+/// says. (What it was handed as is this Kuvo's word alone: an earlier one may have handed it too.)
+fn ask_about(input: &mut Input) {
+    input.start_state = Some(StartState::Handing);
+    input.starts = None;
 }
 
 fn set_whole(db: &Connection, session: &str, whole: &Whole) -> Result<(), Error> {
@@ -196,8 +283,8 @@ fn set_whole(db: &Connection, session: &str, whole: &Whole) -> Result<(), Error>
 
 impl KeptLines {
     pub(in crate::session_store) fn of(root: &Path) -> Self {
-        let home = if root.ends_with("agents/sessions") { root.ancestors().nth(2) } else { None }.unwrap_or(root).to_owned();
-        Self { database: Messages::of(&home), home, root: root.to_owned(), files_read: Arc::default() }
+        let home = if root.ends_with("agents/sessions") { root.ancestors().nth(2) } else { None }.unwrap_or(root);
+        Self { database: Messages::of(home), root: root.to_owned(), files_read: Arc::default() }
     }
 
     fn messages(&self) -> io::Result<&Messages> {
@@ -209,8 +296,9 @@ impl KeptLines {
         Ok(&self.database)
     }
 
-    pub(super) fn home(&self) -> &Path {
-        &self.home
+    /// Whether the Kuvo before this one may take over again, and find what waits in the files.
+    pub(super) fn on_trial(&self) -> io::Result<bool> {
+        self.database.on_trial()
     }
 
     /// Its caller has the conversation (`mutate_existing_with_access`), for the file.
@@ -222,8 +310,9 @@ impl KeptLines {
         about: Option<String>,
         change: impl FnOnce(&mut Line, bool) -> (T, bool) + Send + 'static,
     ) -> io::Result<(T, bool)> {
-        let (id, folder, trial) = (session.to_owned(), folder.to_owned(), on_trial(&self.home));
-        let edited = self.messages()?.change_blocking(move |db| {
+        let (id, folder, trial) = (session.to_owned(), folder.to_owned(), self.on_trial()?);
+        let (filed, files) = (id.clone(), folder.clone());
+        let edited = self.messages()?.change_then_blocking(move |db| {
             let (mut line, mut whole) = load(db, &id)?;
             if whole.unread {
                 line = Line::take_from(&mut read_agent(&folder)?)?;
@@ -231,22 +320,23 @@ impl KeptLines {
             }
             line.child = header.parent().is_some();
             let known = about.map(|about| rows::known(db, &id, &about)).transpose()?.unwrap_or_default();
+            if trial {
+                whole.falls_behind(&line);
+            }
             let (value, changed) = change(&mut line, known);
             if changed {
-                if trial || !line.seen.is_empty() {
+                if !line.seen.is_empty() {
                     let mut agent = read_agent(&folder)?;
                     line.note_seen(&folder, &header, &mut agent)?;
-                    if trial {
-                        line.put_in(&mut agent)?;
-                    }
                     write(&folder, &agent)?;
-                    #[cfg(debug_assertions)]
-                    kuvo_store::test_stop::at("line-filed");
                 }
-                save(db, &id, &line, whole, trial)?;
+                if whole.behind {
+                    whole.completions.extend(line.completions.iter().cloned());
+                }
+                save(db, &id, &line, whole)?;
             }
             Ok((value, changed))
-        })?;
+        }, move |db, _| if trial { file_behind(db, &filed, &files) } else { Ok(()) })?;
         #[cfg(debug_assertions)]
         if edited.1 {
             kuvo_store::test_stop::at("line-saved");
@@ -262,30 +352,27 @@ impl KeptLines {
 
     /// Replaces a line whole. Its caller has the conversation.
     pub(in crate::session_store) fn set(&self, session: &str, folder: &Path, line: Line) -> io::Result<()> {
-        let trial = on_trial(&self.home);
-        if trial {
-            let mut agent = read_agent(folder)?;
-            line.put_in(&mut agent)?;
-            write(folder, &agent)?;
-        }
-        self.put(session.to_owned(), line, trial)
+        let (id, folder, trial) = (session.to_owned(), folder.to_owned(), self.on_trial()?);
+        let filed = id.clone();
+        self.messages()?.change_then_blocking(move |db| {
+            let (before, mut whole) = load(db, &id)?;
+            if trial {
+                whole.falls_behind(&before);
+            }
+            save(db, &id, &line, Whole { unread: false, ..whole })
+        }, move |db, ()| if trial { file_behind(db, &filed, &folder) } else { Ok(()) })
     }
 
     /// Takes in the line of a conversation that arrives, from the `agent.json` it's about to have.
     pub(in crate::session_store) fn arrives(&self, session: &str, agent: &mut Map<String, Value>) -> io::Result<()> {
         let line = Line::take_from(agent)?;
-        let trial = on_trial(&self.home);
-        if trial {
+        let mut filed = Vec::new();
+        if self.on_trial()? {
             line.put_in(agent)?;
+            filed.push(digest(agent));
         }
-        self.put(session.to_owned(), line, trial)
-    }
-
-    fn put(&self, id: String, line: Line, trial: bool) -> io::Result<()> {
-        self.messages()?.change_blocking(move |db| {
-            let (_, whole) = load(db, &id)?;
-            save(db, &id, &line, Whole { unread: false, ..whole }, trial)
-        })
+        let id = session.to_owned();
+        self.messages()?.change_blocking(move |db| save(db, &id, &line, Whole { filed, ..Whole::default() }))
     }
 
     pub(in crate::session_store) fn forget(&self, session: &str) -> io::Result<()> {
@@ -293,17 +380,24 @@ impl KeptLines {
         self.messages()?.change_blocking(move |db| rows::forget(db, &id))
     }
 
-    /// Takes in the lines an earlier Kuvo kept in files: the first time, and again as each update
-    /// is tried, as the one before may have run since.
+    /// Takes in the lines an earlier Kuvo kept in files: the first time, and once as each update is
+    /// tried, as that one may have run since.
     fn take_in(&self) -> io::Result<()> {
-        let read_before = self.database.read_blocking(|db| messages::state(db, FILES_READ))?.is_some();
-        if read_before && !on_trial(&self.home) {
+        let trial = self.database.trial()?.map(str::to_owned);
+        let read_for = self.database.read_blocking(|db| messages::state(db, FILES_READ))?;
+        // (Off trial, what's here is ahead of whatever the files still have of it.)
+        if trial.is_none() && read_for.as_deref().is_some_and(|read_for| read_for != ONCE) {
+            return self.database.change_blocking(|db| messages::set_state(db, FILES_READ, ONCE));
+        }
+        let is_read = |read_for: &Option<String>, trial: &Option<String>| read_for.is_some() && (trial.is_none() || read_for == trial);
+        if is_read(&read_for, &trial) {
             return Ok(());
         }
         let entries = match std::fs::read_dir(&self.root) {
             Err(error) if error.kind() == ErrorKind::NotFound => None,
             entries => Some(entries?),
         };
+        let root = self.root.clone();
         let mut filed = Vec::new();
         for entry in entries.into_iter().flatten() {
             let entry = entry?;
@@ -318,21 +412,35 @@ impl KeptLines {
             filed.push((id, read.ok()));
         }
         self.database.change_blocking(move |db| {
+            // (Another here read them meanwhile, and goes on from there.)
+            let read_for = messages::state(db, FILES_READ)?;
+            if is_read(&read_for, &trial) {
+                return Ok(());
+            }
+            let went_on = read_for.as_deref() == Some(ONCE);
             for (id, read) in filed {
                 let (here, mut whole) = load(db, &id)?;
+                if went_on && (whole.behind || !whole.filed.is_empty()) {
+                    continue;
+                }
                 let Some((digest, mut line)) = read else {
-                    if !read_before {
+                    if read_for.is_none() {
                         set_whole(db, &id, &Whole { unread: true, ..Whole::default() })?;
                     }
                     continue;
                 };
-                for completion in std::mem::take(&mut line.completions) {
-                    rows::note(db, &id, &completion)?;
+                let completions = std::mem::take(&mut line.completions);
+                for completion in &completions {
+                    rows::note(db, &id, completion)?;
                 }
-                if whole.filed.contains(&digest) || (line.is_empty() && whole.filed.is_empty()) {
+                if !whole.behind && (whole.filed.contains(&digest) || (line.is_empty() && whole.filed.is_empty())) {
                     continue;
                 }
-                if whole.filed.len() == 1 || here.is_empty() {
+                if whole.behind {
+                    line = both(db, &id, &root.join(&id), here, line, &whole, &completions)?;
+                    whole.completions.clear();
+                    whole.filed = vec![digest];
+                } else if whole.filed.len() == 1 || here.is_empty() {
                     // (What waited here and doesn't there was sent by that Kuvo, or taken out.)
                     line.sent = here.inputs.into_iter().map(|input| input.id).collect();
                     whole.filed = vec![digest];
@@ -346,17 +454,29 @@ impl KeptLines {
                     }
                     line = both;
                 }
-                whole.unread = false;
-                save(db, &id, &line, whole, false)?;
+                (whole.unread, whole.behind) = (false, false);
+                save(db, &id, &line, whole)?;
             }
-            messages::set_state(db, FILES_READ, "true")
+            messages::set_state(db, FILES_READ, trial.as_deref().unwrap_or(ONCE))
         })
     }
 
-    /// The conversations whose files have a line, once no update is on trial.
-    pub(in crate::session_store) fn filed(&self) -> io::Result<Vec<String>> {
+    /// The conversations whose files have a line, or are `behind`.
+    pub(in crate::session_store) fn filed(&self, behind: bool) -> io::Result<Vec<String>> {
         let lines = self.messages()?.read_blocking(|db| rows::wholes(db, Of::Line))?;
-        Ok(lines.into_iter().filter(|(_, json)| serde_json::from_str::<Whole>(json).is_ok_and(|whole| !whole.filed.is_empty())).map(|(id, _)| id).collect())
+        let has = |json: &str| serde_json::from_str::<Whole>(json).is_ok_and(|whole| whole.behind || !behind && !whole.filed.is_empty());
+        Ok(lines.into_iter().filter(|(_, json)| has(json)).map(|(id, _)| id).collect())
+    }
+
+    /// The trial is over: what's here holds, whatever a file still has.
+    pub(in crate::session_store) fn stays(&self) -> io::Result<()> {
+        self.messages()?.change_blocking(|db| messages::set_state(db, FILES_READ, ONCE))
+    }
+
+    /// Writes the line to its conversation's file where Kuvo ended before it did, or couldn't.
+    pub(in crate::session_store) fn catch_up(&self, session: &str, folder: &Path) -> io::Result<()> {
+        let (id, folder) = (session.to_owned(), folder.to_owned());
+        self.messages()?.change_then_blocking(|_| Ok(()), move |db, ()| file_behind(db, &id, &folder))
     }
 
     /// Takes the line out of a conversation's file: a Kuvo from before the database that's
@@ -374,7 +494,7 @@ impl KeptLines {
         let id = session.to_owned();
         self.messages()?.change_blocking(move |db| {
             let (line, whole) = load(db, &id)?;
-            save(db, &id, &line, Whole { filed, ..whole }, false)
+            save(db, &id, &line, Whole { behind: whole.behind && !filed.is_empty(), filed, ..whole })
         })
     }
 }
