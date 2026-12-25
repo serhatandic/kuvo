@@ -149,6 +149,7 @@ impl Suggestions {
     ) -> Self {
         let events = runs.events();
         let feed = agents.feed().subscribe();
+        let settings = settings_store::changes(&home, &[settings_store::SETTINGS]);
         let service = Self(Arc::new(Inner {
             agents,
             store,
@@ -158,7 +159,7 @@ impl Suggestions {
             plans,
             conversations: Mutex::default(),
         }));
-        tokio::spawn(follow(Arc::downgrade(&service.0), events, feed));
+        tokio::spawn(follow(Arc::downgrade(&service.0), events, feed, settings));
         service
     }
 
@@ -195,10 +196,10 @@ async fn follow(
     service: Weak<Inner>,
     mut events: broadcast::Receiver<InboxEvent>,
     mut feed: broadcast::Receiver<crate::feed::FeedEvent>,
+    // (The model may be picked on another computer.)
+    mut settings: settings_store::Changes,
 ) {
     use broadcast::error::RecvError;
-    // (The model may be picked on another computer.)
-    let mut settings = settings_store::changes(&[settings_store::SETTINGS]);
     loop {
         let missed = tokio::select! {
             event = events.recv() => match event {

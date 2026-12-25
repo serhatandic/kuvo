@@ -55,31 +55,33 @@ pub struct Settings {
 }
 
 static OPEN: LazyLock<Mutex<HashMap<PathBuf, Weak<Settings>>>> = LazyLock::new(Default::default);
-/// How often this program changed each area.
-static CHANGED: LazyLock<watch::Sender<BTreeMap<String, u64>>> = LazyLock::new(|| watch::channel(BTreeMap::new()).0);
+type Counts = HashMap<PathBuf, BTreeMap<String, u64>>;
+/// How often this program changed each area of a home.
+static CHANGED: LazyLock<watch::Sender<Counts>> = LazyLock::new(|| watch::channel(Counts::new()).0);
 
 /// Tells of each change this program saves in `areas`.
-pub fn changes(areas: &'static [&'static str]) -> Changes {
-    let told = CHANGED.subscribe();
-    let seen = Changes::count(&told, areas);
-    Changes { areas, told, seen }
+pub fn changes(home: &Path, areas: &'static [&'static str]) -> Changes {
+    let mut changes = Changes { home: home.to_owned(), areas, told: CHANGED.subscribe(), seen: 0 };
+    changes.seen = changes.count();
+    changes
 }
 
 pub struct Changes {
+    home: PathBuf,
     areas: &'static [&'static str],
-    told: watch::Receiver<BTreeMap<String, u64>>,
+    told: watch::Receiver<Counts>,
     seen: u64,
 }
 
 impl Changes {
-    fn count(told: &watch::Receiver<BTreeMap<String, u64>>, areas: &[&str]) -> u64 {
-        let counts = told.borrow();
-        areas.iter().filter_map(|area| counts.get(*area)).sum()
+    fn count(&self) -> u64 {
+        let counts = self.told.borrow();
+        counts.get(&self.home).map_or(0, |counts| self.areas.iter().filter_map(|area| counts.get(*area)).sum())
     }
 
     pub async fn changed(&mut self) {
         while self.told.changed().await.is_ok() {
-            let now = Self::count(&self.told, self.areas);
+            let now = self.count();
             if std::mem::replace(&mut self.seen, now) != now {
                 return;
             }
@@ -123,18 +125,21 @@ pub fn change<T>(home: &Path, area: &str, change: impl FnOnce(&mut Map<String, V
         Ok((made, changed))
     })?;
     if changed {
-        tell(&[area]);
+        tell(home, &[area]);
     }
     Ok(made)
 }
 
 /// How often `area` changed here since this program started.
-pub fn times_changed(area: &str) -> u64 {
-    CHANGED.borrow().get(area).copied().unwrap_or_default()
+pub fn times_changed(home: &Path, area: &str) -> u64 {
+    CHANGED.borrow().get(home).and_then(|counts| counts.get(area)).copied().unwrap_or_default()
 }
 
-fn tell(areas: &[&str]) {
-    CHANGED.send_modify(|counts| areas.iter().for_each(|area| *counts.entry((*area).to_owned()).or_default() += 1));
+fn tell(home: &Path, areas: &[&str]) {
+    CHANGED.send_modify(|counts| {
+        let counts = counts.entry(home.to_owned()).or_default();
+        areas.iter().for_each(|area| *counts.entry((*area).to_owned()).or_default() += 1);
+    });
 }
 
 /// Tells this program's readers of what another one changes here, such as a command beside it.
@@ -148,11 +153,11 @@ async fn follow(home: PathBuf, unread_wait: Duration, looking: impl Fn()) {
     let mut seen = None;
     loop {
         looking();
-        let home = home.clone();
+        let looked = home.clone();
         // (SQLite counts what others committed since this connection looked, not its own.)
-        let now = tokio::task::spawn_blocking(move || Settings::of(&home).with(|db| Ok(db.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))?)).ok()).await.ok().flatten();
+        let now = tokio::task::spawn_blocking(move || Settings::of(&looked).with(|db| Ok(db.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))?)).ok()).await.ok().flatten();
         if now.is_some() && seen.is_some_and(|seen| Some(seen) != now) {
-            tell(AREAS);
+            tell(&home, AREAS);
         }
         if now.is_none() {
             // (Trying to open one that can't be read writes beside it, which is heard here too.)
@@ -487,7 +492,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         // (Areas of its own: other tests here change the others meanwhile.)
         const HERE: &str = "told-here";
-        let (mut told, mut others) = (changes(&[HERE]), changes(&["told-there"]));
+        let (mut told, mut others) = (changes(home.path(), &[HERE]), changes(home.path(), &["told-there"]));
         let heard = |changes: &mut Changes| done_at_once(changes.changed());
         let refused = change(home.path(), HERE, |kept| -> io::Result<()> { kept.insert("keepsAwake".into(), json!(false)); Err(io::Error::other("no")) });
         assert_eq!(refused.unwrap_err().to_string(), "no");
@@ -565,7 +570,7 @@ mod tests {
         let kept = Settings::of(home.path());
         kept.start().unwrap();
         let following = tokio::spawn(follow_others(home.path().to_owned()));
-        let mut told = changes(&[SETTINGS]);
+        let mut told = changes(home.path(), &[SETTINGS]);
         let other = Connection::open(home.path().join(FILE)).unwrap();
         // (Again and again: when the other one starts to look can't be seen from here.)
         let mut nth = 0;

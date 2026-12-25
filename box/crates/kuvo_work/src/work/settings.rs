@@ -267,7 +267,7 @@ impl WorkSettings {
         Some(tokio::spawn(async move {
             let mut held: Option<tokio::process::Child> = None;
             let mut noted = String::new();
-            let mut chosen = settings_store::changes(&[WORK]);
+            let mut chosen = settings_store::changes(&settings.home, &[WORK]);
             loop {
                 if let Some(child) = held.as_mut()
                     && child.try_wait().ok().flatten().is_some()

@@ -867,7 +867,7 @@ pub fn register(
             let section = Section::parse(&decoded(call.param("section")))?;
             let mut changed = ctx.settings.changed.subscribe();
             let mut files = FileSet::new(ctx.settings.watches.clone());
-            let mut chosen = kuvo_store::settings_store::changes(section.chosen());
+            let mut chosen = kuvo_store::settings_store::changes(&ctx.settings.home, section.chosen());
             let mut peer = (everywhere::SHARED.contains(&section) || matches!(section, Section::Archived | Section::Computer | Section::Vault | Section::Away | Section::EveryAccount)).then(|| ctx.settings.peers.clone());
             let mut setup = matches!(section, Section::Clock | Section::Instructions | Section::Activity | Section::Usage | Section::Models | Section::Archived | Section::Computer | Section::Mcp | Section::Away).then(|| ctx.settings.setup.clone());
             let mut sessions = matches!(section, Section::Archived | Section::Worktrees | Section::Storage).then(|| ctx.settings.sessions.clone());

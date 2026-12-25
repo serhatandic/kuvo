@@ -829,7 +829,7 @@ pub async fn follow(paths: ConfigPaths, own: Arc<dyn Own>, mut setup: SetupHandl
     let mut kept = Kept { paths, own, key: String::new() };
     let mut files = FileSet::new(WatchHub::default());
     files.set_files(kept.files());
-    let mut chosen = settings_store::changes(settings_store::AREAS);
+    let mut chosen = settings_store::changes(&kept.paths.home, settings_store::AREAS);
     let (mut said, mut first) = (None, true);
     let mut unmoved = None;
     loop {

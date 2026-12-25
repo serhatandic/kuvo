@@ -112,7 +112,7 @@ impl ResidentMarketplace {
             })
         }));
         let bg = service.clone();
-        let mut settings = kuvo_store::settings_store::changes(&[kuvo_store::settings_store::SETTINGS]);
+        let mut settings = kuvo_store::settings_store::changes(home, &[kuvo_store::settings_store::SETTINGS]);
         let mut watches = FileSet::new(WatchHub::default());
         watches.set_files(vec![
             home.join("box/marketplace/standalone-v1.json"),

@@ -356,7 +356,7 @@ impl ApprovalService {
             let mut sessions = service.sessions.clone();
             let mut last: Option<String> = None;
             let mut settings_made: Option<String> = None;
-            let mut chosen = kuvo_store::settings_store::changes(&[kuvo_store::settings_store::SETTINGS, kuvo_store::settings_store::APPROVAL]);
+            let mut chosen = kuvo_store::settings_store::changes(&service.approvals.home, &[kuvo_store::settings_store::SETTINGS, kuvo_store::settings_store::APPROVAL]);
             loop {
                 let mut retry = false;
                 // Adopt after a short, one-shot grace once an engine or settings event arrives.

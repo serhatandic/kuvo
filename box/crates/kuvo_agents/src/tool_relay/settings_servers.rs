@@ -99,7 +99,7 @@ impl SettingsServers {
 impl ServerHost for SettingsServers {
     fn servers<'a>(&'a self, directory: &'a Path, fresh: bool) -> BoxFuture<'a, ComputerServers> {
         async move {
-            let stamp = kuvo_store::settings_store::times_changed(kuvo_store::settings_store::SETTINGS);
+            let stamp = kuvo_store::settings_store::times_changed(&self.home, kuvo_store::settings_store::SETTINGS);
             let known = self.read.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(directory).cloned();
             if let Some((at, saved_stamp, servers)) = &known
                 && !fresh
