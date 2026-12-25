@@ -46,7 +46,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - On Linux, Kuvo needs two to five times less of the processor while many conversations are at work, and gets through them faster.
 - What an agent posts in a group chat is no longer refused now and then with “Kuvo couldn’t confirm whose answer it is”. On a busy computer its call could arrive a moment before Kuvo had saved the step it belongs to.
 - A subagent’s last words are kept when Kuvo stops or updates before they’re saved. On a slow or busy disk they could be lost, and the subagent showed as interrupted.
-- Changes made just after Kuvo crashed or was cut off are saved at once: to projects, the vault, a bot on another computer, a conversation’s title or a move. For ten seconds they could be refused, and a conversation’s could take over a minute.
+- Changes made just after Kuvo crashed or was cut off are saved at once: to projects, the vault, a bot on another computer, a conversation’s title, a worktree or a move. For ten seconds they could be refused, and a conversation’s could take over a minute.
 - A question or approval that comes just after Kuvo crashed or was cut off always gets its notification. Those of the first ten seconds could be lost, and then showed only in the sidebar.
 - A group chat is saved piece by piece, however long it is: one with thousands of messages wrote all of itself again for each new one. If a single message or chat can’t be read, all others still open.
 - A long group chat opens at its latest messages, and earlier ones load as you scroll back. Following one on another computer sends only what changed.

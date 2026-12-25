@@ -1835,11 +1835,13 @@ pub async fn run(
         )
         .await
         {
-            Ok(failures) => {
+            // (Stopping for good, the agents were just ended: there's nothing to keep of them.)
+            Ok(failures) if next_resident_coming => {
                 for (provider, error) in failures {
                     eprintln!("Kuvo could not checkpoint {provider}: {error}");
                 }
             }
+            Ok(_) => {}
             Err(_) => {
                 eprintln!("Kuvo timed out checkpointing the coding agents.");
                 // (OpenCode's server goes on for the next resident all the same once its turns'
