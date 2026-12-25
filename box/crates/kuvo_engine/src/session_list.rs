@@ -2674,7 +2674,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
         set("project", json!(project));
     }
     // (One made to take part in a group chat; one invited later was a session of its own before.)
-    if matches!(kind, Kind::Project | Kind::Chat) && note("groupChatAdmission").is_string() {
+    if matches!(kind, Kind::Project | Kind::Chat) && note("groupChatAdmission").is_string() && note("groupChatGone") != true {
         set(GROUP_CHAT, json!(true));
     }
     if !session.title.is_empty() {

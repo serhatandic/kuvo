@@ -89,6 +89,18 @@ pub async fn run(
     {
         eprintln!("Settling what an earlier box left: {error}");
     }
+    // Held for as long as this runs, so its settings are opened once.
+    let settings = kuvo_store::settings_store::Settings::of(home);
+    {
+        let settings = settings.clone();
+        if let Err(error) = tokio::task::spawn_blocking(move || settings.start()).await? {
+            // (A version that can't bring them along isn't kept: the one before it still has them.)
+            if kuvo_store::kuvo_updates::on_trial(home) {
+                return Err(error.into());
+            }
+            eprintln!("Kuvo could not open the computer's settings: {error}");
+        }
+    }
     let analytics = analytics::start(home);
     stop_when_replaced();
     let mut steps = vec![("home", std::time::Instant::now())];
@@ -751,6 +763,7 @@ pub async fn run(
         suggestions,
         work_queue.archive_forward(),
         worktrees.clone(),
+        library_artifacts.artifacts.clone(),
     );
     let auto_archive = tokio::spawn({
         let engine = engine.clone();
@@ -1110,31 +1123,15 @@ pub async fn run(
             }
         });
     }
+    let mut marked = None;
     if let Some(open) = group_chats {
         let service = open(home, &peers, &work, &work_queue, engine.clone()).await;
+        marked = service.as_ref().ok().cloned();
         let lines = kuvo_work::group_chats::routes::Everywhere { engine: engine.clone(), peers: peers.reader() };
         kuvo_work::group_chats::routes::register_resident(&mut routes, service, peers.reader().view().roster.local().id, Some(Arc::new(lines)));
     }
-    let groups = if let Some(source) = engine.agent_source() {
-        let voices = Arc::new(kuvo_work::groups::voice::Voices::new(
-            home.to_owned(), engine.clone(), source, bots.clone(), kind == ComputerKind::Mac,
-        ));
-        let network = peers.relay_handle().map(|relay| kuvo_work::groups::peer::Network::new(
-            home.to_owned(), voices.clone(), peers.reader(), relay,
-        ));
-        let groups = kuvo_work::groups::service::Groups::open(
-            home, voices, bots.clone(), peers.reader(), work.notices.clone(), network,
-        );
-        peers.bind_group_moves(Arc::new(groups.clone()));
-        // (A group chat's ask answered here leaves its line in the group.)
-        engine.attach_group_answers(Arc::new(groups.clone()));
-        kuvo_work::groups::routes::register(&mut routes, groups.clone());
-        Some(groups)
-    } else {
-        None
-    };
-    kuvo_work::read_all::register(&mut routes, engine.clone(), sessions.clone(), bots.clone(), groups);
-    stamp("groups registered");
+    kuvo_work::read_all::register(&mut routes, engine.clone(), sessions.clone(), bots.clone(), marked);
+    stamp("group chats registered");
     bots.finish_joined_primaries().await;
     stamp("joined primaries finished");
     // Creation runs before the resident publishes its routes, so Delete cannot race its receipt.

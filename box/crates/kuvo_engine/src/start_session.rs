@@ -250,13 +250,8 @@ async fn create_as(
 
     let settings = kuvo_store::settings::value_async(&engine.home, kuvo_os::mac_box::mac_home(&engine.home)).await
         .map_err(|error| Refusal::new(StatusCode::CONFLICT, error.to_string()))?;
-    let approval_file = engine.home.join("box/approval.json");
-    let approvals = disk::read::<Value>(&approval_file)
-        .await
-        .ok()
-        .flatten()
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}));
+    let home = engine.home.clone();
+    let approvals = Value::Object(tokio::task::spawn_blocking(move || kuvo_store::new_sessions::approvals(&home)).await.unwrap_or_default());
     let allows_full = approvals["fullAccess"] == true;
     let default = from_approval(&approvals["last"])
         .filter(|last| *last != Approval::Auto && (allows_full || *last != Approval::FullAccess))

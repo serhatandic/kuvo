@@ -7,7 +7,7 @@ one Linux computer, never against the live relay. Do `npm ci` in `relay/` first.
 
 - **What is said**, situation by situation, by real computers with the scripted agent:
   `KUVO_BOX_BIN=… node protocol/conformance/relay-bill.mjs <plan> [--size small|real] [--out file]`.
-  Plans: `alone`, `pair`, `three`, `lost`, `work`, `big`. `--only "a;b"` measures only the situations
+  Plans: `alone`, `pair`, `three`, `five`, `lost`, `work`, `big`. `--only "a;b"` measures only the situations
   whose names have those words. A debug box also says what each message is about.
 - **What it costs**, per message or request, with thousands of made-up computers connected through
   nginx and TLS: `node --experimental-strip-types relay/measure-fleet.mjs --computers 4000 --nginx`,
@@ -50,6 +50,19 @@ quarter of the above that day, on the same rented computer after a restart, so c
 | As beta.103 says it | 4.1 | 3.1 |
 | As said since December 25 | 2.2 | 1.5 |
 
+Then with the lease on the main's connection, again only to compare with each other. Two runs of each,
+taking turns, 120 seconds of load a run, on another rented computer that others used too:
+
+| All in pairs, percent of one core | Relay | nginx |
+|---|---:|---:|
+| Each renewal a signed request | 3.2, 2.4 | 1.8, 1.5 |
+| Each renewal on the connection | 1.7, 1.5 | 1.3, 1.3 |
+
+A run sent 17,199 mails and 6,000 renewals. None of the 12,000 on a connection was refused (`refused` in
+the output, which counts only those). In `relay/`, with `"pass":0.75` in place of `renew` for the second row:
+
+    node --experimental-strip-types measure-fleet.mjs --computers 4000 --seconds 120 --nginx --only mix --mix '{"mail":2.15,"mailBytes":424,"renew":0.75}'
+
 ### Said by each computer in ten minutes, with nobody at work
 
 The main has 2,000 sessions, 270 worktrees and 1,500 Work Queue items, the other 400 sessions. A
@@ -66,14 +79,33 @@ computer alone was measured with 20. First 0.8.0-beta.103, then since December 2
 | `agents`, the directory again after ten minutes | – | 1 (33 KB) → 0 | 1 (23 KB) → 0 |
 | Other mail | – | 3 → 3 | 2 → 3 |
 
+The rows about the ping and the lease are from before the lease went on the main's connection. That
+changed the main only. In two idle minutes, both ways, with the WebSocket's and HTTP's own bytes but not TLS's:
+
+| | Before | Since |
+|---|---:|---:|
+| The main's lease and pings | 14 / 3,749 B | 8 / 170 B |
+| One computer, everything | 0 | 0 |
+| Two computers, everything | 39 / 11,120 B | 33 / 7,541 B |
+| Five computers, everything | 182 / 68,059 B | 175 / 63,180 B |
+
 An app open here or there changes none of this, nor does an agent at work that nobody follows.
 
 ### What keeps it low
 
 - **Alone, no connection.** A computer nobody else can write to closes it, and opens it for a code to
   add a computer, a removal somebody may not have heard of, or a message (`stay_connected`).
-- **The relay's ping is enough.** Only after 40 seconds without anything does a computer send
+- **The relay's ping is enough.** Only after 45 seconds without anything does a computer send
   itself something (`relay.rs`). The system's own TCP probes find a cut connection as soon as before.
+- **The lease rides on the main's connection.** A signed request only when what it says changes, or
+  after a new connection. Otherwise a few bytes and their answer, which take the place of a ping
+  (`relay/src/leases.ts`, `renewOnConnection`; `lease.rs`, `renew_on_connection`). The relay so knows
+  which connection is a main computer's; before, it knew only the address its requests came from.
+  Its 60 seconds count asleep too (`kuvo_os::clock`). That was judged on December 25 from what each
+  system says of its clock, not by a computer that slept: Apple's header says `mach_continuous_time`
+  "advances during sleep", and `CLOCK_MONOTONIC_RAW` read the same within 42 ns on a Mac that hadn't
+  slept since it started; Linux documents `CLOCK_BOOTTIME`, and Windows `GetTickCount64`, as counting
+  suspended time. The tests move the clock themselves.
 - **The main's word counts.** A member that hears `lease-changed` from its main doesn't read the
   lease from the relay for a minute. It never leads by that word (`lease.rs`, `vouch`).
 - **What changed, never the whole.** Lists and the announcement go as changes. After a restart the two
@@ -95,7 +127,7 @@ An hour of each computer, in messages and lease requests, from `relay-bill.mjs`:
 | | beta.103 | Since December 25 |
 |---|---:|---:|
 | Alone | 474 | 0 |
-| Two, idle | 690 + 90 | 249 + 45 |
+| Two, idle | 690 + 90 | 249 + 45 (249 + 0 with the lease on the connection) |
 | Three, idle | 844 + 90 | 352 + 30 |
 | An agent at work on another computer, not in view | 1,206 + 84 | 234 + 42 |
 | The same, its conversation in view | 13,992 + 96 | 6,210 + 42 |

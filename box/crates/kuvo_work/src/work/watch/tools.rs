@@ -884,8 +884,9 @@ impl Work {
             .filter(|each| each.get("removed") != Some(&Value::Bool(true)))
             .collect();
         let folder = match self.settings.projects_folder() {
-            Some(root) => format!(" New ones go in {}.", super::super::projects::shown_path(&root.to_string_lossy(), home)),
-            None => " No projects folder is picked yet: the user picks one the first time you make a project.".into(),
+            Ok(Some(root)) => format!(" New ones go in {}.", super::super::projects::shown_path(&root.to_string_lossy(), home)),
+            Ok(None) => " No projects folder is picked yet: the user picks one the first time you make a project.".into(),
+            Err(_) => " Where new ones go can’t be read there now.".into(),
         };
         if projects.is_empty() {
             return said(format!("There are no projects on {place} yet.{folder}"));

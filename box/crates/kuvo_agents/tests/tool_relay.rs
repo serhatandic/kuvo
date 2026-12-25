@@ -1259,6 +1259,6 @@ async fn long_integration_results_share_one_budget_and_keep_their_structure() {
     host.blocked.store(true, Ordering::SeqCst);
     let blocked = agent.ask("tools/call", call).await;
     assert_eq!(blocked["isError"], true);
-    assert_eq!(std::fs::read_dir(root.path().join("tool-results")).unwrap().count(), 2);
+    assert_eq!(std::fs::read_dir(root.path().join("tool-results/ses_one")).unwrap().count(), 2);
     relay.shutdown().await;
 }

@@ -449,20 +449,12 @@ impl BotTurns {
 }
 
 /// The groups a step's row is in as it starts, is called or ends (`stepGroups`, as its page says
-/// them): a client draws it in its group before the page is read again. As a bot's next message
-/// starts, the words before it that now go with its steps (`folded`, by row).
+/// them): a client draws it in its group before the page is read again.
 async fn mark_live(engine: &kuvo_engine::Engine, kind: &str, data: &mut Value) {
-    let Some(session) = data["sessionID"].as_str() else { return };
-    if kind == "session.text.started" && let Some(row) = data["assistantMessageID"].as_str() {
-        if let Some(folded) = engine.live_folded(session, row).await {
-            data["folded"] = folded;
-        }
-        return;
-    }
     if !matches!(kind, "session.reasoning.started" | "session.tool.input.started" | "session.tool.called" | "session.tool.success" | "session.tool.failed") {
         return;
     }
-    let Some(row) = data["assistantMessageID"].as_str() else { return };
+    let (Some(session), Some(row)) = (data["sessionID"].as_str(), data["assistantMessageID"].as_str()) else { return };
     let groups = engine.live_step_groups(session, row).await;
     if let Some(groups) = groups {
         data["stepGroups"] = groups;

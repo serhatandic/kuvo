@@ -1,6 +1,7 @@
 //! This box's bots (PROTOCOL.md, "Per area"): listed with what each is doing now, and followed.
 
 mod added;
+mod another_job;
 mod by_agents;
 mod edit;
 mod first_work;
@@ -17,7 +18,7 @@ mod memory;
 mod model_follow;
 mod model_names;
 mod describe;
-mod primary;
+pub(crate) mod primary;
 pub(crate) use primary::is_primary;
 pub mod move_port;
 pub mod now;
@@ -65,9 +66,6 @@ pub struct Bots {
     inner: Arc<Inner>,
 }
 
-type GroupCleanup =
-    Arc<dyn Fn(String) -> futures_util::future::BoxFuture<'static, bool> + Send + Sync>;
-
 struct Inner {
     home: PathBuf,
     account: PathBuf,
@@ -93,7 +91,6 @@ struct Inner {
     changes: watch::Sender<u64>,
     held: held::State,
     model_names: model_names::State,
-    group_cleanup: std::sync::OnceLock<GroupCleanup>,
     /// This computer's vault: an imported bot's keys tick off as they're added.
     vault: std::sync::OnceLock<Arc<kuvo_services::vault::Resident>>,
     /// What agents propose here: a deleted bot's goes with it.
@@ -168,7 +165,6 @@ impl Bots {
                 changes: watch::channel(0).0,
                 held: held::State::default(),
                 model_names: model_names::State::default(),
-                group_cleanup: std::sync::OnceLock::new(),
                 vault: std::sync::OnceLock::new(),
                 proposals: std::sync::OnceLock::new(),
                 notices: std::sync::OnceLock::new(),
@@ -177,11 +173,6 @@ impl Bots {
                 home,
             }),
         }
-    }
-
-    /// Let the groups' owner remove a deleted bot before its cleanup receipt closes.
-    pub(crate) fn attach_group_cleanup(&self, cleanup: GroupCleanup) {
-        let _ = self.inner.group_cleanup.set(cleanup);
     }
 
     pub fn register(&self, routes: &mut Registry, marketplace: Option<Arc<kuvo_services::marketplace::routes::MarketplaceService>>) {
@@ -231,41 +222,8 @@ impl Bots {
         )
     }
 
-    /// The group's seats are told the same personalities and held-back rules as bots.
-    /// None while the box cannot establish its own kit or rules.
-    pub fn group_settings(&self) -> Option<crate::groups::settings::Settings> {
-        let kit = self.kit()?;
-        let denies = self
-            .inner
-            .approvals
-            .group_permissions_here()?
-            .into_iter()
-            .filter(crate::approval::Rule::holds_back)
-            .collect();
-        let mut personalities = BTreeMap::new();
-        let library = self.inner.setup.personalities()?;
-        for personality in kit.personalities(&library) {
-            personalities
-                .entry(personality.id)
-                .or_insert(personality.instruction);
-        }
-        Some(crate::groups::settings::Settings {
-            personalities,
-            identity_note: kit.identity_note().to_owned(),
-            ask_first: self
-                .inner
-                .approvals
-                .default_approval()
-                .asks_before_commands(),
-            denies,
-            box_time_zone: self.inner.setup.time_zone().map(|(zone, _)| zone),
-            ..Default::default()
-        })
-    }
-
-    /// Group meetings follow the setup's current clock independently of
-    /// the permissions and personality kit.
-    pub(crate) fn group_zone(&self) -> Option<String> {
+    /// The setup's own time zone.
+    pub(crate) fn set_zone(&self) -> Option<String> {
         self.inner.setup.time_zone().map(|(zone, _)| zone)
     }
 

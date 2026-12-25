@@ -1137,6 +1137,51 @@ async fn a_held_queue_lists_the_wake_up_that_waits_in_it() {
     assert_eq!((&shown["paused"], &shown["bar"]["idle"]["go"]["id"]), (&json!(true), &json!("resume")));
 }
 
+// What sessions and wake-ups tell a bot waits as before, and shows nowhere in its chat: only what
+// the person wrote does, and what may not have reached it. A held queue still says so, with Resume.
+#[tokio::test]
+async fn what_others_tell_a_bot_waits_unseen() {
+    struct Bots;
+    impl AgentSessionSource for Bots {
+        fn inventory(&self) -> AgentSessionRead<'_> { Box::pin(async { Ok(Vec::new()) }) }
+        fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
+            let bot = if id == "ses_bot" { json!({ "bot": "bot_ada" }) } else { json!({}) };
+            Box::pin(async move { Ok(json!({ "id": id, "metadata": { "kuvo": bot } }).as_object().cloned()) })
+        }
+        fn visit_messages<'a>(&'a self, _: &'a str, _: bool, _: crate::MessageVisitor) -> AgentCall<'a, Option<()>> { Box::pin(async { Ok(Some(())) }) }
+    }
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Bots);
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+    let row = |id: &str, delivery: &str, unconfirmed: bool, kuvo: Value| serde_json::from_value(json!({
+        "type": "user", "id": id, "delivery": delivery, "unconfirmed": unconfirmed, "payload": { "text": format!("[Session finished] {id}"), "metadata": { "kuvo": kuvo } }
+    })).unwrap();
+    let news = json!({ "person": false, "note": { "from": "Its sessions", "line": "Build finished", "sessions": [] } });
+    // (What you answered on a card is yours, whether it waits or is on its way.)
+    let answer = json!({ "person": true, "note": { "from": "Your answer", "line": "Yes" } });
+    let inbox = [row("msg_news", "queue", false, news.clone()), row("msg_step", "steer", false, news.clone()), row("msg_mine", "queue", false, json!({ "person": true })), row("msg_lost", "steer", true, news),
+        row("msg_answer", "queue", false, answer.clone()), row("msg_yes", "steer", false, answer),
+        // (A note of Kuvo's own, which carries no mark.)
+        serde_json::from_value(json!({ "type": "synthetic", "id": "msg_ended", "delivery": "queue", "payload": { "text": "Your command `make` finished (exit 0)." } })).unwrap()];
+    let list = |shown: &Value| shown["items"].as_array().unwrap().iter().map(|item| item["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    for (session, wanted) in [("ses_bot", ["msg_mine", "msg_lost", "msg_answer", "msg_yes"].as_slice()), ("ses_other", &["msg_news", "msg_step", "msg_mine", "msg_lost", "msg_answer", "msg_yes", "msg_ended"])] {
+        for held_by in [None, Some(super::HeldBy::Unknown)] {
+            let held = held_by.is_some();
+            let shown = super::with_items(&engine, super::Target(agents.as_ref()), session, super::Queue { held_by, ..Default::default() }, &inbox).await.ok().unwrap();
+            assert_eq!(list(&shown).iter().collect::<std::collections::HashSet<_>>(), wanted.iter().map(|id| id.to_string()).collect::<Vec<_>>().iter().collect(), "{session}: {shown}");
+            assert_eq!((shown["bar"]["idle"]["line"] == "Queue paused", shown["bar"]["idle"]["go"]["id"] == "resume"), (held, held), "{shown}");
+        }
+    }
+    // Held with nothing of the person's in it, after Stop and where it waits for them after a limit.
+    let waits = super::WaitsForYou { reason: super::WaitReason::Folder, since: 1, account: None };
+    for (waits, action) in [(None, "Resume"), (Some(waits), "Send All Now")] {
+        let held = super::Queue { held_by: Some(super::HeldBy::Unknown), waits_for_you: waits, ..Default::default() };
+        let shown = super::with_items(&engine, super::Target(agents.as_ref()), "ses_bot", held, &inbox[..2]).await.ok().unwrap();
+        assert_eq!((list(&shown).len(), &shown["bar"]["idle"]["go"]["title"]), (0, &json!(action)), "{shown}");
+        assert!(super::holds_unseen(&shown), "{shown}");
+    }
+}
+
 #[tokio::test]
 async fn preparing_a_queued_start_keeps_it_in_the_queue_until_confirmed() {
     let home = tempfile::tempdir().unwrap();

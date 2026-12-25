@@ -2324,7 +2324,7 @@ fn a_picture_you_sent_shows_from_its_box_copy_once_it_comes(cx: &mut TestAppCont
     assert!(matches!(view.read_with(cx, |view, _| view.entries().iter().find(|entry| entry.key() == id).cloned()), Some(Entry::Message(_))));
     let copy = bounds(cx, &format!("sent-file-{id}@{}", shot.to_string_lossy())).expect("its copy's picture");
     assert_eq!(f32::from(copy.size.width).round(), 88.);
-    assert!(!stand_in.seen_at("GET", "kuvo/file").is_empty(), "asked of its box");
+    assert!(!stand_in.seen_at("GET", "kuvo/file/preview").is_empty(), "asked of its box");
 }
 
 #[gpui::test]

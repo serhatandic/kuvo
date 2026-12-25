@@ -180,16 +180,6 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             add(answer, &[], "undos", r#"{"list":{"object":{"id":"string","past?":"string","undo?":"string"}}}"#)?;
         }
         match route.route.as_str() {
-            "GET kuvo/groups/:id" | "GET kuvo/groups/:id/events" => {
-                add(answer, &[], "busy", r#""bool""#)?;
-                // (What the chat itself asks: whether to start with the work as it's split.)
-                add(answer, &[], "asks", &format!(r#"{{"list":{{"object":{{"id":"string","kind":{{"literal":"other"}},"session":"string",
-                    "title":"string","message":"string","dismiss":"bool","shown":{SHOWN},"proposal":{PROPOSAL}}}}}}}"#))?
-            }
-            // (A group waiting on you: the bell has an ask of one of its bots, in its turn.)
-            "GET kuvo/groups" | "GET kuvo/groups/events" => {
-                add(answer, &["groups", "*"], "asking", r#""bool""#)?
-            }
             "GET kuvo/settings/tabs/:tab" | "GET kuvo/settings/tabs/:tab/events" => {
                 settings_rows(answer, &["sections", "*", "groups"])?;
             }

@@ -202,15 +202,6 @@ impl ArtifactStore {
         }).await.map_err(io::Error::other)?
     }
 
-    /// Whether nothing more can be written until Kuvo opens the record again. (The pictures
-    /// recorded before that are told of now.)
-    fn stuck(&self) -> bool {
-        let Some(inner) = self.deferred.inner.get() else { return true };
-        let mut inner = inner.lock().unwrap();
-        if !inner.journal_consistent { inner.tell_recorded(); }
-        !inner.journal_consistent
-    }
-
     /// Record `id` now if it's a waiting picture: it's about to be changed, or its history read.
     pub(crate) async fn take_in(&self, id: &str) {
         let Some(inner) = self.deferred.inner.get() else { return };
@@ -264,9 +255,8 @@ async fn record_waiting(
         for (id, _) in next {
             let Some(store) = open() else { return };
             if let Err(error) = store.record_picture(&id).await {
+                // (It stays listed, as it's found on disk.)
                 eprintln!("Could not record a conversation picture: {error}");
-                // (Those left stay listed, as they're found on disk.)
-                if store.stuck() { return; }
             }
         }
     }
@@ -278,7 +268,7 @@ impl StoreInner {
         let mut any = false;
         for picture in found {
             let id = ArtifactStore::id_of(&picture.path);
-            if self.artifacts.get_checked(&id)?.is_some_and(|artifact| picture.is_recorded(&artifact)) { continue; }
+            if self.artifacts.get(&id).map_err(io::Error::other)?.is_some_and(|artifact| picture.is_recorded(&artifact)) { continue; }
             self.know_file(&id, &picture.path);
             self.pictures.insert(id, picture);
             any = true;
@@ -292,7 +282,7 @@ impl StoreInner {
         let picture = waiting.clone();
         // (Gone or unreadable: nothing is recorded, and a list leaves out one that's gone.)
         if !matches!(seen, LookOutcome::File(_)) { return Ok(()); }
-        if !self.artifacts.get_checked(id)?.is_some_and(|artifact| picture.is_recorded(&artifact)) {
+        if !self.artifacts.get(id).map_err(io::Error::other)?.is_some_and(|artifact| picture.is_recorded(&artifact)) {
             let made = Made {
                 via: "attachment".into(),
                 where_: MadeWhere { session: Some(picture.session.clone()), ..Default::default() },
@@ -302,7 +292,7 @@ impl StoreInner {
             self.quiet = true;
             self.change_now(&picture.path, &made, Some((seen, at_ms)));
             self.quiet = false;
-            if !self.artifacts.get_checked(id)?.is_some_and(|artifact| picture.is_recorded(&artifact)) {
+            if !self.artifacts.get(id).map_err(io::Error::other)?.is_some_and(|artifact| picture.is_recorded(&artifact)) {
                 return Err(io::Error::other("it couldn't be written"));
             }
             self.untold = Some(id.to_owned());
@@ -314,14 +304,14 @@ impl StoreInner {
     /// Tell those following the record once of all the pictures recorded since the last time.
     fn tell_recorded(&mut self) {
         let Some(id) = self.untold.take() else { return };
-        if let Some(artifact) = self.artifacts.get(&id) { self.told(artifact); }
+        if let Ok(Some(artifact)) = self.artifacts.get(&id) { self.told(artifact); }
     }
 
     /// The waiting picture `id` as its record will have it, with what isn't known until it's
     /// read (its hash) left out. Nothing when it doesn't wait, or is recorded already.
     fn waiting_artifact(&self, id: &str) -> io::Result<Option<Artifact>> {
         let Some(picture) = self.pictures.get(id) else { return Ok(None) };
-        let recorded = self.artifacts.get_checked(id)?;
+        let recorded = self.artifacts.get(id).map_err(io::Error::other)?;
         if recorded.as_ref().is_some_and(|artifact| picture.is_recorded(artifact)) { return Ok(None); }
         let at = stamp(picture.at.unwrap_or_else(|| self.now()));
         let mut artifact = recorded.unwrap_or_else(|| Artifact::from_header(ArtifactHeader {

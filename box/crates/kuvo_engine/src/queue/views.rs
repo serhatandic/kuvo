@@ -26,13 +26,14 @@ struct Remembered {
     read: u64,
     /// The queues' change its read under way started after (`Queues::notify`).
     since: u64,
-    items: Reply,
+    last: Reply,
     pending: Option<Reading>,
 }
 
 #[derive(Default)]
 pub(super) struct Sample {
-    pub items: Reply,
+    /// The queue as it was last read, all of it.
+    pub last: Reply,
     pending: Option<Reading>,
 }
 
@@ -64,7 +65,7 @@ impl Views {
             let age = book.clock;
             let entry = book.sessions.entry(session.to_owned()).or_default();
             entry.used = age;
-            sample.items.clone_from(&entry.items);
+            sample.last.clone_from(&entry.last);
             // (A read under way is shared, unless the queue changed since it started: one that
             // came as the agent took a message would say what was before, and nothing follows it.)
             if entry.pending.is_none() || entry.since != revision {
@@ -105,8 +106,8 @@ impl Views {
                         .get_mut(&session)
                         .filter(|entry| entry.read == read)
                     {
-                        if let Some(view) = &result {
-                            entry.items = Some(Arc::new(view["items"].clone()));
+                        if result.is_some() {
+                            entry.last.clone_from(&result);
                         }
                         entry.pending = None;
                     }

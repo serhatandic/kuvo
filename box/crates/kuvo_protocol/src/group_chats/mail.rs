@@ -17,6 +17,9 @@ pub struct ToolCall {
     pub grant: Option<GrantKey>,
     pub work_source: Option<WorkSource>,
     pub tool: GroupChatTool,
+    /// All of an answer that was too long for a message. Only the group chat's computer sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole: Option<SharedFile>,
 }
 
 /// How a member's computer got on with a file. No `why`: the member has it.
@@ -284,6 +287,13 @@ pub enum MailKind {
         // How its work went, once all of it has ended.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         ended: Vec<Ending>,
+    },
+    // The chat was deleted, so nothing of it is kept and its member there isn't told of it any more. Without
+    // a member, to a computer the person used it from. Only to one with MANAGE_FEATURE.
+    Forget {
+        group_chat: GroupChatRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        member: Option<MemberId>,
     },
     CheckTask {
         part: GroupChatAssignment,

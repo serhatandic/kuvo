@@ -628,6 +628,13 @@ pub(in crate::queue) fn drop_handing(row: &mut Row) -> bool {
     row.item.as_object_mut().and_then(|fields| fields.remove("handing")).is_some()
 }
 
+/// Drops the hand-offs still on their way among this computer's own items.
+fn settle_handing(store: &Store) -> Result<(), Error> {
+    let mut rows = copy_files::own_rows_where(store, |item| item.saved.contains_key("handing"))?;
+    rows.retain_mut(drop_handing);
+    store.save_items(Place::Own, rows, Vec::new())
+}
+
 impl Writer {
     /// What the main (or a computer alone) keeps from before the queue lived on the main, settled
     /// as it starts and whenever it takes over: hand-offs still on their way dropped, and moves
@@ -648,9 +655,7 @@ impl Writer {
             if writer.moving.arriving.lock().expect("move").is_empty() {
                 let _ = fs::remove_dir_all(writer.store.root.join("arriving"));
             }
-            let mut rows = copy_files::own_rows(&writer.store)?;
-            rows.retain_mut(drop_handing);
-            writer.store.save_items(Place::Own, rows, Vec::new())
+            settle_handing(&writer.store)
         })
         .await
     }
@@ -726,6 +731,25 @@ async fn mail(relay: &RelayHandle, to: &kuvo_wire::keys::Host, value: Value) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A hand-off on its way is dropped from its item; every other item is the very one it was.
+    #[test]
+    fn settling_touches_only_what_was_being_handed_over() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let row = |n: usize| Row {
+            owner: "usr_you".into(), item: json!({"id":format!("wqi_{n:020}"),"title":format!("Item {n}"),"status":"todo","number":n,"later":{"field":n}}),
+        };
+        let mut rows: Vec<_> = (1..=3).map(row).collect();
+        rows[1].item["handing"] = json!({"to":"ses_other","name":"Other"});
+        store.save_items(Place::Own, rows, Vec::new()).unwrap();
+        let before = store.view().unwrap().items(&Place::Own);
+
+        settle_handing(&store).unwrap();
+        let after = store.view().unwrap().items(&Place::Own);
+        assert_eq!(after.iter().zip(before.iter()).map(|(after, before)| Arc::ptr_eq(after, before)).collect::<Vec<_>>(), [true, false, true]);
+        assert_eq!(Value::Object((*after[1].saved).clone()), row(2).item);
+    }
 
     /// The main's answer is about what was sent to it. Items changed while the answer waited for its
     /// turn are still this computer's: shown here, and sent as another move.

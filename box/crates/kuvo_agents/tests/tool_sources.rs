@@ -375,3 +375,14 @@ async fn the_shared_opencode_tool_connection_resolves_the_native_sessions_integr
     *engine.session.lock().unwrap() = Some(json!({"data":{"id":"ses_native","location":{"directory":"relative"}}}));
     assert!(host.integration_directory("ses_native", true).await.is_none(), "unresolved folders cannot open the scope");
 }
+
+#[tokio::test]
+async fn a_subagents_long_answers_are_its_conversations() {
+    let (home, folder, _) = machine();
+    let engine = Arc::new(Engine::default());
+    *engine.running.lock().unwrap() = true;
+    *engine.session.lock().unwrap() = Some(json!({"data":{"id":"ses_child","parentID":"ses_parent","location":{"directory":folder}}}));
+    let host = SettingsServers::new(home.path().to_owned(), engine);
+    assert_eq!(host.conversation("ses_child").await.as_deref(), Some("ses_parent"));
+    assert_eq!(host.conversation("ses_unknown").await, None);
+}

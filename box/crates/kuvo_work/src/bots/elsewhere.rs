@@ -132,7 +132,7 @@ impl Elsewhere {
             said.insert("look".into(), json!(look));
         }
         if let Some(job) = &self.job {
-            said.insert("job".into(), json!(job));
+            said.insert("job".into(), json!(super::primary::shown(&self.id, job)));
         }
         said.insert("box".into(), json!(self.key));
         said.insert("computer".into(), json!(self.computer));

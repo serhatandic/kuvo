@@ -572,7 +572,7 @@ impl Settings {
             }
             return Some(self.agents_away.clone().map_or((200, json!({})), |away| (503, away)));
         }
-        let needs_bridge = route.starts_with("kuvo/agents/") || route.starts_with("kuvo/groups") || route.starts_with("kuvo/artifacts") || (route.starts_with("kuvo/sign-in/") && query("agents").as_deref() == Some("1"));
+        let needs_bridge = route.starts_with("kuvo/agents/") || route.starts_with("kuvo/artifacts") || (route.starts_with("kuvo/sign-in/") && query("agents").as_deref() == Some("1"));
         self.agents_away.clone().filter(|_| needs_bridge).map(|away| (503, away))
     }
 

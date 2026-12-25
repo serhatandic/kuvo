@@ -39,6 +39,19 @@ const ROOT_SESSION: &str = "ses_root";
 /// disk, one of two seconds takes a minute. What has to be quick has a limit of its own.
 const HUNG: Duration = Duration::from_secs(300);
 
+/// The tests here run beside one another, but one that measures (processor time, memory, a second at
+/// most) has the computer to itself: the others wait for it, and it for them. Each takes its turn
+/// first, so waiting counts in none of its limits.
+static TURNS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+async fn beside_others() -> tokio::sync::RwLockReadGuard<'static, ()> {
+    TURNS.read().await
+}
+
+async fn measures() -> tokio::sync::RwLockWriteGuard<'static, ()> {
+    TURNS.write().await
+}
+
 fn write(home: &Path, path: &str, value: Value) {
     let file = home.join(path);
     fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -349,6 +362,7 @@ fn run_leased_with_reserve(
 
 #[tokio::test]
 async fn a_member_on_another_relay_name_forwards_device_pairing_and_revocation_to_the_main() {
+    let _turn = beside_others().await;
     time::timeout(HUNG, async {
         let temp = tempfile::tempdir().unwrap();
         let a = temp.path().join("a");
@@ -603,6 +617,7 @@ async fn verify_phone_sync(url: &str, key: &str) {
 
 #[tokio::test]
 async fn a_reconnecting_computer_gets_signed_device_removal_from_a_member_while_main_is_away() {
+    let _turn = beside_others().await;
     // (Its steps take about 12 s. The removed desktop is refused at once, as checked below; the
     // 20 s that follows is pairing a new app while the main is away, waiting for its pending
     // device change to expire: 28 to 34 s in all, alone. The limit only ends a hang.)
@@ -777,6 +792,7 @@ async fn a_reconnecting_computer_gets_signed_device_removal_from_a_member_while_
 /// narrowed to a coding agent takes the item in as soon as the other computer says it's one of its.
 #[tokio::test]
 async fn an_open_work_queue_list_by_owner_follows_a_conversation_told_after_its_item() {
+    let _turn = beside_others().await;
     time::timeout(HUNG, async {
         let home = tempfile::tempdir().unwrap();
         let listener = relay_socket().await;
@@ -825,6 +841,7 @@ async fn an_open_work_queue_list_by_owner_follows_a_conversation_told_after_its_
 
 #[tokio::test]
 async fn another_computers_session_is_in_the_first_state_after_restart_and_stays_visible_away() {
+    let _turn = beside_others().await;
     const ACTIVE: &str = "ses_active";
     time::timeout(HUNG, async {
         let temp = tempfile::tempdir().unwrap();
@@ -955,6 +972,7 @@ async fn another_computers_session_is_in_the_first_state_after_restart_and_stays
 /// opens whole, as they change there too.
 #[tokio::test]
 async fn another_computers_chats_and_pinned_are_named_and_cut_here() {
+    let _turn = beside_others().await;
     time::timeout(HUNG, async {
         let temp = tempfile::tempdir().unwrap();
         let a = temp.path().join("a");
@@ -1062,6 +1080,7 @@ async fn another_computers_chats_and_pinned_are_named_and_cut_here() {
 
 #[tokio::test]
 async fn menu_bar_shows_peer_projects_and_bots_and_accepts_older_announcements() {
+    let _turn = beside_others().await;
     time::timeout(HUNG, async {
         let temp = tempfile::tempdir().unwrap();
         let a = temp.path().join("a");
@@ -1180,6 +1199,7 @@ async fn menu_bar_shows_peer_projects_and_bots_and_accepts_older_announcements()
 
 #[tokio::test]
 async fn computers_show_only_valid_facts_from_the_latest_announcement() {
+    let _turn = beside_others().await;
     time::timeout(HUNG, async {
         let home = tempfile::tempdir().unwrap();
         let listener = relay_socket().await;
@@ -1377,30 +1397,33 @@ fn memory_megabytes(pid: u32) -> u64 {
     }
 }
 
-/// A journal of `count` outputs made in conversations, as a computer that has worked a while
+/// The record of `count` outputs made in conversations, as a computer that has worked a while
 /// keeps it (the Mini had about 49,000 on 11-29).
-fn outputs_journal(home: &Path, count: usize) {
-    let mut lines = String::new();
-    for i in 0..count {
-        let path = format!("/scratch/project/src/module_{}/file_{i}.rs", i % 97);
-        let header = json!({
-            "id": kuvo_services::artifacts::ArtifactStore::id_of(&path), "path": path,
-            "name": format!("file_{i}.rs"), "kind": "code", "type": "text/plain",
-            "where": {"bots": [], "sessions": [format!("ses_fixture{:04}", i % 300)], "groups": []},
-            "pinned": null, "gone": null, "updated": "2026-11-20T10:00:00.000Z",
-        });
-        let version = json!({
-            "n": 1, "at": "2026-11-20T10:00:00.000Z",
-            "by": {"kind": "agent", "session": format!("ses_fixture{:04}", i % 300), "agent": "claude"},
-            "via": ["patch"], "edits": 1, "status": "added", "size": 120,
-            "hash": format!("sha256:{}", hex_of(&Sha256::digest(path.as_bytes()))), "kept": false,
-        });
-        lines.push_str(&json!({"a": header, "v": version}).to_string());
-        lines.push('\n');
-    }
-    let file = home.join("artifacts/log/2026-11.jsonl");
-    fs::create_dir_all(file.parent().unwrap()).unwrap();
-    fs::write(file, lines).unwrap();
+fn many_outputs(home: &Path, count: usize) {
+    use kuvo_services::artifacts::database::ArtifactDatabase;
+    let root = home.join("artifacts");
+    fs::create_dir_all(&root).unwrap();
+    ArtifactDatabase::open(&root).unwrap().write(|database| {
+        for i in 0..count {
+            let path = format!("/scratch/project/src/module_{}/file_{i}.rs", i % 97);
+            let id = kuvo_services::artifacts::ArtifactStore::id_of(&path);
+            let header = json!({
+                "id": id, "path": path,
+                "name": format!("file_{i}.rs"), "kind": "code", "type": "text/plain",
+                "where": {"bots": [], "sessions": [format!("ses_fixture{:04}", i % 300)], "groups": []},
+                "pinned": null, "gone": null, "updated": "2026-11-20T10:00:00.000Z",
+            });
+            let version = json!({
+                "n": 1, "at": "2026-11-20T10:00:00.000Z",
+                "by": {"kind": "agent", "session": format!("ses_fixture{:04}", i % 300), "agent": "claude"},
+                "via": ["patch"], "edits": 1, "status": "added", "size": 120,
+                "hash": format!("sha256:{}", hex_of(&Sha256::digest(path.as_bytes()))), "kept": false,
+            });
+            database.put(&serde_json::from_value(header).unwrap())?;
+            database.put_version(&id, &serde_json::from_value(version).unwrap())?;
+        }
+        Ok(())
+    }).unwrap();
 }
 
 fn hex_of(bytes: &[u8]) -> String {
@@ -1414,12 +1437,13 @@ fn hex_of(bytes: &[u8]) -> String {
 #[cfg(unix)]
 #[tokio::test]
 async fn many_outputs_are_never_copied_to_another_computer_and_cost_nothing_while_it_talks() {
+    let _turn = measures().await;
     time::timeout(HUNG, async {
         let home = tempfile::tempdir().unwrap();
         let listener = relay_socket().await;
         let url = relay_url(&listener);
         fixture(home.path(), &url, 1, Some(2));
-        outputs_journal(home.path(), 50_000);
+        many_outputs(home.path(), 50_000);
         let _relay = run_relay(listener);
         let (resident, _record) = start(home.path()).await;
         let pid = resident.id().unwrap();
@@ -1473,6 +1497,7 @@ async fn many_outputs_are_never_copied_to_another_computer_and_cost_nothing_whil
 /// Both a ready reply and a request invite the other computer to publish.
 #[tokio::test]
 async fn a_library_request_before_the_announcement_starts_only_one_exchange() {
+    let _turn = beside_others().await;
     time::timeout(HUNG, async {
         let home = tempfile::tempdir().unwrap();
         let (url, _relay) = stand_in().await;
@@ -1538,6 +1563,7 @@ async fn a_library_request_before_the_announcement_starts_only_one_exchange() {
 #[tokio::test]
 #[ignore = "a real minute on the relay, run by hand"]
 async fn measure_an_idle_minute_of_library_and_archive_copies() {
+    let _turn = beside_others().await;
     let home = tempfile::tempdir().unwrap();
     let listener = relay_socket().await;
     let url = relay_url(&listener);
@@ -1609,6 +1635,7 @@ async fn measure_an_idle_minute_of_library_and_archive_copies() {
 /// rather than the worktree that has since been removed.
 #[tokio::test]
 async fn a_library_picture_opens_on_another_computer_after_its_original_is_deleted() {
+    let _turn = beside_others().await;
     use kuvo_services::library::LibraryStore;
     time::timeout(HUNG, async {
         let temp = tempfile::tempdir().unwrap();
@@ -1709,6 +1736,7 @@ async fn a_library_picture_opens_on_another_computer_after_its_original_is_delet
 /// opening on both, just after they started, and where it can't be read at all (#6888).
 #[tokio::test]
 async fn another_computers_library_is_changed_while_the_work_queue_is_closed() {
+    let _turn = beside_others().await;
     use kuvo_services::library::LibraryStore;
     for unreadable in [false, true] {
         time::timeout(Duration::from_secs(90), async {
@@ -1772,6 +1800,7 @@ async fn another_computers_library_is_changed_while_the_work_queue_is_closed() {
 /// sent, and the other computer showed the few items it had kept from long before (#5172).
 #[tokio::test]
 async fn a_large_library_reaches_the_other_computer_whole() {
+    let _turn = beside_others().await;
     time::timeout(HUNG, async {
         let temp = tempfile::tempdir().unwrap();
         let (a, b) = (temp.path().join("a"), temp.path().join("b"));
@@ -1817,6 +1846,7 @@ async fn a_large_library_reaches_the_other_computer_whole() {
 /// said nothing (#5172).
 #[tokio::test]
 async fn a_library_partway_in_is_said_to_be_still_coming() {
+    let _turn = beside_others().await;
     time::timeout(HUNG, async {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().join("a");
@@ -1910,6 +1940,7 @@ async fn a_library_partway_in_is_said_to_be_still_coming() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_conversation_at_work_outside_the_worktrees_costs_little() {
+    let _turn = measures().await;
     time::timeout(HUNG, async {
         let home = tempfile::tempdir().unwrap();
         fixture(home.path(), "", 1, None);
@@ -2050,7 +2081,7 @@ async fn busy_computer_measured(conversations: usize) -> Spent {
     let url = relay_url(&listener);
     fixture(home.path(), &url, 1, Some(2));
     busy_computer(home.path(), conversations, 1000);
-    outputs_journal(home.path(), 50_000);
+    many_outputs(home.path(), 50_000);
     let _relay = run_relay(listener);
     let (resident, record) = start_with(home.path(), &[("KUVO_TEST_TIMER_REPORT", "1")]).await;
     let pid = resident.id().unwrap();
@@ -2227,6 +2258,7 @@ async fn busy_computer_measured(conversations: usize) -> Spent {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_busy_computer_stays_quiet_while_its_other_computer_talks() {
+    let _turn = measures().await;
     time::timeout(Duration::from_secs(600), async {
         let few = busy_computer_measured(200).await;
         let Spent { quiet, talking, working, per_change, peak } = busy_computer_measured(2000).await;
@@ -2307,10 +2339,15 @@ fn seed_usage(home: &Path) {
     tx.commit().unwrap();
 }
 
+/// Run before a release on the program people get (docs/testing.md): a debug build, linked with
+/// another C library on Linux, needs twice the memory and says nothing about it.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
+#[ignore = "measures a release's own program: set KUVO_TEST_BIN and run it with --ignored"]
 async fn a_busy_computer_starts_and_catches_up_within_its_memory_budget() {
+    let _turn = measures().await;
     use std::io::{BufWriter, Write};
+    assert!(std::env::var_os("KUVO_TEST_BIN").is_some(), "KUVO_TEST_BIN names the release's kuvo-box");
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
     fixture(home, "", 1, None);
@@ -2336,7 +2373,7 @@ async fn a_busy_computer_starts_and_catches_up_within_its_memory_budget() {
     // take minutes to seed the disk; only the resident's catch-up is timed.
     seed_usage(home);
     busy_computer(home, 2890, 1000);
-    outputs_journal(home, 50_000);
+    many_outputs(home, 50_000);
     // A few long legacy conversations (up to ~50 MB on the Mini), including
     // old Codex file citations. Most of their words are irrelevant to startup.
     let mut content = vec![json!({"type":"text","text":"Made :codex-file-citation{path=\"/scratch/project/src/module_0/file_0.rs\" purpose=\"output\"}"})];
@@ -2425,6 +2462,7 @@ async fn a_busy_computer_starts_and_catches_up_within_its_memory_budget() {
 /// after a checkpoint has discarded the evidence.
 #[tokio::test]
 async fn a_busy_computer_does_not_write_usage_for_unchanged_progress() {
+    let _turn = beside_others().await;
     time::timeout(HUNG, async {
         let home = tempfile::tempdir().unwrap();
         fixture(home.path(), "", 1, None);
@@ -2523,6 +2561,7 @@ async fn a_busy_computer_does_not_write_usage_for_unchanged_progress() {
 /// client should still read the last committed usage while that write is held.
 #[tokio::test]
 async fn insights_reads_the_seeded_index_within_one_second_of_restart() {
+    let _turn = measures().await;
     let home = tempfile::tempdir().unwrap();
     fixture(home.path(), "", 1, None);
     let at = system_clock() - 1000;
@@ -2563,10 +2602,11 @@ async fn insights_reads_the_seeded_index_within_one_second_of_restart() {
 #[tokio::test]
 #[ignore = "a measurement, run by hand with --ignored --nocapture"]
 async fn survey_a_busy_computers_start_and_answers() {
+    let _turn = measures().await;
     let home = tempfile::tempdir().unwrap();
     fixture(home.path(), "", 1, None);
     busy_computer(home.path(), 2000, 1000);
-    outputs_journal(home.path(), 50_000);
+    many_outputs(home.path(), 50_000);
     let started = std::time::Instant::now();
     let (resident, record) = start(home.path()).await;
     eprintln!("ready in {:?}", started.elapsed());
@@ -2601,6 +2641,7 @@ async fn survey_a_busy_computers_start_and_answers() {
 /// never one that "didn't answer" (it was, forever, and every bot page said the queue was partial).
 #[tokio::test]
 async fn the_work_queue_waits_only_on_an_older_computer_that_tells_its_items() {
+    let _turn = beside_others().await;
     time::timeout(HUNG, async {
         let home = tempfile::tempdir().unwrap();
         fixture_roster(home.path(), "", 1, &[1, 2, 3]);
@@ -2625,6 +2666,7 @@ async fn the_work_queue_waits_only_on_an_older_computer_that_tells_its_items() {
 
 #[tokio::test]
 async fn an_away_worktree_pages_under_its_own_computers_project() {
+    let _turn = beside_others().await;
     time::timeout(HUNG, async {
         let home = tempfile::tempdir().unwrap();
         let listener = relay_socket().await;
@@ -2817,6 +2859,7 @@ async fn desktop(url: String, pairing: String) -> (Relay, session::Id) {
 
 #[tokio::test]
 async fn a_local_app_pairs_once_and_removal_survives_a_resident_restart() {
+    let _turn = beside_others().await;
     time::timeout(HUNG, async {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join(".kuvo-code-adding"), []).unwrap();
@@ -2913,6 +2956,7 @@ async fn a_local_app_pairs_once_and_removal_survives_a_resident_restart() {
 
 #[tokio::test]
 async fn kept_activity_and_notices_keep_their_origin_and_dock_deduplicates_a_bot() {
+    let _turn = beside_others().await;
     time::timeout(HUNG, async {
         let home = tempfile::tempdir().unwrap();
         let (url, _relay) = stand_in().await;
@@ -2968,6 +3012,7 @@ async fn kept_activity_and_notices_keep_their_origin_and_dock_deduplicates_a_bot
 
 #[tokio::test]
 async fn an_unreadable_conversation_is_distinct_from_an_absent_one() {
+    let _turn = beside_others().await;
     time::timeout(HUNG, async {
         let home = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
@@ -3052,12 +3097,14 @@ async fn an_unreadable_conversation_is_distinct_from_an_absent_one() {
 
 #[tokio::test]
 async fn a_restarting_release_keeps_its_session_actions_and_cannot_be_chosen_for_a_start() {
+    let _turn = beside_others().await;
     // (As a TypeScript computer says it: its setup update's state.)
     a_restarting_peer(json!({"fleetUpdate":{"state":"ready"}}), true).await;
 }
 
 #[tokio::test]
 async fn a_rust_computer_switching_to_its_prepared_release_is_updating_not_away() {
+    let _turn = beside_others().await;
     // As a Rust computer says it: the release it prepared (`staged`), never a setup update state.
     // Its conversation says "updating" while it switches, not "isn't answering".
     let prepared = json!({"version":"0.8.0-beta.54","sha256":"a".repeat(64)});
@@ -3532,6 +3579,7 @@ mod work {
     #[tokio::test]
     async fn work_rows_go_only_to_the_leads_computer_retry_until_acknowledged_and_wait_while_away()
     {
+        let _turn = beside_others().await;
         time::timeout(HUNG, async {
             let listener = relay_socket().await;
             let url = relay_url(&listener);
@@ -3652,6 +3700,7 @@ mod work {
 
     #[tokio::test]
     async fn a_session_has_a_remote_owner_only_while_one_computer_claims_it() {
+        let _turn = beside_others().await;
         use kuvo_peers::directory::RecordScope;
 
         time::timeout(HUNG, async {
@@ -3734,6 +3783,7 @@ mod work {
 
     #[tokio::test]
     async fn peers_announce_changes_answer_refreshes_and_repeat_after_ten_minutes() {
+        let _turn = beside_others().await;
         // The resident now runs the copy heartbeat once per elapsed minute.
         // Two explicit 60-second advances leave the original 18-second I/O budget.
         time::timeout(HUNG, async {
@@ -3820,6 +3870,7 @@ mod work {
 
     #[tokio::test]
     async fn work_done_here_for_another_computer_holds_up_no_other_call() {
+        let _turn = beside_others().await;
         time::timeout(HUNG, async {
             let listener = relay_socket().await;
             let url = relay_url(&listener);
@@ -3877,6 +3928,7 @@ mod work {
 
     #[tokio::test]
     async fn a_leads_calls_are_done_once_each_in_order_and_only_if_they_still_may() {
+        let _turn = beside_others().await;
         time::timeout(HUNG, async {
             let listener = relay_socket().await;
             let url = relay_url(&listener);
@@ -3925,6 +3977,7 @@ mod work {
 
     #[tokio::test]
     async fn an_answer_a_conversation_couldnt_be_told_reaches_it_later_once() {
+        let _turn = beside_others().await;
         time::timeout(HUNG, async {
             let listener = relay_socket().await;
             let url = relay_url(&listener);
@@ -3959,6 +4012,7 @@ mod work {
 
     #[tokio::test]
     async fn a_lead_can_list_summarize_and_stop_work_elsewhere_and_only_answer_within_its_rules() {
+        let _turn = beside_others().await;
         time::timeout(HUNG, async {
             let listener = relay_socket().await;
             let url = relay_url(&listener);
@@ -4129,6 +4183,7 @@ mod work {
 
     #[tokio::test]
     async fn a_resent_call_keeps_its_answer_after_restart_and_an_expired_allow_has_no_effect() {
+        let _turn = beside_others().await;
         time::timeout(HUNG, async {
             let listener = relay_socket().await;
             let url = relay_url(&listener);
@@ -4272,6 +4327,7 @@ mod work {
 
     #[tokio::test]
     async fn an_away_computer_keeps_its_last_work_rows_and_the_stop_reaches_it_on_return() {
+        let _turn = beside_others().await;
         time::timeout(HUNG, async {
             let listener = relay_socket().await;
             let url = relay_url(&listener);
@@ -4450,6 +4506,7 @@ mod work {
 /// missing base gets the complete list again. The legacy wire remains intact.
 #[tokio::test]
 async fn setup_list_mail_changes_only_one_row_and_repairs_a_missing_base() {
+    let _turn = beside_others().await;
     use kuvo_peers::parts::{Part, Parts};
     async fn letter(peer: &mut Relay, fields: &[&str]) -> (String, Value, usize) {
         let mut parts = Parts::default();
@@ -4550,6 +4607,7 @@ fn seed_read_session(
 
 #[tokio::test]
 async fn another_agents_sessions_are_unread_only_when_they_ask_or_answer_you_on_both_computers() {
+    let _turn = beside_others().await;
     time::timeout(HUNG, async {
         let root = tempfile::tempdir().unwrap();
         let a = root.path().join("a");
@@ -4638,6 +4696,7 @@ async fn another_agents_sessions_are_unread_only_when_they_ask_or_answer_you_on_
 
 #[tokio::test]
 async fn read_marks_opened_subagents_stay_read_across_computers_and_restart() {
+    let _turn = beside_others().await;
     time::timeout(HUNG, async {
         let root = tempfile::tempdir().unwrap();
         let a = root.path().join("a");
@@ -4699,6 +4758,7 @@ async fn read_marks_opened_subagents_stay_read_across_computers_and_restart() {
 // One unread session is beyond the first page of a project on another computer.
 #[tokio::test]
 async fn the_unread_target_beyond_a_remote_projects_first_page_clears_with_mark_all() {
+    let _turn = beside_others().await;
     time::timeout(HUNG, async {
         let root = tempfile::tempdir().unwrap();
         let a = root.path().join("a");
@@ -4769,6 +4829,7 @@ async fn the_unread_target_beyond_a_remote_projects_first_page_clears_with_mark_
 
 #[tokio::test]
 async fn read_marks_project_then_everything_clears_sessions_subagents_bots_and_groups() {
+    let _turn = beside_others().await;
     time::timeout(HUNG, async {
         let root = tempfile::tempdir().unwrap();
         let home = root.path();
@@ -4816,8 +4877,16 @@ async fn read_marks_project_then_everything_clears_sessions_subagents_bots_and_g
         let bots = request(&record, "GET", "kuvo/bots", None, true).await.1;
         assert_eq!(bots_now(&bots, "bot_one"), "done");
         assert_eq!(bots_now(&bots, "bot_two"), "done");
-        let group = request(&record, "GET", "kuvo/groups", None, true).await.1;
-        assert_eq!(group["groups"][0]["unread"], true, "{group}");
+        // (Its chat from 0.7.2, as one of today's.)
+        let team = async || {
+            loop {
+                let list = request(&record, "GET", "kuvo/group_chats", None, true).await.1;
+                if let Some(chat) = list["groupChats"].get(0) { break chat.clone(); }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let chat = team().await;
+        assert_eq!((&chat["groupChat"]["id"], &chat["name"], &chat["unread"]), (&json!("group_chat_grpteam"), &json!("Team"), &json!(true)), "{chat}");
         let project = request(&record, "POST", "kuvo/sessions/read?project=%2Fscratch%2Fone", Some(json!({})), true).await;
         assert_eq!(project, (200, json!({"read":3})));
         let (_, info) = request(&record, "GET", "kuvo/info", None, true).await;
@@ -4836,7 +4905,7 @@ async fn read_marks_project_then_everything_clears_sessions_subagents_bots_and_g
         let bots = request(&record, "GET", "kuvo/bots", None, true).await.1;
         assert_eq!(bots_now(&bots, "bot_one"), "idle");
         assert_eq!(bots_now(&bots, "bot_two"), "done");
-        assert_eq!(request(&record, "GET", "kuvo/groups", None, true).await.1["groups"][0]["unread"], true);
+        assert_eq!(team().await["unread"], true);
         assert_eq!(request(&record, "POST", "kuvo/sessions/read", None, true).await, (200, json!({"read":4})));
         loop {
             take(&mut facts, next_line(&mut states).await);
@@ -4845,7 +4914,7 @@ async fn read_marks_project_then_everything_clears_sessions_subagents_bots_and_g
         let bots = request(&record, "GET", "kuvo/bots", None, true).await.1;
         assert_eq!(bots_now(&bots, "bot_one"), "idle");
         assert_eq!(bots_now(&bots, "bot_two"), "idle");
-        assert_eq!(request(&record, "GET", "kuvo/groups", None, true).await.1["groups"][0]["unread"], false);
+        assert_eq!(team().await["unread"], false);
         assert_eq!(request(&record, "POST", "kuvo/sessions/read", None, true).await, (200, json!({"read":0})));
     }).await.expect("all dots clear");
 }
@@ -4854,6 +4923,7 @@ async fn read_marks_project_then_everything_clears_sessions_subagents_bots_and_g
 /// anything; keeping its files is the default, and only the explicitly named source may be trashed.
 #[tokio::test]
 async fn remove_project_keeps_files_unless_its_source_is_explicitly_confirmed() {
+    let _turn = beside_others().await;
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("box-home");
     fixture(&home, "", 1, None);
@@ -5128,6 +5198,7 @@ fn assert_only_when_asked(shown: &Value, offered: &Value) {
 // tools. A restart preserves the choice.
 #[tokio::test]
 async fn a_work_queue_turned_off_stops_encouraging_agents_to_use_it() {
+    let _turn = beside_others().await;
     let scratch = tempfile::tempdir().unwrap();
     let home = scratch.path().join("home");
     let (mut process, record) = start(&home).await;
@@ -5167,6 +5238,7 @@ async fn a_work_queue_turned_off_stops_encouraging_agents_to_use_it() {
 // reaches them.
 #[tokio::test]
 async fn work_queue_use_is_shared() {
+    let _turn = beside_others().await;
     time::timeout(HUNG, async {
         let scratch = tempfile::tempdir().unwrap();
         let a = scratch.path().join("main");
@@ -5205,6 +5277,7 @@ async fn work_queue_use_is_shared() {
 #[cfg(feature = "agent-runtime-fixture")]
 #[tokio::test]
 async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
+    let _turn = beside_others().await;
     let scratch = tempfile::tempdir().unwrap();
     let home = scratch.path().join("home");
     fs::create_dir_all(home.join("run")).unwrap();
@@ -5449,6 +5522,7 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
 #[cfg(feature = "agent-runtime-fixture")]
 #[tokio::test]
 async fn linked_work_on_a_member_changes_the_main_queue() {
+    let _turn = beside_others().await;
     time::timeout(HUNG, async {
         let scratch = tempfile::tempdir().unwrap();
         let main = scratch.path().join("main");
@@ -5557,6 +5631,7 @@ fn main_mark(main: &Path) -> Value {
 // without a sender retry.
 #[tokio::test]
 async fn an_older_queue_arriving_during_the_mains_first_write_is_kept() {
+    let _turn = beside_others().await;
     time::timeout(HUNG, async {
         let scratch = tempfile::tempdir().unwrap();
         let main = scratch.path();
@@ -5629,6 +5704,7 @@ async fn an_older_queue_arriving_during_the_mains_first_write_is_kept() {
 // save a change yet.
 #[tokio::test]
 async fn a_member_keeps_writes_its_reachable_main_cant_save_yet() {
+    let _turn = beside_others().await;
     time::timeout(HUNG, async {
         let scratch = tempfile::tempdir().unwrap();
         let main = scratch.path().join("main");
@@ -5723,6 +5799,7 @@ async fn a_member_keeps_writes_its_reachable_main_cant_save_yet() {
 // main had counted past where it was, and said it held each change meanwhile.)
 #[tokio::test]
 async fn a_main_taking_the_queue_over_again_in_its_term_counts_on_and_its_member_follows() {
+    let _turn = beside_others().await;
     time::timeout(HUNG, async {
         let scratch = tempfile::tempdir().unwrap();
         let main = scratch.path().join("main");
@@ -5874,16 +5951,19 @@ async fn a_member_left_at_a_restarted_mains_count_follows_it(restarted: Restarte
 
 #[tokio::test]
 async fn a_member_one_change_ahead_of_a_main_that_knows_none_gets_the_whole_queue() {
+    let _turn = beside_others().await;
     a_member_left_at_a_restarted_mains_count_follows_it(Restarted::NoneKnown).await;
 }
 
 #[tokio::test]
 async fn a_member_left_at_the_saved_count_of_a_main_that_knows_none_gets_the_whole_queue() {
+    let _turn = beside_others().await;
     a_member_left_at_a_restarted_mains_count_follows_it(Restarted::AtItsCount).await;
 }
 
 #[tokio::test]
 async fn a_member_left_at_the_count_of_a_main_started_twice_gets_the_whole_queue() {
+    let _turn = beside_others().await;
     a_member_left_at_a_restarted_mains_count_follows_it(Restarted::Twice).await;
 }
 
@@ -5891,6 +5971,7 @@ async fn a_member_left_at_the_count_of_a_main_started_twice_gets_the_whole_queue
 // The relay is a loopback stand-in; both residents are real.
 #[tokio::test]
 async fn remove_project_on_another_computer() {
+    let _turn = beside_others().await;
     time::timeout(HUNG, async {
         let root = tempfile::tempdir().unwrap();
         let a = root.path().join("a");
@@ -6157,6 +6238,7 @@ async fn generated_pair_from(scratch: &Path, ids: Vec<String>) -> Pair {
 #[tokio::test]
 #[ignore = "a measurement: run by hand"]
 async fn measure_a_change_as_the_queue_grows() {
+    let _turn = measures().await;
     let mut table = Vec::new();
     let sizes = std::env::var("KUVO_TEST_MEASURE_SIZES").map_or_else(|_| vec![150, 1_500, 6_000],
         |sizes| sizes.split(',').map(|size| size.parse().unwrap()).collect());
@@ -6208,6 +6290,7 @@ async fn measure_a_change_as_the_queue_grows() {
 #[cfg(feature = "agent-runtime-fixture")]
 #[tokio::test]
 async fn ten_changes_at_once_to_a_large_queue_each_take_their_turn() {
+    let _turn = measures().await;
     time::timeout(HUNG, async {
         let scratch = tempfile::tempdir().unwrap();
         let main = scratch.path().join("main");
@@ -6303,6 +6386,7 @@ async fn ten_changes_at_once_to_a_large_queue_each_take_their_turn() {
 #[cfg(unix)]
 #[tokio::test]
 async fn storage_lists_every_worktree_before_it_knows_their_sizes() {
+    let _turn = measures().await;
     let home = tempfile::tempdir().unwrap();
     fixture(home.path(), "", 1, None);
     write(home.path(), "box/kuvo-settings-v1.json", json!({}));
@@ -6344,6 +6428,7 @@ async fn storage_lists_every_worktree_before_it_knows_their_sizes() {
 
 #[tokio::test]
 async fn storage_accepts_a_checked_pick_while_checking_a_new_worktree() {
+    let _turn = beside_others().await;
     let home = tempfile::tempdir().unwrap();
     fixture(home.path(), "", 1, None);
     let tree = |name: &str| {
@@ -6384,6 +6469,7 @@ async fn storage_accepts_a_checked_pick_while_checking_a_new_worktree() {
 
 #[tokio::test]
 async fn storage_keeps_worktrees_when_a_session_cannot_be_read() {
+    let _turn = beside_others().await;
     let home = tempfile::tempdir().unwrap();
     fixture(home.path(), "", 1, None);
     let root = home.path().join("trees/project");
@@ -6420,6 +6506,7 @@ async fn storage_keeps_worktrees_when_a_session_cannot_be_read() {
 
 #[tokio::test]
 async fn main_sends_only_the_signed_documents_missing_from_a_members_digest() {
+    let _turn = beside_others().await;
     async fn next_docs(peer: &mut Relay) -> Value {
         loop {
             if let Event::Mail { mut envelope, .. } = peer.events.recv().await.unwrap()
@@ -6501,6 +6588,7 @@ async fn main_sends_only_the_signed_documents_missing_from_a_members_digest() {
 #[tokio::test]
 #[ignore = "a measurement: run by hand"]
 async fn measure_a_linked_turn_on_a_large_queue() {
+    let _turn = measures().await;
     time::timeout(Duration::from_secs(480), async {
         let scratch = tempfile::tempdir().unwrap();
         let main = scratch.path().join("main");
@@ -6580,6 +6668,7 @@ async fn measure_a_linked_turn_on_a_large_queue() {
 /// even if the worker has no further edits to push.
 #[tokio::test]
 async fn a_reconnect_on_the_worker_resumes_at_the_mains_saved_cursor() {
+    let _turn = beside_others().await;
     async fn pulled(peer: &mut Relay) -> Value {
         loop {
             if let Event::Mail { envelope, .. } = peer.events.recv().await.unwrap()
@@ -6692,6 +6781,7 @@ async fn start_counted(home: &Path, log: &Path, older: &str) -> (Child, Value) {
 /// it goes on from where it was.
 #[tokio::test]
 async fn a_new_computer_gets_a_long_usage_history_without_filling_the_relay() {
+    let _turn = measures().await;
     const HELD: usize = 1000;
     time::timeout(HUNG, async {
         let (url, _relay) = stand_in().await;
@@ -6789,6 +6879,7 @@ async fn a_new_computer_gets_a_long_usage_history_without_filling_the_relay() {
 /// expiration in that gap must not resurrect a stale owner document.
 #[tokio::test]
 async fn concurrent_adds_keep_their_receipts_while_an_old_deletion_expires() {
+    let _turn = beside_others().await;
     let home = tempfile::tempdir().unwrap();
     let (url, _relay) = stand_in().await;
     fixture(home.path(), &url, 1, None);
@@ -6836,6 +6927,7 @@ async fn concurrent_adds_keep_their_receipts_while_an_old_deletion_expires() {
 /// change can require a writer turn. Exercise the actual member subscriber.
 #[tokio::test]
 async fn an_idle_member_never_locks_for_repeated_or_incomplete_copies() {
+    let _turn = beside_others().await;
     async fn send(main: &Relay, copy: Value) {
         for frame in kuvo_peers::work_queue_mails(json!({"copy":copy}), system_clock()).unwrap() {
             main.sender.mail(host(2), frame).await.unwrap();
