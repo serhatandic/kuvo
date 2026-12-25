@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- An agent’s answer that’s very long (over 256 KB) no longer keeps a group chat from opening: the chat shows its beginning, and all of it comes with it as a file.
 - A long group chat opens at its latest messages, and earlier ones load as you scroll back. Following one on another computer sends only what changed.
 - When a group chat on another computer doesn’t open, it says why: that computer isn’t connected, didn’t answer or couldn’t open it.
 - Moving a conversation works on a computer that’s in use, however much it has done before. It was refused for a minute or more with “still indexing the receipts”, and on a busy computer every time.

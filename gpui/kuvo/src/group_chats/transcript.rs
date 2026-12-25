@@ -1,6 +1,9 @@
 use super::*;
 use crate::{
-    composer::dock::{self, Transcript},
+    composer::{
+        dock::{self, Transcript},
+        tiles::sent_row,
+    },
     entries,
     pictures::Looks,
     quote_reply::OnBar,
@@ -55,7 +58,7 @@ fn said(key: &str, created: f64, words: String) -> Drawn {
     })
 }
 
-/// A file you sent, as its tile. One that isn't on this computer has no address.
+/// A file that came with a message, as its tile. One that isn't on this computer has no address.
 fn tile(file: &SentFile) -> kuvo_box::attachments::Said {
     kuvo_box::attachments::Said {
         name: file.name.clone(),
@@ -69,7 +72,33 @@ fn tile(file: &SentFile) -> kuvo_box::attachments::Said {
     }
 }
 
+fn yours(key: String, m: &Message) -> UserMessage {
+    UserMessage {
+        id: key,
+        time: Time { created: m.at.as_f64().unwrap_or_default(), completed: None },
+        text: m.text.clone(),
+        files: vec![],
+        metadata: None,
+        read_parts: None,
+        can_edit: false,
+        attachments: m.files.as_ref().map(|files| files.iter().map(tile).collect()),
+    }
+}
+
 impl Chat {
+    /// Opens a message's file, as a conversation's opens. Where it can't, its tile says so.
+    fn open_file(&mut self, path: &str, uri: Option<&str>, cx: &mut Context<Self>) {
+        let (client, shown) = (self.client.clone(), kuvo_box::attachments::sent_file(path, uri));
+        let task = cx.background_executor().spawn(async move { crate::open_shown::open_shown_file(&client, &shown) });
+        let (previews, path) = (self.composer.read(cx).previews().clone(), std::path::PathBuf::from(path));
+        cx.spawn(async move |chat, cx| {
+            let trouble = task.await.err().map(|error| crate::conversation::sent_file_trouble(&error));
+            previews.update(cx, |previews, cx| previews.set_trouble(path, trouble, cx));
+            let _ = chat.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
     pub(super) fn sync_rows(&mut self, cx: &App) {
         let data = self.data.read(cx);
         let Some(d) = &data.detail else { return };
@@ -80,16 +109,7 @@ impl Chat {
                 let key = format!("group-chat-message-{}", m.sequence);
                 let created = m.at.as_f64().unwrap_or_default();
                 let drawn = match m.kind {
-                    MessageKind::User => Some(Drawn::User(UserMessage {
-                        id: key.clone(),
-                        time: Time { created, completed: None },
-                        text: m.text.clone(),
-                        files: vec![],
-                        metadata: None,
-                        read_parts: None,
-                        can_edit: false,
-                        attachments: m.files.as_ref().map(|files| files.iter().map(tile).collect()),
-                    })),
+                    MessageKind::User => Some(Drawn::User(yours(key.clone(), m))),
                     MessageKind::Speech | MessageKind::Question | MessageKind::Result => Some(said(&key, created, m.text.clone())),
                     _ => None,
                 };
@@ -141,10 +161,25 @@ impl Chat {
             self.status(d, view, cx)
         } else if let Some(m) = &row.message {
             let author = m.author.as_ref().and_then(|id| person(d, id));
-            let drawn = row
-                .drawn
-                .as_ref()
-                .map(|drawn| entries::message_body(i, &row.key, drawn, &HashSet::new(), |_, _| {}, &self.selection, &Looks::none(), cx));
+            let opens_file = |view: &Entity<Self>| {
+                let view = view.clone();
+                move |path: &str, uri: Option<&str>, cx: &mut App| view.update(cx, |chat, cx| chat.open_file(path, uri, cx))
+            };
+            let mut looks = Looks::none();
+            looks.previews = Some(self.composer.read(cx).previews().read(cx));
+            let open = opens_file(view);
+            looks.file_actions.open_path = Rc::new(move |path, uri, _, cx| open(path, uri, cx));
+            // (A picture is named by its message and its path.)
+            let open = opens_file(view);
+            looks.open = Rc::new(move |id, _, cx| {
+                if let Some((_, path)) = id.split_once('@') {
+                    open(path, None, cx);
+                }
+            });
+            let drawn = row.drawn.as_ref().map(|drawn| entries::message_body(i, &row.key, drawn, &HashSet::new(), |_, _| {}, &self.selection, &looks, cx));
+            let files = m.files.as_ref().filter(|_| m.kind != MessageKind::User).and_then(|_| {
+                sent_row(i, &kuvo_box::attachments::of_message(&yours(row.key.clone(), m)).carried, &looks, cx)
+            });
             if let Some(drawn) = drawn {
                 if m.kind == MessageKind::User {
                     // (What it answers, over it: that may be far above.)
@@ -167,6 +202,7 @@ impl Chat {
                                 .child(note(m.time_words.clone(), cx)),
                         )
                         .child(div().pl(WORDS).child(words_of(div()).child(drawn)))
+                        .children(files.map(|files| line().pl(WORDS).child(files)))
                         .into_any_element()
                 }
             } else {
