@@ -133,6 +133,7 @@ pub use search::{
     PeerSearch, SearchAvailability, SearchComputer, SearchFound, SearchPeer, SearchPeers, SearchResult, words_around,
 };
 pub use session_list::{
+    bots_own,
     Beside,
     Activity, ActivityState, ArchiveRevision, ListedRow, LocalSessions, PullFolders, PullUpdate, Revision,
     SessionCatalog, rows::Rows,
@@ -142,7 +143,7 @@ pub use session_move::{
 };
 pub use start_session::{
     GroupLeader, ParentLead, Permission as SessionPermission, RemoteLead, StartSteps, asks_with_its_tool,
-    letter_hint, work_source, reports_to, session_note, started_by,
+    letter_hint, reports_to, session_note, started_by,
 };
 pub use typed::from_persons_app;
 pub use transcript::{TranscriptError, TranscriptScope, folded};

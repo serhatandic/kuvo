@@ -1965,6 +1965,11 @@ impl StandIn {
         self.state().bots.lists_work_whole = true;
     }
 
+    /// COMPAT(2027-06-25): a bot's page says which bots it takes work from, as before 0.8.0-beta.104.
+    pub fn says_who_hands_bots_work(&self) {
+        self.state().bots.says_who_hands_work = true;
+    }
+
     /// What a bot can be set to (its models, personalities and looks) can't be read, or can again.
     pub fn bot_offers_fail(&self, fail: bool) {
         self.state().bots.offers_fail = fail;
