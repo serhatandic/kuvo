@@ -231,6 +231,16 @@ impl View {
         self.incoming_announcement(peer, value.clone(), now).map(|list| (list.at, held))
     }
 
+    /// The same for what changed in one. It can't be read before it's published, so where it matters (the
+    /// computer is trying out an update by what's published, or a call already waits) a call waits for it.
+    pub(crate) fn changed_work_announcement(&self, peer: &crate::directory::Member, change: &Value, pending: bool) -> Option<(Millis, bool)> {
+        if !pending && !self.in_bridge_handoff(&encode(&peer.key)) {
+            return None;
+        }
+        let at = change["at"].as_i64()?;
+        (at > self.announced.get(&encode(&peer.key)).map_or(0, |entry| entry.at)).then_some((at, false))
+    }
+
     pub(crate) fn work_admitted(&self, peer: &str) -> bool {
         self.local_work_admitted() && !self.in_bridge_handoff(peer)
     }
