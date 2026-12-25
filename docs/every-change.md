@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- What you never allow counts on all your computers, however many rules there are. With over 500 on one computer, its rules weren’t shared at all, and nothing said so. The page now names the rules there’s no room for on the others.
 - **Delete everything** takes your sign-ins, keys and the Vault first, and a file it can’t delete no longer stops the rest: Kuvo names the folder that stays. If the computer goes off half way, the next Kuvo you install here finishes it, and Git forgets the worktrees that went.
 - Removing Kuvo and keeping its data signs out all it can, also when one sign-in can’t be cleared.
 - A bot’s settings name the model it really runs on, also after you switched it in its chat. “Model unavailable” shows only when it can’t run.
