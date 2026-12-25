@@ -2,6 +2,7 @@
 
 mod elicitation;
 mod shape;
+pub(crate) mod whose;
 use elicitation::Elicitation;
 
 use kuvo_os::timer_fires::{self, Timer};
@@ -742,65 +743,50 @@ impl Permission {
     }
 }
 
-/// How long what a session asks is only its starter's to answer, before it also shows there.
-fn starter_first() -> u64 {
-    cfg!(debug_assertions)
-        .then(|| std::env::var("KUVO_TEST_STARTER_FIRST_MS").ok()?.parse().ok())
-        .flatten()
-        .unwrap_or(60_000)
-}
-
-/// A session this one started, which asks something its starter hasn't answered.
+/// A session this one started, which asks the person something: which of its agent's asks aren't
+/// its starter's (any more).
 struct Started {
     session: String,
     top: Session,
     who: shape::Asker,
+    asks: Vec<String>,
 }
 
-/// What waits anywhere on this computer but in `session`: where, and since when.
-fn waiting_elsewhere(engine: &Engine, session: &str) -> Vec<(String, u64)> {
-    let mut all = Vec::new();
-    if let Some(asks) = engine.agent_source().and_then(|source| source.waiting()) {
-        all.extend(asks.borrow().iter().map(|ask| (ask.session.clone(), ask.at)));
-    }
-    if let Some(asks) = engine.external_asks.as_ref().map(|source| source.waiting()) {
-        all.extend(asks.borrow().iter().filter(|ask| !ask.posted || ask.kind == ExternalAskKind::Vault).map(|ask| (ask.session.clone(), ask.at)));
-    }
-    all.retain(|(asker, _)| asker != session);
-    all
-}
-
-fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
-}
-
-/// The sessions `session` started that wait on someone, once it had its time to answer them.
+/// The sessions `session` started that wait on the person: on what it doesn't answer itself
+/// (`whose`), and on what Kuvo asks, which only a person can answer.
 async fn started(engine: &Engine, agents: &dyn crate::AgentSessionSource, session: &str) -> Vec<Started> {
-    let now = now();
-    let asking: std::collections::BTreeSet<String> = waiting_elsewhere(engine, session).into_iter()
-        .filter(|(_, at)| at + starter_first() <= now)
-        .map(|(asker, _)| asker)
-        .collect();
+    let mut asking = std::collections::BTreeMap::<String, Vec<String>>::new();
+    if let Some(asks) = agents.waiting() {
+        for ask in asks.borrow().iter().filter(|ask| ask.session != session) {
+            asking.entry(ask.session.clone()).or_default().push(ask.id.clone());
+        }
+    }
+    let mut kuvos = std::collections::BTreeSet::new();
+    if let Some(asks) = engine.external_asks.as_ref().map(|source| source.waiting()) {
+        let asks = asks.borrow();
+        let waited = asks.iter().filter(|ask| ask.session != session && (!ask.posted || ask.kind == ExternalAskKind::Vault));
+        for ask in waited {
+            kuvos.insert(ask.session.clone());
+            asking.entry(ask.session.clone()).or_default();
+        }
+    }
+    if asking.is_empty() { return Vec::new(); }
+    let whose = whose::Whose::read(&engine.home).await;
+    let archived = engine.archived_here(session).await;
     let mut started = Vec::new();
-    for asker in asking {
+    for (asker, mut asks) in asking {
         let Ok(Some(header)) = agents.session(&asker).await else { continue };
-        let starter = header.get("metadata").and_then(|metadata| metadata.pointer("/kuvo/startedBy")?.as_str());
+        let notes = header.get("metadata").and_then(|metadata| metadata["kuvo"].as_object());
+        let starter = notes.and_then(|notes| notes.get("startedBy")?.as_str());
         if starter != Some(session) { continue; }
+        asks.retain(|ask| !whose.is_starters(&asker, ask, notes, |_| archived, engine.bot_starter.as_ref()));
+        if asks.is_empty() && !kuvos.contains(&asker) { continue; }
         let title = header.get("title").and_then(Value::as_str).filter(|title| !title.is_empty()).unwrap_or("a session it started").to_owned();
         let who = shape::Asker::of(engine, &header).await.asking_in(&asker, &title);
         let Ok(top) = serde_json::from_value(Value::Object(header)) else { continue };
-        started.push(Started { session: asker, top, who });
+        started.push(Started { session: asker, top, who, asks });
     }
     started
-}
-
-/// How long until an ask elsewhere has waited its starter's time, if one still has to.
-fn next_shows(engine: &Engine, session: &str) -> Option<Duration> {
-    let now = now();
-    waiting_elsewhere(engine, session).into_iter()
-        .filter_map(|(_, at)| (at + starter_first()).checked_sub(now).filter(|left| *left > 0))
-        .min()
-        .map(Duration::from_millis)
 }
 
 async fn found_on(
@@ -835,13 +821,16 @@ async fn found_on(
             (Err(error), _) | (_, Err(error)) if asker != session && error.missing() => continue,
             _ => return Err(unavailable()),
         };
-        for permission in permissions {
+        // (What it asks its starter is on its own card alone.)
+        let theirs = started.iter().find(|each| each.session == *asker).map(|each| &each.asks);
+        let shows = |id: &str| theirs.is_none_or(|asks| asks.iter().any(|ask| ask == id));
+        for permission in permissions.into_iter().filter(|permission| shows(&permission.id)) {
             let command = permission.command(engine, target, &at).await;
             // (A coding agent's conversation: its Always lasts for it, not the project.)
             let directory = started.iter().find(|each| each.session == *asker).map_or(top.directory(), |each| each.top.directory());
             found.push(permission.card(asker, directory, &home, command, true));
         }
-        found.extend(forms.into_iter().map(|form| form.card(asker)));
+        found.extend(forms.into_iter().filter(|form| shows(&form.id)).map(|form| form.card(asker)));
     }
     found.extend(shared_forms(engine, target, session, top.directory(), &askers).await?);
     if let Some(source) = &engine.external_asks {
@@ -1150,12 +1139,10 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                     let answer: events::Status200 = serde_json::from_value(current.clone()).map_err(io::Error::other)?;
                     yield JsonLine::new(answer)?;
                     loop {
-                        let due = next_shows(&here, &session);
                         tokio::select! {
-                            // (What a session it started asks shows here a while after.)
-                            () = timer_fires::sleep(Timer::EngineAsksFollow, due.unwrap_or_default()), if due.is_some() => {},
                             // Listen to the same live asks as the session list. A busy
-                            // inventory can go many turns without publishing a snapshot.
+                            // inventory can go many turns without publishing a snapshot. (What a
+                            // session it started asks changes hands in the session list.)
                             changed = async {
                                 match &mut changes {
                                     Some(asks) => asks.changed().await,

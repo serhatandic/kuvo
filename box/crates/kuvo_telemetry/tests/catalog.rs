@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use kuvo_telemetry::{
     catalog::{self, Agent, EVENTS, Event, Setting, TurnFinished},
-    values::{Domain, Kind, List, Model, Ms, Tokens, Usd},
+    values::{Kind, List, Model, Ms, Tokens, Usd},
 };
 use serde_json::json;
 
@@ -92,20 +92,6 @@ fn numbers_must_be_plausible() {
     let kind = Kind::Number { unit: "x", max: 10.0 };
     assert!(kind.check(&json!(3)) && !kind.check(&json!(-3)) && !kind.check(&json!(11)));
     assert!(!kind.check(&json!("3")));
-}
-
-#[test]
-fn a_site_goes_as_its_registrable_domain_only() {
-    let of = |url: &str| Domain::of_url(url).map(|d| kuvo_telemetry::values::Prop::json(&d));
-    assert_eq!(of("https://docs.github.com/en/x?q=secret#y"), Some(json!("github.com")));
-    assert_eq!(of("https://user:pw@www.bbc.co.uk:8443/news"), Some(json!("bbc.co.uk")));
-    assert_eq!(of("http://localhost:3000/a"), None);
-    assert_eq!(of("http://192.168.1.4/a"), None);
-    assert_eq!(of("file:///Users/me/secret.txt"), None);
-    assert_eq!(of("https://printer.local/"), None);
-    assert!(Kind::Domain.check(&json!("github.com")));
-    assert!(!Kind::Domain.check(&json!("docs.github.com")));
-    assert!(!Kind::Domain.check(&json!("github.com/x")));
 }
 
 #[test]

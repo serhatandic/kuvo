@@ -29,8 +29,6 @@ mod session_ownership;
 mod setup_search;
 #[cfg(target_os = "macos")]
 mod sign_ins;
-#[cfg(unix)]
-mod ssh_copy;
 mod updates;
 #[cfg(windows)]
 mod uninstall_windows;
@@ -73,7 +71,11 @@ fn main() -> ExitCode {
 type Outcome = Result<ExitCode, Box<dyn std::error::Error>>;
 
 fn run() -> Outcome {
-    let args: Vec<_> = env::args_os().skip(1).collect();
+    let mut args: Vec<_> = env::args_os().skip(1).collect();
+    let wakes_home = kuvo_agents::opencode::from_agents::started_as_wake();
+    if wakes_home.is_some() {
+        args.insert(0, "wake".into());
+    }
     let command = match Command::parse(&args) {
         Ok(command) => command,
         Err(Refusal::Usage(usage)) => {
@@ -129,6 +131,19 @@ fn run() -> Outcome {
             Ok(ExitCode::SUCCESS)
         }
         Command::AgentsOpenCode(args) => Ok(kuvo_agents::opencode::from_agents::run(args)),
+        Command::Wake(args) => {
+            use kuvo_work::wakes::command;
+            let home = match wakes_home {
+                Some(home) => home,
+                None => command_home()?.root().to_owned(),
+            };
+            let words: Vec<_> = args.iter().map(|word| word.to_string_lossy().into_owned()).collect();
+            let session = env::var("OPENCODE_SESSION_ID").ok();
+            let waiting = || eprintln!("Waiting for Kuvo on this computer to answer…");
+            let (status, said) = runtime()?.block_on(command::ask(&home, &words, session.as_deref(), command::WAIT, waiting));
+            if status == 0 { println!("{said}") } else { eprintln!("{said}") }
+            Ok(ExitCode::from(status))
+        }
         Command::Bun(args) => {
             let home = named_home()?;
             let environment = env::vars_os().collect();
@@ -315,12 +330,12 @@ fn at_home(command: AtHome<'_>) -> Outcome {
         return Ok(ExitCode::SUCCESS);
     }
     // An enrollment's code is read, and on Windows checked, before the home is made.
-    let joining = matches!(command, AtHome::Join | AtHome::SshEnroll(_));
+    let joining = matches!(command, AtHome::Join);
     let code = joining
         .then(|| read_installer_input(4098))
         .transpose()?
         .unwrap_or_default();
-    let code = if matches!(command, AtHome::Join) {
+    let code = if joining {
         #[cfg(debug_assertions)]
         let fixture = kuvo_setup::installer::fixture_invitation(&code);
         #[cfg(not(debug_assertions))]
@@ -339,7 +354,7 @@ fn at_home(command: AtHome<'_>) -> Outcome {
         AtHome::WipeMember
             | AtHome::RemoveKuvo
             | AtHome::Uninstall { .. }
-            | AtHome::Startup { install: false }
+            | AtHome::RemoveStartup
     );
     #[cfg(not(windows))]
     let create = !matches!(
@@ -369,10 +384,7 @@ fn at_home(command: AtHome<'_>) -> Outcome {
             open_moved(&home)?;
             block_on(async {
                 tokio::select! {
-                    result = ssh::pipe_with_transient_add(
-                        home.root(), route, tokio::io::stdin(), tokio::io::stdout(),
-                        kuvo_setup::transient_ssh_pairings(home.root()),
-                    ) => result?,
+                    result = ssh::pipe(home.root(), route, tokio::io::stdin(), tokio::io::stdout()) => result?,
                     () = shutdown() => {},
                 }
                 Ok(())
@@ -423,47 +435,13 @@ fn at_home(command: AtHome<'_>) -> Outcome {
             println!("{}", serde_json::to_string(&joined)?);
             Ok(())
         }),
-        AtHome::SshEnroll(name) => block_on(async {
-            let joined = kuvo_setup::installer::join_ssh(&home, name.to_owned(), &code.invite).await?;
-            let (key, identity) = kuvo_setup::installer::enrolled_ssh_identity(&home)?;
-            // Linux and Windows start by their installer's keeper, as every installation does.
-            #[cfg(target_os = "macos")]
-            start_ssh_resident(&home, &identity).await?;
-            #[cfg(unix)]
-            if let Err(error) = kuvo_engine::Engine::finish_install_engine(home.root()) {
-                eprintln!("retiring the staged engine receipt: {error}");
-            }
-            println!(
-                "{}",
-                serde_json::json!({"setup": joined.setup, "primary": joined.primary, "key": key, "identity": identity})
-            );
-            Ok(())
-        }),
-        #[cfg(unix)]
-        AtHome::SshSeed { rollback } => block_on(async {
-            if rollback {
-                let kept = ssh_copy::rollback(&home).await?;
-                println!("{}", serde_json::json!({"signInsKept": kept}));
-            } else {
-                let report = ssh_copy::apply(&home).await?;
-                println!("{}", serde_json::to_string(&report)?);
-            }
-            Ok(())
-        }),
         #[cfg(windows)]
-        AtHome::Startup { install } => block_on(async {
-            if install {
-                kuvo_keeper::windows::stage_local_release(home.root(), &env::current_exe()?)?;
-                kuvo_setup::installer::open_staged_home(&home)?;
-                let task = start_windows(&home, false).await?;
-                println!("{}", task.name());
-            } else {
-                kuvo_keeper::windows::StartupTask::for_home(home.root())?
-                    .disable(&home)
-                    .await?;
-                let _fence = kuvo_keeper::rescue::fence_uninstall(&home)?;
-                kuvo_keeper::rescue::uninstall(&home, false)?;
-            }
+        AtHome::RemoveStartup => block_on(async {
+            kuvo_keeper::windows::StartupTask::for_home(home.root())?
+                .disable(&home)
+                .await?;
+            let _fence = kuvo_keeper::rescue::fence_uninstall(&home)?;
+            kuvo_keeper::rescue::uninstall(&home, false)?;
             Ok(())
         }),
     }
@@ -535,6 +513,9 @@ fn serve(home: &Home, helper: bool, supervised: bool) -> Outcome {
         return Ok(ExitCode::SUCCESS);
     }
     open_moved(home)?;
+    // (A removal that was cut short before this Kuvo was set up here: nothing waits for it.)
+    let root = home.root().to_owned();
+    std::thread::Builder::new().name("earlier-removal".into()).spawn(move || finish_earlier_removal(kuvo_setup::leaving::finish_left(&root)))?;
     let mut owner = serve::ResidentHome::default();
     let runtime = runtime()?;
     let result = runtime.block_on(async {
@@ -738,51 +719,6 @@ async fn start_windows(home: &Home, set_up: bool) -> io::Result<kuvo_keeper::win
     Ok(task)
 }
 
-#[cfg(target_os = "macos")]
-async fn start_ssh_resident(home: &Home, identity: &str) -> io::Result<()> {
-    use kuvo_os::process::Spawn;
-    use std::{fs, time::Duration};
-
-    // cmd.exe tracks per-drive working directories in entries named `=C:`.
-    // They are not process environment variables and the child gets an explicit cwd.
-    let environment = env::vars_os()
-        .filter(|(name, _)| !name.as_encoded_bytes().starts_with(b"="))
-        .filter(|(name, _)| name != "KUVO_SSH_ACCOUNT_TOKEN")
-        .collect();
-    let mut spawn = Spawn::new(env::current_exe()?, environment);
-    spawn.args.push("serve".into());
-    spawn.cwd = Some(home.root().to_owned());
-    let mut child = spawn.spawn_recoverable(&format!("kuvo-ssh-{identity}"))?;
-    let pid = child.identity().pid;
-    let record = home.run().join("serve.json");
-    let ready = async {
-        loop {
-            if child.has_exited()? {
-                return Err(io::Error::other(
-                    "Kuvo Code stopped before it started answering",
-                ));
-            }
-            if fs::read(&record).is_ok_and(|bytes| {
-                serde_json::from_slice::<kuvo_server::ServeRecord>(&bytes)
-                    .is_ok_and(|record| record.pid == pid)
-            }) {
-                return Ok(());
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(25), ready)
-        .await
-        .map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::TimedOut,
-                "Kuvo Code did not start on this computer",
-            )
-        })??;
-    child.leave_running_on_drop();
-    Ok(())
-}
-
 fn resolve_code(home: &Home, code: String) -> Result<kuvo_setup::installer::ResolvedCode, Box<dyn std::error::Error>> {
     let name = hostname::get()?.to_string_lossy().into_owned();
     let runtime = runtime()?;
@@ -966,6 +902,14 @@ fn rehome(root: &std::ffi::OsString, action: Rehome) -> Outcome {
             "status":kuvo_move::rehome_status(&Home::new(target)?)})
         );
         Ok(ExitCode::FAILURE)
+    }
+}
+
+/// An All Data that was cut short here is finished before a Kuvo is put there again. What of it still
+/// can't be deleted keeps no one from installing.
+fn finish_earlier_removal(finished: io::Result<()>) {
+    if let Err(error) = finished {
+        eprintln!("Finishing an earlier removal: {error}");
     }
 }
 

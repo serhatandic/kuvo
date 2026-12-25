@@ -606,7 +606,8 @@ impl Work {
                 "Say which ask (ask), by its id from the [Session asks] message or list_sessions.",
             ));
         }
-        if text("reason").is_empty() {
+        // (Given to the user, it's answered by them.)
+        if text("reason").is_empty() && text("decision") != "user" {
             return Err(refused(
                 "Say why, in a line (reason): the user sees it with your answer.",
             ));
@@ -643,7 +644,7 @@ impl Work {
             None => format!("\"{title}\" is in Ask First"),
         };
         Some(format!(
-            "You can't allow that: {state}, so the user answers every ask it makes, whatever mode you're in. The user sees the ask on \"{title}\" and answers it there. Tell them in a line why it's needed if it matters, and carry on with the rest. You can still deny it."
+            "You can't allow that: {state}, so the user answers every ask it makes, whatever mode you're in. The user has it now, and answers it on \"{title}\". Tell them in a line why it's needed if it matters, and carry on with the rest. You can still deny it."
         ))
     }
 
@@ -759,8 +760,13 @@ impl Work {
                 .to_owned()
         };
         let reason = text("reason");
+        if text("decision") == "user" {
+            let (Ask::Permission(asked) | Ask::Question(asked)) = &ask;
+            self.hand_on_asked(engine, &data, asked).await;
+            return said(format!("The user has it now: they see what \"{title}\" asks, and answer it there. Carry on with the rest."));
+        }
         let at = super::told::now();
-        let (kept, answered) = match ask {
+        let (kept, answered, in_words) = match ask {
             Ask::Question(question) => {
                 let asked = Question::of(&question);
                 let given = args.get("answer").filter(|given| match given {
@@ -781,17 +787,18 @@ impl Work {
                 let asker = question["asker"].as_str().unwrap_or(id);
                 let form = question["id"].as_str().unwrap_or_default();
                 let shown = asked.said(&fields);
+                let in_words = asked.answer_words(given, &fields);
                 let body = json!({ "answer": fields, "by": by["name"] });
                 if let Err(error) = engine.answer(asker, form, body).await {
                     return refused(format!("Couldn't answer it: {}", error.0));
                 }
                 let kept = json!({ "ask": form, "what": format!("Asks: {}", asked.summary()), "decision": "answer", "reason": format!("{shown} ({reason})"), "by": by, "at": at });
-                (kept, format!("Answered \"{title}\"."))
+                (kept, format!("Answered \"{title}\"."), in_words)
             }
             Ask::Permission(permission) => {
                 let decision = text("decision");
                 if decision != "allow" && decision != "deny" {
-                    return refused("Say allow or deny (decision).");
+                    return refused("Say allow, deny or user (decision).");
                 }
                 let resources: Vec<&str> = permission["resources"]
                     .as_array()
@@ -829,7 +836,7 @@ impl Work {
                 } else {
                     format!("Denied: {shown}. \"{title}\" is told why.")
                 };
-                (kept, answered)
+                (kept, answered, None)
             }
         };
         // Record the settlement here as well as on the feed: the answering
@@ -859,6 +866,7 @@ impl Work {
             answered_session: Some(kuvo_engine::StartedSession {
                 session: id.to_owned(), title,
                 computer: kuvo_engine::StartedComputer { id: here.id, name: here.name },
+                answer: in_words,
             }),
             ..said(answered)
         }

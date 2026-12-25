@@ -2,13 +2,46 @@
 
 CLAUDE.md points here. See `CONTRIBUTING.md` for build and changelog instructions. Tags and public publication only on the user's word.
 
-## Changes in the Updates menu
+## What's new
 
-For each release, including betas, pick two changes from the changelog diff since the previous release. Add the full release version and a short title and sentence for each change to `changes` in `box/crates/kuvo_protocol/src/update_menu.rs` before building. The menu omits picks for versions it does not know.
+`CHANGELOG.md` has one short section for each version. The app's What's New page, the changelog and the release on GitHub all show it, so it's written once. One person writes it before the release, from what `docs/every-change.md` gathered under Unreleased. Then rename Unreleased there to the version, for a full release.
+
+- A line goes in only if someone on the last full release would notice it. Say in one sentence what they can do now. Leave out problems only a beta had.
+- Betas use the section of the version they lead to, and it may grow with each.
+- With keys, name every system's: `⌘K (Ctrl+K on Windows and Linux)`. The app shows its own.
+
+```markdown
+## 0.8.4 - 2027-02-09
+
+A sentence to start with, if it needs one. A release with nothing to tell says only “Nothing you’d notice.”
+
+### Moved
+
+- Usage → Insights
+- Saved passwords → Settings › Vault: Bring them over there.
+
+What went, in a few sentences.
+
+### New
+
+- **Files in group chats.** Drop a file into a group chat and every bot in it can read it.
+
+### Also
+
+- Archiving a session no longer scrolls the list.
+```
+
+The date is the day it's published. Many lines under Also stand in groups (`#### Bots`). What each part does:
+
+- **Moved** makes it a big release: the page opens by itself, once, at the first start after the update. Use it only when things people know have a new place or are gone.
+- **New** shows a small note, once. Five at most.
+- **Also** and a start alone show nothing by themselves.
+
+`node scripts/release-notes.mjs check <version>` says what's missing or too long. `release.sh` runs it before it builds and stops there, for betas too. A new place under Moved needs its line in `opens` of `box/crates/kuvo_protocol/src/news.rs`, so its row opens it.
 
 ## Ship from the Mini
 
-Use the owner's Terminal with the login Keychain unlocked. Finish the changelog and menu picks first. Use a clean checkout of the release commit. The lead needs approval to put its exact tree on public main. Leave the version tag to the publisher.
+Use the owner's Terminal with the login Keychain unlocked. Finish what's new first. Use a clean checkout of the release commit. The lead needs approval to put its exact tree on public main. Leave the version tag to the publisher.
 
 ```sh
 scripts/release.sh ship 0.8.0-beta.101
@@ -47,9 +80,9 @@ Preflight runs `xcrun notarytool history` with the same `--key`, `--key-id` and 
 
 1. Checks Developer ID access, Apple credentials, both update keys against the pinned public keys, GitHub permissions and the PC including WSL. It checks that a Kuvo Helper signed with that identity could read the Keychain items of the Macs that already run Kuvo (`scripts/helper-requirement.sh`). It tests Sparkle using the actual `sign_update` on a small probe. Before 0.8.0 it also checks that GitHub reports v0.7.2 as Latest, allows changes to that release and lists the shared Sparkle feed. The preflight makes no test upload. Fine-grained token write access can only be confirmed when uploading.
 2. Builds and checks six native programs and the Mac app. Signs Windows program copies on the PC when configured, before packing. Signs and notarizes the Mac programs and Helper, then signs the bridge record and the list of packs every installer must carry. The legacy archive stays outside the Mac app.
-3. Builds Windows x64 and ARM64 installers and Linux x64 and ARM64 archives on the PC and Mini. Signs Windows apps and launchers before packing and each setup afterwards when configured. Creates `install.sh` and exercises the x64 installer and self-tests in an isolated WSL home.
-4. Signs, notarizes and staples the Mac app and disk image. Signs the Sparkle feed and a final list naming the five app archives. The installers embed the first list and the app archives depend on those bytes. A single list containing their own hashes would be circular. Both signing stages run automatically.
-5. Assembles and verifies each file, opens the disk image, checks the setup payloads, verifies the public commit and existing tag, then prints the same plan as a publish dry run. Only the typed version authorizes changes. The publisher signs the release time once, checks each upload by downloading it, publishes the complete draft as a prerelease or stable Latest, refreshes the beta channel with `install.sh` last, and checks the public links. A retry rechecks the plan and reuses verified uploads. If only the final link check failed, the retry repeats that read-only step without another confirmation. A channel file may be unavailable briefly if interrupted during replacement.
+3. Builds Windows x64 and ARM64 installers and Linux x64 and ARM64 archives on the PC and Mini. Signs Windows apps and launchers before packing and each setup afterwards when configured. Creates `install.sh` and `install.ps1`, exercises the x64 Linux archive and self-tests in an isolated WSL home, and tests `install.ps1` in Windows PowerShell 5.1 with a stand-in server and setup.
+4. Signs, notarizes and staples the Mac app and disk image. Signs the Sparkle feed and a final list naming the five app archives. The installers embed the first list and the app archives depend on those bytes. A single list containing their own hashes would be circular. Both signing stages run automatically. `sign-desktop-app.sh` also signs the small copy of Kuvo Helper in `Kuvo.app/Contents/Library`, and `check-desktop-app.sh` fails the release unless that copy is build 1000, for Apple silicon, and has the packed Helper's bundle ID, designated requirement and entitlements ([Mac permissions](architecture/mac-permissions.md)). It's notarized and stapled as part of the app, with no step of its own.
+5. Writes the published `install.sh` (which also names the signed Mac app) and `install.ps1`, assembles and verifies each file, opens the disk image, checks the setup payloads, verifies the public commit and existing tag, then prints the same plan as a publish dry run. Only the typed version authorizes changes. The publisher signs the release time once, checks each upload by downloading it, publishes the complete draft as a prerelease or stable Latest, refreshes the beta channel with `install.ps1` and `install.sh` last, and checks the public links. A retry rechecks the plan and reuses verified uploads. If only the final link check failed, the retry repeats that read-only step without another confirmation. A channel file may be unavailable briefly if interrupted during replacement. A release staged before `install.ps1` existed is finished from the checkout that built it: this one stops with “No install.ps1” before it changes anything.
 6. After **0.8.0** the lead commits the generated `release-gateway.json` as `scripts/release-gateway.json` before the next release (see below). Check that online computers confirm the update. Keep a disposable Windows machine for full install, launch, repair, update and uninstall tests. Website changes require separate approval.
 
 **Recovery and rehearsal.** The individual `build`, `sign`, `publish` (including `--dry-run` and `--target`), `status` and `check` commands remain available. Standalone build still waits for the owner's signatures. `scripts/release.sh check <version>` repeats public verification. For isolated testing on the Mini run `scripts/heavy.sh mac-build python3 -m unittest scripts.test_release_ship`. It uses tiny compiler fixtures, a local PC substitute, ad hoc Mac signatures, test keys and a loopback GitHub stand-in. For a full compiler rehearsal use `scripts/release.sh test-keys <folder> http://127.0.0.1:<port>`, then `scripts/release.sh ship <version> --test <folder> --trial <directory-with-stand-in-gh>` with the local server running. Test releases stay in `~/.kuvo-code-build/test-releases/`. Test keys cannot publish to GitHub.
@@ -66,6 +99,15 @@ Every computer below 0.8.0 updates to 0.8.0 first, then onward: 0.8.0 is the fir
 - **The second update**: the moment 0.8.0's trial is confirmed, the keeper reads the live feed (no wait for its next regular check) and takes what's newer there, as it would any release. A Mac's app follows its box: once the box runs a newer version than the app, the app's Sparkle looks again, now on the live feed.
 - **Machines brought up to date over SSH** (a released 0.7.2 or beta.1 Linux machine, by its main): a main past 0.8.0 never sends its own box/2 release, which they'd refuse. It sends 0.8.0's, read from `v0.8.0/boxes-release.json` and checked (signed with Kuvo's key, 0.8.0 exactly, box/1); the machine goes on from 0.8.0 by itself (`kuvo_keeper::stone::for_older`). A private main first checks its own frozen `boxes.json` for that signed Rust release. If the feed still holds a beta it tries the public tag. A failed check records the address of the required download.
 - **Reinstalling** follows the same rule. Keep Data normally leaves the installed programs to start again and update themselves. Without them, a moved folder, a removal record or a saved link still means an earlier install. If its confirmed release cannot be established, the installer names the 0.8.0 download on its own tag before replacing anything in the data folder.
+
+### The second address
+
+From 0.8.0 on, a computer that can't reach a release on GitHub, or gets a 404 for it (or a 410 or 451: gone, or taken down for legal reasons), asks `https://updates.kuvo.run/releases` for the same file ([how](architecture/updates-unstoppable.md#one-updater-per-computer)). Nothing is there now, and it doesn't have to be: it's for the day the repository moves, is renamed or goes. Then put the files there under the paths GitHub has them at, byte for byte:
+
+- `latest/download/` and `download/beta/`: `boxes.json`, `boxes-current.json`, `appcast.xml` and `appcast-current.xml`.
+- `download/v<version>/`: the newest release's files (`files.txt` lists them), and those of 0.8.0 and every later stop, with their `boxes-release.json`.
+
+Leave the addresses in them as they are: they name GitHub, and a computer looks for each file here once it isn't there. From then on every release goes there as well, at the same time as to GitHub: a computer that only reaches this address takes what's there for the newest. Answer 404 for what isn't here, never a page. Versions before 0.8.0 don't know this address.
 
 ### A later stop
 
@@ -89,8 +131,8 @@ Keep every release and its files intact. The one exception is the shared Sparkle
 - **The box's programs** come only from `scripts/rust-release.sh <version> <bridge>`: all six built on the Mac from one clean commit, each checked to carry that commit and be its system's; it stages nothing on a mismatch and never replaces a staged version. Never stage programs by hand: beta.51–53 shipped the same Linux, Intel Mac and Windows programs. `scripts/rust-release.sh dry-run <bridge>` proves it in a temporary folder. The release script calls it with the stored signed TypeScript bridge (`BRIDGE`, by default the newest in `~/.kuvo-code-build/rust-release/*/bridge`).
 - Keep release compilers, cross-build wrappers, staged releases and developer reference copies in `~/.kuvo-code-build/` (`BUILD_HOME` selects another). Kuvo's running home is not a developer workspace: its launchers clear old temporary files. `scripts/rust-release.sh fetch-tools` installs missing pinned Zig and llvm-mingw after checking their SHA-256; the release build does this automatically.
 - Rust release self-tests run `kuvo-box selftest` on each runnable target. Do not download or advance an OpenCode version with a Kuvo release. Keep the historical engine metadata unchanged in the compatibility pack and signed manifest until older Rust readers and the stored bridge pack are retired.
-- **Windows:** `scripts/build-desktop-pc.sh` builds `KuvoSetup-x64.exe` and `KuvoSetup-arm64.exe` on the PC from the app and the signed box release it carries ([the app on Windows](architecture/windows-app.md)).
-- **Linux:** the same script makes `Kuvo-linux-x86_64.tar.gz` and `Kuvo-linux-aarch64.tar.gz`, and `scripts/linux-installer.py` their `install.sh`, with the version and each file's SHA-256 in it. Release notes use the version tag's GitHub URL. Verify any website route separately ([the app on Linux](architecture/linux-app.md)).
+- **Windows:** `scripts/build-desktop-pc.sh` builds `KuvoSetup-x64.exe` and `KuvoSetup-arm64.exe` on the PC from the app and the signed box release it carries ([the app on Windows](architecture/windows-app.md)). `scripts/windows-installer.py` writes their `install.ps1`, with the version and each setup’s SHA-256 in it.
+- **Linux:** the same script makes `Kuvo-linux-x86_64.tar.gz` and `Kuvo-linux-aarch64.tar.gz`, and `scripts/linux-installer.py` their `install.sh`, with the version and each file's SHA-256 in it. The same script installs on a Mac: the release writes it again once the Mac app is signed (`--mac`), as that names the app's zip. Release notes use the version tag's GitHub URL. Verify any website route separately ([the app on Linux](architecture/linux-app.md)).
 - **The installed apps' updates (Windows, Linux):** each build also leaves `app-<version>-<target>.tar.gz`. `sign-box.mjs --apps` names the four in `boxes.json`; the setups and archives carry the manifest from before, which names no app.
 - **The Mac:** its signed app, as `ditto` zips it (`app-<version>-aarch64-apple-darwin.zip`), is named in `boxes.json` like the others, and each Mac's Kuvo updates the app from it. Sparkle still reads `appcast.xml` where the Mac updater is unavailable. Stable builds, 0.7.x and beta.1 use Latest. Newer public betas use the fixed `beta` tag. The user tries a Mac update first with `scripts/try-desktop-update.sh` (its usage says how).
 

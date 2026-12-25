@@ -706,6 +706,8 @@ impl MarketplaceService {
                     "title": plain_title(&target),
                     "reason": reason,
                 }));
+                // (Its own file names are at fault: the others can still come.)
+                if status == 422 { continue; }
                 for (kind, _source, target, _files) in planned.by_ref() {
                     not_tried.push(json!({
                         "agent": kind.name(),
@@ -1208,6 +1210,52 @@ mod tests {
         assert_eq!(status, 200, "{again}");
         assert_eq!(std::fs::read(kuvo_folder.join("SKILL.md")).unwrap(), existing_md);
         assert_eq!(std::fs::read(renamed.join("SKILL.md")).unwrap(), renamed_md.as_bytes());
+    }
+
+    #[tokio::test]
+    async fn a_skill_windows_cannot_keep_is_refused_only_when_it_is_added() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = service(tmp.path());
+        let with = |name: &str, files: &[&str]| {
+            let mut skill = saved_skill(name, format!("---\nname: {name}\ndescription: Notes\n---\n\nWrite.\n").as_bytes());
+            skill.files.extend(files.iter().map(|path| pack_file(path, b"x")));
+            skill
+        };
+        for (files, said) in [
+            (&["why?.md"][..], "“why?.md”"), (&["docs/a:b.md"], "“docs/a:b.md”"), (&["con.txt"], "“con.txt”"), (&["docs./a.md"], "“docs./a.md”"),
+            (&["docs/Read.md", "docs/read.md"], "“docs/Read.md” and “docs/read.md” are the same file"),
+        ] {
+            let (status, answer) = svc.save("save-skill", json!({ "skill": with("notes", files), "rejectTaken": true }), &[]).await;
+            assert_eq!(status, 422, "{answer}");
+            let words = answer["message"].as_str().unwrap();
+            assert!(words.starts_with("This skill can’t be added: ") && words.contains(said), "{words}");
+        }
+        assert!(svc.read_state().unwrap().skills.is_empty());
+        assert_eq!(svc.save("save-skill", json!({ "skill": with("notes", &["docs/console.md", "a b.txt"]) }), &[]).await.0, 200);
+
+        // One an earlier version added keeps working, and updates, whatever its files are called.
+        let old = with("old", &["docs/Read.md", "docs/read.md"]);
+        let mut state = svc.read_state().unwrap();
+        state.skills.push(old.clone());
+        assert!(matches!(svc.installations.save(|_| Ok(state.clone())).await, crate::marketplace::routes::SaveOutcome::Saved { .. }));
+        let update = with("old", &["docs/Read.md", "docs/read.md", "docs/new.md"]);
+        let (status, answer) = svc.save("save-skill", json!({ "skill": update, "was": skill_revision(&old) }), &[]).await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(svc.read_state().unwrap().skills.iter().find(|skill| skill.name == "old").unwrap().files.len(), 4);
+    }
+
+    // (A Windows disk can't hold such a skill to begin with.)
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn one_skill_windows_cannot_keep_does_not_hold_back_the_others() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc = service(tmp.path());
+        let skills = tmp.path().join("home/.cursor/skills");
+        write_skill(&skills.join("asks"), "asks", "Asks", &[("why?.md", b"x")]);
+        write_skill(&skills.join("notes"), "notes", "Notes", &[]);
+        let (status, out) = apply(&svc, json!({ "picks": [{ "agent": "cursor", "skill": "asks" }, { "agent": "cursor", "skill": "notes" }] })).await;
+        assert_eq!((status, &out["copied"][0]["name"], &out["failed"][0]["name"]), (200, &json!("notes"), &json!("asks")), "{out}");
+        assert!(out["failed"][0]["reason"].as_str().unwrap().contains("“why?.md”"), "{out}");
     }
 
     async fn scan(svc: &MarketplaceService) -> (u16, Value) {

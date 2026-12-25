@@ -49,7 +49,7 @@ use crate::{
     relay_routes, remote_work,
 };
 mod view;
-pub use view::{SETUP_ANALYTICS, SETUP_CHOICES, SETUP_INSTRUCTIONS, SETUP_PRIMARY_BOT, SETUP_QUEUE_USE, SETUP_START, SETUP_SUBAGENTS, SETUP_USAGE_NOTICES, SETUP_WHATS_NEW};
+pub use view::{SETUP_ANALYTICS, SETUP_CHANGES_ONCE, SETUP_CHOICES, SETUP_INSTRUCTIONS, SETUP_PRIMARY_BOT, SETUP_QUEUE_USE, SETUP_START, SETUP_SUBAGENTS, SETUP_USAGE_NOTICES};
 pub use view::*;
 mod publish;
 mod delta;
@@ -217,6 +217,8 @@ pub use kuvo_store::now_ms as system_clock;
 /// hints never authorize a write or acknowledge a delivery.
 #[derive(Default)]
 struct Heartbeat {
+    /// Which value of the usage switch this main computer keeps: its term and place in it.
+    usage: Option<(u64, u64)>,
     documents: Option<String>,
     queue: Option<QueueRevision>,
 }
@@ -249,6 +251,12 @@ impl Reader {
 
     pub fn confirm_queue(&self, revision: Option<QueueRevision>) {
         self.heartbeat.lock().unwrap().queue = revision;
+    }
+
+    /// The setup's usage switch as this computer keeps it as the main one, said along with its
+    /// next announcements: another computer sends nothing until it knows it has that one.
+    pub fn tell_usage(&self, usage: Option<(u64, u64)>) {
+        self.heartbeat.lock().unwrap().usage = usage;
     }
 
     pub fn confirm_documents(&self, revision: Option<String>) -> Option<String> {
@@ -320,6 +328,13 @@ struct SentAgents {
     sessions: Arc<BTreeSet<String>>,
     complete: bool,
     work_ready: bool,
+}
+
+impl SentAgents {
+    /// Whether work or a letter may be waiting for that computer to be told more than it was.
+    fn lacks(&self, sessions: &BTreeSet<String>, complete: bool, work_ready: bool) -> bool {
+        !sessions.is_subset(&self.sessions) || complete && !self.complete || work_ready && !self.work_ready
+    }
 }
 
 enum Change {
@@ -1840,6 +1855,16 @@ pub(crate) fn controlled_reader(run: PathBuf, roster: Roster, bridge: BridgeAdmi
 #[cfg(test)]
 mod refresh_batch_tests {
     use super::*;
+
+    #[test]
+    fn only_what_work_or_a_letter_waits_for_is_told_before_the_minutes_mail() {
+        let names = |all: &[&str]| all.iter().map(|name| name.to_string()).collect::<BTreeSet<_>>();
+        let told = SentAgents { sessions: Arc::new(names(&["ses_a", "ses_b"])), complete: true, work_ready: false };
+        assert!(told.lacks(&names(&["ses_a", "ses_b", "ses_new"]), true, false));
+        assert!(told.lacks(&names(&["ses_a", "ses_b"]), true, true), "the update it tried out is confirmed");
+        assert!(!told.lacks(&names(&["ses_a"]), true, false), "a conversation gone");
+        assert!(!told.lacks(&names(&["ses_a", "ses_b"]), true, false));
+    }
 
     #[test]
     fn busy_publication_coalesces_changes_without_losing_explicit_refreshes() {

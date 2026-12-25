@@ -3,6 +3,7 @@
 // relay stand-in. The wire format comes from a stored signed release.
 import { releasedFixture } from "./released-pack.mjs";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -12,13 +13,48 @@ export const wireFixture = releasedFixture("kuvo-link.js");
 
 export const hasWire = () => fs.existsSync(wireFixture);
 
+/** Mail as JSON alone: a newer box sends a long base64 text in it as bytes after the JSON (PROTOCOL.md, `line.mail-bytes`). */
+function asText(payload) {
+  if (payload[0] !== 0) return payload;
+  const end = 5 + payload.readUInt32BE(1);
+  const { mail, bytes } = JSON.parse(payload.subarray(5, end));
+  let at = end;
+  for (const [pointer, url, size] of bytes) {
+    const names = pointer.split("/").slice(1).map(name => name.replaceAll("~1", "/").replaceAll("~0", "~"));
+    const last = names.pop();
+    names.reduce((value, name) => value[name], mail)[last] = payload.subarray(at, at += size).toString(url ? "base64url" : "base64");
+  }
+  return Buffer.from(JSON.stringify(mail));
+}
+
+/** What each of one computer's `mails` announces of it, in order and whole: an announcement after the
+ * first can say only what changed in it (`copy_delta`). Undefined where a mail announces nothing. */
+export function announcedBy(mails) {
+  let last;
+  return mails.map(({ agents, agentsDelta }) => {
+    if (agents) {
+      const { at: _, ...rest } = agents;
+      last = Buffer.from(JSON.stringify(rest));
+    } else if (agentsDelta) {
+      const { pieces, result } = agentsDelta.delta;
+      last = Buffer.concat(pieces.map(piece => typeof piece === "string" ? Buffer.from(piece) : last.subarray(...piece)));
+      assert.equal(createHash("sha256").update(last).digest("base64url"), result, "a change must make the announcement it was made of");
+    } else return undefined;
+    return JSON.parse(last);
+  });
+}
+
 export async function loadWire(home, env) {
   assert.ok(hasWire(), "Set KUVO_CONFORMANCE_BRIDGE to the stored signed release for wire scenarios.");
   const fixtureEnv = { ...env, KUVO_HOME: home };
   const previous = Object.fromEntries(Object.keys(fixtureEnv).map(key => [key, process.env[key]]));
   Object.assign(process.env, fixtureEnv);
   try {
-    return await import(pathToFileURL(wireFixture).href);
+    const wire = await import(pathToFileURL(wireFixture).href);
+    return { ...wire, openOneWay: (...sealed) => {
+      const opened = wire.openOneWay(...sealed);
+      return { ...opened, payload: asText(opened.payload) };
+    } };
   } finally {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key];

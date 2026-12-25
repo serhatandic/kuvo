@@ -77,10 +77,49 @@ pub fn start(
         answers: JoinSet::new(),
         active_answers: HashSet::new(),
         introductions: HashMap::new(),
-        incoming_lists: HashMap::new(),
+        incoming_lists: Incoming::default(),
         parts: PeerMailParts::default(),
     };
     Ok(tokio::spawn(post.run(events)))
+}
+
+/// An announcement that came and isn't published yet.
+struct Announced {
+    at: i64,
+    /// The conversations it names. None: only what changed in it came.
+    names: Option<HashSet<String>>,
+}
+
+#[derive(Default)]
+struct Incoming(HashMap<ComputerKey, Announced>);
+
+impl Incoming {
+    fn note(&mut self, view: &View, key: ComputerKey, envelope: &Envelope, now: i64) {
+        self.0.retain(|key, entry| {
+            view.roster.member(key).is_some()
+                && view.announced.get(&encode(key)).map_or(0, |list| list.at) < entry.at
+        });
+        let Some(peer) = view.roster.member(&key) else { return };
+        let whole = envelope.0.get("agents").cloned()
+            .and_then(|agents| Announcement::received(agents, peer, now))
+            .map(|agents| Announced { at: agents.at, names: Some(agents.list.into_iter().map(|agent| agent.session).collect()) });
+        let changed = || Some(Announced { at: envelope.0.get("agentsDelta")?["at"].as_i64()?, names: None });
+        if let Some(agents) = whole.or_else(changed)
+            && agents.at > view.announced.get(&encode(&key)).map_or(0, |entry| entry.at)
+            && self.0.get(&key).is_none_or(|seen| agents.at > seen.at)
+        {
+            self.0.insert(key, agents);
+        }
+    }
+
+    /// The announcement a letter from `sender` there waits for: the one before it, where that can
+    /// say who sent it or that its computer is no longer trying out an update.
+    fn before(&self, view: &View, key: &ComputerKey, sender: Option<&str>) -> Option<i64> {
+        let list = self.0.get(key)?;
+        (!view.work_admitted(&encode(key))
+            || sender.is_some_and(|sender| list.names.as_ref().is_none_or(|names| names.contains(sender))))
+            .then_some(list.at)
+    }
 }
 
 struct Letters {
@@ -93,7 +132,7 @@ struct Letters {
     answers: JoinSet<(Id, io::Result<AnswerProgress>)>,
     active_answers: HashSet<Id>,
     introductions: HashMap<Id, Introduction>,
-    incoming_lists: HashMap<ComputerKey, Announcement>,
+    incoming_lists: Incoming,
     /// Letters coming in parts, each computer's apart.
     parts: PeerMailParts,
 }
@@ -633,25 +672,11 @@ impl Letters {
 
     async fn receive(&mut self, key: ComputerKey, envelope: &Envelope) -> io::Result<()> {
         let view = self.reader.view();
-        let Some(peer) = view.roster.member(&key) else {
+        if view.roster.member(&key).is_none() {
             return Ok(());
-        };
-        let key_text = encode(&key);
-        let published = view.announced.get(&key_text).map_or(0, |entry| entry.at);
-        self.incoming_lists.retain(|key, entry| {
-            view.roster.member(key).is_some()
-                && view.announced.get(&encode(key)).map_or(0, |list| list.at) < entry.at
-        });
-        if let Some(agents) = envelope.0.get("agents").cloned()
-            && let Some(agents) = Announcement::received(agents, peer, self.reader.now())
-            && agents.at > published
-            && self
-                .incoming_lists
-                .get(&key)
-                .is_none_or(|seen| agents.at > seen.at)
-        {
-            self.incoming_lists.insert(key, agents);
         }
+        let key_text = encode(&key);
+        self.incoming_lists.note(&view, key, envelope, self.reader.now());
         let now = self.reader.now().max(0) as u64;
         if let Some(delivered) = envelope_field::<Delivered>(envelope, "delivered")
             && let Some(outbox) = self.open_outbox()?
@@ -679,16 +704,15 @@ impl Letters {
         };
         // Both actors see authenticated mail in relay order. If the preceding list
         // named this sender, give the directory time to publish that precise list.
-        let view = match self.incoming_lists.get(&key) {
-            Some(list)
-                if !view.work_admitted(&key_text)
-                    || letter.letter.from.as_ref().is_some_and(|sender| {
-                        list.list.iter().any(|agent| &agent.session == sender)
-                    }) =>
-            {
-                self.after_announcement(&key_text, list.at).await
+        let view = match self.incoming_lists.before(&view, &key, letter.letter.from.as_deref()) {
+            Some(at) => {
+                let view = self.after_announcement(&key_text, at).await;
+                // (Not published in that time, as when a change didn't fit what's here: the letters
+                // behind this one don't each wait for it again.)
+                if view.announced.get(&key_text).is_none_or(|list| list.at < at) { self.incoming_lists.0.remove(&key); }
+                view
             }
-            _ => view,
+            None => view,
         };
         if view.work_admitted(&key_text)
             && let Some(host) = view.roster.member(&key).and_then(|peer| peer.host())
@@ -931,21 +955,12 @@ impl Letters {
                 && view.announced.get(&encode(&key)).is_some_and(|said| {
                     said.list.iter().any(|agent| agent.session == address && agent.is_chief_of(setup.as_deref()))
                 });
-            let recipient = view.announced_agents().into_iter().find(|agent| agent.session == letter.to);
-            let is_bot = recipient.as_ref().is_none_or(|agent| agent.kind == crate::directory::AgentKind::Bot);
-            let listed = is_bot.then(|| {
-                let source = view.announced.get(&encode(&key))
-                    .and_then(|said| said.list.iter().find(|agent| agent.session == address
-                        && agent.kind == crate::directory::AgentKind::Bot && agent.unfinished != Some(true)))
-                    .and_then(|agent| agent.id.as_deref());
-                let recipient = recipient.as_ref().and_then(|agent| agent.id.as_deref());
-                sender.is_some() && source.zip(recipient).is_some_and(|(source, recipient)| {
-                    self.reader.run.parent().is_some_and(|home|
-                        kuvo_engine::work_source(&home.join("bots"), recipient, &letter.to, source))
-                })
-            });
+            let is_bot = match self.reader.run.parent() {
+                Some(home) => kuvo_engine::bots_own(&home.join("bots"), &letter.to).await,
+                None => false,
+            };
             let compose = |waiting| {
-                LetterText::from_agent(&name, address, &text, &session, chief, listed, waiting)
+                LetterText::from_agent(&name, address, &text, &session, chief, is_bot, waiting)
             };
             let waiting = sender.is_some() && letter.wait;
             (
@@ -1802,5 +1817,46 @@ mod answer_wait_tests {
             .unwrap();
         assert!(matches!(answer, AnswerProgress::Finished(None)));
         assert_eq!(began.elapsed(), super::FIRST_READ);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{directory::{Member, PreparedRelease, Roster}, session::ComputerKind, setup_lists::{BridgeAdmission, controlled_reader}};
+
+    /// A letter behind an announcement waits for that one, also when only what changed in it came.
+    #[tokio::test]
+    async fn a_letter_waits_for_the_announcement_before_it() {
+        let run = tempfile::tempdir().unwrap();
+        let (key, now) = ([2; 32], 1_800_000_000_000);
+        let member = Member { id: None, key, address: None, name: "Lab".into(), kind: ComputerKind::Machine };
+        let (reader, _) = controlled_reader(run.path().to_owned(), Roster {
+            here: Some([1; 32]), main: Some([1; 32]), name: "Studio".into(), members: vec![member.clone()],
+        }, BridgeAdmission { release: PreparedRelease { version: "0.8.0".into(), sha256: "same".into() }, local_trial: false }, now);
+        let mut view = (*reader.view()).clone();
+        let mail = |fields: Value| Envelope(fields.as_object().unwrap().clone());
+        let named = |at: i64, session: &str| json!({"at":at,"list":[{"session":session,"name":"Fresh","kind":"session"}]});
+        let publish = |view: &mut View, agents: Value| {
+            let announcement = view.incoming_announcement(&member, agents, now).unwrap();
+            Arc::make_mut(&mut view.announced).insert(encode(&key), announcement);
+        };
+        publish(&mut view, named(now - 20, "ses_old"));
+        let mut incoming = Incoming::default();
+
+        // A whole one says whom it names.
+        incoming.note(&view, key, &mail(json!({"agents":named(now - 10, "ses_fresh")})), now);
+        assert_eq!(incoming.before(&view, &key, Some("ses_fresh")), Some(now - 10));
+        assert_eq!(incoming.before(&view, &key, Some("ses_old")), None);
+        // A change doesn't: whoever writes may be new in it.
+        incoming.note(&view, key, &mail(json!({"agentsDelta":{"base":now - 10,"at":now,"delta":{}}})), now);
+        assert_eq!(incoming.before(&view, &key, Some("ses_fresh")), Some(now));
+        assert_eq!(incoming.before(&view, &key, None), None);
+        // One from before is nothing to wait for, and nor is this one once it's published.
+        incoming.note(&view, key, &mail(json!({"agentsDelta":{"base":now - 20,"at":now - 5,"delta":{}}})), now);
+        assert_eq!(incoming.before(&view, &key, Some("ses_fresh")), Some(now));
+        publish(&mut view, named(now, "ses_fresh"));
+        incoming.note(&view, key, &mail(json!({})), now);
+        assert_eq!(incoming.before(&view, &key, Some("ses_fresh")), None);
     }
 }

@@ -1119,7 +1119,7 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
             || self.source == SESSION_MENU && self.function == "actions"
             || self.source == COMPUTER_WORDS && self.function == "say"
             || self.source.ends_with("/kuvo_peers/src/manage.rs")
-                && matches!(self.function.as_str(), "actions" | "over_ssh");
+                && self.function == "actions";
         if view && node.path.is_ident("json") {
             self.json_labels(node.tokens.clone());
         } else if node.path.is_ident("vec") {

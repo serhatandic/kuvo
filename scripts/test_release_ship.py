@@ -32,6 +32,7 @@ class Ship(unittest.TestCase):
         self.env = dict(HOME=str(home), BUILD_HOME=str(home), PATH=f"{home}/bin:{os.environ['PATH']}",
                         KUVO_WIN_HOST="kuvo@test.invalid", GH=str(home/"gh"), BRIDGE=str(home/"bridge"))
         shutil.copytree(ROOT/"scripts", repo/"scripts")
+        (self.repo/"CHANGELOG.md").write_text("# Changelog\n\n## Unreleased\n\n## 0.8.0\n\nNothing you’d notice.\n")
         (repo/"box").mkdir()
         shutil.copy(ROOT/"box/rust-toolchain.toml", repo/"box")
         executable(repo/"scripts/sparkle.sh", 'echo "$HOME"')
@@ -150,13 +151,13 @@ exec "$TEST_SPARKLE/bin/sign_update" --ed-key-file - "$@" < "$HOME/keys/sparkle.
             script = repo/"scripts"/name
             shutil.copy(repo/"scripts/release-test/build.sh", script)
             script.chmod(0o700)
-        executable(repo/"scripts/desktop-pc/check-install.sh", 'test -s "$1/install.sh"')
+        executable(repo/"scripts/desktop-pc/check-install.sh", 'test -s "$1/install.sh" && test -s "$1/install.ps1"')
         with (repo/"scripts/build-desktop-app.sh").open("a") as app:
             for line in (ROOT/"scripts/build-desktop-app.sh").read_text().splitlines():
                 if line.startswith("REAL_"):
                     print(line, file=app)
         executable(repo/"scripts/heavy.sh", 'shift; exec "$@"')
-        for name in ["box/resources", "gpui/scripts/linux"]:
+        for name in ["box/resources", "gpui/scripts/linux", "gpui/scripts/windows"]:
             (repo/name).parent.mkdir(parents=True, exist_ok=True)
             (repo/name).symlink_to(ROOT/name)
         (repo/"mac/helper").mkdir(parents=True)

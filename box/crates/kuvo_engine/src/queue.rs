@@ -33,6 +33,8 @@ use crate::{
 };
 
 const ARRIVING_FOR: u64 = 120_000;
+/// How long after a stop its turn's end can still be the news of it.
+const STOP_ENDS: u64 = 60_000;
 
 pub(crate) mod actions;
 pub use actions::sending_offer;
@@ -843,7 +845,10 @@ impl Queue {
     /// named and hasn't arrived yet is held too.
     fn held_for_person(&self) -> bool {
         let now = disk::now();
-        matches!(self.held_by, Some(HeldBy::Person | HeldBy::Age | HeldBy::Unknown))
+        // (The end of a lead's stop can be heard so late that it holds the queue as nobody's: the
+        // lead's to lift all the same.)
+        let unknown = self.held_by == Some(HeldBy::Unknown) && self.last_stop().is_none_or(|stop| stop.by != HeldBy::Lead);
+        unknown || matches!(self.held_by, Some(HeldBy::Person | HeldBy::Age))
             || self.arriving.values().any(|until| *until > now)
     }
 
@@ -855,6 +860,11 @@ impl Queue {
     pub(crate) fn last_stop(&self) -> Option<LastStop> {
         let at = self.stopped?;
         Some(self.stopped_by.filter(|stop| stop.at == at).unwrap_or(LastStop { at, by: HeldBy::Unknown }))
+    }
+
+    /// Whether a turn whose end was heard at `at` is the one its last stop was for.
+    fn ends_stop(&self, at: u64) -> bool {
+        self.stopped.is_some_and(|stopped| at <= stopped.saturating_add(STOP_ENDS))
     }
 
     pub(crate) fn letter_wait_reason(&self, home: &Path) -> String {
@@ -1258,6 +1268,9 @@ async fn with_items(
     let queue = handoff::pending(engine, target, session, queue, inbox).await?;
     let mut shown = queue.shown(&engine.home);
     let mut items = Vec::new();
+    // (A wake-up goes by itself, so it isn't listed: but in a held queue it waits as the rest do,
+    // until someone lets it go. At a usage limit it still goes by itself.)
+    let stays = queue.is_paused() && queue.limit_stop.is_none();
     for id in queue.order(inbox) {
         let held = queue.held.iter().any(|held| held == id);
         if let Some(waiting) = queue.waiting.iter().find(|row| row.id == id) {
@@ -1266,7 +1279,7 @@ async fn with_items(
                 .waiting_prompt(waiting)
                 .await
                 .map_err(save_failed)?;
-            if routine_wake(payload.as_ref().and_then(|message| message.metadata.as_ref())) {
+            if !stays && routine_wake(payload.as_ref().and_then(|message| message.metadata.as_ref())) {
                 continue;
             }
             let delivery = payload
@@ -1297,7 +1310,7 @@ async fn with_items(
             items.push(item);
         } else if let Some(item) = inbox.iter().find(|row| row.id == id) {
             // An uncertain handoff still needs its recovery action.
-            if !item.unconfirmed && routine_wake(item.metadata()) {
+            if !item.unconfirmed && !(stays && item.delivery == Delivery::Queue) && routine_wake(item.metadata()) {
                 continue;
             }
             let (words, from) = item.shown();
@@ -1668,7 +1681,7 @@ async fn hold_admitted(
     let remaining = inbox(engine, target, session).await.unwrap_or(initial);
     for summary in remaining
         .iter()
-        .filter(|row| !row.is_message() && how == Hold::UserStop)
+        .filter(|row| !row.is_message() && how != Hold::Queue)
     {
         let _ = target.take_back(engine, session, &summary.id).await;
     }
@@ -2876,6 +2889,8 @@ async fn remove_once(
     };
     // A visible receipt may come from an earlier failed publication barrier.
     disk::seal(file.clone()).await.map_err(save_failed)?;
+    #[cfg(debug_assertions)]
+    kuvo_store::test_stop::at("removal-saved");
     if !removal.complete {
         if matches!(removal.from, RemovalSource::Inbox) {
             let lease = match lease.take() {
@@ -2922,6 +2937,8 @@ async fn remove_once(
             .await
             .map_err(save_failed)?;
         send::forget(engine, &session, &id).await?;
+        #[cfg(debug_assertions)]
+        kuvo_store::test_stop::at("removal-taken");
         removal.complete = true;
         disk::durable(file, removal.clone())
             .await
@@ -3401,6 +3418,12 @@ async fn react_to(engine: &Engine, session: &str, operation: QueueEvent, at: u64
                 if state.limit_stop.as_ref().is_some_and(|stop| stop.cap.is_some()) {
                     return;
                 }
+                // (What stopped it after the message, the end of the very turn it started perhaps,
+                // can be kept first, and holds.)
+                let limited = state.limit_stop.as_ref().and_then(|stop| stop.stopped_at);
+                if state.stopped.max(limited).is_some_and(|stopped| stopped > at) {
+                    return;
+                }
                 // (As Resume leaves it, whoever held it: nothing of that hold counts any more.)
                 if state.is_paused() || state.limit_stop.is_some() {
                     state.release_from(at);
@@ -3432,10 +3455,12 @@ async fn react_to(engine: &Engine, session: &str, operation: QueueEvent, at: u64
     }
     let mut moved = None;
     let saved = engine.queues.get(session).await?;
-    // (Resumed since the Stop, which a coding agent's turn can outlast a moment: what's next
-    // goes, as its line doesn't carry on after a turn that was stopped.)
+    // (A stop holds what waits as it's made, so its turn's end, which a coding agent can take a
+    // moment to say, holds nothing sent or resumed since: what's next goes, as its line doesn't
+    // carry on after a turn that was stopped.)
     let operation = match operation {
         QueueEvent::Stopped if !saved.is_paused() && saved.resumed.is_some() => QueueEvent::Drain,
+        QueueEvent::Stopped | QueueEvent::Hold(None) if saved.ends_stop(at) => QueueEvent::Drain,
         QueueEvent::Stopped => QueueEvent::Hold(None),
         operation => operation,
     };

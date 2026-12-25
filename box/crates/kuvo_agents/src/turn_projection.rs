@@ -92,6 +92,8 @@ pub(crate) struct Projection {
     /// then (and for a turn that never runs) each save is tried once.
     waits: Option<Waits>,
     accepted_start: Option<AcceptedStart>,
+    /// Its agent showed that it has the message the turn starts with (`Line::starting`).
+    heard: bool,
     /// What its agent took and won't say when it reads, in the order it took it.
     unread: Vec<Unread>,
     /// What its agent said it read.
@@ -180,6 +182,13 @@ impl Projection {
 
     pub(crate) fn awaiting_start(&self) -> bool {
         self.accepted_start.is_some()
+    }
+
+    /// The agent has the message the turn starts with, or the turn ended: no restart sends it again.
+    async fn started(&self) {
+        if let Err(error) = self.store.start_settled(&self.session, &self.turn).await {
+            eprintln!("Kuvo could not settle the start in {}: {error}", self.session);
+        }
     }
 
     async fn settle_start(&mut self) {
@@ -304,6 +313,7 @@ impl Projection {
             held_since: None,
             waits: None,
             accepted_start: None,
+            heard: false,
             unread: Vec::new(),
             read: BTreeSet::new(),
             kept: Vec::new(),
@@ -454,6 +464,7 @@ impl Projection {
         self.note_seen(&last, result).await?;
         if result.took_prompt {
             self.settle_start().await;
+            self.started().await;
         }
         Ok(())
     }
@@ -1290,6 +1301,12 @@ impl TurnWriter for Projection {
                 TurnEvent::Finished(result) => result.took_prompt,
                 _ => false,
             };
+            // (An agent's start going well only says that the message was written to it.)
+            if accepted && !std::mem::replace(&mut self.heard, true) {
+                #[cfg(debug_assertions)]
+                kuvo_store::test_stop::at("start-heard");
+                self.started().await;
+            }
             let mut ended = None;
             if let TurnEvent::Finished(result) = &event.event {
                 self.drop_unreplayed().await?;
@@ -1337,6 +1354,9 @@ impl TurnWriter for Projection {
             self.update_header(&event.event).await?;
             if accepted && saved {
                 self.settle_start().await;
+            }
+            if finished {
+                self.started().await;
             }
             self.leave_recorded().await;
             if matches!(&event.event, TurnEvent::Tool { .. }) {
@@ -2958,7 +2978,7 @@ mod tests {
         store.create(json!({
             "id": session, "location": {"directory": home.path()}, "time": {"created": 1, "updated": 1}, "metadata": {}
         }).as_object().unwrap().clone()).await.unwrap();
-        let grant = json!({"kuvo":{"groupChatGrant":{"grant":"g"},"informationOnly":true}});
+        let grant = json!({"kuvo":{"groupChatGrant":{"grant":"g"}}});
         let result = json!({"kuvo":{"groupResult":{"result":"r"},"note":{"from":"Group Chat","line":"Launch"}}});
         let failed = || Outcome::Failed(TurnError { kind: "limit".into(), message: "Usage limit reached".into(), status: None, limit: None });
         let (mut news, mut last) = (None, 0);

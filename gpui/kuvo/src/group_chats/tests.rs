@@ -500,7 +500,7 @@ fn its_line_in_a_members_own_chat_opens_it_even_on_a_narrow_screen(cx: &mut Test
     host.base.add_message(
         "ses_dark",
         json!({"type":"user","id":"turn","time":{"created":NOW},"text":"[Group Chat] Answer",
-        "metadata":{"kuvo":{"person":false,"informationOnly":true,"note":{"from":"Group Chat","line":"Offline search"},
+        "metadata":{"kuvo":{"person":false,"note":{"from":"Group Chat","line":"Offline search"},
             "groupTurn":{"groupChat":{"host":"keyA","id":"group_chat_search"},"name":"Offline search","kind":"speak"}}}}),
     );
     let (workspace, cx) = open(cx, host.clone(), Appearance::Dark);
@@ -1133,20 +1133,41 @@ fn a_result_reads_as_its_leaders_message(cx: &mut TestAppContext) {
 struct Feeding(Arc<Mutex<Fed>>, Host);
 struct Fed {
     detail: Value,
+    /// It gives the last page (`group_chats.newest`), or is from before that.
+    newest: bool,
+    /// Why it can't give the chat now.
+    away: Option<&'static str>,
     messages: u64,
     followers: BTreeMap<u64, (u64, mpsc::Sender<String>)>,
     opened: u64,
+    /// How often it was asked for while it couldn't be given.
+    refused: u32,
 }
 impl Fed {
+    /// What `asked` is answered with, and after which message that begins.
+    fn answers(&self, asked: &Request) -> (u64, String) {
+        let given = |name: &str| url::form_urlencoded::parse(asked.path.split_once('?').unwrap().1.as_bytes()).find(|(key, _)| key == name).map(|(_, value)| value.parse::<u64>().unwrap());
+        let after = given("after").unwrap_or(0);
+        if let Some(before) = given("before") {
+            let start = before.saturating_sub(51);
+            return (start, self.pages(start, before - 1, false));
+        }
+        assert!(self.newest || given("newest").is_none(), "a computer from before refuses what it doesn't know");
+        let start = if given("newest").is_some() { after.max(self.messages.saturating_sub(50)) } else { after };
+        (start, self.page(start))
+    }
     fn page(&self, after: u64) -> String {
         let through = self.messages.min(after + 100);
+        self.pages(after, through, through < self.messages)
+    }
+    fn pages(&self, after: u64, through: u64, more: bool) -> String {
         let rows: Vec<Value> = (after + 1..=through)
             .map(|n| json!({"sequence":n,"at":n,"timeWords":"Now","kind":"speech","author":neon(),"text":format!("Message {n}")}))
             .collect();
         let mut detail = self.detail.clone();
         detail["sequence"] = self.messages.into();
         detail["summary"]["revision"] = self.messages.into();
-        detail["page"] = json!({"after":after,"through":through,"more":through < self.messages,"messages":rows});
+        detail["page"] = json!({"after":after,"through":through,"more":more,"messages":rows});
         detail.to_string()
     }
 }
@@ -1159,19 +1180,23 @@ impl Feeding {
         }
     }
 }
-fn after(request: &Request) -> u64 {
-    request.path.rsplit_once("&after=").unwrap().1.parse().unwrap()
-}
 impl Transport for Feeding {
     fn send(&self, r: &Request) -> Result<Response> {
         if let Some(answer) = kuvo_box::line::by_routes::send(r) {
             return answer;
         }
+        if r.route() == "kuvo/info" && self.0.lock().unwrap().newest {
+            let mut response = self.1.send(r)?;
+            let mut info: Value = serde_json::from_slice(&response.body).unwrap();
+            info["features"].as_array_mut().unwrap().push("group_chats.newest".into());
+            response.body = serde_json::to_vec(&info).unwrap();
+            return Ok(response);
+        }
         if !r.route().starts_with("kuvo/group_chats/") {
             return self.1.send(r);
         }
         assert_eq!(r.route(), "kuvo/group_chats/group_chat_search");
-        let body = self.0.lock().unwrap().page(after(r)).into_bytes();
+        let body = self.0.lock().unwrap().answers(r).1.into_bytes();
         kuvo_protocol::check_answer("GET", &r.path, 200, "application/json", &body).unwrap();
         Ok(Response { status: 200, body, content_type: Some("application/json".into()) })
     }
@@ -1183,8 +1208,13 @@ impl Transport for Feeding {
         assert_eq!(r.route(), "kuvo/group_chats/group_chat_search/events");
         let (tell, told) = mpsc::channel();
         let mut fed = self.0.lock().unwrap();
-        let (from, id) = (after(r), fed.opened);
-        tell.send(fed.page(from)).unwrap();
+        if let Some(why) = fed.away {
+            fed.refused += 1;
+            tell.send(json!({ "message": why }).to_string()).unwrap();
+            return Ok(Stream { status: 503, content_type: Some("application/json".into()), reader: Box::new(Pieces::lines(told)), closer: Closer::new(|| {}) });
+        }
+        let ((from, first), id) = (fed.answers(r), fed.opened);
+        tell.send(first).unwrap();
         fed.followers.insert(id, (from, tell));
         fed.opened += 1;
         let all = self.0.clone();
@@ -1212,7 +1242,7 @@ fn a_chat_of_more_than_a_hundred_messages_goes_on_showing_new_ones(cx: &mut Test
     cx.executor().allow_parking();
     let host = Host::new();
     let detail = host.state.lock().unwrap().detail.clone();
-    let feed = Feeding(Arc::new(Mutex::new(Fed { detail, messages: 101, followers: BTreeMap::new(), opened: 0 })), host);
+    let feed = Feeding(Arc::new(Mutex::new(Fed { detail, newest: false, away: None, messages: 101, followers: BTreeMap::new(), opened: 0, refused: 0 })), host);
     let client = BoxClient::new(feed.clone());
     let group_chat = serde_json::from_value(json!({"host":"keyA","id":"group_chat_search"})).unwrap();
     let data = cx.new(|_| super::projection::Projection::new(client, group_chat, true, true));
@@ -1235,6 +1265,113 @@ fn a_chat_of_more_than_a_hundred_messages_goes_on_showing_new_ones(cx: &mut Test
     }
     let words = data.read_with(cx, |data, _| data.messages.iter().map(|m| m.text.clone()).collect::<Vec<_>>());
     assert_eq!(words, (1..=102).map(|n| format!("Message {n}")).collect::<Vec<_>>());
+}
+
+#[gpui::test]
+fn a_long_chat_opens_at_its_end_and_reads_back_page_by_page(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let host = Host::new();
+    let detail = host.state.lock().unwrap().detail.clone();
+    let feed = Feeding(Arc::new(Mutex::new(Fed { detail, newest: true, away: Some("Studio isn’t connected. This opens once it’s back."), messages: 1_000, followers: BTreeMap::new(), opened: 0, refused: 0 })), host);
+    let client = BoxClient::new(feed.clone());
+    let group_chat = serde_json::from_value(json!({"host":"keyA","id":"group_chat_search"})).unwrap();
+    let data = cx.new(|_| super::projection::Projection::new(client, group_chat, true, true));
+    data.update(cx, |data, cx| data.read(cx));
+    let until = |cx: &mut TestAppContext, what: &str, is: &dyn Fn(&super::projection::Projection) -> bool| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            cx.run_until_parked();
+            if data.read_with(cx, |data, _| is(data)) {
+                return;
+            }
+            assert!(std::time::Instant::now() < end, "{what}: {}", data.read_with(cx, |data, _| format!("{:?} {:?} {}", data.problem, data.earlier_failed, data.messages.len())));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let said = |data: &super::projection::Projection| data.messages.iter().map(|m| m.sequence.as_u64().unwrap()).collect::<Vec<_>>();
+    until(cx, "why it doesn't open", &|data| data.problem.as_deref() == Some("Studio isn’t connected. This opens once it’s back."));
+    feed.0.lock().unwrap().away = None;
+    cx.executor().advance_clock(std::time::Duration::from_secs(5));
+    until(cx, "opened once it's back", &|data| data.ready && data.problem.is_none() && said(data) == (951..=1_000).collect::<Vec<_>>());
+    for from in [901, 851] {
+        data.update(cx, |data, cx| data.read_earlier(cx));
+        until(cx, "the page before", &|data| said(data) == (from..=1_000).collect::<Vec<_>>() && data.has_earlier());
+    }
+    // One said since comes under them all.
+    feed.writes_one();
+    until(cx, "one more", &|data| data.ready && said(data) == (851..=1_001).collect::<Vec<_>>());
+    // More than a page came while this window wasn't told: the last page again, and back from there.
+    data.update(cx, |data, cx| data.pause(cx));
+    feed.0.lock().unwrap().messages = 2_000;
+    data.update(cx, |data, cx| data.read(cx));
+    until(cx, "the last page again", &|data| data.ready && said(data) == (1_951..=2_000).collect::<Vec<_>>());
+    data.update(cx, |data, cx| data.read_earlier(cx));
+    until(cx, "back from there", &|data| said(data).first() == Some(&1_901));
+}
+
+/// Each time may go over the relay: less and less often, and at once when its computer is back.
+#[gpui::test]
+fn a_chat_that_cant_be_opened_is_asked_for_less_and_less_often(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let host = Host::new();
+    let detail = host.state.lock().unwrap().detail.clone();
+    let feed = Feeding(Arc::new(Mutex::new(Fed { detail, newest: true, away: Some("Studio is connected but didn’t answer. Try again."), messages: 10, followers: BTreeMap::new(), opened: 0, refused: 0 })), host);
+    let client = BoxClient::new(feed.clone());
+    let group_chat = serde_json::from_value(json!({"host":"keyA","id":"group_chat_search"})).unwrap();
+    let data = cx.new(|_| super::projection::Projection::new(client, group_chat, true, true));
+    data.update(cx, |data, cx| data.read(cx));
+    let refused = || feed.0.lock().unwrap().refused;
+    // How often it was asked for once it waits and nothing asks any more.
+    let waits = |cx: &mut TestAppContext, more_than: u32| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            cx.run_until_parked();
+            if refused() > more_than && data.read_with(cx, |data, _| data.waits) {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                return refused();
+            }
+            assert!(std::time::Instant::now() < end, "it isn't asked for again");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let passes = |cx: &mut TestAppContext, seconds: u64| {
+        cx.executor().advance_clock(std::time::Duration::from_secs(seconds));
+        cx.run_until_parked();
+    };
+    let stays = |cx: &mut TestAppContext, asked: u32| {
+        // (Longer than a box takes to open what's followed again.)
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        assert_eq!(refused(), asked, "asked for while it should wait");
+    };
+    data.update(cx, |data, cx| data.computer_is(true, cx));
+    let mut asked = waits(cx, 0);
+    for wait in [5, 10, 20, 40, 60, 60] {
+        passes(cx, wait - 1);
+        stays(cx, asked);
+        passes(cx, 1);
+        asked = waits(cx, asked);
+    }
+    // Told again that it's connected, it goes on waiting. Gone and back, it's asked at once, and then as at first.
+    data.update(cx, |data, cx| data.computer_is(true, cx));
+    stays(cx, asked);
+    data.update(cx, |data, cx| data.computer_is(false, cx));
+    data.update(cx, |data, cx| data.computer_is(true, cx));
+    asked = waits(cx, asked);
+    passes(cx, 5);
+    waits(cx, asked);
+    feed.0.lock().unwrap().away = None;
+    passes(cx, 10);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !data.read_with(cx, |data, _| data.ready) {
+        cx.run_until_parked();
+        assert!(std::time::Instant::now() < end, "it doesn't open");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // Open, it's nobody's to ask for again.
+    data.update(cx, |data, cx| data.computer_is(false, cx));
+    data.update(cx, |data, cx| data.computer_is(true, cx));
+    assert!(data.read_with(cx, |data, _| data.ready));
 }
 
 #[gpui::test]

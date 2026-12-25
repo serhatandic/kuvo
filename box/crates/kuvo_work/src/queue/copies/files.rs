@@ -3,6 +3,7 @@
 
 use crate::queue::{saved::Place, store::{self, Error, Store}};
 use kuvo_store::work_queue::state;
+use kuvo_peers::copies::page_ends;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -375,24 +376,6 @@ pub fn pages(rows: Vec<Row>, bytes: usize) -> Vec<Vec<Row>> {
 /// Where each page of these items ends, as `pages` splits their rows.
 pub fn item_page_ends(items: &[Arc<store::Item>], bytes: usize) -> Vec<usize> {
     page_ends(items.iter().map(|item| serde_json::to_string(&item.saved).map_or(0, |text| text.len()) + item.owner.len()), bytes)
-}
-
-/// Where each page ends (one past its last row), for rows of these sizes: as many as fit in
-/// `bytes`, and at least one a page. No rows: one empty page.
-fn page_ends(sizes: impl IntoIterator<Item = usize>, bytes: usize) -> Vec<usize> {
-    let (mut ends, mut size, mut count, mut total) = (Vec::new(), 0, 0, 0);
-    for len in sizes {
-        let len = len + 32;
-        if size + len > bytes && count > 0 {
-            ends.push(total);
-            (size, count) = (0, 0);
-        }
-        size += len;
-        count += 1;
-        total += 1;
-    }
-    ends.push(total);
-    ends
 }
 
 #[cfg(test)]

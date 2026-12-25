@@ -14,12 +14,12 @@ use kuvo_wire::{
 };
 use tokio::{
     sync::{broadcast, mpsc, oneshot, Notify},
-    task::JoinHandle,
+    task::{JoinHandle, JoinSet},
     time::Instant,
 };
 
 use crate::{
-    calls::{self, Answer, Calls, Home, Outgoing, PeerState, ReceivedAnswer, RemoteWork, Request},
+    calls::{self, Answer, Calls, Came, Home, Outgoing, PeerState, Received, ReceivedAnswer, RemoteWork, Request, Taken},
     directory::{ComputerKey, RecordScope},
     outbox::{Delivered, Id},
     reach::Millis,
@@ -29,6 +29,9 @@ use crate::{
 };
 
 const WAIT: Duration = Duration::from_secs(20);
+/// For a list across every computer: one that's this late is said not to answer, with what it
+/// last told.
+const LIST_WAIT: Duration = Duration::from_secs(5);
 const RETRY_FAILED: Duration = Duration::from_millis(500);
 const MAX_DEFERRED_CALLS: usize = 128;
 
@@ -194,6 +197,7 @@ pub(crate) fn start(
         away: BTreeSet::new(),
         incoming_lists: BTreeMap::new(),
         deferred: VecDeque::new(),
+        jobs: Jobs::default(),
     };
     Ok((WorkHandle { send, closed: closed.clone(), rentals: None }, tokio::spawn(owner.run(events, offers, closed))))
 }
@@ -208,6 +212,137 @@ struct Owner {
     away: BTreeSet<ComputerKey>,
     incoming_lists: BTreeMap<ComputerKey, WorkAnnouncement>,
     deferred: VecDeque<DeferredCall>,
+    jobs: Jobs,
+}
+
+/// What takes as long as an agent, a disk or a checkout does: done beside the relay's loop, so
+/// the calls that wait there still get their answers, and give up in time.
+#[derive(Default)]
+struct Jobs {
+    running: JoinSet<(Option<String>, Finished)>,
+    /// What waits behind a running job of the same lane, in order. A lane is here while it's busy.
+    lanes: BTreeMap<String, VecDeque<Job>>,
+    /// The calls they're about: one that comes again meanwhile is passed by.
+    calls: BTreeSet<String>,
+}
+
+enum Job {
+    /// Another computer's call, to do here, and as it came: one that waited its turn is looked at
+    /// again, as its session may be moving by then, or its computer removed.
+    Do(Box<Taken>, serde_json::Value),
+    /// An answer for a conversation here whose tool no longer waits for it.
+    Tell(Box<Tell>),
+}
+
+struct Tell {
+    /// As the conversation hears it: its letter, or the call that failed.
+    letter: Id,
+    lead: String,
+    answer: Answer,
+    of: Told,
+}
+
+enum Told {
+    Answered { key: ComputerKey, call: Id },
+    Failed,
+}
+
+enum Finished {
+    Done(Box<Taken>, Came),
+    Told(Box<Tell>, io::Result<()>),
+}
+
+impl Job {
+    fn call(&self) -> &Id {
+        match self {
+            Self::Do(taken, _) => &taken.id,
+            Self::Tell(tell) => tell.call(),
+        }
+    }
+
+    /// Those that must go one after another: what one computer asks to have done (its Stop All
+    /// stops what a start before it was still making), and what one conversation hears.
+    fn lane(&self) -> Option<String> {
+        match self {
+            Self::Do(taken, _) if taken.reads() => None,
+            Self::Do(taken, _) => Some(encode(&taken.key)),
+            Self::Tell(tell) => Some(tell.lead.clone()),
+        }
+    }
+
+    async fn run(self, work: Arc<dyn RemoteWork>) -> Finished {
+        match self {
+            Self::Do(taken, _) => {
+                let came = taken.run(work.as_ref()).await;
+                Finished::Done(taken, came)
+            }
+            Self::Tell(tell) => {
+                let told = work.deliver(&tell.letter, &tell.lead, &tell.answer).await;
+                if told.is_err() {
+                    // (Before it's tried again.)
+                    tokio::time::sleep(RETRY_FAILED).await;
+                }
+                Finished::Told(tell, told)
+            }
+        }
+    }
+}
+
+impl Tell {
+    fn call(&self) -> &Id {
+        match &self.of {
+            Told::Answered { call, .. } => call,
+            Told::Failed => &self.letter,
+        }
+    }
+}
+
+impl Jobs {
+    fn has(&self, call: &str) -> bool {
+        self.calls.contains(call)
+    }
+
+    fn add(&mut self, job: Job, work: &Arc<dyn RemoteWork>) {
+        if !self.calls.insert(job.call().as_str().into()) {
+            return;
+        }
+        let lane = job.lane();
+        if let Some(lane) = &lane {
+            if let Some(behind) = self.lanes.get_mut(lane) {
+                behind.push_back(job);
+                return;
+            }
+            self.lanes.insert(lane.clone(), VecDeque::new());
+        }
+        self.start(lane, job, work);
+    }
+
+    fn start(&mut self, lane: Option<String>, job: Job, work: &Arc<dyn RemoteWork>) {
+        let work = work.clone();
+        self.running.spawn(async move { (lane, job.run(work).await) });
+    }
+
+    /// The next one to finish, and the lane it frees (`behind`); never, while none runs.
+    async fn next(&mut self) -> (Option<String>, Finished) {
+        let Some(ended) = self.running.join_next().await else {
+            return std::future::pending().await;
+        };
+        let (lane, finished) = ended.unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()));
+        self.calls.remove(match &finished {
+            Finished::Done(taken, _) => taken.id.as_str(),
+            Finished::Told(tell, _) => tell.call().as_str(),
+        });
+        (lane, finished)
+    }
+
+    /// The job whose turn it is in a lane that's free, to start; the lane goes with its last.
+    fn behind(&mut self, lane: &str) -> Option<Job> {
+        let job = self.lanes.get_mut(lane).and_then(VecDeque::pop_front);
+        if job.is_none() {
+            self.lanes.remove(lane);
+        }
+        job
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -241,6 +376,7 @@ impl Owner {
         let mut view = self.reader.view();
         let mut awaiting_announcement = unannounced_work(&self.reader, &view);
         let mut next = self.recover().await;
+        // (Each arm that ends it breaks, so what's begun is finished and kept.)
         loop {
             let relevant = tokio::select! {
                 offer = offers.recv() => match offer {
@@ -251,8 +387,13 @@ impl Owner {
                         true
                     }
                     Some(Command::Rows(rows)) => { self.snapshots.update(rows); true }
-                    None => return,
+                    None => break,
                 },
+                (lane, finished) = self.jobs.next() => {
+                    self.finished(finished).await;
+                    if let Some(lane) = lane { self.go_on(&lane).await; }
+                    true
+                }
                 event = events.recv() => match event {
                     Ok(event) => {
                         self.remember_announcement(&event);
@@ -266,10 +407,10 @@ impl Owner {
                         relevant
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => { self.calls.invalidate_results(); true },
-                    Err(broadcast::error::RecvError::Closed) => return,
+                    Err(broadcast::error::RecvError::Closed) => break,
                 },
                 change = self.reader.changed_or_agents_told() => {
-                    if change.is_err() { return; }
+                    if change.is_err() { break; }
                     let current = self.reader.view();
                     let unannounced = unannounced_work(&self.reader, &current);
                     let relevant = routing_changed(&view, &current) || unannounced != awaiting_announcement || !self.deferred.is_empty();
@@ -287,19 +428,27 @@ impl Owner {
                 next = self.recover().await;
             }
         }
+        // (What waits behind them comes again.)
+        while !self.jobs.running.is_empty() {
+            let (_, finished) = self.jobs.next().await;
+            self.finished(finished).await;
+        }
     }
 
     // Mail reaches the directory and work actors in the same relay order, but the
     // directory may not yet have published the release announcement preceding a call.
     fn remember_announcement(&mut self, event: &RelayEvent) {
         let RelayEvent::Mail { key, envelope, .. } = event else { return };
-        let Some(agents) = envelope.0.get("agents") else { return };
+        let (agents, change) = (envelope.0.get("agents"), envelope.0.get("agentsDelta"));
+        if agents.is_none() && change.is_none() { return }
         let view = self.reader.view();
         self.incoming_lists.retain(|key, pending| {
             view.roster.member(key).is_some() && view.announced.get(&encode(key)).is_none_or(|entry| entry.at < pending.at)
         });
         let Some(peer) = view.roster.member(key) else { return };
-        if let Some((at, held)) = view.incoming_work_announcement(peer, agents, self.reader.now(), self.incoming_lists.contains_key(key))
+        let pending = self.incoming_lists.contains_key(key);
+        if let Some((at, held)) = agents.and_then(|agents| view.incoming_work_announcement(peer, agents, self.reader.now(), pending))
+            .or_else(|| view.changed_work_announcement(peer, change?, pending))
             && self.incoming_lists.get(key).is_none_or(|pending| at > pending.at)
         {
             self.incoming_lists.insert(*key, WorkAnnouncement { at, held });
@@ -340,17 +489,83 @@ impl Owner {
         if view.roster.member(&key).is_none() || !view.work_admitted(&encode(&key)) {
             return Ok(());
         }
-        let replies = self.calls.receive(
-            key,
-            call,
-            now,
-            &view.roster.name,
-            |session| home(view, &self.reader, session, now),
-            self.work.as_ref(),
-        ).await?;
-        for reply in replies {
-            self.mail(view, key, reply).await;
+        // (One being done is answered once it is; past so many, one is left to come again.)
+        if call["id"].as_str().is_some_and(|id| self.jobs.has(id)) || self.jobs.calls.len() >= MAX_DEFERRED_CALLS {
+            return Ok(());
         }
+        if let Some(job) = self.look_at(view, key, call, now).await {
+            self.jobs.add(job, &self.work);
+        }
+        Ok(())
+    }
+
+    /// A call as things stand now: answered, or a job to do it.
+    async fn look_at(&mut self, view: &View, key: ComputerKey, call: serde_json::Value, now: Millis) -> Option<Job> {
+        match self.calls.take(key, call.clone(), now, &view.roster.name, |session| home(view, &self.reader, session, now)) {
+            Received::Do(taken) => Some(Job::Do(Box::new(taken), call)),
+            Received::Answered(replies) => {
+                for reply in replies {
+                    self.mail(view, key, reply).await;
+                }
+                None
+            }
+        }
+    }
+
+    /// The next job in a lane that's free: a call only if it may still be done.
+    async fn go_on(&mut self, lane: &str) {
+        while let Some(job) = self.jobs.behind(lane) {
+            let id = job.call().as_str().to_owned();
+            let job = match job {
+                Job::Do(taken, call) => {
+                    let (view, now) = (self.reader.view(), self.reader.now());
+                    if view.roster.member(&taken.key).is_some() && view.work_admitted(&encode(&taken.key)) {
+                        self.look_at(&view, taken.key, call, now).await
+                    } else {
+                        None
+                    }
+                }
+                tell => Some(tell),
+            };
+            if let Some(job) = job {
+                self.jobs.start(Some(lane.to_owned()), job, &self.work);
+                return;
+            }
+            self.jobs.calls.remove(&id);
+        }
+    }
+
+    async fn finished(&mut self, finished: Finished) {
+        let (view, now) = (self.reader.view(), self.reader.now());
+        let kept = match finished {
+            Finished::Done(taken, came) => {
+                let key = taken.key;
+                let home = |session: &str| home(&view, &self.reader, session, now);
+                match self.calls.done(*taken, came, now, &view.roster.name, home) {
+                    Ok(replies) => {
+                        for reply in replies {
+                            self.mail(&view, key, reply).await;
+                        }
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            Finished::Told(tell, Ok(())) => match tell.of {
+                Told::Answered { key, call } => self.accept(&view, key, &call, &tell.letter, tell.lead, now).await,
+                Told::Failed => self.calls.finish(&tell.letter),
+            },
+            Finished::Told(_, Err(error)) => Err(error),
+        };
+        if let Err(error) = kept {
+            eprintln!("Remote work: {error}");
+        }
+    }
+
+    /// The answer to `call` has reached who it's for: kept, and its computer told so.
+    async fn accept(&mut self, view: &View, key: ComputerKey, call: &Id, letter: &Id, lead: String, now: Millis) -> io::Result<()> {
+        self.calls.accept_answer(key, call, lead, now)?;
+        self.mail(view, key, calls::receipt(letter, None, now)).await;
         Ok(())
     }
 
@@ -397,6 +612,9 @@ impl Owner {
         let wait = view.relay_connected && status == PeerState::Online;
         let keep = offer.keep && !offer.request.tool.waits();
         let away = status == PeerState::Away;
+        // (Without a page it's looked through for one session: that waits as any call does.)
+        let page = offer.request.tool == calls::Tool::ListSessions && offer.request.args.contains_key("page");
+        let within = if page { LIST_WAIT } else { WAIT };
         if !wait && !keep {
             let _ = offer
                 .reply
@@ -421,7 +639,7 @@ impl Owner {
                     rental: offer.wake.map(RentalStart::Sent),
                     id,
                     key: offer.key,
-                    until: Instant::now() + WAIT,
+                    until: Instant::now() + within,
                     keep,
                     reply: offer.reply,
                     cancelled: offer.cancelled,
@@ -578,24 +796,22 @@ impl Owner {
                 note,
                 words,
             } => {
-                if let Some(waiter) = self.waiting.remove(call.as_str()) {
+                // (Its conversation is being told it already.)
+                if self.jobs.has(call.as_str()) {
+                    return Ok(());
+                }
+                let heard = self.waiting.remove(call.as_str()).is_some_and(|waiter| {
                     if let Some(words) = words {
                         answer.text = words;
                     }
-                    if waiter
-                        .reply
-                        .send(Ok(Outcome::Answer(answer.clone())))
-                        .is_err()
-                        && note
-                    {
-                        self.work.deliver(&letter, &lead, &answer).await?;
-                    }
-                } else if note {
-                    self.work.deliver(&letter, &lead, &answer).await?;
+                    waiter.reply.send(Ok(Outcome::Answer(answer.clone()))).is_ok()
+                });
+                if note && !heard {
+                    let of = Told::Answered { key, call };
+                    self.jobs.add(Job::Tell(Box::new(Tell { letter, lead, answer, of })), &self.work);
+                } else {
+                    self.accept(view, key, &call, &letter, lead, now).await?;
                 }
-                self.calls.accept_answer(key, &call, lead, now)?;
-                self.mail(view, key, calls::receipt(&letter, None, now))
-                    .await;
             }
         }
         Ok(())
@@ -603,7 +819,11 @@ impl Owner {
 
     async fn send(&mut self, view: &View, send: Outgoing) -> io::Result<()> {
         match send {
+            // (Its answer is here, and its conversation is being told.)
+            Outgoing::Mail { envelope, .. }
+                if envelope.0.get("call").and_then(|call| call["id"].as_str()).is_some_and(|id| self.jobs.has(id)) => {}
             Outgoing::Mail { key, envelope } => self.mail(view, key, envelope).await,
+            Outgoing::Failed(failure) if self.jobs.has(failure.id.as_str()) => {}
             Outgoing::Failed(failure) => {
                 if let Some(waiter) = self.waiting.remove(failure.id.as_str()) {
                     let _ = waiter
@@ -615,9 +835,9 @@ impl Owner {
                         .member(&failure.key)
                         .map_or("another computer", |member| &member.name);
                     let answer = Answer::refused(failure.queued_words(computer));
-                    self.work
-                        .deliver(&failure.id, &failure.lead, &answer)
-                        .await?;
+                    let tell = Tell { letter: failure.id, lead: failure.lead, answer, of: Told::Failed };
+                    self.jobs.add(Job::Tell(Box::new(tell)), &self.work);
+                    return Ok(());
                 }
                 self.calls.finish(&failure.id)?;
             }
@@ -820,6 +1040,12 @@ mod tests {
 
     #[tokio::test]
     async fn calls_wait_for_the_preceding_confirmation_to_be_published() {
+        for changed in [false, true] {
+            calls_wait_for_a_confirmation(changed).await;
+        }
+    }
+
+    async fn calls_wait_for_a_confirmation(changed: bool) {
         tokio::time::timeout(Duration::from_secs(10), async {
             let run = tempfile::tempdir().unwrap();
             let key = [2; 32];
@@ -852,7 +1078,7 @@ mod tests {
             let owner = Owner {
                 reader, relay: relay.handle(), work: engine.clone(), calls: Calls::open(run.path()),
                 snapshots: Snapshots::open(run.path()), waiting: BTreeMap::new(), away: BTreeSet::new(),
-                incoming_lists: BTreeMap::new(), deferred: VecDeque::new(),
+                incoming_lists: BTreeMap::new(), deferred: VecDeque::new(), jobs: Jobs::default(),
             };
             let (events, receiving) = broadcast::channel(16);
             let (offers, offered) = mpsc::channel(1);
@@ -864,10 +1090,12 @@ mod tests {
             };
             let stop = |id: &str| json!({"call":{"id":id,"from":"ses_lead","at":now,"made":now,
                 "tool":"stop_session","args":{"session":"ses_child"},"as":{"name":"Lead","free":true,"rules":[]}}});
+            // (The confirmation comes whole, or as what changed since the trial's announcement.)
+            let confirmation = if changed { json!({"agentsDelta":{"base":now - 1,"at":now,"delta":{}}}) } else { json!({"agents":confirmed}) };
             let before = "cal_beforeConfirmation";
             let after = "cal_afterConfirmation0";
             mail(stop(before));
-            mail(json!({"agents":confirmed}));
+            mail(confirmation);
             mail(stop(after));
             // A row snapshot written by the same actor proves it has handled both calls
             // while the directory still reports the old trial. No timer or race with the writer.

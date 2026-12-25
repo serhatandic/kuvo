@@ -48,17 +48,17 @@ mod predecessor;
 mod removal;
 mod replication;
 pub mod analytics;
+mod changes;
 pub mod instructions;
 mod subagents;
 mod queue_use;
-mod whats_new;
 pub(crate) mod work_queue;
 mod startup;
 pub(crate) use startup::*;
 mod view;
 pub(crate) use view::*;
 mod turns;
-pub(crate) use removal::{Unlink, released, WipeProgress, wipe_progress};
+pub(crate) use removal::{Unlink, released};
 
 pub use device_access::{ManagedDeviceChange, ManagedDeviceGrant, ManagedDeviceSave};
 use handover::{Handover, HandoverReply};
@@ -85,7 +85,6 @@ pub struct SetupRuntime {
 pub struct SetupHandle {
     pub(crate) inbox: mpsc::Sender<Request>,
     pub(crate) views: watch::Receiver<View>,
-    pub(crate) ssh_routes: watch::Sender<Option<std::sync::Weak<crate::ssh::Adding>>>,
     rosters: watch::Receiver<Option<Arc<Roster>>>,
     /// Set while this computer still takes itself for main, but the relay's lease is held by
     /// another computer whose lease has lapsed: that one took main while this one was away and has
@@ -306,7 +305,7 @@ impl SetupHandle {
     /// writing its setup under its relay lease.
     /// Goes once no supported upgrade, repair or rollback can reach this older installation.
     pub async fn may_bring_machines(&self) -> bool {
-        self.request_command(Command::SshAdmission(edits::Submitter::Computer))
+        self.request_command(Command::MayAdd)
             .await
             .is_ok_and(|answer| answer.status == 200)
     }
@@ -438,28 +437,14 @@ impl SetupHandle {
     /// What the computers list needs from the setup: its pending wipes, and who keeps the
     /// machines' records.
     pub fn computers_listing(&self) -> kuvo_peers::manage::Listing {
-        let (mut manage, wipe_pending) = {
+        let (manage, wipe_pending) = {
             let view = self.views.borrow();
             (view.manage.clone(), view.pending_wipes.clone())
         };
-        let ssh_connections = crate::ssh::saved_connections(&self.files);
-        if manage.ssh.is_some() {
-            manage.ssh = ssh_connections.as_ref().map(|connections| {
-                let saved = connections.iter().map(|(key, saved)| (key.clone(), saved.destination.clone())).collect();
-                let uninstalling = self
-                    .ssh_routes
-                    .borrow()
-                    .as_ref()
-                    .and_then(std::sync::Weak::upgrade)
-                    .map(|adding| adding.uninstalling())
-                    .unwrap_or_default();
-                kuvo_peers::manage::SshFacts { saved, uninstalling }
-            });
-        }
         kuvo_peers::manage::Listing {
             wipe_pending,
             manage,
-            ssh_connections: ssh_connections.unwrap_or_default(),
+            ssh_connections: crate::saved_over_ssh::saved_connections(&self.files).unwrap_or_default(),
             joining: joining(&self.files),
         }
     }
@@ -519,60 +504,6 @@ impl Pairings for PairedAccess {
     }
 }
 
-struct SavedPairings {
-    files: Files,
-    home: kuvo_store::home::Home,
-    overlay: mac_host::Overlay,
-}
-
-impl SavedPairings {
-    fn accepted(&self) -> Result<PairedAccess, Error> {
-        if kuvo_store::layout::inspect(&self.home)? != kuvo_store::layout::Layout::Current {
-            return Err(Error::SetupUnavailable);
-        }
-        validate_disk(&self.files)?;
-        let mut link = self
-            .files
-            .read::<Link>(LINK)?
-            .ok_or(Error::SetupUnavailable)?;
-        self.overlay.apply(&mut link);
-        link.devices_disabled = mac_host::device_connections_disabled(&self.files)?;
-        let identity = established_identity(&self.files, &link, ComputerKind::Mac, true)?;
-        paired_access(&link, identity.as_ref())
-    }
-}
-
-impl Pairings for SavedPairings {
-    fn identity(&self, computer: &str) -> Result<[u8; 32], IdentityRefusal> {
-        self.accepted()
-            .map_err(|_| IdentityRefusal::Unavailable)?
-            .identity(computer)
-    }
-
-    fn paired(&self, key: &[u8; 32]) -> Option<Grant> {
-        self.accepted().ok()?.paired(key)
-    }
-}
-
-/// Read the Mac's established setup without starting an actor or changing its home.
-pub async fn transient_ssh_pairings(home: &Path) -> Option<Arc<dyn Pairings>> {
-    if !kuvo_os::mac_box::mac_home_checked(home).ok()? {
-        return None;
-    }
-    let checked = kuvo_store::home::Home::new(home.to_owned()).ok()?;
-    if kuvo_store::layout::inspect(&checked).ok()? != kuvo_store::layout::Layout::Current {
-        return None;
-    }
-    let files = Files::new(home.to_owned());
-    validate_disk(&files).ok()?;
-    let overlay = mac_host::read(&files, "", None).await.ok()??;
-    Some(Arc::new(SavedPairings {
-        files,
-        home: checked,
-        overlay,
-    }))
-}
-
 /// The accepted usage preferences and the authority position they belong to.
 /// Read from the setup actor's view, not by reparsing its on-disk link.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -630,9 +561,9 @@ pub(crate) struct View {
     pub(crate) manage: kuvo_peers::manage::ManageFacts,
     insight_origins: std::collections::BTreeMap<String, String>,
     analytics: analytics::Shared,
+    analytics_here: analytics::Here,
     queue_use_revision: Option<(String, u64)>,
     subagents_revision: Option<(String, u64)>,
-    whats_new_seen: std::collections::BTreeSet<String>,
     primary_bot: Option<PrimaryBot>,
 }
 
@@ -664,32 +595,9 @@ pub(crate) enum Command {
     },
     Subagents { before: Value, after: Value },
     QueueUse { enabled: bool },
-    WhatsNewSeen { version: String },
-    SshInstallerCode(edits::Submitter),
     SealRentalOffer { peer: [u8; 32], setup: String, code: String, name: Option<String> },
     InstallerCancellation(installer::Cancellation),
-    SshAdmission(edits::Submitter),
-    SshUninstall {
-        key: String,
-        position: Position,
-        by: edits::Submitter,
-    },
-    SshAlias {
-        identity: String,
-        key: Option<String>,
-        destination: String,
-        name: String,
-        revisions: crate::ssh::RemovalRevisions,
-        by: edits::Submitter,
-    },
-    SshAddress {
-        key: String,
-        invite: String,
-        destination: String,
-        identity: String,
-        distro: Option<String>,
-        by: edits::Submitter,
-    },
+    MayAdd,
     BringMachine {
         destination: String,
         identity: String,
@@ -800,11 +708,10 @@ struct Owner {
     pending_stars: HashMap<String, model_stars::Pending>,
     waiting_edits: HashMap<String, oneshot::Sender<Result<Response, Error>>>,
     next_stars_offer: Instant,
-    pending_whats_new: Option<whats_new::PendingSeen>,
-    next_whats_new_offer: Option<Instant>,
     forwarding: computer_requests::Forwarding,
+    changes: changes::Changes,
+    usage: analytics::Heard,
     subagents_dirty: bool,
-    ssh: watch::Receiver<Option<std::sync::Weak<crate::ssh::Adding>>>,
     forwarded_handover: Option<Handover>,
     next: Option<Instant>,
     next_edits: Option<Instant>,
@@ -880,6 +787,7 @@ impl Owner {
     ) -> Result<(), Error> {
         let identity = rotation.as_ref().map(|next| &next.own).or(self.identity.as_ref());
         next.format_version = 1;
+        next.keep_recent_outcomes();
         let membership_changed = self
             .link
             .shared
@@ -895,6 +803,11 @@ impl Owner {
             && let (Ok(roster), Some(own)) = (next.member_list(), identity)
         {
             project_membership(&mut next, &roster, own)?;
+            let computers: Vec<_> = roster.boxes.iter().map(|peer| peer.key.as_str()).collect();
+            changes::keep_only(&mut next, &computers);
+        }
+        if let Some(taking) = &self.changes.taking {
+            changes::note(&mut next, taking);
         }
         if let Some(own) = identity {
             remember_link_key(&mut next, own, self.kind);
@@ -982,6 +895,8 @@ impl Owner {
                 .collect::<std::collections::BTreeMap<_, _>>()
         });
         self.link = written;
+        self.changes.taking = None;
+        self.usage.note_off(&self.link);
         // The atomic link write selected the complete identity. Finish
         // publishing it even if the relay task itself has stopped. In
         // that case the caller must not claim a code.
@@ -1129,10 +1044,6 @@ impl Owner {
             self.instructions(text, reply).await;
             return;
         }
-        if let Command::WhatsNewSeen { version } = command {
-            self.whats_new_seen(version, reply).await;
-            return;
-        }
         if let Command::QueueUse { enabled } = command {
             self.queue_use(enabled, reply).await;
             return;
@@ -1178,7 +1089,6 @@ impl Owner {
                 }
                 Ok(Response::ok(json!({})))
             }
-            Command::SshInstallerCode(by) => self.issue_ssh_code(by).await,
             Command::SealRentalOffer { peer, setup, code, name } => {
                 if self.link.setup()?.position.id != setup { return Err(Error::Conflict); }
                 let identity = self.own()?;
@@ -1189,46 +1099,7 @@ impl Owner {
                 Ok(Response::ok(json!({"from":identity.public,"sealed":encode(&sealed)})))
             }
             Command::InstallerCancellation(receipt) => self.cancel_installer(receipt).await,
-            Command::SshAdmission(by) => self.ssh_admission(&by),
-            Command::SshUninstall { key, position, by } => {
-                if !self.link.setup().is_ok_and(|setup| {
-                    setup.role == Role::Primary && setup.checkpointed && setup.position == position
-                }) {
-                    return Ok(Response {
-                        status: 409,
-                        value: json!({"message": "The setup changed. Refresh it and try again."}),
-                    });
-                }
-                let mut request = Unlink::default();
-                request.on_route(Some(true));
-                self.unlink_computer(key, request, by).await
-            }
-            Command::SshAlias {
-                identity,
-                key,
-                destination,
-                name,
-                revisions,
-                by,
-            } => self.keep_ssh_alias(
-                &identity,
-                key.as_deref(),
-                &destination,
-                &name,
-                &revisions,
-                &by,
-            ),
-            Command::SshAddress {
-                key,
-                invite,
-                destination,
-                identity,
-                distro,
-                by,
-            } => {
-                self.keep_ssh_address(key, invite, destination, identity, distro, by)
-                    .await
-            }
+            Command::MayAdd => self.add_admission(),
             Command::BringMachine {
                 destination,
                 identity,
@@ -1462,8 +1333,7 @@ impl Owner {
             | Command::Analytics { .. }
             | Command::Instructions { .. }
             | Command::Subagents { .. }
-            | Command::QueueUse { .. }
-            | Command::WhatsNewSeen { .. } => {
+            | Command::QueueUse { .. } => {
                 unreachable!("this request can wait on relay mail")
             }
         }

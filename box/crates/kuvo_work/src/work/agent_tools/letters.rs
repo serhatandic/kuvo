@@ -695,13 +695,8 @@ impl Work {
                         && setup.is_some()
                         && bot.field("primarySetup") == setup.as_deref()
                 });
-                let listed = target.bot && caller.and_then(|c| c.bot.as_ref()).is_some_and(|sender| {
-                    self.bot_of_conversation(&target.session).is_some_and(|recipient| {
-                        kuvo_engine::work_source(&self.bots, &recipient.id, &target.session, &sender.id)
-                    })
-                });
                 let immediate = LetterText::from_agent(
-                    &sender, from, words, &data, chief, target.bot.then_some(listed), false,
+                    &sender, from, words, &data, chief, target.bot, false,
                 );
                 let id = match got["message"].as_str().filter(|_| again) {
                     Some(id) => Some(id.to_owned()),

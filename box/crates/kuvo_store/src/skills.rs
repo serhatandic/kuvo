@@ -122,9 +122,7 @@ pub fn usable(home: &Path) -> Vec<Usable> {
         removed.contains(name)
             || rules
                 .iter()
-                .rev()
-                .find(|(action, resource, _)| matches_glob(action, "skill") && matches_glob(resource, name))
-                .is_some_and(|(_, _, effect)| effect == "deny")
+                .any(|(action, resource, effect)| crate::agent_rules::denies(effect) && matches_glob(action, "skill") && matches_glob(resource, name))
     };
     found
         .into_iter()
@@ -132,6 +130,51 @@ pub fn usable(home: &Path) -> Vec<Usable> {
         .filter(|((_, name, base), _)| !off(name) && !off(base))
         .map(|((_, name, _), delivery)| Usable { name, delivery })
         .collect()
+}
+
+/// Where a bot keeps skills of its own, in its folder.
+pub const BOT_SKILLS: &str = "skills";
+
+/// A skill of a bot's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotSkill {
+    /// Its name (SKILL.md's, else its folder's).
+    pub name: String,
+    pub description: String,
+    /// Its SKILL.md.
+    pub file: PathBuf,
+}
+
+/// The skills of its own that the bot in `folder` has, by folder. One without a SKILL.md that can
+/// be read is left out, and nothing is followed through a link.
+pub fn of_bot(folder: &Path) -> Vec<BotSkill> {
+    let root = folder.join(BOT_SKILLS);
+    let plain = |path: &Path| fs::symlink_metadata(path).is_ok_and(|meta| real_directory(&meta));
+    if !plain(&root) {
+        return Vec::new();
+    }
+    let mut found: Vec<BotSkill> = fs::read_dir(&root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let base = entry.file_name().to_str().filter(|name| safe_name(name))?.to_owned();
+            let file = entry.path().join("SKILL.md");
+            let kept = fs::symlink_metadata(&file).is_ok_and(|meta| real_file(&meta) && meta.len() <= 1024 * 1024);
+            if !plain(&entry.path()) || !kept {
+                return None;
+            }
+            let text = fs::read_to_string(&file).ok().filter(|text| !text.trim().is_empty())?;
+            let about = skill_about(&text);
+            Some(BotSkill {
+                name: about.name.filter(|name| safe_name(name)).unwrap_or(base),
+                description: about.description.unwrap_or_default(),
+                file,
+            })
+        })
+        .collect();
+    found.sort_by(|a, b| a.file.cmp(&b.file));
+    found
 }
 
 /// The names of skills removed in Marketplace (`box/marketplace/removed-skills.json`, as this

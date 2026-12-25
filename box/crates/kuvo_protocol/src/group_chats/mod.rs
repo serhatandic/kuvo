@@ -100,6 +100,9 @@ pub const FILES_FEATURE: &str = "group_chats.files";
 /// another computer's. An app or a computer without it refuses a list that says it.
 pub const CREATED_FEATURE: &str = "group_chats.created";
 
+/// Opens a group chat at its last page (`newest=1`) and gives the page before a message (`before`).
+pub const NEWEST_FEATURE: &str = "group_chats.newest";
+
 /// Host-generated opaque component. Never accept paths or the peer spool.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String")]

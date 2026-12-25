@@ -84,6 +84,11 @@ impl SessionCatalog {
         self.0.as_ref()?.pull_reason.as_deref()
     }
 
+    /// The model a bot's own conversation runs on from its next turn. None until it's read here.
+    pub fn bot_model(&self, id: &str) -> Option<&Value> {
+        self.facts(id)?.model.as_ref()
+    }
+
     pub fn title(&self, id: &str) -> Option<&str> {
         self.facts(id)?.extra.get("title")?.as_str().filter(|title| !title.is_empty())
     }
@@ -1617,6 +1622,9 @@ struct Facts {
     has_run: bool,
     #[serde(skip)]
     work_provider: Option<String>,
+    /// A bot's own conversation's model, for what keeps it with the bot.
+    #[serde(skip)]
+    model: Option<Value>,
     #[serde(skip)]
     ask_for_bot: bool,
     #[serde(skip)]
@@ -2279,6 +2287,12 @@ struct Project {
     removed: bool,
 }
 
+/// Whether `session` is the own conversation of a bot in `bots`, however long the lists are: one that
+/// only works in a bot's folder isn't.
+pub async fn bots_own(bots: &Path, session: &str) -> bool {
+    saved_bot_sessions(bots).await.contains_key(session)
+}
+
 /// The old Mac app wrote kuvo.bot best-effort, and its coding-agent
 /// headers can still name the former workspace. The session link moves
 /// with the bot. Read it before showing a restart seed and whenever
@@ -2626,6 +2640,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
         turn,
         has_run: matches!(kind, Kind::Chat | Kind::Project) && (turn || session.time.idle.is_some_and(|at| at > 0)),
         work_provider: session.extra.get("model").and_then(|model| model["providerID"].as_str()).map(str::to_owned),
+        model: session.extra.get("model").filter(|_| kind == Kind::Bot).cloned(),
         ask_for_bot: false,
         asking_message: None,
         waiting_for_ask_news: false,

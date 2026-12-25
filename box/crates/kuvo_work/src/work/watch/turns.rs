@@ -1101,7 +1101,7 @@ mod tests {
     #[tokio::test]
     async fn a_group_chat_reply_does_not_replace_or_reopen_the_builders_report() {
         let mut group_chat = row("msg_group_chat", "user", 4, "Discuss the build");
-        group_chat["metadata"] = json!({"kuvo":{"groupChatGrant":{"prompt":"msg_group_chat"},"informationOnly":true}});
+        group_chat["metadata"] = json!({"kuvo":{"groupChatGrant":{"prompt":"msg_group_chat"}}});
         let rows = vec![
             row("msg_work", "user", 1, "[Message from Foreman · ses_lead] Build"),
             row("msg_report", "assistant", 2, "Built."),

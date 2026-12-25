@@ -148,6 +148,7 @@ group_chats
 group_chats.created
 group_chats.files
 group_chats.from
+group_chats.newest
 group_chats.wishes
 groups
 groups.delete
@@ -159,7 +160,6 @@ groups.seats
 groups.task-title
 help
 help.feedback
-help.setup-seen
 info
 instructions
 integrations

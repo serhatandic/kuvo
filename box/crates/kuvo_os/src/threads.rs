@@ -89,6 +89,19 @@ pub async fn own_thread<T: Send + 'static>(
         .map_err(|_| io::Error::other(format!("{name} stopped")))
 }
 
+/// Run `work` off the runtime: in the blocking pool, or where nobody waits for it (`quiet`) on a
+/// thread of its own that yields to other work.
+pub async fn off_runtime<T: Send + 'static>(quiet: bool, work: impl FnOnce() -> T + Send + 'static) -> io::Result<T> {
+    if !quiet {
+        return Ok(tokio::task::spawn_blocking(work).await?);
+    }
+    own_thread("kuvo-quiet", move || {
+        crate::process::quiet_this_thread();
+        work()
+    })
+    .await
+}
+
 type Job = Box<dyn FnOnce() + Send>;
 
 /// One thread of its own that runs its jobs in order, for work that is already done one at a time

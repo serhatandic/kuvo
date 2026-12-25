@@ -84,6 +84,9 @@ pub struct Unread {
     pub replaces: Vec<String>,
 }
 
+// How many of a session's asks are remembered as handed on: more than wait at once.
+const HANDED_ON_KEPT: usize = 40;
+
 // How many messages sent to one conversation are kept, which may still wait there unread.
 const UNREAD_KEPT: usize = 40;
 
@@ -127,6 +130,10 @@ pub struct SessionTold {
     /// Asks from a stopped turn that the watcher must not report as news.
     #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "askNewsSuppressed")]
     pub ask_news_suppressed: Vec<String>,
+    /// Asks its starter is done with unanswered (`holding`): the person's from then on
+    /// (`kuvo_engine`'s `asks::whose` reads it). An older box ignores it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "askHandedOn")]
+    pub ask_handed_on: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -760,12 +767,40 @@ impl Kept {
                     its.ask_news.remove(ask);
                     its.ask_news_pending.retain(|each| each != ask);
                     its.ask_news_suppressed.retain(|each| each != ask);
+                    its.ask_handed_on.retain(|each| each != ask);
                     *row = json!(its);
                 },
                 None,
                 now(),
             );
         });
+    }
+
+    /// `ask` of `session` is the person's from now on; whether it wasn't noted yet.
+    pub async fn hand_on(&self, session: &str, ask: &str) -> bool {
+        let (session, ask) = (session.to_owned(), ask.to_owned());
+        self.save(move |kept| {
+            let mut new = false;
+            kept.change_told_now(|told| {
+                let sessions = told["sessions"].as_object_mut().expect("sessions");
+                let mut its: SessionTold = sessions.get(&session).cloned()
+                    .and_then(|its| serde_json::from_value(its).ok()).unwrap_or_default();
+                new = !its.ask_handed_on.contains(&ask);
+                if new {
+                    its.ask_handed_on.push(ask);
+                    let over = its.ask_handed_on.len().saturating_sub(HANDED_ON_KEPT);
+                    its.ask_handed_on.drain(..over);
+                    sessions.insert(session, json!(its));
+                }
+            }, None, now());
+            new
+        })
+        .await
+    }
+
+    /// Whether the news `message` for `starter` is on its way: noted, and not known to be there.
+    pub async fn on_its_way(&self, starter: &str, message: &str) -> bool {
+        self.waiting_for(starter).await.and_then(|waiting| waiting.tried).is_some_and(|tried| tried.id == message)
     }
 
     /// Keep the id assigned to a news message for each of its specific asks. An old
@@ -1445,13 +1480,13 @@ mod tests {
         let lock = folder.join(".wakes.lock-told");
         std::fs::create_dir(&lock).unwrap();
         let release = lock.clone();
-        tokio::spawn(async move {
+        // (On the test's one thread: it runs only while the wait for the lock leaves that free.)
+        let released = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(20)).await;
             std::fs::remove_dir(&release).unwrap();
         });
-        let began = std::time::Instant::now();
         kept.note_told("ses_one", Note { at: Some(5), ..Note::default() }, None).await;
-        assert!(began.elapsed() < Duration::from_secs(1), "the runtime waited {:?} on the file lock", began.elapsed());
+        assert!(released.is_finished(), "the runtime waited on the file lock");
         assert_eq!(kept.session_told("ses_one").await.at, Some(5));
     }
 

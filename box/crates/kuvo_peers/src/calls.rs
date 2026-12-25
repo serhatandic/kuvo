@@ -757,112 +757,117 @@ impl Calls {
         ))))
     }
 
-    pub async fn receive(
-        &mut self,
+    /// A call from another computer, looked at: answered at once, or to be done (`Taken::run`) and
+    /// then kept (`done`). Doing it can take as long as a new checkout does, so nothing else
+    /// waits for it here.
+    pub fn take(
+        &self,
         key: ComputerKey,
         given: Value,
         now: Millis,
         here: &str,
         home: impl Fn(&str) -> Home,
-        work: &dyn RemoteWork,
-    ) -> io::Result<Vec<Envelope>> {
+    ) -> Received {
         let Some(id) = given
             .get("id")
             .and_then(Value::as_str)
             .filter(|id| call_id(id))
             .and_then(|id| Id::try_from(id.to_owned()).ok())
         else {
-            return Ok(vec![]);
+            return Received::Answered(vec![]);
         };
-        let no = |why: &str, retry| vec![receipt(&id, Some((why, retry)), now)];
+        let no = |why: &str, retry| Received::Answered(vec![receipt(&id, Some((why, retry)), now)]);
         if given
             .get("at")
             .and_then(Value::as_i64)
             .is_none_or(|at| now.abs_diff(at) > DAY as u64)
         {
-            return Ok(no("It's too old to deliver.", true));
+            return no("It's too old to deliver.", true);
         }
         if given
             .get("tool")
             .and_then(|tool| serde_json::from_value::<Tool>(tool.clone()).ok())
             .is_none()
         {
-            return Ok(no(
+            return no(
                 "That isn't something another computer can do here.",
                 false,
-            ));
+            );
         }
         let Ok(mut call) = serde_json::from_value::<MailedCall>(given) else {
-            return Ok(no("That isn't a call.", false));
+            return no("That isn't a call.", false);
         };
         if !session(&call.from) || !call.request.lead.received() {
-            return Ok(no("That isn't a call.", false));
+            return no("That isn't a call.", false);
         }
         if let Some(prior) = kept::read::<Completed>(&self.result(&id)) {
             if prior.sender != key || prior.lead != call.from {
-                return Ok(no(
+                return no(
                     "This call id already belongs to another conversation.",
                     false,
-                ));
+                );
             }
-            return Ok(reply(&id, &prior, here, now));
+            return Received::Answered(reply(&id, &prior, here, now));
         }
         match home(&call.from) {
             Home::Local => {
-                return Ok(no(
+                return no(
                     "That conversation is on this computer: another can't speak for it.",
                     false,
-                ));
+                );
             }
             Home::Frozen => {
-                return Ok(no(
+                return no(
                     "That conversation is moving between computers: it comes again once it's there.",
                     true,
-                ));
+                );
             }
             Home::Peer(peer) if peer != key => {
-                return Ok(no(
+                return no(
                     "That conversation lives on another computer, as this one knows it: it comes again.",
                     true,
-                ));
+                );
             }
             _ => {}
         }
         if call.request.tool != Tool::ListSessions && now.saturating_sub(call.made) > 31 * DAY {
-            return Ok(no("It's too old to deliver.", false));
+            return no("It's too old to deliver.", false);
         }
         if matches!(call.request.tool, Tool::StartSession | Tool::Bots | Tool::Computers | Tool::Settings) && now.abs_diff(call.made) > DAY as u64 {
-            return Ok(no("It's too old to start now.", false));
+            return no("It's too old to start now.", false);
         }
         if matches!(
             call.request.tool,
             Tool::StopSession | Tool::CompactSession | Tool::SwitchModel | Tool::ResumeSession | Tool::AnswerAsk
         ) {
             let Some(target) = call.request.session().filter(|target| session(target)) else {
-                return Ok(no("Say which session.", false));
+                return no("Say which session.", false);
             };
             if home(target) == Home::Frozen {
-                return Ok(no(
+                return no(
                     "It's moving between computers: it comes again once it's there.",
                     true,
-                ));
+                );
             }
         }
-        // Completed calls above can always be acknowledged. A new session
-        // must cross the same standby fence as one started over HTTP.
-        let _permit = if matches!(call.request.tool, Tool::StartSession | Tool::Bots | Tool::Computers | Tool::Settings) {
-            match kuvo_os::rental::try_start() {
-                Ok(permit) => permit,
-                Err(_) => return Ok(no("The rented computer cannot take work right now.", true)),
-            }
-        } else { None };
-        let admission = work.inspect(key, &call).await;
-        if let Ok(Admission::Reject(why)) = &admission {
-            return Ok(no(&prefix(why, 500), false));
-        }
-        let answer = match self.apply(key, &call, now, work, admission).await {
+        Received::Do(Taken { id, key, call, now })
+    }
+
+    /// What a call that was taken came to: kept, with the mail that says it.
+    pub fn done(
+        &mut self,
+        taken: Taken,
+        came: Came,
+        now: Millis,
+        here: &str,
+        home: impl Fn(&str) -> Home,
+    ) -> io::Result<Vec<Envelope>> {
+        let Taken { id, key, call, .. } = taken;
+        // (A rented computer stays up until the answer is kept.)
+        let Came { answer, _permit } = came;
+        let answer = match answer {
             Ok(answer) => answer,
-            Err(reason) => return Ok(no(&prefix(&reason, 500), true)),
+            Err(NotDone { why, retry }) => return Ok(vec![receipt(&id, Some((&prefix(&why, 500), retry)), now)]),
         };
         if home(&call.from) == Home::Unknown {
             note_homes(&self.run, key, now, std::iter::once(call.from.as_str()))?;
@@ -882,33 +887,6 @@ impl Calls {
             self.answers_sent.insert(id.as_str().into(), now);
         }
         Ok(reply(&id, &done, here, now))
-    }
-
-    async fn apply(
-        &self,
-        key: ComputerKey,
-        call: &MailedCall,
-        now: Millis,
-        work: &dyn RemoteWork,
-        admission: io::Result<Admission>,
-    ) -> Result<Answer, String> {
-        let temporary = |error| format!("It couldn't be done now: {error}");
-        match admission.map_err(temporary)? {
-            Admission::Retry(why) | Admission::Reject(why) => return Err(why),
-            Admission::Refused(answer) => return Ok(answer),
-            Admission::Permission(check) if call.request.allows() => {
-                if let Some(answer) = check.refusal(&call.request.lead, call.made, now) {
-                    return Ok(answer);
-                }
-            }
-            Admission::Ready if call.request.allows() => {
-                return Ok(Answer::refused(
-                    "You can't allow that: the current ask couldn't be checked.",
-                ));
-            }
-            _ => {}
-        }
-        work.apply(key, call).await.map_err(temporary)
     }
 
     pub(crate) fn answer_receipt(
@@ -1129,6 +1107,77 @@ struct AnswerFrom {
     at: Millis,
 }
 
+/// What `Calls::take` makes of a call.
+pub enum Received {
+    Answered(Vec<Envelope>),
+    Do(Taken),
+}
+
+/// A call from another computer that may be done here.
+#[derive(Clone)]
+pub struct Taken {
+    pub id: Id,
+    pub key: ComputerKey,
+    call: MailedCall,
+    now: Millis,
+}
+
+/// What came of doing a call, for `Calls::done`.
+pub struct Came {
+    answer: Result<Answer, NotDone>,
+    _permit: Option<kuvo_os::rental::Permit>,
+}
+
+/// Why a call wasn't done, and whether it may come again.
+struct NotDone {
+    why: String,
+    retry: bool,
+}
+
+impl Taken {
+    /// Whether it only reads, so it needn't wait for what the same computer asked before.
+    pub fn reads(&self) -> bool {
+        matches!(self.call.request.tool, Tool::ListSessions | Tool::ListModels | Tool::ListProjects)
+    }
+
+    pub async fn run(&self, work: &dyn RemoteWork) -> Came {
+        // A new session must cross the same standby fence as one started over HTTP.
+        let _permit = if matches!(self.call.request.tool, Tool::StartSession | Tool::Bots | Tool::Computers | Tool::Settings) {
+            match kuvo_os::rental::try_start() {
+                Ok(permit) => permit,
+                Err(_) => {
+                    let why = "The rented computer cannot take work right now.".into();
+                    return Came { answer: Err(NotDone { why, retry: true }), _permit: None };
+                }
+            }
+        } else { None };
+        Came { answer: self.apply(work).await, _permit }
+    }
+
+    async fn apply(&self, work: &dyn RemoteWork) -> Result<Answer, NotDone> {
+        let again = |why: String| NotDone { why, retry: true };
+        let call = &self.call;
+        let temporary = |error| again(format!("It couldn't be done now: {error}"));
+        match work.inspect(self.key, call).await.map_err(temporary)? {
+            Admission::Reject(why) => return Err(NotDone { why, retry: false }),
+            Admission::Retry(why) => return Err(again(why)),
+            Admission::Refused(answer) => return Ok(answer),
+            Admission::Permission(check) if call.request.allows() => {
+                if let Some(answer) = check.refusal(&call.request.lead, call.made, self.now) {
+                    return Ok(answer);
+                }
+            }
+            Admission::Ready if call.request.allows() => {
+                return Ok(Answer::refused(
+                    "You can't allow that: the current ask couldn't be checked.",
+                ));
+            }
+            _ => {}
+        }
+        work.apply(self.key, call).await.map_err(temporary)
+    }
+}
+
 pub(crate) enum ReceivedAnswer {
     Ack(Envelope),
     New {
@@ -1289,6 +1338,12 @@ fn answer_letter(id: &Id, done: &Completed, here: &str, now: Millis) -> Option<E
         && packet(json!({"letter":letter, "at":now})).encode().len() > MAX_PLAINTEXT
     {
         // An exceptionally long title must not stop the existing tool answer reaching its lead.
+        // (Long answers leave its name.)
+        if let Some(answered) = letter.get_mut("answeredSession").and_then(Value::as_object_mut) { answered.remove("answer"); }
+    }
+    if (letter.get("startedSession").is_some() || letter.get("answeredSession").is_some())
+        && packet(json!({"letter":letter, "at":now})).encode().len() > MAX_PLAINTEXT
+    {
         if let Some(fields) = letter.as_object_mut() { fields.remove("startedSession"); fields.remove("answeredSession"); }
     }
     Some(packet(json!({"letter":letter, "at":now})))
@@ -1340,5 +1395,31 @@ fn remove(path: &Path) -> io::Result<()> {
     match std::fs::remove_file(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An answer's words go along to its lead's computer; too long for a letter, they stay behind
+    /// and the session it answered is still named.
+    #[test]
+    fn a_long_answers_words_never_cost_the_name_of_the_session_it_answered() {
+        let id = Id::try_from("call_answer1".to_owned()).unwrap();
+        let sent = |words: String| {
+            let done = Completed {
+                at: 1, acknowledged: false, sender: [3; 32], lead: "ses_lead".into(), tool: Tool::AnswerAsk, session: Some("ses_child".into()),
+                answer: Some(Answer { text: "Answered \"Child\".".into(), refused: false, started_session: None, answered_session: Some(kuvo_engine::StartedSession {
+                    session: "ses_child".into(), title: "Child".into(),
+                    computer: kuvo_engine::StartedComputer { id: "here".into(), name: "Lab".into() },
+                    answer: Some(kuvo_engine::AnswerWords { line: "Yes; No".into(), words }),
+                }) }),
+            };
+            answer_letter(&id, &done, "Lab", 2).unwrap().0["letter"]["answeredSession"].clone()
+        };
+        assert_eq!(sent("short".into())["answer"], json!({ "line": "Yes; No", "words": "short" }));
+        let long = sent("x".repeat(MAX_PLAINTEXT));
+        assert_eq!((&long["session"], &long["title"], long.get("answer")), (&json!("ses_child"), &json!("Child"), None));
     }
 }

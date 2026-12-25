@@ -259,6 +259,52 @@ fn project_and_owned_paths_follow_native_plan_and_dotenv_defaults() {
 }
 
 #[test]
+fn a_bot_reads_its_own_skills_unasked_and_only_those() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (project, bot) = (root.join("project"), root.join("bots/bot_ada"));
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(bot.join("skills/notes")).unwrap();
+    let skill = bot.join("skills/notes/SKILL.md");
+    let private = root.join("private.txt");
+    fs::write(&skill, "Sort notes.").unwrap();
+    fs::write(&private, "secret").unwrap();
+    let mut policy = Policy::new(project, Some(Vec::new()));
+    // Ask before everything, looks too.
+    policy.session_rules = ["read", "edit", "shell", "external_directory"].map(|action| Rule::new(action, "*", Effect::Ask)).into();
+    let decided = |policy: &Policy, action: &str, path: &std::path::Path| {
+        let mut policy = policy.clone();
+        let ask = ask(action, path.display().to_string());
+        policy.observe_paths(&ask);
+        check(&policy, &ask, false, |_| false)
+    };
+    assert_eq!(decided(&policy, "read", &skill), Some(Decision::Ask), "it isn't known as the bot's");
+    policy.own_skills = Some(bot.join("skills"));
+    assert_eq!(decided(&policy, "read", &skill), None);
+    assert_eq!(decided(&policy, "read", &bot.join("skills")), Some(Decision::Ask), "a search may look further than its folder");
+    assert_eq!(decided(&policy, "edit", &skill), Some(Decision::Ask), "changing one is another matter");
+    assert_eq!(decided(&policy, "read", &bot.join("skills/../../../private.txt")), Some(Decision::Ask));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&private, bot.join("skills/notes/linked.txt")).unwrap();
+        assert_eq!(decided(&policy, "read", &bot.join("skills/notes/linked.txt")), Some(Decision::Ask));
+        // The system goes up from where a link leads, whatever the path looks like.
+        fs::create_dir_all(root.join("private/sub")).unwrap();
+        fs::write(root.join("private/x.txt"), "secret").unwrap();
+        fs::write(bot.join("skills/x.txt"), "A decoy.").unwrap();
+        std::os::unix::fs::symlink(root.join("private/sub"), bot.join("skills/d")).unwrap();
+        assert_eq!(decided(&policy, "read", &bot.join("skills/d/../x.txt")), Some(Decision::Ask));
+        let linked = root.join("bots/bot_ben/skills");
+        fs::create_dir_all(linked.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&root, &linked).unwrap();
+        let ben = Policy { own_skills: Some(linked), ..policy.clone() };
+        assert_eq!(decided(&ben, "read", &private), Some(Decision::Ask), "a linked folder isn't the bot's");
+    }
+    policy.blocks = Some(vec![Rule::new("read", "*/SKILL.md", Effect::Deny)]);
+    assert_eq!(decided(&policy, "read", &skill), Some(Decision::Deny), "what the person never allows still holds");
+}
+
+#[test]
 fn always_covers_only_its_commands_and_live_blocks_still_win() {
     let mut policy = Policy::new(PathBuf::from("project"), Some(Vec::new()));
     policy
@@ -371,4 +417,27 @@ fn a_skill_denied_for_every_project_and_allowed_in_this_one_is_not_off() {
     let held = turn::held(&policy).into_iter().map(|rule| (rule.resource, rule.effect)).collect::<Vec<_>>();
     let is = |name: &str, effect| (name.to_owned(), effect);
     assert_eq!(held, [is("notes", Effect::Ask), is("deploy", Effect::Deny), is("review", Effect::Ask), is("draft", Effect::Deny)]);
+}
+
+#[test]
+fn what_you_said_to_ask_about_is_asked_wherever_it_stands_in_a_command() {
+    let own = [("shell", "git push *", "allow"), ("shell", "*--force*", "ask"), ("shell", "npm *", "ask"), ("shell", "npm test *", "allow")];
+    let mut policy = Policy::new("/work".into(), Some(vec![]));
+    policy.session_rules = vec![Rule::new("shell", "*", Effect::Ask)];
+    policy.session_rules.extend(kuvo_store::agent_rules::held(own, None).into_iter().map(|rule| {
+        let effect = match rule.effect.as_str() { "allow" => Effect::Allow, "ask" => Effect::Ask, _ => Effect::Deny };
+        Rule::new(rule.action, rule.resource, effect)
+    }));
+    let says = |policy: &Policy, line: &str| check(policy, &ask("shell", line), false, |_| false);
+    for line in ["git push origin main", "npm test -- --watch", "cd site && npm test && git push"] {
+        assert_eq!(says(&policy, line), None, "{line}");
+    }
+    for line in ["git push --force", "npm test && git push origin --force", "npm install", "npm test && npm install", "make"] {
+        assert_eq!(says(&policy, line), Some(Decision::Ask), "{line}");
+        // An agent that's told only what's held back asks about it itself, too.
+        assert!(turn::held(&policy).iter().any(|rule| rule.effect == Effect::Ask && super::matches_glob(&rule.resource, line)), "{line}");
+    }
+    // Always, on the card, is a yes to that very command.
+    policy.allowed.push(Allowance { action: "shell".into(), patterns: vec!["git push --force *".into()] });
+    assert_eq!(says(&policy, "git push --force"), None);
 }

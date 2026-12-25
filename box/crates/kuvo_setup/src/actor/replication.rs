@@ -195,6 +195,7 @@ impl Owner {
         let Some(seen) = &self.lease.seen else { return };
         let Ok(own) = self.own() else { return };
         let Ok(roster) = self.roster() else { return };
+        let usage = super::analytics::place(&self.link);
         let library = self.link.marketplace_sequence();
         for peer in roster.hosts(&own.public) {
             // (One that's away asks the relay itself once it's back.)
@@ -204,7 +205,7 @@ impl Owner {
             // Never a grant: it only shows a member that the main is still there.
             self.send_authority(
                 &encode(&peer.key),
-                json!({"kind":"lease-changed", "term":seen.term, "expires":seen.expires, "marketplaceSequence":library}),
+                json!({"kind":"lease-changed", "term":seen.term, "expires":seen.expires, "marketplaceSequence":library, "usage":usage}),
             )
             .await;
         }
@@ -554,11 +555,14 @@ impl Owner {
             } => {
                 self.receive_unlink(*hinted_key, *from, envelope).await?;
             }
+            // (Also at a wake: the relay connects anew then.)
+            relay::RelayEvent::Disconnected(_) => self.unhear_usage(),
             // (A computer that was removed and hasn't heard, or not finished with it.)
             relay::RelayEvent::Back(_) => {
                 self.tell_unlinks_back().await;
             }
             relay::RelayEvent::Connected(_) => {
+                self.unhear_usage();
                 if let Some(peers) = self.handle.heard.get() {
                     peers.confirm_documents(None);
                 }
@@ -589,6 +593,7 @@ impl Owner {
                     "act",
                     "acted",
                     "scopedAct",
+                    "usageAt",
                 ]
                 .iter()
                 .any(|field| envelope.0.contains_key(*field)) =>
@@ -626,12 +631,15 @@ impl Owner {
                 let act = envelope.0.get("act");
                 let scoped = envelope.0.get("scopedAct");
                 // (A computer's own change: to the computers, or to the setup's values.)
-                let own = |act: &&Value| matches!(act["area"].as_str(), Some("computers" | "analytics" | "instructions" | "queueUse" | "subagents" | "whatsNewSeen"));
+                let own = |act: &&Value| matches!(act["area"].as_str(), Some("computers" | "analytics" | "instructions" | "queueUse" | "subagents"));
                 if scoped.is_some() || act.is_some_and(|act| own(&act)) {
                     self.receive_forwarded_change(&from, act, scoped).await?;
                 }
                 if let Some(answer) = envelope.0.get("acted") {
-                    self.receive_computer_answer(&from, answer);
+                    self.receive_computer_answer(&from, answer).await;
+                }
+                if let Some(at) = envelope.0.get("usageAt") {
+                    self.told_usage(&from, at[0].as_u64(), at[1].as_u64());
                 }
             }
             _ => {}
@@ -733,6 +741,7 @@ impl Owner {
                 }).ok())
                 .filter(|doc| doc.kind == Kind::SetupShared);
             if let Some(doc) = doc {
+                self.told_usage_in(from, &doc);
                 self.take_replica(doc).await?;
             } else if let Some(peer) = self.host(from) {
                 let have = document::header(&self.link, &self.exports);
@@ -876,7 +885,10 @@ impl Owner {
 
     pub(super) async fn take_doc(&mut self, from: &str, doc: Document) -> Result<(), Error> {
         match doc.kind {
-            Kind::SetupShared => self.take_replica(doc).await,
+            Kind::SetupShared => {
+                self.told_usage_in(from, &doc);
+                self.take_replica(doc).await
+            }
             Kind::SetupCheckpoint => {
                 let setup = self.link.setup()?;
                 if doc.body.get("id").and_then(Value::as_str) != Some(&setup.position.id) {
@@ -1245,7 +1257,6 @@ impl Owner {
             SharedKind::SetupUsageNotices => SETUP_USAGE_NOTICES,
             SharedKind::SetupChoices => SETUP_CHOICES,
             SharedKind::SetupSubagents => super::subagents::FEATURE,
-            SharedKind::SetupWhatsNewSeen => crate::WHATS_NEW_FEATURE,
             SharedKind::SetupPrimaryBot | SharedKind::SetupPrimaryBotReports => SETUP_PRIMARY_BOT,
             _ => return kind.published(),
         };
@@ -1285,11 +1296,12 @@ impl Owner {
             && crate::marketplace_data::blobs::separate(&entry.value) {
             body["marketplaceHead"] = json!(entry.sequence);
         }
-        documents::sign(
+        documents::sign_up_to(
             &self.own()?.seed,
             Kind::SetupShared,
             setup.position.epoch,
             object(body),
+            self.link.room(),
         ).map_err(Into::into)
     }
 
@@ -1403,3 +1415,7 @@ mod lease_word_tests;
 #[cfg(test)]
 #[path = "older_computer_tests.rs"]
 mod older_computer_tests;
+
+#[cfg(test)]
+#[path = "newer_computer_tests.rs"]
+mod newer_computer_tests;
