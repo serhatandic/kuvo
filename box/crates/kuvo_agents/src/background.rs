@@ -569,7 +569,12 @@ impl Background {
 
     /// A lead can stop only work still in progress, not a result awaiting delivery.
     pub fn left_running(&self, session: &str) -> Option<Work> {
-        self.collect_work(false, |tasks| tasks.live.clone()).remove(session)
+        self.all_left_running().remove(session)
+    }
+
+    /// As `left_running`, for every session that left something.
+    pub fn all_left_running(&self) -> BTreeMap<String, Work> {
+        self.collect_work(false, |tasks| tasks.live.clone())
     }
 
     /// What still runs for each session besides its own turn: commands it left running and other
