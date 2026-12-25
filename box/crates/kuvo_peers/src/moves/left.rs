@@ -181,3 +181,39 @@ fn in_trash(root: &Path, path: &Path) -> bool {
                 .all(|part| matches!(part, Component::Normal(_)))
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_move_keeps_the_files_of_its_conversations_until_what_it_left_goes() {
+        let home = tempfile::tempdir().unwrap();
+        let run = home.path().join("run");
+        std::fs::create_dir_all(run.join("moves")).unwrap();
+        assert!(super::super::keeping(&run).unwrap().is_empty());
+        let left = Backup {
+            id: "mov_one".into(),
+            thing: "ses_moved".into(),
+            kind: Kind::Chat,
+            to: "there".into(),
+            at: 1,
+            sessions: vec!["ses_moved".into(), "ses_side".into()],
+            trash: None,
+            ran_at: None,
+            lane: true,
+            left: Vec::new(),
+            extra: Map::new(),
+        };
+        save(&run, vec![left]).unwrap();
+        let kept = super::super::keeping(&run).unwrap();
+        assert_eq!(kept.iter().map(String::as_str).collect::<Vec<_>>(), ["ses_moved", "ses_side"]);
+
+        // One under way that can't be read may be of any conversation.
+        std::fs::write(run.join("moves/mov_two.json"), "{").unwrap();
+        assert!(super::super::keeping(&run).is_err());
+        std::fs::remove_file(run.join("moves/mov_two.json")).unwrap();
+        std::fs::write(run.join("moves/left.json"), "{").unwrap();
+        assert!(super::super::keeping(&run).is_err());
+    }
+}

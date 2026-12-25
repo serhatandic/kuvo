@@ -164,11 +164,23 @@ fn write_standin_sdk(home: &Path, gate_dir: &Path) {
     .unwrap();
     let gate = serde_json::to_string(&gate_dir.to_string_lossy().into_owned()).unwrap();
     let body = format!(
-        r#"import {{ appendFileSync, existsSync }} from "node:fs"
-import {{ join }} from "node:path"
+        r#"import {{ appendFileSync, existsSync, mkdirSync, readFileSync }} from "node:fs"
+import {{ homedir }} from "node:os"
+import {{ dirname, join }} from "node:path"
 const gate = {gate}
 appendFileSync(join(gate, "pids"), process.pid + "\n")
-export class JsonlLocalAgentStore {{ constructor(root) {{ this.root = root }} }}
+// It keeps its agents and what's said to them where the real one does.
+const keep = (file, line) => {{ mkdirSync(dirname(file), {{ recursive: true }}); appendFileSync(file, line + "\n") }}
+const project = (cwd) => cwd.split(/[^A-Za-z0-9]+/).filter(Boolean).join("-")
+export class JsonlLocalAgentStore {{
+  constructor(root) {{ this.root = root }}
+  add(agentId) {{ keep(join(this.root, "agents.ndjson"), JSON.stringify({{ agentId }})) }}
+  has(agentId) {{
+    const file = join(this.root, "agents.ndjson")
+    return existsSync(file) && readFileSync(file, "utf8").split("\n").some((line) => line && JSON.parse(line).agentId === agentId)
+  }}
+  said(agentId, message) {{ keep(join(this.root, "run_events.ndjson"), JSON.stringify({{ agentId, message }})) }}
+}}
 // The real worker validates the picked model through this SDK catalog before every prompt.
 export const Cursor = {{
   me: async () => ({{ userEmail: "fixture@example.invalid" }}),
@@ -194,10 +206,14 @@ const wait = (file) => new Promise((resolve) => {{
   const check = () => (existsSync(join(gate, file)) ? resolve() : setTimeout(check, 20))
   check()
 }})
-const agent = (agentId) => ({{
+const agent = (agentId, options) => ({{
   agentId,
   close() {{}},
   async send(message, {{ onDelta, model }}) {{
+    const {{ store, cwd }} = options.local
+    store.said(agentId, message)
+    const data = join(process.env.CURSOR_DATA_DIR || join(homedir(), ".cursor"), "projects", project(cwd))
+    keep(join(data, "agent-transcripts", agentId, agentId + ".jsonl"), JSON.stringify({{ message }}))
     if (message === "one-off") {{
       appendFileSync(join(gate, "one-off.jsonl"), JSON.stringify(model) + "\n")
       const refused = !allowed(model) || existsSync(join(gate, "refuse"))
@@ -219,13 +235,21 @@ const agent = (agentId) => ({{
 }})
 let next = 1
 export const Agent = {{
-  create: async () => agent("agent-" + next++),
-  resume: async (id) => {{
+  create: async (options) => {{
+    const id = "agent-" + process.pid + "-" + next++
+    options.local.store.add(id)
+    return agent(id, options)
+  }},
+  resume: async (id, options) => {{
+    if (!options.local.store.has(id)) throw new Error("Agent " + id + " not found")
     appendFileSync(join(gate, "resumes"), id + "\n")
-    return agent(id)
+    return agent(id, options)
   }},
 }}
-export const createAgentPlatform = async () => ({{ prewarmLocalWorkspace: async () => undefined }})
+export const createAgentPlatform = async ({{ workspaceRef, stateRoot }}) => {{
+  keep(join(stateRoot ?? join(homedir(), ".cursor/projects", project(workspaceRef), "sdk-agent-store"), "index.db"), "")
+  return {{ prewarmLocalWorkspace: async () => undefined }}
+}}
 "#
     );
     fs::write(sdk.join("index.js"), body).unwrap();
@@ -244,6 +268,11 @@ fn cursor_update_finishes_the_old_held_turn_before_resuming_with_the_new_sdk() {
 #[test]
 fn a_one_off_answer_runs_every_model_the_plan_allows_even_from_an_older_list() {
     isolated(false, "run_cursor_one_off_answers");
+}
+
+#[test]
+fn each_conversation_keeps_a_folder_of_its_own_that_goes_with_it() {
+    isolated(false, "run_cursor_own_folders");
 }
 
 fn isolated(previous_sdk: bool, scenario: &str) {
@@ -757,9 +786,198 @@ fn run_cursor_one_off_answers() {
         fs::write(folder.join("AGENTS.md"), "Left here.").unwrap();
         agent.generate(prompt, Some(&model("grok-4.7", Some("high")))).await.unwrap();
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 0, "every answer runs in one folder, and leaves nothing there");
+        assert_eq!(files_saying(home.root(), prompt), Vec::<PathBuf>::new(), "nor anywhere else");
 
         fs::write(gate.join("refuse"), "").unwrap();
         let refused = agent.generate(prompt, Some(&model("grok-4.7", None))).await.unwrap_err();
         assert!(refused.to_string().contains("Pick another of its models"), "{refused}");
+    });
+}
+
+/// The files under `folder` that have `words` in them.
+fn files_saying(folder: &Path, words: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        // (The stand-in SDK's own program is there too, and what the holders heard.)
+        if path.ends_with("agents/runtime") || path.ends_with("run/agents/hold") {
+            continue;
+        }
+        if entry.file_type().unwrap().is_dir() {
+            found.extend(files_saying(&path, words));
+        } else if fs::read(&path).is_ok_and(|bytes| bytes.windows(words.len()).any(|at| at == words.as_bytes())) {
+            found.push(path);
+        }
+    }
+    found
+}
+
+fn names(folder: &Path) -> std::collections::BTreeSet<String> {
+    fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.file_name().into_string().unwrap())
+        .collect()
+}
+
+#[test]
+#[ignore = "Runs inside isolated env spawned by each_conversation_keeps_a_folder_of_its_own_that_goes_with_it"]
+fn run_cursor_own_folders() {
+    const FIRST: &str = "ses_first";
+    const SECOND: &str = "ses_second";
+    let binary = PathBuf::from(env::var_os("KUVO_CURSOR_TEST_BOX").unwrap());
+    let home_path = PathBuf::from(env::var_os("KUVO_CURSOR_TEST_HOME").unwrap());
+    let gate = PathBuf::from(env::var_os("KUVO_CURSOR_TEST_GATE").unwrap());
+    // Every turn ends as soon as it has begun.
+    for run in 1..=9 {
+        fs::write(gate.join(format!("go-{run}")), "").unwrap();
+    }
+    tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(async {
+        let home = Home::new(home_path.clone()).unwrap();
+        let workdir = home_path.join("work");
+        fs::create_dir_all(&workdir).unwrap();
+        let grok = home.root().join("agents/cursor");
+        let sessions = kuvo_agents::session_store::SessionStore::new(home.root().join("agents/sessions"));
+        for id in [FIRST, SECOND] {
+            let header = serde_json::json!({"id":id,"location":{"directory":workdir},
+                "model":{"providerID":"cursor","id":"composer-2"},"time":{"created":1,"updated":1}});
+            sessions.create(header.as_object().unwrap().clone()).await.unwrap();
+        }
+        // What the version before kept: one store and one data folder for all.
+        let before = [
+            (grok.join("agents/agents.ndjson"), "{\"agentId\":\"agent-before\"}\n"),
+            (grok.join("data/projects/work/agent-transcripts/agent-before/agent-before.jsonl"), "{}\n"),
+        ];
+        for (file, words) in &before {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, words).unwrap();
+        }
+        let state = |agent: &str| VendorState::from_iter([
+            ("cursorAgent".to_owned(), serde_json::json!(agent)),
+            ("cursorInstructions".to_owned(), serde_json::json!("As before.")),
+        ]);
+
+        let activate = || async {
+            let runtime = Runtime::for_home(&home);
+            let factories = std::collections::HashMap::from([(
+                AgentKind::Cursor,
+                Arc::new(CursorFactory::new(home.clone(), binary.clone(), None)) as Arc<dyn Factory>,
+            )]);
+            let (roster, _) = runtime.activate(&factories).await.unwrap();
+            let agent = roster.find(&kuvo_agents::accounts::Provider::parse("cursor").unwrap()).unwrap().agent.clone();
+            (runtime, agent)
+        };
+        let say = |agent: Arc<dyn kuvo_agents::roster::Agent>, session: &'static str, state: VendorState, words: &'static str| {
+            let workdir = workdir.clone();
+            async move {
+                let thread = agent
+                    .open_thread(SessionContext {
+                        session_id: session.into(),
+                        directory: workdir,
+                        state: state.clone(),
+                        background: Default::default(),
+                        own_turns: Default::default(),
+                        completion_inbox: None,
+                    })
+                    .await
+                    .unwrap();
+                let sink = FakeSink::new();
+                *sink.state.lock().unwrap() = state;
+                let _turn = thread
+                    .start(
+                        TurnInput {
+                            id: words.into(),
+                            kind: TurnKind::Prompt(Prompt {
+                                id: words.into(),
+                                text: words.into(),
+                                files: vec![],
+                                synthetic: false,
+                                card_answer: None,
+                            }),
+                            model: ModelRef { provider: "cursor".into(), id: "composer-2".into(), variant: None },
+                            instructions: "As before.".into(),
+                            permissions: PermissionMode::ApproveAll,
+                            plan: false,
+                            start_cancel: Default::default(),
+                            bot: false,
+                        },
+                        sink.clone(),
+                    )
+                    .await
+                    .unwrap();
+                sink.wait_for(|events| events.iter().any(|event| {
+                    matches!(event, TurnEvent::Finished(done) if matches!(done.outcome, Outcome::Succeeded))
+                }))
+                .await;
+                let state = sink.state.lock().unwrap().clone();
+                state
+            }
+        };
+
+        // One from before starts fresh in its own folder, and is told its instructions again.
+        let (runtime, agent) = activate().await;
+        let first = say(agent.clone(), FIRST, state("agent-before"), "words of the first").await;
+        assert_ne!(first["cursorAgent"], "agent-before");
+        assert!(!gate.join("resumes").exists());
+        let sent = fs::read_to_string(gate.join("sent.jsonl")).unwrap();
+        assert!(sent.lines().next().unwrap().contains("As before."), "{sent}");
+        let second = say(agent.clone(), SECOND, VendorState::new(), "words of the second").await;
+        for (file, words) in &before {
+            assert_eq!(fs::read_to_string(file).unwrap(), *words, "the version before finds it as it was");
+        }
+        let (own, others) = (grok.join("sessions").join(FIRST), grok.join("sessions").join(SECOND));
+        for (folder, words, not) in [(&own, "words of the first", "words of the second"), (&others, "words of the second", "words of the first")] {
+            assert_eq!(files_saying(folder, words).len(), 2, "its store and its transcript");
+            assert!(files_saying(folder, not).is_empty());
+        }
+        assert_eq!(files_saying(home.root(), "words of the").len(), 4, "and nowhere else");
+        assert!(!home_path.parent().unwrap().join(".cursor").exists(), "nothing in the user's own");
+
+        // From then on it goes on with the same agent, on another worker too.
+        agent.close_thread(FIRST).await.unwrap();
+        let again = say(agent.clone(), FIRST, first.clone(), "more of the first").await;
+        assert_eq!(again["cursorAgent"], first["cursorAgent"]);
+        assert_eq!(fs::read_to_string(gate.join("resumes")).unwrap().trim(), first["cursorAgent"].as_str().unwrap());
+
+        // An older version that had it meanwhile made its agent elsewhere: it isn't taken for this one's.
+        agent.close_thread(SECOND).await.unwrap();
+        let mut meanwhile = second.clone();
+        meanwhile.insert("cursorAgent".into(), "agent-meanwhile".into());
+        let second = say(agent.clone(), SECOND, meanwhile, "more of the second").await;
+        assert_ne!(second["cursorAgent"], "agent-meanwhile");
+
+        // A worker at rest from the version before stops, so what it shared can go.
+        agent.close_thread(SECOND).await.unwrap();
+        agent.prepare_replacement().await.unwrap();
+        let record = runtime.holders().records().await.unwrap().pop().unwrap();
+        let mut old = runtime.holders().adopt(&record, Replay::Complete(0)).await.unwrap();
+        old.input.note(serde_json::Map::from_iter([("cursorAdapter".into(), 3.into())])).await.unwrap();
+        while runtime.holders().records().await.unwrap()[0].meta["cursorAdapter"] != 3 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!kuvo_agents::cursor::folders::retire_shared(&home).await.unwrap());
+        old.input.bye().await.unwrap();
+        let (runtime, agent) = activate().await;
+        while !runtime.holders().records().await.unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(kuvo_agents::cursor::folders::retire_shared(&home).await.unwrap());
+        assert!(!grok.join("agents").exists() && !grok.join("data").exists());
+
+        // Deleted while its worker runs: nothing of it is left, and the other goes on.
+        say(agent.clone(), FIRST, again, "last of the first").await;
+        agent.close_thread(FIRST).await.unwrap();
+        assert!(sessions.delete(FIRST).await.unwrap());
+        while own.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(files_saying(home.root(), "of the first"), Vec::<PathBuf>::new());
+        assert_eq!(names(&grok.join("sessions")), [SECOND.to_owned()].into());
+        let last = say(agent.clone(), SECOND, second.clone(), "last of the second").await;
+        assert_eq!(last["cursorAgent"], second["cursorAgent"]);
+
+        agent.shutdown().await.unwrap();
+        runtime.holders().stop_all().await.unwrap();
     });
 }

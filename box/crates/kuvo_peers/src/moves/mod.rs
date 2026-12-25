@@ -553,6 +553,14 @@ fn retention_journals(run: &Path) -> io::Result<Vec<Journal>> {
     Ok(records)
 }
 
+/// The conversations whose files a move from here still keeps: one under way, or one that arrived
+/// lately enough that what it left here hasn't gone yet. An error if that can't all be read.
+pub fn keeping(run: &Path) -> io::Result<BTreeSet<String>> {
+    let mut sessions: BTreeSet<_> = left::read(run)?.into_iter().flat_map(|left| left.sessions).collect();
+    sessions.extend(retention_journals(run)?.into_iter().flat_map(|journal| journal.sessions));
+    Ok(sessions)
+}
+
 fn retention_departures(run: &Path) -> io::Result<Vec<Departure>> {
     let Some(bytes) = files::read(&run.join("moves/moved.json"))? else {
         return Ok(Vec::new());

@@ -31,7 +31,7 @@ mod line;
 mod listed;
 mod metadata;
 mod native_earlier;
-mod native_delete;
+pub(crate) mod native_delete;
 mod native_owned;
 pub use metadata::can_move_project;
 mod pictures;
@@ -52,7 +52,7 @@ pub(crate) use repair::close_rows;
 pub use metadata::{NewSession, SessionPatch, Viewed};
 
 const FORMAT: ObjectFormat = ObjectFormat::additive("Coding-agent session");
-const TRANSCRIPT: &str = "messages-v1.sqlite";
+pub(crate) const TRANSCRIPT: &str = "messages-v1.sqlite";
 
 /// A folder without a header may still contain the conversation. Only a definite
 /// absence counts, including when the header is damaged or belongs to another ID.
@@ -1145,7 +1145,7 @@ impl SessionStore {
         self.release_opencode_ownership(id, false).await?;
         let root = self.root.clone();
         let id_owned = id.to_owned();
-        self.mutate_existing(id, move |folder| {
+        let deleted = self.mutate_existing(id, move |folder| {
             // Ambiguous, inaccessible or old native state must never prevent
             // the portable conversation from being deleted.
             if let Err(error) = native_delete::retire(&root, folder, &id_owned) {
@@ -1153,7 +1153,11 @@ impl SessionStore {
             }
             let _rewriting = rewrites::begin(folder);
             sqlite::retire_agent_session(folder)
-        }).await
+        }).await?;
+        if deleted && let Some(home) = self.home() {
+            crate::cursor::folders::let_go(home, id.to_owned());
+        }
+        Ok(deleted)
     }
 
     /// The store's lock on explicit deletions, waited for up to two minutes as before. This
