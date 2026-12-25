@@ -328,7 +328,7 @@ impl Antigravity {
         let real = std::fs::canonicalize(agy.path()).unwrap_or_else(|_| agy.path().to_owned());
         env.insert("SSH_CONNECTION".into(), "127.0.0.1 0 127.0.0.1 0".into());
         env.insert("KUVO_AGY_PROGRAM".into(), real.into());
-        if !local::agents_update_themselves(&self.home) {
+        if !crate::program_updates::notices::agents_update_themselves(self.home.root()) {
             env.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into());
         }
         let command: Vec<PathBuf> = vec![

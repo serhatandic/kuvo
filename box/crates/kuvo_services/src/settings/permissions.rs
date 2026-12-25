@@ -182,7 +182,7 @@ pub async fn read(ctx: &Context) -> Value {
     let week = Week { asked: &asked, computers: &counts };
     let card = match &mode {
         Some(mode) => Ok(mode.everywhere.as_deref().unwrap_or(kuvo_protocol::approval::FIRST)),
-        None => Err(damaged(ctx, &ctx.settings.home.join(new_sessions::APPROVALS), page::damaged).await),
+        None => Err(damaged(ctx, &kuvo_store::settings_store::unread(&ctx.settings.home, kuvo_store::settings_store::APPROVAL), page::damaged).await),
     };
     let mut page = page::page(computers, card, rules, agents, &week);
     if !alone && let Some((_, only_here)) = choices::shared_rules(&json!(own)) {
