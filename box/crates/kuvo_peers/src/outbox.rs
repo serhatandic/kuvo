@@ -20,6 +20,9 @@ pub(crate) const NOTE_MEMORY: u64 = 30 * DAY;
 const RETRY_EVERY: u64 = 60_000;
 /// A letter that can't be read this long after it was written isn't one still being written.
 const WRITTEN_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long a delivered letter's mark (`.done`) is kept. It keeps the same letter from being queued
+/// again, which nothing does past the 30 days a note is tried for.
+const DONE_FOR: std::time::Duration = std::time::Duration::from_secs(60 * 24 * 60 * 60);
 const EXPIRED: &str = "It couldn't get there in two days of trying.";
 
 #[derive(Serialize, Deserialize)]
@@ -214,6 +217,8 @@ pub struct Outbox {
     tries: HashMap<String, u64>,
     /// The files here that aren't letters (`Outbox::letter`), as `due` last saw them.
     others: HashSet<String>,
+    /// When the old marks were last let go of (`forget_done`).
+    forgot: Option<std::time::Instant>,
     _writer: FileLock,
 }
 
@@ -233,6 +238,7 @@ impl Outbox {
             replies,
             tries: HashMap::new(),
             others: HashSet::new(),
+            forgot: None,
             _writer: writer,
         };
         outbox.finish_answers()?;
@@ -287,6 +293,12 @@ impl Outbox {
     pub fn due(&mut self, now: u64, online: bool) -> Result<Vec<Pending>, Error> {
         let mut due = Vec::new();
         self.others.clear();
+        if self.forgot.is_none_or(|at| at.elapsed().as_millis() >= u128::from(DAY)) {
+            self.forgot = Some(std::time::Instant::now());
+            if let Err(error) = self.forget_done() {
+                eprintln!("Clearing old delivery marks: {error}");
+            }
+        }
         for file in fs::read_dir(&self.sending).map_err(|source| storage(&self.sending, source))? {
             let path = file
                 .map_err(|source| storage(&self.sending, source))?
@@ -676,6 +688,23 @@ impl Outbox {
         }
         relocate(&path, &path.with_extension("unreadable"))?;
         eprintln!("A message to another computer can't be read, and is set aside: {error}");
+        Ok(())
+    }
+
+    /// Lets go of the marks of letters delivered long ago. One whose letter is still here stays: the
+    /// letter would go a second time without it.
+    fn forget_done(&self) -> Result<(), Error> {
+        for file in fs::read_dir(&self.sending).map_err(|source| storage(&self.sending, source))? {
+            let path = file.map_err(|source| storage(&self.sending, source))?.path();
+            if path.extension().is_none_or(|extension| extension != "done") || path.with_extension("json").exists() {
+                continue;
+            }
+            // (A time that can't be read, or is still to come, isn't known to be old.)
+            let marked = fs::symlink_metadata(&path).and_then(|file| file.modified());
+            if marked.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > DONE_FOR)) {
+                remove(&path)?;
+            }
+        }
         Ok(())
     }
 
@@ -1201,6 +1230,34 @@ mod tests {
         remove(&outbox.pending(&good)).unwrap();
         assert!(outbox.due(3, true).unwrap().is_empty());
         assert!(!waits(&outbox));
+    }
+
+    #[test]
+    fn delivery_marks_go_after_sixty_days_and_never_while_their_letter_is_here() {
+        let run = tempfile::tempdir().unwrap();
+        let mut outbox = Outbox::open(run.path()).unwrap();
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        let mark = |name: &str, days: u32| {
+            let path = outbox.sending.join(format!("{name}.done"));
+            fs::write(&path, "1").unwrap();
+            File::options().write(true).open(&path).unwrap()
+                .set_modified(std::time::SystemTime::now() - day * days).unwrap();
+            path
+        };
+        let (old, recent) = (mark("ltr_old000001", 61), mark("ltr_recent001", 59));
+        let ahead = mark("ltr_ahead0001", 0);
+        File::options().write(true).open(&ahead).unwrap()
+            .set_modified(std::time::SystemTime::now() + day * 90).unwrap();
+        let held = mark("ltr_held00001", 61);
+        let failed = outbox.sending.join("ltr_failed001.failed");
+        fs::copy(&old, &failed).unwrap();
+        // (A letter whose mark was written as the box stopped, before the letter itself went.)
+        fs::write(held.with_extension("json"), r#"{"to":"ses_target","text":"Hi","at":1}"#).unwrap();
+
+        assert!(outbox.due(2, true).unwrap().is_empty(), "the delivered letter isn't sent again");
+        assert!(!old.exists());
+        assert!(recent.exists() && ahead.exists() && held.exists() && failed.exists());
+        assert!(!held.with_extension("json").exists());
     }
 
     #[test]
