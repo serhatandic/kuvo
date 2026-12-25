@@ -6,9 +6,11 @@ use std::{
     io::{self, Write},
     path::Path,
     process::ExitCode,
+    time::Duration,
 };
 
 use kuvo_keeper::{
+    left_running,
     mac_helper::LaunchAgent,
     manifest::{SignedRelease, update_keys},
     staging::{self, MAX_ENVELOPE},
@@ -17,6 +19,9 @@ use kuvo_move::install::{self, Verb, Verdict};
 use kuvo_os::platform::{Account, Platform};
 use kuvo_store::{files, home::Home, locks};
 use serde_json::json;
+
+/// How long what changes Kuvo here has to end before this says it's in the way.
+const CHANGING: Duration = Duration::from_secs(90);
 
 pub fn run(source: &OsStr, root: &OsStr, bundle: &OsStr, restart: bool) -> ExitCode {
     match move_app(
@@ -27,10 +32,10 @@ pub fn run(source: &OsStr, root: &OsStr, bundle: &OsStr, restart: bool) -> ExitC
     ) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
-            println!(
-                "{}",
-                json!({"result":"failed", "message":error.to_string()})
-            );
+            let message = error
+                .downcast_ref::<kuvo_move::Error>()
+                .map_or_else(|| error.to_string(), kuvo_move::Error::said);
+            println!("{}", json!({"result":"failed", "message":message}));
             ExitCode::FAILURE
         }
     }
@@ -66,6 +71,16 @@ fn move_app(
     let home = Home::new(target)?;
     if super::refused_install_attempt(&home) {
         return Ok(1);
+    }
+    // (A removal that's under way ends first, and so does Kuvo's stop where its app was deleted.)
+    let changing = kuvo_setup::leaving::changing_on_a_mac(home.root(), CHANGING)?;
+    if changing.is_none() {
+        println!(
+            "{}",
+            json!({"result":"waits", "verdict":"waits",
+            "message":"Kuvo is being installed or removed on this Mac already. Wait until that’s done, then try again."})
+        );
+        return Ok(4);
     }
     let wipe = kuvo_setup::wipe::installer_wipe(home.root(), false)?;
     if wipe.waiting() {
@@ -154,9 +169,18 @@ fn move_app(
             let (signed, envelope) = verified()?;
             staging::select_install(&home, &signed, source, &envelope)?;
         }
+        // (Remove Kuvo turned it off here and kept its data: it's on again.)
+        let off = home.run().join("off");
+        let was_off = off.exists();
+        files::remove_file_synced(&off)?;
         let launched = LaunchAgent::for_account(&profile, real)
             .map(|agent| agent.start(&home, &app_id))
-            .transpose()?;
+            .transpose();
+        if launched.is_err() && was_off {
+            files::write_secret(&off, b"")?;
+        }
+        let launched = launched?;
+        kuvo_setup::leaving::taken_up(home.root())?;
         if launched.is_some()
             && let Some(receipt) = wipe.receipt()
         {
@@ -183,11 +207,13 @@ fn move_app(
     // A release past 0.8.0 starts only a Mac that never had Kuvo: an earlier Kuvo Code's sessions
     // move with 0.8.0, and nothing newer opens them first (kuvo_keeper::stone). The app offers
     // 0.8.0's disk image, which moves them and then updates itself.
-    if let Some(requires) = signed.requires()
+    // (A Mac past 0.8.0 that's behind a later stop is offered that one's.)
+    let behind = kuvo_keeper::stone::required_first(&home, &signed, &keys);
+    if signed.requires().is_some()
         && (before.verdict != Verdict::Fresh
-            || (kuvo_move::mac::unfinished_install(&home)?.is_none()
-                && kuvo_keeper::stone::admit(&home, &signed, &keys).is_err()))
+            || (kuvo_move::mac::unfinished_install(&home)?.is_none() && behind.is_some()))
     {
+        let requires = behind.as_ref().map_or(kuvo_keeper::stone::STONE, |behind| &behind.requires);
         println!(
             "{}",
             json!({"result":"refused", "verdict":before.verdict, "status":before.status,
@@ -200,6 +226,10 @@ fn move_app(
     let _lock = locks::try_file_lock(&home.updates().join(".install-media.lock"))?;
     if kuvo_setup::wipe::installer_wipe(home.root(), false)?.waiting() {
         return Ok(wipe_waiting(&home, restart));
+    }
+    // Kuvo's folder may have been deleted while it ran: what still runs of it would write in this one.
+    if before.verdict != Verdict::Ours {
+        left_running::stop(&home, LaunchAgent::for_account(&profile, real).as_ref())?;
     }
     let media = staging::prepare_install(&home, &signed, source)?;
     if restart {

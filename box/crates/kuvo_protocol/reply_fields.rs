@@ -63,7 +63,7 @@ pub(super) fn add(
 const ACTIVITY: &str = r#"{"object":{"phase":"string","mark":"string","title":"string","elapsed?":"number","steps?":"number","order":"number","line?":{"object":{"step":"string","verb?":"string","object?":"string","running":"bool","look":"string","nods":"number","note?":"string","timed?":"string","from?":"number","elapsed?":"number"}}}}"#;
 
 /// A bot's ended session, as its conversation's Activity lists it (`kuvo/work?bot=`'s row).
-pub(super) const FINISHED: &str = r#"{"list":{"object":{"session":"string","title":"string","folder":"string","project?":"string","provider?":"string","startedBy":"string","depth":"number","model?":{"object":{"id":"string","providerID":"string","variant?":"string"}},"mode?":"string","acknowledged?":"bool","state":{"oneOf":[{"literal":"finished"},{"literal":"failed"},{"literal":"stopped"}]},"started":"number","tokens":"number","cost?":"number"}}}"#;
+pub(super) const FINISHED: &str = r#"{"list":{"object":{"session":"string","title":"string","folder":"string","project?":"string","provider?":"string","startedBy":"string","depth":"number","model?":{"object":{"id":"string","providerID":"string","variant?":"string"}},"mode?":"string","acknowledged?":"bool","group?":{"oneOf":[{"literal":"failed"},{"literal":"new"},{"literal":"earlier"}]},"state":{"oneOf":[{"literal":"finished"},{"literal":"failed"},{"literal":"stopped"}]},"started":"number","tokens":"number","cost?":"number"}}}"#;
 
 /// A list that isn't a project's, cut as a project's is: its first sessions in the order they show,
 /// how many it has, when its newest changed, and what "Show more" adds.
@@ -237,6 +237,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 add(answer, &["sessions", "*"], "subSessions", r#"{"list":"string"}"#)?;
                 // The coding agent it runs on, for its mark: the merged list's too.
                 add(answer, &["sessions", "*"], "agent", r#""string""#)?;
+                // Made to take part in a group chat: it's opened there, not from the lists.
+                add(answer, &["sessions", "*"], "groupChat", r#"{"literal":true}"#)?;
                 // Chats and Pinned in the order they show, cut as a project's list is.
                 add(answer, &[], "chats", CUT_LIST)?;
                 add(answer, &[], "pinned", CUT_LIST)?;
@@ -254,6 +256,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 add(answer, &["sessions", "*", "facts"], "displayTitle", r#""string""#)?;
                 add(answer, &["sessions", "*", "facts"], "subSessions", r#"{"list":"string"}"#)?;
                 add(answer, &["sessions", "*", "facts"], "agent", r#""string""#)?;
+                add(answer, &["sessions", "*", "facts"], "groupChat", r#"{"literal":true}"#)?;
             }
             "GET kuvo/work" => {
                 for rows in ["sessions", "lastSeenSessions"] {
@@ -268,6 +271,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 // that ended, as `kuvo/work?bot=` lists them (#5196: Activity's one feed).
                 add(answer, &[], "atWork", r#""bool""#)?;
                 add(answer, &[], "finished", FINISHED)?;
+                add(answer, &["activity"], "endedSinceVisit", r#""number""#)?;
             }
             "GET kuvo/sessions/:session/open" => {
                 add(answer, &[], "workingTitle", r#""string""#)?;

@@ -206,7 +206,7 @@ impl Results {
 }
 
 /// Where `query` (any case) is in `text`.
-pub(super) fn matches(text: &str, query: &str) -> Vec<Range<usize>> {
+pub(crate) fn matches(text: &str, query: &str) -> Vec<Range<usize>> {
     let query: Vec<char> = query.trim().chars().flat_map(char::to_lowercase).collect();
     if query.is_empty() {
         return Vec::new();
@@ -230,7 +230,7 @@ pub(super) fn matches(text: &str, query: &str) -> Vec<Range<usize>> {
 
 /// What of `text` a row has bold: `query`, or each of its words where they aren't together (the
 /// Work Queue finds them apart).
-pub(super) fn bold(text: &str, query: &str) -> Vec<Range<usize>> {
+pub(crate) fn bold(text: &str, query: &str) -> Vec<Range<usize>> {
     let together = matches(text, query);
     if !together.is_empty() {
         return together;

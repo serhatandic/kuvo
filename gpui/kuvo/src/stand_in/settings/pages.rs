@@ -234,6 +234,7 @@ impl Settings {
             screen: (!here).then_some(if at.nobody_at_screen { AtScreen::Nobody } else { AtScreen::You }),
             opened: &at.opened_panes,
             idle: at.idle,
+            rented: false,
         });
         if !self.everywhere.before.is_empty() {
             let said = everywhere::before(if here { "This Mac" } else { name }, &self.everywhere.before);
@@ -279,6 +280,11 @@ impl Settings {
             }
             if let Some(cant) = said.cant.get(&id) {
                 row["line"] = json!(cant);
+            }
+            for choice in row.get_mut("choices").and_then(Value::as_array_mut).into_iter().flatten() {
+                if let Some(place) = choice["id"].as_str().and_then(|id| said.places.get(id)) {
+                    choice["place"] = json!(place);
+                }
             }
         }
         let theirs = match section {
@@ -361,6 +367,11 @@ impl Settings {
                 self.archive.insert("autoArchiveDays".into(), json!(picked.days));
                 self.archive.insert("autoArchiveMerged".into(), json!(picked.merged));
             },
+            row if let Some(level) = models::level(row) => {
+                if let Some(kept) = value.as_str().and_then(|picked| level.kept(&self.config, picked)) {
+                    self.config[level.key] = kept;
+                }
+            }
             row => if let Some(setting) = models::setting(row) {
                 self.config[setting.key] = if value == models::AUTOMATIC { Value::Null } else { value.clone() };
             },

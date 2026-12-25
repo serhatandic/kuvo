@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use gpui::{AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels, Styled, Window, canvas, div, prelude::FluentBuilder as _, px};
 use kuvo_ui::{
-    ActiveTheme, Avatar, AvatarFrame, AvatarSize, Disclosure, DotSize, EndKept, Icon, IconName, IconSize, Meter, PathLine, ScrollFade,
-    LineWords, MessageActions, MessageFace, PlaceLine, QuietLine, QuoteChip, StatusDot, StatusMark, StepCount, StyledType, Tab, Timed, TypeSize, UnderlineTabs, Worker, WorkingLine, bot_message_inset,
+    ActiveTheme, Avatar, AvatarFrame, AvatarSize, ChangedLine, Disclosure, DotSize, EndKept, Icon, IconName, IconSize, Meter, PathLine, ScrollFade,
+    LineWords, MessageActions, MessageFace, PlaceLine, QuoteChip, StatusDot, StatusMark, StepCount, StyledType, Tab, Timed, TypeSize, UnderlineTabs, WayBack, Worker, WorkingLine, bot_message_inset,
     bot::{Look, Manner, Motion, Shape, State, paint_bot, seed_of},
     row::ListRow,
     small::{Checkbox, Chip, ChipTone, FilterChip, Switch, check_mark, count_badge, spinner, words_action},
@@ -38,7 +38,8 @@ pub fn page(settings: &Settings, _window: &mut Window, cx: &mut Context<Gallery>
             section("Avatars and faces", avatars(cx), cx),
             section("The line of an agent at work", working(), cx),
             section("A bot’s message", bot_message(cx), cx),
-            section("A bot’s quiet work", quiet_work(cx), cx),
+            section("A bot’s part elsewhere", places(cx), cx),
+            section("What an agent changed", changed(), cx),
             section("Meters, chevrons and spinners", meters(cx), cx),
             section("Tabs, fades and path lines", tabs(cx), cx),
             section("The opens mark and breadcrumbs, a solid chip, key caps, and steps", opens(cx), cx),
@@ -239,36 +240,40 @@ fn bot_message(cx: &App) -> AnyElement {
             .child(says)
             .child(div().absolute().left(bot_message_inset()).bottom_0().h(px(20.))
                 .child(MessageActions::new(group, group, shown, div().flex().items_center().gap(space::S3).text_ui(TypeSize::Caption).text_color(c.text_faint)
-                    .child("14:32").child(StepCount::new((group, 0usize), None, false).small().on_click(|_, _, _| {})).into_any_element())))
+                    .child("14:32").child("Copy").into_any_element())))
     };
     div().flex().gap(space::S8).items_start()
         .child(message("bot-said", "Point at this one, or tab into it.", false))
-        .child(message("bot-said-shown", "Its steps are open: its actions stay.", true))
+        .child(message("bot-said-shown", "Another part of it is pointed at: they show.", true))
         .child(MessageFace::new(worker()).large())
         .into_any_element()
 }
 
-/// What a bot did that needs nobody: one line, and one for several in a row, closed and open.
-fn quiet_work(cx: &App) -> AnyElement {
-    let line = |id: &'static str, words: &'static str, time: &'static str, open| QuietLine::new(id, words, time, open, |_, _| {});
+/// Where a bot has a part elsewhere: one line, by what goes on there.
+fn places(cx: &App) -> AnyElement {
     let place = |id: &'static str, asks: bool, name: &'static str, says: Option<&'static str>| {
         let mark = if asks { StatusDot::new(cx.theme().colors.warning).into_any_element() } else { Icon::new(IconName::Bots).size(IconSize::XSmall).color(cx.theme().colors.text_faint).into_any_element() };
         PlaceLine::new(id, mark, name, says.map(Into::into), |_, _| {})
     };
-    let column = || div().w(px(360.)).flex().flex_col().gap(space::S1);
-    div().flex().gap(space::S8).items_start()
-        .child(column()
-            .child(line("quiet-one", "The picker's fix is on main and builds cleanly.", "14:02", false).count("1 update").uncounted())
-            .child(line("quiet-one-open", "The picker's fix is on main and builds cleanly.", "14:02", true).count("1 update").uncounted())
-            .child(line("quiet-several", "The hourly check found nothing to do, so every session goes on.", "14:31", false).count("4 updates")))
-        .child(column()
-            .child(line("quiet-several-open", "", "", true).count("4 updates"))
-            .child(line("quiet-listed", "The picker's fix is on main.", "14:02", false).listed())
-            .child(line("quiet-listed-open", "The full tests pass.", "14:20", true).listed()))
-        .child(column()
+    div().w(px(360.)).flex().flex_col().gap(space::S1)
             .child(place("place-works", false, "The next beta", Some("Foreman is answering")))
             .child(place("place-asks", true, "Pricing", Some("Needs your answer")))
-            .child(place("place-unknown", false, "Launch posts", None)))
+            .child(place("place-unknown", false, "Launch posts", None))
+        .into_any_element()
+}
+
+/// What an agent changed at once, by how it can be taken back.
+fn changed() -> AnyElement {
+    let undo = |pressed| WayBack::Undo { on: std::rc::Rc::new(|_, _| {}), pressed };
+    let line = |id: &'static str, says: Option<&'static str>, back| ChangedLine::new(id, "Job changed", says.map(Into::into), back, |_, _| {});
+    div().w(px(520.)).flex().flex_col().gap(space::S1)
+        .child(line("changed-undo", Some("1 session at once on the Claude plan"), undo(false)))
+        .child(line("changed-pointed", Some("1 session at once on the Claude plan"), undo(false)).hovered(true))
+        .child(line("changed-pressed", Some("1 session at once on the Claude plan"), undo(true)))
+        .child(line("changed-undone", Some("1 session at once on the Claude plan"), WayBack::Undone))
+        .child(line("changed-since", None, WayBack::None))
+        .child(line("changed-long", Some("Writes only when something needs you, never in the evening, and keeps the list in order"), undo(false)))
+        .child(line("changed-failed", None, undo(false)).failed(Some("Couldn’t undo it. Try again.".into())))
         .into_any_element()
 }
 
@@ -283,7 +288,7 @@ fn working() -> impl IntoElement {
     };
     let noted = |words: LineWords, note: &'static str| LineWords { note: Some(note.into()), ..words };
     let states = [
-        (Look::Start, says("Starting", "", false)),
+        (Look::Start, says("Thinking", "", false)),
         (Look::Think, says("Thinking", "", false)),
         (Look::Work, says("Running", "the tests", true)),
         (Look::Work, long(says("Running", "the tests", true), "{}", 80)),

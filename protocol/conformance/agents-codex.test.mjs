@@ -1,11 +1,12 @@
 // Codex through each resident, on a scripted `codex app-server` (codex.test.ts): its account,
 // signing in, its models, and its turns.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import fs from "node:fs";
 import {
-  boxBinary, boxCommand, isolatedEnv, localRelay, privateHome, request, scratch, toldHeader, until, withoutPersonLine, write, yourInstructions,
+  boxBinary, boxCommand, isolatedEnv, localRelay, privateHome, releasedStart, request, scratch, toldHeader, until, withoutPersonLine, write, yourInstructions,
 } from "./adapter.mjs";
 import {
   answerSessionAsk, assertCommandCard, assertMatch, assertPreservedParentTranscript, askFirst, idles, sessionAsks, keptListener, steps, stopFixtureHolders, stopPids, texts, toolCalls,
@@ -462,6 +463,54 @@ test("confirmed running tool steps survive a resident crash without per-step che
     assert.ok(fs.readFileSync(dbPath).equals(before), "each progress write checkpointed the whole changed page set");
     await codex.crash();
     for (let n=0; n<5; n++) assert.ok(finished(n), "lost a confirmed tool step after resident crash");
+  } finally { await codex.close(); }
+});
+
+// Codex reads the person's shell profile after it got its environment, and OpenCode's installer puts
+// its own folder first there. So the PATH is given to Codex again for its commands.
+test("Codex's commands find Kuvo's opencode first, which becomes the person's own with the same words, input and end", {
+  timeout: 60000, skip: process.platform === "win32",
+}, async () => {
+  const codex = await scriptedCodex();
+  const id = "ses_opencode_from_codex";
+  const profileBin = path.join(codex.root, ".opencode/bin");
+  const own = version => write(path.join(profileBin, "opencode"),
+    `#!/bin/sh\n[ "$1" = --version ] && { echo ${version}; exit; }\n[ "$1" = serve ] && exit 1\nenv > "$HOME/given"\nprintf '<%s>' "$@"; cat; kill -TERM $$\n`, { mode: 0o755 });
+  try {
+    own("2.6.7");
+    codex.env.SHELL = path.join(codex.root, "profile-shell");
+    write(codex.env.SHELL, `#!/bin/sh\nexport PATH="${profileBin}:${codex.env.PATH}"\nexec /bin/sh -c "$2"\n`, { mode: 0o755 });
+    seedCodexSession(codex.home, id, { directory: codex.root });
+    codex.script("opencode", [item("item/completed", { type: "agentMessage", id: "m1", text: "Ready." })]);
+    await codex.start();
+    await codex.prompt(id, "opencode");
+    await codex.idles(id);
+    const [started] = codex.sent("thread/start");
+    const PATH = started.params.config["shell_environment_policy.set.PATH"];
+    assert.equal(PATH.split(":")[0], path.join(codex.home, "run/agents/commands"));
+    assert.ok(PATH.split(":").includes(profileBin));
+    // (As a released Kuvo starts, with folders of its own.)
+    const { OPENCODE_CONFIG_CONTENT, ...released } = releasedStart(codex.home, codex.env);
+    const typed = (...args) => {
+      const ran = spawnSync("opencode", args, { env: { ...released, OPENCODE_SESSION_ID: id, OPENCODE_CONFIG_DIR: path.join(codex.root, "own-opencode"), PATH }, input: "typed", encoding: "utf8", timeout: 20000 });
+      return { out: ran.stdout, signal: ran.signal, status: ran.status, error: ran.stderr };
+    };
+    assert.deepEqual(typed("run", "fix  it", "$x"), { out: "<--standalone><run><fix  it><$x>typed", signal: "SIGTERM", status: null, error: "" });
+    // It has the person's folders, and none of Kuvo's names.
+    const given = Object.fromEntries(fs.readFileSync(path.join(codex.root, "given"), "utf8").split("\n").map(line => line.split(/=(.*)/s)));
+    assert.deepEqual(Object.keys(given).filter(name => /^KUVO_|^BUN_BE_BUN$|^OPENCODE_(CLIENT|SESSION_ID)$/.test(name)), []);
+    assert.equal(given.XDG_DATA_HOME ?? "", released.KUVO_OWN_XDG_DATA_HOME);
+    assert.equal(given.XDG_STATE_HOME ?? "", released.KUVO_OWN_XDG_STATE_HOME);
+    assert.equal(given.OPENCODE_CONFIG_DIR, path.join(codex.root, "own-opencode"));
+    const refused = typed("service", "start");
+    assert.equal(refused.status, 1);
+    assert.equal(refused.out, "");
+    assert.match(refused.error, /^opencode: not run\. [^\n]+\n$/);
+    // An older one has no such service and refuses words it doesn't know.
+    own("1.19.6");
+    assert.equal(typed("run", "x").out, "<run><x>typed");
+    fs.rmSync(profileBin, { recursive: true });
+    assert.equal(typed("models").status, 127);
   } finally { await codex.close(); }
 });
 

@@ -262,6 +262,18 @@ impl Client {
         Some(vouched)
     }
 
+    /// As if the relay had just named this computer, the main one of `link`, the holder.
+    #[cfg(test)]
+    pub(crate) fn hold(&mut self, link: &Link) {
+        let (setup, now) = (link.setup().unwrap(), self.clock.now());
+        self.observed_here = true;
+        self.seen = Some(Observation {
+            setup: setup.position.id.clone(), holder: setup.position.primary.clone(), sign: setup.sign.clone(),
+            term: 1, expires: 0, high: 0, number_floor: None, relay_host: false, since: now, valid_after: now,
+            duration: MAX_TIME, roster_digest: None,
+        });
+    }
+
     pub fn holds(&self, link: &Link) -> bool {
         self.observed_here
             && self.latest().is_some_and(|lease| {

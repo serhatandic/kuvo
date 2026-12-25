@@ -50,6 +50,7 @@ mod send_result;
 mod session_list;
 mod session_move;
 mod sessions;
+mod short_receipts;
 mod start_session;
 mod submissions;
 mod transcript;
@@ -95,7 +96,7 @@ pub use agent_models::{
     AgentCatalog, AgentModel, AgentModelSource, CapInForce, CatalogRead, EarlyVersion, ModelAccount, PlanAccount, PlanCap,
     PlanMeter, PlanReading,
 };
-pub use conversation::{bot_turns, group_steps::GroupPost};
+pub use conversation::bot_turns::LiveTurn;
 pub use conversation::activity::{ActivityChanges, GroupActivity, EVENT as ACTIVITY_CHANGED};
 pub use agent_sessions::{
     AgentAsk, AgentCall, AgentDecided, AgentEdit, AgentEvent, AgentEventHub, AgentEvents, AgentLineEdit,
@@ -119,7 +120,7 @@ pub use queue::{StoppedBy, WorkStopped, WorkStops, sending_offer};
 pub use read::Read;
 pub use queue::limit::{LimitResume, limit_reached, reset_time, resets_in, when as moment_words};
 pub use model_preferences::{ModelStar, ModelStarSource, StarSave};
-pub use models::{EngineModels, ModelSpeed, OfferedModels, SettingsModel, is_search_integration};
+pub use models::{EngineModels, ModelSpeed, OfferedModels, SettingsModel, SignInFiles, is_search_integration};
 pub use notes::NoteEdits;
 pub use opencode_server::{OpenCodeServer, Requests, SERVER_EXITED, ServerUse};
 pub use ownership::{
@@ -139,14 +140,14 @@ pub use session_move::{
     AgentMove, LetterDelivery, LetterDeliveryError, LetterReport, RunningStep, LetterPrompt, LetterText, LetterTiming, MoveEngineError,
 };
 pub use start_session::{
-    ParentLead, Permission as SessionPermission, RemoteLead, StartSteps, asks_with_its_tool,
+    GroupLeader, ParentLead, Permission as SessionPermission, RemoteLead, StartSteps, asks_with_its_tool,
     letter_hint, work_source, reports_to, session_note, started_by,
 };
 pub use typed::from_persons_app;
 pub use transcript::{TranscriptError, TranscriptScope, folded};
 pub use waiting::{PeerWaiting, QueueItems, queue_count_from_files, queue_item_waits};
 pub use bot_port::BotEngine;
-pub use wake_port::{BoxMessage, LateAnswer, Delivered as WakeDelivered, SESSION_NEWS_FROM, Unreachable, WAKE_MARKER, WakeEngine, routine_at};
+pub use wake_port::{BoxMessage, LateAnswer, Delivered as WakeDelivered, SESSION_NEWS_FROM, SessionNews, Unreachable, WAKE_MARKER, WakeEngine, routine_at};
 pub use worktree_notes::{WorktreeConversation, WorktreeGit, WorktreeUse, mark, new_mark, set_mark};
 
 impl Engine {
@@ -207,6 +208,7 @@ impl Engine {
                 Ok(RouteReply::json::<202>(restart::Status202 {}))
             }
         });
+        short_receipts::start(self);
         list
     }
 }

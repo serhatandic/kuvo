@@ -329,6 +329,8 @@ pub struct Workspace {
     /// been picked.
     landing_place: Option<StartIn>,
     landing_picked: bool,
+    /// Where new sessions started before the landing was set to no project for what's begun there.
+    landing_before: Option<start::Before>,
     /// The projects a new one can start in on the computer picked in Runs on, as this computer's
     /// box lists them (`projects.startable`), by that computer's key: none until read, or where
     /// they can't be said (that computer away, or a box that doesn't list them).
@@ -418,7 +420,7 @@ pub struct Workspace {
     been_of: Option<String>,
     #[cfg(feature = "stand-in")]
     search_held: bool,
-    /// Create Project's sheet, while it's open, and what follows what it says.
+    /// New Project's sheet, while it's open, and what follows what it says.
     create_project: Option<(Entity<crate::create_project::CreateProject>, Subscription)>,
     /// Import Bots, while it's open: the page, what follows it, and its computer's key (none:
     /// the window's).
@@ -462,6 +464,8 @@ pub struct Workspace {
     /// The first run just finished: Chief's conversation opens once the box's bots name it,
     /// while you're still where the first run left you.
     chief_after_first_run: bool,
+    /// The first run once it's over, while an install or a sign-in it started is still going.
+    first_run_left: Option<(Entity<FirstRun>, Subscription)>,
     /// Bots (or ⇧⌘C) was asked for before its list was read: Chief opens once it is.
     chief_when_listed: bool,
     /// Whether Bots' main view was on screen as the window was last drawn (a group chat there is
@@ -583,6 +587,7 @@ impl Workspace {
         .detach();
         cx.subscribe_in(&marketplace, window, |this: &mut Self, _, event: &crate::marketplace::MarketEvent, window, cx| match event {
             crate::marketplace::MarketEvent::Draft(words) => this.draft_session(words, window, cx),
+            crate::marketplace::MarketEvent::DraftChat(words) => this.draft_chat(words, window, cx),
             crate::marketplace::MarketEvent::Chat { session, title, draft } => this.open_begun(session, title.clone(), draft, window, cx),
         }).detach();
         let mut area_subscriptions: Vec<Subscription> = areas.iter().map(|(_, view)| cx.subscribe_in(view, window, |this: &mut Workspace, view, _: &Picked, window, cx| this.area_picked(&view, window, cx))).collect();
@@ -630,14 +635,12 @@ impl Workspace {
                         }
                     }
                 }
-                Go::BotItem(id) => this.open_queue_reference(id, window, cx),
                 Go::BotChat { bot, session, draft } => this.open_bot_chat(bot, session, draft.as_deref(), window, cx),
                 Go::BotFile { bot, session, path } => {
                     this.panel_shown_later.insert(session.clone(), (Kind::File(path.clone()), None));
                     this.open_bot_chat(bot, session, None, window, cx);
                 }
-                Go::AskBot { bot, session, text } => this.ask_bot(bot, session, text, window, cx),
-                Go::Started { started, text } => this.open_started(started, text, window, cx),
+                Go::BotMade { made, open } => this.bot_made(made, *open, window, cx),
                 Go::BotRehomed => {
                     if this.area == Area::Bots {
                         this.area_picked(&view, window, cx);
@@ -648,7 +651,6 @@ impl Workspace {
                 }
                 Go::Session(session) => this.open_session_now(session, window, cx),
                 Go::Sessions => this.show_area(Area::Sessions, window, cx),
-                Go::ImportBots(computer) => this.import_bots(computer.clone(), None, cx),
                 Go::Back => this.back_from_page(&view, window, cx),
                 Go::Integration(id, computer) => this.open_integration(id, computer.as_deref(), window, cx),
                 Go::BotSettings(key) => this.open_bot_settings(key, window, cx),
@@ -661,8 +663,8 @@ impl Workspace {
                 Go::PairAgain => cx.emit(Switch::PairAgain),
                 Go::Reinstall => cx.emit(Switch::Reinstall),
                 Go::AddComputer => cx.emit(Switch::ShowComputer(None)),
-                // System Settings opened from Settings › This Mac: a permission added by hand
-                // gets the tile beside it, as from the heads-up.
+                // System Settings opened from Settings › This Mac: the permission is waited for,
+                // and Kuvo comes back to the front once it's allowed.
                 Go::Opened(what) => {
                     this.permissions.update(cx, |permissions, cx| permissions.opened(what, cx));
                 }
@@ -696,6 +698,9 @@ impl Workspace {
         }));
         // The app brought forward or its window focused: the box is asked for a read of the limits.
         area_subscriptions.push(cx.observe_window_activation(window, |this: &mut Workspace, window, cx| {
+            if let Some(bots) = this.area_view(Area::Bots).cloned() {
+                bots.update(cx, |bots, cx| bots.set_window_away(!window.is_window_active(), cx));
+            }
             if window.is_window_active() {
                 this.rings.update(cx, |rings, cx| rings.attend(cx));
                 // Coming back from System Settings, the Mac may now allow a permission.
@@ -751,6 +756,7 @@ impl Workspace {
             composers: HashMap::new(),
             landing_place: None,
             landing_picked: false,
+            landing_before: None,
             startable: None,
             startable_read: None,
             carry: None,
@@ -826,6 +832,7 @@ impl Workspace {
             in_bot_chat: false,
             chief_dismissed: HashSet::new(),
             chief_after_first_run: false,
+            first_run_left: None,
             chief_when_listed: false,
             groups_on_screen: false,
             import_on_screen: false,
@@ -1013,11 +1020,24 @@ pub struct ProjectPage {
     _task: Option<gpui::Task<()>>,
 }
 
-/// A project a new one can start in, as the landing's project menu lists it: `from`, the computer
-/// it's put there from, by name, where it's another's.
+/// The projects a new one can start in on one of your computers, as Start in lists them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StartRow {
-    pub place: StartIn,
+pub struct StartGroup {
+    /// The computer, by its key (none: this one), and its name as Runs on says it.
+    pub computer: Option<String>,
     pub name: String,
-    pub from: Option<String>,
+    /// Why none of them can be picked now: "offline · seen 3h", "updating".
+    pub away: Option<String>,
+    /// Its projects aren't all read yet.
+    pub reading: bool,
+    pub projects: Vec<StartProject>,
+}
+
+/// A project Start in lists: its key in the lists and its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartProject {
+    pub key: String,
+    pub name: String,
+    /// The end of its folder's path, where another on its computer has the same name.
+    pub folder: Option<String>,
 }

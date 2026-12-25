@@ -3,14 +3,14 @@
 //! summarized to free up its context (compact_session). Every box answers them alike: here for one
 //! of its own conversations, and for a lead on another computer through its calls (`elsewhere`).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use kuvo_engine::{BotEngine, NoteEdits};
 use serde_json::{Map, Value, json};
 
 use super::{
     catchup::{asks_in, work_sessions},
-    lines::{describe_permission, folder_of},
+    lines::{ProjectNames, describe_permission, folder_of},
     question::Question,
     started_by,
     turns::{last_turn_end, past_summaries, reply_in, turn_in, work_outcome},
@@ -77,10 +77,16 @@ pub fn line_of(data: &Value) -> Vec<&str> {
     sessions[sessions.len().saturating_sub(20)..].to_vec()
 }
 
+/// `all` by their ids.
+pub(crate) fn by_id(all: &[Value]) -> HashMap<&str, &Value> {
+    // (The first of two with one id, as a search would find it.)
+    all.iter().rev().filter_map(|each| Some((each["id"].as_str()?, each))).collect()
+}
+
 /// The sessions under `root` (those it started, theirs, and so on), from `all`: up their starters
 /// here, and their lines, for one whose line crosses computers.
 pub fn under<'a>(root: &str, all: &'a [Value]) -> Vec<&'a Value> {
-    let by_id = |id: &str| all.iter().find(|each| each["id"] == id);
+    let all_by_id = by_id(all);
     let is_under = |each: &Value| {
         let mut at = Some(each);
         for _ in 0..20 {
@@ -93,7 +99,7 @@ pub fn under<'a>(root: &str, all: &'a [Value]) -> Vec<&'a Value> {
             let Some(above) = started_by(data) else {
                 return false;
             };
-            at = by_id(above);
+            at = all_by_id.get(above).copied();
         }
         false
     };
@@ -168,7 +174,35 @@ fn reply_of_last_turn(page: &[Value]) -> Option<String> {
     reply_in(&work[from..before.unwrap_or(work.len())])
 }
 
+/// What the sessions here are doing now, read once for any number of rows (`describe_work`): a list
+/// of thousands reads no more than one of a few.
+pub(crate) struct Now {
+    /// In a turn, or with something they left running.
+    pub working: HashSet<String>,
+    /// In a turn.
+    pub turns: HashSet<String>,
+    /// Those that ask something; none where each has to be asked.
+    asking: Option<BTreeSet<String>>,
+    limits: BTreeMap<String, String>,
+    left: BTreeMap<String, Value>,
+    stopped: Map<String, Value>,
+    projects: ProjectNames,
+}
+
 impl Work {
+    pub(crate) async fn now(&self, engine: &BotEngine) -> Now {
+        let (working, turns) = self.at_work_now(engine).await;
+        Now {
+            working,
+            turns,
+            asking: engine.asking().await,
+            limits: engine.limit_stops().await,
+            left: engine.all_left_running().await,
+            stopped: self.kept().stopped().await,
+            projects: self.project_names(),
+        }
+    }
+
     /// The bot a conversation is, by its session.
     pub(crate) fn bot_of_conversation(&self, session: &str) -> Option<BotHere> {
         let names = crate::wakes::folder::names(&self.bots).into_iter();
@@ -194,19 +228,20 @@ impl Work {
         }
     }
 
-    /// A session of someone's work as clients and its lead see it: where it stands now (`working`,
-    /// what it asks), and, with `replies`, its last reply's first lines.
-    pub async fn describe_work(
+    /// A session of someone's work as clients and its lead see it: where it stands `now`, and, with
+    /// `replies`, its last reply's first lines. Without, nothing is read but what it asks.
+    pub(crate) async fn describe_work(
         &self,
         engine: &BotEngine,
         data: &Value,
-        working: &HashSet<String>,
+        now: &Now,
         replies: bool,
     ) -> Value {
         let id = data["id"].as_str().unwrap_or_default();
         let folder = folder_of(data);
-        let asking = asking_now(engine, id).await;
-        let read = replies && !working.contains(id);
+        let may_ask = now.asking.as_ref().is_none_or(|asking| asking.contains(id));
+        let asking = if may_ask { asking_now(engine, id).await } else { None };
+        let read = replies && !now.working.contains(id);
         let page = if read {
             last_messages(engine, id, 6).await
         } else {
@@ -218,7 +253,7 @@ impl Work {
             data["outcome"].clone()
         };
         // Stopped at rest (#428): its last turn, before the stop, isn't how it stands.
-        let stopped_at = self.kept().stopped().await.get(id).and_then(Value::as_f64);
+        let stopped_at = now.stopped.get(id).and_then(Value::as_f64);
         let ended_at = last_turn_end(&page)
             .and_then(|end| end["time"]["created"].as_f64())
             .or_else(|| data["time"]["idle"].as_f64())
@@ -233,14 +268,15 @@ impl Work {
         };
         // As Kuvo knows it, not as its agent says: a stop at a usage limit, and what it left
         // running (listed separately from the turn's outcome).
-        let limit = engine.limit_stop(id).await;
-        let left = super::background::Running::left_by(engine, id)
-            .await
+        let limit = now.limits.get(id);
+        let left = now
+            .left
+            .get(id)
+            .and_then(super::background::Running::still)
             .map(|left| left.words())
             .unwrap_or_default();
         // (At work with only what it left running: its turn is over.)
-        let in_turn = working.contains(id)
-            && (left.is_empty() || engine.running_ids().await.contains(id));
+        let in_turn = now.working.contains(id) && (left.is_empty() || now.turns.contains(id));
         let state = if asking.is_some() {
             "asking"
         } else if in_turn {
@@ -266,7 +302,7 @@ impl Work {
         row.insert("folder".into(), json!(folder));
         let chats = self.home.join("chats");
         if std::path::Path::new(folder) != chats
-            && let Some(project) = self.project_name(data)
+            && let Some(project) = now.projects.of(data)
         {
             row.insert("project".into(), json!(project));
         }
@@ -341,11 +377,11 @@ impl Work {
         most: usize,
         keep: impl Fn(&Value) -> bool,
     ) -> Option<Vec<Value>> {
-        let (working, _) = self.at_work_now(engine).await;
-        let brief = self.brief_rows(engine, lead, &working).await?;
+        let now = self.now(engine).await;
+        let brief = self.brief_rows(engine, lead, &now).await?;
         let mut rows = Vec::new();
         for (data, _) in brief.iter().filter(|(_, row)| keep(row)).take(most) {
-            rows.push(self.full_row(engine, data, &working).await);
+            rows.push(self.full_row(engine, data, &now).await);
         }
         Some(rows)
     }
@@ -353,16 +389,16 @@ impl Work {
     /// Every one of `lead`'s sessions here, the latest first, each with its conversation's data
     /// and its row as list_sessions first weighs it: where it stands and when it was last active
     /// (`active`), without reading its last reply. None where they can't be read now.
-    pub async fn brief_rows(
+    pub(crate) async fn brief_rows(
         &self,
         engine: &BotEngine,
         lead: &str,
-        working: &HashSet<String>,
+        now: &Now,
     ) -> Option<Vec<(Value, Value)>> {
         let all = work_sessions(engine).await?;
         let mut rows = Vec::new();
         for data in under(lead, &all) {
-            let mut row = self.describe_work(engine, data, working, false).await;
+            let mut row = self.describe_work(engine, data, now, false).await;
             row["active"] = active_at(data);
             rows.push((data.clone(), row));
         }
@@ -371,8 +407,8 @@ impl Work {
 
     /// A session's whole row, as list_sessions shows it: with its last reply and how full its
     /// context is.
-    pub async fn full_row(&self, engine: &BotEngine, data: &Value, working: &HashSet<String>) -> Value {
-        let mut row = self.describe_work(engine, data, working, true).await;
+    pub(crate) async fn full_row(&self, engine: &BotEngine, data: &Value, now: &Now) -> Value {
+        let mut row = self.describe_work(engine, data, now, true).await;
         row["active"] = active_at(data);
         if let Some(context) = context_of(engine, data["id"].as_str().unwrap_or_default()).await {
             row["context"] = context;

@@ -220,6 +220,26 @@ impl LaunchAgent {
         Ok(registered)
     }
 
+    /// Take the login jobs of a Kuvo whose folder was deleted out of launchd, which would start its
+    /// Helper again as it's stopped. Their files stay: [`Self::start`] uses or replaces them.
+    pub fn unload(&self) -> io::Result<()> {
+        let domain = domain()?;
+        for label in [WATCH_LABEL, LABEL] {
+            let service = format!("{domain}/{label}");
+            if !self.run(["print", &service])?.status.success() {
+                continue;
+            }
+            self.run(["bootout", &service])?;
+            for _ in 0..100 {
+                if !self.run(["print", &service])?.status.success() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+        Ok(())
+    }
+
     pub fn ready(&self, home: &Home) -> io::Result<bool> {
         let program = home.bin().join(HELPER).join("Contents/MacOS/Kuvo Helper");
         if home.run().join("paused").exists() || !program.is_file() || !self.owns(&program) {

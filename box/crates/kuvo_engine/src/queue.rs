@@ -426,6 +426,11 @@ impl QueueStore {
         }).collect())
     }
 
+    /// Every queue held at a usage limit, with why (`Queue::limit_line`).
+    pub(crate) async fn limit_lines(&self, home: &Path) -> io::Result<BTreeMap<String, String>> {
+        Ok(self.index().await?.into_iter().filter_map(|(id, queue)| Some((id, queue.limit_line(home)?))).collect())
+    }
+
     pub(crate) async fn get(&self, session: &str) -> io::Result<Queue> {
         Ok(self.index().await?.remove(session).unwrap_or_default())
     }

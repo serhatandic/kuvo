@@ -577,9 +577,9 @@ async fn this_computers_own_lists_are_read_from_the_view_as_soon_as_theyre_hande
         let resident = ResidentPeers::start(home.path(), roster, None, None, Arc::new(|| 12)).await.unwrap();
         let reader = resident.reader();
         for pending in [true, false] {
-            let local = Local { catalog_pending: pending, ..Local::default() };
+            let local = Local { from_last_run: pending, ..Local::default() };
             resident.local(local).await;
-            assert_eq!(reader.view().local.catalog_pending, pending, "read as soon as it's handed over");
+            assert_eq!(reader.view().local.from_last_run, pending, "read as soon as it's handed over");
         }
     }).await.unwrap();
 }
@@ -3318,6 +3318,161 @@ mod reconnect {
             // A receiver without that exact revision asks for a full copy.
             wire.send(mail(json!({"setupListsAt":change["setupListsDelta"]["at"]}))).await;
             assert_eq!(wire.mailed("setupListsAck").await, 0);
+        }).await.unwrap();
+    }
+
+    fn with_models(names: &[&str]) -> Local {
+        let models: Vec<_> = names.iter().map(|name| json!({"providerID":"codex-cli","id":name,"name":name,"side":"agents","aliases":[],"efforts":["low"]})).collect();
+        let catalog = serde_json::from_value(json!({"agents":[],"offered":{"known":{"engine":true,"agents":true},"models":models}})).unwrap();
+        Local { models: Some(Arc::new(kuvo_peers::lists::ToldModels::new(catalog))), ..edit("ses_initial", 1) }
+    }
+
+    /// The mail to the other computer up to the first that `last` picks, that one with it.
+    async fn until(wire: &mut TestRelay, last: impl Fn(&serde_json::Map<String, Value>) -> bool) -> Vec<serde_json::Map<String, Value>> {
+        let mut all = Vec::new();
+        loop {
+            let sent = tokio::time::timeout(Duration::from_secs(5), wire.binary()).await.unwrap_or_else(|_| panic!("only {all:?}"));
+            if sent.get(1..17) != Some(PEER_ADDRESS.as_slice()) { continue; }
+            let Some((Kind::Mail, _, body)) = frames::read_frame(&sent[17..]) else { continue };
+            all.push(Envelope::open(body, &PEER_KEY, &public(RUST_KEY)).unwrap().0);
+            if last(all.last().unwrap()) { return all; }
+        }
+    }
+
+    fn lists_of(mail: &[serde_json::Map<String, Value>]) -> usize {
+        mail.iter().filter(|fields| fields.contains_key("models")).count()
+    }
+
+    #[tokio::test]
+    async fn the_same_models_never_go_twice_however_often_a_computer_connects() {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let home = tempfile::tempdir().unwrap();
+            let clock = Arc::new(AtomicI64::new(1_000_000));
+            let hello = json!({"ask":"agents","agents":{"at":1,"list":[],
+                "features":["line.setup-lists","bots.peer-activity","bots.primary","line.setup-list-deltas","line.activity-revisions","models.told"]}});
+            let named = |fields: &serde_json::Map<String, Value>| fields.contains_key("modelsAre");
+            let (resident, mut wire) = start(home.path(), clock.clone()).await;
+            let told = with_models(&["sol"]);
+            let fingerprint = json!(told.models.as_ref().unwrap().fingerprint);
+            resident.local(told).await;
+            // Its first connection: what the models are, not the models.
+            wire.send(mail(hello.clone())).await;
+            let first = until(&mut wire, named).await;
+            assert_eq!((lists_of(&first), &first.last().unwrap()["modelsAre"]), (0, &fingerprint));
+            // It has none, or others.
+            wire.send(mail(json!({"ask":"copies","missing":["models"]}))).await;
+            let list = until(&mut wire, |fields| fields.contains_key("models")).await.pop().unwrap()["models"].clone();
+            assert_eq!(list["fingerprint"], fingerprint);
+            assert_eq!(list["catalog"]["offered"]["models"][0]["id"], "sol");
+            // A laptop that comes and goes, and a list of conversations that changes meanwhile.
+            let mut reader = resident.reader();
+            for time in 1..=20 {
+                clock.fetch_add(30_000, Ordering::SeqCst);
+                wire.send([&[3][..], &PEER_ADDRESS].concat()).await;
+                while !reader.view().away(&public(PEER_KEY)) { reader.changed().await.unwrap(); }
+                resident.local(Local { list: edit("ses_initial", 1 + time).list, ..with_models(&["sol"]) }).await;
+                wire.send(mail(hello.clone())).await;
+                let mail = until(&mut wire, named).await;
+                assert_eq!((lists_of(&mail), &mail.last().unwrap()["modelsAre"]), (0, &fingerprint), "connection {time}");
+                assert!(mail.iter().all(|fields| !fields.values().any(|value| value.to_string().contains("codex-cli"))), "{mail:?}");
+            }
+            // Kuvo starting again here changes nothing of them either.
+            drop(resident);
+            let (resident, mut wire) = start(home.path(), clock.clone()).await;
+            resident.local(with_models(&["sol"])).await;
+            wire.send(mail(hello)).await;
+            let again = until(&mut wire, named).await;
+            assert_eq!((lists_of(&again), &again.last().unwrap()["modelsAre"]), (0, &fingerprint));
+            // A new model goes at once, without being asked for.
+            resident.local(with_models(&["astra", "sol"])).await;
+            let new = until(&mut wire, |fields| fields.contains_key("models")).await;
+            assert_eq!(new.last().unwrap()["models"]["catalog"]["offered"]["models"].as_array().unwrap().len(), 2);
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unchanged_models_never_send_a_mail_of_their_own() {
+        tokio::time::timeout(Duration::from_secs(2000), async {
+            let home = tempfile::tempdir().unwrap();
+            let clock = Arc::new(AtomicI64::new(1_000_000));
+            let (resident, mut wire) = start(home.path(), clock.clone()).await;
+            let told = |updated| Local { models: with_models(&["sol"]).models, ..edit("ses_initial", updated) };
+            resident.local(told(1)).await;
+            wire.send(mail(json!({"ask":"agents","agents":{"at":1,"list":[],
+                "features":["line.setup-lists","bots.peer-activity","bots.primary","line.setup-list-deltas",
+                            "line.setup-lists-revision","line.merged-notices","line.activity-revisions","models.told"]}}))).await;
+            let full = until(&mut wire, |fields| fields.contains_key("setupLists")).await.pop().unwrap()["setupLists"].clone();
+            wire.send(mail(json!({"setupListsAck":full["at"]}))).await;
+            until(&mut wire, |fields| fields.contains_key("modelsAre")).await;
+            let (mut named, mut updated) = (0, 1);
+            for minute in 1..=25 {
+                clock.fetch_add(60_001, Ordering::SeqCst);
+                // Something else changed: that alone goes, long after the models were last named too.
+                if minute % 4 == 0 {
+                    updated += 1;
+                    resident.local(told(updated)).await;
+                    let list = |fields: &serde_json::Map<String, Value>| fields.get("setupListsDelta").or(fields.get("setupLists")).cloned();
+                    let change = until(&mut wire, |fields| list(fields).is_some()).await;
+                    wire.send(mail(json!({"setupListsAck":list(change.last().unwrap()).unwrap()["at"]}))).await;
+                }
+                tokio::time::pause();
+                wire.advance_alive(Duration::from_secs(60)).await;
+                tokio::time::resume();
+                let mut sent = until(&mut wire, |fields| fields.contains_key("activity")).await;
+                // (Its answer to this comes after what else it had to send.)
+                wire.send(mail(json!({"noticeAt":42}))).await;
+                sent.extend(until(&mut wire, |fields| fields.get("missing").is_some_and(|missing| missing.to_string().contains("noticeCopy"))).await);
+                assert_eq!(lists_of(&sent), 0, "minute {minute}");
+                let checks = sent.iter().filter(|fields| fields.contains_key("activity")).count();
+                assert_eq!(checks, 1, "minute {minute}: {sent:?}");
+                assert!(sent.iter().all(|fields| !fields.contains_key("modelsAre") || fields.contains_key("activity")), "minute {minute}");
+                named += sent.iter().filter(|fields| fields.contains_key("modelsAre")).count();
+            }
+            assert_eq!(named, 2, "with a heartbeat, every ten minutes");
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_computers_models_are_kept_and_asked_for_only_when_they_differ() {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            let home = tempfile::tempdir().unwrap();
+            let clock = Arc::new(AtomicI64::new(1_000_000));
+            let hello = json!({"agents":{"at":1,"list":[],"features":["line.setup-lists","models.told"]},
+                "setupLists":{"at":1,"sessions":[],"projects":[],"waiting":[],"queues":[],"catalog":kuvo_peers::lists::Catalog::default()}});
+            let told = |names: &[&str]| {
+                let mut told = serde_json::to_value(with_models(names).models.unwrap().as_ref()).unwrap();
+                told["at"] = json!(1);
+                told
+            };
+            let theirs = |resident: &ResidentPeers| {
+                let runs = serde_json::to_value(resident.reader().view().runs_on(1_000_000)).unwrap();
+                runs["computers"][1]["offered"]["models"].as_array().into_iter().flatten().map(|model| model["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+            };
+            let asks = |mail: &[serde_json::Map<String, Value>]| mail.iter().filter(|fields| fields.get("missing").is_some_and(|missing| missing.to_string().contains("models"))).count();
+            // (Its answer to what's after them all.)
+            let end = json!({"noticeAt":42});
+            let ended = |fields: &serde_json::Map<String, Value>| fields.get("missing").is_some_and(|missing| missing.to_string().contains("noticeCopy"));
+            let (resident, mut wire) = start(home.path(), clock.clone()).await;
+            let sol = told(&["sol"]);
+            for fields in [hello.clone(), json!({"modelsAre":sol["fingerprint"]}), json!({"modelsAre":sol["fingerprint"]}), end.clone()] { wire.send(mail(fields)).await; }
+            assert_eq!(asks(&until(&mut wire, ended).await), 1, "once, while it's on its way");
+            for fields in [json!({"models":sol}), end.clone()] { wire.send(mail(fields)).await; }
+            until(&mut wire, ended).await;
+            assert_eq!(theirs(&resident), ["sol"]);
+            // Kept through a start of Kuvo here, and not asked for again.
+            drop(resident);
+            let (resident, mut wire) = start(home.path(), clock.clone()).await;
+            assert_eq!(theirs(&resident), ["sol"]);
+            for fields in [json!({"modelsAre":sol["fingerprint"]}), end.clone()] { wire.send(mail(fields)).await; }
+            assert_eq!(asks(&until(&mut wire, ended).await), 0);
+            // One whose list never came is asked again, a minute later.
+            let more = told(&["astra", "sol"]);
+            for later in [0, 60_000] {
+                clock.fetch_add(later, Ordering::SeqCst);
+                for fields in [json!({"modelsAre":more["fingerprint"]}), end.clone()] { wire.send(mail(fields)).await; }
+                assert_eq!(asks(&until(&mut wire, ended).await), 1);
+            }
+            assert_eq!(theirs(&resident), ["sol"], "what it last told, until then");
         }).await.unwrap();
     }
 

@@ -31,7 +31,7 @@ use tokio::sync::{mpsc, watch};
 const NOW: i64 = 1_800_000_000_000;
 /// How many of the features of Group chats today's Kuvo has, and one from before it said when a chat
 /// was made (`connect_as`).
-const NEWEST: usize = 4;
+const NEWEST: usize = 5;
 const BEFORE_CREATED: usize = 3;
 const STUDIO: [u8; 32] = [11; 32];
 const ATLAS: [u8; 32] = [12; 32];
@@ -186,16 +186,6 @@ async fn request(
     serde_json::from_slice(&bytes).unwrap()
 }
 
-async fn connect(
-    home: &std::path::Path,
-    key: [u8; 32],
-    other: [u8; 32],
-    enabled: bool,
-    clock: Arc<dyn Fn() -> i64 + Send + Sync>,
-) -> (ResidentPeers, TestRelay) {
-    connect_as(home, key, other, enabled, NEWEST, clock).await
-}
-
 /// `served`: how many of the features of Group chats it has. An older Kuvo has the first ones alone.
 async fn connect_as(
     home: &std::path::Path,
@@ -237,7 +227,7 @@ async fn connect_as(
         None,
         clock,
         None,
-        if enabled { &[kuvo_peers::project_link::FEATURE, FEATURE, WISHES_FEATURE, FILES_FEATURE, CREATED_FEATURE][..=served] } else { &[] },
+        if enabled { &[kuvo_peers::project_link::FEATURE, FEATURE, WISHES_FEATURE, FILES_FEATURE, CREATED_FEATURE, FROM_FEATURE][..=served] } else { &[] },
         false,
         false,
     )
@@ -286,7 +276,7 @@ impl Dispatch for OtherEffects {
     }
 }
 impl Voice for Script {
-    fn admit(&self, _: Invitation, _: Option<FreshSession>) -> Pending<'_, AdmissionReceipt> {
+    fn admit(&self, _: Invitation, _: Option<FreshSession>, _: Option<StartLead>) -> Pending<'_, AdmissionReceipt> {
         Box::pin(async { Err(GroupChatError::Unsupported) })
     }
     fn prompt(&self, g: Grant, p: ReadPage) -> Pending<'_, ()> {
@@ -760,6 +750,45 @@ async fn a_busy_remote_member_receives_one_prompt_until_it_reaches_the_conversat
     .unwrap();
 }
 
+/// What a newer computer asks for in a way this one can't read isn't answered, so it's kept there and
+/// sent again. Once this one can read it, the same delivery is done as if it came for the first time.
+#[tokio::test]
+async fn mail_this_version_cant_read_is_taken_once_it_can() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (a, b, relay) = pair(true).await;
+        let mut replies = group_chat_frames(&b.resident);
+        let host = a.group_chats.here();
+        let create = json!({"operation":"create","host":host,"leader":"bot_ivy"});
+        let group_chat = b.route("kuvo/group_chats", Some(create), 200).await["groupChat"].clone();
+        assert_eq!(replies.recv().await.unwrap()["body"]["kind"], "clientReceipt");
+        let members = b.resident.reader().view().roster.members.clone();
+        let to = members.iter().find(|m| encode(&m.key) == host).and_then(|m| m.host()).unwrap();
+        let relay_handle = b.resident.relay_handle().unwrap();
+        let send = async |delivery: &str, body: Value| {
+            let mail = json!({"at": NOW, "groupChats": {"kuvo": 1, "delivery": delivery, "body": body}});
+            relay_handle.sender.mail(to.clone(), kuvo_wire::mail::Envelope(mail.as_object().unwrap().clone())).await.unwrap();
+        };
+        let said = json!({"operation":"first","groupChat":group_chat,"text":"Which index?"});
+        let mut later = said.clone();
+        later["tone"] = "calm".into();
+        let client = |body: &Value| json!({"kind": "client", "command": {"action": "send", "body": body}});
+        send("first", client(&later)).await;
+        // (Answered after it on the same stream: by then the one before was read.)
+        send("barrier", json!({"kind": "client", "command": {"action": "send", "body":
+            {"operation":"barrier","groupChat":{"host":host,"id":"group_chat_missing"},"text":"There?"}}})).await;
+        assert_eq!(replies.recv().await.unwrap()["delivery"], "reply_barrier");
+        let id: GroupChatId = serde_json::from_value(group_chat["id"].clone()).unwrap();
+        assert!(a.script.store.load(&id).unwrap().messages.is_empty());
+        send("first", client(&said)).await;
+        let reply = replies.recv().await.unwrap();
+        assert_eq!((&reply["delivery"], &reply["body"]["receipt"]["status"]), (&json!("reply_first"), &json!("accepted")));
+        assert_eq!(a.script.store.load(&id).unwrap().messages.len(), 1);
+        relay.abort();
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn an_unconfirmed_final_reply_survives_restart_and_backs_off() {
     tokio::time::timeout(Duration::from_secs(75), async {
@@ -1225,7 +1254,7 @@ async fn a_turn_ends_even_when_its_member_moved_to_another_computer_meanwhile() 
             reader.changed().await.unwrap();
         }
         // Atlas says how the turn ended that it had.
-        let settle = GroupChatMail { kuvo: 1, delivery: "ended".into(), body: MailKind::Settle { key: neon.key.clone(), outcome: Settlement::NoReply } };
+        let settle = GroupChatMail { kuvo: 1, delivery: "ended".into(), body: MailKind::Settle { key: neon.key.clone(), outcome: Settlement::NoReply, unposted: None } };
         assert!(still(&neon).await);
         let mut chat = a.script.watch(&neon.key.group_chat).unwrap();
         a.group_chats.receive(atlas, settle).await.unwrap();
@@ -1266,7 +1295,7 @@ async fn an_answer_kept_while_its_host_was_away_arrives_before_the_end_of_its_tu
             operation: "say".into(), member: neon, computer: atlas, conversation: "ses_neon".into(), prompt: grant.key.prompt.clone(), grant: Some(grant.key.clone()),
             work_source: None, tool: serde_json::from_value(json!({"name":"group_chat_say","arguments":{"text":"It’s ready."}})).unwrap(),
         };
-        for (delivery, body) in [("1_end", MailKind::Settle { key: grant.key.clone(), outcome: Settlement::NoReply }), ("2_say", MailKind::Action { call })] {
+        for (delivery, body) in [("1_end", MailKind::Settle { key: grant.key.clone(), outcome: Settlement::NoReply, unposted: None }), ("2_say", MailKind::Action { call })] {
             let mail = GroupChatMail { kuvo: 1, delivery: delivery.into(), body };
             b.script.store.save_journal(&PeerJournal { kuvo: 2, peer: studio.clone(), direction: Direction::Outgoing, mail, digest: delivery.into(), acknowledged: false, unsent: false }).unwrap();
         }

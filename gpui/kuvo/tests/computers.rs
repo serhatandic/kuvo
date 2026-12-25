@@ -807,7 +807,7 @@ fn removing_a_computer_asks_unlink_or_wipe_and_says_what_the_box_did(cx: &mut Te
 
 /// The main computer of more, while your setup's read hasn't come (it failed): Remove… still
 /// offers what the box allows for it (unlink, or wipe, its role handed over first), never only
-/// "Wipe This Computer" as though it were the last.
+/// a wipe as though it were the last.
 #[gpui::test]
 fn the_main_of_more_is_never_offered_only_a_wipe_while_the_setup_is_unread(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -823,7 +823,7 @@ fn the_main_of_more_is_never_offered_only_a_wipe_while_the_setup_is_unread(cx: &
     assert!(stand_in.seen_at("POST", "kuvo/computers/key_stand_in/unlink-and-wipe").is_empty());
 }
 
-/// The last computer: it's wiped, and the box's reinstall offer goes on to the installer.
+/// The last computer, where its Kuvo is from before it described its removal: it's wiped, and the box's reinstall offer goes on to the installer.
 #[gpui::test]
 fn removing_the_last_computer_wipes_it_and_passes_on_the_reinstall_offer(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -839,7 +839,7 @@ fn removing_the_last_computer_wipes_it_and_passes_on_the_reinstall_offer(cx: &mu
     }));
     click(cx, "settings-computer-here");
     from_menu(cx, "Remove…");
-    assert_eq!(page.read_with(cx, |page, _| page.sheet_open()), Some("remove-last"));
+    assert_eq!(page.read_with(cx, |page, _| page.sheet_open()), Some("remove"));
     click(cx, "computers-sheet-go");
     assert_eq!(sent(&stand_in, "POST", "kuvo/computers/key_stand_in/unlink-and-wipe"), Some(serde_json::json!({})));
     assert!(offered.get(), "the reinstall offer reaches the window");

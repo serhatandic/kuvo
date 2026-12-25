@@ -71,6 +71,16 @@ pub enum Settlement {
     Skipped,
 }
 
+/// An answer the member wrote in that turn that the chat never got. `why` in plain words, for
+/// everyone. `text`: what it wrote, for the leader, unless the call was really refused (by a block,
+/// a permission or the chat's rules).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unposted {
+    pub why: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
 fn version<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<u32, D::Error> {
     match u32::deserialize(reader)? {
         1 => Ok(1),
@@ -95,12 +105,28 @@ pub struct GroupChatAssignment {
     pub asked: Vec<AskedFor>,
 }
 
-/// The person's own words, or the job they gave the leader (`job`).
+/// The person's own words, or the job they gave the leader (`job`), or where the leader said so and
+/// only to a computer with `FROM_FEATURE`: the job of whoever does the part (`own` too), or the
+/// Work Queue item it comes from (`item`), whoever wrote that.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskedFor {
     pub words: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub job: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub item: bool,
+}
+
+/// The bot that brings a new session into its group chat, for a computer that isn't its own:
+/// its conversation, its name, and what start_session sends of who calls (`as.start`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartLead {
+    pub conversation: String,
+    pub name: String,
+    pub start: serde_json::Value,
 }
 
 /// How one part of a result ended, for the bot that tells the person.
@@ -132,9 +158,12 @@ pub struct GroupChatMail {
     rename_all_fields = "camelCase"
 )]
 pub enum MailKind {
+    // (What's only told is read whatever Kuvo says it; what asks for something is taken whole or not.)
     // Host sends its own directory. Serving computer requests a public page.
     Directory {
+        #[serde(deserialize_with = "crate::later::field")]
         list: GroupChatList,
+        #[serde(deserialize_with = "crate::later::field")]
         candidates: Candidates,
     },
     // One page of closed group chats after a row in the host directory.
@@ -147,6 +176,7 @@ pub enum MailKind {
     },
     Detail {
         request: String,
+        #[serde(deserialize_with = "crate::later::field")]
         detail: GroupChatDetail,
     },
     // Serving computer forwards an authenticated user command. A stop
@@ -161,6 +191,7 @@ pub enum MailKind {
     },
     ClientReceipt {
         request: String,
+        #[serde(deserialize_with = "crate::later::field")]
         receipt: ClientReceipt,
     },
     // Host requests admission, destination supplies the receipt.
@@ -170,6 +201,10 @@ pub enum MailKind {
     Start {
         invitation: Invitation,
         fresh: FreshSession,
+        // The leader, as its own computer knows it when this leaves. A released computer reads
+        // the rest and starts the session in Ask First.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lead: Option<StartLead>,
     },
     Admitted {
         group_chat: GroupChatRef,
@@ -203,6 +238,9 @@ pub enum MailKind {
     Settle {
         key: GrantKey,
         outcome: Settlement,
+        // A released computer reads the rest: that the member left no reply.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unposted: Option<Unposted>,
     },
     // That conversation stopped at its usage limit and goes on by itself, or went on. `n` counts
     // them for one turn: an older one says nothing any more.

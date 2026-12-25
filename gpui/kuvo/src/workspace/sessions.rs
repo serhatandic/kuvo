@@ -38,10 +38,10 @@ impl Workspace {
     /// Hands the Work Queue what the lists say of whom its items name.
     pub(super) fn wire_queue(&self, cx: &mut Context<Self>) {
         let Some(queue) = self.area_view(Area::Queue).and_then(|view| view.read(cx).queue_page().cloned()) else { return };
-        let (whose, looks) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let (whose, bots) = (cx.entity().downgrade(), cx.entity().downgrade());
         let known = crate::queue::Known {
             session: std::rc::Rc::new(move |session, cx| whose.read_with(cx, |workspace, cx| workspace.session_of(session, cx)).ok().flatten()),
-            look: std::rc::Rc::new(move |bot, cx| looks.read_with(cx, |workspace, cx| workspace.bot_look(bot, cx)).ok().flatten()),
+            bot: std::rc::Rc::new(move |bot, cx| bots.read_with(cx, |workspace, cx| workspace.area_view(Area::Bots)?.read(cx).bot_seen(bot)).ok().flatten()),
         };
         queue.update(cx, |queue, _| queue.set_known(known));
     }
@@ -242,6 +242,19 @@ impl Workspace {
                 }
             }).ok();
         });
+        // A bot's changed job, beside the chat.
+        let workspace = cx.entity().downgrade();
+        let of = view.downgrade();
+        let show_job = std::rc::Rc::new(move |id: &str, cx: &mut App| {
+            let Some(change) = of.read_with(cx, |view, _| view.job_change(id)).ok().flatten() else { return };
+            let of = of.clone();
+            workspace.update(cx, |workspace, cx| {
+                let bots = workspace.area_view(Area::Bots).cloned();
+                let job = cx.new(|cx| panel::job::JobView::new(change, of, bots, cx));
+                workspace.show_panel(Kind::Job, cx);
+                workspace.panel.update(cx, |panel, cx| panel.open_job(job, cx));
+            }).ok();
+        });
         // Ask in Side Chat, over what's selected: a new side chat in the panel, the words quoted.
         let workspace = cx.entity().downgrade();
         let ask_aside = std::rc::Rc::new(move |quote: String, _: &mut Window, cx: &mut App| {
@@ -253,6 +266,7 @@ impl Workspace {
             view.set_preview_file(preview);
             view.set_show_changes(show_changes);
             view.set_show_in_panel(show_in_panel);
+            view.set_show_job(show_job);
             view.set_ask_aside(ask_aside);
             if let Some(now) = now {
                 view.set_now(now, cx);

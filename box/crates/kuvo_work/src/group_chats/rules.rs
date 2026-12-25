@@ -263,7 +263,7 @@ pub(super) fn reserve(group_chat: &mut GroupChat, floor: &Floor, member: &Member
                 .obligation_mut(need)?
                 .missed
                 .iter()
-                .any(|m| m.member.as_ref() == Some(member) && m.message >= said),
+                .any(|m| m.member.as_ref() == Some(member) && m.message >= said && !m.again),
             "That member didn’t answer this. Ask someone else, or record the question as open.",
         )?;
         require(
@@ -280,8 +280,9 @@ pub(super) fn reserve(group_chat: &mut GroupChat, floor: &Floor, member: &Member
     Ok(())
 }
 
-/// They didn't answer. The question stays open for someone else.
-pub(super) fn miss(group_chat: &mut GroupChat, needs: &[Need], member: &MemberId, how: Settlement) {
+/// They didn't answer. The question stays open for someone else, and for them too where they did and
+/// it couldn't be posted (`again`).
+pub(super) fn miss(group_chat: &mut GroupChat, needs: &[Need], member: &MemberId, how: Settlement, again: bool) {
     let message = group_chat.messages.last().map_or(0, |m| m.sequence);
     if !needs.is_empty() && group_chat.alone < discussion::ALONE {
         group_chat.alone = (group_chat.alone + 1).min(discussion::ALONE - 1);
@@ -289,7 +290,7 @@ pub(super) fn miss(group_chat: &mut GroupChat, needs: &[Need], member: &MemberId
     for need in needs {
         if let Ok(o) = group_chat.obligation_mut(need) {
             o.grant = None;
-            o.missed.push(Miss { member: Some(member.clone()), how, message });
+            o.missed.push(Miss { member: Some(member.clone()), how, message, again });
         }
         let Ok(point) = group_chat.point_mut(&need.point) else {
             continue;

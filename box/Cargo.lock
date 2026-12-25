@@ -1651,6 +1651,7 @@ dependencies = [
  "async-stream",
  "base64 0.22.1",
  "bytes",
+ "ed25519-dalek",
  "flate2",
  "futures-core",
  "futures-util",

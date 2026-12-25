@@ -135,7 +135,7 @@ impl LocalServer {
 
     fn write_request(&self, stream: &mut TcpStream, port: u16, password: &str, request: &Request) -> Result<()> {
         let body = match &request.body {
-            Some(value) => serde_json::to_vec(value).map_err(|error| Error::BadAnswer(error.to_string()))?,
+            Some(value) => serde_json::to_vec(value).map_err(|_| Error::BadAnswer("That couldn’t be sent.".into()))?,
             None => Vec::new(),
         };
         let path = request.path.trim_start_matches('/');

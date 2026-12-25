@@ -3579,7 +3579,7 @@ test("The model new sessions start on: the one used last until one is chosen, wi
   const box = await computer("Model Defaults");
   write(path.join(box.home, settingsFile), "{}\n");
   box.engine.providers = [{ id: "openai", name: "OpenAI" }];
-  box.engine.models = [{ providerID: "openai", id: "example", name: "Example Model" }];
+  box.engine.models = [{ providerID: "openai", id: "example", name: "Example Model", variants: [{ id: "low" }, { id: "high" }] }];
   const ask = box.connect(await box.start().ready());
   const read = async (section = "new-sessions") => {
     const answer = await ask("GET", `kuvo/settings/${section}`);
@@ -3606,6 +3606,15 @@ test("The model new sessions start on: the one used last until one is chosen, wi
   const work = await read("models");
   assert.deepEqual(["subagent-model", "suggestion-model"].map(id => row(work, id).words), ["Same as the session", "Off"]);
   assert.equal(row(await pick("subagent-model", choice.id, "models"), "subagent-model").words, "Example Model");
+  // A model with levels says how hard it thinks; a level is kept for that model alone.
+  await pick("suggestion-model", choice.id, "models");
+  assert.equal(row(await read("models"), "suggestion-model").words, "Example Model · Low");
+  assert.equal(row(await pick("suggestion-thinking", "high", "models"), "suggestion-model").words, "Example Model · High");
+  assert.equal((await ask("GET", "kuvo/config")).json.suggestion_thinking, "openai/example#high");
+  await pick("suggestion-model", "auto", "models");
+  assert.equal(row(await read("models"), "suggestion-thinking"), undefined);
+  await pick("suggestion-model", choice.id, "models");
+  assert.equal(row(await read("models"), "suggestion-thinking").value, "high");
   await pick("suggestion-model", "auto", "models");
   assert.equal((await ask("GET", "kuvo/config")).json.suggestion_model, "auto");
 });

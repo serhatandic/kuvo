@@ -16,7 +16,7 @@ use gpui::{
 use kuvo_box::areas::Look;
 use kuvo_box::artifacts::{Artifact, Outputs, Version};
 use kuvo_box::background::{Activity, ActivitySession, Background, FINISHED_FIRST, PAGES};
-use kuvo_box::bots::{WorkSession, WorkState};
+use kuvo_box::bots::{EndedGroup, WorkSession, WorkState};
 use kuvo_box::follow::Followed;
 use kuvo_box::group_chats::{GroupChatSummary, Reference};
 use kuvo_box::session_context::{ContextSize, SessionContext, Summarize, short_tokens};
@@ -330,6 +330,11 @@ impl WorkBars {
         self.background_failed = false;
         if self.background != background {
             self.older.heard(&self.background.finished, &background.finished);
+            // (You came to it again: those read before then aren't new any more.)
+            let since = |background: &Background| background.activity.as_ref().map_or(0, |activity| activity.ended_since_visit);
+            if since(&background) < since(&self.background) {
+                self.older.start_over();
+            }
             self.background = background;
             self.rebuild_sessions();
         }
@@ -415,6 +420,11 @@ impl WorkBars {
     /// before the rest could be read says only of its latest).
     fn ended(&self) -> (usize, bool) {
         (self.background.ended(self.now()), self.background.finished.len() >= FINISHED_FIRST && !self.client.advertises(PAGES))
+    }
+
+    /// How many ended since you last looked at the bot, whether they're read or not.
+    fn since_visit(&self) -> usize {
+        self.activity().map_or(0, |activity| activity.ended_since_visit)
     }
 
     /// What reads the rest of those its list shows: a search's, or all of them.
@@ -721,6 +731,9 @@ struct SessionRow {
     title: String,
     state: WorkState,
     standing: Standing,
+    /// Its list among those that ended, and when it did (ms).
+    group: EndedGroup,
+    ended: f64,
     /// How long it has been at work, or since it ended, as its box words it: "12m".
     short: Option<String>,
     provider: Option<String>,
@@ -734,6 +747,8 @@ impl SessionRow {
             title: row.title.clone(),
             state: row.state,
             standing: if row.state == WorkState::Asking { Standing::Waiting } else { Standing::Working },
+            group: EndedGroup::Earlier,
+            ended: 0.,
             short: row.since_short.clone(),
             provider: row.provider.clone(),
             computer: row.computer.clone(),
@@ -750,7 +765,9 @@ impl SessionRow {
             id: session.session.clone(),
             title: session.title.clone().unwrap_or_else(|| "Session".into()),
             state: session.state,
-            standing: if session.failed_unseen() { Standing::Failed } else { Standing::Ended },
+            standing: if session.group() == EndedGroup::Failed { Standing::Failed } else { Standing::Ended },
+            group: session.group(),
+            ended: session.ended.unwrap_or_default(),
             short: session.ended_short.clone(),
             provider: session.provider.clone(),
             computer: None,

@@ -13,17 +13,17 @@ pub(super) const CHECK: &str = "line.setup-lists-check";
 pub(super) struct Delta {
     pub base: Millis,
     pub at: Millis,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, deserialize_with = "later::rows", skip_serializing_if = "Vec::is_empty")]
     sessions: Vec<Arc<Session>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     gone: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "later::rows", skip_serializing_if = "Option::is_none")]
     projects: Option<Vec<Project>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "later::rows", skip_serializing_if = "Option::is_none")]
     waiting: Option<Vec<Waiting>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "later::rows", skip_serializing_if = "Option::is_none")]
     queues: Option<Vec<Queued>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "later::part", skip_serializing_if = "Option::is_none")]
     catalog: Option<Catalog>,
     #[serde(default, rename = "agentSignedIn", skip_serializing_if = "Option::is_none")]
     agent_signed_in: Option<bool>,
@@ -32,7 +32,7 @@ pub(super) struct Delta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     asked: Option<Arc<lists::asked::Week>>,
     // A delta is sent only after the sender's bot inventory is ready.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "later::rows", skip_serializing_if = "Option::is_none")]
     bots: Option<BTreeMap<String, BotActivity>>,
     // The empty string clears a previously reported reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -164,6 +164,8 @@ impl Delta {
         Some(Copy {
             at: self.at,
             seen,
+            short: copy.short.clone(),
+            said: None,
             value,
         })
     }
@@ -236,7 +238,7 @@ fn row_digests(lists: &Lists, groups: usize) -> Vec<BTreeMap<&str, String>> {
 }
 
 impl Check {
-    fn of(lists: &Lists, at: Millis) -> Self {
+    pub(super) fn of(lists: &Lists, at: Millis) -> Self {
         let groups = (lists.sessions.len() / 16).clamp(1, 256);
         Self { at, parts: part_digests(lists), rows: row_digests(lists, groups).iter().map(digest).collect() }
     }
@@ -245,7 +247,8 @@ impl Check {
 /// What this computer kept of another's lists, held against its check. None where they come whole.
 pub(super) fn compare(check: &Value, kept: Option<&Copy<Lists>>) -> Option<Has> {
     let check: Check = serde_json::from_value(check.clone()).ok()?;
-    let kept = kept?;
+    // (At no revision: an earlier Kuvo here read it in part, and all of it is wanted once.)
+    let kept = kept.filter(|kept| kept.at > 0)?;
     if !(1..=256).contains(&check.rows.len()) {
         return None;
     }
@@ -507,6 +510,9 @@ const JOURNAL_LIMIT: u64 = 1024 * 1024;
 #[derive(Serialize, Deserialize)]
 struct Entry {
     seen: Millis,
+    /// As its copy's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    short: Option<String>,
     delta: Delta,
 }
 
@@ -535,13 +541,14 @@ impl Journals {
                 if bytes == 0 || line.last() != Some(&b'\n') {
                     break;
                 }
-                let Ok(Entry { seen, delta }) = serde_json::from_slice::<Entry>(&line) else {
+                let Ok(Entry { seen, short, delta }) = serde_json::from_slice::<Entry>(&line) else {
                     break;
                 };
                 if delta.at > current.at {
-                    let Some(next) = delta.apply(current, seen) else {
+                    let Some(mut next) = delta.apply(current, seen) else {
                         break;
                     };
+                    next.short = short.or(next.short);
                     *current = Arc::new(next);
                 }
                 length += bytes as u64;
@@ -572,7 +579,7 @@ impl Journals {
         if length.saturating_add(bytes.len() as u64) >= JOURNAL_LIMIT {
             // Checkpoint first: if interrupted before removing the journal,
             // all its old revisions are skipped by replay.
-            kept::write(&copy_path(run, &key, LIST_FILE), copy)?;
+            copy.keep(&copy_path(run, &key, LIST_FILE))?;
             // The new seed is already durable; a cleanup failure cannot
             // invalidate it. Replay skips all earlier journal revisions.
             if let Err(error) = self.clear(run, key) {
@@ -596,21 +603,17 @@ pub(super) fn take(
     copies: &mut BTreeMap<ComputerKey, Arc<Copy<Lists>>>,
     journals: &mut Journals,
 ) -> io::Result<Option<Millis>> {
-    let delta: Option<Delta> = if let Some(part) = value.get("part") {
-        serde_json::from_value::<Part>(part.clone())
-            .ok()
-            .and_then(|part| pending.entry(key).or_default().add(part))
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-    } else {
-        serde_json::from_value(value).ok()
-    };
-    let Some(delta) = delta else { return Ok(None) };
+    let Some(said) = whole(key, value, pending) else { return Ok(None) };
+    let (delta, partly) = later::partly(|| Delta::deserialize(&said));
+    let Ok(delta) = delta else { return Ok(None) };
     if let Some(before) = copies.get(&key) {
         if before.at >= delta.at {
             return Ok(Some(before.at)); // duplicate or delayed mail
         }
-        if let Some(copy) = delta.clone().apply(before, now) {
-            journals.append(run, key, &Entry { seen: now, delta }, &copy)?;
+        if let Some(mut copy) = delta.clone().apply(before, now) {
+            let short = partly.then(|| KNOWS.to_owned());
+            copy.short = short.clone().or(copy.short);
+            journals.append(run, key, &Entry { seen: now, short, delta }, &copy)?;
             copies.insert(key, Arc::new(copy));
             return Ok(Some(copies[&key].at));
         }
@@ -645,7 +648,7 @@ mod tests {
     fn a_kept_copy_is_brought_up_to_date_from_its_digests() {
         let now = inventory();
         let mut kept = now.clone();
-        let copy = |value: &Lists| Copy { at: 40, seen: 1, value: value.clone() };
+        let copy = |value: &Lists| Copy::new(40, 1, value.clone());
         let sent = |lists: &Lists, kept: &Lists| {
             let check = Check::of(lists, 90);
             let has = compare(&serde_json::to_value(&check).unwrap(), Some(&copy(kept)))?;
@@ -706,7 +709,7 @@ mod tests {
         let taken = take(scratch.path(), key, delta, 11, &mut parts, &mut copies, &mut journals).unwrap();
         assert_eq!(taken, Some(11));
         assert_eq!(copies[&key].value, after);
-        let kept = kept::read::<Copy<Lists>>(&copy_path(scratch.path(), &key, LIST_FILE)).unwrap();
+        let kept = Copy::<Lists>::load(&copy_path(scratch.path(), &key, LIST_FILE)).unwrap();
         let mut restarted = BTreeMap::from([(key, Arc::new(kept))]);
         Journals::default().replay(scratch.path(), &mut restarted);
         assert_eq!(restarted[&key].value.sessions[7].agent.as_deref(), Some("claude-code"));
@@ -735,14 +738,14 @@ mod tests {
             let delta = serde_json::to_value(Delta::between(&rows, &next, at - 1, at)).unwrap();
             assert_eq!(take(run, key, delta, at, &mut parts, &mut copies, &mut journals).unwrap(), Some(at));
             assert!(fs::metadata(&journal).map_or(!journal.exists(), |m| m.len() < 1024 * 1024));
-            copies = BTreeMap::from([(key, Arc::new(kept::read::<Copy<Lists>>(&seed).unwrap()))]);
+            copies = BTreeMap::from([(key, Arc::new(Copy::<Lists>::load(&seed).unwrap()))]);
             journals = Journals::default();
             journals.replay(run, &mut copies);
             assert_eq!(copies[&key].at, at);
             assert_eq!(copies[&key].value, next);
             rows = next;
         }
-        assert!(kept::read::<Copy<Lists>>(&seed).unwrap().at > 1);
+        assert!(Copy::<Lists>::load(&seed).unwrap().at > 1);
     }
 
     #[test]
@@ -797,7 +800,7 @@ mod tests {
         let journal_path = copy_path(scratch.path(), &key, JOURNAL_FILE);
         let mut restarted = BTreeMap::from([(
             key,
-            Arc::new(kept::read::<Copy<Lists>>(&full_path).unwrap()),
+            Arc::new(Copy::<Lists>::load(&full_path).unwrap()),
         )]);
         let mut replay = Journals::default();
         replay.replay(scratch.path(), &mut restarted);
@@ -852,7 +855,7 @@ mod tests {
         .unwrap();
         journals.clear(scratch.path(), key).unwrap();
         assert_eq!(copies[&key].value, newest);
-        let kept = kept::read::<Copy<Lists>>(&copy_path(scratch.path(), &key, LIST_FILE)).unwrap();
+        let kept = Copy::<Lists>::load(&copy_path(scratch.path(), &key, LIST_FILE)).unwrap();
         assert_eq!(kept.value, newest);
         // Losing power during append leaves at most an unacknowledged torn
         // tail. The next accepted append truncates it, even after restart.
@@ -888,7 +891,7 @@ mod tests {
         let mut from_checkpoint = BTreeMap::from([(
             key,
             Arc::new(
-                kept::read::<Copy<Lists>>(&copy_path(scratch.path(), &key, LIST_FILE)).unwrap(),
+                Copy::<Lists>::load(&copy_path(scratch.path(), &key, LIST_FILE)).unwrap(),
             ),
         )]);
         Journals::default().replay(scratch.path(), &mut from_checkpoint);

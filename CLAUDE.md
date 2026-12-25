@@ -41,7 +41,7 @@ Before you start: `docs/architecture/how-kuvo-works.md` (the boxes, and where ne
 Before changing one of these, read its page in `docs/architecture/`:
 - **Stored files and messages:** `stored-formats.md` (every format's version rule; a test reads it). Routes: their definition in `box/crates/kuvo_protocol/schema`, and `protocol/PROTOCOL.md`.
 - **Box and relay:** `rust-box.md`, `message-delivery.md`, `one-client-process.md`, `small-computer.md`, `relay-traffic.md`
-- **Computers and updates:** `updates-unstoppable.md`, `membership-lifecycle.md`, `verified-removal-and-recovery.md`, `windows-app.md`, `linux-app.md`
+- **Computers and updates:** `updates-unstoppable.md`, `membership-lifecycle.md`, `verified-removal-and-recovery.md`, `windows-app.md`, `linux-app.md`, `mac-permissions.md`
 - **Agents and bots:** `agent-accounts.md`, `opencode-agent.md`, `usage-readings.md`, `bot-memory.md`, `bot-import.md`, `bots-by-agents.md`, `skills.md`, `session-prs.md`, `undo-snapshots.md`
 - **Security and Vault:** `security.md`, `vault-08.md`
 - **Services:** `integrations-relay.md`, `marketplace-sign-in.md`, `sandboxes-boat.md`, `account-plans.md`, `telemetry.md`; the account service: `account/README.md`

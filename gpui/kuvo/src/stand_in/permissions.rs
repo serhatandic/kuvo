@@ -28,13 +28,23 @@ pub struct Permissions {
     pub later: Vec<String>,
     /// Where its helper's bundle is.
     pub bundle: String,
+    /// Whether you may administer this Mac; macOS asks for an administrator's password otherwise.
+    pub administrator: bool,
+    /// What its helper was had ask macOS for, in order.
+    pub asked: Vec<String>,
+    /// One it's waited a while for.
+    pub missing: Option<String>,
+    /// macOS asks whether to quit its helper and open it again, for the ones allowed now.
+    pub reopens: bool,
+    /// A box from before it had its helper ask macOS: the helper is dragged into the list.
+    pub before_asking: bool,
     /// It can't say now (`503`).
     pub fails: bool,
 }
 
 impl Default for Permissions {
     fn default() -> Permissions {
-        Permissions { applies: false, known: false, screen_recording: false, accessibility: false, full_disk_access: false, later: Vec::new(), bundle: "/Users/sam/.kuvo-code/bin/Kuvo Helper.app".into(), fails: false }
+        Permissions { applies: false, known: false, screen_recording: false, accessibility: false, full_disk_access: false, later: Vec::new(), bundle: "/Users/sam/.kuvo-code/bin/Kuvo Helper.app".into(), administrator: true, asked: Vec::new(), missing: None, reopens: false, before_asking: false, fails: false }
     }
 }
 
@@ -50,7 +60,24 @@ impl Permissions {
         }
         let allowed = |allowed: bool| if self.known { json!(allowed) } else { Value::Null };
         let each = |id: &str, name: &str, line: &str, pane: &str, is: bool| {
-            json!({ "id": id, "name": name, "line": line, "allowed": allowed(is), "settings": settings_pane(pane), "byHand": true, "byHandLine": "Drag Kuvo Helper into the list in System Settings, then switch it on.", "unknownLine": "Kuvo Helper hasn’t said yet.", "asks": self.known && !is && !self.later.iter().any(|later| later == id) })
+            let mut waiting = String::from("Switch on Kuvo Helper in the list.");
+            if id != "accessibility" {
+                waiting.push_str(" If macOS offers Quit & Reopen, choose it.");
+            }
+            if !self.administrator {
+                waiting.push_str(" macOS asks for an administrator’s name and password.");
+            }
+            let mut row = json!({ "id": id, "name": name, "line": line, "allowed": allowed(is), "settings": settings_pane(pane), "byHand": true, "byHandLine": "Drag Kuvo Helper into the list in System Settings, then switch it on.", "waitingLine": waiting, "unknownLine": "Kuvo Helper hasn’t said yet.", "asks": self.known && !is && !self.later.iter().any(|later| later == id) });
+            if !is && self.missing.as_deref() == Some(id) {
+                row["missing"] = json!({ "line": "Not there?", "link": "Drag it in from the Finder." });
+            }
+            if self.before_asking {
+                row.as_object_mut().expect("a row").remove("waitingLine");
+            }
+            if is && self.reopens && id != "accessibility" {
+                row["reopens"] = json!(true);
+            }
+            row
         };
         json!({
             "applies": true, "name": "Kuvo Helper", "known": self.known,
@@ -71,6 +98,10 @@ impl Permissions {
         Some(match method {
             _ if self.fails => (503, json!({ "message": "Kuvo on this Mac isn’t answering." })),
             "GET" => (200, self.said()),
+            "POST" if body["ask"].is_string() && self.applies && !self.before_asking => {
+                self.asked.extend(body["ask"].as_str().map(str::to_owned));
+                (200, self.said())
+            }
             "POST" => match body["later"].as_str() {
                 Some(id @ ("screenRecording" | "accessibility" | "fullDiskAccess")) if self.applies => {
                     if !self.later.iter().any(|later| later == id) {
@@ -79,7 +110,7 @@ impl Permissions {
                     (200, self.said())
                 }
                 Some("screenRecording" | "accessibility" | "fullDiskAccess") => (409, json!({ "message": "Nothing on this computer needs macOS's permission." })),
-                _ => (400, json!({ "message": "Say which permission to ask about later." })),
+                _ => (400, json!({ "message": "Say which permission to ask for, or to ask about later." })),
             },
             _ => (405, json!({})),
         })

@@ -326,8 +326,9 @@ pub struct SettingsView {
     /// What a Copy button just put on the clipboard, and which click that was: its button says
     /// Copied for two seconds (as a message's Copy does).
     copied: Option<(String, u64)>,
-    /// What the box last refused, shown over the page until it's closed or the page changes.
-    problem: Option<String>,
+    /// What the box last refused, until something else is pressed or the page changes: beside the
+    /// row it was asked of, or over a page that doesn't show that row.
+    problem: Option<Problem>,
     confirm: Option<Confirm>,
     folder_picker: Option<FolderPicker>,
     /// New Folder… open in the folder chooser (drawn only while it's open).
@@ -484,6 +485,19 @@ const UPDATES: &str = "updates";
 
 /// The task that follows your accounts on all your computers.
 const FOLLOW_ACCOUNTS: &str = "follow-accounts";
+
+/// What was refused, and the drawn row it was asked of (none: of nothing the page has a row for).
+#[derive(Clone, Debug)]
+struct Problem {
+    words: String,
+    row: Option<String>,
+}
+
+impl From<String> for Problem {
+    fn from(words: String) -> Self {
+        Problem { words, row: None }
+    }
+}
 
 /// Why what was typed isn't saved.
 struct Unsaved {
@@ -1569,9 +1583,20 @@ impl SettingsView {
         })
     }
 
-    /// What the box last refused, as shown over the page.
+    /// What the box last refused, wherever it's shown.
     pub fn problem(&self) -> Option<&str> {
-        self.problem.as_deref()
+        self.problem.as_ref().map(|problem| problem.words.as_str())
+    }
+
+    /// The refusal no row on the page stands with.
+    fn problem_over_the_page(&self) -> Option<String> {
+        let beside = self.items.iter().any(|item| matches!(item, Item::Row { row, .. } if row.problem.is_some()));
+        self.problem.as_ref().filter(|_| !beside).map(|problem| problem.words.clone())
+    }
+
+    /// Says what was refused beside `row`, the row it was asked of.
+    fn refuse(&mut self, row: &str, words: String) {
+        self.problem = Some(Problem { words, row: Some(described::key(row)) });
     }
 
     /// What the Copy button that says Copied now put on the clipboard (for tests).
@@ -1755,6 +1780,9 @@ impl SettingsView {
         for item in &mut items {
             if let Item::Row { row, .. } = item && matches!(row.control, Control::Field { .. }) && let Some(unsaved) = self.unsaved.get(&row.key) {
                 row.notice = Some((unsaved.words.clone(), rows::Tone::Warning));
+            }
+            if let Item::Row { row, .. } = item && let Some(problem) = &self.problem && problem.row.as_ref() == Some(&row.key) && row.says_problems() {
+                row.problem = Some(problem.words.clone());
             }
         }
         // Only the items that changed are laid out again; the rest keep their places and the
@@ -2000,8 +2028,8 @@ impl SettingsView {
                 ), move |this, result, _| {
                     match result {
                         Ok(Changed::Done(_)) => {}
-                        Ok(Changed::Stale { message, .. }) => this.problem = Some(message),
-                        Err(error) => this.problem = Some(said(&error)),
+                        Ok(Changed::Stale { message, .. }) => this.problem = Some(message.into()),
+                        Err(error) => this.problem = Some(said(&error).into()),
                     }
                 }, cx);
             }
@@ -2879,6 +2907,13 @@ impl SettingsView {
         self.rebuild(cx);
     }
 
+    /// `row` drawn as once a change of it was refused (pictures).
+    #[cfg(feature = "stand-in")]
+    pub fn draw_refused(&mut self, row: &str, words: &str, cx: &mut Context<Self>) {
+        self.refuse(row, words.to_owned());
+        self.rebuild(cx);
+    }
+
     fn set_busy(&mut self, key: &str, words: &str) {
         self.busy.retain(|(busy, _)| busy != key);
         self.busy.push((key.to_owned(), words.to_owned()));
@@ -2904,8 +2939,8 @@ impl SettingsView {
                         *shown = None;
                     }
                 }
-                Ok(Changed::Stale { message, .. }) => self.problem = Some(message),
-                Err(error) => self.problem = Some(said(&error)),
+                Ok(Changed::Stale { message, .. }) => self.refuse(row, message),
+                Err(error) => self.refuse(row, said(&error)),
             }
             if self.tasks.contains_key("tab-read") {
                 self.refresh_after_write = true;
@@ -2929,7 +2964,7 @@ impl SettingsView {
             Ok(Changed::Stale { message, page }) => {
                 let key = described::key(row);
                 if !self.items.iter().any(|item| matches!(item, Item::Row { row, .. } if row.key == key && self.can_save(row, cx))) {
-                    self.problem = Some(message);
+                    self.refuse(row, message);
                 }
                 self.put_page(section.to_owned(), Reading::Ready(page), cx);
             }
@@ -2940,7 +2975,7 @@ impl SettingsView {
                     let why = if matches!(error, kuvo_box::Error::Refused(_)) { said(&error) } else { "Kuvo isn’t answering.".into() };
                     self.unsaved.insert(key, Unsaved { words: format!("Not saved. {why} Your words are still here."), meanwhile: false });
                 } else {
-                    self.problem = Some(said(&error));
+                    self.refuse(row, said(&error));
                 }
                 self.read_page(section, cx);
             }
@@ -2981,17 +3016,18 @@ impl SettingsView {
     /// A choice of a computer that's away, kept by the window's until that one takes it.
     fn change_away(&mut self, at: At, value: Value, cx: &mut Context<Self>) {
         let key = described::key(&at.row);
+        let row = at.row.clone();
         self.set_busy(&key, "Saving…");
         self.run_on(self.home.clone(), key.clone(), move |client| client.change_setting_at(&at.section, &at.row, &at.revision, value), move |this, done, cx| {
             this.done(&key);
             match done {
                 Ok(Changed::Done(page)) => this.aways = Reading::Ready(page),
                 Ok(Changed::Stale { message, page }) => {
-                    this.problem = Some(message);
+                    this.refuse(&row, message);
                     this.aways = Reading::Ready(page);
                 }
                 Err(error) => {
-                    this.problem = Some(said(&error));
+                    this.refuse(&row, said(&error));
                     this.read_aways(cx);
                 }
             }
@@ -3130,7 +3166,7 @@ impl SettingsView {
                         let done = match done {
                             Ok(kuvo_box::settings_pages::Sent::Changed(changed)) => Ok(changed),
                             Ok(kuvo_box::settings_pages::Sent::Refused { message, .. }) => {
-                                this.problem = Some(message);
+                                this.refuse(&at.row, message);
                                 this.done(&key);
                                 return;
                             }
@@ -3171,7 +3207,7 @@ impl SettingsView {
                         let done = match done {
                             Ok(kuvo_box::settings_pages::Sent::Changed(changed)) => Ok(changed),
                             Ok(kuvo_box::settings_pages::Sent::Refused { message, .. }) => {
-                                this.problem = Some(message);
+                                this.refuse(&at.row, message);
                                 return;
                             }
                             Err(error) => Err(error),
@@ -3189,7 +3225,7 @@ impl SettingsView {
             Act::Save { at, number } => {
                 let Some(text) = self.fields.get(&described::key(&at.row)).map(|(field, _, _)| field.read(cx).text().to_owned()) else { return };
                 let Some(value) = at.field_value(&text, number) else {
-                    self.problem = Some(format!("{} takes a number.", at.title));
+                    self.refuse(&at.row, format!("{} takes a number.", at.title));
                     self.rebuild(cx);
                     return;
                 };
@@ -3259,7 +3295,7 @@ impl SettingsView {
                     this.done("row-share-usage");
                     match done {
                         Ok(analytics) => this.analytics = Reading::Ready(analytics),
-                        Err(error) => this.problem = Some(said(&error)),
+                        Err(error) => this.refuse("share-usage", said(&error)),
                     }
                 }, cx);
             }
@@ -3289,7 +3325,7 @@ impl SettingsView {
                             this.open_sign_in_titled(AccountSide::Agents, &account, &name, sheet_title, on, cx);
                             this.added_sign_in = Some(account);
                         },
-                        Err(error) => this.problem = Some(said(&error)),
+                        Err(error) => this.problem = Some(Problem { words: said(&error), row: Some(key) }),
                     }
                 }, cx);
             }
@@ -3429,7 +3465,7 @@ impl SettingsView {
                 let then = move |this: &mut SettingsView, answer: Answer, cx: &mut Context<SettingsView>| match answer {
                     Answer::Yes | Answer::NoCheck => this.show_vault_sheet(client, which, cx),
                     Answer::CantAsk => {
-                        this.problem = Some("Couldn’t check that it’s you, so the Vault wasn’t exported.".into());
+                        this.problem = Some("Couldn’t check that it’s you, so the Vault wasn’t exported.".to_owned().into());
                         cx.notify();
                     }
                     Answer::No => {}
@@ -3568,7 +3604,7 @@ impl SettingsView {
     }
 
     fn no_sheet(&mut self, cx: &mut Context<Self>) {
-        self.problem = Some("That computer isn’t answering.".into());
+        self.problem = Some("That computer isn’t answering.".to_owned().into());
         self.rebuild(cx);
     }
 
@@ -3586,7 +3622,7 @@ impl SettingsView {
                 Some(account) => client.remove_unfinished_agent_account(&account),
                 None => Ok(()),
             }, |this, done, cx| {
-                if let Err(error) = &done { this.problem = Some(said(error)); }
+                if let Err(error) = &done { this.problem = Some(said(error).into()); }
                 if this.side == Side::Yours {
                     return this.read_open(cx);
                 }

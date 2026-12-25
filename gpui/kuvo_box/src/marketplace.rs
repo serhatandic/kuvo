@@ -1153,11 +1153,11 @@ impl BoxClient {
             wipe_pasted_key(key);
         }
         let response = result?;
-        if response.status == 409 && let Ok(answer) = serde_json::from_slice::<IntegrationAdded>(&response.body)
+        if response.status == 409 && let Ok(answer) = crate::client::read::<IntegrationAdded>(&request, &response)
             && (answer.needs_key || answer.saved_key.is_some()) {
             return Ok(answer);
         }
-        crate::client::decode(&response)
+        crate::client::decode(&request, &response)
     }
 
     /// An app's logo (PNG).

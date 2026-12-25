@@ -627,7 +627,7 @@ pub(crate) struct View {
     ownership: kuvo_peers::ownership::SetupState,
     local_wipe: bool,
     pending_wipes: Vec<kuvo_protocol::routes::types::GetKuvoComputersStatus200WipePendingItem>,
-    manage: kuvo_peers::manage::ManageFacts,
+    pub(crate) manage: kuvo_peers::manage::ManageFacts,
     insight_origins: std::collections::BTreeMap<String, String>,
     analytics: analytics::Shared,
     queue_use_revision: Option<(String, u64)>,
@@ -700,6 +700,10 @@ pub(crate) enum Command {
     ReadEdit(edits::Target, Option<UsageSetup>),
     SubmitEdit(edits::Edit, edits::Submitter),
     EditReceipt(String),
+    /// Answered once the main computer has settled this edit.
+    AwaitEdit(String),
+    /// Takes back an edit the main computer hasn't settled.
+    WithdrawEdit(String),
     EditOutbox,
     Attached,
     Personalities(preferences::PersonalityChange),
@@ -794,6 +798,7 @@ struct Owner {
     pending_devices: HashMap<String, device_access::Pending>,
     pending_queue_labels: HashMap<String, work_queue::Pending>,
     pending_stars: HashMap<String, model_stars::Pending>,
+    waiting_edits: HashMap<String, oneshot::Sender<Result<Response, Error>>>,
     next_stars_offer: Instant,
     pending_whats_new: Option<whats_new::PendingSeen>,
     next_whats_new_offer: Option<Instant>,
@@ -1108,6 +1113,10 @@ impl Owner {
             self.ask_model_star(change, reply).await;
             return;
         }
+        if let Command::AwaitEdit(operation) = command {
+            self.await_edit(operation, reply);
+            return;
+        }
         if let Command::Analytics { set, noted, local } = command {
             self.analytics(set, noted, local, reply).await;
             return;
@@ -1281,6 +1290,8 @@ impl Owner {
                     }),
                 }
             }
+            Command::WithdrawEdit(operation) => Ok(edits::withdraw(&self.files, &operation)?
+                .map_or_else(|| Response::ok(json!({"withdrawn": true})), |settled| settled.answer())),
             Command::EditOutbox => {
                 let setup = &self.link.setup()?.position;
                 let entries: Vec<_> = edits::rows(&self.files)?.into_iter()
@@ -1449,6 +1460,7 @@ impl Owner {
             | Command::QueueLabelsSave(_)
             | Command::ModelStar(_)
             | Command::ComputerViaMain(..)
+            | Command::AwaitEdit(_)
             | Command::Analytics { .. }
             | Command::Instructions { .. }
             | Command::Subagents { .. }

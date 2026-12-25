@@ -48,6 +48,7 @@ test("a machine with no helper says that no macOS permissions apply", async t =>
   const { home, ask } = await fixture(t, false);
   write(path.join(home, "run/permissions.json"), JSON.stringify({ v: 1, pid: process.pid, observedAt: Date.now(), started: Math.floor(Date.now() / 1000 - process.uptime()), screenRecording: true, accessibility: true }));
   assert.deepEqual(await ask(), facts);
+  assert.deepEqual(await ask("POST", { ask: "accessibility" }, 409), { message: "Nothing on this computer needs macOS's permission." });
   assert.deepEqual(await ask("POST", { later: "accessibility" }, 409), { message: "Nothing on this computer needs macOS's permission." });
 });
 
@@ -79,7 +80,8 @@ test("a Mac keeps Not Now until the helper says macOS allowed that permission", 
   assert.equal((await ask()).list[1].asks, true);
   note({ started: started - 3600 });
   assert.deepEqual(await ask(), unknown);
-  assert.deepEqual(await ask("POST", { later: "unrecognized" }, 400), { message: "Say which permission to ask about later." });
+  assert.deepEqual(await ask("POST", { ask: "unrecognized" }, 400), { message: "Say which permission to ask for, or to ask about later." });
+  assert.deepEqual(await ask("POST", { later: "unrecognized" }, 400), { message: "Say which permission to ask for, or to ask about later." });
 });
 
 test("a Mac's next permission read asks the helper to look again", { skip: process.platform !== "darwin" }, async t => {
@@ -87,6 +89,7 @@ test("a Mac's next permission read asks the helper to look again", { skip: proce
   const password = "fixture".repeat(8);
   const started = Math.floor(Date.now() / 1000 - process.uptime());
   let allowed = false, knows = true;
+  const asked = [];
   const note = () => write(path.join(home, "run/permissions.json"), JSON.stringify({ v: 1, pid: process.pid, observedAt: Date.now(), started, screenRecording: allowed, accessibility: false }));
   const host = http.createServer(async (req, res) => {
     const body = [];
@@ -99,6 +102,7 @@ test("a Mac's next permission read asks the helper to look again", { skip: proce
     }
     if (req.headers.authorization !== `Bearer ${password}`) return answer(401, {});
     if (req.url === "/permissions" && knows) { note(); return answer(200, {}); }
+    if (req.url === "/permissions/ask" && knows) { asked.push(JSON.parse(Buffer.concat(body)).permission); return answer(200, {}); }
     answer(404, {});
   });
   await new Promise(resolve => host.listen(0, "127.0.0.1", resolve));
@@ -108,8 +112,16 @@ test("a Mac's next permission read asks the helper to look again", { skip: proce
   assert.equal((await ask()).screenRecording, false);
   allowed = true;
   assert.equal((await ask()).screenRecording, true);
+  // macOS lists only a program that asked, so the helper asks before a client opens the list.
+  assert.deepEqual(asked, [], "nothing is asked by a read");
+  const answer = await ask("POST", { ask: "accessibility" });
+  assert.deepEqual(asked, ["accessibility"]);
+  assert.deepEqual(answer.list.map(({ id, allowed, asks }) => ({ id, allowed, asks })), (await ask()).list.map(({ id, allowed, asks }) => ({ id, allowed, asks })), "asking puts nothing off");
+  assert.ok(answer.list.every(each => each.waitingLine.startsWith("Switch on Kuvo Helper in the list.") && each.byHand && each.byHandLine.startsWith("Drag Kuvo Helper")));
+  assert.deepEqual(answer.list.map(each => /Quit & Reopen/.test(each.waitingLine)), [true, false, true]);
+  // A helper from before it could still leaves the list to be opened.
   knows = false; allowed = false;
-  assert.equal((await ask()).screenRecording, true);
+  assert.equal((await ask("POST", { ask: "screenRecording" })).screenRecording, true);
 });
 
 test("a machine's permission note must come from the helper that keeps it", { skip: process.platform !== "darwin" }, async t => {

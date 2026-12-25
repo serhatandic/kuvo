@@ -1,8 +1,7 @@
 //! Bind the tool to a live step and conversation before contacting the group chat
 //! host. The host owns membership and serializes grants, actions and retries.
-use super::{Caller, Said, Work, refused, said};
+use super::{Said, Work, refused, said};
 use crate::group_chats::*;
-use kuvo_engine::group_turn::Delegation;
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
@@ -94,66 +93,6 @@ impl Work {
             .ok_or_else(|| GroupChatError::Unavailable("This computer's identity isn't ready.".into()))
     }
 
-    /// What lets `caller` start or write `words`: only a group chat's discussion and its split need
-    /// a source. A task reference is a selector, never evidence by itself. Check again
-    /// for each action, before choosing local delivery or peer transport.
-    pub(super) async fn action_source(
-        &self,
-        caller: &Caller,
-        words: &str,
-        target: Option<&str>,
-        item: Option<&Value>,
-        proposal: bool,
-    ) -> Reply<Option<WorkSource>> {
-        let denied = || {
-            GroupChatError::Refused("Use the exact task from the user, your job or an assigned Work Queue item. A group chat discussion can't authorize other work.".into())
-        };
-        match self
-            .list
-            .engine()
-            .check_work(&caller.session, words, target, proposal)
-            .await
-        {
-            Delegation::Ordinary => return Ok(None),
-            Delegation::Verified(source) => return Ok(Some(source)),
-            Delegation::Refused => return Err(denied()),
-            Delegation::NeedsSource => {}
-        }
-        let bot = caller
-            .bot
-            .as_ref()
-            .filter(|b| !b.moving())
-            .ok_or_else(denied)?;
-        if words.trim().is_empty() {
-            return Err(denied());
-        }
-        if let Some(link) = self.links.get() {
-            let reference = match item {
-                None | Some(Value::Null) => None,
-                Some(Value::String(value)) => Some(value.clone()),
-                Some(Value::Number(value)) => Some(value.to_string()),
-                _ => return Err(denied()),
-            };
-            if let Some(id) = link
-                .assigned_task(
-                    &caller.session,
-                    &bot.id,
-                    reference.as_deref(),
-                    words,
-                    target,
-                )
-                .await
-            {
-                return Ok(Some(WorkSource::Task(id)));
-            }
-        }
-        let job = crate::bots::job::job_of(bot, false);
-        if job_scope(&job) == words.trim() {
-            return Ok(Some(WorkSource::Job(bot.id.clone())));
-        }
-        Err(denied())
-    }
-
     /// Whether the person themselves has since changed the job, or the Work Queue item, that gave
     /// `leader` the go-ahead for `words`. What can't be read or found says nothing.
     pub(crate) async fn group_chat_taken_back(&self, leader: &str, source: &WorkSource, words: &str) -> bool {
@@ -174,7 +113,7 @@ impl Work {
     /// What the person asked `leader` for in the turn it's in: what they typed to it, the task they
     /// gave it, or its job when a wake-up began the turn. All of it from Kuvo's own records.
     pub(crate) async fn group_chat_wishes(&self, leader: &str, conversation: &str, item: Option<u64>) -> Vec<Wish> {
-        let wish = |from, words: String| Wish { from, words, bot: Some(leader.to_owned()), used: false };
+        let wish = |from, words: String| Wish { from, words, bot: Some(leader.to_owned()), used: false, refused: false };
         let Some(prompts) = self.list.engine().turn_prompts(conversation).await else { return vec![] };
         let mut wishes: Vec<_> = prompts.iter().rev()
             .filter_map(|row| Some(wish(WishFrom::Message(row["id"].as_str()?.to_owned()), kuvo_engine::group_turn::typed(row)?)))
@@ -199,7 +138,15 @@ impl Work {
     pub(crate) async fn group_chat_wish_gone(&self, leader: &str, wish: &Wish) -> bool {
         match &wish.from {
             WishFrom::Message(_) | WishFrom::Chat(_) => false,
-            WishFrom::Job => self.group_chat_taken_back(leader, &WorkSource::Job(leader.to_owned()), &wish.words).await,
+            WishFrom::Job => {
+                let bot = wish.bot.as_deref().unwrap_or(leader);
+                self.group_chat_taken_back(bot, &WorkSource::Job(bot.to_owned()), &wish.words).await
+            }
+            // (The leader took the part from it, whoever it's for.)
+            WishFrom::Item(id) if wish.bot.is_none() => match self.links.get() {
+                Some(link) => link.closed_by_person(id, &wish.words).await,
+                None => false,
+            },
             WishFrom::Item(id) => {
                 let source = WorkSource::Task(id.clone());
                 let (title, body) = wish.words.split_once("\n\n").unwrap_or((&wish.words, ""));
@@ -223,42 +170,42 @@ impl Work {
         service.decline(part, reason.trim().to_owned()).await
     }
 
-    /// Recheck a proposed assignment on the leader's computer. A discussion
-    /// session has no starter and cannot count as the leader's prior work.
-    pub async fn group_chat_work_source(
-        &self,
-        leader: &str,
-        assignment: &Assignment,
-    ) -> Option<WorkSource> {
-        let bot = crate::bots::here::BotHere::read(&self.bots, leader)?;
-        if bot.moving() {
-            return None;
+    /// What the leader says `part` comes from, as Kuvo itself has it: the member's own job, or the
+    /// leader's where the member is a session, or the open Work Queue item. Refused where there's
+    /// none such.
+    pub(crate) async fn group_chat_part_from(&self, leader: &str, part: &Assignment, from: &PartFrom) -> Reply<Wish> {
+        match from {
+            PartFrom::Item(number) => {
+                let link = self.links.get().ok_or(GroupChatError::Unsupported)?;
+                let Some((id, words)) = link.open_words(*number).await? else {
+                    return Err(GroupChatError::Refused(format!(
+                        "#{number} isn’t open in the Work Queue, so no work can come from it. Say what this part comes from, or leave go out and Kuvo asks the person."
+                    )));
+                };
+                Ok(Wish { from: WishFrom::Item(id), words, bot: None, used: false, refused: false })
+            }
+            PartFrom::Job => {
+                let bot = match &part.member {
+                    MemberId::Bot(bot) => bot,
+                    MemberId::Session(_) => leader,
+                };
+                let words = match crate::group_chats::bot_elsewhere(&self.peers, bot)? {
+                    // (Its computer tells the others the job in a few words.)
+                    Some(there) => there.about.unwrap_or_default(),
+                    None => {
+                        let here = crate::bots::here::BotHere::read(&self.bots, bot).ok_or(GroupChatError::Missing)?;
+                        job_scope(&crate::bots::job::job_checked(&here)?).to_owned()
+                    }
+                };
+                if words.trim().is_empty() {
+                    return Err(GroupChatError::Refused(
+                        "That member has no job this part could come from. Say what it comes from, or leave go out and Kuvo asks the person.".into(),
+                    ));
+                }
+                Ok(Wish { from: WishFrom::Job, words, bot: Some(bot.to_owned()), used: false, refused: false })
+            }
+            PartFrom::Request => Err(GroupChatError::Conflict),
         }
-        let engine = self.list.engine();
-        let data = engine.letter_lookup(&bot.session).await.ok()??;
-        let caller = self.caller_of(bot.session, data, true);
-        let target = match &assignment.member {
-            MemberId::Session(id) => {
-                let child = engine.letter_lookup(id).await.ok()??;
-                if kuvo_engine::started_by(&child) != Some(&caller.session) {
-                    return None;
-                }
-                Some(id.as_str())
-            }
-            MemberId::Bot(id) => {
-                let recipient = crate::bots::here::BotHere::read(&self.bots, id)?;
-                if recipient.moving()
-                    || !kuvo_engine::work_source(&self.bots, id, &recipient.session, leader)
-                {
-                    return None;
-                }
-                None
-            }
-        };
-        self.action_source(&caller, &assignment.task, target, None, true)
-            .await
-            .ok()
-            .flatten()
     }
 
     pub(super) async fn group_chat_tool(
@@ -279,7 +226,7 @@ impl Work {
                 ToolOutcome::Refused { reason, .. } => refused(reason),
                 _ => said(json!(receipt).to_string()),
             },
-            Err(error) => refused(error.to_string()),
+            Err(error) => refused(crate::group_chats::unposted::error(name, &error)),
         }
     }
 
@@ -327,29 +274,7 @@ impl Work {
                 MemberSpec::Fresh(_) => true,
             });
         }
-        let conversation = call.conversation.clone();
-        let prompt = call.prompt.clone();
-        let receipt = service.tool(call).await?;
-        let posted = match &receipt.outcome {
-            ToolOutcome::Said { sequence } => Some(json!({"groupChat":receipt.group_chat,"sequence":sequence})),
-            ToolOutcome::Finished { result } => Some(json!({"groupChat":receipt.group_chat,"result":result.id})),
-            _ => None,
-        };
-        if let Some(post) = posted
-            && let Some(source) = self.list.engine().agent_source()
-        {
-            let rows = self.list.engine().turn_prompts(&conversation).await.unwrap_or_default();
-            let mut posts = rows
-                .iter()
-                .find(|row| row["id"] == prompt)
-                .and_then(|row| row["metadata"]["kuvo"]["groupChatPosted"].as_array().cloned())
-                .unwrap_or_default();
-            if !posts.contains(&post) {
-                posts.push(post);
-                let _ = source.mark_row(&conversation, &prompt, "groupChatPosted", posts.into()).await;
-            }
-        }
-        Ok(receipt)
+        service.tool(call).await
     }
 
     pub(crate) async fn bind_group_chat_call(
@@ -358,8 +283,7 @@ impl Work {
         args: &Map<String, Value>,
         session: Option<&str>,
     ) -> Reply<ToolCall> {
-        let denied =
-            || GroupChatError::Refused("This call needs the conversation's current turn.".into());
+        let denied = || GroupChatError::NoTurn;
         let session = session.ok_or_else(denied)?;
         let engine = self.list.engine();
         let input = Value::Object(args.clone());
@@ -403,7 +327,6 @@ impl Work {
         if let GroupChatTool::GroupChatOpen(open) = &mut tool {
             open.asked &= prompts.iter().any(kuvo_store::message_origin::persons_word);
         }
-        let mut work_source = None;
         let grant = match &tool {
             GroupChatTool::GroupChatOpen(open) => {
                 let MemberId::Bot(_) = &member else {
@@ -464,18 +387,6 @@ impl Work {
                 {
                     return Err(denied());
                 }
-                if let (GroupChatTool::GroupChatFinish(finish), MemberId::Bot(leader)) = (&tool, &member)
-                    && finish.go
-                {
-                    for assignment in &finish.assignments {
-                        let source = self.group_chat_work_source(leader, assignment).await;
-                        if source.is_none() || work_source.is_some() && work_source != source {
-                            work_source = None;
-                            break;
-                        }
-                        work_source = source;
-                    }
-                }
                 Some(key)
             }
         };
@@ -488,7 +399,7 @@ impl Work {
             member,
             prompt,
             grant,
-            work_source,
+            work_source: None,
             tool,
         })
     }

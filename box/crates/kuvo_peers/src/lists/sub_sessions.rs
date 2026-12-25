@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Facts, Kind, at_work, newest};
+use super::{Facts, Kind, at_work, newest, of_group_chat};
 
 pub const FEATURE: &str = "sessions.sub-sessions";
 
@@ -35,7 +35,7 @@ fn beside<'a>(id: &str, sessions: &'a BTreeMap<String, Facts>) -> Option<&'a str
         (Kind::Project, Kind::Project) => facts.project.is_some() && facts.project == its.project,
         _ => false,
     };
-    let listed = |facts: &Facts| facts.archived != Some(true) && facts.away != Some(true);
+    let listed = |facts: &Facts| facts.archived != Some(true) && facts.away != Some(true) && !of_group_chat(facts);
     (together && facts.pinned != Some(true) && listed(facts) && listed(its)).then_some(over.as_str())
 }
 

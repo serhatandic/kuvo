@@ -118,6 +118,11 @@ impl Candidate {
         crate::stone::admit(home, &self.signed, keys)
     }
 
+    /// What this computer runs before it can take this release, where it can't yet.
+    pub(crate) fn behind(&self, home: &Home, keys: &[String]) -> Option<crate::stone::Behind> {
+        crate::stone::required_first(home, &self.signed, keys)
+    }
+
     /// Whether a computer runs this release, judged by the build it runs and not its version's
     /// name: on a later version it does; on this one only from this release's pack for it (the
     /// compatibility step a TypeScript box takes first carries the same version).

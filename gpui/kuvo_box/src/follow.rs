@@ -16,13 +16,14 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::client::BoxClient;
+use crate::client::{BoxClient, read_value};
 use crate::error::{Error, Refusal};
 use crate::gate::Gate;
 use crate::line::{Said, Watch};
 use crate::messages::{self, Applied, Conversation, Message, Page, ReadParts, Where};
 use crate::parts::Parts;
 use crate::sessions::{self, Line, Listing};
+use crate::transport::Request;
 
 /// How long a follow waits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -471,13 +472,13 @@ fn follow_sessions(client: BoxClient, timing: Timing, latest: &Latest<ListUpdate
     let unconfirmed = client.gate() == Gate::Unknown;
     let box_ = client.clone();
     let theirs = latest.clone();
+    let asked = Request::get(route.clone());
     let watch = client.line().watch_negotiated(route, unconfirmed, move || {
         box_.connect().ok().map(|info| route_for(info.has(sessions::MERGED_SESSIONS), info.has(sessions::BY_BOTS)))
     }, move |said| {
         let mut now = listing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         match said {
-            Said::Data(value) => match serde_json::from_value::<Line>(value)
-                .map_err(|error| Error::BadAnswer(format!("A line of the session list couldn't be read: {error}")))
+            Said::Data(value) => match read_value::<Line>(&asked, &value)
                 .and_then(|line| line.check_start(client.advertised(sessions::LIST_START)))
             {
                 Ok(line) => {
@@ -1012,7 +1013,7 @@ fn follow_conversation(client: BoxClient, session: String, computer: Option<&str
                         }
                         continue;
                     }
-                    None => Err(Error::BadAnswer("The box didn't say where the conversation runs.".into())),
+                    None => Err(Error::Unreadable),
                 },
                 Err(error) if error.status() == Some(404) => {
                     if let Some(refusal) = confirmed_missing(&client, &session, computer) {
@@ -1200,16 +1201,17 @@ pub(crate) fn follow_lines_filter_map<T: serde::de::DeserializeOwned + Send + 's
 fn follow_lines_with<T: serde::de::DeserializeOwned + Send + 'static>(client: &BoxClient, events: String, take: impl FnMut(T) -> Option<T> + Send + 'static, says_unready: bool) -> Follow<Followed<T>> {
     let line = client.line();
     let take = Mutex::new(take);
+    let asked = Request::get(events.clone());
     on_line(move |latest: Latest<Followed<T>>| {
         line.watch(events, move |said| match said {
-            Said::Data(value) => match serde_json::from_value::<T>(value) {
+            Said::Data(value) => match read_value::<T>(&asked, &value) {
                 Ok(now) => {
                     let taken = (take.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))(now);
                     if let Some(now) = taken {
                         latest.put(Followed::Now(now));
                     }
                 }
-                Err(error) => latest.put(Followed::Failed(Error::BadAnswer(format!("What the box said couldn't be read: {error}")))),
+                Err(error) => latest.put(Followed::Failed(error)),
             },
             // (Not ready yet, a box starting again: it tries again by itself, and what was said
             // last stays. Only what it turns down is said.)

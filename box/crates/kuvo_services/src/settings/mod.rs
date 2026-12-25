@@ -53,7 +53,7 @@ use kuvo_protocol::settings_pages::marks::{Marked, asks, does, elsewhere, never}
 
 /// The resident serves the pages, the vault's forms. Your Servers'
 /// sign-ins are its flows (`settings.flows`, advertised with the box's routes).
-pub const FEATURES: &[&str] = &["settings", "settings.tabs", "settings.room", "settings.away", "settings.app", "settings.vault", "claude-code", "remove-kuvo"];
+pub const FEATURES: &[&str] = &["settings", "settings.tabs", "settings.room", "settings.away", "settings.app", "settings.vault", "claude-code", "remove-kuvo", "remove-kuvo.page"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -324,8 +324,8 @@ struct Context {
     refresh: bool,
     vault_action: Option<vault::Needs>,
     whole_tab: bool,
-    /// Asked by an agent's tool (`by_agents.rs`): a search leaves the Vault out, and this setup's
-    /// usage settings are sent to its main computer from any of its computers.
+    /// Asked by an agent's tool (`by_agents.rs`): a search leaves the Vault out, and a change to
+    /// usage settings the main computer doesn't answer for is still made once it has it.
     for_agent: bool,
     /// The request a person said yes to a card with: the change is made as theirs (`asker`).
     person: Option<DispatchRequest>,

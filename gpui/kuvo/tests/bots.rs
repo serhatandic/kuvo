@@ -1,7 +1,7 @@
 //! The Bots area as someone uses it, against the stand-in box (nothing real is reached): a bot's
 //! page (who it is, what it's doing, its sessions), its conversation, changing it through the
 //! box's routes with the box's answer drawn after (the bot as it is now, an edit held for another
-//! computer, or why not in the box's words), New Bot as the box offers it, and Delete asked first.
+//! computer, or why not in the box's words), and Delete asked first. (New Bot: `new_bot.rs`.)
 //! Clicks and keys go through the window as AppKit hands them on.
 
 use gpui::{Bounds, Entity, Focusable, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
@@ -400,6 +400,36 @@ fn renaming_goes_to_the_box_and_its_answer_is_what_shows(cx: &mut TestAppContext
     assert_eq!(page.read_with(cx, |page, _| page.bot().unwrap().now.asking), 1);
 }
 
+/// Written in, a bot's name and its few words are the text they were, where they were, with the
+/// caret: nothing is filled behind them (#6785).
+#[gpui::test]
+fn nothing_is_filled_behind_a_name_while_its_written_in(cx: &mut TestAppContext) {
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
+        cx.update(|_, cx| Theme::init(appearance, cx));
+        cx.update(|window, _| window.activate_window());
+        let page = bot(&workspace, cx, "bot_mira");
+        click(cx, "bot-tab-settings");
+        let (name, line) = page.read_with(cx, |page, _| (page.name_field().clone(), page.job_fields().0.clone()));
+        for (selector, field) in [("bot-name-field", name), ("bot-job-line", line)] {
+            let at = bounds(cx, selector).unwrap();
+            click(cx, selector);
+            assert!(cx.update(|window, cx| field.focus_handle(cx).is_focused(window)));
+            assert_eq!(bounds(cx, selector), Some(at));
+            // (The caret is all that's painted there: anything wide is a fill.)
+            let fills = cx.update(|window, _| {
+                let scale = window.scale_factor();
+                let within = at.scale(scale);
+                window.painted_quads().iter()
+                    .filter(|quad| within.contains(&quad.bounds.center()) && quad.bounds.size.height <= within.size.height * 1.5 && quad.bounds.size.width > px(8.).scale(scale))
+                    .filter(|quad| quad.background.as_solid().is_some_and(|color| color.a > 0.))
+                    .map(|quad| quad.bounds).collect::<Vec<_>>()
+            });
+            assert!(fills.is_empty(), "{selector}: {fills:?}");
+        }
+    }
+}
+
 #[gpui::test]
 fn escape_and_cancel_close_editors_and_send_nothing(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -773,347 +803,6 @@ fn an_edit_for_a_bot_on_another_computer_is_held_and_says_waiting(cx: &mut TestA
     assert!(shown(cx, "bot-refused-0") && !shown(cx, "bot-held"));
 }
 
-#[gpui::test]
-fn new_bot_is_made_as_the_box_offers_it_and_opens_its_conversation(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    cx.dispatch_action(kuvo::area::ShowBots);
-    assert!(stand_in.seen_at("GET", "kuvo/bots/templates").is_empty(), "asked only as New Bot opens");
-    let reads = stand_in.seen_at("GET", "kuvo/bots").len();
-    click(cx, "new-menu");
-    click(cx, "menu-item-New Bot");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("New Bot"));
-    assert!(shown(cx, "new-bot-page"));
-    let look = page(&workspace, cx).read_with(cx, |page, _| page.form_look()).expect("a look shown");
-
-    // Without a name the box says so; nothing is made, and what was picked stays.
-    click(cx, "new-create");
-    assert!(shown(cx, "new-error"));
-    assert_eq!(stand_in.seen_at("GET", "kuvo/bots").len(), reads, "no bot was made: the list isn't read again");
-
-    click(cx, "new-name-field");
-    cx.simulate_input("Postie");
-    click(cx, "new-create");
-    let sent = bodies(&stand_in, "POST", "kuvo/bots");
-    assert_eq!(sent.len(), 2);
-    // Only what was picked is sent: the rest is the box's to give.
-    let mut made = sent[1].clone();
-    let request = made.as_object_mut().and_then(|made| made.remove("request")).and_then(|request| request.as_str().map(str::to_owned)).expect("a request id");
-    assert_eq!(made, json!({ "name": "Postie", "look": look_json(&look) }));
-    assert_eq!(sent[0]["request"], json!(request), "a retry carries the same request, so the bot is made once");
-
-    // On to its conversation, in Bots.
-    let bot = workspace.read_with(cx, |workspace, _| workspace.bot_chat().map(|(bot, _)| bot.to_owned()).expect("its conversation"));
-    assert!(shown(cx, &format!("bot-{bot}")), "listed in the sidebar");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("Postie"));
-}
-
-#[gpui::test]
-fn a_blank_bot_sends_what_was_chosen_and_cancel_makes_none(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    cx.dispatch_action(kuvo::area::ShowBots);
-    click(cx, "new-menu");
-    click(cx, "menu-item-New Bot");
-    click(cx, "new-cancel");
-    assert!(shown(cx, "bots-empty") && stand_in.seen_at("POST", "kuvo/bots").is_empty());
-
-    click(cx, "new-menu");
-    click(cx, "menu-item-New Bot");
-    cx.simulate_input("Scribe");
-    // The face is picked where it shows: a colour and a shape under it.
-    click(cx, "new-color-pink");
-    click(cx, "new-shape-gem");
-    let look = page(&workspace, cx).read_with(cx, |page, _| page.form_look()).expect("a look shown");
-    assert_eq!((look.color.as_str(), look.shape.as_str()), ("pink", "gem"));
-    click(cx, "new-personality-menu");
-    click(cx, "menu-item-Mentor");
-    click(cx, "new-model-menu");
-    click(cx, "model-rail-openai");
-    click(cx, "model-row-openai/gpt-6");
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    click(cx, "new-create");
-    let mut made = bodies(&stand_in, "POST", "kuvo/bots").pop().expect("made");
-    made.as_object_mut().map(|made| made.remove("request"));
-    assert_eq!(made, json!({ "name": "Scribe", "look": look_json(&look), "personality": "preset.mentor", "model": { "providerID": "openai", "id": "gpt-6" } }));
-    // No template: nothing waits in its composer (the bot writes first).
-    let composer = workspace.read_with(cx, |workspace, cx| workspace.bot_chat().expect("its conversation").1.read(cx).composer().clone());
-    assert_eq!(composer.read_with(cx, |composer, cx| composer.field().read(cx).text().to_owned()), "");
-}
-
-/// A look as a box takes it.
-fn look_json(look: &kuvo_box::areas::Look) -> Value {
-    json!({ "color": look.color, "shape": look.shape, "face": look.face })
-}
-
-/// What was last sent to make a bot, without its request id.
-fn made(stand_in: &StandIn) -> Value {
-    let mut made = bodies(stand_in, "POST", "kuvo/bots").pop().expect("made");
-    made.as_object_mut().map(|made| made.remove("request"));
-    made
-}
-
-/// The text in the composer of the bot conversation shown.
-fn composer_text(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
-    let composer = workspace.read_with(cx, |workspace, cx| workspace.bot_chat().expect("its conversation").1.read(cx).composer().clone());
-    composer.read_with(cx, |composer, cx| composer.field().read(cx).text().to_owned())
-}
-
-#[gpui::test]
-fn each_picker_shows_its_default_and_only_whats_changed_is_sent(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.catalog_bots((1..=7).map(|i| {
-        let mut bot = StandIn::catalog_bot();
-        bot["id"] = json!(format!("garden-{i}"));
-        bot["title"] = json!(format!("Garden {i}"));
-        bot
-    }).collect());
-    let (workspace, cx) = open(cx, stand_in.clone());
-    cx.dispatch_action(kuvo::area::ShowBots);
-    click(cx, "new-menu");
-    click(cx, "menu-item-New Bot");
-    // Face first, then the fields, one row of pickers, Create Bot, then the suggestions.
-    let order = ["new-face", "new-name-field", "new-job-field", "new-pickers", "new-create", "new-suggestions"].map(|selector| bounds(cx, selector).unwrap_or_else(|| panic!("{selector}")));
-    assert!(order.windows(2).all(|pair| pair[0].bottom() <= pair[1].top()), "{order:?}");
-    // The model the box starts a bot on, the default tone and this computer. A bot always gets a
-    // folder of its own: there's no folder to pick.
-    for default in ["new-model-value-Claude Opus 5.5", "new-personality-value-Default tone", "new-runs-on-value-This Mac"] {
-        assert!(shown(cx, default), "{default}");
-    }
-    assert!(!shown(cx, "new-project-menu"), "no folder picker");
-    let row: Vec<_> = ["new-model-menu", "new-personality-menu", "new-runs-on-menu"].iter().map(|selector| bounds(cx, selector).unwrap()).collect();
-    // (One row where there's room, as the shots show; each in its order, none over another.)
-    let pickers = bounds(cx, "new-pickers").unwrap();
-    assert!(row.windows(2).all(|pair| pair[0].right() <= pair[1].left() || pair[0].bottom() <= pair[1].top()), "{row:?}");
-    assert!(row.iter().all(|pill| pill.left() >= pickers.left() && pill.right() <= pickers.right()), "{row:?} in {pickers:?}");
-    // Six suggestions, the rest behind Show All.
-    assert!(shown(cx, "new-suggestion-garden-6") && !shown(cx, "new-suggestion-garden-7"));
-    click(cx, "new-show-all");
-    assert!(shown(cx, "new-suggestion-garden-7"));
-
-    click(cx, "new-name-field");
-    cx.simulate_input("Plain");
-    let look = page(&workspace, cx).read_with(cx, |page, _| page.form_look()).expect("a look shown");
-    click(cx, "new-create");
-    // The defaults are the box's to give: none is sent, and with no job it writes first.
-    assert_eq!(made(&stand_in), json!({ "name": "Plain", "look": look_json(&look) }));
-    assert_eq!(composer_text(&workspace, cx), "");
-}
-
-#[gpui::test]
-fn create_bot_keeps_the_job_on_refusal_then_starts_it_once(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    cx.dispatch_action(kuvo::area::ShowBots);
-    click(cx, "new-menu");
-    click(cx, "menu-item-New Bot");
-    let job = "Watch new bug reports.\n\nCheck whether each reproduces on main. Report the affected project, steps and expected result.\nSend a short morning summary with the files likely involved. Flag any reports that need more details.";
-    click(cx, "new-job-field");
-    cx.simulate_input(job);
-    click(cx, "new-create");
-    assert!(shown(cx, "new-error"));
-    assert_eq!(page(&workspace, cx).read_with(cx, |page, cx| page.new_fields().1.read(cx).text().to_owned()), job);
-
-    click(cx, "new-name-field");
-    cx.simulate_input("Bug Watch");
-    click(cx, "new-create");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("Bug Watch"));
-    assert_eq!(composer_text(&workspace, cx), "");
-    let listed = said(&stand_in);
-    let bot = listed["bots"].as_array().unwrap().iter().find(|bot| bot["name"] == "Bug Watch").unwrap();
-    assert_eq!(bot["jobDetails"], job);
-    let messages = stand_in.messages_of(bot["session"].as_str().unwrap());
-    assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0]["text"], job);
-    assert_eq!(bot["now"]["state"], "working");
-}
-
-#[gpui::test]
-fn a_suggestion_fills_the_fields_each_yours_to_change(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    cx.dispatch_action(kuvo::area::ShowBots);
-    click(cx, "new-menu");
-    click(cx, "menu-item-New Bot");
-    let bots = page(&workspace, cx);
-    let offered = BoxClient::new(stand_in.clone()).bot_templates().expect("templates");
-    let garden = offered.templates.iter().find(|template| template.id == "garden-log").expect("Garden Log").clone();
-    click(cx, "new-suggestion-garden-log");
-    let fields = bots.read_with(cx, |page, cx| {
-        let (name, job) = page.new_fields();
-        (name.read(cx).text().to_owned(), job.read(cx).text().to_owned(), page.form_look())
-    });
-    assert_eq!(fields, ("Garden Log".to_owned(), garden.instructions.clone(), garden.look.clone()));
-    assert!(shown(cx, "new-personality-value-Straight Shooter") && shown(cx, "new-from"), "its personality, and where it started from");
-
-    // Made as it was suggested: its job keeps the suggestion's short line.
-    click(cx, "new-create");
-    assert_eq!(made(&stand_in), json!({
-        "name": "Garden Log", "look": garden.look.as_ref().map(look_json), "template": "garden-log", "personality": "preset.straight",
-        "startJob": true, "job": { "line": garden.job, "details": garden.instructions },
-    }));
-    assert_eq!(composer_text(&workspace, cx), "");
-
-    // Changed: the name, face and job as typed (the job's line is the box's to take from it).
-    click(cx, "new-menu");
-    click(cx, "menu-item-New Bot");
-    click(cx, "new-suggestion-garden-log");
-    bots.update(cx, |page, cx| {
-        let (name, job) = page.new_fields();
-        name.update(cx, |field, cx| field.set_text("Morning", cx));
-        job.update(cx, |field, cx| field.set_text("Only my calendar, at 7.", cx));
-    });
-    click(cx, "new-color-lime");
-    click(cx, "new-create");
-    let made = made(&stand_in);
-    assert_eq!((&made["name"], &made["look"]["color"], &made["job"], &made["template"]), (&json!("Morning"), &json!("lime"), &json!({ "details": "Only my calendar, at 7." }), &json!("garden-log")));
-
-    // Clear goes back to a blank bot.
-    click(cx, "new-menu");
-    click(cx, "menu-item-New Bot");
-    click(cx, "new-suggestion-garden-log");
-    click(cx, "new-template-clear");
-    let fields = bots.read_with(cx, |page, cx| {
-        let (name, job) = page.new_fields();
-        (name.read(cx).text().to_owned(), job.read(cx).text().to_owned())
-    });
-    assert_eq!(fields, (String::new(), String::new()));
-    assert!(!shown(cx, "new-from") && shown(cx, "new-personality-value-Default tone"));
-}
-
-/// A suggestion made to work in a project asks for no folder either: the bot gets its own, and no
-/// project is sent (#5454).
-#[gpui::test]
-fn a_suggestion_made_for_a_project_asks_for_no_folder(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let mut bot = StandIn::catalog_bot();
-    bot["wantsProject"] = json!(true);
-    stand_in.catalog_bots(vec![bot]);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    cx.dispatch_action(kuvo::area::ShowBots);
-    click(cx, "new-menu");
-    click(cx, "menu-item-New Bot");
-    click(cx, "new-suggestion-garden-log");
-    assert!(!shown(cx, "new-project-menu") && shown(cx, "new-runs-on-menu"));
-    // Changed since: Clear keeps a colour picked after it, and lets the rest go.
-    click(cx, "new-color-pink");
-    click(cx, "new-template-clear");
-    assert!(shown(cx, "new-personality-value-Default tone"));
-    let look = page(&workspace, cx).read_with(cx, |page, _| page.form_look()).expect("a look");
-    assert_eq!(look.color, "pink");
-    click(cx, "new-suggestion-garden-log");
-    click(cx, "new-create");
-    assert!(bodies(&stand_in, "POST", "kuvo/bots").iter().all(|made| made.get("project").is_none()), "no project sent");
-}
-
-/// Cancel is Back: to where New Bot was opened from, a bot's conversation here, never an empty
-/// page (#5454).
-#[gpui::test]
-fn cancel_goes_back_to_where_new_bot_was_opened_from(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    cx.dispatch_action(kuvo::area::ShowBots);
-    click(cx, "bot-bot_mira");
-    assert!(shown(cx, "bot-chat-title"));
-    let before = title(&workspace, cx);
-    click(cx, "new-menu");
-    click(cx, "menu-item-New Bot");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("New Bot"));
-    click(cx, "new-cancel");
-    assert!(shown(cx, "bot-chat-title") && !shown(cx, "new-bot-page") && !shown(cx, "bots-empty"));
-    assert_eq!(title(&workspace, cx), before);
-    assert!(stand_in.seen_at("POST", "kuvo/bots").is_empty());
-    // And Forward comes back to New Bot, as after Back.
-    assert!(workspace.read_with(cx, |workspace, _| workspace.can_go_forward()));
-}
-
-/// New Bot's model picker: its first row is the model the box starts a bot on, read plainly with
-/// its provider's mark, no explanation crowding its name out (#5454).
-#[gpui::test]
-fn the_default_model_row_reads_plainly(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (_workspace, cx) = open(cx, stand_in.clone());
-    cx.dispatch_action(kuvo::area::ShowBots);
-    click(cx, "new-menu");
-    click(cx, "menu-item-New Bot");
-    click(cx, "new-model-menu");
-    assert!(shown(cx, "model-row-unset"));
-    assert!(shown(cx, "model-unset-says-Default · Claude Opus 5.5"), "the default, by its model's name");
-    assert!(shown(cx, "model-unset-mark"), "its provider's mark, as the other rows");
-    assert!(!shown(cx, "model-unset-line"), "no explanation in the row");
-    // Its name is whole: as wide as the row's room needs, not cut short.
-    let row = bounds(cx, "model-row-unset").unwrap();
-    let name = bounds(cx, "model-unset-says-Default · Claude Opus 5.5").unwrap();
-    assert!(name.right() < row.right() && name.size.width > px(120.), "{name:?} in {row:?}");
-}
-
-/// New Bot picks how hard its model thinks with the composer's picker, as Edit Bot does: the
-/// effort goes with its model and the bot is made at it. Default, and a model with no efforts,
-/// have none to pick; another model starts again at its own.
-#[gpui::test]
-fn new_bot_is_made_at_the_effort_picked_for_its_model(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    cx.dispatch_action(kuvo::area::ShowBots);
-    click(cx, "new-menu");
-    click(cx, "menu-item-New Bot");
-    click(cx, "new-name-field");
-    cx.simulate_input("Watchman");
-    // Default, the box's model: Reasoning shows, with nothing to pick until a model is.
-    click(cx, "new-model-menu");
-    assert!(shown(cx, "model-reasoning") && !shown(cx, "model-effort-default"));
-    // A model picked: its own efforts, Default first.
-    click(cx, "model-rail-openai");
-    click(cx, "model-row-openai/gpt-6");
-    assert!(shown(cx, "new-model-value-GPT-6"));
-    assert!(shown(cx, "model-picker"));
-    assert!(shown(cx, "model-effort-default") && shown(cx, "model-effort-xhigh") && !shown(cx, "model-effort-max"), "its model's own efforts");
-    click(cx, "model-effort-xhigh");
-    assert!(shown(cx, "new-model-value-GPT-6 · Extra"), "the effort shows beside it");
-    // The same model picked again keeps it.
-    click(cx, "new-model-menu");
-    click(cx, "model-row-openai/gpt-6");
-    assert!(shown(cx, "new-model-value-GPT-6 · Extra"));
-    // Another, with no efforts of its own, has none to pick and carries none over.
-    assert!(shown(cx, "model-picker"));
-    click(cx, "model-rail-google");
-    click(cx, "model-row-google/gemini-3-pro");
-    assert!(shown(cx, "new-model-value-Gemini 3 Pro"));
-    assert!(shown(cx, "model-picker"));
-    assert!(shown(cx, "model-reasoning") && !shown(cx, "model-effort-default"));
-    // Back to GPT-6: at its own until one's picked.
-    click(cx, "model-rail-openai");
-    click(cx, "model-row-openai/gpt-6");
-    assert!(shown(cx, "new-model-value-GPT-6"));
-    assert!(shown(cx, "model-picker"));
-    assert!(shown(cx, "model-effort-default"));
-    click(cx, "model-effort-high");
-    click(cx, "new-create");
-    assert_eq!(made(&stand_in)["model"], json!({ "providerID": "openai", "id": "gpt-6", "variant": "high" }));
-    // Made at it, as the box says.
-    let bot = workspace.read_with(cx, |workspace, _| workspace.bot_chat().map(|(bot, _)| bot.to_owned()).expect("its conversation"));
-    let listed = said(&stand_in)["bots"].as_array().unwrap().iter().find(|each| each["id"] == json!(bot)).cloned().expect("listed");
-    assert_eq!(listed["model"]["variant"], "high", "{listed}");
-
-    // Default picked again leaves the effort to the model: none is sent.
-    click(cx, "new-menu");
-    click(cx, "menu-item-New Bot");
-    click(cx, "new-name-field");
-    cx.simulate_input("Plain");
-    click(cx, "new-model-menu");
-    click(cx, "model-rail-openai");
-    click(cx, "model-row-openai/gpt-6");
-    assert!(shown(cx, "model-picker"));
-    click(cx, "model-effort-low");
-    click(cx, "new-model-menu");
-    click(cx, "model-effort-default");
-    assert!(shown(cx, "new-model-value-GPT-6"));
-    click(cx, "new-create");
-    assert_eq!(made(&stand_in)["model"], json!({ "providerID": "openai", "id": "gpt-6" }));
-}
-
 /// A bot isn't made at an effort its model doesn't have: the box says so in words.
 #[test]
 fn a_bot_isnt_made_at_an_effort_its_model_lacks() {
@@ -1128,60 +817,6 @@ fn a_bot_isnt_made_at_an_effort_its_model_lacks() {
     let made = client.make_bot(&new("Extra", Some("xhigh"), "gpt-6")).expect("one of its own");
     assert_eq!(made.bot.model.and_then(|model| model.variant).as_deref(), Some("xhigh"));
     assert!(said(&stand_in)["bots"].as_array().unwrap().iter().all(|bot| bot["name"] != "Max"), "nothing made");
-}
-
-#[gpui::test]
-fn clearing_a_suggestions_personality_sends_null(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    cx.dispatch_action(kuvo::area::ShowBots);
-    click(cx, "new-menu");
-    click(cx, "menu-item-New Bot");
-    click(cx, "new-suggestion-garden-log");
-    assert!(shown(cx, "new-personality-value-Straight Shooter"));
-    click(cx, "new-personality-menu");
-    click(cx, "menu-item-Default tone");
-    assert!(shown(cx, "new-personality-value-Default tone"));
-    click(cx, "new-create");
-    let made = made(&stand_in);
-    assert_eq!((&made["template"], &made["personality"]), (&json!("garden-log"), &Value::Null), "{made}");
-    // The box made it with the default tone, not the suggestion's.
-    let bot = workspace.read_with(cx, |workspace, _| workspace.bot_chat().map(|(bot, _)| bot.to_owned()).expect("its conversation"));
-    let listed = said(&stand_in)["bots"].as_array().unwrap().iter().find(|each| each["id"] == json!(bot)).cloned().expect("listed");
-    assert!(listed.get("personality").is_none(), "{listed}");
-}
-
-#[gpui::test]
-fn an_older_computer_gets_the_job_the_way_it_takes_it(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_lacks(&[kuvo_box::bots::MAKE_JOB]);
-    stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    cx.dispatch_action(kuvo::area::ShowBots);
-    click(cx, "new-menu");
-    click(cx, "menu-item-New Bot");
-    let offered = BoxClient::new(stand_in.clone()).bot_templates().expect("templates");
-    let garden = offered.templates.iter().find(|template| template.id == "garden-log").expect("Garden Log").clone();
-    click(cx, "new-suggestion-garden-log");
-    click(cx, "new-personality-menu");
-    click(cx, "menu-item-Default tone");
-    click(cx, "new-create");
-    // It would keep a template's job over the one typed, and its personality over none: the
-    // template stays out, and what it gave is sent as picked.
-    assert_eq!(made(&stand_in), json!({ "name": "Garden Log", "look": garden.look.as_ref().map(look_json), "job": { "line": garden.job, "details": garden.instructions } }));
-    let bot = workspace.read_with(cx, |workspace, _| workspace.bot_chat().map(|(bot, _)| bot.to_owned()).expect("its conversation"));
-    let listed = said(&stand_in)["bots"].as_array().unwrap().iter().find(|each| each["id"] == json!(bot)).cloned().expect("listed");
-    assert!(listed.get("personality").is_none(), "the default tone: {listed}");
-    assert_eq!(composer_text(&workspace, cx), garden.instructions, "its job waits in the composer");
-
-    // Untouched but for the tone kept: still without the template, with its personality named.
-    click(cx, "new-menu");
-    click(cx, "menu-item-New Bot");
-    click(cx, "new-suggestion-garden-log");
-    click(cx, "new-create");
-    let made = made(&stand_in);
-    assert_eq!((made.get("template"), &made["personality"]), (None, &json!("preset.straight")), "{made}");
 }
 
 #[gpui::test]
@@ -1533,13 +1168,6 @@ fn a_first_run_offers_a_new_bot_and_a_narrow_window_keeps_the_page(cx: &mut Test
     assert!(shown(cx, "bots-empty"));
     click(cx, "bots-empty-new");
     assert_eq!(title(&workspace, cx).as_deref(), Some("New Bot"));
-    // Narrow, New Bot's column and its pickers stay inside the window.
-    cx.simulate_resize(size(px(550.), px(900.)));
-    cx.run_until_parked();
-    for selector in ["new-name-field", "new-pickers", "new-model-menu", "new-runs-on-menu"] {
-        let at = bounds(cx, selector).unwrap_or_else(|| panic!("{selector}"));
-        assert!(at.left() >= px(0.) && at.right() <= px(550.), "{selector}: {at:?}");
-    }
 
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     bot(&workspace, cx, "bot_mira");
@@ -2504,61 +2132,6 @@ mod live {
         assert!(!shown(cx, "bots-problem") && !shown(cx, "bot-personality-busy") && shown(cx, "bot-personality-menu"));
     }
 
-    #[gpui::test]
-    fn a_failed_create_keeps_the_job_when_you_return_to_new_bot(cx: &mut TestAppContext) {
-        let stand_in = StandIn::at(Replies::Never, NOW);
-        let (page, cx) = host(cx, &stand_in);
-        page.update(cx, |page, cx| page.show(Some("new"), cx));
-        cx.run_until_parked();
-        cx.simulate_input("Watcher");
-        click(cx, "new-job-field");
-        cx.simulate_input("Watch the build.");
-        stand_in.bots_changeable(false);
-        page.update(cx, |page, cx| {
-            page.act(Act::Create, cx);
-            page.show(Some("bot:bot_mira"), cx);
-        });
-        cx.run_until_parked();
-        page.update(cx, |page, cx| page.show(Some("new"), cx));
-        cx.run_until_parked();
-        assert!(shown(cx, "new-error"));
-        assert_eq!(page.read_with(cx, |page, cx| page.new_fields().1.read(cx).text().to_owned()), "Watch the build.");
-        stand_in.bots_changeable(true);
-        click(cx, "new-create");
-        let sent = bodies(&stand_in, "POST", "kuvo/bots");
-        assert_eq!(sent.len(), 2);
-        assert_eq!(sent[0], sent[1]);
-    }
-
-    #[gpui::test]
-    fn a_bot_made_after_youve_left_new_bot_moves_nothing(cx: &mut TestAppContext) {
-        let stand_in = StandIn::at(Replies::Never, NOW);
-        let (page, cx) = host(cx, &stand_in);
-        let chats = std::rc::Rc::new(std::cell::Cell::new(0));
-        let counted = chats.clone();
-        let _events = cx.update(|_, cx| {
-            cx.subscribe(&page, move |_, event: &kuvo::bots::BotsEvent, _| {
-                if matches!(event, kuvo::bots::BotsEvent::Chat { .. }) {
-                    counted.set(counted.get() + 1);
-                }
-            })
-        });
-        page.update(cx, |page, cx| page.show(Some("new"), cx));
-        cx.run_until_parked();
-        cx.simulate_input("Scribe");
-        page.update(cx, |page, cx| {
-            page.act(Act::Create, cx);
-            page.show(Some("bot:bot_mira"), cx);
-            // Back to New Bot while it's being made: the same form, so Create can't make another.
-            page.show(Some("new"), cx);
-            page.act(Act::Create, cx);
-            page.show(Some("bot:bot_mira"), cx);
-        });
-        cx.run_until_parked();
-        assert_eq!(stand_in.seen_at("POST", "kuvo/bots").len(), 1, "made once");
-        assert_eq!(chats.get(), 0, "you've gone to Mira's page: the window isn't pulled to the new bot");
-        assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Bot("bot_mira".into()));
-    }
 }
 
 #[gpui::test]
@@ -2808,64 +2381,3 @@ fn flow_edit_bot_picks_model_and_thinking_together(cx: &mut TestAppContext) {
     assert_eq!(bodies(&stand, "PATCH", "kuvo/bots/bot_mira"), vec![json!({"model":{"providerID":"openai","id":"gpt-6"},"effort":"high"})]);
 }
 
-/// New Bot takes a sentence: the box says who it goes to. Chief's chat opens with it sent.
-#[gpui::test]
-fn a_described_bot_goes_to_chief_in_your_words(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.with_chief(true);
-    stand_in.describe_bots(Some(json!({ "to": "chief", "words": "Describe it to Chief. You see the bot before it’s made.", "button": "Ask Chief", "asks": "Make a bot: ", "bot": "bot_chief", "session": "ses_chief" })));
-    let (workspace, cx) = open(cx, stand_in.clone());
-    cx.dispatch_action(kuvo::area::ShowBots);
-    click(cx, "new-menu");
-    click(cx, "menu-item-New Bot");
-    assert!(shown(cx, "new-describe-field"));
-    let field = page(&workspace, cx).read_with(cx, |page, _| page.describe_field().clone());
-    cx.simulate_input("Every Monday, tell me what changed");
-    cx.run_until_parked();
-    click(cx, "new-describe");
-    assert!(!shown(cx, "new-describe-field"));
-    assert!(workspace.read_with(cx, |workspace, _| workspace.bot_chat().is_some_and(|(bot, _)| bot == "bot_chief")), "Chief's chat");
-    let sent = bodies(&stand_in, "POST", "kuvo/sessions/ses_chief/send");
-    assert!(sent.iter().any(|body| body.to_string().contains("Make a bot: Every Monday, tell me what changed")), "{sent:?}");
-    assert!(field.read_with(cx, |field, _| field.text().is_empty()));
-}
-
-/// Chief can't: the box offers a session instead, and one that couldn't start keeps the sentence.
-#[gpui::test]
-fn a_described_bot_starts_a_session_where_chief_cant(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.describe_bots(Some(json!({ "to": "session", "words": "Describe it in a session. You see the bot before it’s made.", "button": "Start a Session", "asks": "Make a bot: " })));
-    let (workspace, cx) = open(cx, stand_in.clone());
-    cx.dispatch_action(kuvo::area::ShowBots);
-    click(cx, "new-menu");
-    click(cx, "menu-item-New Bot");
-    cx.simulate_input("Watch the build");
-    cx.run_until_parked();
-    click(cx, "new-describe");
-    let session = workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)).expect("the session");
-    let sent = bodies(&stand_in, "POST", &format!("kuvo/sessions/{session}/send"));
-    assert!(sent.iter().any(|body| body.to_string().contains("Make a bot: Watch the build")), "{sent:?}");
-}
-
-/// While it isn't known who takes it there's nothing to press, and an older computer has no field.
-#[gpui::test]
-fn describing_a_bot_waits_until_its_known_who_takes_it(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.describe_bots(Some(json!({ "looking": true, "words": "Looking for Chief" })));
-    let (workspace, cx) = open(cx, stand_in.clone());
-    cx.dispatch_action(kuvo::area::ShowBots);
-    click(cx, "new-menu");
-    click(cx, "menu-item-New Bot");
-    let field = page(&workspace, cx).read_with(cx, |page, _| page.describe_field().clone());
-    field.update(cx, |field, cx| field.set_text("Watch the build", cx));
-    cx.run_until_parked();
-    click(cx, "new-describe");
-    assert!(shown(cx, "new-describe-field") && field.read_with(cx, |field, _| field.text() == "Watch the build"));
-    stand_in.describe_bots(None);
-    click(cx, "new-cancel");
-    click(cx, "new-menu");
-    click(cx, "menu-item-New Bot");
-    assert!(!shown(cx, "new-describe-field") && shown(cx, "new-create"));
-    cx.simulate_input("Scout");
-    assert!(page(&workspace, cx).read_with(cx, |page, cx| page.new_fields().0.read(cx).text() == "Scout"));
-}

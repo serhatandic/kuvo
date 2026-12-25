@@ -41,3 +41,4 @@ stand-in = []
 tempfile = "3"
 # The link's scenarios run against the stand-in relay and host.
 kuvo_box = { path = ".", features = ["stand-in"] }
+kuvo_protocol = { path = "../../box/crates/kuvo_protocol", features = ["later-cases"] }

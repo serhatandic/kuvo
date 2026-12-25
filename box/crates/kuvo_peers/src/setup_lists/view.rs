@@ -49,6 +49,8 @@ pub struct View {
     pub(crate) reach: Arc<Reach>,
     pub(crate) announced: Arc<Announcements>,
     pub(crate) lists: BTreeMap<ComputerKey, Arc<Copy<Lists>>>,
+    /// The models each of the others last told of.
+    pub(crate) models: BTreeMap<ComputerKey, Arc<lists::ToldModels>>,
     /// What a computer said of its accounts before it started again and hasn't read them yet.
     pub(crate) earlier_accounts: BTreeMap<ComputerKey, Arc<lists::accounts::Accounts>>,
     pub(crate) notice_copies: BTreeMap<ComputerKey, Arc<Copy<History>>>,
@@ -101,7 +103,7 @@ impl View {
                 && now.iter().zip(then).all(|((key, now), (other, then))| key == other && Arc::ptr_eq(now, then))
         }
         let Self {
-            roster, local, queue_waiting, local_lists, reach, announced, lists, earlier_accounts, notice_copies, local_archives, rental_plans,
+            roster, local, queue_waiting, local_lists, reach, announced, lists, models, earlier_accounts, notice_copies, local_archives, rental_plans,
             archive_copies, notices, bell_marks, live_requests, awaiting_live_requests, move_notices, move_waiting, activities, relay_connected, bridge,
             update, work_calls, transfers, agent_moves, submission_recovery, conversation_search,
             served, endpoint, system, versions, legacy_macs, reaching,
@@ -110,6 +112,7 @@ impl View {
             && same_maybe(queue_waiting, &before.queue_waiting)
             && same_maybe(local_lists, &before.local_lists) && same(reach, &before.reach)
             && same(announced, &before.announced) && same_each(lists, &before.lists)
+            && same_each(models, &before.models)
             && same_each(earlier_accounts, &before.earlier_accounts)
             && same_each(notice_copies, &before.notice_copies)
             && same_maybe(local_archives, &before.local_archives)
@@ -609,6 +612,21 @@ impl View {
     /// The most recent complete list (including accepted delta mail) of a peer.
     pub fn peer_sessions(&self, key: &ComputerKey) -> Option<&[Arc<lists::Session>]> {
         Some(&self.lists.get(key)?.value.sessions)
+    }
+
+    /// Whether that computer last told that `session` waits for the person.
+    pub fn peer_waits(&self, key: &ComputerKey, session: &str) -> bool {
+        self.lists.get(key).is_some_and(|lists| lists.value.waiting.iter().any(|row| row.session == session))
+    }
+
+    /// Whether `session` of `peer` (none: this computer's) was made for a group chat and waits for the
+    /// person: no list of sessions has it, so its group chat says so.
+    pub fn asks_in_group_chat(&self, peer: Option<&ComputerKey>, session: &str) -> bool {
+        let asks = lists::asks_in_group_chat;
+        match peer {
+            None => self.local.list.as_ref().and_then(|list| list.sessions.get(session)).is_some_and(|row| asks(&row.facts)),
+            Some(key) => self.peer_sessions(key).into_iter().flatten().any(|row| row.id == session && asks(&row.facts)),
+        }
     }
 
     pub fn announcement(&self, key: &str) -> Option<&crate::directory::Announcement> {

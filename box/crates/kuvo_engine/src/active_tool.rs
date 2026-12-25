@@ -156,6 +156,9 @@ impl Engine {
         let arrived = tokio::time::Instant::now();
         loop {
             let Some(caller) = self.queue_active_tool(session, name, input, origin, cancel).await else {
+                if !cancel.is_cancelled() {
+                    self.log_unmatched(session, name).await;
+                }
                 return Ok(ToolApproved::NotRunning);
             };
             let approved = match approval {
@@ -177,6 +180,16 @@ impl Engine {
                 return Ok(ToolApproved::NotRunning);
             }
         }
+    }
+
+    /// A call no step matched, with the names of the steps that were running: an agent that names
+    /// Kuvo's tools another way shows here. Never what a step was given.
+    async fn log_unmatched(&self, session: &str, name: &str) {
+        let Some(source) = self.agent_source() else { return };
+        let rows = source.recent(session, 64).await.unwrap_or_default();
+        let steps = running_steps(&rows);
+        let steps = if steps.is_empty() { "none".into() } else { steps.join(", ") };
+        eprintln!("Kuvo refused {name}: no step of {session} matches it. Running steps: {steps}.");
     }
 
     /// Recheck the verified block after an approval without waiting for a
@@ -488,6 +501,21 @@ async fn native_root(source: &dyn crate::AgentSessionSource, mut record: Value) 
     }
 }
 
+/// The names of the turn's running steps (`rows` newest first), each once, at most a few.
+fn running_steps(rows: &[Value]) -> Vec<String> {
+    let mut names = Vec::new();
+    for block in rows.iter().take_while(|row| row["type"] != "idle")
+        .flat_map(|row| row["content"].as_array().into_iter().flatten())
+        .filter(|block| block["type"] == "tool" && matches!(block["state"]["status"].as_str(), Some("running" | "pending")))
+    {
+        let name: String = block["name"].as_str().unwrap_or("(unnamed)").chars().filter(|c| !c.is_control()).take(80).collect();
+        if !names.contains(&name) && names.len() < 8 {
+            names.push(name);
+        }
+    }
+    names
+}
+
 fn session_id(id: &str) -> bool {
     (1..=100).contains(&id.len())
         && id
@@ -624,6 +652,18 @@ mod tests {
 
     // (A name that only ended in the tool's was taken as it: with another server's queue_show
     // running with the same arguments, a call of Kuvo's passed as the conversation's own.)
+    #[test]
+    fn a_refused_call_names_the_running_steps_and_nothing_they_were_given() {
+        let step = |name: &str, status: &str| json!({"type":"tool","name":name,"state":{"status":status,"input":{"text":"private"}}});
+        let rows = [
+            json!({"type":"assistant","content":[step("mcp_kuvo_e012729c_call_tool", "running"), step("read", "completed")]}),
+            json!({"type":"assistant","content":[step("mcp_kuvo_e012729c_call_tool", "pending"), step("shell", "running")]}),
+            json!({"type":"idle"}),
+            json!({"type":"assistant","content":[step("earlier", "running")]}),
+        ];
+        assert_eq!(super::running_steps(&rows), ["mcp_kuvo_e012729c_call_tool", "shell"]);
+    }
+
     #[tokio::test]
     async fn another_servers_tool_of_the_same_name_and_arguments_never_stands_for_kuvos() {
         let bench = Bench::new();

@@ -5,6 +5,7 @@ use super::pages::{computer_title, in_words, said, unread_from};
 use super::*;
 use kuvo_agents::suggestions::Standing;
 use kuvo_setup::auto_archive;
+use serde_json::Map;
 
 fn card(id: &str, title: &str, rows: Vec<Value>) -> Value {
     let mut result = group(id, rows);
@@ -71,14 +72,13 @@ pub async fn accounts(ctx: &Context) -> Value {
     stamped(accounts::page(&catalog, super::pages::from_here(ctx)))
 }
 
-/// Why nothing is suggested although a model is picked, and the way out where there's one. The
-/// model stays picked: another is never taken in its place.
+/// Why the picked model makes no suggestions here, and the way out where there's one. One this computer
+/// doesn't have is said with the others' (`everywhere::name_and_check`).
 fn suggestions_stopped(standing: &Standing, computer: &str, when: impl Fn(u64) -> String) -> Option<(String, Option<Value>)> {
     match standing {
-        Standing::Off | Standing::Ready => None,
-        Standing::Missing { name } => Some((format!("{name} isn’t on {computer}, so nothing is suggested."), None)),
+        Standing::Off | Standing::Ready | Standing::Missing { .. } => None,
         Standing::SignedOut { provider, name } => Some((
-            format!("{name} isn’t signed in on {computer}, so nothing is suggested."),
+            format!("{name} isn’t signed in on {computer}, so Kuvo picks the model here."),
             Some(json!({"id":"signIn","title":"Sign In","placement":"button","style":"default","busyWords":"Signing in…",
                 "accountAction":{"kind":"signIn","account":provider,"side":"agents","name":name,"label":name}})),
         )),
@@ -153,18 +153,25 @@ pub async fn change_model(ctx: &Context, at: &Value, value: &Value) -> Result<()
     Ok(())
 }
 
-/// When sessions nobody used are archived, for every computer: both its parts, each kept by itself.
+/// How hard one of them thinks (`models::level`), for the model it's on.
+pub async fn change_level(ctx: &Context, level: &models::Level, value: &Value) -> Result<(), Refusal> {
+    let config = ctx.ask(Method::GET, "kuvo/config", None).await?;
+    let kept = value.as_str().and_then(|picked| level.kept(&config, picked)).ok_or_else(|| bad("That isn't one of its choices."))?;
+    ctx.ask(Method::PATCH, "kuvo/config", Some(json!({"changes":[
+        {"path":[level.key],"value":kept,"was":config[level.key]},
+    ]}))).await?;
+    Ok(())
+}
+
+/// When sessions nobody used are archived, for every computer: both its parts, or neither.
 pub async fn change_archive(ctx: &Context, value: &Value) -> Result<(), Refusal> {
     let picked = value.as_str().and_then(models::Archive::picked).ok_or_else(|| bad("That isn't one of its choices."))?;
     let answer = ctx.ask(Method::GET, USAGE, None).await?;
     let data = answer.get("data").unwrap_or(&answer);
-    for (part, value) in [(auto_archive::DAYS, json!(picked.days)), (auto_archive::MERGED, json!(picked.merged))] {
-        if data["settings"][part] != value {
-            let kept = keep_usage(ctx, part, value, &data["versions"][part]).await?;
-            if kept["data"]["stale"].as_array().is_some_and(|parts| parts.iter().any(|each| each == part)) {
-                return Err(stale(self::models(ctx).await));
-            }
-        }
+    let mut parts = Map::from_iter([(auto_archive::DAYS.to_owned(), json!(picked.days)), (auto_archive::MERGED.to_owned(), json!(picked.merged))]);
+    parts.retain(|part, value| data["settings"][&*part] != *value);
+    if !parts.is_empty() && !keep_usage(ctx, parts, &data["versions"]).await? {
+        return Err(stale(self::models(ctx).await));
     }
     Ok(())
 }
@@ -213,10 +220,7 @@ pub async fn usage(ctx: &Context) -> Value {
     };
     let data = answer.get("data").unwrap_or(&answer);
     let notifications = notifications(data).unwrap_or_default();
-    // (An agent's change is sent to the main computer: `change_usage`.)
-    let can = if !ctx.for_agent && ctx.settings.setup.usage_setup().is_some_and(|setup| !setup.primary) {
-        json!({"why":"Change your setup’s usage settings on its main computer."})
-    } else { json!(true) };
+    let can = json!(true);
     let rows = NOTICES.iter().map(|(id,title,line)| {
         match notifications[*id].as_bool() {
             Some(on) => json!({"id":id,"title":title,"line":line,"kind":"switch","value":on,"can":can,"based":data["versions"]["notifications"]}),
@@ -294,13 +298,10 @@ pub async fn usage(ctx: &Context) -> Value {
     );
     result
 }
-/// Keeps one of the usage settings (`part`), whole. On a computer that isn't its setup's main one
-/// an agent's change goes to the main computer, which keeps it for them all.
-async fn keep_usage(ctx: &Context, part: &str, value: Value, based: &Value) -> Result<Value, Refusal> {
-    if ctx.for_agent && ctx.settings.setup.usage_setup().is_some_and(|setup| !setup.primary) {
-        return ctx.settings.usage.save_part(part, value, based).await;
-    }
-    ctx.ask(Method::PUT, USAGE, Some(json!({part:value,"based":{part:based}}))).await
+/// Keeps these usage settings, each whole and all or none, with the setup's main computer. False:
+/// one was changed since `based` was read, so nothing was kept.
+async fn keep_usage(ctx: &Context, parts: Map<String, Value>, based: &Value) -> Result<bool, Refusal> {
+    Ok(ctx.settings.usage.save_parts(parts, based, ctx.for_agent).await?.is_some())
 }
 
 pub async fn change_usage(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refusal> {
@@ -326,8 +327,7 @@ pub async fn change_usage(ctx: &Context, at: &Value, value: &Value) -> Result<()
             "weekly" => threshold.weekly = percent,
             _ => return Err(no_action()),
         }
-        let answer = keep_usage(ctx, "pauseCaps", json!(caps), &at["based"]).await?;
-        if answer["data"]["stale"].as_array().is_some_and(|parts| parts.iter().any(|part|part == "pauseCaps")) {
+        if !keep_usage(ctx, Map::from_iter([("pauseCaps".to_owned(), json!(caps))]), &json!({"pauseCaps": at["based"]})).await? {
             return Err(stale(usage(ctx).await));
         }
         return Ok(());
@@ -347,11 +347,7 @@ pub async fn change_usage(ctx: &Context, at: &Value, value: &Value) -> Result<()
         return Err(stale(usage(ctx).await));
     }
     notifications[id] = value.clone();
-    let answer = keep_usage(ctx, "notifications", notifications, &at["based"]).await?;
-    if answer["data"]["stale"]
-        .as_array()
-        .is_some_and(|parts| parts.iter().any(|part| part == "notifications"))
-    {
+    if !keep_usage(ctx, Map::from_iter([("notifications".to_owned(), notifications)]), &json!({"notifications": at["based"]})).await? {
         return Err(stale(usage(ctx).await));
     }
     Ok(())
@@ -425,7 +421,7 @@ pub async fn act_account(
     let answer = ctx
         .ask(method, &path, (!body.is_null()).then_some(body))
         .await?;
-    if action["id"] == "install" && answer["data"]["installed"] != true {
+    if action["id"] == "install" && answer["data"]["installed"] != true && answer["data"]["cancelled"] != true {
         return Err(refused(
             StatusCode::BAD_GATEWAY,
             answer["data"]["message"]
@@ -454,7 +450,7 @@ mod tests {
         let said = |standing: Standing| suggestions_stopped(&standing, "this Mac", |_| "Thursday at 09:00".into());
         assert!(said(Standing::Off).is_none() && said(Standing::Ready).is_none());
         let (words, action) = said(Standing::SignedOut { provider: "codex-cli".into(), name: "Codex".into() }).unwrap();
-        assert_eq!(words, "Codex isn’t signed in on this Mac, so nothing is suggested.");
+        assert_eq!(words, "Codex isn’t signed in on this Mac, so Kuvo picks the model here.");
         assert_eq!(action.unwrap()["accountAction"]["account"], "codex-cli");
         let held = |window: &str, cap, until| said(Standing::Held { name: "Codex".into(), held: Held { window: window.into(), cap, until } }).unwrap();
         assert_eq!(held("Weekly", None, Some(1)), ("Codex’s weekly limit is used up. Suggestions start again Thursday at 09:00.".into(), None));

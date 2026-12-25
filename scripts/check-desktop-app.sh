@@ -8,7 +8,7 @@
 #       as the app; the box's release is whole: boxes.json's signature is its key's, its version
 #       the app's, its pack the one it names (SHA-256), every file in the pack what the pack's
 #       box.json says (as `kuvo-install` and the box check it), and Kuvo Helper in it still signed,
-#       as <ID>.box. A Rust release carries the Apple silicon pack boxes.json names, and no other pack.
+#       as <ID>.box, and the copy of it in Contents/Library, the same program to macOS. A Rust release carries the Apple silicon pack boxes.json names, and no other pack.
 #       Sparkle, the app's updater, is in Contents/Frameworks, signed, for Apple silicon,
 #       and where Info.plist names a feed, its key too (Kuvo Code's own for run.kuvo.code, never for
 #       a copy).
@@ -200,6 +200,22 @@ HELPER="$work/pack/bin/Kuvo Helper.app"
 test -d "$HELPER" || fail "its release's pack has no Kuvo Helper (bin/Kuvo Helper.app)."
 codesign --verify --deep --strict "$HELPER" || fail "Kuvo Helper, as packed, isn't signed as it was."
 [ "$(identifier "$HELPER")" = "$ID.box" ] || fail "Kuvo Helper is signed as $(identifier "$HELPER"), not as $ID.box."
+# The copy of Kuvo Helper in the app itself (docs/architecture/mac-permissions.md): Kuvo Helper to macOS,
+# so what's allowed it is allowed the box's own, and the one macOS finds first, always.
+IN_APP="$APP/Contents/Library/Kuvo Helper.app"
+test -d "$IN_APP" || fail "it carries no Kuvo Helper for macOS to list (Contents/Library/Kuvo Helper.app)."
+codesign --verify --deep --strict "$IN_APP" || fail "the Kuvo Helper it carries itself isn't signed as it was."
+[ "$(plutil -extract CFBundleIdentifier raw -o - "$IN_APP/Contents/Info.plist")" = "$ID.box" ] || fail "the Kuvo Helper it carries itself has another bundle ID than $ID.box."
+[ "$(identifier "$IN_APP")" = "$ID.box" ] || fail "the Kuvo Helper it carries itself is signed as $(identifier "$IN_APP"), not as $ID.box."
+[ "$(plutil -extract CFBundleVersion raw -o - "$IN_APP/Contents/Info.plist")" = 1000 ] || fail "the Kuvo Helper it carries itself isn't build 1000: macOS would list another copy."
+[ "$(lipo -archs "$IN_APP/Contents/MacOS/Kuvo Helper")" = arm64 ] || fail "the Kuvo Helper it carries itself isn't for Apple silicon alone."
+requirement() { codesign -d -r- "$1" 2>/dev/null | sed -n 's/^#* *designated => //p'; }
+entitlements() { codesign -d --entitlements - --xml "$1" 2>/dev/null; }
+# (Signed ad hoc, each is known by its own hash alone: only a real identity's can be the same.)
+if ! signed "$HELPER" | grep -q '^Signature=adhoc$' || ! signed "$IN_APP" | grep -q '^Signature=adhoc$'; then
+    [ "$(requirement "$IN_APP")" = "$(requirement "$HELPER")" ] || fail "its two Kuvo Helpers aren't one program to macOS: $(requirement "$IN_APP") and $(requirement "$HELPER")."
+fi
+[ "$(entitlements "$IN_APP")" = "$(entitlements "$HELPER")" ] || fail "its two Kuvo Helpers have different entitlements."
 INSTALLER="$RELEASE/kuvo-install-bin"
 if [ -e "$INSTALLER" ]; then
     [ -x "$INSTALLER" ] || fail "its release's kuvo-install-bin can't be run."

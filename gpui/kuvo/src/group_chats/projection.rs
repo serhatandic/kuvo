@@ -193,6 +193,12 @@ impl Projection {
         Some(crate::entries::said_line(activity, None)).filter(|(_, look, _)| *look != Look::Start)
     }
 
+    /// Whoever works for the chat, while its line says it needs your answer.
+    pub(super) fn stands_still<'a>(&self, d: &'a GroupChatDetail) -> Option<&'a Person> {
+        self.said(d).filter(|(_, look, _)| *look == Look::You)?;
+        person(d, d.speaker.as_ref()?)
+    }
+
     /// Who the chat waits for, unless their turn has just begun or says what it does.
     pub(super) fn waits<'a>(&self, d: &'a GroupChatDetail) -> Option<&'a Waiting> {
         d.waiting.as_ref().filter(|waiting| d.wait.is_none() && !waiting.why_words.is_empty() && self.said(d).is_none())
@@ -232,25 +238,22 @@ impl Projection {
             };
             // (A line for each who speaks: another's steps are no news of this one's.)
             let whose = speaker.map_or_else(String::new, |speaker| format!("{:?}", speaker.member));
-            return row.child(div().id(SharedString::from(whose)).child(line)).into_any_element();
+            return row.child(div().id(SharedString::from(whose)).child(line.face(FACE))).into_any_element();
         }
         let tone = if stale || attention { c.warning_text } else { c.text_muted };
         let mark = if stale || idle { I::Clock } else { I::Warning };
         row.child(
             line()
                 .text_color(tone)
-                .child(Icon::new(mark).size(IconSize::Nav).color(tone))
-                .child(label(text).flex_1().min_w_0()),
+                .child(lead(Some(Icon::new(mark).size(IconSize::Nav).color(tone).into_any_element())).debug_selector(|| "working-face".into()))
+                .child(label(text).debug_selector(|| "working-word".into()).flex_1().min_w_0()),
         )
         .into_any_element()
     }
-    pub fn retry(view: &Entity<Self>, why: &str) -> AnyElement {
+    pub fn retry(view: &Entity<Self>, why: &str, cx: &App) -> AnyElement {
         let view = view.clone();
-        CouldntLoad::new("group-chat-error", "Couldn’t read the group chat.")
-            .dense()
-            .then(why.to_owned())
-            .on_retry(move |_, _, cx| view.update(cx, |v, cx| v.read(cx)))
-            .into_any_element()
+        let failed = CouldntLoad::new("group-chat-error", "Couldn’t read the group chat.").dense();
+        crate::restart::or_retry(failed, why, move |_, _, cx| view.update(cx, |v, cx| v.read(cx)), cx).into_any_element()
     }
 }
 

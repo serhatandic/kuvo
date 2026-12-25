@@ -76,7 +76,7 @@ impl ComputerRemoval {
 }
 
 /// Removing Kuvo from a computer, as its own box describes it (`GET kuvo/removal`, #5111): the
-/// sheet's words, its two choices (never one picked for you), the uncommitted work that All Data
+/// sheet's words, its two choices (the first one picked), the uncommitted work that All Data
 /// would delete, and what's said once each is done. `state`: a removal is under way there;
 /// `problem`: one stopped, in the box's words; `why`: it can't be removed from there at all.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
@@ -95,8 +95,9 @@ pub struct RemovalSheet {
     pub discard: Option<String>,
     pub button: String,
     pub done: RemovalDone,
+    /// What's said once it's done, where a Mac's app was seen to go to the Trash with it.
     #[serde(default)]
-    pub app: Option<String>,
+    pub trash: Option<RemovalTrash>,
     #[serde(default)]
     pub why: Option<String>,
     #[serde(default)]
@@ -130,6 +131,12 @@ pub struct UncommittedTree {
 pub struct RemovalDone {
     pub keep: RemovalWords,
     pub all: RemovalWords,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct RemovalTrash {
+    pub keep: String,
+    pub all: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
@@ -1732,12 +1739,13 @@ impl BoxClient {
 
     /// Begins a rename and retains the Box's signed receipt if the setup uses shared saves.
     pub fn rename_computer_with_receipt(&self, key: &str, name: &str) -> Result<ComputerRename> {
-        let response = self.send(&Request {
+        let request = Request {
             method: "PATCH".into(),
             path: format!("kuvo/computers/{}", segment(key)),
             headers: Vec::new(),
             body: Some(serde_json::json!({ "name": name })),
-        })?;
+        };
+        let response = self.send(&request)?;
         #[derive(Deserialize)]
         struct Named { name: String }
         #[derive(Deserialize)]
@@ -1747,11 +1755,11 @@ impl BoxClient {
             save: ComputerNameSave,
         }
         if matches!(response.status, 200 | 202 | 409)
-            && let Ok(Saved { name, save }) = serde_json::from_slice(&response.body)
+            && let Ok(Saved { name, save }) = crate::client::read(&request, &response)
         {
             return Ok(ComputerRename::Shared { name, save });
         }
-        Ok(ComputerRename::Named { name: crate::client::decode::<Named>(&response)?.name })
+        Ok(ComputerRename::Named { name: crate::client::decode::<Named>(&request, &response)?.name })
     }
 
     /// Removes one of your computers from your setup, as its `removal` allows: unlinked, or unlinked
@@ -1916,7 +1924,7 @@ impl BoxClient {
                 struct Answer {
                     data: UsageSnapshot,
                 }
-                Ok(RingPinOutcome::Saved(Box::new(serde_json::from_slice::<Answer>(&response.body).map_err(|error| Error::BadAnswer(error.to_string()))?.data)))
+                Ok(RingPinOutcome::Saved(Box::new(crate::client::decode::<Answer>(&request, &response)?.data)))
             }
             202 => {
                 // (Waiting all the same where it can't be read: the limits still say when it's taken.)

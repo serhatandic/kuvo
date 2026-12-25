@@ -53,6 +53,7 @@ pub struct Settings {
     /// Whether Try Again (`kuvo/agents/start`) gets the bridge running.
     pub agents_start: bool,
     pub install_failure: Option<String>,
+    pub hold_installs: bool,
     /// Sign-ins finish by themselves after a few asks (the app's `--stand-in`).
     pub finishes: bool,
     pub defer_pasted_codes: bool,
@@ -83,6 +84,8 @@ pub struct Settings {
     bots_not_suggested: bool,
     /// When sessions are archived can't be read.
     pub archive_unread: bool,
+    /// Why the main computer didn't take a change of it, while it doesn't.
+    pub archive_refused: Option<String>,
     /// It's from before a box suggested what to write next.
     pub no_suggestions: bool,
     /// How sessions start on your computers, and your own rules (`kuvo/settings/permissions`).
@@ -128,6 +131,8 @@ pub struct Everywhere {
     pub waits: BTreeMap<String, (String, bool)>,
     /// What a row says of computers that can't use it.
     pub cant: BTreeMap<String, String>,
+    /// Where a model runs that isn't on all of them, by its choice's id.
+    pub places: BTreeMap<String, String>,
     /// Computers on an older Kuvo, that keep their own.
     pub older: Vec<String>,
     /// What this computer had different before, until it's seen.
@@ -328,6 +333,7 @@ impl Default for Settings {
             providers_reading: None,
             agents_start: true,
             install_failure: None,
+            hold_installs: false,
             finishes: false,
             return_port: None,
             refuse_returns: false,
@@ -347,6 +353,7 @@ impl Default for Settings {
             new_thinking: None,
             bots_not_suggested: false,
             archive_unread: false,
+            archive_refused: None,
             no_suggestions: false,
             permissions: permissions::Permissions::default(),
             everywhere: Everywhere::default(),
@@ -967,6 +974,32 @@ impl Settings {
         self.said.insert(account.to_owned(), said);
     }
 
+    fn installed(&mut self, account: &str) {
+        if let Some(found) = self.agents.iter_mut().find(|each| each["id"] == account) {
+            found["metadata"]["installed"] = json!(true);
+            found["metadata"]["version"] = json!("1.2.0");
+            // (One removed before is added back, with the accounts you added to it.)
+            if let Some(metadata) = found["metadata"].as_object_mut() {
+                metadata.remove("removed");
+            }
+        }
+        let prefix = format!("{account}@");
+        let (back, waiting): (Vec<Value>, Vec<Value>) = std::mem::take(&mut self.waiting).into_iter().partition(|each| each["id"].as_str().is_some_and(|id| id.starts_with(&prefix)));
+        self.waiting = waiting;
+        self.agents.extend(back);
+    }
+
+    /// An install under way ends: `ended` none installed it, null says nothing of it, else how it failed.
+    pub fn end_install(&mut self, account: &str, ended: Option<Value>) {
+        match ended {
+            Some(ended) => self.set_agent_metadata(account, json!({ "programInstall": ended })),
+            None => {
+                self.set_agent_metadata(account, json!({ "programInstall": null }));
+                self.installed(account);
+            }
+        }
+    }
+
     pub fn set_agent_metadata(&mut self, id: &str, metadata: Value) {
         let account = self.agents.iter_mut().find(|each| each["id"] == id).expect("sample agent");
         account["metadata"].as_object_mut().unwrap().extend(metadata.as_object().unwrap().clone());
@@ -1082,22 +1115,20 @@ impl Settings {
                 (200, done())
             }
             ("POST", ["integration", _, "install"]) if agents && known(self) => {
+                // (Held: under way until `end_agent_install`. An answer can't wait here.)
+                if self.hold_installs {
+                    self.set_agent_metadata(&account, json!({ "programInstall": { "state": "installing" } }));
+                    return Some((200, json!({ "data": { "installed": false } })));
+                }
                 if let Some(message) = self.install_failure.take() {
                     return Some((200, json!({ "data": { "installed": false, "message": message } })));
                 }
-                if let Some(found) = self.agents.iter_mut().find(|each| each["id"] == account.as_str()) {
-                    found["metadata"]["installed"] = json!(true);
-                    found["metadata"]["version"] = json!("1.2.0");
-                    // (One removed before is added back, with the accounts you added to it.)
-                    if let Some(metadata) = found["metadata"].as_object_mut() {
-                        metadata.remove("removed");
-                    }
-                }
-                let prefix = format!("{account}@");
-                let (back, waiting): (Vec<Value>, Vec<Value>) = std::mem::take(&mut self.waiting).into_iter().partition(|each| each["id"].as_str().is_some_and(|id| id.starts_with(&prefix)));
-                self.waiting = waiting;
-                self.agents.extend(back);
+                self.installed(&account);
                 (200, json!({ "data": { "installed": true, "version": "1.2.0" } }))
+            }
+            ("DELETE", ["integration", _, "install"]) if agents && known(self) => {
+                self.end_install(&account, Some(Value::Null));
+                (200, done())
             }
             ("POST", ["integration", _, "disconnect"]) if agents && known(self) => {
                 if let Some(found) = self.agents.iter_mut().find(|each| each["id"] == account.as_str()) {

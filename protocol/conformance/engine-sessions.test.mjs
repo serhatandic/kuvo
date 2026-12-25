@@ -1341,7 +1341,7 @@ test("archived groups keep Chats and the names of removed projects", { timeout: 
     return response.json?.archivedGroups?.length && response.json;
   }, "the list to publish the archived groups");
   assert.deepEqual(listing.archivedGroups, [
-    { title: "Chats", kind: "chat", directory: chats, sessions: ["ses_oldChat"] },
+    { title: "Chats", kind: "chat", directory: "", sessions: ["ses_oldChat"] },
     { title: "The original name", kind: "project", directory: project, sessions: ["ses_oldProject"] },
   ]);
   assert.equal(listing.projects[project], undefined);
@@ -2081,8 +2081,8 @@ test("a bot’s own wake-up turn with nothing for you is read for you as it ends
   here.agents.seed(own, { directory: folder });
   write(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id: bot, name: "Waker" }));
   write(path.join(folder, "session"), own);
-  // (A bot says there's nothing for you with its mark: without it, what it says is a message.)
-  here.agents.script("Check the build", [said("[note] All quiet.")]);
+  // (What it says to what came without you is for you only where it's marked so, or asks.)
+  here.agents.script("Check the build", [said("All quiet.")]);
   here.agents.script("Say hi", [said("Hi.")]);
   const record = await here.start().ready();
   const facts = async () => (await request(record, "GET", "kuvo/sessions/list", undefined, desktop)).json.sessions[own];

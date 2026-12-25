@@ -9,7 +9,7 @@ use std::{sync::Arc, time::Duration};
 
 use http::{Method, StatusCode};
 use http_body_util::BodyExt as _;
-use kuvo_engine::bot_turns::ON_A_CARD;
+use kuvo_store::bot_turns::ON_A_CARD;
 use kuvo_peers::{calls::COMPUTERS_FEATURE, directory::Member, moves::TURN_RUNS};
 use kuvo_protocol::display_words::age;
 use kuvo_server::{Caller as Requester, DispatchRequest, Dispatcher, LocalOrigin, Refusal, Transport, WeakDispatcher};

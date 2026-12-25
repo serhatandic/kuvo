@@ -5,7 +5,7 @@
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::sidebar::{self, Line};
 use kuvo::stand_in::{Replies, StandIn};
-use kuvo::workspace::Workspace;
+use kuvo::workspace::{SessionsPage, Workspace};
 use kuvo_box::BoxClient;
 use kuvo_ui::{Appearance, Theme};
 use serde_json::{Value, json};
@@ -284,6 +284,86 @@ fn another_computers_archived_sessions_are_there_and_an_away_one_says_so(cx: &mu
     cx.run_until_parked();
     assert!(shown(cx, "session-action-error"));
     assert!(is_archived(&workspace, "ses_invoices", cx) && shown(cx, "session-archived-project-ses_invoices"), "it stays where it was");
+}
+
+/// Every chat has a folder of its own, and a computer's are one group: "Chats", or "Chats" and the
+/// other computer's name, which its rows then don't say again.
+#[gpui::test]
+fn archived_chats_are_one_group_for_each_computer(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    for n in 0..8 {
+        let chat = |on: &str| json!({ "kind": "chat", "project": null, "directory": format!("/Users/sam/.kuvo-code/chats/{on}{n}") });
+        seed(&stand_in, &format!("ses_here{n}"), &format!("Here {n}"), NOW - DAY - n as f64 * HOUR, chat("here"));
+        devbox.add_sub_session("ses_invoices", &format!("ses_there{n}"), &format!("There {n}"), NOW - DAY - n as f64 * HOUR, {
+            let mut facts = chat("there");
+            facts["archived"] = json!(true);
+            facts.as_object_mut().unwrap().remove("project");
+            facts
+        });
+    }
+    let (workspace, cx) = open(cx, stand_in);
+    click(cx, "open-archived");
+    let heads = workspace.read_with(cx, |workspace, _| {
+        sidebar::page_lines(workspace, &SessionsPage::Archived).iter().filter_map(|line| match line {
+            Line::ArchivedGroup { title, .. } => Some(title.clone()),
+            _ => None,
+        }).collect::<Vec<_>>()
+    });
+    assert_eq!(heads, ["Chats", "Chats · devbox"]);
+    let count = |cx: &mut VisualTestContext, on: &str| (0..8).filter(|n| shown(cx, &format!("session-archived-chat-ses_{on}{n}"))).count();
+    assert_eq!((count(cx, "here"), count(cx, "there")), (sidebar::SHOWN, sidebar::SHOWN));
+    assert!(shown(cx, "session-said-ses_here0-1d") && shown(cx, "session-said-ses_there0-1d"), "the heading says the computer");
+    click(cx, "more-archived-chat:key_devbox:");
+    assert_eq!((count(cx, "here"), count(cx, "there")), (sidebar::SHOWN, 8));
+}
+
+/// With archived chats on one other computer alone, their heading still says which.
+#[gpui::test]
+fn chats_archived_on_another_computer_alone_say_which(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    devbox.add_sub_session("ses_invoices", "ses_there", "There", NOW - DAY, json!({ "kind": "chat", "directory": "/home/sam/.kuvo-code/chats/a", "archived": true }));
+    let (_workspace, cx) = open(cx, stand_in);
+    click(cx, "open-archived");
+    assert!(shown(cx, "header-Chats · devbox") && shown(cx, "session-said-ses_there-1d"));
+}
+
+/// A page's rows are as wide as it is: there's no room beside one for the preview the narrow
+/// column's rows show, and it says its whole title itself. The column's own still show it.
+#[gpui::test]
+fn a_pages_rows_open_no_preview_over_the_list_or_the_column(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    for n in 0..4 {
+        seed(&stand_in, &format!("ses_old{n}"), &format!("Old work {n}"), NOW - DAY - n as f64 * HOUR, json!({}));
+    }
+    stand_in.with_bots_sessions();
+    let (workspace, cx) = open(cx, stand_in);
+    let previewed = |cx: &mut VisualTestContext, row: &str, id: &str| {
+        point_at(cx, row);
+        shown(cx, &format!("session-card-{id}"))
+    };
+    for page in [SessionsPage::Archived, SessionsPage::BotsOf(WEBSITE.into())] {
+        workspace.update_in(cx, |workspace, window, cx| workspace.open_sessions_page(page.clone(), window, cx));
+        cx.run_until_parked();
+        let rows: Vec<_> = workspace.read_with(cx, |workspace, _| sidebar::page_lines(workspace, &page)).into_iter().filter_map(|line| match line {
+            Line::Session { id, section } => Some((format!("session-{section}-{id}"), id)),
+            _ => None,
+        }).collect();
+        assert!(rows.len() > 2, "{page:?}: {rows:?}");
+        for width in [1600., 1200., 760.] {
+            cx.simulate_resize(size(px(width), px(1400.)));
+            cx.run_until_parked();
+            for (row, id) in [rows.first().unwrap(), rows.last().unwrap()] {
+                assert!(!previewed(cx, row, id), "{row} at {width}");
+            }
+        }
+        cx.simulate_resize(size(px(1200.), px(1400.)));
+        cx.run_until_parked();
+        assert!(previewed(cx, "session-project-ses_signup", "ses_signup"), "the column's own stays");
+    }
 }
 
 /// Many: the first few of each project, then more as asked, so they never all draw at once.

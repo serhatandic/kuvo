@@ -227,9 +227,8 @@ impl Pace {
         let idle = !evidence.steps.iter().any(Step::holds);
         let mut said = match &self.shown {
             None => {
-                let (word, phase) = if evidence.woke.is_some_and(|at| now >= at + THINKS) || !evidence.whole { ("Thinking", "thinking") } else { ("Starting", "starting") };
                 let look = if evidence.thinks.is_some() { Look::Think } else { Look::Start };
-                Line { group: (word, ""), phase, look, timed: timed("{}", evidence.since, LONG), ..line(phase, word, "") }
+                Line { group: ("Thinking", ""), phase: "thinking", look, timed: timed("{}", evidence.since, LONG), ..line("thinking", "Thinking", "") }
             }
             Some(shown) => {
                 let (verb, object) = shown.words.parts(shown.ended);
@@ -285,9 +284,8 @@ impl Pace {
         });
         let over = self.shown.as_ref().is_some_and(|shown| shown.ended.is_none()) && !running;
         let eyes = evidence.thinks.filter(|_| !running).map(|at| (at + THINKS).max(self.looked.map_or(now, |at| at + LOOKED)));
-        let thinks = evidence.woke.filter(|_| self.shown.is_none()).map(|at| at + THINKS);
         let nearly = self.shown.is_some().then_some(evidence.since + NEARLY);
         let owed = self.owed().filter(|_| self.more > 0 || self.nod);
-        steps.chain(over.then_some(free)).chain(owed).chain(eyes.into_iter().chain(thinks).chain(nearly).filter(|at| *at > now)).min()
+        steps.chain(over.then_some(free)).chain(owed).chain(eyes.into_iter().chain(nearly).filter(|at| *at > now)).min()
     }
 }

@@ -335,6 +335,7 @@ pub struct TextField {
     kind: FieldType,
     /// Drawn without its own border and fill (inside a composer card).
     bare: bool,
+    centered: bool,
     /// Inside a [`crate::TextInput`], which draws its frame and its error.
     in_frame: bool,
     /// Drawn as the text it is, on a card it's part of.
@@ -463,6 +464,7 @@ impl TextField {
             submits: true,
             kind: FieldType::default(),
             bare: false,
+            centered: false,
             in_frame: false,
             inline: false,
             disabled: false,
@@ -589,6 +591,13 @@ impl TextField {
     /// written, over the body under it).
     pub fn title(mut self) -> Self {
         self.kind = FieldType { size: crate::theme::TypeSize::Title, weight: Some(crate::theme::MEDIUM), ..Default::default() };
+        self
+    }
+
+    /// Its one line in the middle of its width, the caret with it, for a name under a face. One too
+    /// long for it scrolls as any does.
+    pub fn centered(mut self) -> Self {
+        self.centered = true;
         self
     }
 
@@ -739,9 +748,9 @@ impl TextField {
         self
     }
 
-    /// Drawn as the text it is, in the card it's part of: a wash says it can be changed, under the
-    /// pointer and while it's written in. What's wrong with it turns its words red, and its owner
-    /// says it. As tall as its text.
+    /// Drawn as the text it is, in the card it's part of: a wash under the pointer says it can be
+    /// changed, and while it's written in the caret alone says so. What's wrong with it turns its
+    /// words red, and its owner says it. As tall as its text.
     pub fn inline(mut self) -> Self {
         self.bare = true;
         self.in_frame = true;
@@ -1810,7 +1819,6 @@ impl Render for TextField {
             field = field
                 .rounded(crate::theme::radius::SMALL)
                 .px(space::S1)
-                .when(changes && focused, |d| d.bg(hover))
                 .when(changes && !focused, |d| d.hover(move |s| s.bg(hover)));
             field = div().w_full().child(field.w_auto().mx(-space::S1));
         }

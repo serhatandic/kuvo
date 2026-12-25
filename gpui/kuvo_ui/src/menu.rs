@@ -145,7 +145,7 @@ impl MenuEntry {
         self
     }
 
-    /// Something drawn first in the row, `LEADING_SIDE` square (a bot's face), where an icon goes.
+    /// Something drawn first in the row, up to `LEADING_SIDE` square (a bot's face), where an icon goes.
     pub fn leading(mut self, draw: impl Fn() -> AnyElement + 'static) -> Self {
         self.leading = Some(Rc::new(draw));
         self
@@ -490,6 +490,7 @@ impl Render for Menu {
             }
         });
         let has_leading = self.items.iter().any(|i| matches!(i, MenuItem::Entry(e) if (e.checked && !check_at_end) || e.icon.is_some() || e.swatch.is_some() || e.leading.is_some() || mark(e).is_some() || e.loading));
+        let leading_side = if self.items.iter().any(|i| matches!(i, MenuItem::Entry(e) if e.leading.is_some())) { LEADING_SIDE } else { IconSize::Nav.pixels() };
         let rows = self.items.iter().enumerate().map(|(ix, item)| -> AnyElement {
             match item {
                 MenuItem::Separator => crate::Divider::popover()
@@ -581,9 +582,10 @@ impl Render for Menu {
                             } else if let Some(mark) = mark(entry) {
                                 Some(div().debug_selector(move || mark_selector).child(mark).into_any_element())
                             } else {
-                                entry.icon.map(|i| Icon::new(i).size(IconSize::Nav).color(icon_color).into_any_element())
+                                let icon_selector = format!("menu-item-{}-icon", entry.label);
+                                entry.icon.map(|i| div().debug_selector(move || icon_selector).child(Icon::new(i).size(IconSize::Nav).color(icon_color)).into_any_element())
                             };
-                            d.child(div().flex().w(if entry.leading.is_some() { LEADING_SIDE } else { IconSize::Nav.pixels() }).flex_none()
+                            d.child(div().flex().justify_center().w(leading_side).flex_none()
                                 .debug_selector(move || format!("menu-leading-{ix}"))
                                 .children(entry.loading.then(|| spinner(("menu-loading", ix), IconSize::Nav, description_color)))
                                 .children(leading.filter(|_| !entry.loading)))
@@ -817,6 +819,7 @@ pub struct PopoverMenu {
     menu: Opener,
     handle: Option<PopoverMenuHandle>,
     align_right: bool,
+    align_center: bool,
     above: bool,
     centered: bool,
     fill: bool,
@@ -853,7 +856,7 @@ impl PopoverMenu {
             let view = view(window, cx);
             handle.open(view, window, cx);
         });
-        Self { id, trigger, menu, handle: None, align_right: false, above: false, centered: false, fill: false, shrinks: false }
+        Self { id, trigger, menu, handle: None, align_right: false, align_center: false, above: false, centered: false, fill: false, shrinks: false }
     }
 
     /// Opens above the trigger (a composer's control, at the window's foot).
@@ -891,6 +894,12 @@ impl PopoverMenu {
         self.align_right = true;
         self
     }
+
+    /// Its middle on the trigger's (a face in the middle of a page).
+    pub fn align_center(mut self) -> Self {
+        self.align_center = true;
+        self
+    }
 }
 
 impl RenderOnce for PopoverMenu {
@@ -926,6 +935,7 @@ impl RenderOnce for PopoverMenu {
             (true, false) => Placement::above(),
             (true, true) => Placement::above().align_end(),
         };
+        let placement = if self.align_center { placement.align_center() } else { placement };
         div()
             .id(self.id)
             .relative()

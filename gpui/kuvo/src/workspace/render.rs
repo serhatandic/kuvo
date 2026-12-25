@@ -37,6 +37,10 @@ impl Workspace {
             if let Some(bot) = picked.strip_prefix("bot:").or_else(|| picked.strip_prefix("elsewhere:")) {
                 return (Some(title), view.read(cx).titled(bot).and_then(|listed| listed.computer).map(SharedString::from));
             }
+            // (Its own name says what it makes.)
+            if self.area == Area::Bots && picked == "new" {
+                return (Some(title), None);
+            }
             let area = if picked.starts_with("group_chat:") || picked.starts_with("group:") { "Group Chat" } else { self.area.name() };
             let beside = (title.as_ref() != area).then(|| SharedString::from(area));
             return (Some(title), beside);

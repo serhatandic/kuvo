@@ -3441,10 +3441,9 @@ test('usage settings converge part by part on three computers and survive an awa
   await wait(secondary.call,first);await wait(third.call,first);
   const ignored=await secondary.call('POST',route+'/import',{layout:layout(['codex.session'])});
   assert.equal(ignored.status,409,ignored.text);
-  assert.equal(ignored.json.message,"Change your setup's usage settings on its main computer.");
+  assert.equal(ignored.json.message,'Your main computer has these settings already.');
   const newNotices={...notifications,underTenPercent:false};
-  const refused=await secondary.call('PUT',route,{notifications:newNotices});assert.equal(refused.status,409,refused.text);
-  await put(main,{notifications:newNotices});
+  assert.deepEqual((await put(secondary.call,{notifications:newNotices})).settings.notifications,newNotices,'a change from another computer is the main one’s by its answer');
   const modified={layout:first.layout,notifications:newNotices};
   await wait(main,modified);await wait(third.call,modified);
   const stale=(await get(third.call)).versions.layout;

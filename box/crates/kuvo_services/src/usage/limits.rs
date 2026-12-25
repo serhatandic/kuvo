@@ -639,6 +639,23 @@ pub struct Service {
     /// Isolated scenarios opt in to Antigravity readings.
     antigravity: bool,
 }
+/// This computer's accounts as Usage lists them: each one's title, and its plan where it's read.
+#[derive(Default)]
+pub struct AccountNames {
+    sign_ins: BTreeMap<String, String>,
+    names: BTreeMap<String, Option<(String, Option<String>)>>,
+}
+
+impl AccountNames {
+    /// None where `provider` is signed in as another than `mark`.
+    pub fn of(&self, provider: &str, mark: Option<&str>) -> Option<(String, Option<String>)> {
+        if mark.is_some_and(|mark| self.sign_ins.get(provider).is_none_or(|sign_in| sign_in != mark)) {
+            return None;
+        }
+        self.names.get(provider).cloned().flatten()
+    }
+}
+
 impl Service {
     pub fn new(
         home: PathBuf,
@@ -952,13 +969,37 @@ impl Service {
         if mark.is_some_and(|mark| state.entries.get(provider).is_none_or(|e| e.account.sign_in != mark)) {
             return None;
         }
-        let answer = self.publish(&state, now()).0;
-        let row = answer["data"]["rows"].as_array()?.iter().find(|r|
-            r["boxes"].as_array().is_some_and(|boxes| boxes.iter().any(|b|
-                b["here"] == true && b["provider"].as_str() == Some(provider))))
-            .or_else(|| answer["data"]["accounts"].as_array()?.iter().find(|r|
-                r["provider"].as_str() == Some(provider)))?;
-        Some((row["title"].as_str()?.to_owned(), row["currentPlan"].as_str().map(str::to_owned)))
+        self.names(&state).of(provider, mark)
+    }
+
+    /// As `account_display` says it now, for every account at once.
+    pub fn account_names(&self) -> AccountNames {
+        self.state.lock().map(|state| self.names(&state)).unwrap_or_default()
+    }
+
+    fn names(&self, state: &Saved) -> AccountNames {
+        let answer = self.publish(state, now()).0;
+        let listed = |key: &str| answer["data"][key].as_array().into_iter().flatten();
+        let mut names = BTreeMap::new();
+        let mut name = |provider: &Value, row: &Value| {
+            if let Some(provider) = provider.as_str() {
+                names.entry(provider.to_owned()).or_insert_with(|| {
+                    Some((row["title"].as_str()?.to_owned(), row["currentPlan"].as_str().map(str::to_owned)))
+                });
+            }
+        };
+        for row in listed("rows") {
+            for here in row["boxes"].as_array().into_iter().flatten().filter(|each| each["here"] == true) {
+                name(&here["provider"], row);
+            }
+        }
+        for row in listed("accounts") {
+            name(&row["provider"], row);
+        }
+        AccountNames {
+            sign_ins: state.entries.iter().map(|(provider, entry)| (provider.clone(), entry.account.sign_in.clone())).collect(),
+            names,
+        }
     }
 
     pub(super) fn order_rail(&self, usage: BTreeMap<String, TurnUse>) {

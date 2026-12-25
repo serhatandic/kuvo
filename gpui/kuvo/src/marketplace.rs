@@ -384,7 +384,7 @@ impl MarketplaceView {
             move |client| client.skill_chat(skill.as_deref()),
             |this, begun, _, cx| match begun {
                 Ok(SkillChat { draft, session: Some(session), chat }) => cx.emit(MarketEvent::Chat { session, title: chat, draft }),
-                Ok(SkillChat { draft, .. }) => cx.emit(MarketEvent::Draft(draft)),
+                Ok(SkillChat { draft, .. }) => cx.emit(MarketEvent::DraftChat(draft)),
                 Err(error) => {
                     let said = Some(kuvo_box::accounts::said(&error));
                     if this.sheet.is_some() { this.sheet_problem = said } else { this.problem = said }

@@ -84,11 +84,10 @@ pub enum Resource {
     Asks,
     AsksEvents,
     SuggestionEvents,
-    GroupSteps,
 }
 
 impl Resource {
-    const ALL: [Resource; 10] = [
+    const ALL: [Resource; 9] = [
         Resource::Location,
         Resource::Session,
         Resource::Messages,
@@ -98,7 +97,6 @@ impl Resource {
         Resource::Asks,
         Resource::AsksEvents,
         Resource::SuggestionEvents,
-        Resource::GroupSteps,
     ];
 
     fn path(self) -> &'static str {
@@ -112,7 +110,6 @@ impl Resource {
             Resource::Asks => "asks",
             Resource::AsksEvents => "asks/events",
             Resource::SuggestionEvents => "suggestion/events",
-            Resource::GroupSteps => "group-steps",
         }
     }
 
@@ -279,7 +276,6 @@ pub(crate) async fn own_conversation(
         Resource::QueueEvents | Resource::Asks | Resource::AsksEvents | Resource::SuggestionEvents => {
             read(format!("kuvo/sessions/{session}/{}", resource.path())).await
         }
-        Resource::GroupSteps => read(format!("kuvo/sessions/{session}/group-steps?{query}")).await,
         Resource::Session | Resource::Messages | Resource::Events => {
             let prefix = if place["place"] == "agents" {
                 "kuvo/agents/"

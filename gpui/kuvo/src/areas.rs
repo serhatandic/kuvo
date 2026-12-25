@@ -146,7 +146,6 @@ pub struct PickedAfterDelete;
 pub enum Go {
     /// The Work Queue, with only what a bot (its id and name) is to do.
     BotItems { bot: String, name: String },
-    BotItem(String),
     PairAgain,
     /// The settings of a bot or a group chat of the list, by its row's key.
     BotSettings(String),
@@ -154,10 +153,8 @@ pub enum Go {
     BotChat { bot: String, session: String, draft: Option<String> },
     /// A file on a bot's computer, in the side panel of its own conversation.
     BotFile { bot: String, session: String, path: String },
-    /// A bot's own conversation, with this sent in it.
-    AskBot { bot: String, session: String, text: String },
-    /// A session just started, with this to send as its first message.
-    Started { started: Box<kuvo_box::models::Started>, text: String },
+    /// A bot New Bot made, to be told what it's for, in its conversation where that's to `open`.
+    BotMade { made: Box<crate::bots::BotMade>, open: bool },
     /// The selected bot now appears under its new computer.
     BotRehomed,
     /// One of the box's sessions.
@@ -179,15 +176,13 @@ pub enum Go {
     AddComputer,
     /// This computer's last setup was wiped, and its Kuvo can be set up again.
     Reinstall,
-    /// Back, as the window's Back button (New Bot's Cancel).
+    /// Back, as the window's Back button.
     Back,
     /// Marketplace with an integration's sheet open, by its id, at one computer's
     /// row (from its token's row in the Vault, #5638).
     Integration(String, Option<String>),
     /// A place in Settings or in a computer's settings (`yours/…`, `box/…`) picked from the other.
     Setting(String),
-    /// Bring Your Bots Over, on a computer (its key; none: the window's).
-    ImportBots(Option<String>),
 }
 
 /// How the column shows the bots: as rows or, dragged narrow, as faces; and which is marked.
@@ -270,6 +265,12 @@ pub struct AreaView {
     /// The bot whose conversation the window shows, and what the box was last told it saw there.
     chat_open: Option<String>,
     seen_told: Option<(String, Option<u64>)>,
+    /// The window is in the background: what comes to an open chat then isn't seen before it's back.
+    window_away: bool,
+    /// When you came to the open chat (ms), where its box doesn't know yet.
+    arrived: Option<f64>,
+    /// When you last left each bot's chat here (ms), since its box was last told.
+    left: std::collections::HashMap<String, f64>,
     followed_meanwhile: Option<FollowedDuringRead>,
     /// Where the column drew each bot's row last, by its key: the keyboard brings one into view by it.
     row_bounds: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, gpui::Bounds<gpui::Pixels>>>>,
@@ -315,9 +316,7 @@ impl AreaView {
                         BotsEvent::Items { bot, name } => cx.emit(Go::BotItems { bot: bot.clone(), name: name.clone() }),
                         BotsEvent::Chat { bot, session, draft } => cx.emit(Go::BotChat { bot: bot.clone(), session: session.clone(), draft: draft.clone() }),
                         BotsEvent::File { bot, session, path } => cx.emit(Go::BotFile { bot: bot.clone(), session: session.clone(), path: path.clone() }),
-                        BotsEvent::AskChief { bot, session, text } => cx.emit(Go::AskBot { bot: bot.clone(), session: session.clone(), text: text.clone() }),
-                        BotsEvent::Started { started, text } => cx.emit(Go::Started { started: started.clone(), text: text.clone() }),
-                        BotsEvent::Accounts => cx.emit(Go::Setting(crate::settings::ACCOUNTS.into())),
+                        BotsEvent::Made { made, open } => cx.emit(Go::BotMade { made: made.clone(), open: *open }),
                         BotsEvent::Session(session) => cx.emit(Go::Session(session.clone())),
                         BotsEvent::Select(Some(key)) => this.pick(key.clone(), cx),
                         BotsEvent::Select(None) => {
@@ -327,8 +326,6 @@ impl AreaView {
                         BotsEvent::Deleted(key) => this.pick_after_delete(key, cx),
                         // The list as the box says it now (what a change answered shows meanwhile).
                         BotsEvent::Changed => this.shown(cx),
-                        BotsEvent::ImportBots(computer) => cx.emit(Go::ImportBots(computer.clone())),
-                        BotsEvent::Back => cx.emit(Go::Back),
                     }),
                     // Its sheet dims the sidebar too: redrawn as it opens and closes.
                     cx.observe(page, |_, _, cx| cx.notify()),
@@ -439,10 +436,10 @@ impl AreaView {
             groups_subscriptions.push(cx.subscribe(view, |this: &mut Self, _, event: &group_chats::Event, cx| match event {
                 group_chats::Event::Pick(key) => this.pick(key.clone(), cx),
                 group_chats::Event::Back => cx.emit(Go::Back),
-                group_chats::Event::Item(id) => cx.emit(Go::BotItem(id.clone())),
+                group_chats::Event::Session(id) => cx.emit(Go::Session(id.clone())),
             }));
         }
-        AreaView { group_chats, moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, in_column: InColumn::default(), client, live, bots: Reading::NotYet, sandbox_bots: Default::default(), queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_shortcuts: shortcuts, _settings_changes: changes, row_bounds: Default::default(), pins: Default::default() }
+        AreaView { group_chats, moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, window_away: false, arrived: None, left: Default::default(), followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, in_column: InColumn::default(), client, live, bots: Reading::NotYet, sandbox_bots: Default::default(), queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_shortcuts: shortcuts, _settings_changes: changes, row_bounds: Default::default(), pins: Default::default() }
     }
 
     /// Settings' view, in the Settings area; a computer's settings, in Computers while they're
@@ -626,18 +623,40 @@ impl AreaView {
     /// seen, and the box is told so (`POST kuvo/bots/<id>/seen`), for every client.
     pub fn set_chat_open(&mut self, bot: Option<String>, cx: &mut Context<Self>) {
         if self.chat_open != bot {
+            self.leave_chat();
             self.chat_open = bot;
+            self.arrived = Some(self.now());
             // (Opened again later, it's told again.)
             self.seen_told = None;
             self.tell_seen(cx);
         }
     }
 
+    /// The window went to the background, or is back. Nothing is told for that alone: what an open
+    /// chat said meanwhile is seen as it's back, all of it at once.
+    pub fn set_window_away(&mut self, away: bool, cx: &mut Context<Self>) {
+        if self.window_away == away { return; }
+        if away {
+            self.leave_chat();
+        } else {
+            self.arrived = Some(self.now());
+        }
+        self.window_away = away;
+        self.tell_seen(cx);
+    }
+
+    fn leave_chat(&mut self) {
+        if let Some(bot) = self.chat_open.clone().filter(|_| !self.window_away) {
+            self.left.insert(bot, self.now());
+        }
+    }
+
     /// The box told what you've seen of the bot whose conversation shows: as it opens, and again as
-    /// it finishes or stops while you watch. What that clears is the box's to say: the box of the
+    /// it finishes or stops while you watch. With it goes when you left it before, which its Activity
+    /// lists what ended since by. What that clears is the box's to say: the box of the
     /// computer the bot lives on. One that couldn't be told is told again at the next chance.
     fn tell_seen(&mut self, cx: &mut Context<Self>) {
-        let (Some(open), Reading::Ready(bots)) = (&self.chat_open, &self.bots) else { return };
+        let (Some(open), Reading::Ready(bots)) = (self.chat_open.as_ref().filter(|_| !self.window_away), &self.bots) else { return };
         let (now, computer) = match bots.bots.iter().find(|bot| &bot.id == open) {
             Some(bot) => (Some(&bot.now), None),
             None => match bots.elsewhere.iter().find(|there| &there.id == open && !there.unlisted && !there.computer_key.is_empty()) {
@@ -655,24 +674,30 @@ impl AreaView {
         let Some(client) = computer.map_or_else(|| Some(self.client.clone()), |key| self.client.peer(key)) else { return };
         self.seen_told = Some(told.clone());
         let id = open.clone();
+        let ago = |at: f64| (self.now() - at).max(0.) as u64;
+        let visit = kuvo_box::bots::Visit { arrived: self.arrived.map(ago), left: self.left.get(&id).filter(|_| self.arrived.is_some()).map(|left| ago(*left)) };
         if !self.live {
-            if client.bot_seen(&id).is_err() {
-                self.seen_told = None;
-            }
+            let answer = client.bot_seen(&id, visit);
+            self.seen_answered(&told, answer.is_ok());
             return;
         }
         cx.spawn(async move |this, cx| {
-            let answer = cx.background_executor().spawn(async move { client.bot_seen(&id) }).await;
-            if answer.is_err() {
-                this.update(cx, |this, _| {
-                    if this.seen_told.as_ref() == Some(&told) {
-                        this.seen_told = None;
-                    }
-                })
-                .ok();
-            }
+            let answer = cx.background_executor().spawn(async move { client.bot_seen(&id, visit) }).await;
+            this.update(cx, |this, _| this.seen_answered(&told, answer.is_ok()))
+            .ok();
         })
         .detach();
+    }
+
+    /// Its box knows what was `told`, or couldn't be told: then it is at the next chance.
+    fn seen_answered(&mut self, told: &(String, Option<u64>), heard: bool) {
+        if self.seen_told.as_ref() != Some(told) { return; }
+        if heard {
+            self.arrived = None;
+            self.left.remove(&told.0);
+        } else {
+            self.seen_told = None;
+        }
     }
 
     /// Whether Bots' main view is on screen (Bots shown, no bot's conversation over it): a group
@@ -959,18 +984,18 @@ impl AreaView {
         &self.bots
     }
 
-    pub(crate) fn still_bot_avatar(&self, id: &str, size: Pixels) -> AnyElement {
-        if let Some(bots) = ready(&self.bots) {
-            if let Some(bot) = bots.bots.iter().find(|bot| bot.id == id) {
-                return crate::bot_face::still_avatar(id, &bot.look, self.bot_state(bot), size);
-            }
-            if let Some(bot) = bots.elsewhere.iter().find(|bot| bot.id == id) {
-                let state = self.elsewhere_state(bot);
-                let look = bot.look.clone().unwrap_or_else(unknown_bot_look);
-                return crate::bot_face::still_avatar(id, &look, state, size);
-            }
+    /// A bot's look and how it is now, as its row here has them (none: in no list, or not read yet).
+    pub(crate) fn bot_seen(&self, id: &str) -> Option<(Option<Look>, State)> {
+        let bots = ready(&self.bots)?;
+        if let Some(bot) = bots.bots.iter().find(|bot| bot.id == id) {
+            return Some((Some(bot.look.clone()), self.bot_state(bot)));
         }
-        crate::bot_face::still_avatar(id, &unknown_bot_look(), State::Offline, size)
+        bots.elsewhere.iter().find(|bot| bot.id == id).map(|bot| (bot.look.clone(), self.elsewhere_state(bot)))
+    }
+
+    pub(crate) fn still_bot_avatar(&self, id: &str, size: Pixels) -> AnyElement {
+        let (look, state) = self.bot_seen(id).unwrap_or((None, State::Offline));
+        crate::bot_face::still_avatar(id, &look.unwrap_or_else(unknown_bot_look), state, size)
     }
 
     pub fn selected(&self) -> Option<&str> {
@@ -1192,8 +1217,8 @@ impl AreaView {
     }
 
     fn failed_list(&self, id: &'static str, title: &'static str, why: &str, cx: &Context<Self>) -> AnyElement {
-        CouldntLoad::new(id, title).then(why.to_owned()).dense()
-            .on_retry(cx.listener(|this, _, _, cx| this.read_list(cx)))
+        let retry = cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.read_list(cx));
+        crate::restart::or_retry(CouldntLoad::new(id, title).dense(), why, retry, cx)
             .retrying(self.reading.is_some())
             .into_any_element()
     }

@@ -179,6 +179,19 @@ pub(crate) struct Outgoing {
     pub recovery: Map<String, Value>,
 }
 
+/// What a main computer says of a setting, or a value of one, its Kuvo doesn't know.
+pub(crate) const NOT_EDITABLE: &str = "That is not an editable setup preference or value.";
+
+/// Takes back an edit still waiting here for the main computer: it isn't sent again. Its row as
+/// it is where it was settled already.
+pub(crate) fn withdraw(files: &Files, operation: &str) -> Result<Option<Outgoing>, Error> {
+    let settled = read_outgoing(files, operation)?.filter(|row| row.queued_edit.is_none());
+    if settled.is_none() {
+        files.remove(&address(operation)?)?;
+    }
+    Ok(settled)
+}
+
 /// What an edit its maker calls `nonce` is filed as here, in `setup`.
 pub(crate) fn filed_as(setup: &str, nonce: &str) -> String {
     fingerprint(&json!([setup, nonce]))
@@ -888,7 +901,8 @@ pub(crate) fn apply(
                 .any(|version| field(&version.fields, key) != original);
             // (Nobody is asked to pick between two of these: who made the later one is told what counts.)
             let settles_itself = kind == SharedKind::SetupChoices
-                || kind == SharedKind::SetupUsageDisplay && matches!(key.as_str(), crate::ring_pins::UNIT | "pauseCaps");
+                || kind == SharedKind::SetupUsageDisplay && matches!(key.as_str(),
+                    crate::ring_pins::UNIT | "pauseCaps" | "notifications" | crate::auto_archive::DAYS | crate::auto_archive::MERGED);
             if settles_itself && changed_since() {
                 return Ok((None, decision(&edit.operation, "refresh", &revision, &[])));
             }

@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::client::{BoxClient, decode};
+use crate::client::BoxClient;
 use crate::error::{Error, Refusal, Result};
 use crate::messages::Where;
 use crate::paths;
@@ -414,7 +414,7 @@ impl BoxClient {
             return Err(Error::Refused(Refusal::from_answer(response.status, &response.body)));
         }
         let text = String::from_utf8_lossy(&response.body);
-        serde_json::from_str(text.lines().next().unwrap_or("{}")).map_err(|error| Error::BadAnswer(error.to_string()))
+        serde_json::from_str(text.lines().next().unwrap_or("{}")).map_err(|_| Error::Unreadable)
     }
 }
 
@@ -479,7 +479,7 @@ impl BoxClient {
         let route = if refresh { "kuvo/models/offered?for=defaults&refresh=1" } else { "kuvo/models/offered?for=defaults" };
         let catalog = self.offered_answer(route)?;
         if !catalog.scoped {
-            return Err(crate::Error::BadAnswer("The box didn't list the models it offers as defaults.".into()));
+            return Err(crate::Error::Unreadable);
         }
         Ok(catalog)
     }
@@ -521,7 +521,7 @@ impl BoxClient {
     fn offered_answer(&self, path: &str) -> Result<Offered> {
         let answer: Offered = self.get(path)?;
         if answer.starting == Some(None) && answer.start_choice.is_none() && self.advertised(MODEL_START_CHOICE) {
-            return Err(crate::Error::BadAnswer("The box didn't say why a model must be chosen.".into()));
+            return Err(crate::Error::Unreadable);
         }
         Ok(answer)
     }
@@ -533,7 +533,7 @@ impl BoxClient {
             starred: Vec<Starred>,
         }
         let body = json!({ "providerID": model.provider_id, "id": model.id, "starred": starred });
-        let told: Told = decode(&self.send(&Request::post("kuvo/models/starred", body))?)?;
+        let told: Told = self.value(&Request::post("kuvo/models/starred", body))?;
         Ok(told.starred)
     }
 
@@ -545,11 +545,7 @@ impl BoxClient {
             #[serde(default)]
             speed: Option<String>,
         }
-        let response = self.send(&Request::post("kuvo/models/speed", json!({ "providerID": provider, "speed": speed })))?;
-        if !response.is_success() {
-            return Err(Error::Refused(Refusal::from_answer(response.status, &response.body)));
-        }
-        let told: Told = serde_json::from_slice(&response.body).map_err(|error| Error::BadAnswer(error.to_string()))?;
+        let told: Told = self.value(&Request::post("kuvo/models/speed", json!({ "providerID": provider, "speed": speed })))?;
         Ok(told.speed)
     }
 
@@ -598,7 +594,7 @@ impl BoxClient {
         if let Some(computer) = &how.computer {
             body["computer"] = json!(computer);
         }
-        decode(&self.send(&Request::post("kuvo/sessions", body))?)
+        self.value(&Request::post("kuvo/sessions", body))
     }
 }
 

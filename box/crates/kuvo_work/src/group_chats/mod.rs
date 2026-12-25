@@ -21,6 +21,9 @@ pub enum GroupChatError {
     Version(u64),
     #[error("This group chat changed. Check the latest messages and try again.")]
     Conflict,
+    /// Kuvo can't tell whose call it is.
+    #[error("This call needs the conversation's current turn.")]
+    NoTurn,
     #[error("{0}")]
     Refused(String),
     #[error("{0}")]
@@ -54,7 +57,8 @@ pub struct Tell {
     pub ended: Vec<Ending>,
 }
 
-/// Session adapter. Verify identity on the destination again. A returned
+/// Session adapter. Verify identity on the destination again. `lead`: what the
+/// chat's host said of the leader that brings a fresh session. A returned
 /// follower is for one exact prompt. Reattaching must never start a second
 /// turn. Read cursors advance only on confirmed delivery.
 pub trait Voice: Send + Sync {
@@ -62,9 +66,14 @@ pub trait Voice: Send + Sync {
         &self,
         invitation: Invitation,
         fresh: Option<FreshSession>,
+        lead: Option<StartLead>,
     ) -> Pending<'_, AdmissionReceipt>;
     fn prompt(&self, grant: Grant, page: ReadPage) -> Pending<'_, ()>;
     fn follow(&self, key: GrantKey) -> Pending<'_, Settlement>;
+    /// What the member wrote for the chat in that turn, now over, that couldn't be posted.
+    fn unposted(&self, _key: GrantKey) -> Pending<'_, Option<Unposted>> {
+        Box::pin(async { Ok(None) })
+    }
     /// Ends once its conversation's usage limit isn't as it was.
     fn limited(&self, _key: GrantKey, _was: Option<Limit>) -> Pending<'_, Option<Limit>> {
         Box::pin(std::future::pending())
@@ -99,6 +108,8 @@ pub enum Command {
     Settled {
         key: GrantKey,
         outcome: Settlement,
+        /// What it wrote for the chat that never got there.
+        unposted: Option<Unposted>,
     },
     Limited {
         key: GrantKey,
@@ -169,6 +180,7 @@ pub mod runner;
 pub mod work;
 mod news;
 mod parts;
+pub(crate) mod unposted;
 mod wishes;
 pub(crate) use parts::{ARCHIVED, BOT_DELETED, DELETED};
 mod peer;
@@ -176,3 +188,4 @@ pub mod resident;
 pub mod routes;
 pub mod service;
 mod view;
+pub(crate) use view::bot_elsewhere;

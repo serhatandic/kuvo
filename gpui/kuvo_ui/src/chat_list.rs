@@ -42,9 +42,6 @@ pub struct ChatListState {
     covered: Rc<Cell<Pixels>>,
     /// The message whose end stays where it is at the next layout, and how far down the view that is.
     held: Rc<Cell<Option<(usize, Pixels)>>>,
-    /// The messages of which the first was pressed and the others opened under it or closed, how
-    /// many, and how far down the view it was.
-    under: Rc<Cell<Option<(usize, usize, Pixels)>>>,
     /// Room over the first message, so one held in a conversation shorter than the view stays where
     /// it is. Gone once the reader's back at the latest.
     lead: Rc<Cell<Pixels>>,
@@ -78,7 +75,7 @@ impl ChatListState {
             }
             view.update(cx, |_, cx| cx.notify()).ok();
         });
-        Self { list, unseen, pending, inset: Rc::new(Cell::new(px(0.))), covered: Rc::default(), held: Rc::default(), under: Rc::default(), lead: Rc::default(), left: Rc::default(), opened: Rc::default(), spaces: Rc::default(), _sized: sized }
+        Self { list, unseen, pending, inset: Rc::new(Cell::new(px(0.))), covered: Rc::default(), held: Rc::default(), lead: Rc::default(), left: Rc::default(), opened: Rc::default(), spaces: Rc::default(), _sized: sized }
     }
 
     /// Put inside what floats over the list's bottom, filling it: measures its height as it's laid
@@ -178,33 +175,10 @@ impl ChatListState {
         self.left.set(true);
     }
 
-    /// Message `ix` was pressed, and it with those under it, `count` in all, is about to change
-    /// height: it stays where it is, or goes up just as far as what opened needs to show. Call it
-    /// before [`Self::changed`].
-    pub fn open_messages(&self, ix: usize, count: usize) {
-        let Some(message) = self.list.bounds_for_item(ix) else { return };
-        let lead = if self.list.is_following_tail() { px(0.) } else { self.lead.get() };
-        let top = message.top() - self.list.viewport_bounds().top() + lead;
-        self.hold_above();
-        self.under.set(Some((ix, count, top)));
-    }
-
     /// Scrolls so the held message's end is where it was: measures from it up to the view's top, as
     /// the list keeps its place by the message there.
     fn keep_held(&self, bounds: Bounds<Pixels>, render: &mut RenderItem, window: &mut Window, cx: &mut App) {
         let space = gpui::size(gpui::AvailableSpace::Definite(bounds.size.width), gpui::AvailableSpace::MinContent);
-        if let Some((ix, count, top)) = self.under.take() {
-            let height = (ix..(ix + count).min(self.item_count())).map(|ix| render(ix, window, cx).layout_as_root(space, window, cx).height).sum::<Pixels>();
-            let top = top.min((self.shown_height() - height).max(space::S8));
-            match ix.checked_sub(1) {
-                Some(before) => self.held.set(Some((before, top))),
-                None => {
-                    self.left.set(true);
-                    self.lead.set(top.max(px(0.)));
-                    self.list.scroll_to(gpui::ListOffset { item_ix: 0, offset_in_item: (-top).max(px(0.)) });
-                }
-            }
-        }
         let Some((ix, mut above)) = self.held.take().filter(|(ix, _)| *ix < self.item_count()) else { return };
         self.left.set(true);
         let mut top = ix + 1;

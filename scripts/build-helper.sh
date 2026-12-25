@@ -4,7 +4,9 @@
 # Keychain items to it, from their own package (mac/helper), on their own: no app is built or
 # needed. The helper signed, so it can be notarized as it is and packed into the box's release;
 # kuvo-keys is included in every build.
-#   scripts/build-helper.sh <folder>      makes <folder>/Kuvo Helper.app, and <folder>/kuvo-keys
+#   scripts/build-helper.sh <folder>      makes <folder>/Kuvo Helper.app, <folder>/kuvo-keys, and
+#                      <folder>/in-app/Kuvo Helper.app: the copy Kuvo.app carries, for macOS to list
+#                      (docs/architecture/mac-permissions.md)
 #   SIGN_IDENTITY      codesigning identity (default "-": ad hoc, for local use); with one, a
 #                      secure timestamp too, as notarization requires. The hardened runtime always.
 #   APP_ID             Kuvo Code's bundle ID (default run.kuvo.code): kuvo-keys is signed with it,
@@ -16,7 +18,8 @@
 #   KUVO_SIGNED_KEYS   1: explicit consent to sign kuvo-keys with a real identity.
 #                      Without it a real-identity build is refused; the private feed opts in.
 #                      A signed kuvo-keys can read 0.7's Keychain items without a prompt.
-#   HELPER_EXECUTABLE, KEYS_EXECUTABLE   each built already (a test's debug build), not built here
+#   HELPER_EXECUTABLE, KEYS_EXECUTABLE, IN_APP_EXECUTABLE   each built already (a test's debug build),
+#                      not built here
 # The helper's identifier, its signer and its place stay the same from version to version: macOS
 # keeps what you allowed it, and its Keychain items, by them. Nothing here installs or runs it.
 #
@@ -53,14 +56,15 @@ built() {
     product=$1
     set -- --arch arm64
     # The machine engine also ships for Intel Macs. The same signed Helper starts both.
+    # (Kuvo.app, and what it carries, is for Apple silicon alone.)
     [ "$product" != KuvoHelper ] || set -- "$@" --arch x86_64
     swift build -c release --package-path "$PACKAGE" --product "$product" "$@" -q >&2
     echo "$(swift build -c release --package-path "$PACKAGE" "$@" --show-bin-path)/$product"
 }
 # (One built elsewhere is a test's: never signed as the real thing, which would give a test build,
 # with its test-only options, Kuvo Code's identity.)
-if [ "$SIGN_IDENTITY" != "-" ] && [ -n "${HELPER_EXECUTABLE:-}${KEYS_EXECUTABLE:-}" ]; then
-    echo "HELPER_EXECUTABLE and KEYS_EXECUTABLE are for ad hoc builds only: a signed one is built here." >&2
+if [ "$SIGN_IDENTITY" != "-" ] && [ -n "${HELPER_EXECUTABLE:-}${KEYS_EXECUTABLE:-}${IN_APP_EXECUTABLE:-}" ]; then
+    echo "HELPER_EXECUTABLE, KEYS_EXECUTABLE and IN_APP_EXECUTABLE are for ad hoc builds only: a signed one is built here." >&2
     exit 2
 fi
 if [ -n "${HELPER_EXECUTABLE:-}" ]; then EXECUTABLE=$HELPER_EXECUTABLE; else EXECUTABLE=$(built KuvoHelper); fi
@@ -71,15 +75,19 @@ if [ -z "${HELPER_EXECUTABLE:-}" ]; then
     done
 fi
 if [ -n "${KEYS_EXECUTABLE:-}" ]; then KEYS_BUILT=$KEYS_EXECUTABLE; else KEYS_BUILT=$(built kuvo-keys); fi
+if [ -n "${IN_APP_EXECUTABLE:-}" ]; then IN_APP_BUILT=$IN_APP_EXECUTABLE; else IN_APP_BUILT=$(built KuvoHelperInApp); fi
 test -x "$KEYS_BUILT" || { echo "No kuvo-keys at $KEYS_BUILT" >&2; exit 1; }
 test -x "$EXECUTABLE" || { echo "No KuvoHelper at $EXECUTABLE" >&2; exit 1; }
+test -x "$IN_APP_BUILT" || { echo "No KuvoHelperInApp at $IN_APP_BUILT" >&2; exit 1; }
 
 # Each made beside where it goes, then put in place whole.
 NEW="$OUT.new"
 NEW_KEYS="$FOLDER/kuvo-keys.new"
+IN_APP="$FOLDER/in-app/$NAME.app"
+NEW_IN_APP="$IN_APP.new"
 # (And never a kuvo-keys left from an earlier build, whatever becomes of this one.)
-rm -rf "$NEW" "$NEW_KEYS" "$FOLDER/kuvo-keys"
-trap 'rm -rf "$NEW" "$NEW_KEYS"' EXIT
+rm -rf "$NEW" "$NEW_KEYS" "$NEW_IN_APP" "$FOLDER/kuvo-keys"
+trap 'rm -rf "$NEW" "$NEW_KEYS" "$NEW_IN_APP"' EXIT
 mkdir -p "$NEW/Contents/MacOS" "$NEW/Contents/Resources"
 cp "$EXECUTABLE" "$NEW/Contents/MacOS/$NAME"
 [ -n "${HELPER_EXECUTABLE:-}" ] || strip -rSTx "$NEW/Contents/MacOS/$NAME"
@@ -93,29 +101,43 @@ put CFBundleIdentifier string "$HELPER_ID"
 put CFBundleShortVersionString string "$VERSION"
 put CFBundleVersion string "$BUILD"
 put LSMinimumSystemVersion string 13.0
-# The services' marks for its menu bar panel's rings: the desktop app's own (gpui/assets/marks),
-# one set for both, read by the service's id (`ServiceMark`).
-mkdir -p "$NEW/Contents/Resources/Marks"
-cp "$PACKAGE/../../gpui/assets/marks/"*.svg "$NEW/Contents/Resources/Marks/"
 if [ -n "${ICON:-}" ]; then
     test -f "$ICON" || { echo "No icon at $ICON" >&2; exit 1; }
     cp "$ICON" "$NEW/Contents/Resources/AppIcon.icns"
     put CFBundleIconFile string AppIcon
 fi
 
+# The copy Kuvo.app carries: the same names, icon and words, and a program that keeps no box. Its
+# build number is no version: macOS lists the copy with the highest, so it stays above every Helper's.
+mkdir -p "$FOLDER/in-app"
+ditto "$NEW" "$NEW_IN_APP"
+cp "$IN_APP_BUILT" "$NEW_IN_APP/Contents/MacOS/$NAME"
+[ -n "${IN_APP_EXECUTABLE:-}" ] || strip -rSTx "$NEW_IN_APP/Contents/MacOS/$NAME"
+plutil -replace CFBundleVersion -string 1000 "$NEW_IN_APP/Contents/Info.plist"
+# (What Kuvo reads of a Helper that keeps a box: this one doesn't.)
+for key in KuvoHelperKeepsMachine KuvoHelperRenews; do plutil -remove "$key" "$NEW_IN_APP/Contents/Info.plist"; done
+
+# The services' marks for its menu bar panel's rings: the desktop app's own (gpui/assets/marks),
+# one set for both, read by the service's id (`ServiceMark`).
+mkdir -p "$NEW/Contents/Resources/Marks"
+cp "$PACKAGE/../../gpui/assets/marks/"*.svg "$NEW/Contents/Resources/Marks/"
+
 if [ "$SIGN_IDENTITY" = "-" ]; then
     set -- --force --sign - --options runtime
 else
     set -- --force --sign "$SIGN_IDENTITY" --options runtime --timestamp
 fi
-codesign "$@" --identifier "$HELPER_ID" --entitlements "$PACKAGE/KuvoHelper.entitlements" "$NEW"
-codesign --verify --strict --deep "$NEW"
+for bundle in "$NEW" "$NEW_IN_APP"; do
+    codesign "$@" --identifier "$HELPER_ID" --entitlements "$PACKAGE/KuvoHelper.entitlements" "$bundle"
+    codesign --verify --strict --deep "$bundle"
+done
 # kuvo-keys is Kuvo Code itself to the Keychain: its identifier, and no entitlements.
 codesign "$@" --identifier "$APP_ID" "$NEW_KEYS"
 codesign --verify --strict "$NEW_KEYS"
 
-rm -rf "$OUT"
+rm -rf "$OUT" "$IN_APP"
 mv "$NEW" "$OUT"
+mv "$NEW_IN_APP" "$IN_APP"
 mv -f "$NEW_KEYS" "$FOLDER/kuvo-keys"
-echo "Built $OUT ($HELPER_ID) and $FOLDER/kuvo-keys ($APP_ID)"
+echo "Built $OUT ($HELPER_ID), its copy for Kuvo.app in $FOLDER/in-app, and $FOLDER/kuvo-keys ($APP_ID)"
 trap - EXIT

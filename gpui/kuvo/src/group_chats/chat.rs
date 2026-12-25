@@ -3,7 +3,7 @@ use super::{projection::Projection, transcript::Row};
 use crate::accessibility::announce;
 use crate::composer::{Composer, ComposerEvent, Target, dock};
 use crate::ask_card::{AskCard, Asker, Beside};
-use kuvo_box::mentions::{BotFace, Mention};
+use kuvo_box::{asks::Asks, follow::{Follow, Followed}, mentions::{BotFace, Mention}, messages::Location};
 use std::{rc::Rc, sync::{Arc, Mutex}};
 use kuvo_ui::{PickerItem, PickerList, chat_list::ChatListState, selection::SelectionState};
 
@@ -31,6 +31,16 @@ fn mention(m: &Participant) -> Mention {
 
 type Answering = Arc<Mutex<Vec<Given>>>;
 
+/// What the member at work asks you, as in its own conversation: read there, and answered there.
+struct Asking {
+    person: Person,
+    session: String,
+    /// Once it's known where that conversation is.
+    card: Option<Entity<AskCard>>,
+    _follow: Option<(Follow<Followed<Asks>>, Task<()>)>,
+    _reading: Option<Task<()>>,
+}
+
 /// An answer of yours, by its operation, to an ask the chat may still list.
 struct Given {
     operation: String,
@@ -46,7 +56,6 @@ pub(super) struct Chat {
     pub(super) list: ChatListState,
     pub(super) selection: SelectionState,
     pub(super) rows: Vec<Row>,
-    pub(super) steps: super::steps::Steps,
     pub(super) transcript: FocusHandle,
     /// Quote over a selection, and its reply box.
     pub(super) quoting: crate::quote_reply::Quoting,
@@ -64,6 +73,8 @@ pub(super) struct Chat {
     /// What the chat asks you, over the message box.
     pub(super) asks: Entity<AskCard>,
     beside: Beside,
+    /// Whoever works for the chat now, while it stands still for you.
+    asking: Option<Asking>,
     /// Your answers, until what the chat asks says so too.
     answering: Answering,
     retry: Option<ClientCommand>,
@@ -72,7 +83,6 @@ pub(super) struct Chat {
     last_result: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
-impl EventEmitter<Event> for Chat {}
 impl Focusable for Chat {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.composer.focus_handle(cx)
@@ -115,7 +125,12 @@ impl Chat {
                     v.highlighted = 0;
                     cx.notify();
                 }
-                TextFieldEvent::Submit(_) => v.dismiss(cx),
+                TextFieldEvent::Submit(_) => {
+                    let member = v.matches(cx).get(v.highlighted).map(|m| m.person.clone());
+                    if let Some(person) = member {
+                        v.open_member(&person, cx);
+                    }
+                }
             }),
         ];
         Self {
@@ -135,13 +150,13 @@ impl Chat {
             moving: None,
             asks,
             beside: Default::default(),
+            asking: None,
             answering,
             retry: None,
             error: None,
             last_status: None,
             last_result: None,
             rows: vec![],
-            steps: Default::default(),
             selection: SelectionState::new(),
             list: ChatListState::new(0, cx),
             transcript: cx.focus_handle().tab_stop(true),
@@ -170,6 +185,7 @@ impl Chat {
     fn changed(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         self.sync_rows(cx);
+        self.follow_asking(cx);
         let data = self.data.read(cx);
         let Some(d) = &data.detail else { return };
         let name = leader(d).map_or("the leader", |p| &p.name);
@@ -258,6 +274,76 @@ impl Chat {
             }
         }
     }
+    /// Follows what the member at work asks you, only while its line says it does.
+    fn follow_asking(&mut self, cx: &mut Context<Self>) {
+        let data = self.data.read(cx);
+        let person = data.detail.as_ref().filter(|_| self.shown || !self.live).and_then(|d| data.stands_still(d)).cloned();
+        let session = person.as_ref().and_then(conversation_of).map(str::to_owned);
+        if self.asking.as_ref().map(|asking| &asking.session) == session.as_ref() {
+            return;
+        }
+        self.asking = None;
+        let Some((person, session)) = person.zip(session) else { return };
+        let (client, asked) = (self.client.clone(), session.clone());
+        let place = move || client.where_is(&asked).ok();
+        let mut asking = Asking { person, session, card: None, _follow: None, _reading: None };
+        if self.live {
+            let place = cx.background_executor().spawn(async move { place() });
+            asking._reading = Some(cx.spawn(async move |chat, cx| {
+                let place = place.await;
+                chat.update(cx, |chat, cx| match place {
+                    Some(place) => chat.read_asking(place, cx),
+                    // (Asked again with what the chat says next.)
+                    None => chat.asking = None,
+                }).ok();
+            }));
+            self.asking = Some(asking);
+        } else if let Some(place) = place() {
+            self.asking = Some(asking);
+            self.read_asking(place, cx);
+        }
+    }
+    fn read_asking(&mut self, place: Location, cx: &mut Context<Self>) {
+        let Some(asking) = &mut self.asking else { return };
+        let session = asking.session.clone();
+        let on = match place {
+            Location::Here(_) => None,
+            Location::Peer { on } => Some(on),
+        };
+        let owner = on.as_ref().map(|on| on.id.as_str());
+        let answers = on.as_ref().map_or_else(|| self.client.clone(), |on| self.client.peer_for_owner(&on.id, &on.name));
+        let card = cx.new(|cx| AskCard::new(answers.clone(), session.clone(), owner, cx).beside(format!("group-chat-ask-{}", member_id(&asking.person))));
+        card.update(cx, |card, cx| card.on_computer(on.as_ref().map(|on| on.name.clone()), None, cx));
+        if self.live {
+            let follow = match owner {
+                Some(key) => self.client.follow_peer_asks(&session, key),
+                None => self.client.follow_asks(&session),
+            };
+            let (updates, shown) = (follow.updates().clone(), card.clone());
+            let task = cx.spawn(async move |chat, cx| {
+                while let Ok(update) = updates.recv().await {
+                    // (What couldn't be read leaves what was shown: its own conversation says why.)
+                    let Followed::Now(asks) = update else { continue };
+                    let taken = chat.update(cx, |_, cx| {
+                        shown.update(cx, |card, cx| card.take(asks, cx));
+                        cx.notify();
+                    });
+                    if taken.is_err() {
+                        break;
+                    }
+                }
+            });
+            asking._follow = Some((follow, task));
+        } else if let Ok(asks) = answers.asks(&session) {
+            card.update(cx, |card, cx| card.take(asks, cx));
+        }
+        asking.card = Some(card);
+        cx.notify();
+    }
+    /// What's asked over the message box: by the member that stands still for it first.
+    fn cards(&self) -> Vec<Entity<AskCard>> {
+        self.asking.iter().filter_map(|asking| asking.card.clone()).chain([self.asks.clone()]).collect()
+    }
     fn open(&mut self, cx: &mut Context<Self>) {
         self.highlighted = 0;
         self.roster = true;
@@ -269,6 +355,13 @@ impl Chat {
         if std::mem::take(&mut self.roster) {
             self.focus_next = true;
             cx.notify();
+        }
+    }
+    /// Opens a member's own conversation, from the list of members.
+    fn open_member(&mut self, p: &Person, cx: &mut Context<Self>) {
+        self.dismiss(cx);
+        if let Some(session) = conversation_of(p) {
+            cx.emit(Event::Session(session.to_owned()));
         }
     }
     fn matches<'a>(&self, cx: &'a App) -> Vec<&'a Participant> {
@@ -479,7 +572,7 @@ impl Chat {
                     .leading(face(&p, S6, cx))
                     .detail(desc)
                     .label_selector(format!("group-chat-choice-{i}"))
-                    .on_click(cx.listener(|v, _, _, cx| v.dismiss(cx)))
+                    .on_click(cx.listener(move |v, _, _, cx| v.open_member(&p, cx)))
             })
             .collect::<Vec<_>>();
         PickerList::new("group-chat-picker")
@@ -498,7 +591,7 @@ impl Chat {
 
     pub(super) fn members(&self, faces: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         use gpui::MouseButton;
-        use kuvo_ui::menu::OwnTrigger;
+        use kuvo_ui::{menu::OwnTrigger, text_field::{Down, Up}};
         let trigger = OwnTrigger::new();
         let button = Button::new("group-chat-members", "")
             .leading(faces)
@@ -514,14 +607,13 @@ impl Chat {
                 .w(px(320.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down_out(trigger.outside(cx.listener(|v, _, _, cx| v.dismiss(cx))))
-                .capture_key_down(cx.listener(|v, e: &gpui::KeyDownEvent, _, cx| {
-                    let last = v.matches(cx).len().saturating_sub(1);
-                    match e.keystroke.key.as_str() {
-                        "up" => v.highlighted = v.highlighted.saturating_sub(1),
-                        "down" => v.highlighted = (v.highlighted + 1).min(last),
-                        "escape" => v.dismiss(cx),
-                        _ => return,
-                    }
+                .capture_action(cx.listener(|v, _: &Up, _, cx| {
+                    v.highlighted = v.highlighted.saturating_sub(1);
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
+                .capture_action(cx.listener(|v, _: &Down, _, cx| {
+                    v.highlighted = (v.highlighted + 1).min(v.matches(cx).len().saturating_sub(1));
                     cx.stop_propagation();
                     cx.notify();
                 }))
@@ -531,7 +623,7 @@ impl Chat {
         div()
             .relative()
             .flex_none()
-            .child(trigger.around(div().debug_selector(|| "group-chat-roster".into()).child(button)))
+            .child(trigger.around(div().debug_selector(|| "group-chat-roster".into()).group("group-chat-members").child(button)))
             .children(popover)
             .into_any_element()
     }
@@ -540,7 +632,7 @@ impl Chat {
         let data = self.data.read(cx);
         let mut out = vec![];
         if let Some(why) = &data.problem {
-            out.push(Projection::retry(&self.data, why));
+            out.push(Projection::retry(&self.data, why, cx));
         }
         if let Some(why) = &self.error {
             let mut notice = Notice::inline("group-chat-command-error", Tone::Warning, why.clone()).callout();
@@ -583,6 +675,15 @@ impl Chat {
 impl Chat {
     /// What it asks you, over the message box: whoever asks, with their face.
     fn asks_over(&self, d: &GroupChatDetail, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some((asking, card)) = self.asking.as_ref().and_then(|asking| Some((asking, asking.card.as_ref()?))).filter(|(_, card)| card.read(cx).is_asking()) {
+            let person = &asking.person;
+            let face = bot_look(person).map(|look| -> Rc<dyn Fn(Pixels) -> AnyElement> {
+                let bot = member_id(person).to_owned();
+                Rc::new(move |size| bot_face(&bot, Some(look.clone()), size))
+            });
+            card.update(cx, |card, _| card.set_asker(Some(Asker { name: Some(person.name.clone().into()), face })));
+            return crate::ask_card::over(card, cx);
+        }
         let bot = self.asks.read(cx).shown()?.shown().from?.bot?;
         let whose = |member| person(d, member).cloned();
         let mut people: HashMap<String, Person> = d.members.iter().map(|m| (member_id(&m.person).to_owned(), m.person.clone())).collect();
@@ -591,7 +692,7 @@ impl Chat {
         let (name, look) = (asker.map(|p| p.name.clone().into()), asker.and_then(bot_look));
         self.asks.update(cx, |card, _| {
             card.set_faces(move |who, size, cx| people.get(who).map(|p| face(p, size, cx)));
-            card.set_asker(Some(Asker { name, face: Rc::new(move |size| bot_face(&bot, look.clone(), size)) }));
+            card.set_asker(Some(Asker { name, face: Some(Rc::new(move |size| bot_face(&bot, look.clone(), size))) }));
         });
         crate::ask_card::over(&self.asks, cx)
     }
@@ -622,13 +723,12 @@ impl Render for Chat {
         let data = self.data.read(cx);
         let Some(d) = data.detail.clone() else {
             return match &data.problem {
-                Some(why) => Projection::retry(&self.data, why),
+                Some(why) => Projection::retry(&self.data, why, cx),
                 None => LoadingLabel::new("group-chat-loading", "Loading group chat…").fill().into_any_element(),
             };
         };
-        let compact = window.viewport_size().width < kuvo_ui::theme::scaled(px(1080.)) || kuvo_ui::theme::TextSize::of(cx).scale() > 1.;
         let main = col().size_full().debug_selector(|| "group-chat-page".into()).on_key_down(cx.listener(|v, event: &gpui::KeyDownEvent, window, cx| {
-            dock::tab(&v.composer, std::slice::from_ref(&v.asks), event, window, cx);
+            dock::tab(&v.composer, &v.cards(), event, window, cx);
         }));
         // (A computer that stopped answering says nothing by itself.)
         if self.data.read(cx).says_status(&d) != self.says_status() {
@@ -655,9 +755,9 @@ impl Render for Chat {
                 .child(self.data.read(cx).status(&d, cx))
                 .into_any_element()
         } else {
-            self.transcript(compact, cx)
+            self.transcript(cx)
         };
-        self.beside.keep(std::slice::from_ref(&self.asks), &self.composer, window, cx);
+        self.beside.keep(&self.cards(), &self.composer, window, cx);
         let mut over = self.notices(&d, cx);
         over.extend(self.asks_over(&d, cx));
         let row = self.composer.update(cx, |c, cx| c.row(Vec::new(), window, cx));

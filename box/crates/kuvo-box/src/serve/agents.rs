@@ -328,6 +328,7 @@ impl AgentModelSource for Models {
                         .as_ref()
                         .is_some_and(|models| !models.models.is_empty())
             };
+            let names = std::cell::OnceCell::new();
             for row in rows.filter(listed) {
                 let provider = row.account.provider().to_string();
                 let known = row.status.ok();
@@ -339,7 +340,7 @@ impl AgentModelSource for Models {
                     (&self.limits, status, roster.find(&row.account.provider()))
                     && let Some(mark) = entry.display_mark(status).await
                 {
-                    limits.account_display(&provider, Some(&mark))
+                    names.get_or_init(|| limits.account_names()).of(&provider, Some(&mark))
                 } else { None };
                 let (name, plan) = named.unwrap_or_else(|| (row.account.display_name(status), None));
                 let state = row.models.as_ref().and_then(|models| models.state).map(|state| state.code().to_owned());

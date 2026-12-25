@@ -325,7 +325,24 @@ async fn common(git: Git, project: &Path) -> Option<PathBuf> {
 
 /// The own Git folder of the worktree of `project` at `root`; none where the folder isn't one.
 pub(crate) async fn gitdir_of(git: Git, project: &Path, root: &Path) -> Option<PathBuf> {
-    linked(root, &common(git, project).await?)
+    Gitdirs::default().of(git, project, root).await
+}
+
+/// The own Git folders of many worktrees: Git is asked once for each project, and not at all for
+/// a folder that's gone or has no `.git` file.
+#[derive(Default)]
+pub(crate) struct Gitdirs(BTreeMap<PathBuf, Option<PathBuf>>);
+
+impl Gitdirs {
+    pub(crate) async fn of(&mut self, git: Git, project: &Path, root: &Path) -> Option<PathBuf> {
+        if !fs::symlink_metadata(root.join(".git")).ok()?.is_file() {
+            return None;
+        }
+        if !self.0.contains_key(project) {
+            self.0.insert(project.to_owned(), common(git, project).await);
+        }
+        linked(root, self.0.get(project)?.as_deref()?)
+    }
 }
 
 /// The own Git folder of the worktree that `project` has registered at `root`, whose folder can be

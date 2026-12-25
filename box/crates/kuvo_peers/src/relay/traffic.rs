@@ -48,6 +48,7 @@ fn field(mail: &Envelope) -> &'static str {
         "setupListsHas",
         "sessionFollows",
         "custodyHeld",
+        "models",
         "agents",
         "agentsDelta",
         "activity",

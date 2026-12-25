@@ -2,7 +2,7 @@ use super::*;
 use crate::{SetupRuntime, actor::write_link, installer::credentials, marketplace_data};
 
 /// A main and a member of its setup, each with its own identity.
-pub(super) async fn pair(root: &std::path::Path) -> (crate::PreparedSetup, crate::PreparedSetup) {
+pub(in crate::actor) async fn pair(root: &std::path::Path) -> (crate::PreparedSetup, crate::PreparedSetup) {
     let home = root.join("member");
     let mut main = SetupRuntime::prepare(&root.join("main"), "Main".into(), false, None)
         .await
@@ -27,6 +27,7 @@ pub(super) async fn pair(root: &std::path::Path) -> (crate::PreparedSetup, crate
             checkpoint::preserve(&member.files, &doc).unwrap();
         }
     }
+    write_link(&main.files, &main.link, main.kind).unwrap();
     write_link(&member.files, &member.link, member.kind).unwrap();
     (main, member)
 }

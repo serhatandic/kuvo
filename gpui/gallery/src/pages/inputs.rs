@@ -23,6 +23,8 @@ pub struct Fields {
     pub markdown_source: Entity<TextField>,
     pub unit: Entity<TextField>,
     pub grows: Entity<TextField>,
+    pub centered: Entity<TextField>,
+    pub centered_typed: Entity<TextField>,
     pub key: Entity<TextField>,
     pub search_empty: Entity<TextField>,
     pub search_typed: Entity<TextField>,
@@ -33,6 +35,7 @@ pub struct Fields {
     pub search_dense: Entity<TextField>,
     pub picker: Entity<TextField>,
     pub picker_inline: Entity<TextField>,
+    pub picker_rows: gpui::UniformListScrollHandle,
     pub modal_name: Entity<TextField>,
 }
 
@@ -77,6 +80,12 @@ impl Fields {
                 f.set_text("Every Monday, tell me what changed in our repositories", cx);
                 f
             }),
+            centered: cx.new(|cx| TextField::new(cx).bare().title().centered().placeholder("Name (optional)")),
+            centered_typed: cx.new(|cx| {
+                let mut f = TextField::new(cx).bare().title().centered();
+                f.set_text("Mira", cx);
+                f
+            }),
             key: cx.new(|cx| {
                 let mut f = TextField::new(cx).in_frame().mono().masked().without_history().placeholder("Paste the key");
                 f.set_text("sk-live-1234567890", cx);
@@ -91,6 +100,7 @@ impl Fields {
             search_dense: field(cx, "Filter files…", "", |_, _| {}),
             picker: field(cx, "", "bu", |_, _| {}),
             picker_inline: field(cx, "Find an item", "", |_, _| {}),
+            picker_rows: gpui::UniformListScrollHandle::new(),
             modal_name: field(cx, "Name", "Morning brief", |_, _| {}),
         }
     }
@@ -103,6 +113,7 @@ pub fn page(fields: &Fields, _window: &mut Window, cx: &mut Context<Gallery>) ->
         vec![
             section("Text input: empty, typed, focused, off, read-only, and with an error", text_inputs(fields, cx), cx),
             section("Text input: many lines, a unit, and a button inside", more_inputs(fields, cx), cx),
+            section("A name in the middle, under a face: empty and typed", div().flex().gap(space::S6).child(div().flex_1().child(fields.centered.clone())).child(div().flex_1().child(fields.centered_typed.clone())).into_any_element(), cx),
             section("Markdown editor", fields.markdown.clone().into_any_element(), cx),
             section("Markdown edited where it’s read, so with no Preview", TextInput::new(&fields.markdown_source).multi_line(2).into_any_element(), cx),
             section("Search: framed (empty, typed with clear, searching), filled, bare (and accented), dense", searches(fields, cx), cx),
@@ -314,7 +325,8 @@ fn options(cx: &App) -> impl IntoElement {
                     .flex()
                     .gap(space::S3)
                     .child(div().flex_1().child(OptionCard::new("in-opt-5", "Morning brief").mark(OptionMark::Check).compact().description("Mail at 8:00").selected(true).on_click(|_, _, _| {})))
-                    .child(div().flex_1().child(OptionCard::new("in-opt-6", "Repo watcher").mark(OptionMark::Check).compact().description("New issues").on_click(|_, _, _| {}))),
+                    .child(div().flex_1().child(OptionCard::new("in-opt-6", "Repo watcher").mark(OptionMark::Check).compact().description("New issues").on_click(|_, _, _| {})))
+                    .child(div().flex_1().min_w_0().child(OptionCard::new("in-opt-7", "Release notes").mark(OptionMark::None).compact().one_line().description("Writes up each release in plain words for the people who use it").on_click(|_, _, _| {}))),
                 cx,
             ),
             labelled(
@@ -347,6 +359,24 @@ fn pickers(f: &Fields, cx: &App) -> impl IntoElement {
             labelled("Reading", picker(PickerList::new("in-picker-loading").loading("Reading labels…")), cx),
             labelled("Couldn’t read", picker(PickerList::new("in-picker-failed").failed("Couldn’t read the labels: the Mini is offline.")), cx),
         ]))
+        .child(row(vec![labelled(
+            "Hundreds, drawn as they scroll, with what’s always there under them",
+            picker(
+                PickerList::new("in-picker-long")
+                    .search(SearchField::new("in-picker-long-search", &f.picker).bare().header())
+                    .rows(300, &f.picker_rows, |at, _, _| match at % 100 {
+                        0 => PickerItem::heading(format!("in-pick-on-{at}"), ["This Mac", "studio-mini", "lab"][at / 100]),
+                        ix => PickerItem::new(format!("in-pick-long-{at}"), format!("Project {ix}")).leading_icon(IconName::Folder).highlighted(at == 2).on_click(|_, _, _| {}),
+                    })
+                    .headings(vec![(0, "This Mac".into()), (100, "studio-mini".into()), (200, "lab".into())])
+                    .height(px(248.))
+                    .under([
+                        PickerItem::new("in-pick-long-new", "New Project…").leading_icon(IconName::Plus).detail("⌘O").on_click(|_, _, _| {}),
+                        PickerItem::new("in-pick-long-none", "No project").leading_icon(IconName::Message).detail("a chat").checked(true).on_click(|_, _, _| {}),
+                    ]),
+            ),
+            cx,
+        )]))
 }
 
 /// The window's one search, over everything.

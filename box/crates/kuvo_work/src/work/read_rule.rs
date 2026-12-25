@@ -2,11 +2,12 @@
 //! client marks them new. This covers a bot's own conversation (its wake-ups, its letters, its
 //! work coming back). Work another agent started is quiet as the session list publishes it, so
 //! it needs no reading here. A turn that is a message to you, as its page and its notification have
-//! it (`kuvo_engine::bot_turns`), leaves it unread, and so does what it still asks you.
+//! it (`kuvo_store::bot_turns`), leaves it unread, and so does what it still asks you.
 
 use serde_json::Value;
 
-use kuvo_engine::{BotEngine, bot_turns::{self, Says}};
+use kuvo_engine::BotEngine;
+use kuvo_store::bot_turns::{self, Says};
 
 use crate::notices::news::{hidden_run, is_bot};
 use crate::work::watch::turns;
@@ -117,26 +118,26 @@ mod tests {
     fn a_bots_quiet_work_is_read_for_you_and_its_messages_stay_new() {
         let quiet = [
             idle(30, "succeeded"),
-            reply("[note] Told Mira."),
+            reply("Told Mira."),
             user("[Message from Mira · ses_1] all set"),
             idle(20, "succeeded"),
-            reply("[note] The build is green."),
-            user("[Wake-up] check the build"),
+            reply("The build is green."),
+            user("[Session finished] \"Build\" in app (address ses_2):\nGreen."),
             idle(10, "succeeded"),
             user("old, already read"),
         ];
         assert!(read_for_you(&bot()));
         assert!(nothing_for_you(&quiet, true, 10.0));
-        // (One it forgot to mark, among them.)
+        // (One for you among them.)
         let mut message = quiet.clone();
-        message[4] = reply("The build is red.");
+        message[4] = reply("[for you] The build is red.");
         assert!(!nothing_for_you(&message, true, 10.0));
         assert!(nothing_for_you(&message, true, 20.0));
     }
 
     #[test]
     fn a_turn_you_wrote_in_or_one_that_failed_stays_new() {
-        let note = || reply("[note] Done.");
+        let note = || reply("Done.");
         let yours = [idle(30, "succeeded"), note(), user("[Wake-up] again"), idle(20, "succeeded"), note(), user("Fix it"), idle(10, "succeeded")];
         assert!(!nothing_for_you(&yours, true, 10.0));
         let failed = [idle(20, "failed"), note(), user("[Wake-up] check"), idle(10, "succeeded")];

@@ -10,6 +10,7 @@ use kuvo::stand_in::marketplace::{Layout, Sample};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
+use kuvo_box::models::StartIn;
 use kuvo_ui::{Appearance, Theme};
 use serde_json::{Value, json};
 
@@ -230,9 +231,17 @@ fn the_field_searches_both_halves_and_offers_an_agent_when_there_is_nothing(cx: 
     later(cx, 300);
     assert!(shown(cx, "market-nothing"));
     assert!(bodies(&stand_in, "POST", "kuvo/marketplace/look").iter().all(|body| body["first"] == json!(true)), "words are never looked up anywhere");
+    let place = |cx: &mut VisualTestContext| workspace.read_with(cx, |workspace, _| workspace.landing_place());
+    let before = place(cx);
+    assert!(matches!(before, StartIn::Project(_)), "{before:?}");
     click(cx, "market-ask-agent");
+    assert_eq!(place(cx), StartIn::Chat, "what's found is for all your work");
     let typed = workspace.read_with(cx, |workspace, cx| workspace.landing().read(cx).field().read(cx).text().to_owned());
     assert!(typed.contains("“figma tokens”"), "{typed}");
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.dispatch_action(kuvo::NewSession);
+    cx.run_until_parked();
+    assert_eq!(place(cx), before, "an ordinary one starts where it did");
 }
 
 #[gpui::test]
@@ -1552,44 +1561,23 @@ fn an_integrations_sheet_while_checking_says_so_and_adds_nothing_until_its_known
 }
 
 /// While there are no ready-made bots, Marketplace has none: no list of nothing, and no way to it
-/// from New Bot, which still says when its suggestions couldn't be read.
+/// from New Bot.
 #[gpui::test]
-fn marketplace_has_no_bots_and_new_bot_says_when_its_suggestions_couldnt_be_read(cx: &mut TestAppContext) {
+fn marketplace_has_no_bots_and_new_bot_suggests_none_until_there_are_some(cx: &mut TestAppContext) {
     let (stand_in, _, cx) = open(cx, Sample::Fresh);
     cx.dispatch_action(kuvo::area::ShowMarketplace);
     assert!(shown(cx, "market-group-kuvo-skills") && !shown(cx, "market-group-agents"));
     cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "new-menu");
     click(cx, "menu-item-New Bot");
-    assert!(shown(cx, "new-create") && !shown(cx, "new-suggestions") && !shown(cx, "new-marketplace"));
+    assert!(shown(cx, "new-name") && !shown(cx, "new-suggestions") && !shown(cx, "new-failed"));
+    // Once there are some, New Bot has them as it's opened again.
     cx.dispatch_action(kuvo::area::ShowSessions);
-    stand_in.catalog_readable(false);
-    cx.dispatch_action(kuvo::area::ShowBots);
-    click(cx, "new-menu");
-    click(cx, "menu-item-New Bot");
-    assert!(shown(cx, "new-catalog-failed") && !shown(cx, "new-suggestions"));
     stand_in.catalog_bots(vec![StandIn::catalog_bot()]);
-    stand_in.catalog_readable(true);
-    click(cx, "new-catalog-failed-retry");
-    assert!(shown(cx, "new-suggestion-garden-log"));
-}
-
-#[gpui::test]
-fn new_bot_waits_for_the_first_catalog_answer_and_can_retry(cx: &mut TestAppContext) {
-    let (stand_in, workspace, cx) = open(cx, Sample::Fresh);
     cx.dispatch_action(kuvo::area::ShowBots);
-    let page = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Bots).unwrap().read(cx).page().unwrap().clone());
-    let held = page.update(cx, |page, _| page.hold_offers());
-    stand_in.catalog_readable(false);
     click(cx, "new-menu");
     click(cx, "menu-item-New Bot");
-    assert!(shown(cx, "page-loading") && !shown(cx, "new-create"));
-    drop(held);
-    cx.run_until_parked();
-    assert!(shown(cx, "new-failed") && !shown(cx, "new-create"));
-    stand_in.catalog_readable(true);
-    click(cx, "new-failed-retry");
-    assert!(shown(cx, "new-create") && !shown(cx, "new-suggestions"));
+    assert!(shown(cx, "new-suggestion-garden-log"));
 }
 
 #[gpui::test]

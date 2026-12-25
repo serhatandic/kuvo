@@ -359,6 +359,8 @@ pub fn project_opencode(home: &Path) -> io::Result<()> {
         "worktree",
         "subagent_model",
         "suggestion_model",
+        "subagent_thinking",
+        "suggestion_thinking",
         "consent",
     ];
     // COMPAT(2027-03-11): Legacy machine files may have included OpenCode-native configuration
@@ -526,6 +528,10 @@ pub fn opencode_overlay(home: &Path, env: &kuvo_os::platform::Environment) -> io
         "formatter", "lsp", "share", "snapshot", "compaction",
     ];
     private.retain(|key, _| OVERLAY.contains(&key.as_str()));
+    // How long a folder stays open is Kuvo's to say only where the person's settings don't.
+    if let Some(idle) = native.get("experimental").and_then(|flags| flags.get("location_idle_timeout")) {
+        private.insert("experimental".into(), serde_json::json!({ "location_idle_timeout": idle }));
+    }
     Ok(Value::Object(private))
 }
 
@@ -713,6 +719,18 @@ pub fn settings_object(bytes: &[u8]) -> Result<Value, &'static str> {
 #[cfg(test)]
 mod opencode_overlay_tests {
     use super::*;
+
+    #[test]
+    fn how_long_a_folder_stays_open_is_yours_where_your_settings_say_it() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("kuvo");
+        let config = root.path().join("native");
+        let env = [(std::ffi::OsString::from("XDG_CONFIG_HOME"), config.clone().into_os_string())].into_iter().collect();
+        assert!(opencode_overlay(&home, &env).unwrap().get("experimental").is_none());
+        let yours = serde_json::json!({ "experimental": { "location_idle_timeout": false, "todo": true } });
+        files::write_atomic(&config.join("opencode/opencode.json"), &serde_json::to_vec(&yours).unwrap()).unwrap();
+        assert_eq!(opencode_overlay(&home, &env).unwrap()["experimental"], serde_json::json!({ "location_idle_timeout": false }));
+    }
 
     #[test]
     fn a_private_provider_cannot_redirect_terminal_credentials() {

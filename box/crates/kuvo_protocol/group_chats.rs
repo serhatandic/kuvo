@@ -47,7 +47,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     // end (of the latest result), activity, unread and attention. `resting` is not an end:
     // nothing is due, and a message takes it up again. `status` says what goes on, empty at rest. Host location stays fixed on moves.
     // `activity` is the last message in one plain line after who said it ("Mira: It passed."),
-    // or the chat's status before there is one. `waitsForYou` counts the `asks` of its detail.
+    // or the chat's status before there is one. `waitsForYou` counts the `asks` of its detail,
+    // and, for a client, the sessions made for the chat that ask you something: no list has those.
     // `waiting`: nobody works, it waits for a member who hasn't begun.
     // `createdAt`: when it was made, only in a list asked for with `created=1`, and from another
     // computer only where both have `group_chats.created`.
@@ -81,9 +82,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     let page = json!({"object":{"after":"number","through":"number","more":"bool","messages":{"list":message}}});
 
     // Host result writer freezes the leader's validated findings. Every result
-    // stays, oldest first; `newer` is the one after it. `fallback` marks what
-    // older versions wrote by themselves. Task dispatcher and queue outbox
-    // supply live statuses.
+    // stays, oldest first. `fallback` marks what older versions wrote by
+    // themselves. The task dispatcher supplies live statuses. A result's message
+    // says it in words: its conclusion, what happens now and what's yours to say.
     let citations = json!({"object":{"messages":{"list":"number"},"evidence":{"list":"string"}}});
     let decision = json!({"object":{
         "point":"string","text":"string","why":"string","recommendation":"bool","cites":citations
@@ -101,12 +102,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         "words":"string"
     }});
     let result = json!({"object":{
-        "id":"string","at":"number","leader":"string","newer?":"string",
+        "id":"string","at":"number","leader":"string",
         "end":end,"fallback":"bool","summary":"string",
-        "decided":{"list":decision},"open":{"list":open},"tasks":{"list":task},
-        "note?":{"object":{
-            "item":"string","number":"number","status":choices(&["pending","saved","failed"]),"words":"string"
-        }}
+        "decided":{"list":decision},"open":{"list":open},"tasks":{"list":task}
     }});
     // The serving computer tracks pending delivery. The host alone confirms
     // acceptance with a revision and the sequence of any published message.
@@ -135,8 +133,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     // `whyWords` is empty while a turn has only just begun: `status` says that.
     // Host actor supplies purpose, ordered admissions, floor, wait, stage
     // and available actions. Serving computer masks stale actions/speakers. `line` is what the
-    // speaker's turn does now (`activity`: PROTOCOL.md, "What a turn is doing"), where it runs on
-    // the serving computer. Only the grant's speakerPrompt travels between computers.
+    // speaker's turn does now (`activity`: PROTOCOL.md, "What a turn is doing"): its own turn's on
+    // the serving computer, else only that it works or asks, as that computer's lists have it.
+    // Only the grant's speakerPrompt travels between computers.
     // The serving computer replaces it with the matching turn's public line for clients.
     let detail = json!({"object":{
         "sequence":"number","summary":summary,"purpose?":"string","question?":"string",
@@ -169,21 +168,6 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     ] {
         answers.routes.push(serde_json::from_value::<Route>(json!({
             "route":format!("GET {path}"),"feature":"group_chats","answers":{"200":response}
-        }))?);
-    }
-
-    // On the computer of a member's conversation: what that did in the turn that posted one of the
-    // chat's messages (`?groupChat=<id>&sequence=<n>`), or a result of it (`result=<id>`), its steps as a page of messages has them.
-    // Another computer's are read through `kuvo/peer-session`.
-    let words = json!({"object":{"message":"string"}});
-    for (route, refused) in [
-        ("GET kuvo/sessions/:id/group-steps", &["400", "404", "503"][..]),
-        ("GET kuvo/peer-session/:computer/:session/group-steps", &["400", "403", "404", "405", "409", "503"][..]),
-    ] {
-        let mut answers_of = serde_json::Map::from_iter([("200".to_owned(), json!({"object":{"data":{"list":"any"}}}))]);
-        answers_of.extend(refused.iter().map(|status| ((*status).to_owned(), words.clone())));
-        answers.routes.push(serde_json::from_value::<Route>(json!({
-            "route":route,"feature":"group_chats","answers":answers_of
         }))?);
     }
 

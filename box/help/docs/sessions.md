@@ -8,13 +8,13 @@ A session is a conversation with a coding agent. It runs on one of your computer
 
 ## Start a session
 
-Press ⌘N, or choose **File › New Session**. Above the message field, pick the project, or **No project** for a plain chat. In the message field:
+Press ⌘N, or choose **File › New Session**. Above the message field, pick the project, on any of your computers, or **No project** for a plain chat. In the message field:
 
-- **Runs on** picks the computer.
+- **Runs on** picks the computer. It goes with the project you pick.
 - The model menu picks the agent and model (⇧⌘M).
 - **Local** works in the project's folder. **Worktree** works in a copy on a branch of its own.
 
-To add a project, click **+** at the top of the sidebar, then **Open a Folder…**, or choose **File › Open Folder…** (⌘O). Name it and add its folders, all on one computer.
+To add a project, click **+** at the top of the sidebar, then **New Project…**, or choose **File › New Project…** (⌘O). Name it and add its folders, all on one computer. A new session can start one too: click the project’s name over the message box, then **New Project…**.
 
 ## Send, steer and queue
 
@@ -22,7 +22,7 @@ To add a project, click **+** at the top of the sidebar, then **Open a Folder…
 - **⌘Return** queues the message for after this run. Queued messages wait above the field. **Send Now** stops the agent's current step and gives it the message.
 - **Stop** stops the current step.
 
-After an answer, the field can suggest what you'd write next, in faint words: **Tab** or **→** puts it in the field to change or send, **Esc** puts it away. It's off until you turn it on: open **Settings › Sessions** and pick a model at **Suggest what to write next**. The model you pick counts on all your computers. Your recent messages go to that model, and each suggestion uses a little of its plan.
+After an agent tells or asks you something, the field can suggest what you'd write next, in faint words: **Tab** or **→** puts it in the field to change or send, **Esc** puts it away. It stays until you write or the agent tells you something new, also while the agent works on. It's off until you turn it on: open **Settings › Sessions** and pick a model at **Suggest what to write next**. The model you pick counts on all your computers. Your recent messages go to that model, and each suggestion uses a little of its plan.
 
 Type `@` to mention a bot or session. Drop files on the field, or click **+** (**Attach Files**) in it, to send them along.
 

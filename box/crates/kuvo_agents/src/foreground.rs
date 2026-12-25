@@ -98,6 +98,8 @@ impl Foreground {
         let source = Arc::new(Waited {
             printed: printed.clone(),
             origin: origin.clone(),
+            background: self.background.clone(),
+            step: (self.session.clone(), id.to_owned()),
             stop: self.stop.clone(),
             home: self.home.clone(),
             directory: PathBuf::from(&self.cwd),
@@ -178,6 +180,9 @@ impl Foreground {
 struct Waited {
     printed: Arc<Plain<Printed>>,
     origin: Arc<Plain<Origin>>,
+    background: Background,
+    /// Its session and step.
+    step: (String, String),
     stop: StopTurn,
     home: PathBuf,
     /// Its conversation's folder, which its server finds the shell in.
@@ -199,7 +204,8 @@ impl CommandSource for Waited {
         let origin = lock(&self.origin).clone();
         Box::pin(async move {
             let Some(shell) = origin.shell else {
-                return CommandProcess::default();
+                let unstarted = self.background.is_unstarted(&self.step.0, &self.step.1);
+                return CommandProcess { unstarted, ..Default::default() };
             };
             // (OpenCode follows what its shells print: no new output means none.)
             let mut process = CommandProcess { follows_output: true, ..Default::default() };

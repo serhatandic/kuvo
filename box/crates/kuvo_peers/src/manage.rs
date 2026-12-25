@@ -166,8 +166,8 @@ impl<'a> Manage<'a> {
             let last = self.lone_primary(row.key);
             if last && self.facts.wipe_here {
                 actions.push(json!({
-                    "id":"remove","label":"Wipe",
-                    "confirm":{"title":format!("Wipe {name}?"),"message":"This is the only computer. Wiping deletes Kuvo Code and its sessions and bots. No setup is left.","label":"Wipe"},
+                    "id":"remove","label":"Remove",
+                    "confirm":{"title":format!("Remove Kuvo from {name}?"),"message":"This is the only computer. Kuvo, its sessions and bots are deleted for good.","label":"Remove"},
                     "removal":{"choices":["wipe"],"last":true},
                 }));
             } else if !last {

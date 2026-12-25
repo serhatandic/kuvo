@@ -136,13 +136,13 @@ impl BoxClient {
     fn read_folder(&self, route: String, with_files: bool) -> std::result::Result<Folder, std::result::Result<Unreadable, Error>> {
         self.transport().open_intent();
         let has_paths = self.has_feature(FOLDER_PATHS).map_err(Err)?;
-        let response = self.send(&Request::get(route)).map_err(Err)?;
+        let request = Request::get(route);
+        let response = self.send(&request).map_err(Err)?;
         if response.is_success() {
-            let ListedFolder { path, parent, mut folders, files, file_entries } = serde_json::from_slice(&response.body)
-                .map_err(|error| Err(Error::BadAnswer(format!("The answer couldn't be read: {error}"))))?;
+            let ListedFolder { path, parent, mut folders, files, file_entries } = crate::client::decode(&request, &response).map_err(Err)?;
             let files = if has_paths {
                 if (with_files && file_entries.is_none()) || folders.iter().chain(file_entries.iter().flatten()).any(|entry| entry.path.is_empty()) {
-                    return Err(Err(Error::BadAnswer("The box didn’t give a path for each entry.".into())));
+                    return Err(Err(Error::Unreadable));
                 }
                 file_entries.unwrap_or_default()
             } else {

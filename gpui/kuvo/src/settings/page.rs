@@ -300,7 +300,7 @@ impl SettingsView {
         if matches!(row.control, Control::Options(_)) {
             return self.options(row, first, last, cx);
         }
-        let Row { key, leading, title, detail, said, tone, why, control, badge, notice, notice_act, flow, aside, measuring, tags, standing, mut account_layout, mono, .. } = row;
+        let Row { key, leading, title, detail, said, tone, why, control, badge, notice, notice_act, problem, flow, aside, measuring, tags, standing, mut account_layout, mono, .. } = row;
         // A failed read can arrive as a warning from any computer, including
         // earlier releases. Keep its words and retry the view, never a write.
         let retry = tone == Tone::Warning && (matches!(control, Control::None | Control::Text(_)));
@@ -410,6 +410,7 @@ impl SettingsView {
             div().w_full().min_w_0().flex().flex_wrap().items_center().gap_x(space::S2)
                 .child(div().flex_1().min_w(px(200.)).max_w_full().child(notice)).children(buttons).into_any_element()
         });
+        let problem = problem.map(|words| kuvo_ui::Notice::inline(format!("{key}-problem"), kuvo_ui::Tone::Error, words));
         let flow = flow.map(|flow| self.flow(&key, flow, cx));
         // A row that opens a page is pressed whole, its › at the end; a folded line, its ⌄ or ⌃ there.
         let presses = match (&control, &folds) {
@@ -488,6 +489,9 @@ impl SettingsView {
         }
         if let Some(notice) = notice {
             drawn = drawn.below(notice);
+        }
+        if let Some(problem) = problem {
+            drawn = drawn.below(problem);
         }
         if !troubles.is_empty() {
             // (Under all of the row, close to it: its buttons end where the row does.)
@@ -842,13 +846,15 @@ impl SettingsView {
             // A model the box describes: the model picker over its choices (one that isn't a
             // model, the box's "automatic", ahead of them); a pick goes as the row's change.
             Control::ModelChoice { shown, choices, chosen, at } => {
-                let fallback = at.row == "new-model";
+                let level = super::defaults::level_of(&at);
                 let this = cx.entity().downgrade();
                 let open = move |window: &mut gpui::Window, cx: &mut gpui::App| {
                     let catalog = super::form::choice_catalog(&choices, &chosen);
                     let current = choices.iter().find(|choice| choice.id == chosen).and_then(|choice| choice.model.clone()).map(|model| kuvo_box::typed::ModelRef { provider_id: model.provider_id, id: model.id, variant: None });
-                    let (this, choices, chosen, at) = (this.clone(), choices.clone(), chosen.clone(), at.clone());
-                    let session = fallback.then(|| this.upgrade()).flatten();
+                    let (this, choices, at) = (this.clone(), choices.clone(), at.clone());
+                    let session = level.and_then(|level| Some((level, this.upgrade()?)));
+                    let ahead: Vec<String> = super::form::unmodelled(&choices).map(|choice| choice.id.clone()).collect();
+                    let (unset, unset_at, section) = (this.clone(), at.clone(), at.section.clone());
                     cx.new(|cx| {
                         let picker = crate::model_picker::ModelPicker::new(
                             std::sync::Arc::new(catalog),
@@ -861,20 +867,18 @@ impl SettingsView {
                                     (None, None) => true,
                                     _ => false,
                                 });
-                                if let Some(pick) = pick.filter(|pick| fallback || pick.id != chosen) {
-                                    if fallback {
-                                        this.update(cx, |this, cx| this.pick_default("new-model", &pick.id, cx)).ok();
-                                        return;
-                                    }
-                                    let value = serde_json::json!(pick.id);
-                                    this.update(cx, |this, cx| this.act(Act::Change { at: at.clone(), value, asked: false }, cx)).ok();
-                                }
+                                let Some(pick) = pick else { return };
+                                this.update(cx, |this, cx| this.pick_choice(&at, &pick.id, cx)).ok();
                             }),
                             window,
                             cx,
-                        );
+                        )
+                        .on_unset(std::rc::Rc::new(move |ix, _, cx| {
+                            let Some(pick) = ahead.get(ix) else { return };
+                            unset.update(cx, |this, cx| this.pick_choice(&unset_at, pick, cx)).ok();
+                        }));
                         match session {
-                            Some(view) => super::defaults::with_thinking(picker, view, cx),
+                            Some((level, view)) => super::defaults::with_thinking(picker, section, level, view, cx),
                             None => picker,
                         }
                     })
@@ -1243,11 +1247,11 @@ impl Render for SettingsView {
             Some(words) => div().size_full().flex().items_center().justify_center().child(kuvo_ui::small::LoadingLabel::new("page-loading", words)).into_any_element(),
             None => list(self.list.clone(), cx.processor(move |this, ix, _, cx| this.item(ix, cx))).size_full().into_any_element(),
         };
-        let problem = self.problem.clone().map(|problem| {
-            // Over the page, which starts under it: never over its title.
+        let problem = self.problem_over_the_page().map(|problem| {
+            // Over the page, which starts under it, apart from what's scrolled there.
             div()
                 .flex_none()
-                .pt(space::S4)
+                .py(space::S4)
                 .flex()
                 .justify_center()
                 .px(space::S8)

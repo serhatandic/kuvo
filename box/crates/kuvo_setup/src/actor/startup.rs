@@ -251,6 +251,7 @@ impl PreparedSetup {
             pending_devices: HashMap::new(),
             pending_queue_labels: HashMap::new(),
             pending_stars: HashMap::new(),
+            waiting_edits: HashMap::new(),
             next_stars_offer: Instant::now(),
             next_whats_new_offer: pending_whats_new.as_ref().map(|_| Instant::now()),
             pending_whats_new,

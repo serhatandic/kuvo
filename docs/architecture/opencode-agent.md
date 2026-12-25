@@ -26,6 +26,14 @@ models and sign-ins are read.
   conversation releases its hold after three minutes, then the server parks after the shared
   five-second release grace. Active turns and their operations keep their holds
   (`opencode/server.rs`, `session_runs.rs`).
+- **The folders it has open.** OpenCode opens a project for each folder it's asked something in: about
+  13 MB, and a process for each tool server, Kuvo's own (`kuvo-box mcp`) too. Kuvo has it let go of
+  one after five minutes in which nothing happens (`experimental.location_idle_timeout`, an hour by
+  default), unless your settings for every project say how long. OpenCode keeps a folder where a turn, a subagent, a command or an approval is under way,
+  and opens one again with its next message. So Kuvo opens none only to read: models are asked for
+  in a folder only where other OpenCode settings hold than in its own folder, or with GitLab, which
+  lists by project (`kuvo_engine/src/models/place.rs`),
+  and every one-off answer, of any agent, runs in one empty folder (`kuvo_agents/src/generate.rs`).
 - **A conversation is one of its sessions** with the conversation's own ID, so Kuvo's tools (one
   of its MCP servers, from the tools relay) know which conversation called them.
 - **Kuvo's instructions** go in its session's instructions entry, not in the prompt.
@@ -64,12 +72,29 @@ OpenCode can deliver a synthetic inbox item with `source: shell`. The watcher in
 resident, even if the conversation has been parked. It ignores duplicate reports and runs that
 already belong to a prompt. If the resident refuses the turn after Stop or during Undo, the
 watcher interrupts it. The watcher can miss a run that begins during a gap in the event feed or a
-resident restart. See `agents-opencode-own-turns.test.mjs`.
+resident restart; the next turn then waits behind that run. See `agents-opencode-own-turns.test.mjs`.
 
 A shell command it left running also keeps the conversation and its server alive. When it ends, Kuvo
-reports it in the conversation's background work, and if OpenCode doesn't continue on its own, Kuvo
-starts one turn with the command's exit status and last lines of output (`opencode/shells.rs`). A
-conversation you stopped starts none.
+ends it in the conversation's background work, and OpenCode's own state decides who goes on
+(`let_go` in `opencode/shells.rs`). Nothing more is started once a turn here heard OpenCode take the
+command's report. While the session is in `api/session/active` with the report still to take, in a
+run a turn here will hear, Kuvo waits, however long the first step takes. When the session is idle,
+or runs something no turn here follows, for 5 seconds, Kuvo starts one turn with the command's exit
+status and last lines of output. When the state can't be read, Kuvo starts nothing for a minute and
+then starts that one turn: OpenCode runs one turn of a session at a time, so it joins or follows
+whatever began meanwhile. When the server is gone, nothing can run there, and Kuvo starts the turn.
+A conversation you stopped starts none.
+
+**Asks.** OpenCode asks before a command and waits with no time limit, so an ask that's lost holds
+the session for good. A turn answers what its session and its subagents ask, also what the run
+before it asks while the turn's message waits behind it; that run's steps and its end stay out of
+the turn. Besides hearing the events, the turn reads OpenCode's open asks again after a gap in the
+feed, and once a minute while it waits for its message to be taken or while a command it called has
+no shell yet. `opencode/asks.rs` keeps which asks are held or answered for the whole conversation,
+so each shows one card and gets one answer, sent again until OpenCode has it or says the ask is
+gone. A decision that fails refuses the ask and tells the agent why; only a resident that's going
+away leaves it, for the next one. A command that has no shell though nothing is asked about it was
+never started, and after 10 minutes the session is reported as stuck.
 
 The retired engine-conversation test (`engine-steering.test.mjs`) no longer applies: Kuvo
 does not run turns through that path. `agents-opencode.test.mjs` checks next-step steering on
@@ -155,6 +180,22 @@ Disconnect in either place affect both. Cache and temp stay inside Kuvo's folder
 
 - Kuvo's tools, permissions, skills and temp files are launch overlays, never writes to global
   settings. Never stop or adopt a terminal's server.
+- OpenCode's background service (`serve --service`, which most of its commands start) takes up every
+  conversation the shared database has under way, also those another server is running, so a command
+  can run twice. A plain `serve`, as Kuvo starts its own, takes up none. So every agent Kuvo runs
+  has `~/.kuvo-code/run/agents/commands` first on its PATH, with an `opencode` that becomes the
+  person's own with `--standalone`: a server for that one command, on the same database and
+  sign-ins (`opencode/from_agents.rs`; it's there only where OpenCode is installed). What only
+  starts the service (`service start`, `service restart`, `pair`) isn't run, and says why. An
+  OpenCode older than Kuvo runs gets its words unchanged. It starts with the person's own folders
+  and settings. A person's own terminal still starts the service.
+- What Kuvo gives its own server alone (`OPENCODE_CONFIG_CONTENT`, which has the key to Kuvo's tools,
+  the password and its name) reaches no program the server starts. OpenCode reads them once, at its
+  start, but passes its environment on to commands, MCP servers and formatters. Its hook for a
+  command's environment covers commands alone, so a plugin of Kuvo's (`opencode/withheld.rs`, written
+  to `run/agents/opencode-plugin`) deletes them from the server's own environment, and Kuvo uses a
+  server only once it has. OpenCode's own terminals (`api/pty`) would still have them: Kuvo opens none,
+  as the app's terminals are the box's.
 - Only Kuvo's own conversations are listed, read for Insights, backed up and moved (owned rows by
   recorded ID); the terminal's sessions and their titles never are. Backups exclude credentials,
   terminal rows and unrelated children. Removing a Kuvo conversation removes Kuvo's record and

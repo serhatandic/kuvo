@@ -264,6 +264,34 @@ async fn the_list_kept_from_changes_is_the_list_made_again_and_changes_only_what
     assert_eq!(said(&renamed), fresh(&engine, "the project's new name", named).await);
 }
 
+/// Every chat has a folder of its own, and they're one group, newest first: "Chats". Projects keep
+/// a group each.
+#[tokio::test]
+async fn archived_chats_in_folders_of_their_own_are_one_group() {
+    let home = tempfile::tempdir().unwrap();
+    let stand = Arc::new(Stand::new());
+    let archived = |id: &str, directory: &str, at: u64| {
+        stand.write(header(id, id, directory, json!({
+            "metadata": {"kuvo.archived": true}, "time": {"created": at, "activity": at},
+        })));
+    };
+    for n in 0..9u64 {
+        archived(&format!("ses_chat{n}"), &format!("/scratch/chat{n}"), 1_700_000_000_000 + n);
+    }
+    let projects = json!({"projects": [{"directory": "/work/app", "name": "App"}, {"directory": "/work/site", "name": "Site"}]});
+    std::fs::create_dir_all(home.path().join("box")).unwrap();
+    std::fs::write(home.path().join("box/projects.json"), projects.to_string()).unwrap();
+    archived("ses_app", "/work/app", 1_600_000_000_002);
+    archived("ses_site", "/work/site", 1_600_000_000_001);
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(stand);
+    let groups = fresh(&engine, "every archived one", |list| list.rows().filter(|(_, row)| row.flag("archived")).count() == 11).await;
+    assert_eq!(groups["archivedGroups"], json!([
+        {"directory": "", "kind": "chat", "title": "Chats", "sessions": (0..9).rev().map(|n| format!("ses_chat{n}")).collect::<Vec<_>>()},
+        {"directory": "/work/app", "kind": "project", "title": "App", "sessions": ["ses_app"]},
+        {"directory": "/work/site", "kind": "project", "title": "Site", "sessions": ["ses_site"]},
+    ]));
+}
+
 /// Every row says what to call it, and Chats and Pinned come in the order they show, cut at six:
 /// with none, with just six, with one more, and as rows are pinned, archived and filed elsewhere.
 /// The title and the name someone gave stay what they are (none).
@@ -543,6 +571,23 @@ async fn a_bots_own_conversation_and_its_delegated_work_are_distinct() {
     let catalog = until(&list, "the bot and its work", |list| list.row("ses_work").is_some()).await;
     assert_eq!(catalog.row("ses_lead").unwrap().kind(), "bot");
     assert_eq!(said(&catalog)["chats"]["shown"], json!(["ses_work"]));
+}
+
+/// A session made to take part in a group chat is in none of the lists, but its row is there to
+/// open and to find. One that was there before and only joined one stays where it was.
+#[tokio::test]
+async fn a_session_made_for_a_group_chat_is_in_no_list() {
+    let home = tempfile::tempdir().unwrap();
+    let made = json!({"metadata":{"kuvo":{"groupChatAdmission":"receipt"}}});
+    std::fs::create_dir_all(home.path().join("agents")).unwrap();
+    let stand = Arc::new(Stand::new());
+    stand.write(header("ses_own", "Mine", "/work/app", json!({})));
+    stand.write(header("ses_made", "Neon", "/work/app", made.clone()));
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(stand);
+    let list = LocalSessions::start(engine);
+    let catalog = until(&list, "both rows", |list| list.row("ses_own").is_some() && list.row("ses_made").is_some()).await;
+    assert_eq!((catalog.row("ses_made").unwrap().flag("groupChat"), catalog.row("ses_own").unwrap().fact("groupChat")), (true, None));
+    assert_eq!((&said(&catalog)["chats"]["shown"], &said(&catalog)["chats"]["total"]), (&json!(["ses_own"]), &json!(1)));
 }
 
 #[tokio::test]

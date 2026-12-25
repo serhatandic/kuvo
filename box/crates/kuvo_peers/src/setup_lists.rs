@@ -18,6 +18,7 @@ use kuvo_protocol::routes::types::{
     GetKuvoComputersStatus200ComputersItemSandboxState as RentalState,
     PostKuvoUpdateRetryStatus202 as FleetRow,
 };
+use kuvo_protocol::{later, routes::KNOWS};
 use kuvo_store::files::{FileStamp, file_stamp};
 use kuvo_wire::{
     keys::{Host, encode},
@@ -52,17 +53,23 @@ pub use view::{SETUP_ANALYTICS, SETUP_CHOICES, SETUP_INSTRUCTIONS, SETUP_PRIMARY
 pub use view::*;
 mod publish;
 mod delta;
+#[cfg(test)]
+mod later_tests;
 pub const LIST_DELTA_FEATURE: &str = delta::FEATURE;
 use publish::*;
 
 const LIST_FILE: &str = "lists-v1.json";
 const NOTICE_FILE: &str = "notices-v1.json";
 const ARCHIVE_FILE: &str = "archives-v1.json";
+const MODELS_FILE: &str = "models-v1.json";
+/// How long a list of models asked for may take, before it's asked for again.
+const MODELS_ASKED: Millis = 60_000;
 pub const ARCHIVE_FEATURE: &str = "line.merged-archives";
 
 pub type ArchiveGroup = kuvo_protocol::routes::types::GetKuvoSettingsSectionStatus200GroupsItem;
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Archives {
+    #[serde(deserialize_with = "later::field")]
     pub groups: Vec<ArchiveGroup>,
 }
 
@@ -116,12 +123,90 @@ const COPY_HEARTBEAT: Duration = Duration::from_secs(60);
 const EXPIRY_RETRY: Duration = Duration::from_secs(1);
 const HEARD_EVERY: Millis = 300_000;
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// What another computer last said of one thing, whole.
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct Copy<T> {
     pub at: Millis,
     pub seen: Millis,
+    /// The Kuvo that read it, where it couldn't read all of it: a later one asks for it again, once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub short: Option<String>,
+    /// Exactly what was said, where `value` holds less: what confirms it and changes it is
+    /// compared with this, so a computer with a later Kuvo needn't send all of it again.
+    #[serde(skip)]
+    said: Option<Arc<[u8]>>,
     #[serde(flatten)]
     pub value: T,
+}
+
+/// What's kept of each other computer, read whatever Kuvo it runs.
+pub(crate) trait Said: Serialize + PartialEq + Sized {
+    /// Whether it's confirmed and changed by its exact bytes (`copyDigest`, `copy_delta`).
+    const BY_BYTES: bool;
+    fn read(said: &Value) -> Result<Self, serde_json::Error>;
+}
+
+impl Said for Lists {
+    const BY_BYTES: bool = false;
+    fn read(said: &Value) -> Result<Self, serde_json::Error> {
+        Self::deserialize(said)
+    }
+}
+
+impl Said for Archives {
+    const BY_BYTES: bool = true;
+    fn read(said: &Value) -> Result<Self, serde_json::Error> {
+        Self::deserialize(said)
+    }
+}
+
+impl Said for History {
+    const BY_BYTES: bool = true;
+    fn read(said: &Value) -> Result<Self, serde_json::Error> {
+        later::told(said)
+    }
+}
+
+impl<T: Said> Copy<T> {
+    #[cfg(test)]
+    pub(crate) fn new(at: Millis, seen: Millis, value: T) -> Self {
+        Self { at, seen, short: None, said: None, value }
+    }
+
+    /// `said`, without its times.
+    fn read(at: Millis, seen: Millis, said: &Value) -> Option<Self> {
+        let (value, partly) = later::partly(|| T::read(said));
+        let value = value.ok()?;
+        let (mut short, mut whole) = (None, None);
+        if T::BY_BYTES {
+            let bytes = serde_json::to_vec(said).ok()?;
+            whole = (serde_json::to_vec(&value).ok()? != bytes).then(|| bytes.into());
+        } else if partly {
+            short = Some(KNOWS.to_owned());
+        }
+        Some(Self { at, seen, short, said: whole, value })
+    }
+
+    fn bytes(&self) -> Option<Arc<[u8]>> {
+        self.said.clone().or_else(|| Some(serde_json::to_vec(&self.value).ok()?.into()))
+    }
+
+    fn load(path: &Path) -> Option<Self> {
+        let mut kept = kept::read::<serde_json::Map<String, Value>>(path)?;
+        let (at, seen) = (kept.get("at")?.as_i64()?, kept.get("seen")?.as_i64()?);
+        let short = kept.get("short").and_then(Value::as_str).map(str::to_owned);
+        kept.retain(|name, _| !matches!(name.as_str(), "at" | "seen" | "short"));
+        let copy = Self::read(at, seen, &Value::Object(kept))?;
+        Some(Self { short: short.or(copy.short.clone()), ..copy })
+    }
+
+    fn keep(&self, path: &Path) -> io::Result<()> {
+        let Some(said) = &self.said else { return kept::write(path, self) };
+        let mut whole = serde_json::from_slice::<serde_json::Map<String, Value>>(said)?;
+        whole.insert("at".into(), self.at.into());
+        whole.insert("seen".into(), self.seen.into());
+        kept::write(path, &whole)
+    }
 }
 
 pub type Clock = Arc<dyn Fn() -> Millis + Send + Sync>;
@@ -706,6 +791,9 @@ struct Resident {
     bell_revisions: BTreeMap<ComputerKey, Millis>,
     archive_parts: BTreeMap<ComputerKey, Parts>,
     activity_parts: BTreeMap<ComputerKey, activity::Receiving>,
+    model_parts: BTreeMap<ComputerKey, Parts>,
+    /// The list of models each was asked for last, by its fingerprint, and when.
+    models_asked: BTreeMap<ComputerKey, (String, Millis)>,
     move_parts: crate::moves::transfer::Receiving,
 }
 
@@ -718,12 +806,21 @@ impl Resident {
         let mut lists = read_copies(&run, &roster, LIST_FILE);
         let mut list_journals = delta::Journals::default();
         list_journals.replay(&run, &mut lists);
+        for copy in lists.values_mut().filter(|copy| copy.short.as_deref().is_some_and(|by| by != KNOWS)) {
+            // An earlier Kuvo here read it in part: at no revision, the next check asks for it whole.
+            Arc::make_mut(copy).at = 0;
+        }
         let notice_copies = read_copies(&run, &roster, NOTICE_FILE);
         let bell_marks = notices::Marks::load(&run).unwrap_or_else(|error| {
             eprintln!("Reading bell state: {error}");
             Default::default()
         });
         let archive_copies = read_copies(&run, &roster, ARCHIVE_FILE);
+        let models = roster
+            .members
+            .iter()
+            .filter_map(|peer| Some((peer.key, Arc::new(kept::read(&copy_path(&run, &peer.key, MODELS_FILE))?))))
+            .collect();
         let activities = roster
             .members
             .iter()
@@ -741,6 +838,7 @@ impl Resident {
             queue_waiting: None,
             reach: Arc::new(Reach::load(&run)),
             lists,
+            models,
             earlier_accounts: BTreeMap::new(),
             notice_copies,
             local_archives: None,
@@ -782,6 +880,8 @@ impl Resident {
             bell_revisions: BTreeMap::new(),
             archive_parts: BTreeMap::new(),
             activity_parts: BTreeMap::new(),
+            model_parts: BTreeMap::new(),
+            models_asked: BTreeMap::new(),
             move_parts: crate::moves::transfer::Receiving::default(),
         }
     }
@@ -1409,7 +1509,7 @@ impl Resident {
                     if let Some(copy) = self.view.notice_copies.get_mut(&key)
                         && confirm_copy(copy, at, now, payload.get("copyDigest"))
                     {
-                        kept::write(&copy_path(&self.run, &key, NOTICE_FILE), copy.as_ref())?;
+                        copy.keep(&copy_path(&self.run, &key, NOTICE_FILE))?;
                     } else {
                         missing.push("noticeCopy");
                     }
@@ -1420,6 +1520,23 @@ impl Resident {
                     {
                         missing.push("archiveCopy");
                     }
+                }
+                let (told, partly) = later::partly(|| decode_told::<lists::ToldModels>(key, payload.remove("models"), &mut self.model_parts));
+                if let Some(mut told) = told {
+                    self.models_asked.remove(&key);
+                    told.value.short = partly.then(|| KNOWS.to_owned());
+                    if self.view.models.get(&key).is_none_or(|kept| **kept != told.value) {
+                        kept::write(&copy_path(&self.run, &key, MODELS_FILE), &told.value)?;
+                        self.view.models.insert(key, Arc::new(told.value));
+                    }
+                }
+                if let Some(named) = payload.get("modelsAre").and_then(Value::as_str)
+                    && self.view.models.get(&key).is_none_or(|kept| kept.fingerprint != named || kept.short.as_deref().is_some_and(|by| by != KNOWS))
+                    // (Said again while the list is on its way.)
+                    && self.models_asked.get(&key).is_none_or(|(asked, at)| asked != named || now.saturating_sub(*at) >= MODELS_ASKED)
+                {
+                    self.models_asked.insert(key, (named.to_owned(), now));
+                    missing.push("models");
                 }
                 if let Some(at) = payload.get("activity").and_then(|v| v.get("same")).and_then(Value::as_i64) {
                     if let Some(copy) = self.view.activities.get_mut(&key).filter(|copy| copy.at == at) {
@@ -1477,7 +1594,7 @@ impl Resident {
                     full_directory,
                     missing: match payload.get("ask").and_then(Value::as_str) {
                         Some("archive") => vec!["archiveCopy"],
-                        Some("copies") => ["activity", "archiveCopy", "noticeCopy", "noticeMarks"]
+                        Some("copies") => ["activity", "archiveCopy", "noticeCopy", "noticeMarks", "models"]
                             .into_iter().filter(|field| payload.get("missing").and_then(Value::as_array)
                                 .is_none_or(|fields| fields.iter().any(|name| name == *field))).collect(),
                         _ => Vec::new(),
@@ -1604,7 +1721,7 @@ fn read_announced(run: &Path) -> Announcements {
         .collect()
 }
 
-fn read_copies<T: DeserializeOwned>(
+fn read_copies<T: Said>(
     run: &Path,
     roster: &Roster,
     file: &str,
@@ -1615,7 +1732,7 @@ fn read_copies<T: DeserializeOwned>(
         .filter_map(|peer| {
             Some((
                 peer.key,
-                Arc::new(kept::read(&copy_path(run, &peer.key, file))?),
+                Arc::new(Copy::load(&copy_path(run, &peer.key, file))?),
             ))
         })
         .collect()
@@ -1633,19 +1750,19 @@ fn decode_told<T: DeserializeOwned>(
     value: Option<Value>,
     pending: &mut BTreeMap<ComputerKey, Parts>,
 ) -> Option<Told<T>> {
-    let value = value?;
-    if let Some(part) = value.get("part") {
-        serde_json::from_value::<Part>(part.clone()).ok()
-            .and_then(|part| pending.entry(key).or_default().add(part))
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-    } else {
-        serde_json::from_value(value).ok()
-    }
+    serde_json::from_value(whole(key, value?, pending)?).ok()
 }
 
-fn confirm_copy<T: Clone + Serialize>(copy: &mut Arc<Copy<T>>, at: Millis, now: Millis, digest: Option<&Value>) -> bool {
+/// What was told, once all its parts are here.
+fn whole(key: ComputerKey, value: Value, pending: &mut BTreeMap<ComputerKey, Parts>) -> Option<Value> {
+    let Some(part) = value.get("part") else { return Some(value) };
+    let part = Part::deserialize(part).ok()?;
+    serde_json::from_slice(&pending.entry(key).or_default().add(part)?).ok()
+}
+
+fn confirm_copy<T: Clone + Said>(copy: &mut Arc<Copy<T>>, at: Millis, now: Millis, digest: Option<&Value>) -> bool {
     if let Some(hash) = digest {
-        let Ok(bytes) = serde_json::to_vec(&copy.value) else { return false };
+        let Some(bytes) = copy.bytes() else { return false };
         if hash != &encode(&Sha256::digest(bytes)) || at < copy.at { return false; }
     } else if copy.at != at {
         return false;
@@ -1658,14 +1775,14 @@ fn confirm_copy<T: Clone + Serialize>(copy: &mut Arc<Copy<T>>, at: Millis, now: 
 
 /// A delta fits one mail. A missing or different base asks for
 /// this stream alone, leaving the last complete publication untouched.
-fn expand<T: Serialize>(value: Option<&mut Value>, base: Option<&Arc<Copy<T>>>) -> bool {
+fn expand<T: Said>(value: Option<&mut Value>, base: Option<&Arc<Copy<T>>>) -> bool {
     let Some(value) = value else { return true };
     let Some(delta) = value.get_mut("delta").map(Value::take) else { return true };
     if base.is_some_and(|copy| Some(copy.at) >= value["at"].as_i64()) {
         *value = Value::Null;
         return true;
     }
-    let whole = base.and_then(|copy| serde_json::to_vec(&copy.value).ok())
+    let whole = base.and_then(|copy| copy.bytes())
         .and_then(|bytes| crate::copy_delta::apply(&bytes, delta))
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
     if let Some(Value::Object(mut doc)) = whole {
@@ -1678,7 +1795,7 @@ fn expand<T: Serialize>(value: Option<&mut Value>, base: Option<&Arc<Copy<T>>>) 
     }
 }
 
-fn take_copy<T: DeserializeOwned + Serialize + PartialEq>(
+fn take_copy<T: Said>(
     run: &Path,
     key: ComputerKey,
     file: &str,
@@ -1687,26 +1804,27 @@ fn take_copy<T: DeserializeOwned + Serialize + PartialEq>(
     pending: &mut BTreeMap<ComputerKey, Parts>,
     copies: &mut BTreeMap<ComputerKey, Arc<Copy<T>>>,
 ) -> io::Result<Option<Millis>> {
-    let Some(told) = decode_told::<T>(key, value, pending) else {
+    let Some(Value::Object(mut said)) = value.and_then(|value| whole(key, value, pending)) else {
         return Ok(None);
     };
-    if let Some(before) = copies.get(&key).filter(|before| before.at >= told.at) {
+    let at = said.get("at").and_then(Value::as_i64);
+    said.retain(|name, _| name != "at");
+    let Some(copy) = at.and_then(|at| Copy::<T>::read(at, seen, &Value::Object(said))) else {
+        return Ok(None);
+    };
+    if let Some(before) = copies.get(&key).filter(|before| before.at >= copy.at) {
         // Wall-clock revisions can repeat after a sender restart. Never confirm
         // a different baseline for future deltas. Keep the old journal until
         // the sender supplies a complete copy at a fresh revision.
-        if before.at == told.at && before.value != told.value {
+        if before.at == copy.at && (before.value != copy.value || before.said != copy.said) {
             return Ok(Some(0));
         }
         return Ok(Some(before.at));
     }
-    let copy = Copy {
-        at: told.at,
-        seen,
-        value: told.value,
-    };
-    kept::write(&copy_path(run, &key, file), &copy)?;
+    copy.keep(&copy_path(run, &key, file))?;
+    let at = copy.at;
     copies.insert(key, Arc::new(copy));
-    Ok(Some(told.at))
+    Ok(Some(at))
 }
 
 /// An explicitly advanced directory publication for testing consumers of its watch stream.
@@ -2239,7 +2357,7 @@ mod announced_tests {
             } }
         })).unwrap();
         let notices = History { notices: vec![row("0.172.0", 999), row("0.173.0", 1_000), row("0.173.0", 1_000)], telling: true };
-        view.notice_copies.insert([7; 32], Arc::new(Copy { at: 1_000, seen: 1_000, value: notices }));
+        view.notice_copies.insert([7; 32], Arc::new(Copy::new(1_000, 1_000, notices)));
         let now = 1_000 + crate::reach::COPY_QUIET_AFTER + 1;
         let key = encode(&[7; 32]);
         Arc::make_mut(&mut view.announced).insert(key.clone(), Announcement {
@@ -2288,7 +2406,7 @@ mod announced_tests {
         assert!(view.merged_notices(now).bell.unwrap().is_empty());
 
         // Another computer's, as it published it.
-        view.notice_copies.insert([7; 32], Arc::new(Copy { at: now, seen: now, value: published }));
+        view.notice_copies.insert([7; 32], Arc::new(Copy::new(now, now, published)));
         let rows = view.merged_notices(now).bell.unwrap();
         assert_eq!((rows.len(), rows[0].detail.as_str()), (1, WHY));
     }

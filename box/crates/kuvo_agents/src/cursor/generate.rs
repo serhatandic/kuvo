@@ -40,13 +40,14 @@ pub(super) async fn answer(
     let (bun, runtime_dir) = shared.ensure_runtime().await?;
     let scratch = shared.home.run().join("agents/tmp");
     kuvo_store::files::private_folder(&scratch)?;
-    let folder = tempfile::tempdir_in(&scratch)?;
-    let store = folder.path().join("store");
+    let notes = tempfile::tempdir_in(&scratch)?;
+    let store = notes.path().join("store");
+    let folder = crate::generate::folder(&shared.home)?;
     std::fs::create_dir_all(&store)?;
     let params = json!({
         "apiKey": api_key,
         "model": selection,
-        "cwd": folder.path().to_string_lossy(),
+        "cwd": folder.to_string_lossy(),
         "store": store.to_string_lossy(),
         "prompt": prompt,
     });

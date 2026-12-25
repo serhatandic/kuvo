@@ -86,6 +86,7 @@ impl Owner {
         self.pending_devices.clear();
         self.pending_queue_labels.clear();
         self.pending_stars.clear();
+        self.waiting_edits.clear();
         self.forwarded_handover = None;
         self.next = Some(Instant::now());
         self.next_edits = Some(Instant::now());

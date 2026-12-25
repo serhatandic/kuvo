@@ -69,12 +69,29 @@ impl GroupChatSummary {
     }
 }
 
+/// How a word this version doesn't know is read where its row must stay: a chat's list, page and
+/// messages. Each claims nothing: a state with nothing going on (its `status` says what does), a
+/// computer still being checked, and a message drawn as what was said (its page can't miss one).
+pub(crate) fn read_as(set: &crate::shape::Shape) -> Option<&'static str> {
+    use crate::later::Shaped;
+    [
+        (GroupChatState::SHAPE, "resting"),
+        (Freshness::SHAPE, "checking"),
+        (MessageKind::SHAPE, "speech"),
+    ]
+    .into_iter()
+    .find_map(|(known, word)| (known == set).then_some(word))
+}
+
 pub const FEATURE: &str = "group_chats";
 /// Shapes are read strictly, so computers take part together only on the same version.
 pub const PEER_FEATURE: &str = "group_chats.v2";
 /// Reads what the person asked for with a part (`GroupChatAssignment.asked`) and lets whoever got
 /// it say no after it began. Without it, work starts only once the person said yes on the card.
 pub const WISHES_FEATURE: &str = "group_chats.wishes";
+/// Reads what each part of a finish comes from (`Assignment.from`). A computer without it hands out
+/// what the person asked for, and asks them about anything else.
+pub const FROM_FEATURE: &str = "group_chats.from";
 /// Takes files with a message and brings them to its members. A computer without it reads where
 /// each file is, in the message's words.
 pub const FILES_FEATURE: &str = "group_chats.files";
@@ -280,6 +297,8 @@ pub struct GroupChatResult {
     pub end: EndKind,
     pub fallback: bool,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
     pub decided: Vec<Decision>,
     pub open: Vec<OpenPoint>,
     pub assignments: Vec<Assignment>,

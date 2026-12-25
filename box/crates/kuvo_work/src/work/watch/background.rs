@@ -79,9 +79,19 @@ impl Running {
     /// What `session` left running now, as its coding agent says, that still counts; none for
     /// nothing.
     pub async fn left_by(engine: &kuvo_engine::BotEngine, session: &str) -> Option<Running> {
-        let work = engine.left_running(session).await?;
-        let work: Running = serde_json::from_value(work).ok()?;
-        work.counting(super::told::now())
+        Self::still(&engine.left_running(session).await?)
+    }
+
+    /// What of `left` (as its coding agent says it) still counts.
+    pub(super) fn still(left: &serde_json::Value) -> Option<Running> {
+        Running::deserialize(left).ok()?.counting(super::told::now())
+    }
+
+    /// Whether any of what began at `since` or later ends by itself and has the session go on then:
+    /// anything but a server left up.
+    pub fn goes_on(&self, since: u64) -> bool {
+        self.commands.iter().any(|each| each.ports.is_empty() && each.started >= since)
+            || self.subagents.iter().chain(&self.tasks).any(|each| each.since >= since)
     }
 
     /// When nothing of it counts any more, if none of it ends before (ms).

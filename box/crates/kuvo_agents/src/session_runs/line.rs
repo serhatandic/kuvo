@@ -3093,8 +3093,10 @@ impl Service {
                     if original.is_some() {
                         aggregate.text.push_str(ROUTINE_NEWS);
                     }
+                    let mut owed = false;
                     for id in &merge_ids {
                         if let Some(other) = line.take(id) {
+                            owed |= other.metadata.as_ref().and_then(|metadata| metadata.get("kuvo")).is_some_and(kuvo_store::bot_turns::owed);
                             aggregate.text.push_str("\n\n");
                             aggregate.text.push_str(&other.text);
                             aliases.push(other.id.clone());
@@ -3108,6 +3110,10 @@ impl Service {
                         kuvo["routinePriorMetadata"] = prior;
                     }
                     kuvo["routineAliases"] = serde_json::json!(aliases);
+                    // (What any of them owes the person, all of them do.)
+                    if owed {
+                        kuvo["answersYou"] = true.into();
+                    }
                     if let Some(original) = original {
                         kuvo["routineOriginalBytes"] = serde_json::json!(original);
                     }
@@ -3204,6 +3210,9 @@ impl Service {
         let fields = header.into_fields();
         let mut prompt = input.prompt();
         if !child {
+            if kuvo_store::bot_note::is_bot(&Value::Object(fields.clone())) {
+                self.say_who_reads(&input, &mut prompt);
+            }
             self.say_of_the_person(&input, &mut prompt);
         }
         let setup = turn_setup(
