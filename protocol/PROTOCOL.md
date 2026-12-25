@@ -1867,8 +1867,9 @@ to the box on loopback ([one client process](../docs/architecture/one-client-pro
   only where the next one can write its files. Its agents run apart from it and go on.
 - A server that hangs (it doesn't answer, sleeps and uses under 2% of a CPU, at every look for ten
   minutes) is stopped and started again by whatever keeps it, at most three times in six hours.
-- OpenCode writes a session's metadata whole. So every writer reads it, changes only its own keys
-  and writes it back, taking its turn by a lock folder per session (`run/notes`).
+- OpenCode writes a session's metadata whole. So only the computer's box changes
+  Kuvo's keys in it, one change to a session at a time: it reads it all, changes its own keys and
+  writes it back.
 
 ## Per area
 

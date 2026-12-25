@@ -118,5 +118,6 @@ mod tests {
         std::fs::create_dir_all(home.path().join("run/notes").join(format!("{}.lock", &name[..32]))).unwrap();
         let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
         tokio::time::timeout(Duration::from_secs(5), engine.note_turn("ses_noted")).await.expect("waited on it");
+        assert!(!home.path().join("run/notes").exists());
     }
 }

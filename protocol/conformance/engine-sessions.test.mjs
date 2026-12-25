@@ -1,6 +1,5 @@
 // Session and message behavior through the selected resident and its engine API.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -287,46 +286,6 @@ test("concurrent session note writes keep each other's notes", { timeout: 45000 
   assert.deepEqual(changed.map(answer => answer.status), [200, 200]);
   assert.deepEqual(await notes(), { ...initial, "kuvo.archived": false, "kuvo.pinned": false });
   assert.equal((await edit("ses_absent", "pinned", true)).status, 404);
-});
-
-test("session note writers wait on a conversation's lock, not the retired writer's, and remove only stale locks", { timeout: 45000 }, async t => {
-  const session = "ses_noteLock";
-  const other = "ses_otherNoteLock";
-  const { here } = await onAgents(t, "compatible-session-note-locks", [session, other], { start: false });
-  const notes = path.join(here.home, "run", "notes");
-  const lock = id => path.join(notes, createHash("sha256").update(id).digest("hex").slice(0, 32) + ".lock");
-  const live = lock(session);
-  const stale = lock("ses_staleLock");
-  const old = path.join(here.home, "run", "work", ".notes.lock");
-  for (const file of [live, stale]) fs.mkdirSync(file, { recursive: true });
-  const then = new Date(Date.now() - 90000);
-  fs.utimesSync(stale, then, then);
-  const record = await here.start().ready();
-  await until(() => !fs.existsSync(stale), "the startup check to clear abandoned session locks", 4000);
-  assert.equal(fs.existsSync(live), true);
-  const rename = (id, title) => request(record, "POST", `kuvo/sessions/${id}/rename`, { title }, desktop);
-  const title = async () => (await request(record, "GET", `kuvo/agents/api/session/${session}`, undefined, desktop)).json.data.title;
-  const first = rename(session, "After the other writer");
-  first.catch(() => {});
-  try {
-    assert.equal((await rename(other, "Independent writer")).status, 200);
-    await new Promise(resolve => setTimeout(resolve, 150));
-    assert.equal(await title(), "ACP fixture");
-  } finally {
-    fs.rmdirSync(live);
-  }
-  assert.equal((await first).status, 200);
-  // A lock the retired TypeScript writer left (`run/work/.notes.lock`) holds nothing up, and stays
-  // where it is (54806ba86, #5193).
-  fs.mkdirSync(old, { recursive: true });
-  try {
-    assert.equal((await rename(session, "After the older writer")).status, 200);
-    assert.equal(await title(), "After the older writer");
-    assert.equal(fs.existsSync(old), true);
-  } finally {
-    fs.rmdirSync(old);
-  }
-  assert.equal(fs.existsSync(live), false);
 });
 
 test("deleted conversations let go of attachments unless a branch still shows them", { timeout: 45000 }, async t => {
