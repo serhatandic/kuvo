@@ -1230,11 +1230,11 @@ test("a released computer enrolls again, keeping work done after unlink", {
     fs.mkdirSync(path.dirname(payload), { recursive: true });
     fs.writeFileSync(payload, '{"title":"Written after unlink"}', { flag: "wx" });
   }
-  // The artifact index is disposable. Its store rewriting it, as SQLite does on Windows, is not new work.
-  const index = path.join(other.home, "artifacts", "index-v1.sqlite");
-  assert.ok(fs.existsSync(index), "the artifact storage route opened its index");
-  fs.copyFileSync(index, index + ".rewrite");
-  fs.renameSync(index + ".rewrite", index);
+  // The artifacts' store rewriting its database, as SQLite does on Windows, is not new work.
+  const artifacts = path.join(other.home, "artifacts", "artifacts.db");
+  assert.ok(fs.existsSync(artifacts), "the artifact storage route opened its database");
+  fs.copyFileSync(artifacts, artifacts + ".rewrite");
+  fs.renameSync(artifacts + ".rewrite", artifacts);
   const rejoined = await other.join(next.json.code, { resident: joinWith.typescript, joinWith });
   assert.equal(rejoined.code, 0, rejoined.log);
   if (!joinWith.typescript) {
