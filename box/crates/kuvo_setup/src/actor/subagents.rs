@@ -226,7 +226,7 @@ impl Owner {
                 {
                     let name = self.roster().ok()
                         .and_then(|roster| roster.boxes.into_iter().find(|peer| peer.key == primary))
-                        .map(|peer| peer.name)
+                        .map(|peer| crate::names::of(&crate::names::chosen(&self.link), &peer))
                         .filter(|name| !name.is_empty());
                     let message = kuvo_peers::needs_newer_kuvo(
                         name.as_deref().unwrap_or("Your main computer"),
