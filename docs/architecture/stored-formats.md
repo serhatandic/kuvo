@@ -322,8 +322,9 @@ computer's own, or, where it's false, that it started with none. Until there is 
 OpenCode's files, where 0.7 kept them; the first start takes them from there, and later changes to
 those don't count.
 
-`updates` says whether this computer gets betas. It's written out to `box/kuvo-updates.json` after each
-change and at every start: its updater reads only that.
+`updates` says whether this computer gets betas. Its updater reads only `box/kuvo-updates.json`, which the
+running Kuvo writes from there at its start and once each change is saved, again until it can
+(`kuvo_updates::follow`). Nothing else writes it, so it never says what wasn't saved after all.
 
 The betas of 0.8.0 kept each area in files (`box/{kuvo-settings-v1,new-sessions,approval,work,pins,agents-update-themselves,kuvo-updates,setup-choices,choices-before}.json`,
 `box/kuvo-settings-v1-migrated`, `agents/early-versions.json`, `browser/settings.json`). The first start brings them all in with one transaction, or, where the

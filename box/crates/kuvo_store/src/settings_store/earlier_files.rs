@@ -46,9 +46,8 @@ const FILES: &[Area] = &[
     },
     Area { name: BROWSER, files: &[("browser/settings.json", object)] },
     // (Still written for the updater: what it says is what was chosen here.)
-    Area { name: UPDATES, files: &[(crate::kuvo_updates::FILE, object)] },
-    // (What a beta was in the middle of taking from the setup is taken again.)
-    Area { name: SETUP_CHOICES, files: &[("box/setup-choices.json", |bytes| versioned("Choices for every computer", bytes).map(|mut fields| { fields.remove("taking"); fields }))] },
+    Area { name: UPDATES, files: &[(crate::kuvo_updates::FILE, crate::kuvo_updates::earlier)] },
+    Area { name: SETUP_CHOICES, files: &[("box/setup-choices.json", |bytes| versioned("Choices for every computer", bytes))] },
     Area {
         name: CHOICES_BEFORE,
         files: &[("box/choices-before.json", |bytes| match versioned("Choices before every computer shared them", bytes)?.remove("choices") {
@@ -126,6 +125,15 @@ pub(super) fn bring(db: &Connection, home: &Path, name: &str) -> Result<(), sqli
     Ok(())
 }
 
+/// Notes what Kuvo wrote for its updater: whatever else is found there is from an earlier version again,
+/// also where that says what it said at first.
+pub(super) fn written_out(db: &Connection, home: &Path) -> Result<(), sqlite::Error> {
+    if !settled(db)? && !waits(db, UPDATES)? && let Some(area) = area(UPDATES) {
+        note(db, UPDATES, &said(home, area)?.1)?;
+    }
+    Ok(())
+}
+
 /// Brings every area in that wasn't yet. While this version is tried, also one whose files were
 /// written since: this computer went back to an earlier one, and what was chosen there counts.
 pub(super) fn bring_all(db: &Connection, home: &Path) -> Result<(), sqlite::Error> {
@@ -135,6 +143,10 @@ pub(super) fn bring_all(db: &Connection, home: &Path) -> Result<(), sqlite::Erro
     let on_trial = crate::kuvo_updates::on_trial(home);
     for area in FILES {
         if !on_trial && !waits(db, area.name)? {
+            continue;
+        }
+        if area.name == UPDATES && !waits(db, UPDATES)? && crate::kuvo_updates::is_written_out(home) {
+            written_out(db, home)?;
             continue;
         }
         match said(home, area) {

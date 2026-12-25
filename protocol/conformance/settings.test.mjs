@@ -805,7 +805,7 @@ test("coding agents wait for a person by default, and each choice of how they up
   const betas=await ask("PATCH","kuvo/settings/updates",{row:kuvo.id,was:kuvo.revision,value:"betas"});
   assert.equal(betas.status,200,betas.text);
   assert.equal(row(betas.json,kuvo.id).value,"betas");
-  assert.equal(kept("box/kuvo-updates.json").betas,true);
+  await until(() => existsSync(path.join(box.home,"box/kuvo-updates.json")) && kept("box/kuvo-updates.json").betas === true, "Its updater never had it.");
 });
 
 test("Permissions adds a rule without rewriting an unrelated one", async t => {

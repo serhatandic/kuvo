@@ -100,11 +100,9 @@ pub async fn run(
             }
             eprintln!("Kuvo could not open the computer's settings: {error}");
         }
-        if let Err(error) = kuvo_store::kuvo_updates::write_out(home) {
-            eprintln!("Kuvo could not write for its updater which versions this computer gets: {error}");
-        }
     }
     tokio::spawn(kuvo_store::settings_store::follow_others(home.to_owned()));
+    tokio::spawn(kuvo_store::kuvo_updates::follow(home.to_owned()));
     let analytics = analytics::start(home);
     stop_when_replaced();
     let mut steps = vec![("home", std::time::Instant::now())];

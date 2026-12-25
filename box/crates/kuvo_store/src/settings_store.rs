@@ -120,10 +120,11 @@ pub fn change<T>(home: &Path, area: &str, change: impl FnOnce(&mut Map<String, V
         replace(db, area, &before, &now)?;
         Ok((made, now != before))
     };
+    let one_of_several = is_together(home);
     let (made, changed) = Settings::of(home).with(|db| {
-        // (One of several `together`, which saves them.)
-        if !db.is_autocommit() {
-            return edit(db);
+        if one_of_several {
+            // (SQLite ends a transaction by itself where the disk fails: what came before is gone then.)
+            return if db.is_autocommit() { Err(io::Error::other("what it's saved with wasn't").into()) } else { edit(db) };
         }
         let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (made, changed) = edit(&transaction)?;
@@ -165,6 +166,9 @@ pub fn together<T>(home: &Path, work: impl FnOnce() -> io::Result<T>) -> io::Res
             TOGETHER.take();
         }
     }
+    if TOGETHER.with_borrow(Option::is_some) {
+        return Err(io::Error::other("changes are being saved together already"));
+    }
     let settings = Settings::of(home);
     let mut kept = settings.connection.lock().unwrap_or_else(PoisonError::into_inner);
     let done = (|| {
@@ -195,6 +199,11 @@ pub fn together<T>(home: &Path, work: impl FnOnce() -> io::Result<T>) -> io::Res
     drop(kept);
     tell(home, &changed.iter().map(String::as_str).collect::<Vec<_>>());
     Ok(made)
+}
+
+/// Whether this thread is saving several changes to `home`'s settings in one go.
+fn is_together(home: &Path) -> bool {
+    TOGETHER.with_borrow(|open| open.as_ref().is_some_and(|open| open.home == home))
 }
 
 /// How often `area` changed here since this program started.
@@ -251,6 +260,11 @@ pub fn unread(home: &Path, area: &str) -> PathBuf {
 /// doesn't read this file.
 pub fn can_be_lost(home: &Path) -> bool {
     crate::kuvo_updates::on_trial(home) && !(home.join(FILE).exists() && Settings::of(home).with(|db| earlier_files::settled(db)).unwrap_or_default())
+}
+
+/// Notes that the updater's file was written from here, not by an earlier version.
+pub(crate) fn written_out(home: &Path) -> io::Result<()> {
+    Settings::of(home).with(|db| earlier_files::written_out(db, home))
 }
 
 /// Whether nothing here can be lost any more by going back. From then on an earlier version's files don't count.
@@ -314,7 +328,7 @@ impl Settings {
     }
 
     fn with<T>(&self, work: impl FnOnce(&mut Connection) -> Result<T, sqlite::Error>) -> io::Result<T> {
-        if TOGETHER.with_borrow(|open| open.as_ref().is_some_and(|open| open.home == self.home)) {
+        if is_together(&self.home) {
             return TOGETHER.with_borrow_mut(|open| work(&mut open.as_mut().expect("just seen").db)).map_err(|error| self.failed(&mut None, error));
         }
         let mut kept = self.connection.lock().unwrap_or_else(PoisonError::into_inner);
@@ -436,6 +450,31 @@ mod tests {
         }
     }
 
+    /// The updater's file is written from here: only what an earlier version was told there counts.
+    #[test]
+    fn what_was_written_out_for_the_updater_is_never_taken_for_an_earlier_versions() {
+        let home = earlier();
+        let home = home.path();
+        put(home, "run/previous", "versions/older/bin");
+        put(home, "box/kuvo-updates.json", r#"{"betas":true}"#);
+        let starts = || {
+            Settings::of(home).start().unwrap();
+            crate::kuvo_updates::chosen_betas(home).unwrap()
+        };
+        assert_eq!(starts(), Some(true));
+        for (written, then) in [(Some(false), Some(true)), (Some(true), Some(false)), (None, Some(false)), (Some(false), None)] {
+            crate::kuvo_updates::choose_betas(home, written).unwrap();
+            crate::kuvo_updates::write_out(home).unwrap();
+            // (It stops before that one's written out.)
+            crate::kuvo_updates::choose_betas(home, then).unwrap();
+            assert_eq!(starts(), then);
+            crate::kuvo_updates::choose_betas(home, Some(false)).unwrap();
+            crate::kuvo_updates::write_out(home).unwrap();
+            put(home, "box/kuvo-updates.json", r#"{"betas":true}"#);
+            assert_eq!(starts(), Some(true), "it went back, and the same was chosen there as before");
+        }
+    }
+
     #[test]
     fn what_an_earlier_kuvo_kept_is_brought_along_and_its_files_stay() {
         let home = earlier();
@@ -449,7 +488,7 @@ mod tests {
             { "themselves": true, "all": true, "except": ["codex"] },
             { "searchEngine": "kagi", "never": ["a.example"] },
             { "betas": false },
-            { "setup": "s", "agreed": { "model": "a" }, "later": 1 },
+            { "setup": "s", "agreed": { "model": "a" }, "taking": { "model": "b" }, "later": 1 },
             { "model": "mine" },
         ]);
         assert_eq!(all(home.path()), said, "read before it's brought in");
@@ -670,6 +709,14 @@ mod tests {
             set(home.path(), HERE, "one", json!(1));
             panic!("a bug")
         }))).is_err());
+        assert_eq!(all(), [0, 0]);
+        assert!(together(home.path(), || together(home.path(), || Ok(()))).is_err(), "it would wait for itself");
+        assert!(together(home.path(), || {
+            set(home.path(), HERE, "one", json!(1));
+            // (As SQLite does where the disk fails.)
+            TOGETHER.with_borrow(|open| open.as_ref().unwrap().db.execute_batch("ROLLBACK")).unwrap();
+            change(home.path(), THERE, |kept| { kept.insert("two".into(), json!(2)); Ok(()) })
+        }).is_err());
         assert_eq!(all(), [0, 0]);
         both(false).unwrap();
         assert_eq!(all(), [1, 1]);

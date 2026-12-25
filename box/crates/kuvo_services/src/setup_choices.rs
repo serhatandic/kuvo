@@ -50,6 +50,11 @@ struct Common {
     /// What each is here where the setup has never had one, so a later change is told from it.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     alone: Map<String, Value>,
+    /// COMPAT(2027-03-25): (since 2026-12-25) what a beta was taking from the setup, noted before it wrote
+    /// it here: a value found here after a stop in between is the setup's, never a choice made here. Goes
+    /// with `settings_store::earlier_files`.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    taking: Map<String, Value>,
     /// Each choice made here that the main computer hasn't settled, noted before it's sent.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     sent: BTreeMap<String, Sent>,
@@ -84,13 +89,19 @@ struct Sent {
 }
 
 impl Common {
-    /// As `accepted` is looked at, `first` since this computer started.
-    fn looks_at(&mut self, accepted: &SetupChoices, first: bool) {
+    /// As `accepted` is looked at, `first` since this computer started, where `own` is kept here.
+    fn looks_at(&mut self, accepted: &SetupChoices, first: bool, own: &Map<String, Value>) {
         if self.setup != accepted.setup {
             *self = Self { setup: accepted.setup.clone(), before: std::mem::take(&mut self.before), ..Self::default() };
         }
         // (Refused by a main computer that may have been updated since.)
         self.sent.retain(|_, sent| !(first && sent.held));
+        for (key, value) in std::mem::take(&mut self.taking) {
+            if own.get(&key) == Some(&value) {
+                self.sent.remove(&key);
+                self.agreed.insert(key, value);
+            }
+        }
     }
 
     /// The first look at a setup: what's here can be from long before it.
@@ -581,7 +592,7 @@ async fn settle(kept: &Kept, setup: &SetupHandle, accepted: SetupChoices, first:
     let (blocking, theirs) = (kept.clone(), accepted.clone());
     let (common, mut own) = off(move || (read(&blocking.paths.home), blocking.read(&theirs))).await?;
     let mut common = common.map_err(words)?;
-    common.looks_at(&accepted, first);
+    common.looks_at(&accepted, first, &own);
     // (What was chosen here for another computer is followed until the setup has it.)
     let key = kept.key.clone();
     let others = move |of: &str| choices::whose(of).is_some_and(|whose| whose != key);
@@ -655,7 +666,7 @@ impl Look {
                 keep_before(home, &steps.before)?;
             }
             change(home, |now| {
-                now.looks_at(&accepted, first);
+                now.looks_at(&accepted, first, &own);
                 // (One may have been chosen for another computer since: that counts.)
                 let since: BTreeSet<_> = now.sent.iter().filter(|(key, sent)| known.get(*key) != Some(*sent)).map(|(key, _)| key.clone()).collect();
                 for all in [&mut steps.agreed, &mut steps.take] {
@@ -823,11 +834,50 @@ mod tests {
     fn looked(home: &Path, accepted: &SetupChoices) -> Common {
         let kept = Kept { paths: ConfigPaths::for_home(home, true), own: Arc::new(Nothing), key: "here".into() };
         let (own, mut common) = (kept.read(accepted), read(home).unwrap());
-        common.looks_at(accepted, false);
+        common.looks_at(accepted, false, &own);
         let steps = steps(&own, accepted, &common, never);
         let look = Look { kept, accepted: accepted.clone(), first: false, own, known: common.sent, steps };
         look.keep(BTreeMap::new(), |_| false).unwrap();
         read(home).unwrap()
+    }
+
+    /// While permissions can't be changed yet, nothing is: not which versions its updater gets either.
+    #[test]
+    fn what_was_here_before_is_used_whole_or_not_at_all() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let trial = home.join("run/previous");
+        kuvo_store::files::write_atomic(&trial, b"versions/older/bin").unwrap();
+        settings_store::Settings::of(home).start().unwrap();
+        let before = map(json!({ "betas": true, "model": "a/a", "permissions": [{ "action": "shell", "resource": "*", "effect": "deny" }] }));
+        let named: Vec<_> = before.keys().cloned().collect();
+        keep_before(home, &before).unwrap();
+        change(home, |common| common.before = named.clone()).unwrap();
+        let paths = ConfigPaths::for_home(home, true);
+        let kept = || {
+            let settings = settings_store::read(home, settings_store::SETTINGS).unwrap();
+            (kuvo_updates::chosen_betas(home).unwrap(), settings.contains_key("model"), settings.contains_key("permissions"), read(home).unwrap().before.len())
+        };
+        assert_eq!(use_before(&paths, &named).unwrap_err(), "it can’t be changed just now. Try again in a few minutes");
+        assert_eq!(kept(), (None, false, false, 3));
+        std::fs::remove_file(trial).unwrap();
+        use_before(&paths, &named).unwrap();
+        assert_eq!(kept(), (Some(true), true, true, 0));
+    }
+
+    /// A beta wrote what it took and stopped before it noted that; then it changed elsewhere again.
+    #[test]
+    fn what_a_beta_had_only_taken_never_counts_as_chosen_here() {
+        for (key, had, taken, later) in [("pin:bot_a", json!(4), json!(false), json!(9)), ("model", json!("a"), json!("b"), json!("c"))] {
+            let one = |value: &Value| Map::from_iter([(key.to_owned(), value.clone())]);
+            let copy = setup(false, 8, Value::Object(one(&later)));
+            let sent = BTreeMap::from([(key.to_owned(), Sent { value: had.clone(), operation: "op".into(), ..Sent::default() })]);
+            for (here, sent) in [(&taken, sent), (&had, BTreeMap::new())] {
+                let mut stopped = Common { taking: one(&taken), sent, ..common(Value::Object(one(&had))) };
+                stopped.looks_at(&copy, true, &one(here));
+                assert_eq!(steps(&one(here), &copy, &stopped, never).take, one(&later), "{key}");
+            }
+        }
     }
 
     #[test]
