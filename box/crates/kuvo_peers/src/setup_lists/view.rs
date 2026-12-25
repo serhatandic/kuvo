@@ -611,6 +611,11 @@ impl View {
         Some(&self.lists.get(key)?.value.sessions)
     }
 
+    /// Whether that computer last told that `session` waits for the person.
+    pub fn peer_waits(&self, key: &ComputerKey, session: &str) -> bool {
+        self.lists.get(key).is_some_and(|lists| lists.value.waiting.iter().any(|row| row.session == session))
+    }
+
     pub fn announcement(&self, key: &str) -> Option<&crate::directory::Announcement> {
         self.announced.get(key)
     }

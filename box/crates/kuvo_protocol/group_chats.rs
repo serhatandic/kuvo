@@ -132,8 +132,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     // `whyWords` is empty while a turn has only just begun: `status` says that.
     // Host actor supplies purpose, ordered admissions, floor, wait, stage
     // and available actions. Serving computer masks stale actions/speakers. `line` is what the
-    // speaker's turn does now (`activity`: PROTOCOL.md, "What a turn is doing"), where it runs on
-    // the serving computer. Only the grant's speakerPrompt travels between computers.
+    // speaker's turn does now (`activity`: PROTOCOL.md, "What a turn is doing"): its own turn's on
+    // the serving computer, else only that it works or asks, as that computer's lists have it.
+    // Only the grant's speakerPrompt travels between computers.
     // The serving computer replaces it with the matching turn's public line for clients.
     let detail = json!({"object":{
         "sequence":"number","summary":summary,"purpose?":"string","question?":"string",

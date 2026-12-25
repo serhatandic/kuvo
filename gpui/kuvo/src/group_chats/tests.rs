@@ -395,6 +395,40 @@ fn a_chat_says_who_it_waits_for_and_why(cx: &mut TestAppContext) {
     assert_eq!(words(cx), "Waiting for Neon since 12:58 · no reply yet");
 }
 
+/// A member that stands still for you is asked for right there, and answered in its own conversation.
+#[gpui::test]
+fn what_the_member_at_work_asks_you_is_answered_in_the_chat(cx: &mut TestAppContext) {
+    let host = Host::new();
+    let line = |look: &str, words: &str| json!({"phase":"did","mark":"other","title":words,"order":1,"line":{"step":"group","object":words,"running":false,"look":look,"nods":0}});
+    {
+        let mut state = host.state.lock().unwrap();
+        let d = &mut state.detail;
+        d["summary"]["state"] = "discussing".into();
+        d["summary"]["waitsForYou"] = 0.into();
+        d["status"] = "Neon is answering…".into();
+        d["members"].as_array_mut().unwrap().push(fixture()["members"][1].clone());
+        d["speaker"] = json!({"session":"ses_neon"});
+        d["line"] = line("work", "Reading files");
+        d["page"] = page(&[("question", mira(), "Which titles?")]);
+    }
+    let mut ask = crate::stand_in::redis_permission();
+    ask["session"] = "ses_neon".into();
+    host.base.add_agent_session("ses_neon");
+    host.base.set_asks("ses_neon", vec![ask]);
+    let (workspace, cx) = open(cx, host.clone(), Appearance::Light);
+    click(cx, "group-group_chat_search");
+    const CARD: &str = "group-chat-ask-ses_neon-ask-card";
+    assert!(cx.debug_bounds(CARD).is_none(), "nothing is followed while it works");
+    host.state.lock().unwrap().detail["line"] = line("you", "Needs your answer");
+    reread(&workspace, cx);
+    let card = cx.debug_bounds(CARD).expect("its ask");
+    assert!(card.bottom() <= cx.debug_bounds("composer-card").unwrap().top());
+    assert!(cx.debug_bounds("group-chat-go-on").is_none());
+    host.state.lock().unwrap().detail["line"] = line("work", "Running a command");
+    reread(&workspace, cx);
+    assert!(cx.debug_bounds(CARD).is_none());
+}
+
 /// The leader is missing: another bot can lead, and which one is yours to say.
 #[gpui::test]
 fn you_choose_who_leads_when_the_leader_is_missing(cx: &mut TestAppContext) {

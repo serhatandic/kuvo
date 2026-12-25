@@ -325,7 +325,7 @@ impl GroupChatView {
             Author::Gone => ("A bot".into(), None),
         };
         let selector = format!("group-ask-{bot}");
-        shown.update(cx, |card, _| card.set_asker(Some(crate::ask_card::Asker { name: Some(name.into()), face: std::rc::Rc::new(move |size| face(&bot, look.as_ref(), size).into_any_element()) })));
+        shown.update(cx, |card, _| card.set_asker(Some(crate::ask_card::Asker { name: Some(name.into()), face: Some(std::rc::Rc::new(move |size| face(&bot, look.as_ref(), size).into_any_element())) })));
         Some(div().debug_selector(move || selector).min_h_0().flex().flex_col().child(crate::ask_card::over(&shown, cx)?).into_any_element())
     }
 

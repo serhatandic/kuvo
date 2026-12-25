@@ -34,6 +34,7 @@ struct Agent {
     store: SessionStore,
     directory: Arc<ResidentPeers>,
     running: watch::Sender<Arc<BTreeSet<String>>>,
+    waiting: watch::Sender<Arc<Vec<kuvo_engine::AgentWaiting>>>,
     observed: watch::Sender<BTreeSet<String>>,
     /// A conversation that takes no message now.
     unable: std::sync::Mutex<Option<String>>,
@@ -116,6 +117,9 @@ impl AgentSessionSource for Agent {
     }
     fn running_changes(&self) -> Option<watch::Receiver<Arc<BTreeSet<String>>>> {
         Some(self.running.subscribe())
+    }
+    fn waiting(&self) -> Option<watch::Receiver<Arc<Vec<kuvo_engine::AgentWaiting>>>> {
+        Some(self.waiting.subscribe())
     }
     fn message_changes(&self) -> Option<watch::Receiver<u64>> {
         Some(self.store.message_changes())
@@ -406,6 +410,7 @@ impl Machine {
             messages: tx,
             tick: AtomicU64::new(kuvo_store::now_ms_u64()),
             running: watch::channel(Arc::default()).0,
+            waiting: watch::channel(Arc::default()).0,
             observed: watch::channel(BTreeSet::new()).0,
             unable: Default::default(),
         });
@@ -672,6 +677,46 @@ impl Machine {
     }
     async fn joined(&self, r: &GroupChatRef) {
         self.wait_saved(r, |chat| chat.members.iter().all(|m| m.admission.status == Admission::Joined)).await;
+    }
+    /// The chat as an app here is told it, with what its speaker does.
+    async fn detail_told(&self, r: &GroupChatRef) -> Value {
+        let mut routes = Registry::new();
+        let lines = routes::Everywhere { engine: self.engine.clone(), peers: self.peers.reader() };
+        routes::register_resident(&mut routes, Ok(self.group_chats.clone()), self.here(), Some(Arc::new(lines)));
+        let request = DispatchRequest {
+            path: format!("kuvo/group_chats/{}?host={}&after=0", r.id, r.host),
+            method: "GET".parse().unwrap(),
+            headers: Default::default(),
+            body: Default::default(),
+            caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+        };
+        let reply = routes.build(Default::default()).dispatch(request, Default::default()).await;
+        serde_json::from_slice(&reply.body.collect().await.unwrap().to_bytes()).unwrap()
+    }
+    /// Its line at the foot of the chat: how it looks and what it says, or why it's waited for.
+    async fn foot(&self, r: &GroupChatRef) -> (String, String) {
+        let told = self.detail_told(r).await;
+        match &told["line"]["line"] {
+            Value::Null => ("waits".into(), told["waiting"]["whyWords"].as_str().unwrap_or_default().into()),
+            line => {
+                assert!(told["waiting"].is_null() || told["waiting"]["whyWords"] == "", "{told}");
+                let words = [&line["verb"], &line["object"]].map(|words| words.as_str().unwrap_or_default());
+                (line["look"].as_str().unwrap().into(), words.concat())
+            }
+        }
+    }
+    /// What `session` stands still for here, as this computer's lists tell the others too.
+    async fn asks_you(&self, session: &str, asks: bool) {
+        self.agent.waiting.send_replace(Arc::new(asks.then(|| kuvo_engine::AgentWaiting {
+            id: "per_1".into(), session: session.into(), at: 5,
+            ask: kuvo_engine::AgentAsk::Permission { action: "external_directory".into(), resources: vec!["/elsewhere/*".into()] },
+        }).into_iter().collect()));
+        let mut local = (*self.peers.reader().view().local).clone();
+        let row = local.list.as_mut().unwrap().sessions.get_mut(session).unwrap();
+        let row = Arc::make_mut(row);
+        row.facts.running = Some(true);
+        row.facts.asked = asks.then(|| 5.into());
+        self.peers.local(local).await;
     }
     /// Everyone was told the result, and nothing of it is still on its way.
     async fn delivered(&self, r: &GroupChatRef) -> GroupChat {
@@ -1639,6 +1684,39 @@ async fn a_task_check_waits_locally_for_the_result_before_giving_permission() {
     })
     .await
     .unwrap();
+}
+
+// A member that stood still for a permission was "no reply yet": what its turn does is only heard as
+// it happens, and nothing more happens until it's answered (#6794).
+#[tokio::test]
+async fn whoever_the_chat_waits_for_is_said_to_work_or_to_need_your_answer_on_any_computer() {
+    timeout(LIMIT, async {
+        let (mut a, mut b, relay) = machines().await;
+        for (session, there) in [(BUILD, false), (NEON, true)] {
+            let r = a.open("What takes so long?", json!([{"session":session}])).await;
+            a.plan(json!([{"id":"a","role":"Witness"}])).await;
+            a.ask(json!({"session":session}), need("a")).await;
+            let on = if there { &mut b } else { &mut a };
+            on.take(session).await;
+            for (asks, said) in [(false, ("work", "Working")), (true, ("you", "Needs your answer")), (false, ("work", "Working"))] {
+                let on = if there { &b } else { &a };
+                on.asks_you(session, asks).await;
+                let said = (said.0.to_owned(), said.1.to_owned());
+                let mut last = Default::default();
+                let heard = timeout(Duration::from_secs(10), async {
+                    while { last = a.foot(&r).await; last != said } {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                }).await;
+                assert!(heard.is_ok(), "{session} {asks}: {last:?}");
+            }
+            a.agent.end(session);
+            request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/stop", r.id), Some(json!({"operation":format!("stop {session}"),"groupChat":r})), 200).await;
+        }
+        relay.abort();
+    })
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
