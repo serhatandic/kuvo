@@ -1559,6 +1559,10 @@ fn privacy_shares_anonymous_usage_through_the_windows_computer(cx: &mut TestAppC
     click(cx, "setting-general");
     assert!(shown(cx, "row-share-usage") && shown(cx, "row-share-usage-undo"), "with what Kuvo sends, one press away");
     assert!(!stand_in.seen_at("GET", "kuvo/analytics").is_empty());
+    click(cx, "row-share-usage-undo");
+    // (The page the first-launch note opens too, as the box gives it.)
+    let opened = cx.opened_url().unwrap();
+    assert!(opened.starts_with("https://kuvo.run/privacy?") && opened.ends_with("#usage-data"), "{opened}");
     click(cx, "row-share-usage-switch");
     assert_eq!(stand_in.seen_at("PUT", "kuvo/analytics").into_iter().filter_map(|seen| seen.body).collect::<Vec<_>>(), vec![json!({ "enabled": false })]);
     // Turned off, it says so as the box answers; on again the same way.
@@ -1604,6 +1608,22 @@ fn privacy_shows_no_hint_while_the_usage_note_is_unshown(cx: &mut TestAppContext
     click(cx, "setting-general");
     assert!(shown(cx, "row-share-usage") && shown(cx, "row-share-usage-switch"));
     assert!(!shown(cx, "row-share-usage-why"), "no hint under the switch");
+}
+
+/// Until the main computer has said it's still on, nothing is sent and the row says so.
+#[gpui::test]
+fn the_usage_switch_says_when_nothing_is_sent_yet(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.analytics_waiting(true);
+    let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
+    click(cx, "column-settings");
+    click(cx, "setting-general");
+    assert!(shown(cx, "row-share-usage-why"));
+    stand_in.analytics_waiting(false);
+    cx.executor().advance_clock(std::time::Duration::from_secs(3));
+    cx.run_until_parked();
+    assert!(!shown(cx, "row-share-usage-why"));
 }
 
 #[gpui::test]

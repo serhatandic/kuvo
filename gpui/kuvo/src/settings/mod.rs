@@ -1188,6 +1188,7 @@ impl SettingsView {
     pub fn shown(&mut self, cx: &mut Context<Self>) {
         self.visible = true;
         self.wake_unread_tab(cx);
+        self.follow_analytics(cx);
         self.shortcuts = shortcuts::read(cx);
         self.rebuild(cx);
         if self.live && !std::mem::replace(&mut self.editors_asked, true) {
@@ -2386,6 +2387,29 @@ impl SettingsView {
         }, cx);
     }
 
+    fn read_analytics(&mut self, cx: &mut Context<Self>) {
+        self.run_on(self.home.clone(), "read-analytics", |home| home.analytics(), |this, read, cx| {
+            this.analytics = reading(read, &this.analytics);
+            this.follow_analytics(cx);
+        }, cx);
+    }
+
+    /// While the main computer hasn't said how the usage switch stands, it's read again until it has.
+    fn follow_analytics(&mut self, cx: &mut Context<Self>) {
+        self.tasks.remove("follow-analytics");
+        let waiting = matches!(&self.analytics, Reading::Ready(analytics) if analytics.why.as_deref() == Some("waiting"));
+        if !waiting {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            let _ = this.update(cx, |this, cx| if this.visible && this.side == Side::Yours && this.yours == "general" {
+                this.read_analytics(cx);
+            });
+        });
+        self.tasks.insert("follow-analytics".into(), task);
+    }
+
     /// Reads what the page open is drawn from: a computer's tab's sections, or the shared ones on
     /// a topic (the rest of a topic reads nothing). Its box's sections are asked for first, where
     /// they aren't read yet or couldn't be the last time.
@@ -2401,8 +2425,7 @@ impl SettingsView {
             self.read_notifications_refused(cx);
         }
         if self.side == Side::Yours && self.yours == "general" {
-            let home = self.home.clone();
-            self.run_on(home, "read-analytics", |client| client.analytics(), |this, read, _| this.analytics = reading(read, &this.analytics), cx);
+            self.read_analytics(cx);
         }
         // Account: the setup's account, read again as it opens (a purchase made anywhere shows).
         if let Some(account) = self.account_page().cloned() {
@@ -3291,10 +3314,13 @@ impl SettingsView {
             Act::Analytics(enabled) => {
                 let home = self.home.clone();
                 self.set_busy("row-share-usage", if enabled { "Turning on…" } else { "Turning off…" });
-                self.run_on(home, "analytics", move |client| client.set_analytics(enabled), |this, done, _| {
+                self.run_on(home, "analytics", move |client| client.set_analytics(enabled), |this, done, cx| {
                     this.done("row-share-usage");
                     match done {
-                        Ok(analytics) => this.analytics = Reading::Ready(analytics),
+                        Ok(analytics) => {
+                            this.analytics = Reading::Ready(analytics);
+                            this.follow_analytics(cx);
+                        }
                         Err(error) => this.refuse("share-usage", said(&error)),
                     }
                 }, cx);

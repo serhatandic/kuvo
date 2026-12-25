@@ -7,7 +7,7 @@
 use std::{collections::{HashMap, HashSet}, time::Duration};
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Hsla, IntoElement, PathBuilder, Pixels, Render, ScrollHandle, SharedString,
+    AnyElement, App, AvailableSpace, Bounds, Context, Hsla, IntoElement, PathBuilder, Pixels, Render, ScrollHandle, SharedString,
     Task, Window, canvas, div, point, prelude::*, px, relative, size,
 };
 use kuvo_box::{BoxClient, areas::Look, paths};
@@ -258,10 +258,10 @@ impl InsightsView {
     #[cfg(feature = "stand-in")]
     pub fn sample(&mut self, slug: &str, cx: &mut Context<Self>) {
         match slug {
-            "insights-expanded" => { self.expanded.insert("bot_foreman".into()); }
+            "insights-expanded" | "insights-expanded-narrow" => { self.expanded.insert("bot_foreman".into()); }
             "insights-providers" => self.list = Some("providers".into()),
             "insights-refreshing" => self.refreshing = Some(self.query()),
-            "insights-narrowed" => self.narrowing = vec![Narrow {
+            "insights-narrowed" | "insights-narrowed-narrow" => self.narrowing = vec![Narrow {
                 kind: "bot".into(), id: "bot_foreman".into(), name: "Foreman".into(), provider: None,
                 look: Some(Look { color: "indigo".into(), shape: "squircle".into(), face: "calm".into() }),
             }],
@@ -470,7 +470,7 @@ impl InsightsView {
         words
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn header(&self, room: Room, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let title = |muted: bool| div().text_ui(TypeSize::Title)
             .when(muted, |d| d.regular().text_color(c.text_muted)).when(!muted, |d| d.medium().text_color(c.text));
@@ -535,8 +535,11 @@ impl InsightsView {
             .icon_size(IconSize::XSmall).loading(refreshing)
             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))));
         let notes = self.summary.as_ref().filter(|summary| summary.state != "loading").map(|summary| summary.computer_notes.clone()).unwrap_or_default();
-        let bar = div().flex().items_center().justify_between().gap(space::S4)
-            .child(div().flex_1().min_w_0().flex().child(place))
+        // (What it's narrowed to, or the title, keeps its room: the controls go under it.)
+        let under = room.tight() || (room.narrow() && !self.narrowing.is_empty());
+        let bar = div().flex()
+            .map(|d| if under { d.flex_col().gap(space::S2) } else { d.items_center().justify_between().gap(space::S4) })
+            .child(div().when(!under, |d| d.flex_1()).min_w_0().flex().child(place))
             .child(div().flex_none().flex().items_center().gap(space::S2)
                 .when(updating, |d| d.child(div().debug_selector(|| "insights-updating-mark".into()).flex().items_center().gap(space::S1_5)
                     .text_ui(TypeSize::Caption).text_color(c.text_muted)
@@ -553,30 +556,48 @@ impl InsightsView {
             .into_any_element()
     }
 
-    fn totals(&self, summary: &Summary, cx: &App) -> AnyElement {
-        let c = &cx.theme().colors;
+    fn totals(&self, summary: &Summary, room: Room, window: &mut Window, cx: &mut App) -> AnyElement {
+        let c = cx.theme().colors.clone();
         let change = summary.change.clone().unwrap_or_default();
         let tint = change.cache_rate.map(|rate| (rate * 100.).round() as i64).and_then(|points| match points.signum() {
             1 => Some(c.success),
             -1 => Some(c.warning_text),
             _ => None,
         });
-        let block = |id: &'static str, label: &'static str, value: String, delta: Option<String>, tint: Option<Hsla>| {
-            div().flex_1().min_w_0().flex().flex_col().gap(px(4.)).debug_selector(move || id.into())
+        let value = |words: &str, size: f32| div().flex_none().text_ui(TypeSize::Title).text_size(scaled(px(size))).line_height(scaled(px(32.)))
+            .medium().text_color(c.text).whitespace_nowrap().child(words.to_owned());
+        let delta = |words: &str, tint: Option<Hsla>| div().flex_none().text_ui(TypeSize::Caption).medium().whitespace_nowrap()
+            .text_color(tint.unwrap_or(c.text_faint)).child(words.to_owned());
+        let parts = [
+            ("cost", "Cost", cost(summary.totals.cost), percent_change(change.cost), None),
+            ("tokens", "Tokens", tokens(summary.totals.tokens), percent_change(change.tokens), None),
+            ("cache", "Cache", cache(summary.totals.cache_rate), percent_change(change.cache_rate), tint),
+        ];
+        let mut wide = |words: gpui::Div| words.into_any_element()
+            .layout_as_root(size(AvailableSpace::MaxContent, AvailableSpace::MinContent), window, cx).width;
+        let widths = parts.each_ref().map(|(_, _, figure, change, tint)|
+            (wide(value(figure, 28.)), change.as_ref().map_or(px(0.), |change| wide(delta(change, *tint)))));
+        // The figure is what one comes for, so it's never cut: its change goes under it where all
+        // three haven't room side by side, then each takes the room it needs, then the figures are smaller.
+        let third = |margin: Pixels| (room.width - (margin * 2. + px(1.)) * 2.) / 3.;
+        let beside = widths.iter().all(|(figure, change)| *figure + if *change > px(0.) { space::S2 + *change } else { px(0.) } <= third(space::S6));
+        let margin = if beside { space::S6 } else { space::S3 };
+        let even = beside || widths.iter().all(|(figure, change)| (*figure).max(*change) <= third(margin));
+        let all = widths.iter().fold(px(0.), |all, (figure, change)| all + (*figure).max(*change));
+        let size = if even || all <= third(margin) * 3. { 28. } else { 20. };
+        let mut blocks: Vec<AnyElement> = Vec::new();
+        for (key, label, figure, change, tint) in parts {
+            if !blocks.is_empty() { blocks.push(kuvo_ui::Divider::vertical().full().mx(margin).my(px(4.)).into_any_element()); }
+            let figure = value(&figure, size).debug_selector(move || format!("insights-figure-{key}"));
+            let change = change.map(|change| delta(&change, tint).debug_selector(move || format!("insights-change-{key}")));
+            blocks.push(div().map(|d| if even { d.flex_1().min_w_0() } else { d.flex_auto() }).flex().flex_col().gap(px(4.))
+                .debug_selector(move || format!("insights-total-{key}"))
                 .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(label))
-                .child(div().flex().items_end().gap(space::S2)
-                    .child(div().text_size(scaled(px(28.))).line_height(scaled(px(32.))).medium().text_color(c.text).truncate().child(value))
-                    .children(delta.map(|delta| div().flex_none().pb(px(3.)).text_ui(TypeSize::Caption).medium()
-                        .text_color(tint.unwrap_or(c.text_faint)).child(delta))))
-        };
-        let rule = || kuvo_ui::Divider::vertical().full().mx(space::S6).my(px(4.));
-        div().flex().items_stretch().py(space::S1)
-            .child(block("insights-total-cost", "Cost", cost(summary.totals.cost), percent_change(change.cost), None))
-            .child(rule())
-            .child(block("insights-total-tokens", "Tokens", tokens(summary.totals.tokens), percent_change(change.tokens), None))
-            .child(rule())
-            .child(block("insights-total-cache", "Cache", cache(summary.totals.cache_rate), percent_change(change.cache_rate), tint))
-            .into_any_element()
+                .child(if beside { div().flex().items_end().gap(space::S2).child(figure).children(change.map(|change| change.pb(px(3.)))) }
+                    else { div().flex().flex_col().items_start().child(figure).children(change) })
+                .into_any_element());
+        }
+        div().flex().items_stretch().py(space::S1).children(blocks).into_any_element()
     }
 
     fn trend(&self, summary: &Summary, cx: &mut Context<Self>) -> AnyElement {
@@ -638,7 +659,7 @@ impl InsightsView {
             .into_any_element()
     }
 
-    fn ranked(&self, summary: &Summary, wide: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn ranked(&self, summary: &Summary, room: Room, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let chosen = self.list.as_deref().and_then(|key| summary.lists.iter().find(|list| list.key == key)).or(summary.lists.first());
         let Some(list) = chosen else { return div().into_any_element() };
@@ -650,17 +671,20 @@ impl InsightsView {
                 cx.notify();
             }))
         }).collect(), TypeSize::Small, cx);
-        let headings = div().flex().items_center().gap(space::S2).text_ui(TypeSize::Caption).text_color(c.text_faint)
-            .when(wide, |d| d.child(column(METER, ColumnAlign::Center)))
-            .child(column(COST, ColumnAlign::End).child("Cost")).child(column(TOKENS, ColumnAlign::End).child("Tokens")).child(column(CACHE, ColumnAlign::End).child("Cache"));
+        // (Against the rows' right edge on a line of their own too, so each stays over its column.)
+        let headings = div().ml_auto().flex().items_center().gap(space::S2).text_ui(TypeSize::Caption).text_color(c.text_faint)
+            .when(room.meter(), |d| d.child(column(METER, ColumnAlign::Center)))
+            .child(column(COST, ColumnAlign::End).debug_selector(|| "insights-heading-cost".into()).child("Cost"))
+            .child(column(TOKENS, ColumnAlign::End).child("Tokens"))
+            .when(!room.tight(), |d| d.child(column(CACHE, ColumnAlign::End).child("Cache")));
         let most = list.rows.iter().map(|row| row.measures.cost).fold(0., f64::max).max(0.01);
         let shown = if self.show_all { list.rows.len() } else { list.rows.len().min(ROWS) };
         let nested = list.rows.iter().any(|row| !row.sessions.is_empty());
         let mut rows: Vec<AnyElement> = Vec::new();
         for (i, row) in list.rows.iter().take(shown).enumerate() {
             let open = !row.sessions.is_empty() && self.expanded.contains(&row.id);
-            rows.push(self.row(row, i, most, wide, nested, open, cx));
-            if open { rows.push(self.sessions(row, wide, cx)); }
+            rows.push(self.row(row, i, most, room, nested, open, cx));
+            if open { rows.push(self.sessions(row, room, cx)); }
             // (A hairline under each row, and under its sessions when they're open.)
             rows.push(kuvo_ui::Divider::horizontal().into_any_element());
         }
@@ -675,7 +699,7 @@ impl InsightsView {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn row(&self, row: &Row, i: usize, most: f64, wide: bool, nested: bool, open: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&self, row: &Row, i: usize, most: f64, room: Room, nested: bool, open: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let share = (row.measures.cost / most).clamp(0.03, 1.) as f32;
         let narrow = Narrow::of(row);
@@ -703,14 +727,15 @@ impl InsightsView {
             .child(div().flex_1().min_w_0().flex().items_center().gap(space::S2)
                 .child(toggle)
                 .child(row_icon(row, &c))
-                .child(div().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(row.name.clone()))
-                .children(row.note.clone().map(|note| div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(note))))
-            .when(wide, |d| d.child(column(METER, ColumnAlign::Center).child(kuvo_ui::Meter::new(share).width(scaled(METER)).thin().color(c.art.chart_bar))))
-            .children(figures(&row.measures, TypeSize::Small, true, &c))
+                .child(named(div().debug_selector(move || format!("insights-name-{i}")).medium().text_color(c.text).child(row.name.clone()),
+                    row.note.clone().map(|note| quiet_note(note, &c).into_any_element()), room)))
+            .when(room.meter(), |d| d.child(column(METER, ColumnAlign::Center).child(kuvo_ui::Meter::new(share).width(scaled(METER)).thin().color(c.art.chart_bar))))
+            .children(figures(&row.measures, TypeSize::Small, true, room, &c).into_iter().enumerate()
+                .map(|(column, cell)| cell.when(column == 0, |cell| cell.debug_selector(move || format!("insights-cost-{i}")))))
             .into_any_element()
     }
 
-    fn sessions(&self, row: &Row, wide: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn sessions(&self, row: &Row, room: Room, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let all = self.expanded_all.contains(&row.id);
         let shown = if all { row.sessions.len() } else { row.sessions.len().min(SESSIONS) };
@@ -722,13 +747,13 @@ impl InsightsView {
                 .children(row.sessions.iter().take(shown).map(|session| {
                     let narrow = Narrow::session(&session.id, &session.name);
                     let id = session.id.clone();
-                    kuvo_ui::pressable_column_row(SharedString::from(format!("insights-session-{id}")), cx).debug_selector(move || format!("insights-session-{id}").into())
+                    let height = if room.narrow() { ColumnRowHeight::Tall } else { ColumnRowHeight::Default };
+                    kuvo_ui::pressable_column_row_of(SharedString::from(format!("insights-session-{id}")), height, cx).debug_selector(move || format!("insights-session-{id}").into())
                         .on_click(cx.listener(move |this, _, _, cx| this.narrow_to(narrow.clone(), cx)))
-                        .child(div().flex_1().min_w_0().flex().items_center().gap(space::S2)
-                            .child(div().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(session.name.clone()))
-                            .children(session.note.clone().map(|note| div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(note))))
-                        .when(wide, |d| d.child(column(METER, ColumnAlign::Center)))
-                        .children(figures(&session.measures, TypeSize::Caption, false, &c))
+                        .child(named(div().text_color(c.text_muted).child(session.name.clone()),
+                            session.note.clone().map(|note| quiet_note(note, &c).into_any_element()), room))
+                        .when(room.meter(), |d| d.child(column(METER, ColumnAlign::Center)))
+                        .children(figures(&session.measures, TypeSize::Caption, false, room, &c))
                 }))
                 .when(row.sessions.len() > shown, |d| d.child(div().flex().pt(space::S1).child(
                     Button::new("insights-sessions-all", "Show all").ghost().quiet().size(ButtonSize::Small)
@@ -736,7 +761,7 @@ impl InsightsView {
             .into_any_element()
     }
 
-    fn standouts(&self, summary: &Summary, cx: &mut Context<Self>) -> AnyElement {
+    fn standouts(&self, summary: &Summary, room: Room, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         div().flex().flex_col().debug_selector(|| "insights-standouts".into())
             .child(kuvo_ui::ListHeader::new("insights-standouts-header", "Standout"))
@@ -748,10 +773,12 @@ impl InsightsView {
                 let row = kuvo_ui::pressable_column_row_of(("insights-standout", i), ColumnRowHeight::Tall, cx).debug_selector(move || format!("insights-standout-{i}").into())
                     .mx(-space::S3)
                     .on_click(cx.listener(move |this, _, _, cx| this.narrow_to(narrow.clone(), cx)))
-                    .child(div().flex_1().min_w_0().flex().items_center().gap(space::S2)
-                        .child(div().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(standout.name.clone()))
-                        .child(reason(&standout.reason, cold)))
-                    .children(figures(&measures, TypeSize::Small, true, &c));
+                    .child(named(div().medium().text_color(c.text).child(standout.name.clone()), Some(if room.narrow() {
+                        quiet_note(standout.reason.clone(), &c).when(cold, |d| d.text_color(c.warning_text)).into_any_element()
+                    } else {
+                        reason(&standout.reason, cold)
+                    }), room))
+                    .children(figures(&measures, TypeSize::Small, true, room, &c));
                 [kuvo_ui::Divider::horizontal().into_any_element(), row.into_any_element()]
             })))
             .into_any_element()
@@ -765,9 +792,18 @@ impl InsightsView {
 
 impl Render for InsightsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bg = cx.theme().colors.sidebar;
+        let view = cx.entity();
+        // (Laid out for the room it has, which the sidebar and a panel take from the window.)
+        div().size_full().bg(bg).child(gpui::container_query(move |size, window, cx| view.update(cx, |this, cx| this.page(size.width, window, cx))))
+    }
+}
+
+impl InsightsView {
+    /// The screen, in a pane this wide.
+    fn page(&mut self, pane: Pixels, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        // (Room for the share bars beside the figures.)
-        let wide = window.viewport_size().width >= px(760.);
+        let room = Room::of(pane);
         let summary = self.summary.clone();
         // What's drawn was read for another period or narrowing (the box reads this one now): it
         // stays in place, faded and marked as updating, never as this one's figures.
@@ -780,12 +816,12 @@ impl Render for InsightsView {
             (Some(summary), problem) => {
                 let mut parts = Vec::new();
                 if let Some(problem) = problem { parts.push(self.failed(problem.clone(), cx)); }
-                let mut figures = vec![self.totals(summary, cx), self.trend(summary, cx)];
+                let mut figures = vec![self.totals(summary, room, window, cx), self.trend(summary, cx)];
                 if summary.state == "empty" {
                     figures.push(kuvo_ui::Empty::new("insights-empty", format!("No usage in the last {} days.", other.unwrap_or(self.period.days()))).into_any_element());
                 } else {
-                    figures.push(self.ranked(summary, wide, cx));
-                    if !summary.standouts.is_empty() { figures.push(self.standouts(summary, cx)); }
+                    figures.push(self.ranked(summary, room, cx));
+                    if !summary.standouts.is_empty() { figures.push(self.standouts(summary, room, cx)); }
                 }
                 match other {
                     None => parts.extend(figures),
@@ -795,11 +831,12 @@ impl Render for InsightsView {
                 parts
             }
         };
-        div().id("insights").debug_selector(|| "insights".into()).size_full().bg(c.sidebar)
+        div().id("insights").debug_selector(|| "insights".into()).size_full()
             .text_ui(TypeSize::Small).text_color(c.text).overflow_y_scroll().track_scroll(&self.scroll)
-            .child(div().w_full().max_w(px(860.)).mx_auto().px(px(40.)).py(px(32.)).flex().flex_col().gap(px(28.))
-                .child(self.header(cx))
+            .child(div().w_full().max_w(WIDEST).mx_auto().px(room.sides).py(px(32.)).flex().flex_col().gap(px(28.))
+                .child(self.header(room, cx))
                 .children(content))
+            .into_any_element()
     }
 }
 
@@ -815,6 +852,39 @@ pub(crate) fn segmented(choices: Vec<(SharedString, SharedString, bool, impl Fn(
         .into_any_element()
 }
 
+/// The widest Insights gets.
+const WIDEST: Pixels = px(860.);
+
+/// The room its contents have in a pane, and what gives way as it gets less: the share bars, then
+/// what stands beside a name (it goes under it), then the cache column. Names and figures keep theirs.
+#[derive(Clone, Copy)]
+struct Room { width: Pixels, sides: Pixels }
+
+impl Room {
+    fn of(pane: Pixels) -> Self {
+        let sides = if pane < scaled(px(620.)) { space::S5 } else { space::S10 };
+        Self { width: pane.min(WIDEST) - sides * 2., sides }
+    }
+    fn meter(self) -> bool { self.width >= scaled(px(600.)) }
+    fn narrow(self) -> bool { self.sides < space::S10 }
+    fn tight(self) -> bool { self.width < scaled(px(360.)) }
+}
+
+/// A row's name and the note on it: beside it, or under it where there's little room, so the name
+/// keeps the line.
+fn named(name: gpui::Div, note: Option<AnyElement>, room: Room) -> gpui::Div {
+    let name = name.min_w_0().truncate().text_ui(TypeSize::Small);
+    if room.narrow() {
+        div().flex_1().min_w_0().flex().flex_col().child(div().flex().child(name)).children(note.map(|note| div().flex().child(note)))
+    } else {
+        div().flex_1().min_w_0().flex().items_center().gap(space::S2).child(name).children(note)
+    }
+}
+
+fn quiet_note(words: String, c: &kuvo_ui::theme::Colors) -> gpui::Div {
+    div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(words)
+}
+
 fn reason(words: &str, warn: bool) -> AnyElement {
     let chip = kuvo_ui::Chip::new(SharedString::from(format!("insights-reason-{words}")), words.to_owned()).pill().small();
     if warn { chip.tone(kuvo_ui::ChipTone::Warning) } else { chip.quiet() }.into_any_element()
@@ -826,14 +896,17 @@ const COST: Pixels = px(76.);
 const TOKENS: Pixels = px(68.);
 const CACHE: Pixels = px(52.);
 
-/// Cost, tokens and cache rate in their columns.
-fn figures(measures: &Measures, text: TypeSize, strong: bool, c: &kuvo_ui::theme::Colors) -> [gpui::Div; 3] {
+/// Cost, tokens and, where there's room, cache rate in their columns.
+fn figures(measures: &Measures, text: TypeSize, strong: bool, room: Room, c: &kuvo_ui::theme::Colors) -> Vec<gpui::Div> {
     let quiet = if strong { c.text_muted } else { c.text_faint };
-    [
+    let mut cells = vec![
         column(COST, ColumnAlign::End).text_ui(text).medium().text_color(if strong { c.text } else { c.text_muted }).child(cost(measures.cost)),
         column(TOKENS, ColumnAlign::End).text_ui(text).text_color(quiet).child(tokens(measures.tokens)),
-        column(CACHE, ColumnAlign::End).text_ui(text).text_color(if measures.low_cache { c.warning_text } else { quiet }).child(cache(measures.cache_rate)),
-    ]
+    ];
+    if !room.tight() {
+        cells.push(column(CACHE, ColumnAlign::End).text_ui(text).text_color(if measures.low_cache { c.warning_text } else { quiet }).child(cache(measures.cache_rate)));
+    }
+    cells
 }
 
 fn row_icon(row: &Row, c: &kuvo_ui::theme::Colors) -> AnyElement {

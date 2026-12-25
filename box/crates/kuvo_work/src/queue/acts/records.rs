@@ -3,14 +3,17 @@
 use crate::queue::{saved::ACT, store::{Error, Store}};
 use kuvo_store::{
     files,
-    format::ObjectFormat,
-    locks::LineLock,
-    work_queue::{self, change::{ANSWER, FORWARD}},
+    format::{Fields, ObjectFormat},
+    locks::{LineLock, OnBusy, StaleLock},
+    work_queue::{self, change},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{io, path::PathBuf, time::Duration};
+use std::{io, path::{Path, PathBuf}, time::Duration};
 
+const REQUEST: ObjectFormat = ObjectFormat::additive("Work Queue forwarded request");
+const ANSWER: ObjectFormat = ObjectFormat::additive("Work Queue forwarded answer");
+const RECEIPTS: ObjectFormat = ObjectFormat::additive("Work Queue forwarded action receipts");
 const MEMORY: i64 = 600_000;
 const CLOCK_AHEAD: i64 = 60_000;
 
@@ -60,7 +63,25 @@ pub(in crate::queue) enum RequestKind<'a> {
     Main,
 }
 
+/// Where a request's note, its answer and its receipt are kept, on both computers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::queue) enum Kept {
+    /// In the Work Queue's database: a request about the Work Queue, whose receipt is saved with
+    /// what it changed.
+    Queue,
+    /// In files of their own beside it: every other request goes this way too, and works while the
+    /// Work Queue is still being opened or can't be read.
+    Files,
+}
+
 impl Act {
+    pub fn kept(&self) -> Kept {
+        match self.kind() {
+            Some(RequestKind::Main | RequestKind::LabelEdit | RequestKind::LabelRestore) => Kept::Queue,
+            _ => Kept::Files,
+        }
+    }
+
     pub fn parse(raw: &Value) -> Option<Self> {
         if !legacy(raw) {
             return None;
@@ -134,6 +155,7 @@ impl Act {
         ReceiptRef {
             id: self.id.clone(),
             at: self.at,
+            kept: self.kept(),
         }
     }
 
@@ -194,12 +216,18 @@ pub(in crate::queue) struct Spool {
 
 impl Spool {
     pub fn write(&self, store: &Store) -> Result<(), Error> {
-        store.put_change(FORWARD, &self.act.id, self)
+        match self.act.kept() {
+            Kept::Queue => store.put_change(change::FORWARD, &self.act.id, self),
+            Kept::Files => write(&request_path(store, &self.act.id), REQUEST, self),
+        }
     }
 
-    pub fn read(store: &Store, id: &str) -> Result<Option<Self>, Error> {
-        let kept = store.kept_change(FORWARD, id)?.filter(|kept| kept.get("scopedAct").is_none());
-        Ok(kept.and_then(|kept| serde_json::from_value(kept).ok()))
+    pub fn read(store: &Store, id: &str, kept: Kept) -> Result<Option<Self>, Error> {
+        let note = match kept {
+            Kept::Queue => store.kept_change(change::FORWARD, id)?,
+            Kept::Files => REQUEST.read(&request_path(store, id))?.map(|record| Value::Object(record.fields)),
+        };
+        Ok(note.filter(|note| note.get("scopedAct").is_none()).and_then(|note| serde_json::from_value(note).ok()))
     }
 
     pub fn matches(&self, to: &str, id: &str) -> bool {
@@ -207,24 +235,50 @@ impl Spool {
     }
 }
 
-pub(in crate::queue) fn keep_answer(store: &Store, key: &str, raw: &Value) -> Result<(), Error> {
+fn request_path(store: &Store, id: &str) -> PathBuf {
+    store.root.join("forward").join(format!("{id}.json"))
+}
+
+fn answer_path(store: &Store, id: &str) -> PathBuf {
+    store.root.join("forward").join(format!("{id}.answer.json"))
+}
+
+fn write(path: &Path, format: ObjectFormat, value: &impl Serialize) -> Result<(), Error> {
+    let fields = serde_json::to_value(value).and_then(serde_json::from_value::<Fields>).map_err(io::Error::other)?;
+    let bytes = serde_json::to_vec(&format.encode(fields)).map_err(io::Error::other)?;
+    Ok(files::write_atomic(path, &bytes)?)
+}
+
+pub(in crate::queue) fn keep_answer(store: &Store, key: &str, raw: &Value, kept: Kept) -> Result<(), Error> {
     let Some(id) = raw["id"].as_str().filter(|id| valid_id(id)) else {
         return Ok(());
     };
-    if !Spool::read(store, id)?.is_some_and(|spool| spool.matches(key, id)) {
+    if !Spool::read(store, id, kept)?.is_some_and(|spool| spool.matches(key, id)) {
         return Ok(());
     }
     let Ok(answer) = serde_json::from_value::<Reply>(raw.clone()) else {
         return Ok(());
     };
-    store.put_change(ANSWER, id, &answer)
+    match kept {
+        Kept::Queue => store.put_change(change::ANSWER, id, &answer),
+        Kept::Files => write(&answer_path(store, id), ANSWER, &answer),
+    }
 }
 
-pub(in crate::queue) fn forget(store: &Store, id: &str) {
-    let forgotten = store.change(|| {
-        store.remove_change(FORWARD, id)?;
-        store.remove_change(ANSWER, id)
-    });
+pub(in crate::queue) fn forget(store: &Store, id: &str, kept: Kept) {
+    let forgotten = match kept {
+        Kept::Queue => store.change(|| {
+            store.remove_change(change::FORWARD, id)?;
+            store.remove_change(change::ANSWER, id)
+        }),
+        Kept::Files => {
+            // (The request first: an answer alone waits for nothing.)
+            [request_path(store, id), answer_path(store, id)].into_iter().try_for_each(|path| match std::fs::remove_file(path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
+                _ => Ok(()),
+            })
+        }
+    };
     if let Err(error) = forgotten {
         eprintln!("Work Queue: an answered request couldn't be let go: {error}");
     }
@@ -237,6 +291,7 @@ pub(in crate::queue) struct Receipt {
 pub(in crate::queue) struct ReceiptRef {
     pub id: String,
     pub at: i64,
+    pub kept: Kept,
 }
 
 /// Claim before changing anything. A receipt without an outcome survives process exit.
@@ -248,23 +303,65 @@ pub(in crate::queue) fn receipt(
     answer: Option<Reply>,
 ) -> Result<Option<Receipt>, Error> {
     let key = format!("{peer} {}", act.id);
-    store.change(|| {
-        let before = store.receipt(ACT, &key)?.filter(|receipt| receipt.at.is_some_and(|until| until >= now));
-        let until = before.as_ref().and_then(|receipt| receipt.at).unwrap_or_else(|| now.max(act.at).saturating_add(MEMORY));
-        if answer.is_none() && let Some(before) = before {
-            let answer = before.answer.map(serde_json::from_value).transpose().map_err(io::Error::other)?;
-            return Ok(Some(Receipt { answer }));
-        }
-        let answer = answer.map(serde_json::to_value).transpose().map_err(io::Error::other)?;
-        store.forget_acts_until(now)?;
-        store.put_receipt(ACT, &key, work_queue::Receipt { digest: String::new(), answer, at: Some(until) })?;
-        Ok(None)
-    })
+    let until = |before: Option<i64>| before.unwrap_or_else(|| now.max(act.at).saturating_add(MEMORY));
+    let answered = |answer: Option<Value>| -> Result<Option<Receipt>, Error> {
+        let answer = answer.map(serde_json::from_value).transpose().map_err(io::Error::other)?;
+        Ok(Some(Receipt { answer }))
+    };
+    let encoded = |answer: Option<Reply>| answer.map(serde_json::to_value).transpose().map_err(io::Error::other);
+    match act.kept {
+        Kept::Queue => store.change(|| {
+            let before = store.receipt(ACT, &key)?.filter(|receipt| receipt.at.is_some_and(|until| until >= now));
+            let until = until(before.as_ref().and_then(|receipt| receipt.at));
+            if answer.is_none() && let Some(before) = before {
+                return answered(before.answer);
+            }
+            store.forget_acts_until(now)?;
+            store.put_receipt(ACT, &key, work_queue::Receipt { digest: String::new(), answer: encoded(answer)?, at: Some(until) })?;
+            Ok(None)
+        }),
+        Kept::Files => in_receipts(store, |entries| {
+            entries.retain(|_, entry| entry["until"].as_i64().is_some_and(|until| until >= now));
+            if answer.is_none() && let Some(before) = entries.get(&key) {
+                return answered(before.get("answer").filter(|answer| !answer.is_null()).cloned());
+            }
+            let until = until(entries.get(&key).and_then(|entry| entry["until"].as_i64()));
+            entries.insert(key.clone(), json!({"until": until, "answer": encoded(answer)?}));
+            Ok(None)
+        }),
+    }
 }
 
 /// Takes back a claim with no outcome kept: the act is made afresh when it comes again.
-pub(in crate::queue) fn forget_receipt(store: &Store, peer: &str, id: &str) -> Result<(), Error> {
-    store.remove_receipt(ACT, &format!("{peer} {id}"))
+pub(in crate::queue) fn forget_receipt(store: &Store, peer: &str, act: &ReceiptRef) -> Result<(), Error> {
+    let key = format!("{peer} {}", act.id);
+    match act.kept {
+        Kept::Queue => store.remove_receipt(ACT, &key),
+        Kept::Files => in_receipts(store, |entries| {
+            entries.remove(&key);
+            Ok(())
+        }),
+    }
+}
+
+/// Reads the receipts kept in a file, and saves what `make` changed before it answers. One that
+/// can't be read refuses, as nothing says then whether a request was made already.
+fn in_receipts<T>(store: &Store, make: impl FnOnce(&mut Fields) -> Result<T, Error>) -> Result<T, Error> {
+    let _lock = StaleLock::acquire(
+        &store.root.join(".acted.lock"),
+        Duration::from_secs(10),
+        Duration::from_secs(3),
+        OnBusy::Refuse,
+    )?;
+    let file = store.root.join("acted.json");
+    let before = RECEIPTS.read(&file)?.map(|record| record.fields).unwrap_or_default();
+    let mut entries = before.clone();
+    let made = make(&mut entries)?;
+    if entries != before {
+        let bytes = serde_json::to_vec(&RECEIPTS.encode(entries)).map_err(io::Error::other)?;
+        files::write_atomic_through(&file, &bytes, store.root.parent().expect("Work Queue under run"))?;
+    }
+    Ok(made)
 }
 
 // A named owner write has a longer-lived decision than its individual forwarded act.
@@ -347,5 +444,72 @@ impl Mutation {
             .map_err(io::Error::other)?;
         files::write_atomic(&self.path, &bytes)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn act(area: &str, item: &str) -> Act {
+        Act {
+            id: "wqa_0123456789abcdef".into(), at: 1_000, item: item.into(), method: Method::Post, action: None,
+            name: None, area: Some(area.into()), body: None, operation: None,
+        }
+    }
+
+    /// A request about something else is known and answered once also while the Work Queue isn't
+    /// open, in the files the released versions have; one about the Work Queue waits for it.
+    #[test]
+    fn only_requests_about_the_work_queue_need_it_open() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::deferred(home.path());
+        for (area, item) in [("marketplace", "options/scout"), ("ownership", "kuvo/peer-archive/ses_a/unarchive"), ("computers", "key")] {
+            let act = act(area, item);
+            let given = act.receipt();
+            let spool = Spool { to: "peer".into(), act };
+            spool.write(&store).unwrap();
+            assert!(home.path().join("run/work-queue/forward/wqa_0123456789abcdef.json").exists());
+            let answer = json!({"id": given.id, "status": 200, "value": {"done": area}});
+            keep_answer(&store, "another", &answer, given.kept).unwrap();
+            assert!(!answer_path(&store, &given.id).exists(), "only the computer asked answers");
+            keep_answer(&store, "peer", &answer, given.kept).unwrap();
+            assert!(answer_path(&store, &given.id).exists());
+            forget(&store, &given.id, given.kept);
+            assert_eq!(std::fs::read_dir(home.path().join("run/work-queue/forward")).unwrap().count(), 0);
+
+            assert!(receipt(&store, area, &given, 1_000, None).unwrap().is_none(), "claimed");
+            assert!(receipt(&store, area, &given, 1_001, None).unwrap().is_some_and(|before| before.answer.is_none()), "claimed, its outcome unknown");
+            let reply = Reply { status: 200, value: json!({"done": area}) };
+            receipt(&store, area, &given, 1_002, Some(reply)).unwrap();
+            let before = receipt(&store, area, &given, 1_003, None).unwrap().unwrap();
+            assert_eq!(before.answer.unwrap().value["done"], area);
+        }
+        // Each goes by its own time, however many there are.
+        let given = act("library", "hide").receipt();
+        receipt(&store, "later", &given, 1_002 + MEMORY, None).unwrap();
+        let kept = RECEIPTS.read(&home.path().join("run/work-queue/acted.json")).unwrap().unwrap().fields;
+        assert_eq!(kept.keys().collect::<Vec<_>>(), ["later wqa_0123456789abcdef"]);
+
+        for (area, item) in [(crate::queue::items::MAIN_AREA, "tool"), ("ownership", crate::queue::labels::EDIT_ROUTE), ("ownership", crate::queue::labels::RESTORE_ROUTE)] {
+            let act = act(area, item);
+            let given = act.receipt();
+            assert_eq!(given.kept, Kept::Queue, "{item}");
+            assert!(matches!(Spool { to: "peer".into(), act }.write(&store), Err(Error::Starting)));
+            assert!(matches!(receipt(&store, "peer", &given, 1_000, None), Err(Error::Starting)));
+        }
+    }
+
+    #[test]
+    fn receipts_that_cant_be_read_refuse_rather_than_do_it_again() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let file = home.path().join("run/work-queue/acted.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        for said in ["{", r#"{"formatVersion":2}"#] {
+            std::fs::write(&file, said).unwrap();
+            assert!(receipt(&store, "peer", &act("library", "hide").receipt(), 1, None).is_err());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), said);
+        }
     }
 }

@@ -1,7 +1,7 @@
 //! A computer joins only once somebody approved it, and only that computer.
 use super::super::replication::marketplace_replication_tests::pair;
 use super::*;
-use crate::model::{Identity, Link};
+use crate::{model::{Identity, Link}, random};
 
 /// A main, and Desk, a member of its setup.
 struct Setup {
@@ -131,17 +131,12 @@ async fn an_approval_ends_when_another_computer_becomes_the_main_one() {
     assert!(!setup.join(&token, &workshop).await);
 }
 
-#[tokio::test]
-async fn of_two_computers_with_the_token_of_one_ssh_add_only_the_first_joins() {
-    let mut setup = Setup::new().await;
-    let answer = setup.main.issue_ssh_code(Submitter::Computer).await.unwrap();
-    let (code, _) = installer::Code::read(answer.value["code"].as_str().unwrap()).unwrap();
-    let (first, second) = (computer(), computer());
-    for confirmed in [false, true] {
-        for who in [&first, &second] {
-            setup.enroll(&code.token, who, confirmed).await;
-        }
-    }
-    assert!(setup.has(&first));
-    assert!(!setup.has(&second));
+/// An earlier beta marked the invitation of an SSH add as open to whoever brought it first.
+#[test]
+fn an_invitation_an_ssh_add_left_lets_nobody_in_and_keeps_the_setup_readable() {
+    let left: installer::Invitation = serde_json::from_value(json!({
+        "setup": "set_old", "expires": lease::wall() + 60_000, "epoch": 1, "approved": "ssh",
+    }))
+    .unwrap();
+    assert!(left.approved.is_none());
 }

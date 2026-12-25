@@ -27,9 +27,6 @@ pub fn person_home() -> Option<PathBuf> {
 /// The longest path a Unix socket takes: macOS's address holds 104 bytes, Linux's 108, with a NUL.
 pub const SOCKET_PATH_LIMIT: usize = if ON_MAC { 103 } else { 107 };
 
-/// The file that reads empty and takes every write.
-pub const NULL_DEVICE: &str = if ON_WINDOWS { "NUL" } else { "/dev/null" };
-
 /// Whether a path is a full one, as Node's `path.isAbsolute` reads it here: on Windows, one
 /// that starts at a drive's top (`\\work`, `/work`) is too.
 pub fn node_absolute(path: &str) -> bool {

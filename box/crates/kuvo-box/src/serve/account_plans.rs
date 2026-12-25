@@ -279,7 +279,7 @@ impl Account {
                     .no_proxy()
                     .https_only(url.scheme() == "https")
                     // (The service sits behind a proxy that may turn away requests naming no client.)
-                    .user_agent("Kuvo")
+                    .user_agent(kuvo_keeper::update_status::client_name(home))
                     .redirect(reqwest::redirect::Policy::none())
                     .timeout(TIMEOUT)
                     .build()

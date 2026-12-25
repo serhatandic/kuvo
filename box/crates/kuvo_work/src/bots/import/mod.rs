@@ -20,6 +20,7 @@ use kuvo_services::{
     config::{SERVERS, SettingsChanged, SettingsRead, map_value_at},
     skills::store::{SkillPackage, SkillStore},
 };
+use kuvo_store::skills::BOT_SKILLS;
 use read::Source;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -691,9 +692,6 @@ fn material(bot: &BotPlan, _: &Choice, id: &str) -> Material {
     {
         m.job.line = super::job::job_line(line).chars().take(200).collect();
     }
-    if !m.skills.is_empty() {
-        m.job.details.push_str("\nImported skills live in your workspace at .opencode/skills. Read the relevant SKILL.md before using it.\n");
-    }
     if m.job.details.chars().count() > 8000 {
         m.memory.push_str("\n## Full imported instructions\n\n");
         m.memory.push_str(&m.job.details);
@@ -712,7 +710,6 @@ fn atomic(p: &Path, b: &[u8]) -> io::Result<()> {
 }
 fn prepare(
     folder: &Path,
-    workspace: &Path,
     home: &Path,
     account: &Path,
     m: &Material,
@@ -738,7 +735,7 @@ fn prepare(
         }
     }
     let mut store = SkillStore::for_home(home, account);
-    store.skills_dir = workspace.join(".opencode/skills");
+    store.skills_dir = folder.join(BOT_SKILLS);
     for skill in &m.skills {
         store
             .write_skill_package(skill, None)
@@ -916,8 +913,8 @@ async fn make(bots: &Bots, bot: &BotPlan, c: &Choice, id: String) -> Result<Stri
             given,
             Some(Setup {
                 job,
-                prepare: Box::new(move |folder, workspace| {
-                    prepare(folder, workspace, &home, &account, &m, &id).map(drop)
+                prepare: Box::new(move |folder, _| {
+                    prepare(folder, &home, &account, &m, &id).map(drop)
                 }),
             }),
         )
@@ -1022,9 +1019,7 @@ async fn update(
     let folder = here.folder.clone();
     for rel in [
         "memory",
-        "workspace",
-        "workspace/.opencode",
-        "workspace/.opencode/skills",
+        BOT_SKILLS,
         "wakes",
         LINK,
         "MEMORY.md",
@@ -1050,7 +1045,6 @@ async fn update(
         .tempdir_in(&folder)
         .map_err(|_| "Could not prepare the import.")?;
     let root = stage.path().join("new");
-    let workspace = root.join("workspace");
     fs::create_dir_all(root.join("wakes")).map_err(|_| "Could not prepare the import.")?;
     bots.zone_files()
         .write(&root)
@@ -1064,7 +1058,6 @@ async fn update(
     .map_err(|_| "Could not prepare the memory.")?;
     let mut linked = prepare(
         &root,
-        &workspace,
         &bots.inner.home,
         &bots.inner.account,
         &m,
@@ -1083,7 +1076,7 @@ async fn update(
     for name in &linked.skills {
         if !old.skills.contains(name)
             && folder
-                .join("workspace/.opencode/skills")
+                .join(BOT_SKILLS)
                 .join(name)
                 .symlink_metadata()
                 .is_ok()
@@ -1104,7 +1097,7 @@ async fn update(
         .chain(&linked.skills)
         .collect::<BTreeSet<_>>()
     {
-        paths.push(PathBuf::from("workspace/.opencode/skills").join(name));
+        paths.push(PathBuf::from(BOT_SKILLS).join(name));
     }
     for name in crate::wakes::folder::names(&folder.join("wakes")) {
         if name
@@ -1183,6 +1176,30 @@ async fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_update_that_stops_halfway_puts_the_bots_skills_back() {
+        let root = tempfile::tempdir().unwrap();
+        let (bot, new, kept) = (root.path().join("bot"), root.path().join("new"), root.path().join("kept"));
+        let write = |folder: &Path, skill: &str, text: &str| {
+            fs::create_dir_all(folder.join(BOT_SKILLS).join(skill)).unwrap();
+            fs::write(folder.join(BOT_SKILLS).join(skill).join("SKILL.md"), text).unwrap();
+        };
+        write(&bot, "notes", "before");
+        write(&bot, "gone", "before");
+        write(&new, "notes", "after");
+        write(&new, "added", "after");
+        fs::create_dir_all(&kept).unwrap();
+        let mut swaps = Replacements(vec![]);
+        for name in ["notes", "gone", "added"] {
+            let at = Path::new(BOT_SKILLS).join(name);
+            swaps.move_one(new.join(&at), bot.join(&at), kept.join(name)).unwrap();
+        }
+        let has = |name: &str| fs::read_to_string(bot.join(BOT_SKILLS).join(name).join("SKILL.md")).ok();
+        assert_eq!([has("notes"), has("gone"), has("added")], [Some("after".into()), None, Some("after".into())]);
+        swaps.rollback().unwrap();
+        assert_eq!([has("notes"), has("gone"), has("added")], [Some("before".into()), Some("before".into()), None]);
+    }
 
     #[tokio::test]
     async fn a_bot_update_and_a_wake_round_share_one_firing_lock() {

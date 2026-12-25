@@ -61,6 +61,12 @@ impl Owner {
                         .as_ref()
                         .is_some_and(|seen| seen.holder == from) =>
             {
+                let from_main = setup.role == Role::Member && setup.position.primary == from
+                    && epoch == Some(setup.position.epoch);
+                match value["usage"].as_u64() {
+                    Some(at) => self.told_usage(from, epoch, Some(at)),
+                    None => self.usage_told_by_silence(from),
+                }
                 let term = value["term"].as_u64().unwrap_or_default();
                 let expires = value["expires"].as_u64().unwrap_or_default();
                 if !self.lease.news(term, expires) {
@@ -68,8 +74,7 @@ impl Owner {
                 }
                 // The main's own word that it's still there puts off this member's next question
                 // to the relay, and does all else that came with it. One already due is asked.
-                let follows = setup.role == Role::Member && setup.position.primary == from
-                    && epoch == Some(setup.position.epoch) && self.next.is_none_or(|at| at > Instant::now());
+                let follows = from_main && self.next.is_none_or(|at| at > Instant::now());
                 match follows.then(|| self.lease.vouch(&self.link, term, expires, received.elapsed())).flatten() {
                     Some(lease) => {
                         // (An earlier Kuvo doesn't say which library it has: it's asked each time.)

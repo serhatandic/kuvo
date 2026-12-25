@@ -234,7 +234,7 @@ impl StartLink {
     /// The ID and the words of a task the person gave this bot.
     pub(crate) async fn given_words(&self, session: &str, bot: &str, number: u64) -> Option<(String, String)> {
         let writer = self.0.clone();
-        writer.store.check_ready().ok()?;
+        writer.store.opened().await.ok()?;
         let (session, bot) = (session.to_owned(), bot.to_owned());
         tokio::task::spawn_blocking(move || {
             let all = writer.store.items().ok()?;
@@ -251,7 +251,7 @@ impl StartLink {
     pub(crate) async fn open_words(&self, number: u64) -> crate::group_chats::Reply<Option<(String, String)>> {
         let writer = self.0.clone();
         let pending = || crate::group_chats::GroupChatError::Unavailable("The Work Queue isn’t ready yet.".into());
-        writer.store.check_ready().map_err(|_| pending())?;
+        writer.store.opened().await.map_err(|_| pending())?;
         tokio::task::spawn_blocking(move || {
             let all = writer.store.items().ok()?;
             let item = writer.refs.parse(&number.to_string()).and_then(|key| writer.refs.find(&all, &key))

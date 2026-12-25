@@ -28,6 +28,11 @@ pub(crate) fn kept(link: &Link) -> Option<String> {
         .map(|kept| kept.text)
 }
 
+/// Whether the setup has this text now.
+pub(super) fn is_kept(link: &Link, text: &str) -> bool {
+    kept(link).as_deref() == Some(text.trim())
+}
+
 /// Keeps the setup's text here, where it has one, for this computer's agents.
 pub(crate) fn mirror(files: &Files, link: &Link) {
     if let Some(text) = kept(link)

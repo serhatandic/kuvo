@@ -825,6 +825,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         backup: Backup::Storage(&[
             Location::bytes("bots/*/MEMORY.md"),
             Location::bytes("bots/*/memory/"),
+            Location::bytes("bots/*/skills/"),
             Location::bytes("bots/*/memory-brought"),
             Location::bytes("bots/*/memory-tidied"),
             Location {

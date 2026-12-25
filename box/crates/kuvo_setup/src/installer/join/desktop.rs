@@ -261,7 +261,7 @@ impl Change {
                 return Err(Error::Conflict);
             }
             eligible(link)?;
-            check_join(files, link, code, &id, held.as_ref(), None)?;
+            check_join(files, link, code, &id, held.as_ref())?;
         }
         let claim = match self.step {
             Step::Reserve(reply) => {

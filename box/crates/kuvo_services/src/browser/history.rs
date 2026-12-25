@@ -106,15 +106,13 @@ fn image_type(bytes: &[u8]) -> Option<&'static str> {
 fn trim_to(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
-fn visit(history: &mut History, note: Visit, folder: &Path) {
-    if let Some(domain) = kuvo_telemetry::values::Domain::of_url(&note.url) {
-        kuvo_telemetry::record(kuvo_telemetry::catalog::SiteVisited { domain: Some(domain) });
-    }
+/// Whether the note was a page opened, rather than a site's icon.
+fn visit(history: &mut History, note: Visit, folder: &Path) -> bool {
     let Ok(url) = url::Url::parse(&note.url) else {
-        return;
+        return false;
     };
     let Some(host) = site_key(&url) else {
-        return;
+        return false;
     };
     if let Some(icon) = note.icon {
         if icon_name(&host)
@@ -125,7 +123,7 @@ fn visit(history: &mut History, note: Visit, folder: &Path) {
         {
             let _ = files::write_secret(&folder.join("icons").join(host), &bytes);
         }
-        return;
+        return false;
     }
     let title = note.title.as_deref().unwrap_or_default().trim();
     let title = if title == note.url {
@@ -157,6 +155,7 @@ fn visit(history: &mut History, note: Visit, folder: &Path) {
             history.sites.truncate(HISTORY_LIMIT);
         }
     }
+    true
 }
 fn save(folder: &Path, history: &History) -> io::Result<()> {
     files::write_secret(
@@ -196,11 +195,12 @@ fn fold(folder: &Path) -> io::Result<History> {
     if taken.is_empty() {
         return Ok(history);
     }
+    let mut opened = 0;
     for file in &taken {
         if let Ok(text) = fs::read_to_string(file) {
             for line in text.lines() {
                 if let Ok(note) = serde_json::from_str(line) {
-                    visit(&mut history, note, folder);
+                    opened += u64::from(visit(&mut history, note, folder));
                 }
             }
         }
@@ -208,6 +208,9 @@ fn fold(folder: &Path) -> io::Result<History> {
     save(folder, &history)?;
     for file in taken {
         files::remove_file_synced(&file)?;
+    }
+    if opened > 0 {
+        kuvo_telemetry::pages_opened(opened);
     }
     Ok(history)
 }

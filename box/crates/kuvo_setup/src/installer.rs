@@ -25,9 +25,8 @@ use crate::{
     model::{ComputerKind, Entry, Link, Membership, Peer, SharedKind, safe_token},
 };
 
-pub(crate) use join::open_staged_home_at;
 pub use join::{
-    Joined, cancellation_receipts, check_join_code, join_kept, join_resolved, join_rental, join_ssh, open_staged_home, unfinished, validate_join_code,
+    Joined, cancellation_receipts, check_join_code, join_kept, join_resolved, join_rental, unfinished, validate_join_code,
 };
 
 /// Only the debug conformance bench exercises the private invitation exchange
@@ -52,34 +51,16 @@ pub fn rental_setup_identity(home: &Home) -> Option<([u8; 32], String)> {
     Some((crate::model::Identity::read(&link).ok()?.key, link.setup().ok()?.position.id.clone()))
 }
 
-pub fn enrolled_ssh_identity(home: &Home) -> Result<(String, String), Error> {
-    let files = crate::storage::Files::new(home.root().to_owned());
-    let link: Link = files.read(crate::actor::LINK)?.ok_or(Error::Conflict)?;
-    if link.setup()?.role != crate::model::Role::Member {
-        return Err(Error::Conflict);
-    }
-    let own = crate::model::Identity::read(&link)?.public;
-    if let Err(error) = crate::ssh::finish_seed_for_member(home.root(), &link, &own) {
-        eprintln!("retiring the SSH credential copy: {error}");
-    }
-    Ok((own, machine_id(&files)?))
-}
-
 /// Ensure a newly installed computer has the identifier used by saved SSH connections.
 #[cfg(any(target_os = "linux", windows))]
 pub fn ensure_machine_id(home: &Home) -> Result<(), Error> {
-    machine_id(&crate::storage::Files::new(home.root().to_owned())).map(drop)
-}
-
-fn machine_id(files: &crate::storage::Files) -> Result<String, Error> {
+    let files = crate::storage::Files::new(home.root().to_owned());
     let path = files.path("machine-id");
     match std::fs::read_to_string(&path) {
-        Ok(text) if text.len() == 32 && text.bytes().all(|b| b.is_ascii_hexdigit()) => Ok(text),
+        Ok(text) if text.len() == 32 && text.bytes().all(|b| b.is_ascii_hexdigit()) => Ok(()),
         Ok(_) => Err(Error::Invalid("machine identity")),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let identity = hex::encode(crate::random::<16>()?);
-            files.write_bytes("machine-id", identity.as_bytes())?;
-            Ok(identity)
+            files.write_bytes("machine-id", hex::encode(crate::random::<16>()?).as_bytes())
         }
         Err(source) => Err(Error::File {
             action: "reading",
@@ -279,10 +260,15 @@ pub(super) struct Invitation {
     pub actor: Option<Device>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim: Option<Claim>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "known_approval")]
     pub approved: Option<Approval>,
     #[serde(default, flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// One this Kuvo doesn't know approves nobody, and never makes the setup unreadable.
+fn known_approval<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Approval>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(from)?).ok())
 }
 
 /// Which computer an invitation lets in. Once said it never changes.
@@ -291,9 +277,6 @@ pub(super) struct Invitation {
 pub(super) enum Approval {
     /// The one with this key: allowed in Add a Computer, or a sandbox its owner rented.
     Key(String),
-    /// The one somebody adds over SSH. It makes its key there, and only that SSH connection carries
-    /// the token, so the first key to bring it is that computer's.
-    Ssh,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -329,7 +312,6 @@ impl Invitation {
         }
         match &self.approved {
             Some(Approval::Key(approved)) => approved == key,
-            Some(Approval::Ssh) => true,
             None => false,
         }
     }

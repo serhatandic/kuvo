@@ -6,7 +6,6 @@
 use std::collections::BTreeMap;
 
 use kuvo_protocol::{display_words::listed, routes::types::{
-    GetKuvoComputersAddStatus200TriesItemComputer as Named,
     GetKuvoComputersStatus200ComputersItem as Row,
     GetKuvoComputersStatus200ComputersItemCompatibility as Compatibility,
     GetKuvoComputersStatus200ComputersItemCompatibilityObjectState as Older,
@@ -15,6 +14,7 @@ use kuvo_protocol::{display_words::listed, routes::types::{
     GetKuvoComputersStatus200ComputersItemSandboxState as RentalState,
     GetKuvoComputersStatus200ComputersItemSystemType as System,
     GetKuvoComputersStatus200SetupUpdate as SetupUpdate,
+    GetKuvoComputersStatus200SetupUpdateAwayItem as Named,
     GetKuvoComputersStatus200SetupUpdateState as Update,
     PostKuvoUpdateRetryStatus202 as FleetRow,
     PostKuvoUpdateRetryStatus202ObjectState as Step,

@@ -294,7 +294,7 @@ move and reconnect intents; Connect waits for its published state before answeri
   client contract.
 - Usage: connected-peer digests, grant/away expiry, rate-limit reset and demand deadlines, the Grok Build HTTP
   refresh for a connected client, the price lookup; none with no reachable members.
-- Installer, SSH adding, shared numbering forward, backup relay, release and keeper handover: transaction
+- Installer, shared numbering forward, backup relay, release and keeper handover: transaction
   resend or timeout, only while the transaction exists.
 - Move data-stream keepalives; lock, stop and settlement waits inside their calls; native agent RPC
   acknowledgements, turn deadlines, steer receipts, model-tool retries and active terminal list reads.

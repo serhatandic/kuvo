@@ -66,12 +66,17 @@ pub struct PendingOff {
     pub taken: Option<Taken>,
 }
 
-/// Where the main computer took an "off": the setup's ID and the change of its value.
+/// Where the main computer took an "off": the setup's ID and the change of its value. `at` is the
+/// "off"'s own number there and `epoch` which main computer took it (none from one that doesn't say).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Taken {
     pub setup_id: String,
     pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epoch: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -187,12 +192,14 @@ impl Store {
         files::write_atomic_unflushed(&offset, end.to_string().as_bytes())
     }
 
-    /// The failures waiting, without those over a week old.
+    /// The failures waiting, without those over a week old or, kept by another version, not on
+    /// this one's list.
     pub fn queue(&self, now: u64) -> Vec<Outgoing> {
         let text = files::text_of(&self.path("queue.jsonl")).unwrap_or_default();
         let mut queue: Vec<Outgoing> = text
             .lines()
-            .filter_map(|line| serde_json::from_str(line).ok())
+            .filter_map(|line| serde_json::from_str::<Outgoing>(line).ok())
+            .filter(|event| crate::catalog::check(&event.name, &event.properties).is_ok())
             .collect();
         trim_queue(&mut queue, now);
         queue

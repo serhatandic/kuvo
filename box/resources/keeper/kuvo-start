@@ -389,10 +389,10 @@ box)
   ;;
 wsl-keep)
   # A registered Windows task owns this invocation. If a previous Linux-style
-  # keeper is already running, take over after it exits. Wait for a fresh SSH
-  # enrollment before starting services that write into the new installation.
+  # keeper is already running, take over after it exits. Wait while another computer
+  # changes Kuvo here; a hold over an hour old was left by a change that never finished.
   while [ -f "$R/wsl-task" ] && [ ! -f "$R/off" ]; do
-    if [ ! -L "$HOME/.kuvo-code-adding" ] && ! is "$(cat "$R/box.pid" 2>/dev/null)" kuvo-start; then break; fi
+    if [ -z "$(find "$HOME/.kuvo-code-adding" -prune -type l -mmin -60 2>/dev/null)" ] && ! is "$(cat "$R/box.pid" 2>/dev/null)" kuvo-start; then break; fi
     sleep 2
   done
   [ -f "$R/wsl-task" ] && [ ! -f "$R/off" ] || { echo "Kuvo’s Windows sign-in task is no longer needed." >&2; exit 0; }

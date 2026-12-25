@@ -3289,6 +3289,59 @@ fn chat_references_open_the_same_item_preview_and_page(cx: &mut TestAppContext) 
     assert!(shown(cx, "item-page"));
 }
 
+/// While the Work Queue's computer is starting, which items a chat names isn't known yet: that's
+/// asked again until it is, never kept as "none" (#6888).
+#[gpui::test]
+fn items_named_in_a_chat_get_their_chips_once_the_starting_work_queue_can_say_them(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let text = "Please check #234.";
+    stand_in.work_item_fixture("wqi_234", json!({ "owner": "ses_signup" }), None);
+    stand_in.work_queue_mention_fixture(text, json!([{ "start": 13, "end": 17, "number": 234 }]));
+    stand_in.add_message("ses_signup", json!({
+        "type": "user", "id": "msg-starting", "time": { "created": NOW }, "text": text,
+    }));
+    stand_in.starting(true);
+    // (Its follows run on threads of their own from the moment the window opens.)
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let client = BoxClient::new(stand_in.clone());
+    // (A live window: what it asks again goes by its own clock.)
+    let window = cx.add_window(move |window, cx| Workspace::new(client, true, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(1280.), px(1800.)));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.set_now(NOW, cx);
+        workspace.read_at_once(cx);
+        workspace.open_read_at_once("ses_signup", window, cx);
+    });
+    let wait = |cx: &mut VisualTestContext, seconds: u64| {
+        for _ in 0..seconds {
+            cx.executor().advance_clock(std::time::Duration::from_secs(1));
+            cx.run_until_parked();
+        }
+    };
+    let asked = || stand_in.seen().iter().filter(|seen| seen.path.starts_with("kuvo/work-queue?owner=ses_signup&")).count();
+    wait(cx, 1);
+    let first = asked();
+    assert!(first > 0);
+    assert!(!shown(cx, "item-chip-234"));
+    // It asks again, less and less often.
+    wait(cx, 60);
+    assert!((first + 3..=first + 6).contains(&asked()), "{first}, then {}", asked());
+    assert!(!shown(cx, "item-chip-234"));
+    stand_in.starting(false);
+    wait(cx, 31);
+    assert!(shown(cx, "item-chip-234"));
+    // Known, it isn't asked again.
+    let known = asked();
+    wait(cx, 40);
+    assert_eq!(asked(), known);
+}
+
 #[gpui::test]
 fn a_note_reference_opens_its_bound_item_even_if_its_number_is_reused(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

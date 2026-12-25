@@ -132,6 +132,8 @@ pub enum Sample {
     ComputersUpdating,
     /// The month, with these many of the other computers offline.
     ComputersAway(usize),
+    /// The month of someone who spends far more, with long names.
+    Large,
     Full,
     Little,
     Nothing,
@@ -233,13 +235,35 @@ pub fn answer(method: &str, route: &str, query: impl Fn(&str) -> Option<String>,
         }]);
         return Some((status, value));
     }
+    if sample == Sample::Large {
+        let (status, mut value) = answer(method, route, query, now, Sample::Full)?;
+        let grow = |measures: &mut Value| for key in ["cost", "tokens"] {
+            // (Only what's there: a key left out stays out.)
+            if let Some(amount) = measures.get_mut(key) {
+                *amount = amount.as_u64().map(|whole| json!(whole * 13)).or_else(|| amount.as_f64().map(|part| json!((part * 1_300.).round() / 100.))).unwrap_or(Value::Null);
+            }
+        };
+        let data = &mut value["data"];
+        grow(&mut data["totals"]);
+        if let Some(change) = data.get_mut("change").filter(|change| change.is_object()) { change["cost"] = json!(12.34); }
+        for day in data["trend"].as_array_mut()? { grow(day); }
+        for list in data["lists"].as_array_mut()? {
+            for row in list["rows"].as_array_mut()? {
+                grow(row);
+                row["name"] = json!(format!("{} for the release and deployment line", row["name"].as_str()?));
+                for session in row.get_mut("sessions").and_then(Value::as_array_mut).into_iter().flatten() { grow(session); }
+            }
+        }
+        for standout in data["standouts"].as_array_mut()? { grow(standout); }
+        return Some((status, value));
+    }
     if sample == Sample::Kept {
         let (status, mut value) = answer(method, route, query, now, Sample::Full)?;
         value["data"]["asOf"] = json!(now - 60_000.);
         return Some((status, value));
     }
     let days = query("period").and_then(|days| days.parse::<usize>().ok()).unwrap_or(30);
-    let sessions = match sample { Sample::Full => FULL, Sample::Little => LITTLE, Sample::Nothing | Sample::Failing | Sample::Reading | Sample::Kept | Sample::ComputersUpdating | Sample::ComputersAway(_) => &[] };
+    let sessions = match sample { Sample::Full => FULL, Sample::Little => LITTLE, Sample::Nothing | Sample::Failing | Sample::Reading | Sample::Kept | Sample::Large | Sample::ComputersUpdating | Sample::ComputersAway(_) => &[] };
     // (A week is the month's last seven days; a quarter, this month's work and two more like it.)
     let (scale, first) = match days { 7 => (1., 23), 90 => (2.75, 0), _ => (1., 0) };
     let narrowed = |name: &str| query(name).filter(|value| !value.is_empty());

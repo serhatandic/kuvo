@@ -71,10 +71,9 @@ impl Workspace {
 
     fn offer_for(row: &kuvo_box::boxes::Row) -> Option<HeldUpdate> {
         let update = row.computer.update.as_ref()?;
-        let action = row.computer.update_action().cloned();
-        let does = action.as_ref().and_then(|action| match action.id.as_str() {
+        let action = row.computer.update_action();
+        let does = action.and_then(|action| match action.id.as_str() {
             "update-here" => Some(UpdateDoes::Here),
-            "update" => Some(UpdateDoes::Update(row.key().to_owned())),
             "add" => Some(UpdateDoes::AddMachine),
             _ => None,
         });
@@ -84,7 +83,8 @@ impl Workspace {
             detail: update.detail.clone(),
             updating: update.is_updating(),
             attention: update.state == "failed" || update.long,
-            action,
+            // (An older box's offer this app can't do isn't drawn.)
+            action: action.filter(|_| does.is_some()).cloned(),
             does,
             own: row.computer.here,
         })
@@ -121,9 +121,6 @@ impl Workspace {
     /// Shows a computer in Settings: its Overview, or (none) Add a Computer.
     pub fn show_computer(&mut self, key: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(view) = self.area_view(Area::Settings).cloned() {
-            if let Some(page) = view.read(cx).computers_page().cloned() {
-                page.update(cx, |page, cx| page.tries_changed(cx));
-            }
             let place = match key { None => "add".into(), Some("") => "this".into(), Some(key) => format!("computer:{key}") };
             view.update(cx, |view, cx| view.select(Some(place), cx));
         }
@@ -329,7 +326,7 @@ impl Workspace {
     }
 
     /// Ask the listing Box to run its update action after any required confirmation.
-    /// An SSH setup offer opens Computers at the address supplied by the Box.
+    /// An older box's offer to set one up opens Add a Computer.
     pub fn update_now(&mut self, confirmed: bool, cx: &mut Context<Self>) {
         if self.update_card.sending {
             return;
@@ -350,7 +347,6 @@ impl Workspace {
                 cx.emit(Switch::ShowComputer(None));
                 return cx.notify();
             }
-            UpdateDoes::Update(key) => Box::new(move |lister| lister.update_computer(&key).map(|_| ())),
             UpdateDoes::Here => Box::new(|lister| lister.update_here()),
         };
         let Some(lister) = self.lister.clone() else {

@@ -63,6 +63,9 @@ pub struct Policy {
     pub person_home: Option<PathBuf>,
     pub own_folders: Vec<PathBuf>,
     pub attachments: BTreeSet<PathBuf>,
+    /// A bot's folder of its own skills, which it reads without asking.
+    pub own_skills: Option<PathBuf>,
+    reads_own_skill: bool,
     path_types: std::collections::BTreeMap<PathBuf, bool>,
     /// Auto relies on a sandbox. The caller supplies whether one applies to
     /// the process which asked.
@@ -86,6 +89,8 @@ impl Policy {
             person_home: None,
             own_folders: Vec::new(),
             attachments: BTreeSet::new(),
+            own_skills: None,
+            reads_own_skill: false,
             path_types: Default::default(),
             auto_without_sandbox: false,
         }
@@ -129,6 +134,7 @@ impl Policy {
     /// evaluating a question about paths.
     pub fn observe_paths(&mut self, ask: &PermissionAsk) {
         self.real_directory = self.directory.canonicalize().ok();
+        self.reads_own_skill = reads_own_skill(self, ask);
         self.path_types = outside_paths(self, ask, |_| false)
             .into_iter()
             .filter_map(|path| Some((path.clone(), path.metadata().ok()?.is_dir())))
@@ -193,13 +199,14 @@ pub fn check(
             return Some(Decision::Deny);
         }
         let rules_ask = strictest(rules, "external_directory", &folders) == Some(Effect::Ask);
-        if outside.iter().any(|file| policy_name(file).contains('\\'))
-            || (rules_ask
-                && !previously_allowed(
-                    &policy.allowed,
-                    "external_directory",
-                    folders.iter().copied(),
-                ))
+        if !policy.reads_own_skill
+            && (outside.iter().any(|file| policy_name(file).contains('\\'))
+                || (rules_ask
+                    && !previously_allowed(
+                        &policy.allowed,
+                        "external_directory",
+                        folders.iter().copied(),
+                    )))
         {
             return Some(Decision::Ask);
         }
@@ -217,7 +224,7 @@ pub fn check(
         return Some(Decision::Ask);
     }
     let asks = effect == Some(Effect::Ask) && !(command && each_command_allowed(rules_for_lines, action, &ask.resources));
-    let policy_asks = asks || (command && policy.auto_without_sandbox);
+    let policy_asks = (asks && !policy.reads_own_skill) || (command && policy.auto_without_sandbox);
     (policy_asks
         && !previously_allowed(
             &policy.allowed,
@@ -552,6 +559,26 @@ fn covered(patterns: &[String], action: &str, name: &str) -> bool {
                 only_moves(command) || matches(command)
             })
         }
+}
+
+/// Whether all an agent asks for is to read files of its bot's own skills, by where they really
+/// are. A folder of skills that's a link isn't the bot's, and a path that goes up (`..`) may lead
+/// elsewhere through one.
+fn reads_own_skill(policy: &Policy, ask: &PermissionAsk) -> bool {
+    let own = |folder: &PathBuf| {
+        folder.symlink_metadata().is_ok_and(|meta| kuvo_store::skills::real_directory(&meta))
+    };
+    let Some(skills) = policy.own_skills.as_ref().filter(|folder| own(folder)).and_then(|folder| folder.canonicalize().ok()) else {
+        return false;
+    };
+    ask.action == "read"
+        && !ask.resources.is_empty()
+        && ask.resources.iter().all(|file| {
+            !Path::new(file).components().any(|part| part == Component::ParentDir)
+                && resolved(policy, file)
+                    .and_then(|path| path.canonicalize().ok())
+                    .is_some_and(|path| path.starts_with(&skills) && path.is_file())
+        })
 }
 
 fn outside_paths(

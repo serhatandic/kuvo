@@ -16,6 +16,7 @@ import { boxBinary, isolatedEnv, launch, localRelay, queueReady, readJSON, reque
 import { settingsEngine, startClaudeBridge, stopFixtureHolders } from "./claude.mjs";
 import { generateCurrent } from "./compat/generate.mjs";
 import { standInEngine } from "./engine.mjs";
+import { saveItems } from "./queue-store.mjs";
 
 const rust = boxBinary();
 // Only the live beta scenario needs its actual link and agents bridge. The
@@ -119,6 +120,11 @@ test("a beta home switches to Rust with everything kept and its running turn end
   const copy = path.join(home, "backups", "before-rust");
   assert.deepEqual(readJSON(path.join(copy, "agents", "sessions", turnID, "session.json")).id, turnID);
   assert.deepEqual(fs.readFileSync(path.join(copy, "run", "link.json")), fs.readFileSync(path.join(home, "run", "link.json")));
+
+  // The beta's Work Queue is in files; what moves it into the database runs once, before the Rust
+  // box first starts here, as Kuvo itself doesn't read those files.
+  const workQueue = path.join(home, "run", "work-queue");
+  saveItems(workQueue, "usr_you", readJSON(path.join(workQueue, "queues", "usr_you.json")).items);
 
   // Its first start cut short (power off, a crash) before it read anything: nothing to undo.
   const cut = serve(rust);

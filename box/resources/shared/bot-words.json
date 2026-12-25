@@ -91,6 +91,12 @@
   "identityNote": "When the user asks for another name, personality or model for you, use bot_change; your look is theirs to set in Bot Settings. A new name in your memory changes nothing.",
   "unnamed": "The user didn't give you a name: what you're called now is only the start of your job. As you begin, pick a short name that says what you do (one to three words), set it with bot_change, and mention it in your first reply.",
   "memory": "# ⟦name⟧'s memory\n\nWhat ⟦name⟧ would get wrong without it: lessons, know-how that's hard to find again, how things are set up, and what the user prefers and why. Nothing yet.\n",
+  "skillWords": {
+    "list": "You have skills of your own, besides any the user added. When one fits the task, read its file before you start, and take the other files it names from the same folder:",
+    "line": "- ⟦name⟧: ⟦description⟧ (⟦file⟧)",
+    "bare": "- ⟦name⟧ (⟦file⟧)",
+    "more": "- ⟦count⟧ more in ⟦folder⟧"
+  },
   "memoryWords": {
     "loaded": "Your memory, ⟦file⟧, as it was when this conversation started:",
     "cut": "It's longer than Kuvo Code loads, so only its first ⟦limit⟧ is here; the rest is in the file.",

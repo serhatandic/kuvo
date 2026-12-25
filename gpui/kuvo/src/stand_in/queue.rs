@@ -436,6 +436,7 @@ impl Queue {
                 let filters = Filters { computers: list("computers"), sources: list("sources"), owners: list("owners"), labels: list("labels"), statuses, rows, further };
                 (200, self.view(words.as_deref(), &filters, now))
             }
+            ("POST", ["refs"]) if self.starting => (503, json!({ "message": "The Work Queue is still starting." })),
             ("POST", ["refs"]) => (200, json!({ "mentions": self.mention_replies.get(body["text"].as_str().unwrap_or_default()).cloned().unwrap_or_else(|| json!([])) })),
             ("GET", ["labels"]) => (200, json!({ "labels": self.labels })),
             ("POST", ["labels"]) => self.change_labels(body),

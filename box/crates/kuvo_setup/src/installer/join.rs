@@ -31,7 +31,7 @@ use crate::{
 };
 mod checks;
 pub(crate) mod desktop;
-pub use checks::*;
+pub(super) use checks::*;
 
 const KIND: ComputerKind = ComputerKind::Machine;
 const NO_CODE: &str = "Enter the installer code shown on your device.";
@@ -117,7 +117,7 @@ pub fn cancellation_receipts(home: &Home) -> Result<Vec<String>, Error> {
         && let Some(receipt) = claim.cancellation()
         && (claim.cancel_pending
             || claim.until <= lease::wall()
-            || has_work(&files, &link, false).unwrap_or(true))
+            || has_work(&files, &link).unwrap_or(true))
     {
         if !claim.cancel_pending {
             claim.cancel_pending = true;
@@ -204,16 +204,12 @@ struct CredentialCopy {
 }
 
 pub async fn join_resolved(home: &Home, name: String, code: &super::ResolvedCode) -> Result<Joined, Error> {
-    join_and_reinstall(home, name, &code.invite, false, code.key.map(JoiningKey::Approved)).await
+    join_and_reinstall(home, name, &code.invite, code.key.map(JoiningKey::Approved)).await
 }
 
 enum JoiningKey {
     Rental([u8; 32]),
     Approved([u8; 32]),
-}
-
-pub async fn join_ssh(home: &Home, name: String, input: &str) -> Result<Joined, Error> {
-    join_and_reinstall(home, name, input, true, None).await
 }
 
 /// Whether an enrollment here isn't finished, `adopted`: though this computer is a member already (what
@@ -257,17 +253,16 @@ pub async fn join_kept(home: &Home, name: String, input: &super::ResolvedCode) -
 pub async fn join_rental(home: &Home, name: String, input: &str, expected_setup: &str, key: [u8; 32]) -> Result<Joined, Error> {
     let (code, _) = read_join_code(input)?;
     if code.setup != expected_setup { return Err(Error::Invalid("rental setup")); }
-    join_and_reinstall(home, name, input, false, Some(JoiningKey::Rental(key))).await
+    join_and_reinstall(home, name, input, Some(JoiningKey::Rental(key))).await
 }
 
 async fn join_and_reinstall(
     home: &Home,
     name: String,
     input: &str,
-    staged: bool,
     joining_key: Option<JoiningKey>,
 ) -> Result<Joined, Error> {
-    let (joined, prior) = join_at(home, name, input, staged, joining_key).await?;
+    let (joined, prior) = join_at(home, name, input, joining_key).await?;
     if let Some(receipt) = prior.receipt()
         && let Err(error) = wipe::finish_reinstall(home.root(), receipt)
     {
@@ -319,7 +314,6 @@ async fn join_at(
     home: &Home,
     name: String,
     input: &str,
-    staged: bool,
     joining_key: Option<JoiningKey>,
 ) -> Result<(Joined, wipe::InstallerWipe), Error> {
     let (code, primary) = read_join_code(input)?;
@@ -331,18 +325,8 @@ async fn join_at(
     if let Some(message) = prior.pending_message() {
         return Err(refused(message));
     }
-    let ssh_account = if staged {
-        crate::ssh::LocalReservation::inherited(home.root())?
-    } else {
-        None
-    };
-    // Opening for enrollment never starts a move. A fresh applicant can
-    // initialize its layout here, after the code is validated.
-    if staged {
-        open_staged_home_at(home, ssh_account.as_ref())?;
-    } else {
-        layout::open(home)?;
-    }
+    // Opening for enrollment never starts a move.
+    layout::open(home)?;
     let files = Files::new(home.root().to_owned());
     // The applicant's installer is the only Rust writer while it replaces the local identity.
     let owner = files.path("run/.client-owner");
@@ -404,7 +388,6 @@ async fn join_at(
             &code,
             &id,
             claim.as_ref(),
-            ssh_account.as_ref(),
         ) {
             if pending_claim.is_none() {
                 return Err(problem);
@@ -417,7 +400,7 @@ async fn join_at(
         {
             if !link.extra.contains_key("joinWork")
                 && (link.extra.contains_key("releasedSetup")
-                    || has_work(&files, &link, false).unwrap_or(true))
+                    || has_work(&files, &link).unwrap_or(true))
             {
                 if let Some(work) = super::carried::Work::read(&files, &link)? {
                     link.extra.insert("joinWork".into(), json!(work));
@@ -501,7 +484,6 @@ async fn join_at(
                     &code,
                     &id,
                     claim.as_ref(),
-                    ssh_account.as_ref(),
                 )?;
                 if !claim.as_ref().is_some_and(|claim| claim.invite == id) {
                     claim = Some(new_claim(&code, &id, &identity, recovery_capable)?);
@@ -517,7 +499,7 @@ async fn join_at(
         .await;
         if let Some(held) = claim.as_mut()
             && let Err(problem) =
-                check_join(&files, &link, &code, &id, Some(held), ssh_account.as_ref())
+                check_join(&files, &link, &code, &id, Some(held))
         {
             return cancel_join(
                 &mut saved_link,
@@ -893,7 +875,7 @@ fn keeps_identity(link: &Link) -> bool {
 pub(super) fn kept_key(home: &Home) -> Option<[u8; 32]> {
     let files = Files::new(home.root().to_owned());
     let link: Link = files.read(LINK).ok()??;
-    let works = || link.extra.contains_key("joinWork") || has_work(&files, &link, false).unwrap_or(true);
+    let works = || link.extra.contains_key("joinWork") || has_work(&files, &link).unwrap_or(true);
     if !keeps_identity(&link) || !works() {
         return None;
     }

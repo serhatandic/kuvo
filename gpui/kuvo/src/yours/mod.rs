@@ -11,9 +11,14 @@
 //! (And some that are no page's: whether the first Quit's note was seen, `quit_note`; and where
 //! the window was, `place`, so it opens there again: [`Place`].)
 //!
+//! Only what was chosen is written, each field as it's picked: one left out goes by the app's
+//! default, so a better default reaches everyone who never chose. A choice that equals the default
+//! is written too, and stays theirs.
+//!
 //! Nothing here is a computer's: those are kept by each computer's Kuvo. A key left out is its
 //! default; a page that can't be read is its defaults (the rest is read as it is); a file that
-//! can't be read at all is all defaults, and the app opens as usual. What this app doesn't know (a
+//! can't be read at all is all defaults, and the app opens as usual: it's kept beside
+//! (`settings.unreadable.json`) before a new one takes its place. What this app doesn't know (a
 //! newer app's keys) is kept as it was when it writes.
 //!
 //! How to add a page: `docs/your-settings-pages.md`.
@@ -38,6 +43,9 @@ pub const FILE: &str = "settings.json";
 const RETIRED_ACTIVITY: &str = "activity";
 /// Choices Notifications no longer has.
 const RETIRED_NOTIFICATIONS: [&str; 3] = ["skillUpdates", "inFront", "dock"];
+
+/// Says that the file holds only what was chosen.
+const CHOSEN_ONLY: &str = "chosenOnly";
 
 /// The file's key for whether the first Quit's note was seen.
 const QUIT_NOTE_SEEN: &str = "quitNoteSeen";
@@ -104,7 +112,7 @@ impl TextSize {
 #[serde(default)]
 pub struct Appearance {
     /// None (as nothing was picked yet): as the system is.
-    #[serde(deserialize_with = "or_default")]
+    #[serde(deserialize_with = "or_default", skip_serializing_if = "Option::is_none")]
     pub theme: Option<Theme>,
     /// The theme shown when the app is light, and when it's dark, by its id (none: Kuvo Light, Kuvo
     /// Dark). Kept as written, so a newer app's theme stays picked; this app shows its default.
@@ -117,7 +125,7 @@ pub struct Appearance {
 }
 
 /// A field read on its own: one this app can't read (a newer app's choice) is its default, and
-/// the page's other fields are still read. (A change on the page then writes that default.)
+/// the page's other fields are still read. (It stays in the file as it is until it's changed here.)
 fn or_default<'de, D: serde::Deserializer<'de>, T: DeserializeOwned + Default>(deserializer: D) -> Result<T, D::Error> {
     Ok(serde_json::from_value(Value::deserialize(deserializer)?).unwrap_or_default())
 }
@@ -140,9 +148,10 @@ impl Appearance {
 pub struct General {
     /// The app code and text open in from Files, by its bundle identifier (none: the Mac's
     /// default text editor).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub editor: Option<String>,
     /// The key that sends what's written; the other adds a line.
-    #[serde(rename = "sendWith", deserialize_with = "or_default", skip_serializing_if = "SendWith::is_return")]
+    #[serde(rename = "sendWith", deserialize_with = "or_default")]
     pub send_with: SendWith,
 }
 
@@ -159,10 +168,6 @@ pub enum SendWith {
 
 impl SendWith {
     pub const ALL: [SendWith; 2] = [SendWith::Return, SendWith::CommandReturn];
-
-    fn is_return(&self) -> bool {
-        *self == SendWith::Return
-    }
 
     pub fn title(self) -> &'static str {
         match self {
@@ -238,16 +243,6 @@ impl Notifications {
     }
 }
 
-/// The app's anonymous usage preference. No telemetry is sent yet.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct Privacy {
-    pub share_anonymous_usage: bool,
-}
-impl Default for Privacy {
-    fn default() -> Self { Self { share_anonymous_usage: true } }
-}
-
 /// The kinds of the side panel's tabs that open by themselves: they need nothing made.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -274,7 +269,7 @@ pub enum FileSourceKind {
 #[serde(default)]
 pub struct Panel {
     /// Previewable file kinds whose raw source is preferred, shared across file tabs.
-    #[serde(rename = "sourceKinds", deserialize_with = "or_default")]
+    #[serde(rename = "sourceKinds", deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
     pub source_kinds: Vec<FileSourceKind>,
 }
 
@@ -360,7 +355,6 @@ pub struct Yours {
     /// Preferred left sidebar width in logical pixels, shared across computers on this device.
     pub sidebar_width: Option<f32>,
     pub notifications: Notifications,
-    pub privacy: Privacy,
     /// The first Quit's note was seen on this device (`quit_note`).
     pub quit_note_seen: bool,
     /// The card offering computers from Kuvo at the sidebar's foot was closed (×).
@@ -384,7 +378,6 @@ pub enum Change {
     FileSource(FileSourceKind, bool),
     SidebarWidth(f32),
     Sound(bool),
-    ShareAnonymousUsage(bool),
     SendWith(SendWith),
     Notify(kuvo_box::notices::NoticeKind, bool),
     QuitNoteSeen,
@@ -407,6 +400,34 @@ pub enum Moved {
 }
 
 impl Change {
+    /// The fields it sets, by their page and name in the file (none: written on their own).
+    fn fields(&self, yours: &Yours) -> Vec<(&'static str, &'static str)> {
+        use kuvo_box::notices::NoticeKind;
+        match self {
+            Change::Theme(_) => vec![("appearance", "theme")],
+            Change::ThemeFor(appearance, _) => {
+                let mut fields = vec![("appearance", match appearance {
+                    kuvo_ui::Appearance::Light => "lightTheme",
+                    kuvo_ui::Appearance::Dark => "darkTheme",
+                })];
+                if !yours.appearance.follows_system() {
+                    fields.push(("appearance", "theme"));
+                }
+                fields
+            }
+            Change::TextSize(_) => vec![("appearance", "textSize")],
+            Change::Editor(_) => vec![("general", "editor")],
+            Change::SendWith(_) => vec![("general", "sendWith")],
+            Change::FileSource(..) => vec![("panel", "sourceKinds")],
+            Change::Sound(_) => vec![("notifications", "sound")],
+            Change::Notify(NoticeKind::Finished, _) => vec![("notifications", "finished")],
+            Change::Notify(NoticeKind::NeedsYou, _) => vec![("notifications", "needsYou")],
+            Change::Notify(NoticeKind::Bots, _) => vec![("notifications", "bots")],
+            Change::Notify(NoticeKind::Usage | NoticeKind::SkillUpdates, _) | Change::SidebarWidth(_) | Change::QuitNoteSeen
+            | Change::OfferClosed | Change::WentBackSeen(_) | Change::Welcomed => vec![],
+        }
+    }
+
     fn apply(self, yours: &mut Yours) {
         match self {
             Change::Theme(theme) => yours.appearance.theme = Some(theme),
@@ -429,7 +450,6 @@ impl Change {
             }
             Change::SidebarWidth(width) => yours.sidebar_width = Some(width),
             Change::Sound(on) => yours.notifications.sound = on,
-            Change::ShareAnonymousUsage(on) => yours.privacy.share_anonymous_usage = on,
             Change::SendWith(key) => yours.general.send_with = key,
             Change::Notify(kind, on) => {
                 use kuvo_box::notices::NoticeKind;
@@ -455,6 +475,57 @@ fn page<T: DeserializeOwned + Default>(file: &Value, key: &str) -> T {
     file.get(key).cloned().and_then(|page| serde_json::from_value(page).ok()).unwrap_or_default()
 }
 
+/// The file at `path`: None where there's none (or an empty one), an error where it can't be read.
+fn read_file(path: &Path) -> Result<Option<Map<String, Value>>, String> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    if bytes.trim_ascii().is_empty() {
+        return Ok(None);
+    }
+    let mut file: Map<String, Value> = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    forget_defaults(&mut file);
+    Ok(Some(file))
+}
+
+/// COMPAT(2027-03-11): apps before this wrote each default as if it had been chosen, with a usage
+/// value nothing read (which tells that one of them wrote the file last, also after this app has).
+/// In such a file, what they wrote unasked counts as not chosen. The values are theirs, not today's
+/// defaults: they stay as they are here when a default changes.
+fn forget_defaults(file: &mut Map<String, Value>) {
+    let older = file.get("privacy").and_then(|page| page.get("shareAnonymousUsage")).is_some();
+    if !older && file.contains_key(CHOSEN_ONLY) {
+        return;
+    }
+    let mut forget = |page: &str, field: &str, unasked: Option<Value>| {
+        let Some(Value::Object(kept)) = file.get_mut(page) else { return };
+        if kept.get(field).is_some_and(|value| unasked.as_ref().is_none_or(|unasked| value == unasked)) {
+            kept.remove(field);
+        }
+        if kept.is_empty() {
+            file.remove(page);
+        }
+    };
+    forget("privacy", "shareAnonymousUsage", None);
+    forget("notifications", "sessions", Some(Value::Bool(true)));
+    forget("notifications", "sound", Some(Value::Bool(true)));
+    forget("appearance", "textSize", Some("default".into()));
+    forget("appearance", "theme", Some(Value::Null));
+    forget("general", "editor", Some(Value::Null));
+    forget("panel", "sourceKinds", Some(Value::Array(vec![])));
+}
+
+/// Keeps the file at `path` beside itself, under a name nothing has yet.
+fn set_aside(path: &Path) -> Result<(), String> {
+    let aside = (1..)
+        .map(|n| path.with_extension(if n == 1 { "unreadable.json".to_owned() } else { format!("unreadable-{n}.json") }))
+        .find(|aside| std::fs::symlink_metadata(aside).is_err())
+        .expect("a free name");
+    std::fs::rename(path, aside).map_err(|error| error.to_string())
+}
+
 /// Your settings as this app keeps them: where (none: only while it runs, as in tests and the
 /// stand-in), what they are now, and the file as it was read, so what this app doesn't know stays.
 pub struct Store {
@@ -463,6 +534,10 @@ pub struct Store {
     /// Where the window was: changed quietly, through a shared borrow ([`keep`]).
     place: std::cell::RefCell<Place>,
     file: std::cell::RefCell<Map<String, Value>>,
+    /// The fields picked while it runs, by page and name: what's written of the pages.
+    picked: std::cell::RefCell<std::collections::BTreeSet<(&'static str, &'static str)>>,
+    /// There's a file that couldn't be read: it's never written over.
+    unread: std::cell::Cell<bool>,
     /// Why the last change couldn't be written, where it couldn't.
     problem: std::cell::RefCell<Option<String>>,
 }
@@ -472,16 +547,14 @@ impl Global for Store {}
 impl Store {
     /// Reads the file at `path`: what it can't read is the defaults, never an error.
     pub fn read(path: Option<PathBuf>) -> Store {
-        let file = path.as_deref().and_then(|path| std::fs::read(path).ok()).and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).and_then(|value| match value {
-            Value::Object(map) => Some(map),
-            _ => None,
-        });
-        let file = file.unwrap_or_default();
+        let read = path.as_deref().map_or(Ok(None), read_file);
+        let unread = read.is_err();
+        let file = read.ok().flatten().unwrap_or_default();
         let value = Value::Object(file.clone());
         let quit_note_seen = value.get(QUIT_NOTE_SEEN).and_then(Value::as_bool).unwrap_or(false);
-        let now = Yours { welcomed: value.get("welcomed").and_then(Value::as_bool).unwrap_or(false), appearance: page(&value, "appearance"), general: page(&value, "general"), panel: page(&value, "panel"), sidebar_width: page(&value, "sidebarWidth"), notifications: page(&value, "notifications"), privacy: page(&value, "privacy"), quit_note_seen, offer_closed: value.get(OFFER_CLOSED).and_then(Value::as_bool).unwrap_or(false), went_back_seen: value.get(WENT_BACK_SEEN).and_then(Value::as_str).map(str::to_owned) };
+        let now = Yours { welcomed: value.get("welcomed").and_then(Value::as_bool).unwrap_or(false), appearance: page(&value, "appearance"), general: page(&value, "general"), panel: page(&value, "panel"), sidebar_width: page(&value, "sidebarWidth"), notifications: page(&value, "notifications"), quit_note_seen, offer_closed: value.get(OFFER_CLOSED).and_then(Value::as_bool).unwrap_or(false), went_back_seen: value.get(WENT_BACK_SEEN).and_then(Value::as_str).map(str::to_owned) };
         let place: Place = page(&value, "place");
-        Store { path, now, place: place.into(), file: file.into(), problem: None.into() }
+        Store { path, now, place: place.into(), file: file.into(), picked: Default::default(), unread: unread.into(), problem: None.into() }
     }
 
     pub fn now(&self) -> &Yours {
@@ -522,7 +595,8 @@ impl Store {
     /// Makes `change`, and writes the file (whole, through a file beside it, so a stop halfway
     /// leaves the one before).
     pub fn change(&mut self, change: Change) {
-        change.apply(&mut self.now);
+        change.clone().apply(&mut self.now);
+        self.picked.borrow_mut().extend(change.fields(&self.now));
         self.retry_save();
     }
 
@@ -532,17 +606,33 @@ impl Store {
 
     fn write(&self) -> Result<(), String> {
         let mut file = self.file.borrow_mut();
-        let pages = [("panel", serde_json::to_value(&self.now.panel)), ("privacy", serde_json::to_value(&self.now.privacy)), ("appearance", serde_json::to_value(&self.now.appearance)), ("general", serde_json::to_value(&self.now.general)), ("notifications", serde_json::to_value(&self.now.notifications))];
+        if self.unread.get() && let Some(path) = &self.path {
+            // (Held for a moment as the app opened, or put right since: read after all, and what
+            // was picked meanwhile goes into it.)
+            match read_file(path) {
+                Ok(read) => *file = read.unwrap_or_default(),
+                Err(_) => set_aside(path)?,
+            }
+            self.unread.set(false);
+        }
+        let picked = self.picked.borrow();
+        let pages = [("panel", serde_json::to_value(&self.now.panel)), ("appearance", serde_json::to_value(&self.now.appearance)), ("general", serde_json::to_value(&self.now.general)), ("notifications", serde_json::to_value(&self.now.notifications))];
         for (key, page) in pages {
-            let Ok(Value::Object(page)) = page else { continue };
+            let Ok(Value::Object(mut page)) = page else { continue };
+            let fields: Vec<&str> = picked.iter().filter(|(of, _)| *of == key).map(|(_, field)| *field).collect();
+            if fields.is_empty() {
+                continue;
+            }
             let kept = file.entry(key).or_insert_with(|| Value::Object(Map::new()));
             if !kept.is_object() {
                 *kept = Value::Object(Map::new());
             }
             if let Value::Object(kept) = kept {
-                for (field, value) in page {
-                    // (A default left out reads as itself again: none is written as null.)
-                    kept.insert(field, value);
+                for field in fields {
+                    match page.remove(field) {
+                        Some(value) => kept.insert(field.to_owned(), value),
+                        None => kept.remove(field),
+                    };
                 }
             }
         }
@@ -552,6 +642,7 @@ impl Store {
         if let Some(Value::Object(notifications)) = file.get_mut("notifications") {
             notifications.retain(|key, _| !RETIRED_NOTIFICATIONS.contains(&key.as_str()));
         }
+        file.insert(CHOSEN_ONLY.into(), Value::Bool(true));
         file.insert("place".into(), serde_json::to_value(&*self.place.borrow()).unwrap());
         if let Some(width) = self.now.sidebar_width {
             file.insert("sidebarWidth".into(), Value::from(width));
@@ -793,6 +884,106 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_cant_be_read_is_kept_beside_the_new_one_each_time() {
+        let folder = folder();
+        let path = folder.path().join(FILE);
+        for (bad, aside) in [("{\"general\": {\"editor\"", "settings.unreadable.json"), ("[1, 2]", "settings.unreadable-2.json")] {
+            std::fs::write(&path, bad).unwrap();
+            // (As the window moves, without a setting changed.)
+            let store = Store::read(Some(path.clone()));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), bad, "only read, it stays where it is");
+            store.keep(Moved::Computer(Some("key_mini".into())));
+            store.keep(Moved::Computer(None));
+            assert_eq!(store.problem(), None);
+            assert_eq!(std::fs::read_to_string(folder.path().join(aside)).unwrap(), bad);
+            assert!(read_file(&path).unwrap().is_some());
+        }
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn a_file_put_right_while_the_app_runs_keeps_its_choices() {
+        let folder = folder();
+        let path = folder.path().join(FILE);
+        std::fs::write(&path, "{not json").unwrap();
+        let mut store = Store::read(Some(path.clone()));
+        std::fs::write(&path, r#"{"general": {"editor": "dev.zed.Zed"}, "notifications": {"sound": true}}"#).unwrap();
+        store.change(Change::Sound(false));
+        let again = Store::read(Some(path));
+        assert_eq!(again.now().general.editor.as_deref(), Some("dev.zed.Zed"));
+        assert!(!again.now().notifications.sound);
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1, "nothing set aside");
+    }
+
+    #[test]
+    fn only_what_was_picked_is_written_also_where_it_equals_the_default() {
+        let folder = folder();
+        let path = folder.path().join(FILE);
+        let written = || serde_json::from_str::<Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut store = Store::read(Some(path.clone()));
+        store.keep(Moved::Computer(Some("key_mini".into())));
+        store.change(Change::QuitNoteSeen);
+        for page in ["appearance", "general", "notifications", "panel", "privacy"] {
+            assert!(written().get(page).is_none(), "{page} was never chosen");
+        }
+        store.change(Change::TextSize(TextSize::Default));
+        store.change(Change::SendWith(SendWith::Return));
+        store.change(Change::Sound(false));
+        store.change(Change::Sound(true));
+        // Kept as choices by the next run too, which writes the file again.
+        let store = Store::read(Some(path.clone()));
+        store.keep(Moved::Computer(None));
+        assert_eq!(written()["appearance"], serde_json::json!({"textSize": "default"}));
+        assert_eq!(written()["general"], serde_json::json!({"sendWith": "return"}));
+        assert_eq!(written()["notifications"], serde_json::json!({"sound": true}));
+    }
+
+    #[test]
+    fn what_an_older_app_wrote_unasked_counts_as_not_chosen_and_choices_stay() {
+        let folder = folder();
+        let path = folder.path().join(FILE);
+        // As the app before this wrote it whole, after one choice.
+        let older = r#"{"appearance": {"textSize": "default", "theme": null}, "general": {"editor": "dev.zed.Zed"},
+            "notifications": {"sessions": true, "sound": true, "finished": "background"}, "panel": {"sourceKinds": []},
+            "privacy": {"shareAnonymousUsage": true}, "place": {"computer": "key_mini"}, "welcomed": true}"#;
+        // Also one it wrote after this app had.
+        let after = older.replacen('{', r#"{"chosenOnly": true, "#, 1);
+        for file in [older, &after] {
+            std::fs::write(&path, file).unwrap();
+            let store = Store::read(Some(path.clone()));
+            assert!(store.now().welcomed && store.now().notifications.sound);
+            assert_eq!(store.place().computer.as_deref(), Some("key_mini"));
+            store.keep(Moved::Computer(None));
+            let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            assert_eq!(file["general"], serde_json::json!({"editor": "dev.zed.Zed"}));
+            assert_eq!(file["notifications"], serde_json::json!({"finished": "background"}));
+            for page in ["appearance", "panel", "privacy"] {
+                assert!(file.get(page).is_none(), "{page}: {file}");
+            }
+        }
+        // What differed from the defaults was chosen.
+        std::fs::write(&path, r#"{"appearance": {"textSize": "large", "theme": "system"}, "notifications": {"sessions": false, "sound": false}, "privacy": {"shareAnonymousUsage": false}}"#).unwrap();
+        let store = Store::read(Some(path.clone()));
+        store.keep(Moved::Computer(Some("key_mini".into())));
+        let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(file["appearance"], serde_json::json!({"textSize": "large", "theme": "system"}));
+        assert_eq!(file["notifications"], serde_json::json!({"sessions": false, "sound": false}));
+    }
+
+    #[test]
+    fn a_newer_apps_choice_this_one_cant_read_stays_until_its_changed_here() {
+        let folder = folder();
+        let path = folder.path().join(FILE);
+        std::fs::write(&path, r#"{"chosenOnly": true, "appearance": {"textSize": "huge"}}"#).unwrap();
+        let mut store = Store::read(Some(path.clone()));
+        store.change(Change::Theme(Theme::Dark));
+        let written = || serde_json::from_str::<Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(written()["appearance"], serde_json::json!({"textSize": "huge", "theme": "dark"}));
+        store.change(Change::TextSize(TextSize::Large));
+        assert_eq!(written()["appearance"]["textSize"], "large");
+    }
+
+    #[test]
     fn a_page_that_cant_be_read_is_its_defaults_and_the_others_stay() {
         let folder = folder();
         let path = folder.path().join(FILE);
@@ -871,7 +1062,7 @@ mod tests {
         store.change(Change::Notify(NoticeKind::Finished, true));
         assert_eq!(kinds(&Store::read(Some(path.clone()))), [true, false, true, false]);
         let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(file["notifications"], serde_json::json!({"sessions": true, "finished": "background", "needsYou": "inKuvo", "bots": "background", "sound": true}));
+        assert_eq!(file["notifications"], serde_json::json!({"finished": "background", "needsYou": "inKuvo", "bots": "always"}));
         // The one switch from before the kinds: off for each kind not set since.
         std::fs::write(&path, r#"{"notifications": {"sessions": false, "bots": "background"}}"#).unwrap();
         assert_eq!(kinds(&Store::read(Some(path))), [false, false, true, false]);

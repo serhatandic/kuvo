@@ -139,31 +139,6 @@ fn another_computers_window_doesnt_call_it_this_mac_or_this_pc(cx: &mut TestAppC
     assert_eq!(said(&page, cx, "computer-head-line").map(|(line, _)| line).as_deref(), Some("Ubuntu 24.04"));
 }
 
-/// A computer being set up asks about its key on its own page, then says each step until it's done.
-/// Only the answer is sent: every word drawn is the box's.
-#[gpui::test]
-fn a_computer_being_set_up_asks_about_its_key_then_says_each_step(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (_workspace, page, cx) = open(cx, stand_in.clone());
-    click(cx, "settings-computer-key_devbox");
-    stand_in.adding_at("devbox", "asking");
-    page.update(cx, |page, cx| page.read_adding(cx));
-    cx.run_until_parked();
-    assert!(shown(cx, "add-question"));
-    let tried = page.read_with(cx, |page, _| page.tries_drawn()).pop().expect("the try");
-    let question = tried.question.expect("its question");
-    assert_eq!((tried.title.as_str(), question.title.as_str()), ("Adding devbox…", "Is this devbox?"));
-    assert_eq!(question.facts[1].value, "SHA256:Vq0bYJx3mD2Wc7PpN1tKfUo9sLhGe5RaZi8XwCnEyTM");
-    assert!(shown(cx, "add-answer-cancel") && shown(cx, "add-answer-trust"));
-    click(cx, "add-answer-trust");
-    assert_eq!(sent(&stand_in, "POST", &format!("kuvo/computers/add/{}/answer", tried.id)), Some(serde_json::json!({ "answer": "trust", "at": question.at })));
-    let tried = page.read_with(cx, |page, _| page.tries_drawn()).pop().expect("the try");
-    assert_eq!(tried.steps.iter().map(|step| step.state.as_str()).collect::<Vec<_>>(), ["done", "done", "now", "waiting", "waiting", "waiting"]);
-    assert!(!shown(cx, "add-question") && shown(cx, "add-step-engine") && shown(cx, "add-try-cancel"));
-    click(cx, "add-try-cancel");
-    assert!(page.read_with(cx, |page, _| page.tries_drawn()).is_empty());
-}
-
 /// Why a computer is behind is said on its page in the box's words (`behindReasons`), over what its
 /// own update would say.
 #[gpui::test]
@@ -692,25 +667,6 @@ fn remove_waits_for_the_old_app_and_says_so(cx: &mut TestAppContext) {
     assert!(!shown(cx, "computers-sheet") && stand_in.seen_at("POST", "kuvo/computers/key_devbox/unlink").is_empty(), "nothing asked, nothing sent");
 }
 
-/// An older computer whose Kuvo this box brings up to date: its page says how that stands in the
-/// box's words, and Update Now asks first while sessions are at work there.
-#[gpui::test]
-fn an_older_computer_being_brought_up_to_date_says_how_and_updates_now_on_your_word(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.bring_up_to_date("key_old", "waiting", true, 3);
-    let (_workspace, page, cx) = open(cx, stand_in.clone());
-    click(cx, "settings-computer-key_old");
-    assert_eq!(said(&page, cx, "notice-update"), Some(("Kuvo on old-mini hasn’t been free for a day".to_owned(), "It updates once nothing’s at work there, or now with Update Now.".to_owned())));
-    assert!(!shown(cx, "notice-older"), "one card, the box's");
-    click(cx, "notice-update-action");
-    assert_eq!(page.read_with(cx, |page, _| page.confirm_words()).map(|(title, _, _)| title).as_deref(), Some("Update Kuvo on old-mini now?"));
-    assert!(stand_in.seen_at("POST", "kuvo/computers/key_old/update").is_empty());
-    click(cx, "computers-confirm-go");
-    assert_eq!(stand_in.seen_at("POST", "kuvo/computers/key_old/update").len(), 1);
-    assert_eq!(said(&page, cx, "notice-update").map(|(title, _)| title).as_deref(), Some("Updating Kuvo on old-mini…"));
-    assert!(!shown(cx, "notice-update-action"), "nothing to press while it runs: how it goes is in the same card");
-}
-
 /// This computer's Kuvo waiting for the release its app carries (`computers.update.here`): its
 /// page says so in its box's words, and Update Now takes it now, asked first while sessions are
 /// at work.
@@ -932,69 +888,6 @@ fn a_computers_settings_open_from_its_page_and_are_read_from_its_own_box(cx: &mu
     cx.dispatch_action(kuvo::area::ShowSessions);
     click(cx, "column-settings");
     assert!(shown(cx, "row-folder-staging"), "devbox's Projects, as it was left");
-}
-
-/// A failed try names the computer it's about (`retryKey`), at an address other than the one the
-/// row is listed at: it's said on that computer's page, not as a leftover; Try Again asks that
-/// computer again, by its key, and the page follows the new try at its listed address.
-#[gpui::test]
-fn try_again_on_a_failed_try_asks_the_computer_its_retry_key_names(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.lists_at("key_studio", "studio");
-    stand_in.sets_up_again("key_studio");
-    stand_in.failed_try("setup", "studio-old", Some("key_studio"));
-    let (_workspace, page, cx) = open(cx, stand_in.clone());
-    assert!(page.read_with(cx, |page, _| page.tries_drawn()).is_empty(), "not a leftover of a computer gone");
-    click(cx, "settings-computer-key_studio");
-    let failed = page.read_with(cx, |page, _| page.tries_drawn()).pop().expect("the failed try");
-    assert_eq!((failed.kind.as_str(), failed.state.as_str()), ("setup", "failed"));
-    click(cx, "add-try-again");
-    assert_eq!(stand_in.seen_at("POST", "kuvo/computers/key_studio/setup").len(), 1);
-    let now = page.read_with(cx, |page, _| page.tries_drawn()).pop().expect("the new try");
-    assert_eq!((now.state.as_str(), now.title.as_str(), now.destination.as_str()), ("working", "Setting it up again…", "studio"));
-}
-
-/// The computer a try's `retryKey` names is the one it's about, even where another is listed at
-/// its destination.
-#[gpui::test]
-fn a_failed_try_is_about_the_computer_its_key_names_not_its_address(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.failed_try("setup", "devbox", Some("key_studio"));
-    let (_workspace, page, cx) = open(cx, stand_in.clone());
-    click(cx, "settings-computer-key_devbox");
-    assert!(page.read_with(cx, |page, _| page.tries_drawn()).is_empty());
-    click(cx, "settings-computer-key_studio");
-    assert_eq!(page.read_with(cx, |page, _| page.tries_drawn()).pop().map(|tried| tried.destination).as_deref(), Some("devbox"));
-}
-
-/// An older box names no key on a failed try: it's matched to the computer at its destination,
-/// and Try Again asks that computer again.
-#[gpui::test]
-fn a_failed_try_from_an_older_box_is_matched_by_its_destination(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.sets_up_again("key_devbox");
-    stand_in.failed_try("setup", "devbox", None);
-    let (_workspace, page, cx) = open(cx, stand_in.clone());
-    assert!(page.read_with(cx, |page, _| page.tries_drawn()).is_empty());
-    click(cx, "settings-computer-key_devbox");
-    let failed = page.read_with(cx, |page, _| page.tries_drawn()).pop().expect("the failed try");
-    assert_eq!(failed.state, "failed");
-    click(cx, "add-try-again");
-    assert_eq!(stand_in.seen_at("POST", "kuvo/computers/key_devbox/setup").len(), 1);
-    let now = page.read_with(cx, |page, _| page.tries_drawn()).pop().expect("the new try");
-    assert_eq!((now.state.as_str(), now.destination.as_str()), ("working", "devbox"));
-}
-
-/// Try Again the box refuses says why on the computer's page, in the box's words.
-#[gpui::test]
-fn a_refused_try_again_says_why_on_the_computers_page(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.failed_try("uninstall", "studio", Some("key_studio"));
-    let (_workspace, page, cx) = open(cx, stand_in.clone());
-    click(cx, "settings-computer-key_studio");
-    click(cx, "add-try-again");
-    assert_eq!(stand_in.seen_at("POST", "kuvo/computers/key_studio/uninstall").len(), 1);
-    assert_eq!(said(&page, cx, "manage-problem").map(|(_, words)| words).as_deref(), Some("That isn’t a computer this one set up over SSH."));
 }
 
 /// Backups to another computer are retired: a computer's page has no backup row, even where

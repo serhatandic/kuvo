@@ -50,7 +50,7 @@ test("two enrolled computers find each other through the relay", { timeout: 3000
   }));
 });
 
-test("Computers remembers SSH destinations and WSL distro and can retry a failed attempt", { timeout: 30000 }, async t => {
+test("Computers remembers SSH destinations and WSL distro", { timeout: 30000 }, async t => {
   const { computer, relay } = await bench(t);
   const studio = await computer("Studio");
   const { member, spare, save } = seedPeerSetup(studio.home, relay.url, 1, 3, undefined, {}, membership => {
@@ -64,41 +64,19 @@ test("Computers remembers SSH destinations and WSL distro and can retry a failed
     [member.key]: { at: heard, heard, list: [], computer: { addresses: ["172.25.1.2"], wsl: { version: 2, distro: "Ubuntu", host: "lab-win" } } },
     [spare.key]: { at: heard, heard, list: [], computer: { addresses: ["100.64.1.2", "spare.local", "192.168.1.2"] } },
   });
-  const failed = ["uninstall", "setup", "update", "add"].map((kind, i) => ({
-    id: "add_" + i, kind, destination: "lab-alias", name: "Lab", state: "failed",
-    title: "Failed", steps: [], failure: { title: "Failed", message: "Not connected.", again: true },
-  }));
-  failed.push(
-    { ...failed[0], id: "add_gone", destination: "gone" },
-    { ...failed[0], id: "add_final", failure: { ...failed[0].failure, again: false } },
-  );
-  save("run/adding.json", failed);
   const ask = studio.connect(await studio.start().ready());
-  await t.test("the computer rows know their SSH destinations", async () => {
-    const listed = await ask("GET", "kuvo/computers");
-    assert.equal(listed.status, 200, listed.text);
-    const { id, ssh, sshDistro, wsl } = listed.json.computers.find(row => row.key === member.key);
-    assert.deepEqual({ ssh, sshDistro, wsl }, {
-      ssh: ["lab-alias", "lab-win"], sshDistro: "Ubuntu-24.04",
-      wsl: { version: 2, distro: "Ubuntu", host: "lab-win" },
-    });
-    const other = listed.json.computers.find(row => row.key === spare.key);
-    // The row uses the actual local saved destination, so the client associates its uninstall
-    // attempt.
-    assert.equal(id, "lab-alias");
-    assert.equal(other.id, "spare");
-    assert.deepEqual(other.ssh, ["100.64.1.2", "spare.local", "192.168.1.2"]);
-    assert.equal(other.sshDistro, undefined);
+  const listed = await ask("GET", "kuvo/computers");
+  assert.equal(listed.status, 200, listed.text);
+  const { id, ssh, sshDistro, wsl } = listed.json.computers.find(row => row.key === member.key);
+  assert.deepEqual({ ssh, sshDistro, wsl }, {
+    ssh: ["lab-alias", "lab-win"], sshDistro: "Ubuntu-24.04",
+    wsl: { version: 2, distro: "Ubuntu", host: "lab-win" },
   });
-  await t.test("failed non-Add tries name the computer to retry", async () => {
-    const adding = await ask("GET", "kuvo/computers/add");
-    assert.equal(adding.status, 200, adding.text);
-    const keys = Object.fromEntries(adding.json.tries.map(attempt => [attempt.id, attempt.retryKey]));
-    assert.deepEqual(keys, {
-      add_0: member.key, add_1: member.key, add_2: member.key, add_3: undefined,
-      add_gone: undefined, add_final: undefined,
-    });
-  });
+  const other = listed.json.computers.find(row => row.key === spare.key);
+  assert.equal(id, "lab-alias");
+  assert.equal(other.id, "spare");
+  assert.deepEqual(other.ssh, ["100.64.1.2", "spare.local", "192.168.1.2"]);
+  assert.equal(other.sshDistro, undefined);
 });
 
 test("Computers keeps a legacy SSH-managed member's id", { timeout: 30000 }, async t => {
@@ -111,16 +89,8 @@ test("Computers keeps a legacy SSH-managed member's id", { timeout: 30000 }, asy
     formatVersion: 1, key, secret, name, phones: [], relay: relay.url, mac: spare.key,
     legacy: { [spare.key]: { at: Date.now(), peers: [main, { ...member, id: "lab-alias" }], moved: [] } },
   });
-  save("run/adding.json", [{
-    id: "add_legacy", kind: "uninstall", destination: "lab-alias", name: "Lab",
-    state: "failed", title: "Failed", steps: [],
-    failure: { title: "Failed", message: "Not connected.", again: true },
-  }]);
   const ask = near.connect(await near.start().ready());
   const listed = await ask("GET", "kuvo/computers");
   assert.equal(listed.status, 200, listed.text);
   assert.equal(listed.json.computers.find(row => row.key === member.key)?.id, "lab-alias");
-  const adding = await ask("GET", "kuvo/computers/add");
-  assert.equal(adding.status, 200, adding.text);
-  assert.equal(adding.json.tries.find(attempt => attempt.id === "add_legacy")?.retryKey, member.key);
 });

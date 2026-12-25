@@ -13,15 +13,22 @@ use crate::{
         hash, relay_url,
     },
     model::{Membership, Peer, Role, SharedKind, Status, safe_token},
-    random,
     seed::source::Consent,
 };
 
 impl Owner {
-    pub(super) fn ssh_admission(&self, by: &Submitter) -> Result<Response, Error> {
-        if !by.current(&self.link) {
-            return Ok(refused(403, "Pair this device before adding a computer."));
-        }
+    /// What Add a Computer opens with: whether this computer can add another, and else why. `hosts`
+    /// and `tries` are always empty: a released box and app don't read an answer without them.
+    pub(super) fn add_page(&self) -> Response {
+        let why = match self.add_admission() {
+            Ok(allowed) if allowed.status == 200 => Value::Null,
+            Ok(refused) => refused.value["message"].clone(),
+            Err(error) => json!(error.to_string()),
+        };
+        Response::ok(crate::routes::add_page(why))
+    }
+
+    pub(super) fn add_admission(&self) -> Result<Response, Error> {
         let Some(setup) = self.link.setup().ok() else {
             return Ok(refused(
                 409,
@@ -51,127 +58,6 @@ impl Owner {
             ));
         }
         Ok(Response::ok(json!({})))
-    }
-
-    pub(super) async fn keep_ssh_address(
-        &mut self,
-        key: String,
-        invite: String,
-        destination: String,
-        identity: String,
-        distro: Option<String>,
-        by: Submitter,
-    ) -> Result<Response, Error> {
-        let allowed = self.ssh_admission(&by)?;
-        if allowed.status != 200 {
-            return Ok(allowed);
-        }
-        let mut roster = self.roster()?;
-        let Some(peer) = roster.boxes.iter_mut().find(|peer| peer.key == key) else {
-            return Ok(refused(
-                409,
-                "The setup changed before the SSH address was saved.",
-            ));
-        };
-        if !self
-            .link
-            .installer_invites
-            .get(&invite)
-            .and_then(|invite| invite.claim.as_ref())
-            .is_some_and(|claim| claim.matches(peer))
-        {
-            return Ok(refused(
-                409,
-                "The setup changed before the SSH address was saved.",
-            ));
-        }
-        peer.extra.insert("id".into(), json!(destination));
-        let mut addresses = crate::ssh::saved_machines(&self.files)?;
-        let record = addresses
-            .iter_mut()
-            .find(|row| row["destination"] == destination);
-        let mut entry = record
-            .as_deref()
-            .cloned()
-            .unwrap_or_else(|| json!({"destination": destination}));
-        entry["identity"] = json!(identity);
-        if let Some(distro) = distro {
-            entry["wslDistro"] = json!(distro);
-        }
-        if let Some(record) = record {
-            *record = entry;
-        } else {
-            addresses.push(entry);
-        }
-        crate::ssh::keep_ssh_host(&self.files, &destination, peer)?;
-        let name = crate::names::of(&crate::names::chosen(&self.link), peer);
-        let mut next = self.link.clone();
-        next.put(
-            self.own()?,
-            SharedKind::MembershipAndAccess,
-            serde_json::to_value(roster).expect("roster serializes"),
-            None,
-            None,
-        )?;
-        self.files.write("machines.json", &addresses)?;
-        self.commit(next).await?;
-        self.publish(false).await?;
-        Ok(Response::ok(json!({"name": name})))
-    }
-
-    pub(super) fn keep_ssh_alias(
-        &self,
-        identity: &str,
-        expected_key: Option<&str>,
-        destination: &str,
-        name: &str,
-        revisions: &crate::ssh::RemovalRevisions,
-        by: &Submitter,
-    ) -> Result<Response, Error> {
-        let allowed = self.ssh_admission(by)?;
-        if allowed.status != 200 {
-            return Ok(allowed);
-        }
-        let roster = self.roster()?;
-        if let Some(key) = expected_key {
-            let before = revisions.get(key).copied().unwrap_or_default();
-            let now = roster
-                .extra
-                .get("removalRevisions")
-                .and_then(|revisions| revisions.get(key))
-                .and_then(Value::as_u64)
-                .unwrap_or_default();
-            if before != now {
-                return Ok(Response {
-                    status: 409,
-                    value: json!({"message": format!("{name} was removed from your computers. Add it again to restore access.")}),
-                });
-            }
-        }
-        let mut addresses = crate::ssh::saved_machines(&self.files)?;
-        let Some(machine) = addresses.iter_mut().find(|row| {
-            row["identity"].as_str() == Some(identity) && row["destination"] != destination
-        }) else {
-            return Ok(refused(404, "That isn't one of your computers."));
-        };
-        let Some(known) = roster.boxes.iter().find(|peer| {
-            machine["destination"]
-                .as_str()
-                .is_some_and(|saved| peer.extra.get("id").and_then(Value::as_str) == Some(saved))
-                && expected_key.is_none_or(|expected| peer.key == expected)
-        }) else {
-            return Ok(refused(404, "That isn't one of your computers."));
-        };
-        let mut aliases = machine["otherAddresses"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        if !aliases.iter().any(|alias| alias == destination) {
-            aliases.push(json!(destination));
-            machine["otherAddresses"] = json!(aliases);
-            self.files.write("machines.json", &addresses)?;
-        }
-        Ok(Response::ok(json!({"key": known.key, "name": known.name})))
     }
 
     pub(super) async fn cancel_installer(
@@ -319,15 +205,6 @@ impl Owner {
             json!({"name": name}),
             receipt,
         )))
-    }
-
-    /// For the computer being added over SSH, whose connection alone gets the token.
-    pub(super) async fn issue_ssh_code(&mut self, submitter: Submitter) -> Result<Response, Error> {
-        let token = encode(&random::<24>()?);
-        let offer = self
-            .issue_installer_offer(hash(&token), Consent::None, Some(Approval::Ssh), submitter)
-            .await?;
-        installer::complete_offer(offer, token)
     }
 
     pub(super) async fn issue_installer_offer(
@@ -1034,13 +911,13 @@ impl Owner {
         identity: &str,
         computer: crate::BroughtComputer,
     ) -> Result<Response, Error> {
-        let allowed = self.ssh_admission(&Submitter::Computer)?;
+        let allowed = self.add_admission()?;
         if allowed.status != 200 {
             return Ok(allowed);
         }
         let own_key = self.own()?.public.clone();
         let stays = |why: &str| Ok(refused(403, why));
-        let saved = crate::ssh::saved_machines(&self.files)?;
+        let saved = crate::saved_over_ssh::saved_machines(&self.files)?;
         if !saved
             .iter()
             .any(|row| row["destination"] == destination && row["identity"] == identity)
@@ -1050,7 +927,7 @@ impl Owner {
         if !computer.trusts.is_empty() && !computer.trusts.contains(&own_key) {
             return stays("That machine trusts another Mac.");
         }
-        if crate::ssh::saved_host_key(&self.files, destination)?
+        if crate::saved_over_ssh::saved_host_key(&self.files, destination)?
             .is_some_and(|known| known != computer.key)
         {
             return stays("That machine isn't the one this computer knew there.");
@@ -1136,7 +1013,7 @@ impl Owner {
             if names.len() != before {
                 next.put(self.own()?, SharedKind::SetupNames, Value::Object(names), None, None)?;
             }
-            crate::ssh::keep_ssh_host(&self.files, destination, roster.boxes.last().expect("just added"))?;
+            crate::saved_over_ssh::keep_ssh_host(&self.files, destination, roster.boxes.last().expect("just added"))?;
             next.put(
                 self.own()?,
                 SharedKind::MembershipAndAccess,

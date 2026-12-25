@@ -951,6 +951,7 @@ fn share_usage(analytics: &Reading<kuvo_box::settings::Analytics>) -> Row {
                 _ if analytics.sending || !analytics.enabled => None,
                 Some("doNotTrack") => Some("Nothing is sent: Do Not Track is set where Kuvo runs."),
                 Some("ci") | Some("development") => Some("Nothing is sent from this build of Kuvo."),
+                Some("waiting") => Some("Nothing is sent yet: your main computer hasn’t said if this is still on."),
                 _ => None,
             };
             row("", Control::Switch { on: analytics.enabled, act: Some(Act::Analytics(!analytics.enabled)) }).why(why.map(str::to_owned))
@@ -958,6 +959,10 @@ fn share_usage(analytics: &Reading<kuvo_box::settings::Analytics>) -> Row {
         Reading::Failed(why) => return row(&format!("Couldn’t read this. {why}"), Control::Buttons(vec![Push::new("Try Again", Act::ReadAgain)])).warning(true),
         Reading::NotYet => row("", Control::Thing { buttons: Vec::new(), menu: Vec::new(), switch: None, busy: Some("Reading…".into()) }),
     };
-    row.said = Some(Said { words: "Never your code, prompts or file names.".into(), undo: Some(("What Kuvo sends".into(), Act::Open("https://www.kuvo.run/code/docs/privacy/".into()))) });
+    let list = match analytics {
+        Reading::Ready(analytics) => Some(("What Kuvo sends".into(), Act::Open(analytics.list.clone()))),
+        _ => None,
+    };
+    row.said = Some(Said { words: "Never your code, prompts or file names.".into(), undo: list });
     row
 }

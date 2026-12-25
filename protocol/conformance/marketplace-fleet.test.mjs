@@ -368,6 +368,8 @@ async function twoComputers(t) {
   await until(async () => listedAdded(await pair.member("GET", page, undefined, fromApp)), "Desk never listed the integration as added.", 30000);
   const tools = path.join(desk.home, "box/marketplace/mcp-tools-v1.json");
   pair.deskTools = () => Object.keys(readJSON(tools));
+  // (The list is written down first, and then in use by Desk's agents.)
+  await until(() => fs.existsSync(tools) && pair.deskTools().length, "Desk's agents never got the integration.", 30000);
   assert.deepEqual(pair.deskTools(), ["marketplace-example"]);
   let held = false;
   pair.hold = () => { process.kill(mainProc.child.pid, "SIGSTOP"); held = true; };

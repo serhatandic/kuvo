@@ -105,6 +105,8 @@ pub struct Settings {
     pub tray_missing: bool,
     /// Its note not shown yet: nothing sent, though it's on (`why: notShown`).
     pub analytics_unnoted: bool,
+    /// Its main computer hasn't said how the switch stands: nothing sent (`why: waiting`).
+    pub analytics_waiting: bool,
     /// Its sections can't be read now (`503`).
     pub pages_down: bool,
     /// Its settings file can't be read: what's read from it is one card.
@@ -364,6 +366,7 @@ impl Default for Settings {
             tray_hidden: false,
             tray_missing: false,
             analytics_unnoted: false,
+            analytics_waiting: false,
             pages_down: false,
             damaged: false,
             computer: Computer::default(),
@@ -385,6 +388,9 @@ impl Settings {
         let mut said = json!({ "enabled": !self.analytics_off, "noted": !self.analytics_unnoted, "noteDue": !self.analytics_off && self.analytics_unnoted, "sending": !self.analytics_off && !self.analytics_unnoted, "setupWide": true, "log": "/tmp/kuvo-stand-in/analytics.jsonl", "list": "https://kuvo.run/privacy#usage-data", "note": { "title": "Anonymous usage data", "words": "Kuvo shares anonymous usage counts, never your prompts, code or files.", "more": "Learn more →", "keepOn": "Keep On", "turnOff": "Turn Off", "closesAfterMs": 120_000 } });
         if self.analytics_unnoted {
             said["why"] = json!("notShown");
+        } else if self.analytics_waiting && !self.analytics_off {
+            said["sending"] = json!(false);
+            said["why"] = json!("waiting");
         }
         said
     }

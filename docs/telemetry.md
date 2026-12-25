@@ -8,8 +8,8 @@ event or a property that isn't here.
 ## What is never sent
 
 - **Your words or work:** no prompts, answers, messages, file contents, commands, search terms,
-  folder or file names, project names, paths, or web addresses. A site goes only as its
-  registrable domain (`example.co.uk`, never a page on it).
+  folder or file names, project names, paths, or web addresses. Of what Kuvo's browser opens,
+  only the number of pages in a day goes, never which pages or sites.
 - **Error text:** no error messages and no crash messages. A failure goes as one of the fixed
   codes listed below; a crash goes as the version and commit Kuvo was built from, with its fixed
   phase and how long it had been running.
@@ -144,7 +144,7 @@ When Kuvo was unresponsive for 2 seconds or more, with where it was in its own c
 
 ### `daily_summary`
 
-Once a day: memory and processor use, pauses and counts.
+Once a day: memory and processor use, pauses and counts. `pages_opened` is how many pages Kuvo's browser opened, never which.
 
 | Property | Values |
 |---|---|
@@ -162,6 +162,7 @@ Once a day: memory and processor use, pauses and counts.
 | `tool_calls` | a count, 0 to 10000000 |
 | `routines` | a count, 0 to 10000000 |
 | `notifications` | a count, 0 to 10000000 |
+| `pages_opened` | a count, 0 to 10000000 |
 | `setup_weeks` | weeks, 0 to 520 |
 
 ### `daily_inventory`
@@ -213,14 +214,6 @@ Once per turn for each kind of tool its agent used. Never arguments.
 | `agent` | one of `claude`, `codex`, `cursor`, `antigravity`, `opencode` |
 | `tool` | one of `read`, `edit`, `write`, `shell`, `search`, `list`, `web_fetch`, `web_search`, `browser`, `mcp`, `subagent`, `todo`, `ask`, `plan`, `notebook`, `image`, `kuvo`, `other` |
 | `calls` | a count, 0 to 10000000 |
-
-### `site_visited`
-
-When Kuvo's browser opens a site, as its registrable domain.
-
-| Property | Values |
-|---|---|
-| `domain` | a site's registrable domain only, such as `example.co.uk` |
 
 ### `turn_reverted`
 
@@ -425,19 +418,6 @@ When it ends.
 | `kind` | one of `one_off`, `repeating`, `watch` |
 | `status` | one of `completed`, `failed` |
 | `duration_ms` | milliseconds, 0 to 604800000 |
-
-### `computer_added`
-
-When adding a computer over SSH ends: how long reaching it, installing and joining took.
-
-| Property | Values |
-|---|---|
-| `outcome` | one of `succeeded`, `failed` |
-| `code` | one of `network`, `timeout`, `not_found`, `permission`, `disk_full`, `conflict`, `invalid`, `unavailable`, `other` |
-| `total_ms` | milliseconds, 0 to 604800000 |
-| `reach_ms` | milliseconds, 0 to 604800000 |
-| `install_ms` | milliseconds, 0 to 604800000 |
-| `join_ms` | milliseconds, 0 to 604800000 |
 
 ### `computer_connected`
 

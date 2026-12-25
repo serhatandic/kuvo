@@ -3,6 +3,7 @@
 mod actions;
 mod branches;
 mod changes;
+pub(crate) use changes::root_commit;
 mod follow;
 mod list;
 pub(crate) mod projects;

@@ -138,15 +138,16 @@ for (const [source, fixture, file] of sources) {
     assert.deepEqual(createdBot.look, previewLook, "sidebar bot has the exact face picked at preview");
     const folder = path.join(home, "bots", done.bots[0].botId);
     assert.match(fs.readFileSync(path.join(folder, "job.json"), "utf8"), /Review garden notes/);
+    assert.doesNotMatch(fs.readFileSync(path.join(folder, "job.json"), "utf8"), /skill/i, "the job says nothing of skills");
     assert.match(fs.readFileSync(path.join(folder, "MEMORY.md"), "utf8"), /memory\/kuvo-import.md/);
     const memory = fs.readFileSync(path.join(folder, "memory", "kuvo-import.md"), "utf8");
     assert.match(memory, /watered on Tuesdays/);
     if (source === "hermes") {
       assert.match(memory, /Prefers short summaries/);
-      assert.equal(fs.readFileSync(path.join(folder, "workspace", ".opencode", "skills", "garden-script", "scripts", "report.sh"), "utf8"), fs.readFileSync(path.join(selected, "skills", "scripted", "scripts", "report.sh"), "utf8"));
+      assert.equal(fs.readFileSync(path.join(folder, "skills", "garden-script", "scripts", "report.sh"), "utf8"), fs.readFileSync(path.join(selected, "skills", "scripted", "scripts", "report.sh"), "utf8"));
     }
     if (source === "open-claw" || source === "open-maus-bot") assert.match(memory, /2026-11-17.md/);
-    assert.match(fs.readFileSync(path.join(folder, "workspace", ".opencode", "skills", "garden-notes", "SKILL.md"), "utf8"), /Sort notes by plant/);
+    assert.match(fs.readFileSync(path.join(folder, "skills", "garden-notes", "SKILL.md"), "utf8"), /Sort notes by plant/);
     assert.equal(fs.readdirSync(path.join(folder, "wakes")).length, 1);
     const name = fs.readdirSync(path.join(folder, "wakes"))[0];
     assert.match(name, /-1h$/);
@@ -188,7 +189,7 @@ for (const [source, fixture, file] of sources) {
     assert.equal(fs.readdirSync(path.join(home, "bots")).filter(n => n.startsWith("bot_")).length, 1);
     // An update replaces its own wake-up rather than adding a second; chats aren't brought twice.
     assert.equal(fs.readdirSync(path.join(folder, "wakes")).length, 1);
-    if (source === "hermes") assert.ok(fs.existsSync(path.join(folder, "workspace", ".opencode", "skills", "garden-script")));
+    if (source === "hermes") assert.ok(fs.existsSync(path.join(folder, "skills", "garden-script")));
     if (withChats) assert.equal((await chats(call, done.bots[0].botId)).length, 1);
   });
 }
@@ -225,7 +226,7 @@ test("Import a local OpenBot database without changing it or copying chat histor
   const folder = path.join(home, "bots", made.bots[0].botId);
   assert.match(fs.readFileSync(path.join(folder, "memory", "kuvo-import.md"), "utf8"), /watered on Tuesdays/);
   assert.ok(!fs.readFileSync(path.join(folder, "memory", "kuvo-import.md"), "utf8").includes("CHAT MUST STAY BEHIND"));
-  assert.ok(fs.existsSync(path.join(folder, "workspace", ".opencode", "skills", "garden-notes", "SKILL.md")));
+  assert.ok(fs.existsSync(path.join(folder, "skills", "garden-notes", "SKILL.md")));
   assert.equal(fs.readdirSync(path.join(folder, "wakes")).length, 1);
   assert.equal(preview.bots[0].items.find(i => i.kind === "channel").state, "skipped");
   assert.equal(Object.values(JSON.parse(fs.readFileSync(path.join(home, "box", "kuvo-settings-v1.json"), "utf8")).mcp.servers)[0].disabled, true);
@@ -431,11 +432,11 @@ test("A preview is read-only and single-use, updates are on by default, and an u
   assert.equal((await raw("POST", "apply", options(before))).status, 400);
   const folder = path.join(home, "bots", made.bots[0].botId);
   assert.match(fs.readFileSync(path.join(folder, "job.json"), "utf8"), /Review garden notes/);
-  assert.ok(fs.existsSync(path.join(folder, "workspace", ".opencode", "skills", "garden-script", "scripts", "report.sh")));
+  assert.ok(fs.existsSync(path.join(folder, "skills", "garden-script", "scripts", "report.sh")));
   assert.equal(fs.readdirSync(path.join(folder, "wakes")).length, 1);
   // Update replaces only imported data; a note and skill added locally stay.
   write(path.join(folder, "MEMORY.md"), fs.readFileSync(path.join(folder, "MEMORY.md"), "utf8") + "\nMy own memory.\n");
-  write(path.join(folder, "workspace", ".opencode", "skills", "local-skill", "SKILL.md"), "Local skill");
+  write(path.join(folder, "skills", "local-skill", "SKILL.md"), "Local skill");
   const server = Object.keys((await config("GET")).json.mcp.servers)[0];
   const patched = await config("PATCH", { changes: [{ path: ["mcp", "servers", server, "command"], value: ["notes-mcp", "--chosen-by-user"] }] });
   assert.equal(patched.status, 200, patched.text);
@@ -446,7 +447,7 @@ test("A preview is read-only and single-use, updates are on by default, and an u
   assert.equal(updated.bots[0].state, "updated", JSON.stringify(updated));
   assert.match(fs.readFileSync(path.join(folder, "job.json"), "utf8"), /Different instructions after preview/);
   assert.match(fs.readFileSync(path.join(folder, "MEMORY.md"), "utf8"), /My own memory/);
-  assert.equal(fs.readFileSync(path.join(folder, "workspace", ".opencode", "skills", "local-skill", "SKILL.md"), "utf8"), "Local skill");
+  assert.equal(fs.readFileSync(path.join(folder, "skills", "local-skill", "SKILL.md"), "utf8"), "Local skill");
   assert.deepEqual((await config("GET")).json.mcp.servers[server].command, ["notes-mcp", "--chosen-by-user"]);
 });
 

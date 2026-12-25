@@ -870,6 +870,7 @@ impl ChildRules {
                     .await?
                     .ok_or(ErrorKind::NotFound)?;
                 let directory = header.directory().ok_or(ErrorKind::InvalidData)?.into();
+                let own_skills = crate::bot_memory::skills_folder(&settings.home, &self.parent, header.shared_fields());
                 let (_, mut policy) = crate::turn_setup::turn_setup(
                     &settings.home,
                     directory,
@@ -880,6 +881,7 @@ impl ChildRules {
                 policy
                     .own_folders
                     .extend([settings.home.join("agents"), settings.home.join("tmp")]);
+                policy.own_skills = own_skills;
                 Ok::<_, io::Error>(crate::permissions::turn::TurnRules {
                     settings,
                     current: policy,

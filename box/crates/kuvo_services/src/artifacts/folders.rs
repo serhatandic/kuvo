@@ -27,7 +27,7 @@ pub fn recordable(rel: &str) -> bool {
     let inside = &parts[1..];
     if inside.len() == 1 { return matches!(inside[0], "MEMORY.md" | "job.json"); }
     if matches!(inside[0], "groups" | "memory") { return inside.len() == 2 && inside[1].ends_with(".md"); }
-    if inside[0] != "workspace" { return false; }
+    if !matches!(inside[0], "workspace" | "skills") { return false; }
     let rest = &inside[1..];
     let name = rest.last().copied().unwrap_or("");
     if name.is_empty() || name.ends_with('~')
@@ -35,6 +35,7 @@ pub fn recordable(rel: &str) -> bool {
     {
         return false;
     }
+    if inside[0] == "skills" && rest.len() < 2 { return false; }
     if rest[0] == ".opencode" {
         return rest.get(1) == Some(&"skills") && rest.len() > 3 && !rest.iter().any(|p| is_skipped(p));
     }
@@ -55,7 +56,7 @@ fn bot_folder(rel: &str) -> bool {
     match parts.get(1).copied() {
         None => true,
         Some("groups") => parts.len() == 2,
-        Some("workspace") => wanted(rel),
+        Some("workspace" | "skills") => wanted(rel),
         _ => false,
     }
 }
@@ -66,7 +67,7 @@ use kuvo_store::now_ms;
 /// change at once and whatever their names.
 fn own_file(rel: &str) -> bool {
     let parts: Vec<&str> = rel.split(std::path::MAIN_SEPARATOR).collect();
-    parts.len() == 2 || matches!(parts.get(1), Some(&"groups" | &"memory")) || (parts.get(1) == Some(&"workspace") && parts.get(2) == Some(&".opencode"))
+    parts.len() == 2 || matches!(parts.get(1), Some(&"groups" | &"memory" | &"skills")) || (parts.get(1) == Some(&"workspace") && parts.get(2) == Some(&".opencode"))
 }
 
 /// Whether a changed path relative to `bots/` is recorded: a bot's own file, or a useful one
@@ -79,7 +80,7 @@ fn made_file(rel: &str) -> bool { recordable(rel) && !own_file(rel) && useful_fi
 /// A folder of a bot's to look for what commands made in: not its group notes or skills.
 fn made_folder(rel: &str) -> bool {
     let parts: Vec<&str> = rel.split(std::path::MAIN_SEPARATOR).collect();
-    bot_folder(rel) && parts.get(1) != Some(&"groups") && !(parts.get(1) == Some(&"workspace") && parts.get(2) == Some(&".opencode"))
+    bot_folder(rel) && !matches!(parts.get(1), Some(&"groups" | &"skills")) && !(parts.get(1) == Some(&"workspace") && parts.get(2) == Some(&".opencode"))
 }
 
 /// The most new files a burst holds on to: more at once are bulk however many a tool recorded.
@@ -385,7 +386,7 @@ impl BotFolders {
 
 /// The files of a bot's skills, up to `SKILL_LIMIT` entries looked at.
 async fn skill_files(folder: &Path) -> Vec<PathBuf> {
-    let (mut out, mut left, mut stack) = (Vec::new(), SKILL_LIMIT, vec![folder.join("workspace/.opencode/skills")]);
+    let (mut out, mut left, mut stack) = (Vec::new(), SKILL_LIMIT, vec![folder.join("workspace/.opencode/skills"), folder.join("skills")]);
     while let Some(at) = stack.pop() {
         let Ok(mut entries) = tokio::fs::read_dir(&at).await else { continue };
         while left > 0 && let Ok(Some(entry)) = entries.next_entry().await {

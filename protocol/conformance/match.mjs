@@ -14,8 +14,8 @@ export function filled(value, vars) {
   return value;
 }
 function lookup(name, vars) {
-  const time = name.match(/^now([+-]\d+)?$/);
-  if (time) return Math.floor(Date.now() / 1000) + Number(time[1] ?? 0);
+  const time = name.match(/^now(Ms)?([+-]\d+)?$/);
+  if (time) return (time[1] ? Date.now() : Math.floor(Date.now() / 1000)) + Number(time[2] ?? 0);
   if (!(name in vars)) throw new Error(`{{${name}}} isn't set`);
   return vars[name];
 }

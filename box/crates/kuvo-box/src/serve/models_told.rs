@@ -7,7 +7,7 @@ use std::{collections::{BTreeMap, BTreeSet}, sync::Arc, time::Duration};
 
 use kuvo_engine::{Engine, LocalSessions};
 use kuvo_os::timer_fires::{self, Timer};
-use kuvo_peers::{lists::{Catalog, ToldModels}, setup_lists::Reader};
+use kuvo_peers::lists::{Catalog, ToldModels};
 use serde_json::{Map, Value, json};
 use tokio::sync::{broadcast::error::RecvError, watch};
 
@@ -20,7 +20,6 @@ pub(super) async fn follow(
     home: std::path::PathBuf,
     engine: Engine,
     sessions: LocalSessions,
-    mut computers: Reader,
     agents: Option<kuvo_agents::resident::ResidentAgents>,
     told: watch::Sender<Told>,
 ) {
@@ -30,13 +29,7 @@ pub(super) async fn follow(
     let mut events = agents.as_ref().map(|agents| agents.feed().subscribe());
     let mut files = engine.sign_in_files(Vec::new()).await;
     loop {
-        // (A computer alone has nobody to tell.)
-        while computers.view().roster.members.is_empty() {
-            tokio::select! {
-                () = told.closed() => return,
-                changed = computers.changed() => if changed.is_err() { return },
-            }
-        }
+        // (On a computer alone too: Runs on there waits for this to say it's ready.)
         let before = told.borrow().clone();
         let read = read(&engine, &sessions, before.as_deref()).await;
         told.send_if_modified(|prior| {

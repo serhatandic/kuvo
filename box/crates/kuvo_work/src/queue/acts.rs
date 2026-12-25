@@ -19,7 +19,7 @@ use kuvo_peers::{
     work_queue_mails,
 };
 use kuvo_server::Refusal;
-use records::{Act, Method, Reply, Spool};
+use records::{Act, Kept, Method, Reply, Spool};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::{sync::broadcast, time::Instant};
@@ -375,15 +375,16 @@ impl Acts {
                 return Err(failed(StatusCode::CONFLICT, scoped::BOUND.to_owned()));
             }
         }
-        let store = self.store.clone();
-        tokio::task::spawn_blocking(move || spool.write(&store))
-            .await
-            .map_err(internal)?
-            .map_err(storage_refusal)?;
-        let _kept = Sending {
-            store: self.store.clone(),
-            id: id.clone(),
-        };
+        // (A read changes nothing, so nothing has to know that it's on its way.)
+        let kept = (!matches!(spool.act.method, Method::Get)).then(|| spool.act.kept());
+        if kept.is_some() {
+            let store = self.store.clone();
+            tokio::task::spawn_blocking(move || spool.write(&store))
+                .await
+                .map_err(internal)?
+                .map_err(storage_refusal)?;
+        }
+        let _sending = kept.map(|kept| Sending { store: self.store.clone(), id: id.clone(), kept });
         let deadline = Instant::now() + WAIT;
         let mut retry = timer_fires::interval(Timer::NumberForwardWait, RETRY);
         retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -416,8 +417,10 @@ impl Acts {
                             if value["id"] != id { continue; }
                             if self.destination(peer, released).ok().is_none_or(|(_, current, _)| current != setup) { return Err(away()); }
                             let Ok(reply) = serde_json::from_value::<Reply>(value.clone()) else { continue; };
-                            let store = self.store.clone(); let sender = kuvo_wire::keys::encode(&peer); let value = value.clone();
-                            tokio::task::spawn_blocking(move || records::keep_answer(&store, &sender, &value)).await.map_err(internal)?.map_err(storage_refusal)?;
+                            if let Some(kept) = kept {
+                                let store = self.store.clone(); let sender = kuvo_wire::keys::encode(&peer); let value = value.clone();
+                                tokio::task::spawn_blocking(move || records::keep_answer(&store, &sender, &value, kept)).await.map_err(internal)?.map_err(storage_refusal)?;
+                            }
                             if matches!(feature, "marketplace" | "library") || feature == super::copies::FEATURE || session_write {
                                 return Ok(reply);
                             }
@@ -539,11 +542,12 @@ impl LibraryForward {
 struct Sending {
     store: Store,
     id: String,
+    kept: Kept,
 }
 
 impl Drop for Sending {
     fn drop(&mut self) {
-        records::forget(&self.store, &self.id);
+        records::forget(&self.store, &self.id, self.kept);
     }
 }
 

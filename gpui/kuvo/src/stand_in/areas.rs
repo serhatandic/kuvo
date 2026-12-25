@@ -80,12 +80,8 @@ pub struct Areas {
     pub reaching: Vec<String>,
     /// Why it adds no computers (`can: false`), in its words; none: it does.
     pub add_cannot: Option<String>,
-    /// Its tries at adding, setting up again and uninstalling (`kuvo/computers/add`), newest first.
-    pub tries: Vec<Value>,
-    /// The machines it added over SSH, by the address each was added under.
+    /// The machines that joined it with a code, by name.
     pub added: Vec<String>,
-    /// How many tries it has begun (their ids).
-    pub tried: usize,
     /// What renaming or removing says instead of doing it, as a box that can't ask the computer
     /// writing its record says (`503`).
     pub manage_refused: Option<String>,
@@ -95,10 +91,6 @@ pub struct Areas {
     pub no_menu_bar: bool,
     /// How many of the Work Queue's items need you (`kuvo/waiting`).
     pub queue_needs: usize,
-    /// The machines whose Kuvo it brings up to date (`computers.update`), by key: how that stands
-    /// (`waiting`, `updating`, `failed`), whether it has waited long, and how many sessions are at
-    /// work there (Update Now asks first while any are).
-    pub updates: Vec<Updating>,
     /// The setup's update to its accepted release (`fleetUpdate`, `update.fleet`): its summary,
     /// and each computer's progress by key (one not given reports none, as an older Kuvo).
     pub fleet: Option<Value>,
@@ -107,9 +99,6 @@ pub struct Areas {
     /// that stands, with Update Now.
     pub here_update: Option<Updating>,
     pub here_update_words: Option<(String, String)>,
-    /// The machines it offers to set up again over SSH (Set Up Again) without bringing them up to
-    /// date itself, by key.
-    pub set_up_again: Vec<String>,
     /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// The older machines it didn't set up over SSH, by key: it says to set each up over SSH from
     /// here (`add`).
@@ -120,9 +109,6 @@ pub struct Areas {
     pub ids: Vec<(String, String)>,
     /// Override `system` strings for computers, by key (`None` removes `system`).
     pub systems: Vec<(String, Option<String>)>,
-    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
-    /// The older computers it can't bring up itself, by key, with why in its words (no action).
-    pub cant_bring_up: Vec<(String, String)>,
     /// An empty box that lists your computers all the same (another computer's, in a test).
     pub lists_yours: bool,
     /// Your setup, where the stand-in is in one (`kuvo/setup`): its main computer by key, and its
@@ -281,43 +267,11 @@ pub enum UsageSample {
     Case(&'static str),
 }
 
-/// A machine whose Kuvo the stand-in brings up to date (`computers.update`).
+/// How the stand-in's own Kuvo stands with the release waiting for it.
 #[derive(Clone, Debug)]
 pub struct Updating {
-    pub key: String,
     pub state: &'static str,
-    pub long: bool,
     pub working: usize,
-}
-
-/// What the stand-in says of bringing `name`'s Kuvo up to date, and Update Now where it offers it,
-/// in the words a box that does it says.
-fn update_said(updating: &Updating, name: &str) -> (Value, Option<Value>) {
-    let at_work = match updating.working {
-        0 => None,
-        1 => Some("1 session is".to_owned()),
-        count => Some(format!("{count} sessions are")),
-    };
-    // (What's true now, and the next step, as the box says them.)
-    let (title, detail) = match (updating.state, updating.long) {
-        ("updating", _) => (format!("Updating Kuvo on {name}…"), String::new()),
-        ("failed", _) => (format!("Couldn’t reach {name}"), "Make sure it’s on and connected, then Try Again. Kuvo also tries again by itself later.".to_owned()),
-        (_, true) => (format!("Kuvo on {name} hasn’t been free for a day"), "It updates once nothing’s at work there, or now with Update Now.".to_owned()),
-        _ if updating.working == 0 => (format!("Kuvo on {name} updates in a moment"), String::new()),
-        _ => (format!("Kuvo on {name} updates once nothing’s at work there"), "Or now with Update Now: what’s at work there keeps going.".to_owned()),
-    };
-    let mut update = json!({ "state": updating.state, "title": title, "detail": detail });
-    if updating.long {
-        update["long"] = json!(true);
-    }
-    let action = (updating.state != "updating").then(|| {
-        let mut action = json!({ "id": "update", "label": if updating.state == "failed" { "Try Again" } else { "Update Now" } });
-        if let Some(at_work) = at_work {
-            action["confirm"] = json!({ "title": format!("Update Kuvo on {name} now?"), "message": format!("{at_work} at work on {name}. They keep going, but {name} may be out of reach for a moment as Kuvo there restarts."), "label": "Update Now" });
-        }
-        action
-    });
-    (update, action)
 }
 
 /// Its answer to `method route`, if it's one of the areas' routes. `needing`: how many of its
@@ -476,23 +430,8 @@ pub fn manage(areas: &mut Areas, method: &str, route: &str, body: &Value) -> Opt
     }
 }
 
-/// The hosts in its `~/.ssh/config`, as Add a Machine suggests them.
-const SSH_HOSTS: [&str; 3] = ["mac-mini", "gpu-box", "build.internal"];
-
-fn step(id: &str, title: &str, state: &str) -> Value {
-    json!({ "id": id, "title": title, "state": state })
-}
-
-/// A try's steps for adding, the first `done` of them done and the next `now` (none: all waiting after).
-fn add_steps(done: usize, now: Option<Value>) -> Vec<Value> {
-    let titles = [("checking", "Checking it"), ("files", "Copying Kuvo Code"), ("engine", "Copying the engine"), ("starting", "Starting Kuvo Code there"), ("seeding", "Copying your keys and sign-ins"), ("joining", "Adding it to your computers")];
-    titles.iter().enumerate().map(|(ix, (id, title))| if ix < done { step(id, title, "done") } else if ix == done { now.clone().unwrap_or_else(|| step(id, title, "waiting")) } else { step(id, title, "waiting") }).collect()
-}
-
-/// What adding a computer over SSH comes to, as a box answers it (`kuvo/computers/add…`,
-/// `kuvo/computers/<key>/setup` and `/uninstall`): its answer, and whether the list of computers
-/// changed. An unknown host is asked about; Trust goes on to the engine's copy, where it waits
-/// for `adding_goes_on`; a host named `nowhere…` can't be reached.
+/// What Add a Computer comes to, as a box answers it (`kuvo/computers/add…`), and whether the list
+/// of computers changed.
 pub fn adding(areas: &mut Areas, method: &str, route: &str, body: &Value, now: f64) -> Option<((u16, Value), bool)> {
     if route == "kuvo/computers/join" && method == "POST" {
         let ready = json!({"state":"ready","name":"Workshop"});
@@ -508,87 +447,18 @@ pub fn adding(areas: &mut Areas, method: &str, route: &str, body: &Value, now: f
         return Some(((200,areas.desktop_join.clone().unwrap_or(ready)),false));
     }
     let said = |areas: &Areas| {
-        let hosts: Vec<&str> = if areas.add_cannot.is_some() { Vec::new() } else { SSH_HOSTS.iter().copied().filter(|host| !areas.added.iter().any(|added| added == host)).collect() };
-        let mut said = json!({ "can": areas.add_cannot.is_none(), "hosts": hosts, "tries": areas.tries });
+        let mut said = json!({ "can": areas.add_cannot.is_none(), "hosts": [], "tries": [] });
         if let Some(why) = &areas.add_cannot {
             said["why"] = json!(why);
         }
         said
     };
-    let rest = route.strip_prefix("kuvo/computers/")?;
-    if let Some(key) = rest.strip_suffix("/update") {
-        let Some(updating) = areas.updates.iter_mut().find(|updating| updating.key == key) else {
-            return Some(((404, json!({ "message": "That isn’t a computer this one set up over SSH." })), false));
-        };
-        updating.state = "updating";
-        updating.long = false;
-        areas.tried += 1;
-        let tried = json!({ "id": format!("add_{}", areas.tried), "kind": "update", "destination": key, "name": key, "state": "working", "title": "Updating Kuvo…", "steps": add_steps(1, None) });
-        areas.tries.insert(0, tried.clone());
-        return Some(((202, json!({ "try": tried })), true));
-    }
-    if let Some(key) = rest.strip_suffix("/setup").filter(|key| areas.set_up_again.iter().any(|again| again == key)) {
-        let destination = key.strip_prefix("key_").unwrap_or(key).to_owned();
-        areas.tried += 1;
-        let tried = json!({ "id": format!("add_{}", areas.tried), "kind": "setup", "destination": destination, "name": destination, "state": "working", "title": "Setting it up again…", "steps": add_steps(1, None) });
-        areas.tries.insert(0, tried.clone());
-        return Some(((202, json!({ "try": tried })), true));
-    }
-    if let Some(key) = rest.strip_suffix("/setup").or_else(|| rest.strip_suffix("/uninstall")) {
-        let uninstall = rest.ends_with("/uninstall");
-        let Some(name) = key.strip_prefix("key_added_").filter(|name| areas.added.iter().any(|added| added == name)).map(str::to_owned) else {
-            return Some(((404, json!({ "message": "That isn’t a computer this one set up over SSH." })), false));
-        };
-        areas.tried += 1;
-        let tried = if uninstall {
-            areas.added.retain(|added| *added != name);
-            json!({ "id": format!("add_{}", areas.tried), "kind": "uninstall", "destination": name, "name": name, "state": "done", "title": format!("{name} no longer has Kuvo Code running"),
-                "steps": [step("checking", "Reaching it", "done"), step("removing", "Stopping and removing Kuvo Code", "done"), step("forgetting", "Taking it off your computers", "done")] })
-        } else {
-            let mut steps = add_steps(3, Some(json!({ "id": "starting", "title": "Restarting Kuvo Code there", "state": "now" })));
-            steps[1]["detail"] = json!("It has them already");
-            steps[2]["detail"] = json!("It has it already");
-            json!({ "id": format!("add_{}", areas.tried), "kind": "setup", "destination": name, "name": name, "state": "working", "title": format!("Setting up {name}…"), "steps": steps })
-        };
-        areas.tries.insert(0, tried.clone());
-        return Some(((202, json!({ "try": tried })), uninstall));
-    }
-    let rest = rest.strip_prefix("add")?;
+    let rest = route.strip_prefix("kuvo/computers/add")?;
     if !rest.is_empty() && !rest.starts_with('/') {
         return None;
     }
     let rest = rest.trim_start_matches('/');
-    if rest.is_empty() {
-        if method == "GET" {
-            return Some(((200, said(areas)), false));
-        }
-        if let Some(why) = &areas.add_cannot {
-            return Some(((409, json!({ "message": why })), false));
-        }
-        let destination = body["destination"].as_str().unwrap_or_default().trim().to_owned();
-        if destination.is_empty() || destination.starts_with('-') || destination.contains([':', '/', ' ']) {
-            return Some(((400, json!({ "message": "Give a host name, or user@host. For a port or an IPv6 address, add a Host for the machine to ~/.ssh/config and give its name." })), false));
-        }
-        areas.tried += 1;
-        let id = format!("add_{}", areas.tried);
-        let tried = if destination.starts_with("nowhere") {
-            json!({ "id": id, "kind": "add", "destination": destination, "name": destination, "state": "failed", "title": format!("Couldn’t add {destination}"),
-                "steps": add_steps(0, Some(step("checking", "Checking it", "failed"))),
-                "failure": { "title": format!("Couldn’t add {destination}"), "message": format!("Couldn’t reach {destination}. ssh: Could not resolve hostname {destination}: nodename nor servname provided, or not known."), "again": true } })
-        } else {
-            json!({ "id": id, "kind": "add", "destination": destination, "name": destination, "state": "asking", "title": format!("Adding {destination}…"),
-                "steps": add_steps(0, Some(json!({ "id": "checking", "title": "Checking it", "state": "now", "detail": format!("Connecting to {destination}") }))),
-                "question": { "id": "hostKey", "at": areas.tried, "title": format!("Is this {destination}?"),
-                    "message": format!("{} hasn’t connected to {destination} before. Trust it only if this fingerprint is {destination}’s own: its host’s console shows it, or ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub run on {destination}.", super::NAME),
-                    "facts": [{ "label": "Address", "value": destination }, { "label": "Fingerprint (ED25519)", "value": "SHA256:Vq0bYJx3mD2Wc7PpN1tKfUo9sLhGe5RaZi8XwCnEyTM", "code": true }],
-                    "answers": [{ "id": "cancel", "label": "Cancel", "kind": "plain" }, { "id": "trust", "label": "Trust", "kind": "primary" }] } })
-        };
-        // (One try a destination: a new one takes the place of what's over.)
-        areas.tries.retain(|each| each["destination"] != json!(destination));
-        areas.tries.insert(0, tried.clone());
-        return Some(((202, json!({ "try": tried })), false));
-    }
-    if rest == "events" {
+    if (rest.is_empty() || rest == "events") && method == "GET" {
         return Some(((200, said(areas)), false));
     }
     if rest == "code" {
@@ -632,69 +502,7 @@ pub fn adding(areas: &mut Areas, method: &str, route: &str, body: &Value, now: f
         }
         return Some(((200,answer),false));
     }
-    let (id, answering) = match rest.strip_suffix("/answer") {
-        Some(id) => (id, true),
-        None => (rest, false),
-    };
-    let Some(at) = areas.tries.iter().position(|each| each["id"] == json!(id)) else { return Some(((404, json!({ "message": "There’s no such try." })), false)) };
-    if !answering {
-        areas.tries.remove(at);
-        return Some(((200, json!({})), false));
-    }
-    if areas.tries[at]["state"] != json!("asking") {
-        return Some(((409, json!({ "message": "It isn’t asking that now." })), false));
-    }
-    // (An answer names the ask it's for: one that doesn't, or names another, isn't taken.)
-    if body.get("at") != Some(&areas.tries[at_ix(&areas.tries, id)]["question"]["at"]) {
-        return Some(((409, json!({ "message": "It isn’t asking that now." })), false));
-    }
-    if body["answer"] != json!("trust") {
-        // (The whole try, as it stops.)
-        let mut stopping = areas.tries.remove(at);
-        stopping.as_object_mut().expect("a try").remove("question");
-        stopping["state"] = json!("stopping");
-        stopping["title"] = json!("Stopping…");
-        return Some(((200, json!({ "try": stopping })), false));
-    }
-    let tried = &mut areas.tries[at];
-    tried.as_object_mut().expect("a try").remove("question");
-    tried["state"] = json!("working");
-    let mut steps = add_steps(2, Some(json!({ "id": "engine", "title": "Copying the engine", "state": "now", "detail": "41 of 98 MB", "sent": 41_000_000u64, "total": 98_000_000u64 })));
-    steps[0]["detail"] = tried["steps"][0]["detail"].clone();
-    tried["steps"] = json!(steps);
-    Some(((200, json!({ "try": tried })), false))
-}
-
-fn at_ix(tries: &[Value], id: &str) -> usize {
-    tries.iter().position(|each| each["id"] == json!(id)).unwrap_or_default()
-}
-
-/// The tries under way come to their end: one being added is one of your computers, one being set
-/// up again is. True when the list of computers changed.
-pub fn adding_goes_on(areas: &mut Areas) -> bool {
-    let mut changed = false;
-    for tried in areas.tries.iter_mut().filter(|each| each["state"] == json!("working")) {
-        let name = tried["name"].as_str().unwrap_or_default().to_owned();
-        let again = tried["kind"] == json!("setup");
-        for step in tried["steps"].as_array_mut().into_iter().flatten() {
-            step["state"] = json!("done");
-            if step["id"] == json!("seeding") {
-                step["detail"] = json!(if again { "It keeps its own".to_owned() } else { format!("Copied 3 keys and 2 accounts. One sign-in renews itself, so sign in to it on {name}.") });
-            }
-            if let Some(step) = step.as_object_mut() {
-                step.remove("sent");
-                step.remove("total");
-            }
-        }
-        tried["state"] = json!("done");
-        tried["title"] = json!(if again { format!("{name} is set up again") } else { format!("{name} is one of your computers") });
-        tried["computer"] = json!({ "key": format!("key_added_{name}"), "name": name });
-        if !again && !areas.added.contains(&name) {
-            areas.added.push(name);
-            changed = true;
-        }
-    }
-    changed
+    None
 }
 
 /// The computers as listed now: those removed gone, those being reached again so.
@@ -706,17 +514,10 @@ fn reach_titles() -> Value {
 
 fn listed(areas: &Areas) -> Vec<Value> {
     let added = areas.added.iter().map(|name| {
-        let busy = areas.tries.iter().any(|each| each["destination"] == json!(name) && each["state"] == json!("working"));
-        let mut setup = json!({ "id": "setup", "label": "Set Up Again" });
-        if busy {
-            setup["why"] = json!("It’s being set up now.");
-        }
         json!({ "key": format!("key_added_{name}"), "name": name, "kind": "machine", "id": name, "reach": "connected", "version": "0.8.0", "engine": "2.3.0", "system": "macOS 15.1", "working": 0, "atWork": [], "limits": [],
             "features": kuvo_box::gate::REQUIRED,
             "actions": [{ "id": "rename", "label": "Rename" },
-                { "id": "remove", "label": "Remove", "confirm": { "title": format!("Remove {name}?"), "message": format!("Your other computers stop reaching {name}. It keeps running, with its sessions, and you can add it again later."), "label": "Remove" }, "removal": { "choices": ["unlink", "wipe"] } },
-                setup,
-                { "id": "uninstall", "label": "Uninstall", "confirm": { "title": format!("Uninstall Kuvo Code from {name}?"), "message": format!("{} connects to {name} over SSH and stops Kuvo Code there: its engine and agents, and what starts them after a restart. The sign-ins and keys it keeps are deleted. Its sessions stay in ~/.kuvo-code on {name}.", super::NAME), "label": "Uninstall" } }] })
+                { "id": "remove", "label": "Remove", "confirm": { "title": format!("Remove {name}?"), "message": format!("Your other computers stop reaching {name}. It keeps running, with its sessions, and you can add it again later."), "label": "Remove" }, "removal": { "choices": ["unlink", "wipe"] } }] })
     });
     let computers = match &areas.landing {
         Some(landing) => landing.clone(),
@@ -821,20 +622,11 @@ fn listed(areas: &Areas) -> Vec<Value> {
                     }
                 }
             }
-            if let Some((_, why)) = areas.cant_bring_up.iter().find(|(key, _)| computer["key"] == json!(key)) {
-                let name = computer["name"].as_str().unwrap_or_default().to_owned();
-                computer["update"] = json!({ "state": "waiting", "title": format!("Kuvo on {name} needs an update"), "detail": why });
-            }
             if areas.to_set_up.iter().any(|key| computer["key"] == json!(key)) {
                 let name = computer["name"].as_str().unwrap_or_default().to_owned();
                 computer["update"] = json!({ "state": "waiting", "title": format!("Kuvo on {name} needs an update"), "detail": format!("{} hasn’t set it up over SSH, so it can’t update it yet. Set it up over SSH once: what runs there stays.", super::NAME) });
                 let action = json!({ "id": "add", "label": "Set Up Over SSH…", "address": computer["id"] });
                 computer["update"]["action"] = action;
-            }
-            if areas.set_up_again.iter().any(|key| computer["key"] == json!(key))
-                && let Some(actions) = computer["actions"].as_array_mut()
-            {
-                actions.push(json!({ "id": "setup", "label": "Set Up Again" }));
             }
             if computer["here"] == json!(true)
                 && let Some(updating) = &areas.here_update
@@ -851,14 +643,6 @@ fn listed(areas: &Areas) -> Vec<Value> {
                     if updating.working > 0 {
                         action["confirm"] = json!({ "title": format!("Update Kuvo on {name} now?"), "message": format!("{} at work on {name} stop as Kuvo restarts there.", if updating.working == 1 { "1 session is".to_owned() } else { format!("{} sessions are", updating.working) }), "label": "Update Now" });
                     }
-                    computer["update"]["action"] = action;
-                }
-            }
-            if let Some(updating) = areas.updates.iter().find(|updating| computer["key"] == json!(updating.key)) {
-                let name = computer["name"].as_str().unwrap_or_default().to_owned();
-                let (update, action) = update_said(updating, &name);
-                computer["update"] = update;
-                if let Some(action) = action {
                     computer["update"]["action"] = action;
                 }
             }

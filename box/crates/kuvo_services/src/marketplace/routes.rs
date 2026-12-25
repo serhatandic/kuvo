@@ -985,6 +985,7 @@ impl MarketplaceService {
 
     async fn save(&self, item: &str, body: Value, places: &[PathBuf]) -> (u16, Value) {
         let new = matches!(item, "save-skill" | "edit-skill") && body["was"].is_null();
+        if new && item == "save-skill" && let Some(why) = self.unportable_new_skill(&body["skill"]) { return no(422, &why); }
         let saved = self.save_where_kept(item, body, places).await;
         if new && saved.0 == 200 {
             kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
@@ -992,6 +993,15 @@ impl MarketplaceService {
             });
         }
         saved
+    }
+
+    /// Every way to add a skill ends in `save`, so its file names are checked there, once.
+    /// One that's installed already is never refused for them.
+    fn unportable_new_skill(&self, skill: &Value) -> Option<String> {
+        let skill: InstalledSkill = serde_json::from_value(skill.clone()).ok()?;
+        let state = self.read_state().ok()?;
+        if state.skills.iter().any(|had| had.name == skill.name) { return None; }
+        own_skills::unportable(&skill)
     }
 
     async fn save_where_kept(&self, item: &str, body: Value, places: &[PathBuf]) -> (u16, Value) {

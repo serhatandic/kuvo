@@ -131,6 +131,20 @@ fn path_key(path: &str) -> String {
     path.nfd().flat_map(char::to_lowercase).collect()
 }
 
+/// Why a skill can't be added: a name in it that some computer can't keep. (Only for one being added.
+/// One that's already installed stays, and updates, with the names it has.)
+pub(super) fn unportable(skill: &InstalledSkill) -> Option<String> {
+    let mut seen = HashMap::new();
+    let whole = std::iter::once(skill.name.as_str()).chain(skill.files.iter().map(|file| file.path.as_str()));
+    if let Some(odd) = whole.into_iter().find(|path| !portable_path(path)) {
+        return Some(format!("This skill can’t be added: Windows can’t keep a file or folder named “{odd}”. Rename it in the skill and try again."));
+    }
+    skill.files.iter().find_map(|file| {
+        let other = seen.insert(path_key(&file.path), &file.path)?;
+        Some(format!("This skill can’t be added: “{other}” and “{}” are the same file on a Mac or Windows. Rename one in the skill and try again.", file.path))
+    })
+}
+
 pub(super) fn split_document(text: &str) -> (String, String) {
     let norm = text.replace("\r\n", "\n").replace('\r', "\n");
     if let Some((start, rest)) = norm.split_once('\n')
