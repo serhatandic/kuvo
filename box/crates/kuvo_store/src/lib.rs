@@ -40,6 +40,7 @@ pub mod your_instructions;
 pub mod own_tools;
 pub mod shown;
 pub mod queue_preferences;
+pub mod wakes;
 pub mod work_queue;
 
 /// The time since 1970 on this computer's clock (none before it): the one place the box reads
