@@ -525,6 +525,47 @@ for (const step of ["vault-claimed", "vault-done"])
     checkNoPlaintext(box.home, [secret, key]);
   });
 
+const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+test("an update that goes back knows each vault command that ran, and so does the next one", { timeout: 120000, skip: !previous && "Set KUVO_CONFORMANCE_PREVIOUS_BOX_BIN to a released kuvo-box from before the database." }, async t => {
+  const older = boxBinary(previous), { computer } = await bench(t);
+  const box = await computer("Vault", older, () => ({ KUVO_VAULT_AGENTS: "1", KUVO_TEST_LOGIN_ENV: "off" }));
+  const secret = value(), { ask, proc, key, item } = await create(box, secret);
+  const session = fullAccess(sessionOf({ id: "ses_back", title: "Release", directory: box.home }));
+  box.engine.sessions.push(session);
+  assert.equal((await ask("POST", vault + "/grants", { item: item.id, who: { everyone: true }, how: "own" }, header)).status, 200);
+  await proc.stop();
+  const ran = path.join(box.home, "ran"), mark = path.join(box.home, "run/previous"), kept = path.join(box.home, "run/owned-data/mutations");
+  const said = {};
+  const run = async (binary, ...operations) => {
+    const started = box.start(binary), on = box.connect(await started.ready());
+    for (const operation of operations) {
+      const command = { command: `echo ${operation} >> '${ran}'; echo "${operation} $VAULT_TEST"`, variables: { VAULT_TEST: item.name }, why: "Check the authorized fixture." };
+      calling(box, session, "vault_run", command, "call_" + operation);
+      const answer = await on("POST", vault + "/tools", { session: session.id, name: "vault_run", arguments: command, operation });
+      assert.equal(answer.status, 200, answer.text);
+      assert.match(answer.json.text, new RegExp(operation + " \\[vault: "));
+      assert.deepEqual(said[operation] ??= answer.json, answer.json);
+    }
+    return started;
+  };
+  await (await run(older, "one")).stop();
+  const files = fs.readdirSync(kept);
+  assert.equal(files.length, 1);
+  write(mark, "versions/0.8.0-beta.103-111111111111/bin");
+  await (await run(boxBinary(), "one", "two")).stop();
+  assert.equal(fs.readdirSync(kept).length, 2);
+  // It goes back, and is updated once more.
+  await (await run(older, "one", "two", "three")).stop();
+  const last = await run(boxBinary(), "one", "two", "three");
+  fs.rmSync(mark);
+  await until(() => !fs.readdirSync(kept).length, "the old files never went", 30000);
+  await last.stop();
+  await run(boxBinary(), "one", "two", "three");
+  assert.deepEqual(fs.readFileSync(ran, "utf8").trim().split("\n"), ["one", "two", "three"]);
+  checkAnswersKept(box.home, Object.values(said), [secret, key]);
+  checkNoPlaintext(box.home, [secret, key]);
+});
+
 test("a closed gate still fills a pre-approved sign-in once for its running browser call", async t => {
   const { computer } = await bench(t);
   const box = await computer("Vault");
