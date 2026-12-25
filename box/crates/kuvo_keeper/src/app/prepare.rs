@@ -20,6 +20,7 @@ use kuvo_store::{files, home::Home};
 use sha2::{Digest, Sha256};
 
 use crate::{
+    fetch::begun,
     fleet::{Candidate, Fetcher},
     manifest::AppPack,
     staging,
@@ -34,8 +35,6 @@ use kuvo_installed_app::versions::MADE_FROM;
 const ROOM: u64 = 500_000_000;
 /// How long the new version has to say what it is. (Its first run is also a virus scan's first look.)
 const ANSWERS: Duration = Duration::from_secs(90);
-/// How long a download may say nothing.
-const SILENT: Duration = Duration::from_secs(60);
 /// How long one try at a download goes on for; the next goes on from there.
 const DOWNLOADS: Duration = Duration::from_secs(3600);
 
@@ -142,7 +141,7 @@ pub async fn prepare(place: &Arc<Place>, target: &Arc<Target>) -> Result<(), Pro
         let (place, target, next) = (place.clone(), target.clone(), next.clone());
         threads::own_thread("app-update", move || {
             process::lower_this_thread();
-            if place.app.is_mac() { unpack_bundle(&place, &target, pack, &next) } else { unpack_whole(&place, &target, pack, kept, &next) }
+            if place.app.is_mac() { unpack_bundle(&place, &target, pack, &next) } else { unpack_whole(&place, &target, pack.file, kept, &next) }
         })
         .await?
     };
@@ -167,59 +166,112 @@ pub async fn prepare(place: &Arc<Place>, target: &Arc<Target>) -> Result<(), Pro
 
 // MARK: Downloading
 
-/// The pack, whole, as the signed manifest says it. What was downloaded before goes on from there.
-async fn download(place: &Arc<Place>, target: &Arc<Target>, kept: u64) -> Result<File, Problem> {
-    let path = place.downloads().join(format!("{}.part", target.pack.sha256));
-    let (there, asked) = (place.clone(), target.clone());
-    let (mut file, mut have) = threads::own_thread("app-update", {
-        let path = path.clone();
-        move || begin_download(&there, &asked, &path, kept)
-    })
-    .await??;
-    let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(30)).read_timeout(SILENT).build().map_err(io::Error::other)?;
-    let mut tries = [Duration::from_secs(5), Duration::from_secs(20)].into_iter();
-    let until = tokio::time::Instant::now() + DOWNLOADS;
-    while have < target.pack.size {
-        place.go_on()?;
-        let went = tokio::time::timeout_at(until, go_on_from(&client, place, &target.pack, &mut file, &mut have)).await;
-        match went.unwrap_or_else(|_| Err(Problem::Said("Kuvo’s new version couldn’t be downloaded: the connection is too slow. It goes on by itself.".into()))) {
-            Ok(()) => {}
-            Err(Problem::Said(_)) if tries.len() > 0 => tokio::time::sleep(tries.next().unwrap_or_default()).await,
-            Err(problem) => return Err(problem),
-        }
-    }
-    let asked = target.clone();
-    threads::own_thread("app-update", move || {
-        process::lower_this_thread();
-        file.sync_all()?;
-        match check(&mut file, &asked.pack) {
-            Ok(()) => Ok(file),
-            // (Whatever is wrong with it, it isn't gone on with.)
-            Err(problem) => {
-                drop(file);
-                let _ = fs::remove_file(&path);
-                Err(problem)
-            }
-        }
-    })
-    .await?
+/// A pack's file as far as it's downloaded, to go on from.
+struct Part {
+    path: PathBuf,
+    file: File,
+    have: u64,
 }
 
-fn begin_download(place: &Place, target: &Target, path: &Path, kept: u64) -> Result<(File, u64), Problem> {
+impl Part {
+    fn open(path: PathBuf, pack: &AppPack) -> io::Result<Self> {
+        let file = File::options().create(true).truncate(false).read(true).write(true).open(&path)?;
+        let have = file.metadata()?.len();
+        let mut part = Self { path, file, have };
+        if have > pack.size { part.restart()? } else { part.file.seek(SeekFrom::Start(have)).map(drop)? }
+        Ok(part)
+    }
+
+    fn restart(&mut self) -> io::Result<()> {
+        self.file.set_len(0)?;
+        self.file.seek(SeekFrom::Start(0))?;
+        self.have = 0;
+        Ok(())
+    }
+
+    /// The pack, where that's what was downloaded.
+    async fn whole(mut self, pack: &AppPack) -> Result<Self, Problem> {
+        let pack = pack.clone();
+        threads::own_thread("app-update", move || {
+            process::lower_this_thread();
+            self.file.sync_all()?;
+            match check(&mut self.file, &pack) {
+                Ok(()) => Ok(self),
+                // (Whatever is wrong with it, it isn't gone on with.)
+                Err(problem) => {
+                    drop(self.file);
+                    let _ = fs::remove_file(&self.path);
+                    Err(problem)
+                }
+            }
+        })
+        .await?
+    }
+}
+
+/// Where what an address gives of a pack is kept: the second's apart, so whatever is there takes nothing
+/// away from what the first gave.
+fn parts(folder: &Path, pack: &AppPack) -> [PathBuf; 2] {
+    [folder.join(format!("{}.part", pack.sha256)), folder.join(format!("{}.second.part", pack.sha256))]
+}
+
+/// The pack, whole, as the signed manifest says it. What was downloaded before goes on from there.
+async fn download(place: &Arc<Place>, target: &Arc<Target>, kept: u64) -> Result<Part, Problem> {
+    let (there, asked) = (place.clone(), target.clone());
+    let mut part = threads::own_thread("app-update", move || begin_download(&there, &asked, kept)).await??;
+    let (fetcher, pack) = (&place.fetcher, &target.pack);
+    let mut second = fetcher.second(&pack.url);
+    let mut waits = fetcher.waits();
+    let until = tokio::time::Instant::now() + DOWNLOADS;
+    while part.have < pack.size {
+        place.go_on()?;
+        let went = tokio::time::timeout_at(until, go_on_from(&pack.url, None, place, pack, &mut part)).await;
+        let missed = match went.unwrap_or_else(|_| Err(Missed::said("Kuvo’s new version couldn’t be downloaded: the connection is too slow. It goes on by itself."))) {
+            Ok(()) => continue,
+            Err(missed @ Missed { problem: Problem::GivesWay, .. }) => return Err(missed.problem),
+            Err(missed) => missed,
+        };
+        let wait = waits.next();
+        let next = tokio::time::Instant::now() + wait.unwrap_or_default();
+        if missed.failed.as_ref().is_some_and(|failed| fetcher.asks_second(failed, wait))
+            && let Some(there) = second.take()
+        {
+            match tokio::time::timeout_at(until, from_second(&there, place, pack)).await {
+                Ok(Ok(part)) => return Ok(part),
+                Ok(Err(Problem::GivesWay)) => return Err(Problem::GivesWay),
+                // (As if there were none.)
+                _ => {}
+            }
+        }
+        if wait.is_none() {
+            return Err(missed.problem);
+        }
+        tokio::time::sleep_until(next).await;
+    }
+    part.whole(pack).await
+}
+
+/// The pack from the releases' second address.
+async fn from_second(url: &str, place: &Place, pack: &AppPack) -> Result<Part, Problem> {
+    let [_, path] = parts(&place.downloads(), pack);
+    let mut part = Part::open(path, pack)?;
+    if part.have < pack.size {
+        go_on_from(url, Some(place.fetcher.second_answers()), place, pack, &mut part).await.map_err(|missed| missed.problem)?;
+    }
+    part.whole(pack).await
+}
+
+fn begin_download(place: &Place, target: &Target, kept: u64) -> Result<Part, Problem> {
     let folder = place.downloads();
+    let mine = parts(&folder, &target.pack);
     files::create_private_dirs(&folder)?;
     // (Another version's, which isn't wanted any more.)
-    for other in fs::read_dir(&folder)?.flatten().filter(|other| other.path() != path) {
+    for other in fs::read_dir(&folder)?.flatten().filter(|other| !mine.contains(&other.path())) {
         let _ = fs::remove_file(other.path());
     }
-    let mut file = File::options().create(true).truncate(false).read(true).write(true).open(path)?;
-    let mut have = file.metadata()?.len();
-    if have > target.pack.size {
-        file.set_len(0)?;
-        have = 0;
-    }
-    file.seek(SeekFrom::Start(have))?;
-    let left = target.pack.size - have;
+    let [first, _] = mine;
+    let part = Part::open(first, &target.pack)?;
+    let left = target.pack.size - part.have;
     // (What its files take, and the box's release beside them: its pack, and its program out of it.)
     let needed = left + target.pack.unpacked + kept * 4 + ROOM;
     for folder in [&folder, &place.app.versions()] {
@@ -228,53 +280,77 @@ fn begin_download(place: &Place, target: &Target, path: &Path, kept: u64) -> Res
             return Err(Problem::Said(format!("There isn’t enough space on this disk for Kuvo’s new version: {} MB more are needed. It goes on by itself once there is.", (needed - free).div_ceil(1_000_000))));
         }
     }
-    Ok((file, have))
+    Ok(part)
 }
 
-async fn go_on_from(client: &reqwest::Client, place: &Place, pack: &AppPack, file: &mut File, have: &mut u64) -> Result<(), Problem> {
-    let unreached = |error: reqwest::Error| Problem::Said(match error.status() {
-        Some(status) => format!("Kuvo’s new version couldn’t be downloaded: the server answered {}. It’s tried again by itself.", status.as_u16()),
-        None => "Kuvo’s new version couldn’t be downloaded. It’s tried again by itself.".into(),
-    });
-    let mut asked = client.get(&pack.url);
-    if *have > 0 {
-        asked = asked.header(reqwest::header::RANGE, format!("bytes={have}-"));
+/// Why a try at a download came to nothing.
+struct Missed {
+    problem: Problem,
+    /// The request's own error, where it's that.
+    failed: Option<reqwest::Error>,
+}
+
+impl Missed {
+    fn said(why: &str) -> Self {
+        Problem::Said(why.into()).into()
     }
-    let mut answer = asked.send().await.map_err(unreached)?;
+}
+
+impl From<Problem> for Missed {
+    fn from(problem: Problem) -> Self {
+        Self { problem, failed: None }
+    }
+}
+
+impl From<io::Error> for Missed {
+    fn from(error: io::Error) -> Self {
+        Problem::from(error).into()
+    }
+}
+
+/// Goes on with the pack from `url`, which has `answers` to begin.
+async fn go_on_from(url: &str, answers: Option<Duration>, place: &Place, pack: &AppPack, part: &mut Part) -> Result<(), Missed> {
+    let unreached = |error: reqwest::Error| Missed {
+        problem: Problem::Said(match error.status() {
+            Some(status) => format!("Kuvo’s new version couldn’t be downloaded: the server answered {}. It’s tried again by itself.", status.as_u16()),
+            None => "Kuvo’s new version couldn’t be downloaded. It’s tried again by itself.".into(),
+        }),
+        failed: Some(error),
+    };
+    let mut asked = place.fetcher.client().get(url);
+    if part.have > 0 {
+        asked = asked.header(reqwest::header::RANGE, format!("bytes={}-", part.have));
+    }
+    let mut answer = begun(asked, answers).await.ok_or_else(|| Missed::said("Kuvo’s new version couldn’t be downloaded. It’s tried again by itself."))?.map_err(unreached)?;
     let goes_on = answer.status() == reqwest::StatusCode::PARTIAL_CONTENT
-        && answer.headers().get(reqwest::header::CONTENT_RANGE).and_then(|range| range.to_str().ok()).is_some_and(|range| range.starts_with(&format!("bytes {have}-")));
-    if !goes_on {
+        && answer.headers().get(reqwest::header::CONTENT_RANGE).and_then(|range| range.to_str().ok()).is_some_and(|range| range.starts_with(&format!("bytes {}-", part.have)));
+    // (An answer that's only an error says nothing about what's downloaded, which stays.)
+    if !goes_on && (answer.status().is_success() || answer.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE) {
         // (From its start: the server doesn't go on, or has another length.)
-        file.set_len(0)?;
-        file.seek(SeekFrom::Start(0))?;
-        *have = 0;
+        part.restart()?;
         if answer.status() == reqwest::StatusCode::PARTIAL_CONTENT || answer.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
-            return Err(Problem::Said("Kuvo’s new version couldn’t be downloaded. It’s tried again by itself.".into()));
+            return Err(Missed::said("Kuvo’s new version couldn’t be downloaded. It’s tried again by itself."));
         }
     }
     answer = answer.error_for_status().map_err(unreached)?;
     let mut looked = Instant::now();
     while let Some(chunk) = answer.chunk().await.map_err(unreached)? {
-        if *have + chunk.len() as u64 > pack.size {
-            file.set_len(0)?;
-            file.seek(SeekFrom::Start(0))?;
-            *have = 0;
-            return Err(damaged());
+        if part.have + chunk.len() as u64 > pack.size {
+            part.restart()?;
+            return Err(damaged().into());
         }
-        file.write_all(&chunk)?;
-        *have += chunk.len() as u64;
+        part.file.write_all(&chunk)?;
+        part.have += chunk.len() as u64;
         if looked.elapsed() > Duration::from_secs(1) {
             place.go_on()?;
             looked = Instant::now();
         }
     }
     // (An answer that's whole and isn't the pack: a page in its place. Asked again at once, it'd be the same.)
-    if *have < pack.size {
+    if part.have < pack.size {
         // (And nothing of it is gone on from.)
-        file.set_len(0)?;
-        file.seek(SeekFrom::Start(0))?;
-        *have = 0;
-        return Err(Problem::Said("Kuvo’s new version couldn’t be downloaded: the server sent something else. It’s tried again by itself.".into()));
+        part.restart()?;
+        return Err(Missed::said("Kuvo’s new version couldn’t be downloaded: the server sent something else. It’s tried again by itself."));
     }
     Ok(())
 }
@@ -329,15 +405,15 @@ fn program_in(place: &Place, next: &Path) -> PathBuf {
 /// A Mac's version in `next`: its bundle, out of the pack as `ditto` packed it (the signature and the
 /// notarization stay whole), named so that macOS passes it over until it's where the app is. It's Kuvo,
 /// the version the release says, signed as the one in place is, and made for this Mac.
-fn unpack_bundle(place: &Place, target: &Target, pack: File, next: &Path) -> Result<(), Problem> {
+fn unpack_bundle(place: &Place, target: &Target, pack: Part, next: &Path) -> Result<(), Problem> {
     #[cfg(target_os = "macos")]
     {
         use kuvo_installed_app::mac::{BUNDLE, Info, verify};
-        drop(pack);
+        let Part { path, file, .. } = pack;
+        drop(file);
         remove_folder(next)?;
         fs::create_dir(next)?;
         let unpacked = next.join("unpacked");
-        let path = place.downloads().join(format!("{}.part", target.pack.sha256));
         let done = std::process::Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(&path).arg(&unpacked).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status()?;
         place.go_on()?;
         let found: Vec<_> = fs::read_dir(&unpacked).into_iter().flatten().flatten().map(|entry| entry.path()).collect();

@@ -67,6 +67,15 @@ Every computer below 0.8.0 updates to 0.8.0 first, then onward: 0.8.0 is the fir
 - **Machines brought up to date over SSH** (a released 0.7.2 or beta.1 Linux machine, by its main): a main past 0.8.0 never sends its own box/2 release, which they'd refuse. It sends 0.8.0's, read from `v0.8.0/boxes-release.json` and checked (signed with Kuvo's key, 0.8.0 exactly, box/1); the machine goes on from 0.8.0 by itself (`kuvo_keeper::stone::for_older`). A private main first checks its own frozen `boxes.json` for that signed Rust release. If the feed still holds a beta it tries the public tag. A failed check records the address of the required download.
 - **Reinstalling** follows the same rule. Keep Data normally leaves the installed programs to start again and update themselves. Without them, a moved folder, a removal record or a saved link still means an earlier install. If its confirmed release cannot be established, the installer names the 0.8.0 download on its own tag before replacing anything in the data folder.
 
+### The second address
+
+From 0.8.0 on, a computer that can't reach a release on GitHub, or gets a 404 for it (or a 410 or 451: gone, or taken down for legal reasons), asks `https://updates.kuvo.run/releases` for the same file ([how](architecture/updates-unstoppable.md#one-updater-per-computer)). Nothing is there now, and it doesn't have to be: it's for the day the repository moves, is renamed or goes. Then put the files there under the paths GitHub has them at, byte for byte:
+
+- `latest/download/` and `download/beta/`: `boxes.json`, `boxes-current.json`, `appcast.xml` and `appcast-current.xml`.
+- `download/v<version>/`: the newest release's files (`files.txt` lists them), and those of 0.8.0 and every later stop, with their `boxes-release.json`.
+
+Leave the addresses in them as they are: they name GitHub, and a computer looks for each file here once it isn't there. From then on every release goes there as well, at the same time as to GitHub: a computer that only reaches this address takes what's there for the newest. Answer 404 for what isn't here, never a page. Versions before 0.8.0 don't know this address.
+
 ### A later stop
 
 A release that later ones can't do without (it converts data in a way a later version no longer can) becomes a stop: add its version to `STOPS` in `scripts/release-lanes.mjs` after it's out and before anything after it is built, and every release after it is signed as requiring it. Nothing else changes in how it's published.

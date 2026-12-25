@@ -14,8 +14,9 @@ use crate::{
     update_status::{self, Outcome, Step},
 };
 
-/// Kuvo's releases on GitHub, where every public channel's signed feed is.
-pub const RELEASES: &str = "https://github.com/serhatandic/kuvo/releases";
+/// Where every public channel's signed feed is, and the second address it's asked for at only where the
+/// first can't be reached or has no such file (`crate::fetch`).
+pub use kuvo_installed_app::releases::{RELEASES, SECOND_RELEASES};
 
 /// The folder a public channel's feed is in, under [`RELEASES`]. A computer gets betas or only full
 /// releases as a person chose (`kuvo_store::kuvo_updates`); where nobody did, by the version it runs.
@@ -55,6 +56,16 @@ pub(crate) fn releases(home: &Home) -> Option<String> {
         std::env::var("KUVO_TEST_RELEASES").ok()
     } else {
         Some(RELEASES.to_owned())
+    }
+}
+
+/// Their second address for this home: a test's own (`KUVO_TEST_SECOND_RELEASES`) in a scratch home,
+/// which never asks the real one.
+pub(crate) fn second_releases(home: &Home) -> Option<String> {
+    if crate::prepare_command::is_scratch(home).ok()? {
+        std::env::var("KUVO_TEST_SECOND_RELEASES").ok()
+    } else {
+        Some(SECOND_RELEASES.to_owned())
     }
 }
 
@@ -508,7 +519,7 @@ impl Updater {
         Some(Self {
             home: home.clone(),
             keys: fleet::trusted_keys(home),
-            fetcher: Fetcher::default(),
+            fetcher: Fetcher::of(home),
             adopted: std::sync::Mutex::new(None),
             checks: tokio::sync::Notify::new(),
             verified: std::sync::atomic::AtomicBool::new(false),
@@ -522,12 +533,19 @@ impl Updater {
     /// Whether the release feed can be read and verified here now.
     pub async fn reads_feed(&self) -> bool {
         match channel(&self.home, &self.keys) {
-            Some(channel) => matches!(
-                self.fetcher.check(&channel.url, &self.keys).await,
-                Ok(Some(_))
-            ),
+            Some(channel) => matches!(self.newest(&channel).await, Ok(Some(_))),
             None => false,
         }
+    }
+
+    /// The channel's newest release, as its feed has it.
+    async fn newest(&self, channel: &Channel) -> io::Result<Option<fleet::FeedRelease>> {
+        let home = &self.home;
+        let installed = fleet::installed(home)?.0;
+        let offered = read_feed(home, &self.keys)
+            .filter(|offered| offered.newer_than(installed.as_deref()))
+            .map(|offered| offered.version().to_owned());
+        self.fetcher.check_newest(&channel.url, &self.keys, offered.or(installed).as_deref()).await
     }
 
     /// The feed was read and verified by this very process: it's a working updater.
@@ -842,7 +860,7 @@ impl Updater {
         let Some(checked_channel) = channel(home, &self.keys) else {
             return Ok(());
         };
-        let result = self.fetcher.check(&checked_channel.url, &self.keys).await;
+        let result = self.newest(&checked_channel).await;
         if channel(home, &self.keys).is_none_or(|channel| channel.url != checked_channel.url) {
             return Ok(());
         }
