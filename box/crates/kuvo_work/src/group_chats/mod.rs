@@ -38,15 +38,19 @@ pub type Reply<T> = Result<T, GroupChatError>;
 pub type Pending<'a, T> = BoxFuture<'a, Reply<T>>;
 
 /// Storage owns atomic writes and format checks. None means create only.
+/// `save_since` writes only what isn't as in `saved`, which is what's kept.
 /// Held group chats are excluded from live enumeration. Journal operations are
 /// keyed by authenticated peer, direction and delivery ID.
 pub trait GroupChatStore: Send + Sync {
     fn list(&self) -> Reply<Vec<GroupChatId>>;
     fn load(&self, id: &GroupChatId) -> Reply<GroupChat>;
     fn save(&self, group_chat: &GroupChat, previous_revision: Option<u64>) -> Reply<()>;
+    fn save_since(&self, group_chat: &GroupChat, saved: &GroupChat) -> Reply<()>;
     fn journals(&self) -> Reply<Vec<PeerJournal>>;
     fn save_journal(&self, journal: &PeerJournal) -> Reply<()>;
-    /// Keeps `journal` in place of what was kept of that delivery, wherever that was.
+    /// Keeps `journal` in place of what was kept of that delivery.
+    fn shorten_journal(&self, journal: &PeerJournal) -> Reply<()>;
+    /// The same, with nothing left of what was kept.
     fn empty_journal(&self, journal: &PeerJournal) -> Reply<()>;
 }
 
@@ -197,7 +201,6 @@ pub trait GroupChatService: Send + Sync {
 pub mod discussion;
 mod asks;
 pub use asks::{OpenAsk, OpenAsks};
-mod earlier;
 mod old_groups;
 pub(crate) mod files;
 mod menu;

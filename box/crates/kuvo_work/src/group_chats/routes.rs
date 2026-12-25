@@ -351,7 +351,10 @@ pub fn register_resident(
 ) {
     let service = service.map_err(|error| {
         eprintln!("Couldn’t start group chats. {error}");
-        "Couldn’t open saved group chats on this computer."
+        match error {
+            GroupChatError::Version(_) => "A newer Kuvo saved the group chats on this computer. Update Kuvo here to open them.",
+            _ => "Couldn’t open saved group chats on this computer.",
+        }
     });
     let unavailable = |message| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, message);
     macro_rules! write {

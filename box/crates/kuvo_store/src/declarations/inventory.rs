@@ -1,6 +1,9 @@
 use super::*;
 
 // Keep these declarations with the stored-format inventory.
+/// The chats and their mail share one database.
+const GROUP_CHATS: Location = Location { snapshot: Snapshot::Sqlite, ..Location::bytes("home/group_chats/group_chats-1.sqlite") };
+
 pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
     DataDeclaration {
         kind: "setupLeadership",
@@ -882,7 +885,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         kind: "group_chats",
         owner: Authority::Fixed(Owner::LocalComputer),
         conflict: Conflict::OwnerOrder,
-        backup: Backup::Storage(&[Location::bytes("home/group_chats/group_chat_*/group_chat-v2.json"), Location::bytes("home/group_chats/group_chat_*/group_chat.json"), Location::bytes("home/group_chats/earlier/*.json")]),
+        backup: Backup::Storage(&[GROUP_CHATS, Location::bytes("home/group_chats/earlier/*.json")]),
         restore: Restore::NeedsFreshApproval,
         families: &["Group chats"],
         shared: None,
@@ -892,7 +895,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         kind: "groupChatPeerJournals",
         owner: Authority::Fixed(Owner::LocalComputer),
         conflict: Conflict::OwnerOrder,
-        backup: Backup::Storage(&[Location::bytes("home/group_chats/peer-v2/*.json"), Location::bytes("home/group_chats/peer-v2-files/*.json"), Location::bytes("home/group_chats/peer-v2-manage/*.json"), Location::bytes("home/group_chats/peer/*.json")]),
+        backup: Backup::Storage(&[GROUP_CHATS]),
         restore: Restore::NeedsFreshApproval,
         families: &["Group chats"],
         shared: None,
