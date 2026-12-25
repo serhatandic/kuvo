@@ -3192,6 +3192,9 @@ async fn work_from_a_job_or_an_open_item_starts_by_itself_on_any_computer() {
         // Closed since, and what others say is nothing to go by.
         a.app("PATCH", &format!("kuvo/work-queue/items/{id}"), json!({"status":"done"})).await;
         a.complete(LEAD).await;
+        // (How it ended comes first, so it can't take the place of the turn the news gives.)
+        a.told().await;
+        a.complete(LEAD).await;
         a.hears_news(&r).await;
         a.take(LEAD).await;
         let no = a.refused(LEAD, "group_chat_finish", finish(&number)).await;
