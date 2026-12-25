@@ -5572,7 +5572,7 @@ async fn linked_work_on_a_member_changes_the_main_queue() {
             if queue::item(&member, queue::COPY, id).is_some() {
                 let (_, computers) = request(&b, "GET", "kuvo/computers", None, true).await;
                 if computers["computers"].as_array().is_some_and(|rows| rows.iter().any(|row|
-                    row["key"] == encode(&public(1)) && row["features"].as_array().is_some_and(|features| features.contains(&json!("work-queue.lifecycle"))))) {
+                    row["key"] == encode(&public(1)) && row["features"].as_array().is_some_and(|features| features.contains(&json!("work-queue.steps"))))) {
                     break;
                 }
             }

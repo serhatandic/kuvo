@@ -88,21 +88,9 @@ impl Writer {
                     ToolApproved::Yes(_) if call.cancel.is_cancelled() => refused("The call was stopped."),
                     ToolApproved::Yes(caller) => {
                         let mut args = args.clone();
-                        let fields = args.as_object_mut().expect("tool arguments");
-                        // Lifecycle records are made by this computer, not submitted
-                        // by the agent or inferred from a remote computer's version.
-                        fields.remove("_kuvoLifecycle");
-                        fields.remove("_kuvoTurnComputer");
-                        fields.remove("_kuvoTurn");
+                        // (That a turn began is this computer's to say, not an agent's.)
+                        args.as_object_mut().expect("tool arguments").remove("_kuvoLifecycle");
                         let enabled = kuvo_store::queue_preferences::enabled(&home);
-                        if matches!(name, "queue_add" | "queue_update") && args["working"] == true && !caller.seat
-                            && enabled && engine.queue_session_enabled(&caller.root).await
-                        {
-                            args["_kuvoTurnComputer"] = writer.here_computer();
-                            if let Some(turn) = engine.queue_turn(&caller.root).await {
-                                args["_kuvoTurn"] = turn.into();
-                            }
-                        }
                         match writer.run_tool(name, args, caller, operation.clone().map(Once::Here), &engine, enabled).await {
                             Ok(answer) => answer,
                             Err(error) => {
@@ -253,6 +241,7 @@ impl Writer {
                 }
                 Ok(answer)
             }
+            "queue_update" if args["_kuvoLifecycle"].is_string() => self.turn_began(args, caller).await,
             "queue_update" => {
                 let links = relate::Links::of(&args, false)?;
                 if links.is_empty() {
@@ -397,8 +386,8 @@ impl Writer {
                 return Err(bad("Your queue has 2000 open items already: mark some done or remove them first."));
             }
             let working = args["working"] == true && !caller.seat;
-            let auto_start = working && args.get("status").is_none() && args.get("_kuvoTurnComputer").is_some();
-            let status = args.get("status").map(status_of).transpose()?.unwrap_or(if working { "in-progress" } else { "todo" });
+            let status = args.get("status").map(status_of).transpose()?
+                .unwrap_or(if working && !writer.store.follows_turns() { "in-progress" } else { "todo" });
             if status::closed(status) {
                 return Err(bad(format!("{reference} is Done or Canceled once it's closed on GitHub (or, a pull request, merged): close it there, or let the pull request that fixes it close it.")));
             }
@@ -426,13 +415,13 @@ impl Writer {
             if working {
                 writer.link_session(&mut row, &caller.root, now);
                 super::session_links::mark_on_it(&mut row, &caller.root);
-                super::session_links::record_new_work(&mut row, &args, &who, auto_start, now);
                 append_event(&mut row, json!({"at":now,"by":who,"kind":"started"}));
             }
             let seen_words = seen_words(&issue.state);
             mutate::fields(&mut row, &args, now, &who)?;
             let published = writer.files.publish(&writer.store, &mut row, &staged, false, now)?;
-            let where_ = status_name(status);
+            let item = Item::read(&owner, &row).expect("new GitHub queue item");
+            let where_ = status_name(&writer.store.as_shown(&item, Some(&caller.root)).status).to_owned();
             let working_words = if working { ", linked to you" } else { "" };
             let merged = if issue.source["kind"] == "github-pr" { " or merged" } else { "" };
             let ignored = match (args.get("title").is_some(), args.get("body").is_some()) {
@@ -442,7 +431,6 @@ impl Writer {
                 _ => "",
             };
             let answer = json!({"text":format!("Added {reference} \"{title}\" ({seen_words} on GitHub) as {where_}{working_words}. Refer to it as {reference}. Its title and description are GitHub's, and it's Done once it's closed there{merged}.{ignored}"),"isError":false});
-            let item = Item::read(&owner, &row).expect("new GitHub queue item");
             row["mentionIndex"] = json!(Index::rebuild(&writer.refs.mentions, &item, &all, None));
             published.commit();
             let mut changes = replace::Changes::default();

@@ -15,7 +15,7 @@ mod replace;
 #[cfg(test)]
 pub(super) mod served;
 mod session_links;
-pub use session_links::{Activity, StartLink};
+pub use session_links::StartLink;
 mod tools;
 
 use kuvo_os::timer_fires::{self, Timer};
@@ -918,7 +918,7 @@ impl Writer {
             item["mentionIndex"] =
                 json!(Index::rebuild(&writer.refs.mentions, &parsed, &all, None));
             let reader = Item::read(&owner, &item).expect("new queue item");
-            let answer = view::mutation(&reader, &assignees);
+            let answer = writer.shown(&reader, &assignees);
             published.commit();
             let mut changes = replace::Changes::default();
             changes.put(&owner, item);
@@ -936,6 +936,11 @@ impl Writer {
         Ok(answer)
     }
 
+    /// What a change of the app's answers with: the item as it shows.
+    fn shown(&self, item: &Item, people: &Assignees) -> Value {
+        view::mutation(&self.store.as_shown(item, None), people)
+    }
+
     /// What adding an item the app names by its request answered. None: it's to be added. (Where the
     /// receipt is gone, or on another computer, the item itself says it was.)
     fn created(&self, all: &[Arc<Item>], id: &str, digest: &str) -> Result<Option<Value>, Refusal> {
@@ -943,7 +948,7 @@ impl Writer {
             return if receipt.digest == digest { Ok(receipt.answer) } else { Err(reused()) };
         }
         if let Some(item) = all.iter().find(|item| item.id == id) {
-            return Ok(Some(view::mutation(item, &Assignees::read(&self.store))));
+            return Ok(Some(self.shown(item, &Assignees::read(&self.store))));
         }
         for family in [Fence::Deleted, Fence::Departed] {
             if self.store.fence(family, id).map_err(storage_refusal)?.is_some() {
@@ -1087,7 +1092,7 @@ impl Writer {
             };
             writer.admit(&item.owner)?;
             if answered.is_some() {
-                return Ok(view::mutation(item, &Assignees::read(&writer.store)));
+                return Ok(writer.shown(item, &Assignees::read(&writer.store)));
             }
             let mut changes = replace::Changes::default();
             let saved = changes.row(item);
@@ -1151,7 +1156,7 @@ impl Writer {
                     Removal::Restore => format!("Brought back {display}."),
                 })
             } else {
-                view::mutation(&response, &Assignees::read(&writer.store))
+                writer.shown(&response, &Assignees::read(&writer.store))
             };
             changes.made(once.as_ref(), &item.id, Some(&answer).filter(|_| agent));
             if matches!(removal, Removal::Restore) {

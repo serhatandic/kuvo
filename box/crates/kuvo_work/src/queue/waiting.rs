@@ -41,7 +41,8 @@ fn read(
     view: &View,
     now: i64,
 ) -> Result<QueueWaiting, Error> {
-    let local = store.items()?;
+    // (Who asks is counted by itself, as it is: not by what the items show for it.)
+    let local = store.kept_items()?;
     let elsewhere = told::items_elsewhere(
         store,
         &local,

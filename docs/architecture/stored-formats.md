@@ -99,7 +99,7 @@ What a later Kuvo tells (an answer to an app, a line of a followed list, what an
 - `fence (kind, id, json)`: `deleted` and `departed` IDs.
 - `state (name, json)`: `labels`, `numbers` (the ledger: leadership epoch, accepted revision, leases, use), `main` (the main's count of its changes, and the `check` of its items at it), `copy` (how far this computer's copy goes, its `check`, and of whose list; a missing `check` is worked out from the items, the same on every computer that has them at that count), `moved`, `taken`, `opened`, `handed`, `github`, `github-account` and `peer:<key>` (what a computer on an older version told of its own items).
 
-Link turn records (`activeTurn`) and the `automaticProgress` history receipt tell an automatic move from an explicit status choice, and survive a restart.
+An item keeps the status somebody gave it. That a session on it is at work or asks is saved nowhere: every computer works out what shows from the session lists (`queue/turns.rs`). `held` on a link is when a status was chosen while that session was at the item. For Todo, Backlog and Waiting the session's own computer has the main take it away when the next turn begins; for In progress it's when the question the person moved on from was asked. `activeTurn`, `firstTurn`, `automaticProgress` and `needsYouAutomatically` are from earlier versions and mean nothing any more.
 
 ### The Vault's list
 

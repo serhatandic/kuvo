@@ -5,7 +5,7 @@ use kuvo_peers::copies::patch;
 use kuvo_protocol::routes::patch_kuvo_work_queue_items_item as edited;
 
 pub(super) fn can_prepare(fields: &Value, staged: &Staged) -> bool {
-    staged.is_empty() && ["before", "after", "remove", "assignee", "labels", "_kuvoLifecycle"]
+    staged.is_empty() && ["before", "after", "remove", "assignee", "labels"]
         .iter().all(|key| fields.get(*key).is_none())
 }
 
@@ -84,7 +84,7 @@ impl Writer {
                 .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "There's no item like that."))?;
             writer.admit(&item.owner)?;
             let answer = if tools::answered(&writer.store, once.as_ref())?.is_some() {
-                view::mutation(item, &people)
+                writer.shown(item, &people)
             } else if let Some(relation) = fields.get("itemRelation") {
                 let other = relation["item"].as_str()
                     .ok_or_else(|| bad("Choose two items that are still in the Work Queue."))?;
@@ -97,7 +97,7 @@ impl Writer {
                 let changes = changes.expect("links are prepared");
                 Relations::new(all, item).set(changes, other, kind, now, &json!({"user":true}))?;
                 changes.made(once.as_ref(), &item.id, None);
-                let mut answer = view::mutation(item, &people);
+                let mut answer = writer.shown(item, &people);
                 answer["itemRelationApplied"] = true.into();
                 answer
             } else {
@@ -175,13 +175,21 @@ impl Writer {
         } = context;
         super::notes::change(&mut row, fields, who, now)?;
         let mut made = replace::Changes::default();
-        let previous = item.status.as_str();
+        // (An agent's change comes from its own turn. What an item shows is what's changed, and
+        // what its place is among the others.)
+        let working = who["session"].as_str();
+        let ordering = ["status", "top", "before", "after"].iter().any(|name| fields.get(*name).is_some());
+        let shown;
+        let all = if ordering { shown = self.store.all_shown(all); &shown[..] } else { all };
+        let previous = self.store.as_shown(item, working).status.clone();
+        let previous = previous.as_str();
         let new_status = fields
             .get("status")
             .map(status_of)
             .transpose()?
             .unwrap_or(previous);
-        let status_changed = previous != new_status;
+        let moves = previous != new_status;
+        let status_changed = fields.get("status").is_some() && (moves || item.status != new_status);
         let to_top = fields["top"].as_bool() == Some(true);
         let stamp = json!({"at":now,"by":who});
         if row.get("source").is_some() {
@@ -238,15 +246,6 @@ impl Writer {
             let body = row["body"].as_str().unwrap_or_default().to_owned();
             row["body"] = self.refs.mentions.without_pictures(body, &urls).into();
         }
-        if fields.get("status").is_some() {
-            let fields_kept = row.as_object_mut().expect("queue item");
-            fields_kept.remove("needsYouAutomatically");
-            // An explicit decision takes precedence over a start's automatic move.
-            // Automatic asks do not replace it, and a lifecycle return to the earlier status keeps it.
-            if fields.get("_kuvoLifecycle").is_none() {
-                fields_kept.remove("automaticProgress");
-            }
-        }
         if status_changed {
             row["status"] = new_status.into();
             if status::closed(new_status) {
@@ -301,7 +300,7 @@ impl Writer {
         let same_status = |other: &&Arc<Item>| {
             other.id != item.id && other.removed.is_none() && other.status == new_status
         };
-        let ordering = status_changed || to_top || fields.get("before").is_some() || fields.get("after").is_some();
+        let ordering = moves || to_top || fields.get("before").is_some() || fields.get("after").is_some();
         let ordered = if ordering { all } else { &[] };
         let old_index = ordered
             .iter()
@@ -378,7 +377,7 @@ impl Writer {
                 }
             };
             if neighbor(&peers).is_some_and(|order| (order - peers[anchor].1).abs() < 1e-6) {
-                let moving = if status_changed {
+                let moving = if moves {
                     place(all, Some(&item.id), new_status, to_top)
                 } else {
                     item.order
@@ -402,18 +401,18 @@ impl Writer {
                 || if is_after { base + 1.0 } else { base - 1.0 },
                 |next| (base + next) / 2.0,
             )
-        } else if status_changed || (fields.get("status").is_none() && to_top) {
+        } else if moves || (fields.get("status").is_none() && to_top) {
             place(all, Some(&item.id), new_status, to_top)
         } else {
             item.order
         };
         row["order"] = json!(order);
         let new_index = peers.iter().filter(|(_, before)| *before < order).count();
-        if status_changed && new_status == "done" {
+        if moves && new_status == "done" {
             append_event(&mut row, json!({"at":now,"by":who,"kind":"done"}));
         } else if status_changed || new_index != old_index {
             let mut moved =
-                json!({"at":now,"by":who,"kind":"moved","from":previous,"to":new_status});
+                json!({"at":now,"by":who,"kind":"moved","from":if moves { previous } else { &item.status },"to":new_status});
             if new_index == 0 && (to_top || before.is_some() || after.is_some()) {
                 moved["top"] = true.into();
             }
@@ -455,6 +454,9 @@ impl Writer {
             }
         }
         revise(&mut row)?;
+        if fields.get("status").is_some() {
+            self.store.hold(destination, &mut row, working, now);
+        }
         let parsed = Item::read(destination, &row).expect("changed queue item");
         let before = Index::read(item);
         if parsed.body != item.body || parsed.notes != item.notes || before.is_none() {
@@ -474,7 +476,7 @@ impl Writer {
             row["updated"] = stamp;
         }
         let parsed = Item::read(destination, &row).expect("changed queue item");
-        let mut answer = view::mutation(&parsed, people);
+        let mut answer = self.shown(&parsed, people);
         if fields.get("removeInlineImages").is_some() {
             answer["inlineImagesApplied"] = true.into();
         }

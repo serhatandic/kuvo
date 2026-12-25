@@ -42,6 +42,13 @@ impl Sessions {
         false
     }
 
+    /// Since when it waits for the person. Not said before the coding agents were asked: a list kept
+    /// from the last run names questions that may be answered.
+    pub fn asks(&self, row: &ListedRow<'_>) -> Option<i64> {
+        if row.ask_for_bot() || self.0.pending().iter().any(|part| part == "bridge") { return None; }
+        row.fact("asked")?.as_f64().map(|at| at as i64)
+    }
+
     /// At work by the box's one rule: never only a command left running (#5751).
     pub fn at_work(&self, id: &str) -> bool {
         self.0.at_work(id)

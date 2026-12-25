@@ -121,6 +121,11 @@ An app open here or there changes none of this, nor does an agent at work that n
   with the same check have the same queue, so that check is all that's compared, in `activity` and
   after a reconnect. A computer that was away gets what it lacks out of the last 2,000 changes (4 MB)
   kept, and only behind those the whole queue in pages. `work-queue-traffic.test.mjs` holds these rules.
+- **A turn changes no item.** What shows as In progress or Needs you because a session works or asks is
+  worked out on every computer from the session lists (`queue/turns.rs`). For that a list's row has to
+  keep saying that its session is at work, and `waiting` what it asks since when: a turn's start or end
+  costs about 460 bytes to each computer, for the lists and everything drawn from them. Before, each
+  start and end was also two writes of every item the session was on, 5,900 bytes for a small one.
 - **Mail about the Work Queue is packed** where that's shorter (`line.mail-packed`, `kuvo_wire::mail`).
 - **Usage on demand.** It goes while somebody looks, and once a day (`usage-readings.md`).
 - **One message keeps all that's followed on a computer**, every 30 seconds, and an agent's words go

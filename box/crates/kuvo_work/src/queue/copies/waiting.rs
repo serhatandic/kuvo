@@ -209,6 +209,9 @@ pub fn overlay(store: &Store, items: &mut Items) -> Result<(), Error> {
         let Some(mut item) = Item::read(&owner, &row) else {
             continue;
         };
+        if shown.fields.contains_key("status") {
+            crate::queue::turns::hold(&mut item, &crate::queue::turns::Chosen::Waits(entry.at));
+        }
         item.on_main = on_main;
         item.waiting = true;
         let (items, item) = (Arc::make_mut(items), Arc::new(item));

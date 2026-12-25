@@ -24,7 +24,6 @@ pub(super) struct Row<'a> {
     /// Where its status comes among the statuses.
     pub place: usize,
     pub order: f64,
-    pub updated: f64,
     /// When it was closed, else last changed.
     pub closed: f64,
     pub priority: Cow<'a, str>,
@@ -76,7 +75,6 @@ impl<'a> Row<'a> {
             place: place(&status),
             status,
             order: item.order,
-            updated: item.updated.at,
             closed: done_at.unwrap_or(item.updated.at),
             priority: item.priority.as_str().into(),
             labels: item.labels.iter().filter(|id| labels.iter().any(|label| label.id == **id))
@@ -96,7 +94,6 @@ impl<'a> Row<'a> {
             place: place(&status),
             status: status.into(),
             order: row["order"].as_f64().unwrap_or_default(),
-            updated,
             closed: row["doneAt"].as_f64().unwrap_or(updated),
             priority: text(&row["priority"]).into(),
             labels: array(row.get("labels")).iter().filter_map(Value::as_str).map(|id| id.to_owned().into()).collect(),

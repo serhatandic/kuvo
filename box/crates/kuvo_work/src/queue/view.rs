@@ -640,7 +640,10 @@ fn counts<'a>(
     let needs_you_at: Vec<i64> = items
         .iter()
         .filter(|row| row.computer.is_none() && row.status == "needs-you")
-        .map(|row| row.updated as i64)
+        .filter_map(|row| match &row.full {
+            rows::Full::Of(item) => Some(item.needs_you_at()),
+            rows::Full::Told(_) => None,
+        })
         .collect();
     json!({
         "open": open, "statuses": by_status, "priorities": by_priority, "labels": by_label,

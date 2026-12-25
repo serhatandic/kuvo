@@ -399,6 +399,8 @@ struct Conversation {
     step_seen_while_starting: bool,
     /// The turn an earlier resident left under way, being taken up here.
     recovered: Option<AdoptedTurn>,
+    /// The turn that gets ready is one an earlier resident began.
+    goes_on: bool,
     /// A turn its agent began on its own, taken: it starts before what waits in line.
     own: Option<line::OwnStart>,
     /// Explicit Stop also declines an agent's late autonomous continuation.
@@ -2704,6 +2706,7 @@ impl Service {
         }
         conversation.asked = None;
         conversation.switching = None;
+        conversation.goes_on = false;
         conversation.doing = Doing::Starting {
             stop: input.start_cancel.clone(),
             id: input.id.clone(),
@@ -2772,9 +2775,11 @@ impl Service {
             .turns
             .spawn(async move { (ended, turn.finished().await) });
         self.publish(state);
+        let goes_on = std::mem::take(&mut state.conversation(&session).goes_on);
         let _ = self.events.send(InboxEvent::Started {
             session: session.clone(),
             turn: id,
+            goes_on,
         });
         // (What was steered meanwhile waits for a busy conversation, before its steps.)
         Box::pin(self.handle(state, Command::Started { session })).await;

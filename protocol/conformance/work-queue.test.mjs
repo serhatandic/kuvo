@@ -938,26 +938,25 @@ test("linked work waits for all its questions, and an unlinked question stops ho
     ]);
   }
   const id = "wqi_twoasksfixture000001", stamp = { at: 1, by: { user: true } };
+  // (An item each, which shows what its session does alone.)
+  const own = session => "wqi_" + session.slice(-6).padStart(20, "o");
   saveItems(queueRoot(lab), "usr_you", [{
     id, owner: "usr_you", title: "Two questions", number: 1, status: "todo", order: 1,
     created: stamp, updated: stamp, events: [], notes: [], sessions: [first, second].map(session => ({ session, since: 1, onIt: true })),
-  }]);
+  }, ...[first, second].map((session, at) => ({
+    id: own(session), owner: "usr_you", title: "Its own " + at, number: at + 2, status: "todo", order: at + 2,
+    created: stamp, updated: stamp, events: [], notes: [], sessions: [{ session, since: 1, onIt: true }],
+  }))]);
   const ask = await connectQueue(lab, await lab.start().ready());
   const app = { "x-kuvo-from": "app" };
-  const read = async () => (await ask("GET", "kuvo/work-queue/items/" + id)).json.item;
+  const read = async (one = id) => (await ask("GET", "kuvo/work-queue/items/" + one)).json.item;
   const saved = () => savedItems(queueRoot(lab), "usr_you").find(row => row.id === id);
+  const asked = async session => (await ask("GET", `kuvo/sessions/${session}/asks`, undefined, app)).json.asks;
   const question = async session => {
     const response = await ask("POST", `kuvo/agents/api/session/${session}/prompt`, { id: "msg_" + (session === first ? "firstquestion" : "secondquestion"), text: "Question " + session }, app);
     assert.equal(response.status, 200, response.text);
-    await until(async () => {
-      const item = await read();
-      // Starting a second turn also stamps updated while the first question holds
-      // the item. Wait for the question itself and the scripted turn's idle write.
-      const row = saved();
-      return item.status === "needs-you" && item.updated.by.session === session
-        && row.needsYouAutomatically?.includes(session)
-        && row.sessions.find(link => link.session === session)?.activeTurn?.running === false;
-    }, "The linked question did not hold the item");
+    await until(async () => (await asked(session)).length === 1 && (await read(own(session))).status === "needs-you" && (await read()).status === "needs-you",
+      "The linked question did not hold the item");
   };
   const dismiss = async session => {
     const asks = await ask("GET", `kuvo/sessions/${session}/asks`, undefined, app);
@@ -967,14 +966,12 @@ test("linked work waits for all its questions, and an unlinked question stops ho
   };
   await question(first);
   await question(second);
-  assert.deepEqual(saved().needsYouAutomatically, [first, second]);
   await dismiss(first);
   await until(async () => {
-    const item = await read();
-    assert.equal(item.status, "needs-you");
-    return item.updated.by.session === first && saved().needsYouAutomatically?.length === 1;
-  }, "Answering one question must not release the other");
-  assert.deepEqual(saved().needsYouAutomatically, [second]);
+    assert.equal((await read()).status, "needs-you", "Answering one question must not release the other");
+    return !(await asked(first)).length;
+  }, "The first question wasn't answered");
+  assert.deepEqual([saved().status, saved().updated, saved().events], ["todo", stamp, []], "Turns and questions change nothing of the item");
   const args = { item: id, unlink: [second] };
   await lab.agents.holdTurn(editor, { name: "queue_update", args });
   const unlinked = await ask("POST", "kuvo/work-queue/tools", { name: "queue_update", arguments: args, session: editor });
@@ -982,8 +979,7 @@ test("linked work waits for all its questions, and an unlinked question stops ho
   const restored = await read();
   assert.equal(restored.status, "todo");
   assert.deepEqual(restored.sessions.map(link => link.session), [first]);
-  const move = restored.events.filter(e => e.kind === "moved").at(-1);
-  assert.deepEqual([move.from, move.to, move.by.session], ["needs-you", "todo", editor]);
+  assert.ok(!restored.events.some(event => event.kind === "moved"));
   await dismiss(second);
   await lab.agents.finishTurn(editor);
 });
@@ -1055,8 +1051,7 @@ test("unlinking a session that asked leaves the status to restore with the one s
   await until(async () => (await read()).status === "backlog", "The last session to stop didn't restore Backlog");
   const item = await read();
   assert.deepEqual(item.sessions.map(link => link.session), [worker]);
-  assert.deepEqual(item.events.filter(e => e.kind === "moved").map(e => [e.from, e.to]),
-    [["backlog", "in-progress"], ["in-progress", "needs-you"], ["needs-you", "in-progress"], ["in-progress", "backlog"]]);
+  assert.ok(!item.events.some(event => event.kind === "moved"));
   const asks = await ask("GET", `kuvo/sessions/${asker}/asks`, undefined, app);
   assert.equal((await ask("POST", `kuvo/sessions/${asker}/asks/${asks.json.asks[0].id}`, { dismiss: true }, app)).status, 200);
   await lab.agents.finishTurn(editor);
@@ -2648,8 +2643,7 @@ test("linked turns restore the previous status and keep explicit decisions and p
   for (const row of rows) {
     const restored = await read(row.id);
     assert.deepEqual(restored.progress, row.progress);
-    assert.deepEqual(restored.events.filter(e => e.kind === "moved").map(e => [e.from, e.to, e.by.session]),
-      [[row.status, "in-progress", author], ["in-progress", row.status, author]]);
+    assert.deepEqual([restored.events, restored.updated.at], [[], 1], "A turn isn't a change of the item");
   }
   await lab.agents.finishTurn(barrier);
   await until(async () => (await read(second.id)).status === "todo", "Barrier didn't return to Todo");
@@ -2708,8 +2702,7 @@ test("a turn queued behind another starts work again, and restores what the user
   lab.agents.go(gate);
   await reach(["waiting", "backlog"], "The last turn's end didn't restore the status the user chose before it");
   const item = (await ask("GET", "kuvo/work-queue/items/" + moved)).json.item;
-  assert.deepEqual(item.events.filter(e => e.kind === "moved").map(e => [e.from, e.to]),
-    [["todo", "in-progress"], ["in-progress", "waiting"], ["waiting", "in-progress"], ["in-progress", "waiting"]]);
+  assert.deepEqual(item.events.map(e => [e.kind, e.from, e.to]), [["moved", "in-progress", "waiting"]]);
 });
 
 test("taking up an existing item is automatic, but explicitly reaffirming In progress is not", { timeout: 65000 }, async t => {
@@ -2780,9 +2773,7 @@ test("a session on four items across queues keeps every link, and stopping resto
   await until(async () => (await read()).every((row, i) => row.status === rows[i].status), "Stopping didn't restore the four statuses");
   for (const [i, row] of (await read()).entries()) {
     assert.deepEqual(row.sessions.map(link => link.session), [session]);
-    assert.deepEqual(row.events.filter(e => e.kind === "moved").map(e => [e.from, e.to]),
-      [[rows[i].status, "in-progress"], ["in-progress", rows[i].status]]);
-    assert.ok(!row.events.some(e => e.kind === "stopped"), "A link was dropped");
+    assert.deepEqual(row.events.map(e => e.kind), row.id === fourth.id ? ["started"] : [], "Only what the session said is kept");
   }
 });
 
@@ -2811,8 +2802,7 @@ test("the last of several linked turns restores the status from the first start"
   assert.equal((await read(shared.id)).status, "in-progress");
   await lab.agents.finishTurn(second);
   await until(async () => (await read(shared.id)).status === "backlog", "Last turn didn't restore Backlog");
-  assert.deepEqual((await read(shared.id)).events.filter(e => e.kind === "moved").map(e => [e.from, e.to]),
-    [["backlog", "in-progress"], ["in-progress", "backlog"]]);
+  assert.deepEqual((await read(shared.id)).events, []);
   await lab.agents.finishTurn(barrier);
 });
 
@@ -2828,7 +2818,8 @@ test("the last linked turn on either computer restores the shared queue on both"
     created: stamp, updated: stamp, events: [], notes: [], sessions: [first, second].map(session => ({ session, since: 1, onIt: true })) };
   const other = { ...item, id: "wqi_" + "b".repeat(20), title: "Barrier", number: 2, order: 2,
     sessions: [{ session: barrier, since: 1, onIt: true }] };
-  saveItems(queueRoot(studio), "usr_you", [item, other]);
+  const labs = { ...item, id: "wqi_" + "l".repeat(20), title: "Lab's own", number: 3, order: 3, sessions: [{ session: second, since: 1, onIt: true }] };
+  saveItems(queueRoot(studio), "usr_you", [item, other, labs]);
   const mainRecord = await studio.start().ready();
   const main = await connectQueue(studio, mainRecord);
   const invite = await main("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
@@ -2853,9 +2844,9 @@ test("the last linked turn on either computer restores the shared queue on both"
   await frameAt("backlog");
   await studio.agents.holdTurn(first);
   await frameAt("in-progress");
-  // Wait for Lab's own start to reach the main before letting Studio finish.
+  // Studio has to know that Lab's session works before its own finishes.
   await lab.agents.holdTurn(second);
-  await until(async () => (await read(main))?.updated.by.session === second, "Lab's start never reached Studio");
+  await until(async () => (await main("GET", "kuvo/work-queue/items/" + labs.id)).json?.item?.status === "in-progress", "Studio never heard that Lab's session works");
   await studio.agents.finishTurn(first);
   await studio.agents.holdTurn(barrier);
   await until(async () => (await main("GET", "kuvo/work-queue/items/" + other.id)).json?.item?.status === "in-progress",
@@ -2869,21 +2860,21 @@ test("the last linked turn on either computer restores the shared queue on both"
   await studio.agents.finishTurn(barrier);
 });
 
-// Early releases send only the start. Later releases also track the turn to its end.
-for (const older of ["main", "member"]) test(`with an older ${older} computer, linked turns still start work and only a known end restores it`, {
+// An older main keeps the turns of its own sessions in the items, as it did; what a computer of this
+// version shows comes from the session lists, whatever the others do.
+for (const older of ["main", "member"]) test(`with an older ${older} computer, linked turns show on the one that isn't, and leave the status`, {
   timeout: 90000, skip: !process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN && "Set KUVO_CONFORMANCE_PREVIOUS_BOX_BIN to a released box.",
 }, async t => {
   const { computer, leases } = await bench(t, { agents: true });
   const released = boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN);
   const studio = await computer("Studio"), lab = await computer("Lab");
-  const here = "ses_QueueMixedMain", there = "ses_QueueMixedMember", barrier = "ses_QueueMixedBarrier";
+  const here = "ses_QueueMixedMain", there = "ses_QueueMixedMember";
   studio.agents.seed(here, { title: "Main worker" });
   lab.agents.seed(there, { title: "Member worker" });
-  lab.agents.seed(barrier, { title: "Barrier" });
   const stamp = { at: 1, by: { user: true } };
   const item = (letter, number, sessions) => ({ id: "wqi_" + letter.repeat(20), owner: "usr_you", title: "Work " + number, number, order: number,
     status: "backlog", created: stamp, updated: stamp, events: [], notes: [], sessions: sessions.map(session => ({ session, since: 1, onIt: true })) });
-  const own = item("a", 1, [here]), far = item("b", 2, [there]), shared = item("c", 3, [here, there]), other = item("d", 4, [barrier]);
+  const own = item("a", 1, [here]), far = item("b", 2, [there]), shared = item("c", 3, [here, there]);
   // (A released program asks the real service about a setup code: this version joins for it.)
   const first = studio.start(), before = studio.connect(await first.ready());
   const invite = await before("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
@@ -2894,46 +2885,24 @@ for (const older of ["main", "member"]) test(`with an older ${older} computer, l
   assert.equal(joined.code, 0, joined.log);
   await first.stop();
   for (const each of [studio, lab]) rmSync(queueRoot(each), { recursive: true, force: true });
-  (older === "main" ? saveOlderItems : saveItems)(queueRoot(studio), "usr_you", [own, far, shared, other]);
+  (older === "main" ? saveOlderItems : saveItems)(queueRoot(studio), "usr_you", [own, far, shared]);
   const mainRecord = await studio.start(older === "main" ? released : undefined).ready(), main = await connectQueue(studio, mainRecord);
   const member = await connectQueue(lab, await lab.start(older === "member" ? released : undefined).ready());
   const status = async (ask, row) => (await ask("GET", "kuvo/work-queue/items/" + row.id)).json?.item?.status;
-  await until(async () => await status(member, other) === "backlog", "Lab did not get the queue");
-  await until(async () => (await member("GET", "kuvo/computers")).json.computers
-    .some(row => row.key === setup.json.you.key && row.features?.includes("work-queue.lifecycle")), "Lab did not learn what Studio takes");
-
+  await until(async () => await status(member, shared) === "backlog", "Lab did not get the queue");
+  const newer = older === "main" ? member : main;
+  const shows = (rows, wanted, message) => until(async () => (await Promise.all(rows.map(row => status(newer, row)))).every(status => status === wanted), message);
   await studio.agents.holdTurn(here);
   await lab.agents.holdTurn(there);
-  for (const row of [own, far, shared]) {
-    await until(async () => await status(main, row) === "in-progress", `Item ${row.number} did not start`);
-  }
-  // Check what the main actually recorded before either turn ends. A
-  // start-only member is still known to be at work from its session list.
-  const started = savedItems(queueRoot(studio), "usr_you");
-  const tracked = row => started.find(item => item.id === row.id).sessions[0].activeTurn?.running === true;
-  if (older === "member") assert.ok(tracked(own), "The current main records its own turn");
-  if (older === "main") assert.equal(tracked(far), tracked(own), "A main tracking turns records both starts");
-  const line = await openLine(mainRecord, "", "kuvo/setup/sessions/list/events", { "x-kuvo-from": "app" }, 30000);
-  try {
-    for await (const frame of line.frames()) {
-      const row = frame.sessions?.[there];
-      if (row && (row.atWork ?? row.running)) break;
-    }
-  } finally { line.close(); }
+  await shows([own, far, shared], "in-progress", "The items don't show their sessions at work");
   // The main's own session stops while the member's still works on the shared item.
   await studio.agents.finishTurn(here);
-  if (tracked(own)) await until(async () => await status(main, own) === "backlog", "The main did not restore its own work");
-  assert.equal(await status(main, shared), "in-progress");
+  await shows([own], "backlog", "The main's own work still shows at work");
+  assert.equal(await status(newer, shared), "in-progress");
   await lab.agents.finishTurn(there);
-  await lab.agents.holdTurn(barrier);
-  await until(async () => await status(main, other) === "in-progress", "The barrier did not start");
-  // Restore only a recorded turn. Never infer a stop from a quiet session list.
-  const expected = tracked(far) ? "backlog" : "in-progress";
-  assert.equal(await status(main, far), expected);
-  assert.equal(await status(main, shared), expected);
-  assert.equal(await status(main, own), tracked(own) ? "backlog" : "in-progress");
-  await until(async () => await status(member, far) === expected, "Lab shows another status than the main");
-  await lab.agents.finishTurn(barrier);
+  await shows([own, far, shared], "backlog", "The last turn's end didn't show");
+  for (const row of [own, far, shared]) await until(async () => await status(main, row) === "backlog" && await status(member, row) === "backlog",
+    `The two computers show item ${row.number} apart`);
 });
 
 test("a box restart restores work whose running session is gone", { timeout: 65000 }, async t => {
@@ -2991,13 +2960,14 @@ for (const [name, crash] of [
   ask = await connectQueue(lab, await lab.start().ready());
   if (crash) {
     await until(async () => session in (await ask("GET", "kuvo/agents/api/session/active")).json.data, "The next box didn't take the turn up");
-    assert.equal((await read(left)).status, "in-progress");
+    assert.deepEqual([(await read(left)).status, (await read(chosen)).status], ["in-progress", "waiting"]);
     await lab.agents.finishTurn(session);
   }
   await until(async () => (await read(left)).status === "todo", "The turn's end didn't restore Todo after the restart", 20000);
-  const moves = item => item.events.filter(e => e.kind === "moved").map(e => [e.from, e.to]);
-  assert.deepEqual(moves(await read(chosen)), [["todo", "in-progress"], ["in-progress", "waiting"]]);
-  assert.deepEqual(moves(await read(left)), [["todo", "in-progress"], ["in-progress", "todo"]]);
+  const moves = item => item.events.map(e => [e.kind, e.from, e.to]);
+  assert.deepEqual(moves(await read(chosen)), [["moved", "in-progress", "waiting"]]);
+  assert.equal((await read(chosen)).status, "waiting");
+  assert.deepEqual(moves(await read(left)), []);
 });
 
 // #5568: with automatic status changes on, a handed item moved whenever the session it was handed
@@ -4463,9 +4433,8 @@ test("queue history folds only consecutive reorders by the same author and prese
   await update({ item: 4, working: true });
   const kept = (await detail(4)).events;
   assert.equal(kept.length, 50);
-  assert.equal(kept[0].at, 23);
-  assert.equal(kept[47].kind, "seen-upstream");
-  assert.deepEqual(kept.slice(-2).map(event => event.kind), ["moved", "started"]);
+  // (Its turn already shows the item In progress: that changes no status.)
+  assert.deepEqual([kept[0].at, kept[48].kind, kept[49].kind], [22, "seen-upstream", "started"]);
 });
 
 test("work starts again after reopening and its history never folds across notes or a future clock", { timeout: 45000 }, async t => {

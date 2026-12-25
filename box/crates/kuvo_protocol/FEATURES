@@ -374,7 +374,6 @@ work-queue.forward.agent
 work-queue.forward.memory
 work-queue.labels.restore
 work-queue.labels.restore.preview
-work-queue.lifecycle
 work-queue.main
 work-queue.move
 work-queue.notes.edit

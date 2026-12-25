@@ -401,6 +401,7 @@ impl Service {
             let conversation = state.conversation(&session);
             conversation.recovered = Some(adopted);
             self.spawn_start(state, session.clone(), input, policy, None, None, replay_from);
+            state.conversation(&session).goes_on = true;
             resumed.insert(session);
         }
         let mut retried = BTreeSet::new();
@@ -478,6 +479,7 @@ impl Service {
         );
         self.asks.remembered(session).send_replace(retry.always.clone());
         self.spawn_start(state, session.to_owned(), input, policy, None, None, 0);
+        state.conversation(session).goes_on = true;
         Some(())
     }
 

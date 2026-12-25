@@ -2166,7 +2166,11 @@ What a client must know that the routes don't say.
   until it has, the others show them as it last told them (`told`, unchangeable). The statuses are
   fixed (open:
   `needs-you`, `in-review`, `in-progress`, `waiting`, `todo`, `backlog`; closed: `done`,
-  `canceled`), set by you or an agent, never worked out from activity. The box decides what may be
+  `canceled`), set by you or an agent. A session that took an item up shows it as `in-progress`
+  while it works and as `needs-you` while it waits for you, in every answer and list. Nothing is saved
+  or sent for that: each box works it out from the session lists, and the item's own status is back
+  once nobody's at it. `needs-you`, `in-review` and the closed ones always show as they were set, and
+  so does one set during a turn, until that session's next. The box decides what may be
   done (`can`, `why`), counts, filters and searches. Each item has one `#n` in its setup, given by
   the main. In a message, `#243` is an item when it starts a word outside code and links, not after
   "PR", "issue" or "step"; `gh:owner/repo#12` is GitHub's, read and never written. A hand-off is a

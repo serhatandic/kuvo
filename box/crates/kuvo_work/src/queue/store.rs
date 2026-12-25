@@ -106,6 +106,8 @@ const OPENS_WITHIN: Duration = Duration::from_secs(10);
 pub(super) struct Store {
     pub root: PathBuf,
     pub(super) saved: Arc<Saved>,
+    /// What the sessions on the items do, once that's followed here (`turns`).
+    pub(super) turns: Arc<std::sync::OnceLock<super::turns::Turns>>,
     startup: tokio::sync::watch::Sender<Startup>,
 }
 
@@ -125,7 +127,7 @@ enum Startup {
 impl Store {
     pub fn new(home: &Path) -> Self {
         let root = home.join("run").join("work-queue");
-        Self { saved: Saved::of(&root), root, startup: tokio::sync::watch::channel(Startup::Ready).0 }
+        Self { saved: Saved::of(&root), root, turns: Default::default(), startup: tokio::sync::watch::channel(Startup::Ready).0 }
     }
 
     pub(super) fn deferred(home: &Path) -> Self {
@@ -227,8 +229,55 @@ impl Store {
 
     /// Every item this computer shows: the main's queue on the main, its read copy of it elsewhere
     /// (with its own items, until they've moved there), and the changes waiting for the main shown
-    /// on them. Lists, `queue_list`, `queue_show` and every lookup read this.
+    /// on them, each with the status it shows while sessions work on it (`turns`). Lists,
+    /// `queue_list`, `queue_show` and every lookup read this.
     pub fn items(&self) -> Result<Items, Error> {
+        let all = self.kept_items()?;
+        Ok(match self.turns.get() {
+            Some(turns) => super::turns::shown(turns, all),
+            None => all,
+        })
+    }
+
+    /// These items, each as it shows.
+    pub fn all_shown(&self, items: &[Arc<Item>]) -> Items {
+        let items = Arc::new(items.to_vec());
+        match self.turns.get() {
+            Some(turns) => super::turns::shown(turns, items),
+            None => items,
+        }
+    }
+
+    /// Which items here show another status than they keep, and why: what a list compares.
+    pub fn covered(&self) -> Result<Vec<(String, super::turns::Covered)>, Error> {
+        let Some(turns) = self.turns.get() else { return Ok(Vec::new()) };
+        let all = self.kept_items()?;
+        Ok(super::turns::covered(turns, &all).into_iter().map(|(at, covered)| (all[at].id.clone(), covered)).collect())
+    }
+
+    /// An item as it shows. `working`: the session whose call this is, at work on what it's on.
+    pub fn as_shown<'a>(&self, item: &'a Item, working: Option<&str>) -> std::borrow::Cow<'a, Item> {
+        let covered = self.turns.get().and_then(|turns| turns.now(working).covers(item).filter(|_| turns.followed()));
+        let Some(covered) = covered else { return std::borrow::Cow::Borrowed(item) };
+        let mut item = item.clone();
+        super::turns::show(&mut item, covered);
+        std::borrow::Cow::Owned(item)
+    }
+
+    /// Whether sessions at work show their items In progress by themselves.
+    pub fn follows_turns(&self) -> bool {
+        self.turns.get().is_some_and(super::turns::Turns::followed)
+    }
+
+    /// The status in `row` was just chosen (`turns::hold`).
+    pub fn hold(&self, owner: &str, row: &mut Value, working: Option<&str>, at: i64) {
+        let (Some(turns), Some(mut item)) = (self.turns.get(), Item::read(owner, row)) else { return };
+        super::turns::hold(&mut item, &super::turns::Chosen::Now(&turns.now(working), at));
+        row["sessions"] = item.sessions.into();
+    }
+
+    /// `items`, each with the status it keeps.
+    pub fn kept_items(&self) -> Result<Items, Error> {
         let own = self.shared_items()?;
         let copy = self.copy_items()?;
         let mut all = if copy.is_empty() {
@@ -321,7 +370,12 @@ pub(super) struct Item {
     pub owner: String,
     pub title: String,
     pub body: Arc<str>,
+    /// As it shows, in what's read for showing (`Store::items`): else the one it keeps.
     pub status: String,
+    /// The status it keeps, where it shows another.
+    pub own_status: Option<String>,
+    /// Since when a session on it waits for the person, where that's why it shows Needs you.
+    pub asked: Option<i64>,
     pub order: f64,
     pub priority: String,
     pub labels: Vec<String>,
@@ -447,6 +501,8 @@ impl Item {
             handed: list("handed", |entry| {
                 entry["from"].is_string() && entry["to"].is_string()
             }),
+            own_status: None,
+            asked: None,
             saved: Arc::new(saved.clone()),
             on_main: false,
             waiting: false,
@@ -462,7 +518,7 @@ impl Item {
             ("owner", self.owner.into()),
             ("title", self.title.into()),
             ("body", Value::from(&*self.body)),
-            ("status", self.status.into()),
+            ("status", self.own_status.unwrap_or(self.status).into()),
             ("order", self.order.into()),
             ("labels", self.labels.into()),
             ("notes", Arc::unwrap_or_clone(self.notes).into()),
@@ -553,6 +609,11 @@ impl Item {
         let digest = kuvo_wire::json::digest(&super::copies::steps::document(&self.owner, &self.saved));
         let _ = self.digest.set((fields, digest));
         digest
+    }
+
+    /// Since when it's Needs you, or later: its last change, or the question that shows it so.
+    pub fn needs_you_at(&self) -> i64 {
+        self.asked.unwrap_or_default().max(self.updated.at as i64)
     }
 
     pub fn source(&self) -> Option<&Value> {

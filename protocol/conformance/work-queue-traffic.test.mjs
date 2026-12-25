@@ -10,9 +10,10 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { boxBinary, until } from "./adapter.mjs";
+import { asksWhich } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
-import { forgetActs, savedChanges, savedReceipts, savedRows, savedState, savedSteps, saveItems } from "./queue-store.mjs";
+import { forgetActs, savedChanges, savedRows, savedState, savedSteps, saveItems } from "./queue-store.mjs";
 
 const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
 const root = box => path.join(box.home, "run", "work-queue");
@@ -59,7 +60,7 @@ async function setUp(t, items, { others = [], away = [], member } = {}) {
     }, () => `A copy isn't what the main has. ${other.join("\n")}\n${logs()}`, 60000, 100);
   };
   await level();
-  await until(async () => (await ask.Lab("GET", "kuvo/computers")).json.computers.some(row => row.name === "Studio" && row.features?.includes("work-queue.lifecycle")),
+  await until(async () => (await ask.Lab("GET", "kuvo/computers")).json.computers.some(row => row.name === "Studio" && row.features?.includes("work-queue.steps")),
     "Lab never heard what Studio takes.", 45000, 100);
   /** Until nothing much was said for two seconds. */
   const quiet = async () => { for (let from = -1; sent.length - from > 2;) { from = sent.length; await delay(2000); } };
@@ -127,39 +128,84 @@ test("what's said for a change is the change and a little more, whatever the ite
     assert.equal(asked.length, 3, asked.join(", "));
     assert.ok(asked.bytes <= 3 * 330, `${asked.bytes} bytes, ${asked.join(", ")}`);
   }
+  // (Places in a long list and the number of notes have a few digits more, and pack a little worse.)
   for (const [what, said] of Object.entries(large))
-    assert.ok(Math.abs(said.bytes - small[what].bytes) <= 40, `${what}: ${small[what].bytes} bytes in a small queue, ${said.bytes} in a large one`);
+    assert.ok(Math.abs(said.bytes - small[what].bytes) <= 25 * said.length, `${what}: ${small[what].bytes} bytes in a small queue, ${said.bytes} in a large one`);
 });
 
 const waits = box => {
   const folder = name => { const at = path.join(root(box), name); return existsSync(at) ? readdirSync(at).filter(name => name.endsWith(".json")) : []; };
   return existsSync(path.join(root(box), "queue.db")) ? [...savedChanges(root(box), "to-main"), ...savedChanges(root(box), "forward")] : [...folder("to-main"), ...folder("forward")];
 };
+test("a turn and a question show on every computer, and say and save nothing of the queue", { timeout: 240000 }, async t => {
+  const { boxes, ask, quiet, level, logs, rows } = await setUp(t, [item(1), item(2, { status: "in-progress" })], { others: ["Spare"] });
+  const app = { "x-kuvo-from": "app" }, before = JSON.stringify(rows());
+  boxes.Lab.agents.script("Ask me", [asksWhich("q1", "Which step?", ["Ship"]), { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Shipping." } } }]);
+  const show = (first, second) => until(async () => {
+    const seen = await Promise.all(Object.values(ask).map(async one => (await one("GET", "kuvo/work-queue?owner=all&glance=1")).json.items.sort((a, b) => a.number - b.number).map(row => row.status).join()));
+    return seen.every(one => one === `${first},${second}`);
+  }, () => `Not every computer shows ${first} and ${second}.\n${logs()}`, 60000, 50);
+  await show("todo", "in-progress");
+  await quiet();
+  queueSaid.length = 0;
+  await boxes.Lab.agents.holdTurn(session);
+  await show("in-progress", "in-progress");
+  await boxes.Lab.agents.finishTurn(session);
+  await show("todo", "in-progress");
+  const sent = await ask.Lab("POST", `kuvo/sessions/${session}/send`, { id: "msg_asks", words: "Ask me", delivery: "steer" }, app);
+  assert.equal(sent.status, 200, sent.text);
+  await show("needs-you", "needs-you");
+  const asks = await ask.Lab("GET", `kuvo/sessions/${session}/asks`, undefined, app);
+  const answer = await ask.Lab("POST", `kuvo/sessions/${session}/asks/${asks.json.asks[0].id}`, { dismiss: true }, app);
+  assert.equal(answer.status, 200, answer.text);
+  await show("todo", "in-progress");
+  await quiet();
+  assert.deepEqual(queueSaid, []);
+  assert.equal(JSON.stringify(rows()), before);
+
+  // A status chosen during a turn is a change like any other, and the next turn takes over again:
+  // the computer it's on says so, once.
+  await boxes.Lab.agents.holdTurn(session);
+  await show("in-progress", "in-progress");
+  const chosen = await ask.Studio("PATCH", "kuvo/work-queue/items/1", { operation: "op-chosen", status: "waiting" }, app);
+  assert.equal(chosen.status, 200, chosen.text);
+  await show("waiting", "in-progress");
+  await level();
+  await boxes.Lab.agents.finishTurn(session);
+  await quiet();
+  queueSaid.length = 0;
+  await boxes.Lab.agents.holdTurn(session);
+  await show("in-progress", "in-progress");
+  await level();
+  await boxes.Lab.agents.finishTurn(session);
+  await show("waiting", "in-progress");
+  await quiet();
+  t.diagnostic("the next turn after a chosen status: " + queueSaid.map(row => `${row.from} ${row.bytes}`).join(", "));
+  assert.equal(queueSaid.length, 3, JSON.stringify(queueSaid));
+  assert.equal(rows()[0].events.length, 1);
+});
+
 for (const [name, member] of [["another computer", undefined], ["a computer on the release before", previous]]) {
-  test(`a turn's start and end from ${name} whose answers are lost are sent again and change nothing twice`, {
+  test(`changes from ${name} whose answers are lost are sent again and made once`, {
     timeout: 240000, skip: name !== "another computer" && !previous && "Supply a released executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.",
   }, async t => {
-    const { boxes, relay, address, level, rows, logs } = await setUp(t, [item(1), item(2, { status: "in-progress" })], { member });
-    const { Studio, Lab } = boxes, acts = () => savedReceipts(root(Studio), "act").length;
-    for (const [act, running, status] of [["holdTurn", true, "in-progress"], ["finishTurn", false, "todo"]]) {
+    const { boxes, relay, address, ask, level, rows, logs } = await setUp(t, [item(1)], { member });
+    const { Studio, Lab } = boxes;
+    for (const [n, fields, made] of [[1, { status: "in-review" }, row => row.status === "in-review"], [2, { comment: { text: "Said once" } }, row => row.notes.length]]) {
       const hears = relay.pause(address.Studio, address.Lab);
-      await Lab.agents[act](session);
-      const taken = () => rows().filter(row => row.sessions[0].activeTurn?.running === running);
-      await until(() => taken().length, () => "Studio never took the turn.\n" + logs(), 60000, 50);
-      await delay(1000);
-      const first = taken();
-      assert.equal(first[0].number, 1);
-      // Studio took it, and nothing but the item says so.
+      const asked = ask.Lab("PATCH", "kuvo/work-queue/items/1", { operation: "op-" + n, ...fields }, { "x-kuvo-from": "app" });
+      await until(() => made(rows()[0]), () => "Studio never took the change.\n" + logs(), 60000, 50);
+      const first = rows()[0];
+      // Studio made it, and only what it keeps of changes made says so.
       forgetActs(root(Studio));
       hears();
-      await until(() => acts() && taken().length === 2 && !waits(Lab).length, () => `Lab still waits: ${JSON.stringify(waits(Lab))}\n${logs()}`, 90000, 100);
+      const answer = await asked;
+      assert.ok(answer.status < 300, `${answer.status} ${answer.text}`);
+      await until(() => !waits(Lab).length, () => `Lab still waits: ${JSON.stringify(waits(Lab))}\n${logs()}`, 90000, 100);
       await level();
-      assert.deepEqual(rows()[0], first[0], "The turn was noted twice.");
-      assert.deepEqual(rows().map(row => [row.status, row.toolReplies]), [[status, undefined], ["in-progress", undefined]]);
+      assert.deepEqual(rows()[0], first, "The change was made twice.");
     }
-    assert.deepEqual(rows()[0].events.map(event => [event.kind, event.from, event.to]), [["moved", "todo", "in-progress"], ["moved", "in-progress", "todo"]]);
-    const shown = (await savedRows(root(Lab), "copy")).map(row => row.json.status);
-    assert.deepEqual(shown, ["todo", "in-progress"]);
+    assert.deepEqual([rows()[0].events.length, rows()[0].notes.length], [1, 1]);
   });
 }
 

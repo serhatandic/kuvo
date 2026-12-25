@@ -45,7 +45,6 @@ timers! {
     AcpTurnDeadline => "agents.acp-turn-deadline",
     AgentToolExpiry => "agents.tool-expiry",
     AgentTranscriptSave => "agents.transcript-save",
-    WorkQueueRecovery => "work.queue-recovery",
     WorkLateAnswer => "work.late-answer",
     WorkOfferEnd => "work.offer-end",
     AgentHolderOutput => "agents.holder-output",

@@ -293,11 +293,9 @@ impl Writer {
             }
             _ => return Ok(None),
         };
-        // An older main would ignore the condition and overwrite newer statuses.
-        if args.get("_kuvoLifecycle").is_some()
-            && !self.peers.view().advertises(&main, "work-queue.lifecycle")
-        {
-            return Ok(Some(tools::said("The main computer does not support automatic Work Queue updates.")));
+        // An older main would take it for a status to set.
+        if args.get("_kuvoLifecycle").is_some() && !self.peers.view().advertises(&main, copies::STEPS) {
+            return Ok(Some(tools::said("")));
         }
         if super::notes::changing(args) && !self.peers.view().advertises(&main, "work-queue.notes.edit") {
             return Err(bad(kuvo_peers::needs_newer_kuvo(
@@ -558,21 +556,7 @@ impl Writer {
             return Reply { status: 503, value: json!({"message":format!("{here} isn't the main computer now.")}) };
         }
         let operation = forwarded(sender, &act.id);
-        let mut body = act.body.unwrap_or_default();
-        if body["args"].get("_kuvoTurnComputer").is_some() {
-            let correct = body["agent"]["session"].as_str()
-                .is_some_and(|session| self.turn_from_owner(session, &json!(sender)));
-            if correct {
-                body["args"]["_kuvoTurnComputer"] = sender.into();
-            } else if body["args"]["_kuvoLifecycle"].is_string() {
-                return Reply { status: 200, value: tools::said("The session is no longer on that computer.") };
-            } else if let Some(args) = body["args"].as_object_mut() {
-                // The ordinary tool is still a write on the agent's behalf;
-                // only its automatic turn receipt requires the current owner.
-                args.remove("_kuvoTurnComputer");
-                args.remove("_kuvoTurn");
-            }
-        }
+        let body = act.body.unwrap_or_default();
         // (Its conversations are on the computer that sent it: their links say so.)
         for session in [body["agent"]["session"].as_str(), body["session"].as_str()].into_iter().flatten() {
             self.session_computers.lock().unwrap_or_else(|error| error.into_inner()).insert(session.to_owned(), sender.to_owned());
@@ -784,7 +768,7 @@ impl Writer {
             let reply = match &target {
                 Some((main, computer)) => {
                     if entry.act["args"].get("_kuvoLifecycle").is_some()
-                        && !self.peers.view().advertises(main, "work-queue.lifecycle")
+                        && !self.peers.view().advertises(main, copies::STEPS)
                     {
                         let (store, id) = (self.store.clone(), entry.id.clone());
                         tokio::task::spawn_blocking(move || waiting::remove(&store, &id)).await.map_err(io::Error::other)??;
