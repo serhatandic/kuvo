@@ -19,6 +19,7 @@
 //! main is away is in `waiting`.
 
 pub(super) mod files;
+pub(super) mod older;
 pub(super) mod steps;
 pub(super) mod waiting;
 
@@ -74,6 +75,7 @@ struct MainSide {
     /// The check each computer online is at once all that was posted to it is in.
     sent: HashMap<ComputerKey, String>,
     offers: HashMap<ComputerKey, Offer>,
+    older: older::Followers,
     /// The computer that said last that it holds a change: it's asked again for the next one.
     holder: Option<ComputerKey>,
     /// The check another computer said it's at, and the one it was asked for.
@@ -230,7 +232,8 @@ struct Inner {
 }
 
 fn rows_of(value: &Value) -> Result<Vec<Row>, Error> {
-    serde_json::from_value(value.clone()).map_err(|error| io::Error::other(error).into())
+    let rows: Vec<Row> = serde_json::from_value(value.clone()).map_err(io::Error::other)?;
+    Ok(rows.into_iter().map(older::read).collect())
 }
 
 fn diffs_of(value: &Value) -> Result<Vec<Diff>, Error> {
@@ -335,6 +338,12 @@ impl Copies {
     /// The other computers that keep copies, online.
     fn online(&self) -> Vec<(ComputerKey, Host)> {
         let view = self.0.peers.view();
+        self.there().into_iter().filter(|(key, _)| view.advertises(key, STEPS)).collect()
+    }
+
+    /// The other computers online.
+    fn there(&self) -> Vec<(ComputerKey, Host)> {
+        let view = self.0.peers.view();
         if !view.relay_connected {
             return Vec::new();
         }
@@ -343,7 +352,7 @@ impl Copies {
             .members
             .iter()
             .filter(|member| Some(member.key) != here)
-            .filter(|member| !view.away(&member.key) && view.advertises(&member.key, STEPS))
+            .filter(|member| !view.away(&member.key))
             .filter_map(|member| Some((member.key, member.host()?)))
             .collect()
     }
@@ -411,7 +420,7 @@ impl Copies {
                 let view = self.0.peers.view();
                 let members = main.sent.iter().filter(|(key, sent)| **sent == check && view.supports_activity_revisions(key)).map(|(key, _)| *key).collect();
                 self.0.peers.confirm_queue(Some(kuvo_peers::setup_lists::QueueRevision { check, members }));
-                Ok(None)
+                Ok((!self.older().is_empty()).then(|| kuvo_store::now_ms() + older::SAYING.as_millis() as i64 + 1))
             }
             Role::Member { setup, main } => {
                 self.0.peers.confirm_queue(None);
@@ -454,7 +463,7 @@ impl Copies {
             }
         }
         let view = self.0.peers.view();
-        if !view.relay_connected || view.away(&main) || !view.advertises(&main, STEPS) {
+        if !view.relay_connected || view.away(&main) || !view.advertises(&main, FEATURE) {
             self.0.member.lock().await.asking.gone();
             return Ok(None);
         }
@@ -537,6 +546,7 @@ impl Copies {
             main.sent.insert(key, last);
             self.send(host, value);
         }
+        self.tell_older(main, setup, term).await?;
         Ok(check)
     }
 
@@ -679,7 +689,7 @@ impl Copies {
         }
         // (One that comes online meanwhile is asked too.)
         let catching = main.catching.as_mut().expect("catching up");
-        for (key, host) in self.online() {
+        for (key, host) in self.online().into_iter().chain(self.older()) {
             if catching.asked.insert(key) {
                 self.send(host, json!({"copyState":{"setup":setup,"term":term}}));
             }
@@ -847,7 +857,7 @@ impl Copies {
         } else if let Some(given) = field("copyGiven") {
             self.take_given(&setup, from, given).await?;
         } else {
-            return Ok(false);
+            return self.from_older(&role, &setup, from, queue).await;
         }
         Ok(true)
     }
@@ -928,6 +938,9 @@ impl Copies {
     /// Asks the main for what this computer's copy lacks, unless an ask is still to be answered.
     async fn ask(&self, setup: &str, main: ComputerKey, from: Option<String>) -> Result<(), Error> {
         if !self.0.member.lock().await.asking.asks(main, Instant::now()) {
+            return Ok(());
+        }
+        if self.asked_older(setup, main).await? {
             return Ok(());
         }
         let from = match from {
