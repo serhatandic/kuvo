@@ -272,6 +272,7 @@ test("another file at the second address takes nothing away from what the first 
   second.files.set(url, Buffer.alloc(pc.feed.files.get(url).length));
   pc.feed.faults.set(url, { cutAfter: 100_000, cuts: 2 });
   pc.look();
+  await pc.on("0.8.1");
   await pc.becomes("0.8.1");
   const ranges = pc.feed.asked.filter(one => one.url === url).map(one => Number(/\d+/.exec(one.range ?? "0")[0]));
   assert.equal(second.times(url), 1);
