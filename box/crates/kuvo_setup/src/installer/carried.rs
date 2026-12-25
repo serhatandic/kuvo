@@ -35,7 +35,7 @@ fn labels(files: &Files, link: &Link) -> Result<QueueLabelLibrary, Error> {
     let value = match link.value(SharedKind::QueueLabels) {
         Some(value) => value.clone(),
         None => files
-            .read("run/work-queue/labels.json")?
+            .queue_state(kuvo_store::work_queue::state::LABELS)?
             .unwrap_or_default(),
     };
     Ok(QueueLabelLibrary {

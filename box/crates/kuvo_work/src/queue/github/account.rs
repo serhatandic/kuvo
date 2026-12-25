@@ -3,19 +3,16 @@
 //! telling the other computers ask nothing.
 
 use super::command::{self, AccountRevision, Answered, Unread};
-use crate::queue::store::{self, Store};
-use kuvo_store::format::ObjectFormat;
+use crate::queue::store::Store;
+use kuvo_store::work_queue::state;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::{path::PathBuf, sync::Arc};
 use tokio::sync::watch;
 
-const FORMAT: ObjectFormat = ObjectFormat::additive("GitHub account");
 const HOST: &str = "github.com";
 
 #[derive(Clone)]
 pub(in crate::queue) struct Account {
-    file: Arc<PathBuf>,
+    store: Store,
     changed: watch::Sender<u64>,
 }
 
@@ -29,7 +26,7 @@ struct Kept {
 
 impl Account {
     pub fn new(store: &Store) -> Self {
-        Self { file: Arc::new(store.root.join("github-account.json")), changed: watch::channel(0).0 }
+        Self { store: store.clone(), changed: watch::channel(0).0 }
     }
 
     /// Told each time it's known to have changed.
@@ -44,8 +41,7 @@ impl Account {
     }
 
     fn kept(&self, account: &AccountRevision) -> Option<bool> {
-        let fields = store::read(&self.file, FORMAT).ok()??;
-        let kept: Kept = serde_json::from_value(Value::Object(fields)).ok()?;
+        let kept: Kept = self.store.state(state::GITHUB_ACCOUNT).ok()??;
         (kept.account == *account).then_some(kept.signed_in)
     }
 
@@ -57,9 +53,7 @@ impl Account {
                 return;
             }
             let before = this.known();
-            if let Ok(Value::Object(fields)) = serde_json::to_value(Kept { account, signed_in })
-                && let Err(error) = store::write(&this.file, FORMAT, fields)
-            {
+            if let Err(error) = this.store.put_state(state::GITHUB_ACCOUNT, &Kept { account, signed_in }) {
                 eprintln!("keeping how GitHub for Work Queue is signed in: {error}");
             }
             if before != signed_in {

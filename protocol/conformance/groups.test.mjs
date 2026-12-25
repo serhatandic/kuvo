@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { openLine, readJSON, request, until, write } from "./adapter.mjs";
 import { askFirst, scriptedClaude, provider, headers, transcript } from "./claude.mjs";
+import { savedItems } from "./queue-store.mjs";
 
 // What a group says of a bot whose own conversation can't answer, signed out.
 const SIGNED_OUT = /^Ada couldn’t answer: Antigravity isn.t signed in .+\.$/;
@@ -358,12 +359,7 @@ test("a group moves between computers with its Work Queue still listed, while it
   const record=readJSON(path.join(target.home,"groups",id,"group.json"));
   assert.deepEqual(record.group.seats,{});
   // (The main keeps the Work Queue, #5340: the group's items stay on Source, and Target lists them from its copy.)
-  // (One file per item, beside its queue's header, #5521.)
-  const queues=path.join(source.home,"run/work-queue/queues");
-  assert.equal(readJSON(path.join(queues,id+".json")).formatVersion,2);
-  const kept=readJSON(path.join(queues,id+"~"+Buffer.from(item).toString("hex")+".json"));
-  assert.equal(kept.owner,id);
-  assert.deepEqual(kept.items.map(row=>row.id),[item]);
+  assert.deepEqual(savedItems(path.join(source.home,"run/work-queue"),id).map(row=>row.id),[item]);
   await until(async()=>(await ask(dest,"GET","kuvo/work-queue/items/"+item)).json?.item?.owner===id,log,30000,300);
   target.agents.script('New in "Team"',pass());
   assert.equal((await ask(dest,"POST",route,{text:"Also PASS."})).status,200);
