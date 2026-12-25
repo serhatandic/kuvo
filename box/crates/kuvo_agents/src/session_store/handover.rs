@@ -240,6 +240,9 @@ fn items(rows: &[Value], partway: bool, names: &Names) -> Vec<Item> {
                         "interrupted" if row["reason"] == "restart" => {
                             "Kuvo Code restarted, and it stopped with it."
                         }
+                        "interrupted" if row["reason"] == "superseded" => {
+                            "You sent another message then, which stopped it."
+                        }
                         "interrupted" => "You stopped it.",
                         _ => "It stopped with an error.",
                     }

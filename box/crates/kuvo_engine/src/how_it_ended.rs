@@ -165,6 +165,7 @@ impl Facts<'_> {
             }).map(|stop| stop.by);
             return match end["reason"].as_str() {
                 Some("restart") => ("Kuvo or this computer restarted while it ran. It didn't fail by itself.".into(), Some(AGAIN.into())),
+                Some("superseded") => ("the user sent it another message with Send Now, which stops the turn for that one.".into(), None),
                 Some("agent-exit") => ("its agent's program quit while it ran. Why isn't recorded.".into(), Some(format!("{AGAIN} If it quits again, look for an update of the agent in Settings › Updates."))),
                 _ if by == Some(HeldBy::Lead) => ("the agent that started this session stopped it.".into(), Some(AGAIN.into())),
                 _ if by == Some(HeldBy::Person) => ("the user stopped it.".into(), Some(AGAIN.into())),

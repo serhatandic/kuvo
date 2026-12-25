@@ -169,6 +169,12 @@ pub trait Agent: Adoption {
         self.models(false)
     }
 
+    /// Whether a turn takes a message partway, as far as is known without one: what a client says
+    /// of when one sent meanwhile is read. (`Thread::takes_steers` says it of the turn under way.)
+    fn takes_steers(&self) -> bool {
+        true
+    }
+
     /// A tool-free answer outside any saved conversation, at the model's level (`variant`) where
     /// one is given. Dropping the call stops it.
     fn can_generate(&self) -> bool {

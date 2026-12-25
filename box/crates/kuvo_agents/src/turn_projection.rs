@@ -114,6 +114,8 @@ pub(crate) struct Projection {
 pub(crate) struct Waits {
     pub stop: tokio_util::sync::CancellationToken,
     pub making_way: tokio_util::sync::CancellationToken,
+    /// Its Stop is the person's Send Now: another message goes next.
+    pub superseded: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Waits {
@@ -1157,7 +1159,13 @@ impl Projection {
                 }
                 let id = self.id();
                 let at = saved_time(self.prior.get(&id), "created");
-                rows.push(idle(id, at, result, &self.model));
+                let mut end = idle(id, at, result, &self.model);
+                if matches!(result.outcome, Outcome::Interrupted)
+                    && self.waits.as_ref().is_some_and(|waits| waits.superseded.load(std::sync::atomic::Ordering::SeqCst))
+                {
+                    end["reason"] = json!("superseded");
+                }
+                rows.push(end);
                 rows
             }
             TurnEvent::Context { .. }
@@ -2554,7 +2562,7 @@ mod tests {
             bot: false,
         };
         let stop = tokio_util::sync::CancellationToken::new();
-        let waits = Waits { stop: stop.clone(), making_way: Default::default() };
+        let waits = Waits { stop: stop.clone(), making_way: Default::default(), superseded: Default::default() };
         let mut projection = Projection::start(store.clone(), session.into(), "build".into(), &input, None, None)
             .await
             .unwrap()

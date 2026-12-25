@@ -1,4 +1,5 @@
 // A busy conversation hears native steers without interruption; other adapters wait for completion.
+// Only the person's Send Now stops a turn, on every agent.
 // The stand-ins gate a real tool completion or hold the current turn open. The Rust
 // resident, its queue, and all its agent adapters run for real.
 import assert from "node:assert/strict";
@@ -41,7 +42,7 @@ for (const [name, provider] of Object.entries({ agy: providers.agy })) {
     return acp;
   }
   const heard = (acp, text) => acp.sent("session/prompt").filter(message => JSON.stringify(message.params.prompt).includes(text));
-  test(`${name}: Send Now waits for a natural prompt end when native steering is unavailable`, { timeout: 90000 }, async t => {
+  test(`${name}: another agent's message waits for a natural prompt end when native steering is unavailable`, { timeout: 90000 }, async t => {
     const acp = await fixture(t);
     acp.script("First task", [acpWords("Working first"), { until: "first-done" }, acpWords("First finished")]);
     acp.script("Now letter", [acpWords("Heard the letter")]);
@@ -235,6 +236,92 @@ test("Antigravity: completing a hidden tool does not interrupt the prompt", { ti
   await acp.idles(target, 2);
 });
 
+/** Each with its first turn at a command that runs on, and how it has what it was given and stopped. */
+const runsLong = {
+  "Claude Code": async t => {
+    const claude = await scriptedClaude();
+    t.after(() => claude.close());
+    seed(claude, (id, options) => claude.seed(id, { ...options, model: "default" }));
+    claude.script("Long task", [
+      ...streams("$UUID", [{ type: "text", text: "Working" }, { type: "tool_use", id: "toolu_make", name: "Bash", input: { command: "make" } }]),
+      { wait: "interrupt" }, result(["$UUID"], "error_during_execution"),
+    ]);
+    return {
+      fixture: claude,
+      had: words => claude.heard().filter(row => row.type === "user" && JSON.stringify(row.message.content).includes(words)).length,
+      stops: () => claude.heard().filter(row => row.type === "control_request" && row.request?.subtype === "interrupt").length,
+    };
+  },
+  Codex: async t => {
+    const codex = await scriptedCodex();
+    t.after(() => codex.close());
+    seed(codex, (id, options) => codex.seed(id, options));
+    codex.script("Long task", [
+      ["item/completed", { item: { type: "agentMessage", id: "working", text: "Working" } }],
+      ["item/started", { item: { type: "commandExecution", id: "make", command: "make", cwd: "/w" } }],
+      "stop",
+    ]);
+    return {
+      fixture: codex,
+      had: words => [...codex.sent("turn/start"), ...codex.sent("turn/steer")].filter(message => JSON.stringify(message.params.input).includes(words)).length,
+      stops: () => codex.sent("turn/interrupt").length,
+    };
+  },
+  "Grok Build": async t => {
+    const grok = await scriptedCursor({ signedIn: true });
+    t.after(() => grok.close());
+    seed(grok, (id, options) => grok.seed(id, options));
+    grok.script("Long task", { steps: [
+      { type: "text-delta", text: "Working" },
+      { type: "tool-call-started", callId: "make", toolCall: { type: "shell", args: { command: "make" } } }, "hang",
+    ] });
+    return {
+      fixture: grok,
+      had: words => [...grok.sent(), ...grok.steers()].filter(message => message.text.includes(words)).length,
+      stops: () => grok.cancels().length,
+    };
+  },
+  Antigravity: async t => {
+    const acp = await scriptedAcp();
+    t.after(() => acp.close());
+    seed(acp, (id, options) => acp.seed(id, providers.agy, options));
+    acp.script("Long task", [
+      acpWords("Working"),
+      { update: { sessionUpdate: "tool_call", toolCallId: "make", kind: "execute", title: "Run make", status: "in_progress", rawInput: { command: "make" } } }, "hang",
+    ]);
+    return {
+      fixture: acp,
+      had: words => acp.sent("session/prompt").filter(message => JSON.stringify(message.params.prompt).includes(words)).length,
+      stops: () => acp.sent("session/cancel").length,
+    };
+  },
+};
+// (OpenCode's is in agents-opencode-own-turns.test.mjs, with its stand-in.)
+for (const [name, start] of Object.entries(runsLong)) {
+  test(`${name}: the person's Send Now stops a step that runs long, and the message goes next`, { timeout: 90000 }, async t => {
+    const { fixture, had, stops } = await start(t);
+    await fixture.start();
+    await fixture.prompt(target, "Long task");
+    await until(async () => texts(await fixture.rows(target)).join("").includes("Working"), "The turn didn't start");
+    const waits = await send(fixture, "msg_waits", "Waits its turn", "queue");
+    assert.equal(waits.status, 200, waits.text);
+    const now = await send(fixture, "msg_now", "Sent now", "now");
+    assert.equal(now.status, 200, now.text);
+    await until(() => had("Sent now") === 1, () => "The message never reached it: " + fixture.log(), 10000);
+    assert.equal(stops(), 1);
+    const rows = await fixture.idles(target, 3);
+    assert.deepEqual([had("Long task"), had("Sent now"), had("Waits its turn"), stops()], [1, 1, 1, 1]);
+    assert.deepEqual(rows.filter(row => row.type === "user").map(row => row.text), ["Long task", "Sent now", "Waits its turn"]);
+    assert.deepEqual(rows.filter(row => row.type === "idle").map(row => [row.outcome, row.reason]),
+      [["interrupted", "superseded"], ["succeeded", undefined], ["succeeded", undefined]]);
+    // (Its items are none until the box has read what waits.)
+    const queue = async () => (await request(fixture.listener, "GET", `kuvo/sessions/${target}/queue?items=1`, undefined, headers)).json;
+    await until(async () => (await queue()).items, "What waits was never read.");
+    const { paused, items } = await queue();
+    assert.deepEqual([paused, items], [false, []]);
+  });
+}
+
 test("Antigravity: a message sent while it waits on a subagent steers into the turn", { timeout: 90000 }, async t => {
   const acp = await scriptedAcp();
   t.after(() => acp.close());
@@ -318,13 +405,13 @@ test("Antigravity: closing a failed turn isn't a next-step boundary", { timeout:
   assert.equal(acp.sent("session/cancel").length, 0);
 });
 
-test("Cursor: messages for Send Now, next-step and after-turn do not cut off a running tool or turn", { timeout: 90000 }, async (t) => {
+test("Cursor: messages from other agents, for the next step and for after the turn do not cut off a running tool or turn", { timeout: 90000 }, async (t) => {
   const cur = await scriptedCursor({ signedIn: true });
   t.after(() => cur.close());
   seed(cur, (id, options) => cur.seed(id, options));
   await cur.start();
 
-  // 1. Send Now on a local Cursor run steers into the running turn (Run.steer).
+  // 1. Another agent's "now" on a local Cursor run steers into the running turn (Run.steer).
   cur.script("Cursor first", { steps: [{ type: "text-delta", text: "Working first" }, { until: "cursor-first-ended" }, { type: "text-delta", text: "Finished first." }] });
   cur.script("Cursor now letter", { steps: [{ type: "text-delta", text: "Heard now letter" }] });
   await cur.prompt(target, "Cursor first");
