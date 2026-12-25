@@ -15,12 +15,17 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 const PART_BYTES: usize = 40_000;
-/// The most parts this release sends one whole in.
+/// The most parts one whole goes in to a computer that doesn't say `LONG_FEATURE`.
 const MAX_PARTS: usize = 200;
-/// The most it takes. More than it sends, so a later release can send larger wholes to this one.
-const READ_PARTS: usize = 512;
-/// The parts of all unfinished wholes of one sender together (32 MB).
-const MAX_PENDING_PARTS: usize = 800;
+/// Takes a whole of more parts than a release before did (`MAX_PARTS`): about 45 MB, where a list of
+/// 20,000 conversations is 7.
+pub const LONG_FEATURE: &str = "line.long-lists";
+const LONG_PARTS: usize = 1_500;
+/// The parts of all unfinished wholes of one sender together (84 MB): a long one, and three that any
+/// computer takes beside it.
+const MAX_PENDING_PARTS: usize = LONG_PARTS + 3 * MAX_PARTS;
+/// The most bytes that go in parts to a computer without `LONG_FEATURE`.
+pub const SHORT_BYTES: usize = MAX_PARTS * PART_BYTES / 4 * 3;
 
 #[derive(Deserialize, Serialize)]
 pub struct Part {
@@ -43,7 +48,7 @@ struct Assembly {
 
 impl Parts {
     pub fn add(&mut self, part: Part) -> Option<Vec<u8>> {
-        if !(2..=READ_PARTS).contains(&part.of)
+        if !(2..=LONG_PARTS).contains(&part.of)
             || part.i >= part.of
             || part.d.len() > PART_BYTES
             || decode(&part.whole)?.len() != 32
@@ -96,9 +101,18 @@ pub fn fits(len: usize) -> bool {
 }
 
 pub fn split(bytes: &[u8]) -> Option<Arc<[Part]>> {
+    split_up_to(bytes, MAX_PARTS)
+}
+
+/// For a computer with `LONG_FEATURE`.
+pub fn split_long(bytes: &[u8]) -> Option<Arc<[Part]>> {
+    split_up_to(bytes, LONG_PARTS)
+}
+
+fn split_up_to(bytes: &[u8], most: usize) -> Option<Arc<[Part]>> {
     let encoded = encode(bytes);
     let of = encoded.len().div_ceil(PART_BYTES);
-    if !(2..=MAX_PARTS).contains(&of) {
+    if !(2..=most).contains(&of) {
         return None;
     }
     let whole = encode(&Sha256::digest(&encoded));
@@ -179,34 +193,34 @@ mod tests {
     }
 
     #[test]
-    fn a_whole_in_more_parts_than_are_sent_is_read_and_unfinished_ones_stay_under_32_mb() {
+    fn a_long_whole_is_read_and_unfinished_ones_together_stay_under_84_mb() {
         let of = |parts: usize, byte: u8| vec![byte; parts * PART_BYTES / 4 * 3];
         assert!(split(&of(MAX_PARTS, 1)).is_some());
         assert!(split(&of(MAX_PARTS + 1, 1)).is_none());
 
         let mut parts = Parts::default();
-        let large = pieces(&of(READ_PARTS, 1));
-        assert_eq!(large.len(), 512, "computers in use read this many for good");
+        let large = pieces(&of(LONG_PARTS, 1));
+        assert_eq!(large.len(), 1_500, "computers in use read this many for good");
         let (last, first) = large.split_last().unwrap();
         let again = |part: &Part| serde_json::from_value(json!(part)).unwrap();
         for part in first {
             assert!(parts.add(again(part)).is_none());
         }
-        assert_eq!(parts.add(again(last)), Some(of(READ_PARTS, 1)));
-        assert!(parts.add(pieces(&of(READ_PARTS + 1, 1)).remove(0)).is_none());
+        assert_eq!(parts.add(again(last)), Some(of(LONG_PARTS, 1)));
+        assert!(parts.add(pieces(&of(LONG_PARTS + 1, 1)).remove(0)).is_none());
         assert!(parts.0.is_empty(), "more than it reads is never kept");
 
-        // The oldest unfinished one makes room.
-        for part in first {
-            parts.add(again(part));
-        }
-        parts.add(pieces(&of(288, 2)).remove(0));
-        assert_eq!(parts.0.len(), 2);
-        parts.add(pieces(&of(2, 3)).remove(0));
-        assert_eq!(parts.0.len(), 2);
-        assert!(parts.add(again(last)).is_none());
+        // Three that any computer takes come in beside a long one; past that, the oldest makes room.
         let held = |parts: &Parts| parts.0.iter().map(|whole| whole.pieces.len()).sum::<usize>();
-        assert!(held(&parts) <= MAX_PENDING_PARTS);
+        parts.add(again(&large[0]));
+        for byte in 2..5 {
+            parts.add(pieces(&of(MAX_PARTS, byte)).remove(0));
+        }
+        assert_eq!((parts.0.len(), held(&parts)), (4, MAX_PENDING_PARTS));
+        parts.add(pieces(&of(LONG_PARTS, 5)).remove(0));
+        assert_eq!((parts.0.len(), held(&parts)), (4, MAX_PENDING_PARTS), "only the long one went");
+        parts.add(pieces(&of(LONG_PARTS, 6)).remove(0));
+        assert_eq!(parts.0.len(), 1, "two long ones never wait side by side");
     }
 
     #[test]

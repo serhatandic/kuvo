@@ -233,6 +233,10 @@ digest. Nothing different: `base` is the acknowledged revision. Otherwise a `set
 `base` follows. A box that kept nothing, or too much of whose copy differs, answers
 `setupListsAck: 0` and gets a full copy, as does one that doesn't answer within a minute.
 
+What doesn't fit one mail goes in parts of 40,000 characters, and counts only once all of them are
+there. A box with `line.long-lists` takes up to 1,500 parts, about 45 MB. Any other takes 200, about
+6 MB: its `setupLists` has only the conversations used last, as many as fit.
+
 `agents` is what a box announces of itself. With `line.agents-delta`, a change to it goes as
 `agentsDelta`: `base`, `at`, and `delta` in the form of `line.copy-deltas`, over the announcement's
 compact JSON without its `at`. The minute's heartbeat has its revision in `agentsAt`. A box without

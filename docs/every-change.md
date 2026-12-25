@@ -17,6 +17,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Kuvo gets its updates also on a network that uses its own certificates, such as a company’s, if your computer trusts them.
 - Just after Kuvo starts, what you change on another computer (its Marketplace, Library, archived conversations or waiting messages) works right away. It could fail because the Work Queue was still starting. Work Queue items, search and changes wait a moment for it too, and items named in a chat always get their links.
 - A group chat with thousands of messages opens on your other computers too. It said its computer couldn’t be reached. Following one there also takes far less data.
+- Your other computers list all conversations of a computer that has very many. From about 19,000 on they kept showing an old list, and a computer you added showed none. One on an earlier Kuvo shows the newest ones until it’s updated.
 - Kuvo clears its old copies of your OpenCode conversations once it has checked, message by message, that they’re all in OpenCode’s own database. It can hand back more than a gigabyte. Your own OpenCode isn’t touched.
 - Conversations from before Kuvo’s faster way of saving them move over by themselves, quietly and a few at a time, and their old copies go once every message is checked. On a computer with many of them that frees hundreds of megabytes, and an old conversation opens at once.
 - What a bot is due to do starts on time also when another bot is being deleted at that moment. It could start up to a minute late.
