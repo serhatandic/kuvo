@@ -1415,8 +1415,15 @@ impl SessionRuns {
 
     /// The turn under way in `session` goes on on the model the conversation was put on
     /// (`select_model`), once the step it's at is done. That turn, or `None` with none under way.
-    pub async fn switch_turn(&self, session: &str) -> io::Result<Option<Switched>> {
-        self.line(|reply| line::Request::Switch { session: session.to_owned(), reply }).await
+    /// One that couldn't be told of it ends as it is: the conversation's next turn is on that model.
+    pub async fn switch_turn(&self, session: &str) -> Option<Switched> {
+        match self.line(|reply| line::Request::Switch { session: session.to_owned(), reply }).await {
+            Ok(turn) => turn,
+            Err(error) => {
+                eprintln!("Kuvo could not put the turn of {session} on another model: {error}");
+                Some(Switched::next_turn())
+            }
+        }
     }
 
     pub async fn select_agent(

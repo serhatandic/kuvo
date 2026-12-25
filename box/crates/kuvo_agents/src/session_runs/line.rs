@@ -283,15 +283,22 @@ enum Switching {
     Starts,
     /// The turn is a summary: the next one is on the new model.
     Summary,
+    /// It couldn't be told: the next one is on the new model.
+    NextTurn,
 }
 
 impl Switched {
+    pub(super) fn next_turn() -> Self {
+        Self { turn: Switching::NextTurn, subagents: 0 }
+    }
+
     /// What it does first. (Its agent may be asked.)
     pub async fn waits(self) -> SwitchWaits {
         match self.turn {
             Switching::Turn(turn) => turn.switch_waits(self.subagents).await,
             Switching::Starts => SwitchWaits::Step,
             Switching::Summary => SwitchWaits::Summary,
+            Switching::NextTurn => SwitchWaits::Turn,
         }
     }
 }

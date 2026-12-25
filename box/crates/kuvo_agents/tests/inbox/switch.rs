@@ -19,7 +19,7 @@ impl Case {
         let picked = json!({"providerID": provider, "id": model});
         let agents = self.with(|script| script.agents.clone()).unwrap();
         self.runs.select_model(id, picked, said, &agents).await.unwrap().unwrap();
-        match self.runs.switch_turn(id).await.unwrap() {
+        match self.runs.switch_turn(id).await {
             Some(turn) => Some(turn.waits().await),
             None => None,
         }
@@ -181,7 +181,7 @@ async fn of_picks_at_once_the_turn_goes_on_on_the_conversations() {
         case.runs.select_model(&id, json!({"providerID": "codex-cli", "id": model}), None, &agents).await.unwrap();
     }
     let (one, other) = tokio::join!(case.runs.switch_turn(&id), case.runs.switch_turn(&id));
-    assert!(one.unwrap().is_some() && other.unwrap().is_some());
+    assert!(one.is_some() && other.is_some());
     case.runs_a_tool("make").await;
     case.on(2).await;
     assert_eq!(case.ran()[1].1, "three");
@@ -366,4 +366,30 @@ async fn a_resident_that_takes_the_turn_up_goes_on_on_the_new_model() {
     assert_eq!(case.ran()[before], (turn, "two".to_owned()));
     assert!(case.runs()[before].contains("original work"), "{:?}", case.runs());
     assert_eq!(case.inbox(&id).await.len(), 1);
+}
+
+// Kuvo restarts and the turn goes on: the model it's on is still known by its own name, so picked
+// again, or picked back, it's left alone.
+#[tokio::test]
+async fn a_turn_taken_up_again_is_still_on_its_own_model() {
+    let mut case = Case::new_on(AgentKind::OpenCode).await;
+    let id = case.create_on("ses_carried", "opencode-go");
+    case.works(&id, None).await;
+    let turn = case.ran()[0].0.clone();
+    let handover = case.runs.hand_over([id.clone()].into_iter().collect()).await.unwrap();
+    let note = serde_json::from_value(json!({"session": id, "from": 0, "turn": turn})).unwrap();
+    let provider = kuvo_agents::accounts::Provider::parse("opencode-agent").unwrap();
+    let update = Update { adopted: vec![kuvo_agents::runtime::AdoptedTurn { provider, note }], handover: Some(handover), ..Default::default() };
+    case.store = SessionStore::new(case.root.join("agents/sessions"));
+    let next = start_after(&case.root, &case.store, &case.script, AgentKind::OpenCode, update).await;
+    let _before = std::mem::replace(&mut case.runs, next);
+    let _its_end = case.with(|script| std::mem::take(&mut script.release));
+    case.events = case.runs.events();
+    case.on(2).await;
+    until("the turn is taken up", || case.runs.running().contains(&id)).await;
+    assert_eq!(case.picks(&id, "opencode-go", "two").await, Some(SwitchWaits::Step));
+    assert_eq!(case.picks(&id, "opencode-go", "one").await, Some(SwitchWaits::Nothing));
+    case.runs_a_tool("make").await;
+    case.quiet().await;
+    assert_eq!((case.stops(), case.runs().len()), (0, 2));
 }

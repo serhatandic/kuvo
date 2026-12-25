@@ -123,15 +123,16 @@ impl kuvo_engine::AttachmentSource for AttachmentInventory {
 }
 
 impl Inventory {
-    /// The conversation put on `model`, said on the agents' feed where it changed; false for
-    /// one not here. `said`: a line it shows of who changed it.
-    async fn select_model(&self, id: &str, model: Value, said: Option<String>) -> io::Result<bool> {
+    /// The conversation put on `model`, said on the agents' feed where it changed: whether it did,
+    /// or `None` for one not here. `said`: a line it shows of who changed it.
+    async fn select_model(&self, id: &str, model: Value, said: Option<String>) -> io::Result<Option<bool>> {
         let (Some(runs), Some(agents)) = (&self.running, &self.agents) else {
             return Err(io::ErrorKind::Unsupported.into());
         };
         let Some(changed) = runs.select_model(id, model.clone(), said, agents).await? else {
-            return Ok(false);
+            return Ok(None);
         };
+        let differs = changed.is_some();
         if let Some(previous) = changed {
             let mut data = serde_json::json!({ "sessionID": id, "model": model });
             if !previous.is_null() {
@@ -152,16 +153,18 @@ impl Inventory {
                 .feed()
                 .emit_from("session.model.selected", data, directory);
         }
-        Ok(true)
+        Ok(Some(differs))
     }
 
     /// The conversation put on `model`, by its person or its lead (`said`): a turn under way goes on
-    /// there once the step it's at is done. Whether it's here, and that turn.
+    /// there once the step it's at is done. Whether it's here, and that turn. The model it's on
+    /// already, picked again, changes nothing.
     async fn switch_model(&self, id: &str, model: Value, said: Option<String>) -> io::Result<Option<Option<Switched>>> {
-        if !self.select_model(id, model, said).await? {
-            return Ok(None);
-        }
-        Ok(Some(self.runs()?.switch_turn(id).await?))
+        Ok(match self.select_model(id, model, said).await? {
+            None => None,
+            Some(false) => Some(None),
+            Some(true) => Some(self.runs()?.switch_turn(id).await),
+        })
     }
 
     /// The agents' feed, where there are agents here.
@@ -986,7 +989,7 @@ impl AgentSessionSource for Inventory {
     fn select_model<'a>(&'a self, id: &'a str, model: Value) -> AgentCall<'a, bool> {
         Box::pin(async move {
             self.taken(id).await?;
-            Inventory::select_model(self, id, model, None).await
+            Ok(Inventory::select_model(self, id, model, None).await?.is_some())
         })
     }
 

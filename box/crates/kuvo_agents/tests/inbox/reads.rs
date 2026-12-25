@@ -110,7 +110,7 @@ impl Case {
         self.runs.edit_resend(id.into(), message.into(), words, Arc::new(|text, _| (Vec::new(), text.into()))).await.unwrap()
     }
 
-    async fn works(&mut self, id: &str, reads: Option<MessageRead>) {
+    pub(super) async fn works(&mut self, id: &str, reads: Option<MessageRead>) {
         self.with(|script| {
             script.mode = Mode::Works;
             script.steering = Steering::Takes;
