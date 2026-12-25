@@ -115,14 +115,19 @@ pub fn approvals(home: &Path) -> Map<String, Value> {
 const UPDATING: &str = "Kuvo is still checking its update on this computer. Try again in a few minutes.";
 
 /// Changes the approvals. While an update can still be taken back to a version that wouldn't know
-/// of the change, one is refused: made stricter, it would be loose again and nobody told.
+/// of the change, one is refused: made stricter, it would be loose again and nobody told. Only
+/// Full Access where nobody has said yet is confirmed then too (a new bot has it): lost, it asks.
 pub fn change_approvals<T>(home: &Path, change: impl FnOnce(&mut Map<String, Value>) -> T) -> io::Result<T> {
     let can_be_lost = settings_store::can_be_lost(home);
     settings_store::change(home, APPROVAL, |kept| {
         let mut now = checked_approvals(kept.clone())?;
         let made = change(&mut now);
         let allows = |kept: &Map<String, Value>| (Start::of(kept), kept.get(FULL).cloned(), kept.get("otherComputers").cloned());
-        if can_be_lost && allows(kept) != allows(&now) {
+        let mut confirmed = kept.clone();
+        confirmed.entry(FULL).or_insert(Value::Bool(true));
+        // (What `last` comes to can follow from it: how sessions start is then the same.)
+        let only_confirmed = (Start::of(kept), confirmed.get(FULL), kept.get("otherComputers")) == (Start::of(&now), now.get(FULL), now.get("otherComputers"));
+        if can_be_lost && !only_confirmed && allows(kept) != allows(&now) {
             return Err(io::Error::new(io::ErrorKind::ResourceBusy, UPDATING));
         }
         *kept = now;

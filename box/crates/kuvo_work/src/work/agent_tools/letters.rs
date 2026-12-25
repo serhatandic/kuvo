@@ -12,6 +12,7 @@ use kuvo_peers::{
     calls::plain,
     directory::{AgentKind, Member},
 };
+use kuvo_store::messages::done;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
@@ -66,6 +67,12 @@ enum LetterSaveError {
 
 /// What a list of agents begins with.
 const AGENTS_HEAD: &str = "Agents you can write to with send_message, or whose conversation you can read with read_conversation (by name or address):";
+
+fn letter_id() -> String {
+    let mut bytes = [0u8; 16];
+    let _ = getrandom::fill(&mut bytes);
+    format!("ltr_{}", kuvo_wire::keys::encode(&bytes))
+}
 
 fn cut(text: &str, most: usize) -> String {
     text.chars().take(most).collect()
@@ -506,19 +513,13 @@ impl Work {
     /// `letter` left in the outbox for the peers to send (`run/outbox/sending`, the TypeScript
     /// box's too): its id.
     fn leave_letter(&self, letter: Value) -> std::io::Result<String> {
-        self.leave_letter_checked(letter).map_err(|error| match error {
+        self.leave_letter_as(letter_id(), letter).map_err(|error| match error {
             LetterSaveError::Before(error) | LetterSaveError::Uncertain(error) => error,
         })
     }
 
     /// A publication error is uncertain: the entry could have been visible
     /// even if the final flush returned an error.
-    fn leave_letter_checked(&self, letter: Value) -> Result<String, LetterSaveError> {
-        let mut bytes = [0u8; 16];
-        let _ = getrandom::fill(&mut bytes);
-        self.leave_letter_as(format!("ltr_{}", kuvo_wire::keys::encode(&bytes)), letter)
-    }
-
     fn leave_letter_as(&self, id: String, letter: Value) -> Result<String, LetterSaveError> {
         let folder = self.home.join("run/outbox/sending");
         kuvo_store::files::create_private_dirs(&folder).map_err(LetterSaveError::Before)?;
@@ -657,8 +658,11 @@ impl Work {
         // if it doesn't go, so one tried again isn't counted twice.
         let key = caller.map_or("outside", |caller| caller.session.as_str());
         // (One cut short and sent again was counted the first time.)
-        let got = operation.map(super::receipts::Operation::progress);
-        let got = got.unwrap_or_default();
+        let got = match operation {
+            Some(operation) => operation.progress().await
+                .map_err(|_| "Waiting for this computer's records of the message; retry the same operation.".to_owned())?,
+            None => Value::Null,
+        };
         let again = got["to"] == target.session.as_str();
         // A retry that could not confirm a previous write must not turn it
         // into a definite refusal just because this attempt could not reach it.
@@ -698,7 +702,8 @@ impl Work {
                 let immediate = LetterText::from_agent(
                     &sender, from, words, &data, chief, target.bot, false,
                 );
-                let id = match got["message"].as_str().filter(|_| again) {
+                let kept = got["message"].as_str().filter(|_| again);
+                let id = match kept {
                     Some(id) => Some(id.to_owned()),
                     None => self.list.engine().letter_id().ok(),
                 };
@@ -708,8 +713,10 @@ impl Work {
                         target.name
                     ));
                 };
-                if let Some(operation) = operation {
-                    operation.keep(&json!({ "to": target.session, "message": id, "sendResult": prior_send }));
+                if let Some(operation) = operation.filter(|_| kept.is_none())
+                    && let Err(error) = operation.keep(json!({ "to": target.session, "message": id, "sendResult": prior_send })).await
+                {
+                    return not_sent(format!("Not sent to {}: {}", target.name, done::not_begun(&error)));
                 }
                 let prompt = LetterPrompt {
                     id: id.clone(),
@@ -745,7 +752,8 @@ impl Work {
                             format!("Waiting for {name}'s conversation to confirm a message that may have been sent; retry the same operation.")
                         };
                         if let Some(operation) = operation {
-                            operation.keep(&json!({ "to": target.session, "message": id, "sendResult": result }));
+                            // (Its ID is kept already. Without this, it's only said to be uncertain.)
+                            let _ = operation.keep(json!({ "to": target.session, "message": id, "sendResult": result })).await;
                         }
                         return Err(retry);
                     }
@@ -844,7 +852,15 @@ impl Work {
                     letter["from"] = json!(caller.session);
                 }
                 if !(again && got["left"] == true) {
-                    match self.leave_letter_checked(letter) {
+                    // (Its ID first, so that one cut short is left again as the same letter.)
+                    let kept = got["letter"].as_str().filter(|_| again);
+                    let id = kept.map_or_else(letter_id, str::to_owned);
+                    if let Some(operation) = operation.filter(|_| kept.is_none())
+                        && let Err(error) = operation.keep(json!({ "to": target.session, "letter": id })).await
+                    {
+                        return not_sent(format!("Not sent to {}: {}", target.name, done::not_begun(&error)));
+                    }
+                    match self.leave_letter_as(id, letter) {
                         Ok(_) => {}
                         Err(LetterSaveError::Before(_)) => return not_sent(format!("It couldn't be sent to {}.", target.name)),
                         Err(LetterSaveError::Uncertain(_)) => {
@@ -858,7 +874,7 @@ impl Work {
                 }
                 result = SendResult::on_its_way(&target.name);
                 if let Some(operation) = operation {
-                    operation.keep(&json!({ "to": target.session, "left": true, "sendResult": result }));
+                    let _ = operation.keep(json!({ "to": target.session, "left": true, "sendResult": result })).await;
                 }
                 if !self.peers.view().relay_connected {
                     format!(

@@ -141,7 +141,7 @@ test("what's never an agent's is refused with where the person does it, in full 
   ];
   const before = fs.readdirSync(path.join(box.home, "run")).filter(name => ["stopped", "off"].includes(name));
   for (const session of ["ses_asks", "ses_full"]) for (const [page, id, action, why] of never) {
-    const refused = await call("settings_change", { page, row: id, ...(action ? { action } : { value: true }), was: "any", reason: "The user told me to." }, session);
+    const refused = await call("settings_change", { page, row: id, ...(action ? { action } : { value: true }), was: "any", why: "The user told me to." }, session);
     assert.equal(refused.isError, true, `${page}/${id}/${action}: ${refused.text}`);
     assert.match(refused.text, why);
   }
@@ -252,7 +252,7 @@ test("one that's the person's to decide goes on a card, in full access too, and 
   const before = row(await page("permissions"), "start");
   const to = before.choices.find(choice => choice.id !== before.value).id;
   for (const session of ["ses_asks", "ses_full"]) {
-    const asked = await change({ page: "permissions", row: "start", value: to, reason: "The user told me to." }, session);
+    const asked = await change({ page: "permissions", row: "start", value: to, why: "The user told me to." }, session);
     assert.equal(asked.isError, false, asked.text);
     assert.match(asked.text, /Nothing is changed yet/);
     const card = await proposal(ask, session);

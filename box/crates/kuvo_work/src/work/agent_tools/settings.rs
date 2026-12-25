@@ -165,7 +165,7 @@ impl Work {
             let Some(caller) = caller else {
                 return refused("Only a conversation on this computer can change settings.");
             };
-            let reason = args.get("reason").and_then(Value::as_str).map(str::to_owned);
+            let reason = args.get("why").and_then(Value::as_str).map(str::to_owned);
             let peer = match self.settings_of(settings, args) {
                 Ok(peer) => peer,
                 Err(why) => return refused(why),
@@ -242,7 +242,7 @@ impl Work {
 fn without_computer(args: &Map<String, Value>) -> Map<String, Value> {
     let mut args = args.clone();
     args.remove("computer");
-    args.remove("reason");
+    args.remove("why");
     args
 }
 

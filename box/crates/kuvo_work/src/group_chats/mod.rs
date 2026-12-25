@@ -198,6 +198,41 @@ pub trait GroupChatService: Send + Sync {
     fn detail(&self, group_chat: GroupChatRef, reading: Reading) -> Pending<'_, watch::Receiver<Arc<GroupChatDetail>>>;
 }
 
+/// A value as agents read and write it: every tool's names are in snake_case, while group chats are
+/// saved and sent between computers with the names of their routes.
+pub(crate) fn for_agents(value: serde_json::Value) -> serde_json::Value {
+    renamed(value, &|key| {
+        key.chars().fold(String::new(), |mut name, c| {
+            if c.is_ascii_uppercase() { name.push('_'); }
+            name.push(c.to_ascii_lowercase());
+            name
+        })
+    })
+}
+
+/// What an agent gave a group chat's tool, with the names it's saved and sent with.
+pub(crate) fn from_agent(value: serde_json::Value) -> serde_json::Value {
+    renamed(value, &|key| {
+        let mut words = key.split('_');
+        let first = words.next().unwrap_or_default().to_owned();
+        words.fold(first, |mut name, word| {
+            let mut letters = word.chars();
+            name.extend(letters.next().map(|c| c.to_ascii_uppercase()));
+            name.push_str(letters.as_str());
+            name
+        })
+    })
+}
+
+fn renamed(value: serde_json::Value, name: &dyn Fn(&str) -> String) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::Object(fields) => fields.into_iter().map(|(key, value)| (name(&key), renamed(value, name))).collect(),
+        Value::Array(items) => items.into_iter().map(|item| renamed(item, name)).collect(),
+        value => value,
+    }
+}
+
 pub mod discussion;
 mod asks;
 pub use asks::{OpenAsk, OpenAsks};

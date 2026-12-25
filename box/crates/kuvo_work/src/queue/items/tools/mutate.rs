@@ -603,12 +603,12 @@ pub(super) fn fields(
         if !note.trim().is_empty() {
             let mut note = json!({"at":now,"by":actor,"text":note.trim()});
             if let Some(reply) = args.get("reply_to").filter(|said| !said.is_null()) {
-                // (By the note's number, as queue_read lists them; a reply answers a note, never a reply.)
+                // (By the note's number, as queue_show lists them; a reply answers a note, never a reply.)
                 super::super::notes::identify_row(row);
                 let notes = store::array(row.get("notes"));
                 let answered = reply.as_u64().and_then(|number| notes.iter().find(|note| note["number"].as_u64() == Some(number)))
                     .filter(|answered| answered.get("replyTo").is_none())
-                    .ok_or_else(|| bad("reply_to names a note by its number in queue_read, and a reply can't be answered."))?;
+                    .ok_or_else(|| bad("reply_to names a note by its number in queue_show, and a reply can't be answered."))?;
                 note["replyTo"] = answered["at"].clone();
             }
             super::super::append_note(row, note);

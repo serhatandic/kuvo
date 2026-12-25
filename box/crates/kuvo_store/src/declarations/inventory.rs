@@ -1521,6 +1521,17 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         shared: None,
         external: None,
     },
+    // The setup's list of Vault items beside its document, as this computer has it; never a value.
+    DataDeclaration {
+        kind: "vaultList",
+        owner: Authority::Fixed(Owner::LocalComputer),
+        conflict: Conflict::OwnerOrder,
+        backup: Backup::Disabled,
+        restore: Restore::MachineLocal,
+        families: &["Vault list"],
+        shared: None,
+        external: None,
+    },
     DataDeclaration {
         kind: "providerLimitReadings",
         owner: Authority::Fixed(Owner::LocalComputer),

@@ -86,6 +86,16 @@ impl BotEngine {
             .collect()
     }
 
+    /// The session that a start's call made, by its mark. Where one may have been made (`begun`),
+    /// it's an error if any conversation here can't be read: it could be that one.
+    pub async fn session_of_call(&self, call: &str, begun: bool) -> std::io::Result<Option<Value>> {
+        let source = self.engine.agent_sessions.get()
+            .ok_or_else(|| std::io::Error::other("The coding agents aren't ready yet."))?;
+        let rows = if begun { source.worktree_inventory().await? } else { source.inventory().await? };
+        Ok(rows.into_iter().map(|row| Value::Object(row.header))
+            .find(|header| header["parentID"].is_null() && header["metadata"]["kuvo"]["call"] == call))
+    }
+
     /// The conversation's turn stopped; whether it was.
     pub async fn interrupt(&self, session: &str) -> bool {
         let Some(source) = self.theirs(session).await else {

@@ -148,7 +148,7 @@ pub use session_move::{
     AgentMove, LetterDelivery, LetterDeliveryError, LetterReport, RunningStep, LetterPrompt, LetterText, LetterTiming, MoveEngineError,
 };
 pub use start_session::{
-    GroupLeader, ParentLead, Permission as SessionPermission, RemoteLead, StartSteps, asks_with_its_tool,
+    GroupLeader, ParentLead, Permission as SessionPermission, RemoteLead, StartStep, StartSteps, asks_with_its_tool,
     letter_hint, reports_to, session_note, started_by,
 };
 pub use typed::from_persons_app;

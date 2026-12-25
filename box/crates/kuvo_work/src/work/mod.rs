@@ -93,6 +93,9 @@ pub struct Work {
     /// Projects put on this computer from your others.
     pub placements: placements::Placements,
     home: PathBuf,
+    messages: std::sync::Arc<kuvo_store::messages::Messages>,
+    /// The tool calls being done now.
+    in_hand: agent_tools::InHand,
     late_delivery: std::sync::Arc<tokio::sync::Mutex<()>>,
     bots: PathBuf,
     list: crate::bots::Bots,
@@ -167,6 +170,8 @@ impl Work {
             records: Records::new(&home.join("run")),
             unanswering: Unanswerings::new(&home.join("run")),
             home: home.to_owned(),
+            messages: kuvo_store::messages::Messages::of(home),
+            in_hand: Default::default(),
             late_delivery: std::sync::Arc::default(),
             bots: bots.bots_folder().to_owned(),
             list: bots,

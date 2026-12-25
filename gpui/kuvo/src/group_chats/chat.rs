@@ -56,6 +56,8 @@ pub(super) struct Chat {
     pub(super) list: ChatListState,
     pub(super) selection: SelectionState,
     pub(super) rows: Vec<Row>,
+    /// The Work Queue items its messages name, as chips.
+    pub(super) items: crate::queue::chat_references::ChatReferences,
     pub(super) transcript: FocusHandle,
     /// Quote over a selection, and its reply box.
     pub(super) quoting: crate::quote_reply::Quoting,
@@ -157,6 +159,7 @@ impl Chat {
             last_status: None,
             last_result: None,
             rows: vec![],
+            items: Default::default(),
             selection: SelectionState::new(),
             list: ChatListState::new(0, cx),
             transcript: cx.focus_handle().tab_stop(true),
@@ -734,6 +737,7 @@ impl Render for Chat {
         if self.data.read(cx).says_status(&d) != self.says_status() {
             self.sync_rows(cx);
         }
+        self.read_items(&d, cx);
         let waiting = d.summary.state == GroupChatState::AwaitingPurpose && self.data.read(cx).messages.is_empty();
         let body = if waiting {
             let name = leader(&d).map_or("The leader", |p| &p.name);
