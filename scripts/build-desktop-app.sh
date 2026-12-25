@@ -210,7 +210,7 @@ test -s "$work/icon/AppIcon.icns" || { echo "actool made no AppIcon.icns from ma
 # Kuvo Helper, for the box's release, and kuvo-keys: each signed ad hoc, as its own.
 # (A private feed's build: both signed with its identity, kuvo-keys kept, as the user's copy needs it.)
 if [ "$IDENTITY" = "-" ]; then SIGNED_KEYS=""; else SIGNED_KEYS=1; fi
-env -u HELPER_EXECUTABLE -u KEYS_EXECUTABLE KUVO_SIGNED_KEYS="$SIGNED_KEYS" SIGN_IDENTITY="$IDENTITY" APP_ID="$APP_ID" VERSION="$VERSION" BUILD="$BUILD" \
+env -u HELPER_EXECUTABLE -u KEYS_EXECUTABLE -u IN_APP_EXECUTABLE KUVO_SIGNED_KEYS="$SIGNED_KEYS" SIGN_IDENTITY="$IDENTITY" APP_ID="$APP_ID" VERSION="$VERSION" BUILD="$BUILD" \
     ICON="$work/icon/AppIcon.icns" ./scripts/build-helper.sh "$work/helper"
 # Sparkle, as this checkout pins it.
 SPARKLE=$(./scripts/sparkle.sh)
@@ -219,6 +219,10 @@ mkdir -p "$NEW/Contents/MacOS" "$NEW/Contents/Resources"
 cp "$work/kuvo" "$NEW/Contents/MacOS/kuvo"
 strip -rSTx "$NEW/Contents/MacOS/kuvo"
 cp "$work/helper/kuvo-keys" "$NEW/Contents/MacOS/kuvo-keys"
+# The copy of Kuvo Helper macOS lists (never in Contents/Helpers, where a Kuvo from before looks for
+# the box's own).
+mkdir -p "$NEW/Contents/Library"
+ditto "$work/helper/in-app/Kuvo Helper.app" "$NEW/Contents/Library/Kuvo Helper.app"
 cp "$work/icon/AppIcon.icns" "$NEW/Contents/Resources/AppIcon.icns"
 [ ! -f "$work/icon/Assets.car" ] || cp "$work/icon/Assets.car" "$NEW/Contents/Resources/Assets.car"
 # What the app is made with, and under which terms, as the Mac app carried them.
@@ -305,7 +309,7 @@ fi
 cp "$PACKS/box-$VERSION-aarch64-apple-darwin.tar.gz" "$RELEASE_DIR/"
 
 # Signed inside out: Sparkle's programs and the framework, kuvo-keys (as Kuvo Code itself to the
-# Keychain), and the app over all of it.
+# Keychain), the copy of Kuvo Helper, and the app over all of it.
 KUVO_SIGNED_KEYS="$SIGNED_KEYS" SIGN_IDENTITY="$IDENTITY" ./scripts/sign-desktop-app.sh "$NEW"
 
 # Checked before it takes the last build's place: one that doesn't pass is never left there.

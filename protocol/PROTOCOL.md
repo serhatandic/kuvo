@@ -1716,6 +1716,10 @@ from those same facts. With `box.tray`, local clients follow `kuvo/box/tray/even
 the icon is hidden. Older Helpers always show it. The desktop app reads `run/serve.json` and talks
 to the box on loopback ([one client process](../docs/architecture/one-client-process.md)).
 
+- Kuvo Helper gives `serve` a line of JSON on its stdin (the vault's secrets) and keeps it open.
+  Closed, `serve` stops, and its agents with it. After `{"returns":true}`, a line before it's closed
+  (macOS's Quit & Reopen), it hands them over to the next, as in an update. A `serve` from before
+  0.8.0 ignores that line.
 - `box/kind` says `mac` or `machine`; anything else counts as a machine.
 - A box that an earlier Kuvo Code installed in the app's folder moves itself into `~/.kuvo-code`
   (`box.rehome`, `kuvo-box rehome`). The box decides and does each step, journalled so the move

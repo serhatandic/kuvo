@@ -7,6 +7,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - While you set Kuvo up, installs and sign-ins go on when you look at another step, continue or restart the app. An agent being installed says so everywhere, also in Settings, and only its **Cancel** stops it.
+- Allowing Kuvo Helper on a Mac is simpler: **Open System Settings** puts Kuvo Helper in the list, you switch it on there, and Kuvo says **Allowed** by itself. There’s no icon to drag any more. It’s in the list too where someone else on the same Mac uses Kuvo.
+- On a Mac, choosing **Quit & Reopen** after you allow Kuvo Helper something no longer stops what your agents are doing.
 - On a Mac, Kuvo starts again after you deleted the app, its folder or both by hand, also while part of it was still running. If something stops it from setting up, it says what to do in plain words.
 - Kuvo no longer keeps a processor core busy on a computer with many old worktrees.
 - In Marketplace, turn a connected service off and on for one computer from its **⋯** menu. It stays signed in, and the list says it’s off and where. An agent asked to turn one off keeps it signed in too.

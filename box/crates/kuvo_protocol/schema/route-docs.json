@@ -362,7 +362,7 @@
     },
     "POST kuvo/box/permissions": {
       "area": "box",
-      "description": "Put one permission off (`later`, a client's Not Now), kept so every client agrees."
+      "description": "Have Kuvo Helper ask macOS for one permission (`ask`), so its list in System Settings has it, or put one off (`later`, a client's Not Now), kept so every client agrees."
     },
     "GET kuvo/box/app": {
       "area": "box",

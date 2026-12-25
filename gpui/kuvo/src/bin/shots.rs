@@ -6626,21 +6626,26 @@ struct FirstRunScreen {
 fn nothing_before(_: &StandIn) {}
 fn nothing_then(_: &mut FirstRun, _: &mut Context<FirstRun>) {}
 
-/// A stand-in helper for the tile to offer, in a folder of the pictures' own (taken away after).
-fn shots_helper() -> PathBuf {
-    std::env::temp_dir().join(format!("kuvo-shots-allow-{}", std::process::id())).join("Kuvo Helper.app")
-}
-
 /// A Mac's own Kuvo whose helper says neither permission is allowed.
 fn nothing_allowed(stand_in: &StandIn) {
-    let helper = shots_helper();
-    std::fs::create_dir_all(&helper).expect("a stand-in helper");
-    let bundle = helper.to_string_lossy().into_owned();
-    stand_in.set_permissions(|permissions| *permissions = kuvo::stand_in::permissions::Permissions { bundle, ..kuvo::stand_in::permissions::Permissions::nothing_allowed() });
+    stand_in.set_permissions(|permissions| *permissions = kuvo::stand_in::permissions::Permissions::nothing_allowed());
 }
 
 fn past_welcome(run: &mut FirstRun, cx: &mut Context<FirstRun>) {
     run.go_on(cx);
+}
+
+fn screen_allowed(stand_in: &StandIn) {
+    nothing_allowed(stand_in);
+    stand_in.set_permissions(|permissions| permissions.screen_recording = true);
+}
+
+/// The step with System Settings opened on one permission's list.
+fn waits_for(run: &mut FirstRun, cx: &mut Context<FirstRun>, permission: &str) {
+    past_welcome(run, cx);
+    if let Some(permissions) = run.permissions().cloned() {
+        permissions.update(cx, |permissions, cx| permissions.open_settings(permission, cx));
+    }
 }
 
 const FIRST_RUN: &[FirstRunScreen] = &[
@@ -6673,20 +6678,19 @@ const FIRST_RUN: &[FirstRunScreen] = &[
     // The box turns out older than this app needs, mid-way.
     FirstRunScreen { slug: "first-run-held", scenario: Scenario::Crowded, size: (1280., 820.), before: nothing_before, then: nothing_then, after: |stand_in| stand_in.set_older(true) },
     FirstRunScreen { slug: "first-run-narrow", scenario: Scenario::Crowded, size: (720., 480.), before: nothing_before, then: nothing_then, after: nothing_before },
-    // A Mac whose Kuvo says macOS doesn't allow Kuvo Helper either yet: a step of its own after the
-    // welcome; and with System Settings opened on one added by hand (its tile isn't in the picture).
+    // A Mac whose Kuvo says macOS doesn't allow Kuvo Helper anything yet: a step of its own after the
+    // welcome; waiting for each, for someone who can't administer the Mac too; and all of it allowed.
     FirstRunScreen { slug: "first-run-allow", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_allowed, then: past_welcome, after: nothing_before },
-    FirstRunScreen { slug: "first-run-allow-asking", scenario: Scenario::Nothing, size: (1280., 820.), before: |stand_in| { nothing_allowed(stand_in); stand_in.set_permissions(|permissions| { permissions.accessibility = true; permissions.screen_recording = true; }); }, then: |run, cx| {
-        past_welcome(run, cx);
-        if let Some(permissions) = run.permissions().cloned() {
-            permissions.update(cx, |permissions, cx| {
-                permissions.open_settings("fullDiskAccess", cx);
-                if let Some(tile) = permissions.tile() {
-                    tile.update(cx, |_, window, _| window.remove_window()).ok();
-                }
-            });
-        }
-    }, after: nothing_before },
+    FirstRunScreen { slug: "first-run-allow-screen", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_allowed, then: |run, cx| waits_for(run, cx, "screenRecording"), after: nothing_before },
+    FirstRunScreen { slug: "first-run-allow-control", scenario: Scenario::Nothing, size: (1280., 820.), before: screen_allowed, then: |run, cx| waits_for(run, cx, "accessibility"), after: nothing_before },
+    FirstRunScreen { slug: "first-run-allow-files", scenario: Scenario::Nothing, size: (1280., 820.), before: |stand_in| { screen_allowed(stand_in); stand_in.set_permissions(|permissions| permissions.accessibility = true); }, then: |run, cx| waits_for(run, cx, "fullDiskAccess"), after: nothing_before },
+    // Waited for a while: what to do where the list doesn't have Kuvo Helper.
+    FirstRunScreen { slug: "first-run-allow-missing", scenario: Scenario::Nothing, size: (1280., 820.), before: |stand_in| { screen_allowed(stand_in); stand_in.set_permissions(|permissions| permissions.missing = Some("accessibility".into())); }, then: |run, cx| waits_for(run, cx, "accessibility"), after: nothing_before },
+    FirstRunScreen { slug: "first-run-allow-missing-narrow", scenario: Scenario::Nothing, size: (720., 480.), before: |stand_in| { nothing_allowed(stand_in); stand_in.set_permissions(|permissions| (permissions.missing, permissions.administrator) = (Some("screenRecording".into()), false)); }, then: |run, cx| waits_for(run, cx, "screenRecording"), after: nothing_before },
+    FirstRunScreen { slug: "first-run-allow-administrator", scenario: Scenario::Nothing, size: (1280., 820.), before: |stand_in| { nothing_allowed(stand_in); stand_in.set_permissions(|permissions| permissions.administrator = false); }, then: |run, cx| waits_for(run, cx, "screenRecording"), after: nothing_before },
+    FirstRunScreen { slug: "first-run-allow-narrow", scenario: Scenario::Nothing, size: (720., 480.), before: nothing_allowed, then: |run, cx| waits_for(run, cx, "screenRecording"), after: nothing_before },
+    FirstRunScreen { slug: "first-run-allow-unknown", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_allowed, then: past_welcome, after: |stand_in| stand_in.set_permissions(|permissions| permissions.known = false) },
+    FirstRunScreen { slug: "first-run-allowed", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_allowed, then: past_welcome, after: |stand_in| stand_in.set_permissions(|permissions| (permissions.screen_recording, permissions.accessibility, permissions.full_disk_access) = (true, true, true)) },
     // Done: the window's own landing view, with its usual session default.
     FirstRunScreen { slug: "first-run-landing", scenario: Scenario::Running, size: (1280., 820.), before: nothing_before, then: past_welcome, after: nothing_before },
     FirstRunScreen { slug: "first-run-landing-nothing", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: past_welcome, after: nothing_before },
@@ -6748,15 +6752,12 @@ fn first_run_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path
             cx.run_until_parked();
         }
     }
-    if let Some(made) = shots_helper().parent().filter(|made| made.exists()) {
-        std::fs::remove_dir_all(made)?;
-    }
     Ok(())
 }
 
 /// Whether a screen changes its box after the first run is read (the window reads it again).
 fn stand_in_changed(screen: &FirstRunScreen) -> bool {
-    screen.slug == "first-run-held"
+    matches!(screen.slug, "first-run-held" | "first-run-allow-unknown" | "first-run-allowed")
 }
 
 /// Where the Sessions sidebar's Projects heading is drawn in the stand-in (the add-project shot).
@@ -9921,9 +9922,7 @@ fn dots_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
 
 /// The app opening on a computer (`launch-*`: this Mac's row in the Welcome card as it's set up,
 /// once it's ready, and where it stopped; the quiet middle for one that isn't running; after a move,
-/// what macOS allows Kuvo Helper, `launch-moved-allow`), and the tile beside a stand-in for System
-/// Settings' window (`permission-tile`). `SHOTS_HELPER_ICON`: an `.icns` for the tile's stand-in helper
-/// (`scripts/helper-icon.sh`'s); without it the tile draws a plain one.
+/// what macOS allows Kuvo Helper, `launch-moved-allow`).
 fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
     use kuvo::launch::{Launch, Moving, Opens, Said, Stage};
     use kuvo::stand_in::permissions::Permissions;
@@ -10033,65 +10032,10 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
             save(cx, any, slug, appearance)?;
         }
     }
-    if wanted("permission-tile", "permission") {
-        // A stand-in helper bundle in a folder of its own, with the icon given, if any.
-        let made = std::env::temp_dir().join(format!("kuvo-shots-helper-{}", std::process::id()));
-        let bundle = made.join("Kuvo Helper.app");
-        std::fs::create_dir_all(bundle.join("Contents/Resources"))?;
-        if let Some(icon) = std::env::var_os("SHOTS_HELPER_ICON") {
-            std::fs::copy(icon, bundle.join("Contents/Resources/AppIcon.icns"))?;
-        }
-        for appearance in [Appearance::Light, Appearance::Dark] {
-            cx.update(|cx| Theme::set_appearance(appearance, cx));
-            let bundle = bundle.clone();
-            let window = cx.open_window(size(px(1120.), px(700.)), |_, cx| {
-                let tile = cx.new(|_| kuvo::permissions::tile::Tile::new("Kuvo Helper".into(), bundle));
-                cx.new(|_| BesideSettings { tile })
-            })?;
-            save(cx, window.into(), "permission-tile", appearance)?;
-        }
-        std::fs::remove_dir_all(&made)?;
-    }
     // (The files #5269's composer shots attached.)
     let _ = std::fs::remove_dir_all(std::env::temp_dir().join("kuvo-shots-5269"));
     let _ = std::fs::remove_dir_all(sent_files_dir());
     Ok(())
-}
-
-/// The tile as it sits beside System Settings, for a picture: a stand-in for that window (a plain
-/// panel with a made-up list, nothing of macOS's) and the real tile, placed by the app's own rule.
-struct BesideSettings {
-    tile: gpui::Entity<kuvo::permissions::tile::Tile>,
-}
-
-impl gpui::Render for BesideSettings {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
-        use gpui::{ParentElement as _, Styled as _, div, point};
-        use kuvo::permissions::tile;
-        use kuvo_ui::{ActiveTheme as _, StyledType as _, TypeSize};
-        let c = cx.theme().colors.clone();
-        let screen = gpui::Bounds::new(point(px(0.), px(0.)), window.viewport_size());
-        let settings = gpui::Bounds::new(point(px(120.), px(70.)), size(px(640.), px(520.)));
-        let at = tile::beside(settings, screen);
-        let row = |name: &'static str, on: bool| {
-            div().flex().items_center().gap(px(10.)).px(px(14.)).py(px(10.)).border_b_1().border_color(c.border)
-                .child(div().size(px(22.)).rounded(px(6.)).bg(c.sunken).border_1().border_color(c.border))
-                .child(div().flex_1().text_ui(TypeSize::Small).text_color(c.text).child(name))
-                .child(div().w(px(34.)).h(px(20.)).rounded(px(10.)).bg(if on { c.success } else { c.border_strong }))
-        };
-        div()
-            .size_full()
-            .relative()
-            .bg(c.background)
-            .child(
-                div().absolute().left(settings.left()).top(settings.top()).w(settings.size.width).h(settings.size.height).flex().flex_col().rounded(px(12.)).bg(c.surface).border_1().border_color(c.border).overflow_hidden()
-                    .child(div().px(px(18.)).py(px(14.)).border_b_1().border_color(c.border).flex().flex_col().gap(px(2.))
-                        .child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child("A stand-in for System Settings › Privacy & Security"))
-                        .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child("Screen Recording")))
-                    .child(div().m(px(18.)).rounded(px(10.)).border_1().border_color(c.border).bg(c.card).flex().flex_col().child(row("Another App", true)).child(row("A Second App", false)).child(div().px(px(14.)).py(px(10.)).text_ui(TypeSize::Small).text_color(c.text_faint).child("+   −"))),
-            )
-            .child(div().absolute().left(at.x).top(at.y).w(tile::SIZE.width).h(tile::SIZE.height).shadow(cx.theme().elevated_shadow()).rounded(px(18.)).child(self.tile.clone()))
-    }
 }
 
 /// The window over your boxes: a session open on another of them (`elsewhere`), the first Quit's note (`quit-note`), the first-launch usage note at the window's corner (`usage-note`, and with the pointer over it: `usage-note-hover`), and another computer

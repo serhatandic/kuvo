@@ -170,6 +170,7 @@ icons! {
     Pencil => "pencil",
     Pin => "pin",
     Plus => "plus",
+    Pointer => "pointer",
     PullRequest => "pull-request",
     PullRequestClosed => "pull-request-closed",
     PullRequestDraft => "pull-request-draft",

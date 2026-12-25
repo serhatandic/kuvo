@@ -54,6 +54,7 @@ All icons use Lucide; none were kept/redrawn. SidebarLeft aliases sidebar.svg. S
 | pencil | pencil |
 | pin | pin |
 | plus | plus |
+| pointer | mouse-pointer-2 |
 | question | circle-help |
 | queue | list-todo |
 | quote | quote |

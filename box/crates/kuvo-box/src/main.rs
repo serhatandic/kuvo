@@ -525,10 +525,11 @@ fn serve(home: &Home, helper: bool, supervised: bool) -> Outcome {
                 .spawn(move || {
                     let mut stdin = io::stdin().lock();
                     let launch = kuvo_services::vault::Launch::read(&mut stdin);
+                    let mut returns = false;
                     if launch.is_ok() && input.send(launch).is_ok() {
-                        let _ = io::copy(&mut stdin, &mut io::sink());
+                        returns = kuvo_keeper::helper_returns(&mut stdin);
                     }
-                    let _ = ended.send(());
+                    let _ = ended.send(returns);
                 })?;
             (
                 received.await.map_err(|_| {

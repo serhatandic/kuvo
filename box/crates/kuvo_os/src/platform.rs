@@ -142,6 +142,14 @@ pub fn user_id() -> Option<u32> {
     }
 }
 
+/// Whether this account may administer this Mac (its `admin` group), so macOS takes its own
+/// password where it asks for an administrator's.
+#[cfg(target_os = "macos")]
+pub fn administers() -> bool {
+    const ADMIN: u32 = 80;
+    rustix::process::getgroups().is_ok_and(|groups| groups.iter().any(|group| group.as_raw() == ADMIN))
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub struct Account {
     pub name: OsString,

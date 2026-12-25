@@ -666,8 +666,8 @@ impl Workspace {
                 Go::PairAgain => cx.emit(Switch::PairAgain),
                 Go::Reinstall => cx.emit(Switch::Reinstall),
                 Go::AddComputer => cx.emit(Switch::ShowComputer(None)),
-                // System Settings opened from Settings › This Mac: a permission added by hand
-                // gets the tile beside it, as from the heads-up.
+                // System Settings opened from Settings › This Mac: the permission is waited for,
+                // and Kuvo comes back to the front once it's allowed.
                 Go::Opened(what) => {
                     this.permissions.update(cx, |permissions, cx| permissions.opened(what, cx));
                 }
