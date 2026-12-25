@@ -1,7 +1,8 @@
 //! Wake-ups and watches kept as files come into the database as they were, and the files count
 //! until the version that took them in stays.
 
-use kuvo_store::wakes::{Alert, Database, Reading, from_files};
+use kuvo_store::wakes::{Alert, Database, Reading, Sent, from_files};
+use serde_json::json;
 use std::{fs, path::Path};
 
 const NOW: i64 = 1_800_000_000_000;
@@ -75,6 +76,39 @@ fn those_of_a_released_version_come_along() {
     let bot = of("bot_a").unwrap();
     assert_eq!((bot.place.session, bot.place.hold.as_deref(), bot.wakes[0].letters.as_str()), (None, Some(""), "Bot"));
     assert_eq!(of("ses_none"), None, "an archived conversation without any");
+}
+
+#[test]
+fn what_a_beta_sent_or_cancelled_stays_so() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("wakes/ses_a");
+    let sent = |name: &str, next: Option<&str>| json!({"name": name, "next": next, "delivery_session": "ses_was", "made": 5}).to_string();
+    put(&folder, &[
+        ("session", "ses_a"), ("summaries/Next", "The build"),
+        // Cut off right after each was settled, before its file was moved on.
+        ("wakes/1000-Next-1h", "Again"), (".occurrences/Next", &sent("1000-Next-1h", Some("1800003600-Next-1h"))),
+        ("wakes/1000-Done", "Once"), (".occurrences/Done", &sent("1000-Done", None)),
+        // One it was at.
+        ("wakes/1001-Mid", "On its way"), (".delivering/1001-Mid", "ses_was"),
+        ("wakes/1002-Not", "Cancelled"), (".cancelled/Not", "cancelled"),
+        ("wakes/9999999999-Wait-back", "Which one?"),
+        ("inbox/wakes/1003-In", "From the sandbox"), ("inbox/cancel/Off", ""), ("wakes/1004-Off", "Cancelled there"),
+        ("wakes/1005-Odd", "Its receipt can't be read"), (".occurrences/Odd", "{"),
+        ("watches/Wt1/every", "5m"), ("watches/Wt1/check", "date"), ("watches/Wt1/note", "Say"), ("watches/Wt1/next", "7"),
+        ("watches/Wt1/pending-v1.json", &json!({"id": "abc", "sum": "2/1", "message": "Changed", "next": 9, "delivery_session": "ses_was"}).to_string()),
+    ]);
+    from_files::take_in(home.path(), true, 0).unwrap();
+    let all = Database::of(home.path()).read(|tables| tables.all("ses_a")).unwrap().unwrap();
+    let told: Vec<_> = all.wakes.iter().map(|wake| (wake.name.as_str(), wake.due.is_some(), wake.sending.as_deref())).collect();
+    assert_eq!(told, [
+        ("1001-Mid", true, Some("ses_was")), ("1003-In", true, None), ("1005-Odd", true, None),
+        ("1800003600-Next-1h", true, None), ("9999999999-Wait-back", false, None),
+    ]);
+    assert_eq!(all.wakes[3].summary.as_deref(), Some("The build"));
+    let next = all.sent.iter().find(|sent| sent.letters == "Next").unwrap();
+    assert_eq!(*next, Sent { letters: "Next".into(), name: "1000-Next-1h".into(), delivery: "1000-Next-1h".into(), session: "ses_was".into(), made: 5, at: next.at });
+    let watch = &all.watches[0];
+    assert_eq!((watch.next, watch.reading.alert.as_ref().unwrap().id.as_str()), (9, "abc"));
 }
 
 #[test]

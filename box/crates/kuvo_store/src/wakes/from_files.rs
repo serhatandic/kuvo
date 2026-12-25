@@ -9,7 +9,7 @@
 
 use std::{collections::BTreeSet, fs, io, path::Path, time::UNIX_EPOCH};
 
-use super::{Alert, Contents, Database, Place, Reading, Wake, Watch};
+use super::{Alert, Contents, Database, Place, Reading, Wake, Watch, from_betas};
 use crate::{at_computer::BACK, files, sqlite};
 use kuvo_protocol::display_words::WHEN_BACK;
 
@@ -131,6 +131,7 @@ pub fn read(folder: &Path, id: &str, bot: bool) -> io::Result<Option<Contents>> 
     if !bot && session.is_none() {
         return Ok(None);
     }
+    let to = session.clone().unwrap_or_default();
     let hold = files::read(&folder.join("paused"))?.map(|hold| String::from_utf8_lossy(&hold).trim().to_owned());
     let retry = text(&folder.join(".retry"))?.unwrap_or_default();
     let mut retry = retry.split_whitespace().map_while(|number| number.parse().ok());
@@ -141,18 +142,18 @@ pub fn read(folder: &Path, id: &str, bot: bool) -> io::Result<Option<Contents>> 
         hold,
         retry: retry.next().map(|at| (at, retry.next().unwrap_or(30))),
     };
-    let mut all = Contents { place, ..Contents::default() };
+    let mut all = Contents { place, sent: from_betas::sent(folder, &to)?, ..Contents::default() };
     let mut known = BTreeSet::new();
-    {
-        let root = folder;
+    for root in from_betas::roots(folder) {
         for name in names(&root.join("wakes"))? {
             let file = root.join("wakes").join(&name);
             let Some((_, key, _)) = parsed(&name) else { continue };
-            if !file.is_file() || letters(key) && known.contains(key) {
+            if !file.is_file() || letters(key) && (known.contains(key) || from_betas::cancelled(folder, key)?) {
                 continue;
             }
             // (One without letters of its own gets some. It keeps its name, by which it's delivered.)
             let key = if letters(key) { key.to_owned() } else { format!("Old{}", known.len()) };
+            let Some(name) = from_betas::still_due(folder, &name, &key)? else { continue };
             let Some((due, _, repeat)) = parsed(&name) else { continue };
             all.wakes.push(Wake {
                 due: (repeat != Some(BACK) || due != WHEN_BACK).then_some(due),
@@ -160,14 +161,14 @@ pub fn read(folder: &Path, id: &str, bot: bool) -> io::Result<Option<Contents>> 
                 note: text(&file)?.unwrap_or_default(),
                 summary: text(&root.join("summaries").join(&key))?,
                 made: written(&file),
-                sending: None,
+                sending: text(&folder.join(".delivering").join(&name))?,
                 letters: key.clone(),
                 name,
             });
             known.insert(key);
         }
         for key in names(&root.join("watches"))? {
-            if !letters(&key) || known.contains(&key) {
+            if !letters(&key) || known.contains(&key) || from_betas::cancelled(folder, &key)? {
                 continue;
             }
             if let Some(watch) = watch(&root.join("watches").join(&key), &key)? {
@@ -187,11 +188,17 @@ fn watch(folder: &Path, key: &str) -> io::Result<Option<Watch>> {
     let field = |name: &str| text(&folder.join(name));
     let number = |name: &str| Ok::<_, io::Error>(field(name)?.and_then(|text| text.trim().parse::<i64>().ok()));
     let (Some(every), Some(check)) = (field("every")?, field("check")?) else { return Ok(None) };
-    let next = number("next")?.unwrap_or_default();
-    // (Both or neither: with one of them the check just runs again.)
-    let alert = field("pending")?.zip(field("message")?).map(|(sum, message)| Alert {
-        id: format!("legacy-{next}"), sum, message, observation: None, sending: None,
-    });
+    let mut next = number("next")?.unwrap_or_default();
+    let alert = match from_betas::alert(folder)? {
+        Some((alert, after)) => {
+            next = after;
+            Some(alert)
+        }
+        // (Both or neither: with one of them the check just runs again.)
+        None => field("pending")?.zip(field("message")?).map(|(sum, message)| Alert {
+            id: format!("legacy-{next}"), sum, message, observation: None, sending: None,
+        }),
+    };
     Ok(Some(Watch {
         letters: key.to_owned(), every: every.trim().to_owned(), check, note: field("note")?.unwrap_or_default(), summary: field("summary")?, next,
         reading: Reading {
