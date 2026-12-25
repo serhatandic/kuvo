@@ -57,7 +57,7 @@ test("saved agent transcript pages honor order and cursor without reopening the 
       ]) {
         const answer = await request(listener, "GET", `${route}?${query}`, undefined, { "x-kuvo-from": "app" });
         assert.equal(answer.status, 200, answer.text);
-        assert.deepEqual(answer.json, { data: data.map(shown), cursor: next ? { next } : {} });
+        assert.deepEqual(answer.json, { data: data.map(shown), cursor: next ? { more: true, next } : {} });
         log.push({ status: answer.status, data: answer.json.data, cursor: answer.json.cursor });
       }
       const file = readFileSync(path.join(folderOf(home), "messages-v1.sqlite"));
@@ -114,7 +114,8 @@ test("a saved agent conversation's menu, rename, pin, archive and delete",
         { title: "Delete “Golden conversation”?", message: "This can’t be undone.", label: "Delete" });
       assert.equal(log[1].json.info.title, "Renamed");
       assert.equal(log[1].json.info.summarize, undefined);
-      assert.equal(log[2].json.info.summarize.value, "400000");
+      // (No limit to pick for an agent that can't summarize when asked, as the stand-in can't.)
+      assert.equal(log[2].json.info.summarize, undefined);
       assert.deepEqual(log[5].json.actions.map(action => action.id), ["unarchive", "delete"]);
       // The bridge's own notes survive every metadata replacement.
       assert.deepEqual(kept.metadata, { kuvoAgent: "codex", kuvo: { messages: "kept", approval: "askFirst" },
@@ -214,7 +215,7 @@ test("starting a coding agent's conversation saves it with the agent's notes and
       assert.equal(header.metadata.kuvoAgent, "codex");
       assert.deepEqual(header.metadata.kuvo, { approval: "askFirst", applied: "askFirst" });
       assert.equal(info.id, session);
-      assert.equal(info.summarize.value, "400000");
+      assert.equal(info.summarize, undefined);
 
       const tasked = await start({ folder, model, task: "Say hi", approval: "askFirst" });
       assert.equal(tasked.status, 200, tasked.text);
@@ -226,7 +227,7 @@ test("starting a coding agent's conversation saves it with the agent's notes and
         return Boolean(user);
       }, "the task never reached the conversation");
       assert.equal(user.text, "Say hi");
-      assert.deepEqual(user.metadata, { kuvo: { parts: { words: "Say hi" } } });
+      assert.deepEqual(user.metadata, { kuvo: { parts: { words: "Say hi" }, person: true } });
       const log = {
         made: { ...made.json, session: "<id>", folder: "<folder>",
           info: { ...info, id: "<id>", time: "<time>", location: "<home>", projectID: "<project>" } },
