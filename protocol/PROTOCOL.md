@@ -687,7 +687,10 @@ agent's `settings_read` and `settings_change` of the page `app`.
   where the serving computer has it. A member that can’t open one says so in a `notice`.
   `waiting` says who the chat waits for
   before anything goes on, since when and why (`sending`, `offline`, `queued`, `noReply`, or
-  `limit` with `until`).
+  `limit` with `until`). `line` says what the speaker does (“What a turn is doing”), from its own
+  turn on the serving computer, else from the lists its computer tells anyway: at work, or
+  `look: "you"` where it stands still for the person. Then `whyWords` is empty, and a client shows what that conversation
+  asks (`kuvo/sessions/<id>/asks`) right there, answered on its own computer.
 - **Group chat turns** (`groups.own`). A chat runs on its host box. A member bot whose home is
   another box takes its turn in its own conversation there, and only words travel: the home tells
   that conversation the chat's new lines once per turn id and sends back its answer. A bot busy

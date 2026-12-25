@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use super::{model_choices, page as made, titled};
+use super::{model_choices, new_sessions::{model_levels, thinking_title}, page as made, titled};
 
 /// None chosen: what the row's first choice says.
 pub const AUTOMATIC: &str = "automatic";
@@ -27,6 +27,83 @@ pub const SUGGESTIONS: Setting = Setting { id: "suggestion-model", key: "suggest
 /// The one the row `id` changes.
 pub fn setting(id: &str) -> Option<&'static Setting> {
     [&NEW, &SUBAGENTS, &SUGGESTIONS].into_iter().find(|setting| setting.id == id)
+}
+
+/// How hard one of those models thinks: its row, only beside a model that has levels, and where in
+/// `kuvo/config` it's kept, as "provider/id#level". It counts for that model alone, so another one
+/// picked anywhere, by a computer that knows of no level too, starts at its own.
+#[derive(Clone, Copy, Debug)]
+pub struct Level {
+    pub id: &'static str,
+    pub key: &'static str,
+    pub title: &'static str,
+    pub of: &'static Setting,
+}
+
+pub const SUBAGENT_LEVEL: Level = Level { id: "subagent-thinking", key: "subagent_thinking", title: "Thinking for subagents", of: &SUBAGENTS };
+pub const SUGGESTION_LEVEL: Level = Level { id: "suggestion-thinking", key: "suggestion_thinking", title: "Thinking for suggestions", of: &SUGGESTIONS };
+
+/// The one the row `id` changes.
+pub fn level(id: &str) -> Option<&'static Level> {
+    [&SUBAGENT_LEVEL, &SUGGESTION_LEVEL].into_iter().find(|level| level.id == id)
+}
+
+impl Level {
+    /// The level picked for the model the settings have (none: none was).
+    pub fn picked<'a>(&self, config: &'a Value) -> Option<&'a str> {
+        let (model, level) = config[self.key].as_str()?.rsplit_once('#')?;
+        (config[self.of.key] == model && !level.is_empty()).then_some(level)
+    }
+
+    /// `picked` as it's kept for the model the settings have ([`AUTOMATIC`]: none; no model: it can't be).
+    pub fn kept(&self, config: &Value, picked: &str) -> Option<Value> {
+        if picked == AUTOMATIC {
+            return Some(Value::Null);
+        }
+        let model = config[self.of.key].as_str().filter(|model| model.contains('/'))?;
+        (!picked.is_empty() && !picked.contains('#')).then(|| json!(format!("{model}#{picked}")))
+    }
+}
+
+/// The least effort of those a model has: a suggestion is worth no more until somebody picks another.
+pub fn least(efforts: &[String]) -> Option<&String> {
+    const ORDER: &[&str] = &["none", "off", "minimal", "low", "medium"];
+    ORDER.iter()
+        .find_map(|least| efforts.iter().find(|effort| effort.eq_ignore_ascii_case(least)))
+        .or_else(|| efforts.first())
+}
+
+/// What a subagent thinks at on the model `provider` has, with no level picked. None where its agent
+/// takes no level for them.
+fn subagents_own(provider: &str, offered: &Value) -> Option<&'static str> {
+    match provider.split('@').next().unwrap_or_default() {
+        "claude-code" => Some("Same as the Session"),
+        "codex-cli" => Some("The Model’s Own"),
+        _ => offered["models"].as_array()?.iter()
+            .any(|model| model["providerID"] == provider && model["side"] == "engine")
+            .then_some("The Model’s Own"),
+    }
+}
+
+/// How hard the model in `row` thinks, said beside it, and the row to change it by.
+fn level_row(level: &Level, row: &mut Value, config: &Value, offered: Option<&Value>) -> Option<Value> {
+    let offered = offered.filter(|_| row["can"] == true)?;
+    let model = &config[level.of.key];
+    let levels = model_levels(offered, model)?;
+    let picked = level.picked(config).filter(|picked| levels.iter().any(|each| each == picked));
+    let mut choices = Vec::new();
+    let value = if level.id == SUBAGENT_LEVEL.id {
+        let own = subagents_own(model.as_str()?.split_once('/')?.0, offered)?;
+        choices.push(json!({ "id": AUTOMATIC, "title": own }));
+        picked.unwrap_or(AUTOMATIC)
+    } else {
+        picked.or_else(|| least(&levels).map(String::as_str))?
+    };
+    choices.extend(levels.iter().map(|level| json!({ "id": level, "title": thinking_title(level) })));
+    if value != AUTOMATIC && let Some(words) = row["words"].as_str() {
+        row["words"] = json!(format!("{words} · {}", thinking_title(value)));
+    }
+    Some(json!({ "id": level.id, "title": level.title, "kind": "choice", "value": value, "choices": choices, "can": true }))
 }
 
 /// A setting's value: its model id as text, "automatic" when absent, or the raw setting
@@ -147,14 +224,19 @@ impl<'a> Facts<'a> {
 
 pub fn page(facts: &Facts) -> Value {
     let Facts { config, offered, .. } = *facts;
-    let mut rows = vec![row(&SUBAGENTS, config, offered)];
+    let mut subagents = row(&SUBAGENTS, config, offered);
+    let level = level_row(&SUBAGENT_LEVEL, &mut subagents, config, offered);
+    let mut rows = vec![subagents];
+    rows.extend(level);
     if facts.suggests {
         let mut row = row(&SUGGESTIONS, config, offered);
         // (What it costs, before it's turned on.)
         if row["value"] == AUTOMATIC {
             row["line"] = json!("Sends recent messages to a model of yours, and uses a little of its plan.");
         }
+        let level = level_row(&SUGGESTION_LEVEL, &mut row, config, offered);
         rows.push(row);
+        rows.extend(level);
     }
     if let Some(on) = facts.bots {
         rows.push(json!({ "id": BOTS, "title": "Suggest bots", "kind": "switch", "value": on, "can": true, "line": "When you keep asking for the same thing. Once a week at most." }));
@@ -166,7 +248,7 @@ pub fn page(facts: &Facts) -> Value {
 }
 
 /// What an agent may do here by itself (`marks`). Anything not named asks the person.
-pub const MARKS: &[super::marks::Marked] = &[super::marks::does(SUBAGENTS.id, None)];
+pub const MARKS: &[super::marks::Marked] = &[super::marks::does(SUBAGENTS.id, None), super::marks::does(SUBAGENT_LEVEL.id, None)];
 
 #[cfg(test)]
 mod tests {
@@ -203,6 +285,45 @@ mod tests {
         assert_eq!(suggests(json!({ "suggestion_model": "codex-cli/astra" }))["words"], "GPT-6 Astra");
         let none = page(&Facts { offered: Some(&offered()), ..Facts::of(&json!({})) });
         assert!(none["groups"][0]["rows"].as_array().unwrap().iter().all(|row| row["id"] != SUGGESTIONS.id), "a computer that makes none");
+    }
+
+    #[test]
+    fn each_model_says_how_hard_it_thinks_and_a_level_counts_for_its_model_alone() {
+        let offered = json!({ "known": { "engine": true, "agents": true }, "providers": [], "models": [
+            { "providerID": "codex-cli", "id": "astra", "name": "GPT-6 Astra", "side": "agents", "efforts": ["low", "medium", "xhigh"] },
+            { "providerID": "claude-code@work", "id": "opus", "name": "Opus", "side": "agents", "efforts": ["low", "high"] },
+            { "providerID": "openai", "id": "gpt-6", "name": "GPT-6", "side": "engine", "efforts": ["high", "none"] },
+            { "providerID": "grok-cli", "id": "grok", "name": "Grok", "side": "agents", "efforts": ["low"] },
+            { "providerID": "claude-code", "id": "haiku", "name": "Haiku", "side": "agents" },
+        ] });
+        let read = |config: Value| {
+            let page = page(&Facts { config: &config, offered: Some(&offered), suggests: true, ..Facts::of(&Value::Null) });
+            move |id: &str| page["groups"][0]["rows"].as_array().unwrap().iter().find(|row| row["id"] == id).cloned().unwrap_or_default()
+        };
+        let choices = |row: &Value| row["choices"].as_array().unwrap().iter().map(|choice| choice["title"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        // Nothing picked: a suggestion's least, and a subagent's as its agent has it.
+        let shown = read(json!({ "suggestion_model": "codex-cli/astra", "subagent_model": "codex-cli/astra" }));
+        assert_eq!((&shown("suggestion-model")["words"], &shown("suggestion-thinking")["value"]), (&json!("GPT-6 Astra · Low"), &json!("low")));
+        assert_eq!(choices(&shown("suggestion-thinking")), ["Low", "Medium", "Extra"]);
+        assert_eq!((&shown("subagent-model")["words"], &shown("subagent-thinking")["value"]), (&json!("GPT-6 Astra"), &json!(AUTOMATIC)));
+        assert_eq!(choices(&shown("subagent-thinking")), ["The Model’s Own", "Low", "Medium", "Extra"]);
+        assert_eq!(choices(&read(json!({ "subagent_model": "claude-code@work/opus" }))("subagent-thinking"))[0], "Same as the Session");
+        assert_eq!(read(json!({ "suggestion_model": "openai/gpt-6" }))("suggestion-model")["words"], "GPT-6 · Off");
+        // One picked, for that model alone.
+        let mut config = json!({ "suggestion_model": "codex-cli/astra", "subagent_model": "openai/gpt-6" });
+        config["suggestion_thinking"] = SUGGESTION_LEVEL.kept(&config, "medium").unwrap();
+        config["subagent_thinking"] = SUBAGENT_LEVEL.kept(&config, "high").unwrap();
+        assert_eq!(config["subagent_thinking"], "openai/gpt-6#high");
+        let shown = read(config.clone());
+        assert_eq!((&shown("suggestion-model")["words"], &shown("subagent-model")["words"]), (&json!("GPT-6 Astra · Medium"), &json!("GPT-6 · High")));
+        config["subagent_model"] = json!("claude-code@work/opus");
+        assert_eq!(read(config)("subagent-thinking")["value"], AUTOMATIC);
+        // No model, one without levels, or an agent that takes none for its subagents.
+        for model in [Value::Null, json!("claude-code/haiku"), json!("grok-cli/grok")] {
+            assert!(read(json!({ "subagent_model": model }))("subagent-thinking").is_null(), "{model}");
+        }
+        assert!(read(json!({ "suggestion_model": KUVO_PICKS }))("suggestion-thinking").is_null());
+        assert_eq!(SUGGESTION_LEVEL.kept(&json!({ "suggestion_model": KUVO_PICKS }), "low"), None);
     }
 
     #[test]

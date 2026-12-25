@@ -186,6 +186,7 @@ pub async fn change(
             usage.set_bot_suggestions(&before, &kept).await?;
         }
         Section::Models if at["id"] == models::ARCHIVE => model_settings::change_archive(ctx, value).await?,
+        Section::Models if let Some(level) = at["id"].as_str().and_then(models::level) => model_settings::change_level(ctx, level, value).await?,
         Section::Models => model_settings::change_model(ctx, at, value).await?,
         Section::Usage => model_settings::change_usage(ctx, at, value).await?,
         Section::Activity => {

@@ -19,7 +19,7 @@ impl GroupChat {
     pub(super) fn wish(&mut self, wishes: Vec<Wish>) {
         for wish in wishes {
             match self.wishes.iter_mut().find(|old| old.same(&wish)) {
-                Some(old) => old.used = false,
+                Some(old) => (old.used, old.refused) = (false, false),
                 None => self.wishes.push(wish),
             }
         }
@@ -32,7 +32,7 @@ impl GroupChat {
 
     /// The person said no to the work for all of it.
     pub(super) fn unwish(&mut self) {
-        self.wishes.iter_mut().for_each(|wish| wish.used = true);
+        self.wishes.iter_mut().for_each(|wish| (wish.used, wish.refused) = (true, true));
     }
 
     /// The work of that result has ended, and with it what was asked for it, unless other work for
@@ -49,20 +49,58 @@ impl GroupChat {
     /// What's behind the work of whoever leads now. What was asked of another bot, or is that one's
     /// job, says nothing of this one's. None: there's nothing new, or too much to pass on.
     pub(super) fn wished(&self) -> Option<Vec<Wish>> {
-        let wishes: Vec<_> = self.wishes.iter().filter(|w| w.bot.as_ref().is_none_or(|bot| *bot == self.leader)).cloned().collect();
-        let size: usize = wishes.iter().map(|w| w.words.len()).sum();
-        (wishes.iter().any(|w| !w.used) && size <= MOST).then_some(wishes)
+        let wishes = self.leaders_wishes();
+        (wishes.iter().any(|w| !w.used) && fits(&wishes)).then_some(wishes)
+    }
+
+    fn leaders_wishes(&self) -> Vec<Wish> {
+        self.wishes.iter().filter(|w| w.bot.as_ref().is_none_or(|bot| *bot == self.leader)).cloned().collect()
+    }
+
+    /// The same where the leader says that a part comes from what they asked for: also from what
+    /// other work was done for before, but never from what they said no to.
+    pub(super) fn asked_before(&self) -> Option<Vec<Wish>> {
+        let wishes = self.leaders_wishes();
+        wishes.iter().any(|w| !w.refused).then_some(wishes)
+    }
+}
+
+pub(super) fn fits(wishes: &[Wish]) -> bool {
+    wishes.iter().map(|w| w.words.len()).sum::<usize>() <= MOST
+}
+
+/// `more` with those it doesn't have yet.
+pub(super) fn together(wishes: &mut Vec<Wish>, more: Vec<Wish>) {
+    for wish in more {
+        if !wishes.iter().any(|had| had.same(&wish)) {
+            wishes.push(wish);
+        }
     }
 }
 
 impl GroupChats {
     /// Whether that computer passes on what the person asked for and lets its agents say no to it.
     pub(super) fn reads_wishes(&self, computer: &str) -> bool {
+        self.advertises(computer, WISHES_FEATURE)
+    }
+
+    fn advertises(&self, computer: &str, feature: &str) -> bool {
         computer == self.here()
             || {
                 let view = self.0.reader.view();
-                view.roster.members.iter().any(|m| kuvo_wire::keys::encode(&m.key) == computer && view.advertises(&m.key, WISHES_FEATURE))
+                view.roster.members.iter().any(|m| kuvo_wire::keys::encode(&m.key) == computer && view.advertises(&m.key, feature))
             }
+    }
+
+    /// The same for all of `wishes`: also a member's own job, or an item the leader named.
+    pub(super) fn reads_all(&self, computer: &str, leader: &str, wishes: &[Wish]) -> bool {
+        let named = wishes.iter().any(|w| w.named_item() || w.from == WishFrom::Job && w.bot.as_deref().is_some_and(|bot| bot != leader));
+        self.reads_wishes(computer) && (!named || self.reads_from(computer))
+    }
+
+    /// Whether that computer reads what each part of a finish comes from.
+    pub(super) fn reads_from(&self, computer: &str) -> bool {
+        self.advertises(computer, FROM_FEATURE)
     }
 
     /// Whether the person wrote something the leader hasn't dealt with, in the chat or in its own
@@ -122,13 +160,17 @@ pub(super) fn told(part: &GroupChatAssignment) -> String {
         return format!("[Group chat assignment] {task}");
     }
     let quoted = |words: &str| words.lines().map(|line| format!("> {line}\n")).collect::<String>();
-    let mut text = format!("[Group chat assignment] {task}\n\nThis is part of what the person asked for, in their own words:\n");
-    for asked in part.asked.iter().filter(|a| !a.job) {
-        text.push_str(&format!("{}\n", quoted(&asked.words)));
-    }
-    for asked in part.asked.iter().filter(|a| a.job) {
-        text.push_str(&format!("The job they gave the group chat’s leader, which goes no further than that bot may go alone:\n{}\n", quoted(&asked.words)));
-    }
-    text.push_str("Do only what belongs to that. If the task isn’t what they asked for, or you can’t take it, do none of it and say why with group_chat_decline: the leader then decides. Deleting, paying, secrets, and sending or publishing anything outside still need the person’s own yes, whatever access you have: ask them here first.");
+    let mut text = format!("[Group chat assignment] {task}\n\n");
+    let mut group = |said: &str, of: &dyn Fn(&&AskedFor) -> bool| {
+        let mut words = part.asked.iter().filter(of).map(|a| quoted(&a.words)).peekable();
+        if words.peek().is_some() {
+            text.push_str(&format!("{said}\n{}\n", words.collect::<Vec<_>>().join("\n")));
+        }
+    };
+    group("This is part of what the person asked for, in their own words:", &|a| !a.job && !a.item);
+    group("The job they gave the group chat’s leader, which goes no further than that bot may go alone:", &|a| a.job && !a.own);
+    group("It comes from your own job:", &|a| a.own);
+    group("It comes from this open Work Queue item:", &|a| a.item);
+    text.push_str("Do only what belongs to that. If the task goes further than that, or you can’t take it, do none of it and say why with group_chat_decline: the leader then decides. Deleting, paying, secrets, and sending or publishing anything outside still need the person’s own yes, whatever access you have: ask them here first.");
     text
 }

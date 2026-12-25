@@ -1744,7 +1744,7 @@ impl ConversationView {
         self.asks.update(cx, |card, cx| {
             card.opens(move |session, window, cx| bars.update(cx, |bars, cx| bars.open(session, None, window, cx)));
             card.on_computer(name, away, cx);
-            card.set_asker(look.map(|look| crate::ask_card::Asker { name: None, face: Rc::new(move |size| crate::areas::bot_face(&id, &look, size)) }));
+            card.set_asker(look.map(|look| crate::ask_card::Asker { name: None, face: Some(Rc::new(move |size| crate::areas::bot_face(&id, &look, size))) }));
         });
     }
 

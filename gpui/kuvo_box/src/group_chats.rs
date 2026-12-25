@@ -65,6 +65,14 @@ pub fn asks(detail: &GroupChatDetail) -> Asks {
     serde_json::from_value(serde_json::json!({ "asks": asks })).unwrap_or_default()
 }
 
+/// The conversation a member works in; none while it isn't known.
+pub fn conversation_of(person: &Person) -> Option<&str> {
+    person.conversation.as_deref().or(match &person.member {
+        Member::Session(session) => Some(&session.session),
+        Member::Bot(_) => None,
+    })
+}
+
 impl BoxClient {
     /// The person's answer to what the chat asks, from its card.
     pub fn answer_group_chat(&self, group_chat: &Reference, ask: &str, answer: &Answer) -> Result<ClientReceipt> {
