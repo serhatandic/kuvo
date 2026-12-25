@@ -211,9 +211,7 @@ async fn start_on(ctx: &Context, key: &str, mode: Option<&str>) -> Result<(), Re
 
 async fn keep(ctx: &Context, mode: Option<String>, change: impl FnOnce(&mut new_sessions::Start, Option<String>) + Send + 'static) -> Result<(), Refusal> {
     let home = ctx.settings.home.clone();
-    tokio::task::spawn_blocking(move || new_sessions::change_start(&home, |start| change(start, mode))).await.map_err(io::Error::other).flatten().map_err(unsaved)?;
-    setup_choices::look();
-    Ok(())
+    tokio::task::spawn_blocking(move || new_sessions::change_start(&home, |start| change(start, mode))).await.map_err(io::Error::other).flatten().map_err(unsaved)
 }
 
 /// The rule for `action` and `resource` comes to `effect` (none: it's gone), if it still comes to
@@ -235,7 +233,6 @@ async fn change_rule(ctx: &Context, action: &str, resource: &str, effect: Option
         return Err(refused(StatusCode::CONFLICT, "There’s no room for another rule that allows something, so it wasn’t added. Remove one first."));
     }
     ctx.ask(Method::PATCH, "kuvo/config", Some(json!({ "changes": [{ "path": ["permissions"], "value": value, "was": before }] }))).await?;
-    setup_choices::look();
     Ok(())
 }
 

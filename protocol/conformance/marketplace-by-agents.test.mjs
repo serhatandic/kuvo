@@ -10,6 +10,7 @@ import { openLine, readJSON, until, write } from "./adapter.mjs";
 import { ASKS, CAREFUL, SESSION, app, desk } from "./agent-desk.mjs";
 import { github } from "./github-fixture.mjs";
 import { oauth } from "./marketplace-provider.mjs";
+import { settingsOf } from "./settings-store.mjs";
 
 const NONE = "http://127.0.0.1:1";
 const offline = { KUVO_TEST_MARKETPLACE_CATALOG: `${NONE}/index.json`, KUVO_TEST_PRICE_FEEDS: "off", KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_NPM_REGISTRY: NONE };
@@ -20,7 +21,7 @@ const skill = (name, used, steps) => Buffer.from(`---\nname: ${name}\ndescriptio
 const by = (card, key) => card.proposal.changes.find(change => change.key === key);
 const yes = (card, more = {}) => ({ answer: "once", version: card.proposal.version, ...more });
 const ok = said => { assert.equal(said.isError, false, said.text); return said.text; };
-const servers = box => readJSON(path.join(box.home, "box/kuvo-settings-v1.json"))?.mcp?.servers ?? {};
+const servers = box => settingsOf(box.home)?.mcp?.servers ?? {};
 /** What the last turn's steps say was changed at once. */
 const changed = async d => (await d.rows()).filter(row => row.type === "assistant").flatMap(row => row.content ?? []).flatMap(part => part.changed ?? []);
 const undo = async (d, id) => {

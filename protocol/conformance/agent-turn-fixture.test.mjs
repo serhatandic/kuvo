@@ -6,6 +6,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { readJSON, request, until, write } from "./adapter.mjs";
 import { withAgentFixture } from "./agent-fixture.mjs";
 import { savedLine } from "./line.mjs";
+import { saveSettings } from "./settings-store.mjs";
 
 test("the resident writes and interrupts a turn through its registered stand-in adapter",
   { timeout: 30000 }, t => {
@@ -81,9 +82,9 @@ test("a new Block keeps an outgoing approval from releasing a pending action",
         return session?.running && session;
       }, "The current agent turn did not reach the shared session list.");
       assert.equal(active.title, "Fixture approval");
-      write(path.join(home, "box/kuvo-settings-v1.json"), JSON.stringify({
+      saveSettings(home, {
         policies: [{ action: "tool.use", resource: "edit:fixture.txt", effect: "deny" }],
-      }));
+      });
       const reply = `/permission/${ask.id}/reply`;
       const denied = await call("POST", reply, { decision: "once" });
       assert.equal(denied.status, 403, denied.text);

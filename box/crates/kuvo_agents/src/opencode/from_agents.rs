@@ -385,7 +385,9 @@ mod tests {
         };
         older();
         let mut running = std::process::Command::new(&wake).args(["--ignored", "--exact", "opencode::from_agents::tests::runs_for_a_while"])
-            .stdout(std::process::Stdio::null()).spawn().unwrap();
+            .stdout(std::process::Stdio::piped()).spawn().unwrap();
+        // (Once it says something: macOS ends a program whose file moves while it's being started.)
+        std::io::Read::read_exact(running.stdout.as_mut().unwrap(), &mut [0]).unwrap();
         keep_wake(home.path()).unwrap();
         assert_eq!(stamp(&wake), stamp(&own));
         assert!(running.try_wait().unwrap().is_none(), "the call goes on");

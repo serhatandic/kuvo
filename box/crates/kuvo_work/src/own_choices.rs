@@ -34,7 +34,7 @@ impl Own for OwnChoices {
                 if value["awakeOnBattery"].is_boolean() {
                     given["awakeOnBattery"] = value["awakeOnBattery"].clone();
                 }
-                self.work.change(&given).map(drop).map_err(|(_, words)| words)
+                self.work.keep(&given).map_err(|(_, words)| words)
             }
             OTHER_COMPUTERS => self.approvals.change_access(None, value.as_bool()).map_err(|error| error.to_string()),
             START => self.approvals.start_here(value.as_str()).map_err(|error| error.to_string()),

@@ -5,6 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { saveSettings } from "./settings-store.mjs";
 
 const opts = { timeout: 45000 };
 const app = {"x-kuvo-from": "app"};
@@ -12,7 +13,7 @@ const app = {"x-kuvo-from": "app"};
 test("a restart settles a managed skill swap and a previously published archive copy", opts, async t => {
   const {computer} = await bench(t);
   const here = await computer("SkillDurability");
-  write(path.join(here.home, "box", "kuvo-settings-v1.json"), "{}");
+  saveSettings(here.home, {});
   const name = "archive-durability";
   const source = path.join(here.home, "config", "opencode", "skills", name);
   const doc = "---\nname: archive-durability\ndescription: Keep files\n---\nInstructions.\n";
@@ -83,7 +84,7 @@ test("a restart settles a managed skill swap and a previously published archive 
 test("a restart leaves a historical archive move from another tool alone", opts, async t => {
   const {computer} = await bench(t);
   const here = await computer("RetiredExternalMove");
-  write(path.join(here.home, "box", "kuvo-settings-v1.json"), "{}");
+  saveSettings(here.home, {});
   const account = here.env.HOME ?? here.env.USERPROFILE;
   const name = "old-external-skill";
   const source = path.join(account, ".claude", "skills", name);
