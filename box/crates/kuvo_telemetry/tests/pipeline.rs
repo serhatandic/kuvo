@@ -876,7 +876,7 @@ async fn an_event_left_waiting_with_a_sites_domain_is_dropped() {
     std::fs::write(folder.join("queue.jsonl"), waiting.map(|event| format!("{event}\n")).concat()).unwrap();
 
     let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
-    analytics.setup_switch(SetupSwitch::Local);
+    analytics.setup_switch(SetupSwitch::Local).await;
     analytics.flush().await;
     let sent = capture.events();
     assert!(sent.iter().any(|event| event["name"] == "agent_crashed"), "{sent:?}");

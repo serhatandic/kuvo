@@ -12,6 +12,7 @@ use kuvo_ui::{
 };
 use std::collections::{HashMap, HashSet};
 
+pub mod avatars;
 mod chat;
 mod create;
 mod projection;
@@ -31,6 +32,12 @@ pub(crate) fn reference(key: &str) -> Option<Reference> {
 }
 pub(crate) fn is_group_chat(key: &str) -> bool {
     key == NEW || reference(key).is_some()
+}
+/// The group chat of 0.7.2 that `key` picks, by its id: a notice, a row in a conversation or the place kept
+/// from before the update still names it. The list says where it is now ([`GroupChats::earlier`]).
+// COMPAT(2027-03-11): with the box's `old_groups`.
+pub(crate) fn earlier_id(key: &str) -> Option<&str> {
+    key.strip_prefix("group:")
 }
 
 pub(crate) enum Event {
@@ -53,6 +60,8 @@ pub(crate) struct GroupChats {
     form: create::Form,
     chats: HashMap<String, Entity<Chat>>,
     active: Option<Entity<Chat>>,
+    /// Those deleted here since Kuvo started.
+    deleted: HashSet<String>,
     links: Vec<Subscription>,
 }
 
@@ -78,16 +87,22 @@ impl GroupChats {
             form: Default::default(),
             chats: HashMap::new(),
             active: None,
+            deleted: HashSet::new(),
             links: vec![],
         }
     }
     pub fn title(&self, cx: &App) -> Option<String> {
         self.active.as_ref()?.read(cx).title(cx)
     }
+    /// What picks the group chat that was `old` in 0.7.2: none where the list isn't read yet, or doesn't have it.
+    pub(crate) fn earlier(&self, old: &str) -> Option<String> {
+        let id = GroupChatId::of_earlier(old)?;
+        let chats = &self.list.as_ref()?.group_chats;
+        chats.iter().find(|chat| chat.group_chat.id == id.as_str()).map(|chat| key(&chat.group_chat))
+    }
     /// The members' button for the title bar, with as many faces as there's room for and then with
     /// fewer, and whether the members are open under it.
     pub(crate) fn title_members(view: &Entity<Self>, area: &Entity<crate::areas::AreaView>, cx: &mut App) -> Option<(Vec<AnyElement>, bool)> {
-        use crate::groups::avatars;
         let chat = view.read(cx).active.clone()?;
         let detail = chat.read(cx).data.read(cx).detail.as_ref()?;
         let Reading::Ready(bots) = area.read(cx).bots() else { return None };
@@ -189,6 +204,12 @@ impl GroupChats {
         }
         if !self.live {
             self.listed(self.client.group_chats(), cx);
+            // (Live, its own line says when it's gone.)
+            if let Some((chat, key)) = self.active.clone().zip(self.selected.clone())
+                && !self.list.as_ref().is_some_and(|list| list.group_chats.iter().any(|row| self::key(&row.group_chat) == key))
+            {
+                chat.read(cx).data.clone().update(cx, |data, cx| data.read(cx));
+            }
             return;
         }
         if self.listing.is_some() {
@@ -224,11 +245,44 @@ impl GroupChats {
             }
         }));
     }
+    /// Whether the open one's own computer says it isn't there: one that only left the list may be at a
+    /// computer that's away, or be too long ago to be in its first page.
+    fn open_gone(&self, cx: &App) -> bool {
+        self.active.as_ref().is_some_and(|chat| chat.read(cx).data.read(cx).gone)
+    }
+    /// Whether `key` is a group chat there is: none where that isn't known.
+    pub(crate) fn there(&self, key: &str, cx: &App) -> Option<bool> {
+        let list = self.list.as_ref()?;
+        if list.group_chats.iter().any(|chat| self::key(&chat.group_chat) == key) {
+            return Some(true);
+        }
+        // (This computer lists all of its own.)
+        let here = reference(key).is_some_and(|chat| list.computers.first().is_some_and(|here| here.key == chat.host));
+        let gone = here || self.deleted.contains(key) || self.selected.as_deref() == Some(key) && self.open_gone(cx);
+        gone.then_some(false)
+    }
+    /// The open one as its page has it, where the list doesn't.
+    pub(crate) fn opened(&self, key: &str, cx: &App) -> Option<GroupChatSummary> {
+        let data = self.active.as_ref().filter(|_| self.selected.as_deref() == Some(key))?.read(cx).data.read(cx);
+        data.detail.as_ref().filter(|_| !data.gone).map(|detail| detail.summary.clone())
+    }
+    /// A deleted one's page and what was typed there.
+    pub(crate) fn forget(&mut self, key: &str) {
+        self.chats.remove(key);
+        self.deleted.insert(key.to_owned());
+    }
     fn listed(&mut self, answer: kuvo_box::Result<GroupChatList>, cx: &mut Context<Self>) {
         match answer {
             Ok(list) => {
                 if let Some(chat) = &self.active {
-                    chat.update(cx, |v, _| v.computer = list.computers.first().map(|c| c.name.clone()));
+                    chat.update(cx, |v, cx| {
+                        v.computer = list.computers.first().map(|c| c.name.clone());
+                        v.data.update(cx, |data, cx| {
+                            if let Some(host) = list.computers.iter().find(|c| c.key == data.group_chat.host) {
+                                data.computer_is(host.freshness == Freshness::Fresh, cx);
+                            }
+                        });
+                    });
                 }
                 self.list = Some(list);
                 self.problem = None;
@@ -245,6 +299,8 @@ impl Render for GroupChats {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = if !self.client.advertises(FEATURE) {
             Notice::inline("group-chats-unavailable", Tone::Warning, "Update this computer to start a group chat.").into_any_element()
+        } else if self.open_gone(cx) {
+            Empty::new("group-chat-gone", "This Group Chat Was Deleted").then("Its members keep their own conversations and files.").fill().into_any_element()
         } else if let Some(chat) = &self.active {
             chat.clone().into_any_element()
         } else {
@@ -290,7 +346,7 @@ fn bot_look(p: &Person) -> Option<kuvo_box::areas::Look> {
 fn face(p: &Person, size: Pixels, cx: &App) -> AnyElement {
     match &p.member {
         Member::Bot(id) => bot_face(&id.bot, bot_look(p), size),
-        Member::Session(s) => crate::groups::avatars::session_face(&s.session, p.provider.as_deref(), size, "session", cx),
+        Member::Session(s) => avatars::session_face(&s.session, p.provider.as_deref(), size, "session", cx),
     }
 }
 /// `what` of a member (their face, their name), which opens their own conversation where they have one.

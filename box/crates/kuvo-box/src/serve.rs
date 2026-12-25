@@ -89,12 +89,25 @@ pub async fn run(
     {
         eprintln!("Settling what an earlier box left: {error}");
     }
+    // Held for as long as this runs, so its settings are opened once.
+    let settings = kuvo_store::settings_store::Settings::of(home);
+    {
+        let settings = settings.clone();
+        if let Err(error) = tokio::task::spawn_blocking(move || settings.start()).await? {
+            // (A version that can't bring them along isn't kept: the one before it still has them.)
+            if kuvo_store::kuvo_updates::on_trial(home) {
+                return Err(error.into());
+            }
+            eprintln!("Kuvo could not open the computer's settings: {error}");
+        }
+    }
     let analytics = analytics::start(home);
     stop_when_replaced();
     let mut steps = vec![("home", std::time::Instant::now())];
     stamp("Tidying saved projects");
     kuvo_keeper::note_startup(home, generation, "Tidying saved projects");
     tidy_projects(home).await;
+    give_projects_ids(home).await;
     // What Claude Code saved for each bot on its own, brought into the bot's memory once: before
     // any bot runs here (nothing else writes its memory meanwhile), and before any moves (one
     // moving right after an update takes it along).
@@ -106,6 +119,8 @@ pub async fn run(
             eprintln!("Kuvo could not bring the bots' earlier memories over: {error}");
         }
     }
+    // (What needs them says to ask again until they're in.)
+    kuvo_store::messages::done::old_files::start(home);
     let port = resident.record().port;
     let engine = Engine::new(home.to_owned(), std::env::vars_os().collect())?
     .with_worktree_git(Arc::new(kuvo_services::git::WorktreeGit));
@@ -449,6 +464,7 @@ pub async fn run(
             .background()
             .publish(home.join("run/work/background.json"));
         let _snapshots_kept_small = sessions.keep_snapshots_small();
+        let _lines_out_of_files = sessions.take_lines_out_of_files();
         agents::register(accounts.clone(), &mut routes);
         let location = if kind == ComputerKind::Mac {
             kuvo_agents::permissions::ConfigLocation::Desktop
@@ -750,6 +766,7 @@ pub async fn run(
         suggestions,
         work_queue.archive_forward(),
         worktrees.clone(),
+        library_artifacts.artifacts.clone(),
     );
     let auto_archive = tokio::spawn({
         let engine = engine.clone();
@@ -1109,31 +1126,15 @@ pub async fn run(
             }
         });
     }
+    let mut marked = None;
     if let Some(open) = group_chats {
         let service = open(home, &peers, &work, &work_queue, engine.clone()).await;
+        marked = service.as_ref().ok().cloned();
         let lines = kuvo_work::group_chats::routes::Everywhere { engine: engine.clone(), peers: peers.reader() };
         kuvo_work::group_chats::routes::register_resident(&mut routes, service, peers.reader().view().roster.local().id, Some(Arc::new(lines)));
     }
-    let groups = if let Some(source) = engine.agent_source() {
-        let voices = Arc::new(kuvo_work::groups::voice::Voices::new(
-            home.to_owned(), engine.clone(), source, bots.clone(), kind == ComputerKind::Mac,
-        ));
-        let network = peers.relay_handle().map(|relay| kuvo_work::groups::peer::Network::new(
-            home.to_owned(), voices.clone(), peers.reader(), relay,
-        ));
-        let groups = kuvo_work::groups::service::Groups::open(
-            home, voices, bots.clone(), peers.reader(), work.notices.clone(), network,
-        );
-        peers.bind_group_moves(Arc::new(groups.clone()));
-        // (A group chat's ask answered here leaves its line in the group.)
-        engine.attach_group_answers(Arc::new(groups.clone()));
-        kuvo_work::groups::routes::register(&mut routes, groups.clone());
-        Some(groups)
-    } else {
-        None
-    };
-    kuvo_work::read_all::register(&mut routes, engine.clone(), sessions.clone(), bots.clone(), groups);
-    stamp("groups registered");
+    kuvo_work::read_all::register(&mut routes, engine.clone(), sessions.clone(), bots.clone(), marked);
+    stamp("group chats registered");
     bots.finish_joined_primaries().await;
     stamp("joined primaries finished");
     // Creation runs before the resident publishes its routes, so Delete cannot race its receipt.
@@ -1182,6 +1183,7 @@ pub async fn run(
     };
     let bots_settled = bots.settle_at_start();
     let primary_checklist = bots.follow_primary_checklist();
+    let models_followed = bots.follow_models();
     // Bots are told again what their personality is when you change one, here or elsewhere.
     let bots_retold = {
         let (bots, mut changes) = (bots.clone(), setup.handle().personality_changes());
@@ -1840,6 +1842,7 @@ pub async fn run(
     bots_settled.abort();
     primary_bot_made.abort();
     primary_checklist.abort();
+    models_followed.abort();
     bots_retold.abort();
     bots_held.inspect(tokio::task::JoinHandle::abort);
     approvals_kept.abort();
@@ -1978,6 +1981,16 @@ async fn tidy_projects(home: &Path) {
         Ok(Ok(_)) => {}
         Ok(Err(error)) => eprintln!("kuvo-box: tidying the project list: {error}"),
         Err(error) => eprintln!("kuvo-box: tidying the project list: {error}"),
+    }
+}
+
+/// Before anything lists projects: each has an ID of its own.
+async fn give_projects_ids(home: &Path) {
+    let home = home.to_owned();
+    match tokio::task::spawn_blocking(move || kuvo_services::git::give_ids(&home)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => eprintln!("kuvo-box: giving projects their IDs: {error}"),
+        Err(error) => eprintln!("kuvo-box: giving projects their IDs: {error}"),
     }
 }
 

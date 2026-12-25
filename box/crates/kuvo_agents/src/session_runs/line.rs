@@ -6,7 +6,7 @@ use crate::{
     inbox::{Delivery, InboxEvent, Input, Left, SavedReceipt, Start, StartState, next_in_line},
     session::{Steer, TurnKind},
     session_view,
-    turn_runtime::RunningTurn,
+    turn_runtime::{RunningTurn, SwitchWaits},
     turn_setup::turn_setup,
 };
 use kuvo_store::message_origin;
@@ -150,6 +150,12 @@ pub(super) enum Request {
         goes: bool,
         reply: Reply<bool>,
     },
+    /// The turn under way goes on on the conversation's model once the step it's at is done.
+    /// Answered with that turn.
+    Switch {
+        session: String,
+        reply: Reply<Option<Switched>>,
+    },
     /// A turn the agent on `provider` began on its own: whether one here takes it.
     OwnTurn {
         session: String,
@@ -180,11 +186,17 @@ impl Request {
             | Self::Compact { session, .. }
             | Self::StopBackground { session, .. }
             | Self::GoOn { session, .. }
+            | Self::Switch { session, .. }
             | Self::OwnTurn { session, .. } => session,
         }
     }
 
     fn while_editing(self) {
+        // (No turn is under way: the one its edit starts is on the new model.)
+        if let Self::Switch { reply, .. } = self {
+            let _ = reply.send(Ok(None));
+            return;
+        }
         self.while_unavailable(|| refused("A message edit is under way."));
     }
 
@@ -218,6 +230,9 @@ impl Request {
                 let _ = reply.send(Err(busy()));
             }
             Self::Compact { reply, .. } => {
+                let _ = reply.send(Err(busy()));
+            }
+            Self::Switch { reply, .. } => {
                 let _ = reply.send(Err(busy()));
             }
             Self::GoOn { reply, .. } | Self::OwnTurn { reply, .. } => {
@@ -254,6 +269,38 @@ enum PassOn {
 /// A turn an agent began on its own, taken: it starts once nothing runs.
 pub(super) struct OwnStart {
     model: crate::session::ModelRef,
+}
+
+/// A turn put on another model, and how many subagents work for it.
+pub struct Switched {
+    turn: Switching,
+    subagents: usize,
+}
+
+enum Switching {
+    Turn(RunningTurn),
+    /// Its agent gets ready.
+    Starts,
+    /// The turn is a summary: the next one is on the new model.
+    Summary,
+    /// It couldn't be told: the next one is on the new model.
+    NextTurn,
+}
+
+impl Switched {
+    pub(super) fn next_turn() -> Self {
+        Self { turn: Switching::NextTurn, subagents: 0 }
+    }
+
+    /// What it does first. (Its agent may be asked.)
+    pub async fn waits(self) -> SwitchWaits {
+        match self.turn {
+            Switching::Turn(turn) => turn.switch_waits(self.subagents).await,
+            Switching::Starts => SwitchWaits::Step,
+            Switching::Summary => SwitchWaits::Summary,
+            Switching::NextTurn => SwitchWaits::Turn,
+        }
+    }
 }
 
 pub(super) enum Stopping {
@@ -565,6 +612,9 @@ impl Service {
             Request::Compact { session, reply } => {
                 let _ = reply.send(self.compact(state, &session, false).await);
             }
+            Request::Switch { session, reply } => {
+                let _ = reply.send(self.switch_turn(state, &session).await);
+            }
             Request::GoOn { session, goes, reply } => {
                 let _ = reply.send(Ok(self.answered(state, &session, goes).await));
             }
@@ -577,6 +627,35 @@ impl Service {
                 let _ = reply.send(Ok(taken));
             }
         }
+    }
+
+    async fn switch_turn(
+        &self,
+        state: &mut State,
+        session: &str,
+    ) -> io::Result<Option<Switched>> {
+        let doing = &state.conversation(session).doing;
+        let turn = match doing {
+            Doing::Running(live) if live.compacting => return Ok(Some(Switched { turn: Switching::Summary, subagents: 0 })),
+            Doing::Running(live) if !live.turn.is_finishing() => Switching::Turn(live.turn.clone()),
+            Doing::Starting { stop, .. } if !stop.is_cancelled() => Switching::Starts,
+            // (One being stopped goes on nowhere.)
+            _ => return Ok(None),
+        };
+        // Read here, not handed over: of picks that come at once, the turn goes on on the one the
+        // conversation is left on.
+        let model = self.store.read(session).await?
+            .and_then(|header| header.shared_fields().get("model").cloned())
+            .and_then(|model| serde_json::from_value::<crate::session::ModelRef>(model).ok());
+        let Some(model) = model else { return Ok(None) };
+        // Saved first: a resident that takes the turn up goes on with it.
+        let id = doing.turn().unwrap_or_default().to_owned();
+        self.store.keep_switching(session, &id, &model).await?;
+        match &turn {
+            Switching::Turn(turn) => turn.switch_to(model),
+            _ => state.conversation(session).switching = Some(model),
+        }
+        Ok(Some(Switched { turn, subagents: self.store.background().subagents_of(session) }))
     }
 
     /// Why a request for `session`'s line is refused now, if it is: an edit is under way.
@@ -3073,12 +3152,7 @@ impl Service {
             Err(_) => {
                 // A wake-up due while the queue can't be read has no timer left: it's looked at
                 // again until it can be.
-                if let Ok(Some(line)) = self.store.line(session).await
-                    && let Some(at) = line.iter().filter_map(Input::routine_at).min()
-                {
-                    let again = kuvo_store::now_ms_u64().saturating_add(UNREAD_QUEUE.as_millis() as u64);
-                    self.arm_routine(state, session, at.max(again));
-                }
+                self.arm_routine(state, session, kuvo_store::now_ms_u64().saturating_add(UNREAD_QUEUE.as_millis() as u64));
                 return;
             }
         };

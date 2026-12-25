@@ -31,6 +31,7 @@ use crate::{
     session::{self, BoxHello, ClientHello, Id, Output, Sessions},
 };
 
+pub mod renewal;
 mod traffic;
 
 const WELCOME_WITHIN: Duration = Duration::from_secs(15);
@@ -39,7 +40,9 @@ const DELIVERY_RECONNECT_WITHIN: Duration = Duration::from_secs(2);
 // must leave margin for delayed pongs (including when incoming events are backed up).
 /// The relay pings every 30 seconds. With nothing heard for this long, a computer asks the relay for
 /// a sign of life itself: well before a proxy between them ends a connection as idle (100 seconds).
-const CHECK_AFTER: Duration = Duration::from_secs(40);
+/// Longer than the main computer's 40 seconds from one lease renewal to the next, which spares it
+/// the pings between.
+const CHECK_AFTER: Duration = Duration::from_secs(45);
 const ALIVE_FOR: Duration = Duration::from_secs(90);
 /// The system's own probes, which end at the first machine on the way and cost the relay nothing.
 /// They find a connection the network has forgotten within seconds, and one that's cut in under
@@ -187,6 +190,7 @@ pub struct RelayHandle {
     delivery_pending: watch::Sender<bool>,
     stay: watch::Sender<Stay>,
     takes_bytes: TakesBytes,
+    open: renewal::Open,
 }
 
 /// Why a connection stays though nobody it trusts is left.
@@ -309,6 +313,7 @@ enum Command {
     Start(Host, ClientHello, Reply<Id>),
     Send(Id, session::Message, Reply<()>),
     Close(Id, Reply<()>),
+    Renew(renewal::Renewal),
     Trust {
         grants: HashMap<[u8; 32], String>,
         peers: Vec<Host>,
@@ -331,6 +336,7 @@ impl Command {
             Self::Start(_, _, reply) => {
                 let _ = reply.send(Err(Error::Offline));
             }
+            Self::Renew(_) => {}
             Self::Trust {
                 grants,
                 peers,
@@ -537,6 +543,7 @@ impl Relay {
         let sender = Sender(commands, replace);
         let peer_mail = Arc::new(std::sync::OnceLock::new());
         let takes_bytes = TakesBytes::default();
+        let open = renewal::Open::default();
         let (delivery_pending, pending) = watch::channel(false);
         let (stay, staying) = watch::channel(Stay { on: stay, awaited: Vec::new() });
         let resumes = kuvo_os::power::watch_resumes();
@@ -548,6 +555,7 @@ impl Relay {
             takes_bytes: takes_bytes.clone(),
             delivery_pending,
             stay,
+            open: open.clone(),
         };
         let endpoint = Endpoint {
             address: address_of(&config.secret),
@@ -569,6 +577,8 @@ impl Relay {
                 work_queue_parts: WorkQueueParts::default(),
                 quiet: Fences::default(),
                 stay: staying,
+                open,
+                renewal: None,
                 alone: None,
                 back: HashMap::new(),
             }
@@ -694,6 +704,8 @@ struct Owner {
     peer_mail: PeerMailSlot,
     takes_bytes: TakesBytes,
     stay: watch::Receiver<Stay>,
+    open: renewal::Open,
+    renewal: Option<renewal::Said>,
     /// Since when nobody is left to write here, while still connected.
     alone: Option<Instant>,
     /// When each awaited computer was last said to be back.
@@ -715,6 +727,7 @@ impl Owner {
                 Some(next) = replacements.recv() => next,
                 () = self.connect_loop(&mut resumes, &mut pending) => return,
             };
+            self.not_connected();
             self.config = config;
             self.mail_keys = MailKeys::new(&self.config);
             self.work_queue_parts = WorkQueueParts::default();
@@ -752,6 +765,7 @@ impl Owner {
                 None => return,
                 Some(Ok(Ok(mut socket))) => {
                     since = Some(Instant::now());
+                    self.open.opened(address_of(&self.config.secret));
                     self.takes_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
                     if self
                         .emit_wait(Event::Connected(address_of(&self.config.secret)))
@@ -765,6 +779,7 @@ impl Owner {
                         Ok(()) = resumes.changed() => Err(Error::Resumed),
                         result = self.serve(&mut socket) => result,
                     };
+                    self.not_connected();
                     match served {
                         Err(reason) => reason,
                         Ok(()) => return,
@@ -812,6 +827,12 @@ impl Owner {
                 }
             }
         }
+    }
+
+    /// (A renewal still waiting for its answer hears that none comes.)
+    fn not_connected(&mut self) {
+        self.open.closed();
+        self.renewal = None;
     }
 
     /// Whether anyone could write to this computer. Everything `receive` takes comes from one of
@@ -964,6 +985,11 @@ impl Owner {
                 self.output(socket, address, output).await?;
                 self.forget_bytes(address);
                 self.emit(Event::Gone { address, replaced })?;
+            }
+            FromRelay::Lease { at, renewed } => {
+                if let Some(said) = self.renewal.take_if(|said| said.at == at) {
+                    let _ = said.answer.send(renewed.map(|(expires, remaining)| renewal::Renewed { expires, remaining }));
+                }
             }
             _ => {}
         }
@@ -1173,6 +1199,15 @@ impl Owner {
                     self.send_output(socket, id, output).await?
                 };
                 let _ = reply.send(result);
+            }
+            Command::Renew(renewal) => {
+                // (Not on another connection than the pass's, nor once its asker has gone on: said
+                // later, it would count as said then. Nor while nothing is read here, the answer
+                // neither: its asker hears so at once, and signs a request.)
+                if self.open.now() == Some(renewal.connection) && !renewal.answer.is_closed() && self.pending_events.is_empty() {
+                    write(socket, frames::relay_renew(&renewal.pass, renewal.at)).await?;
+                    self.renewal = Some(renewal::Said { at: renewal.at, answer: renewal.answer });
+                }
             }
             Command::Close(id, reply) => {
                 let output = self.sessions.close(id);

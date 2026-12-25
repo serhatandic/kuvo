@@ -316,6 +316,7 @@ impl ToolWords {
                 id: owner.key.as_ref().map_or_else(|| "here".into(), |key| kuvo_wire::keys::encode(key)),
                 name: owner.name,
             },
+            answer: None,
         };
         serde_json::to_value(started).ok()
     }

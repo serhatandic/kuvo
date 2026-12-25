@@ -15,7 +15,7 @@ use std::{
 use http::{HeaderMap, Method, StatusCode};
 use kuvo_engine::{
     AgentCall, AgentCatalog, AgentLinePrompt, AgentModel, AgentModelSource, AgentSessionRead, AgentSessionRow, AgentSessionSource,
-    CatalogRead, Engine, ModelAccount,
+    CatalogRead, Engine, ModelAccount, SwitchWaits,
 };
 use kuvo_peers::{
     directory::Roster,
@@ -45,6 +45,8 @@ struct Agent {
     has: Mutex<BTreeSet<String>>,
     /// What each conversation shows of who switched its model.
     switched: Mutex<Vec<(String, String)>>,
+    /// What a turn does before it goes on on another model.
+    waits: Mutex<SwitchWaits>,
     /// Those that ask to run something.
     asking: Mutex<BTreeSet<String>>,
     /// How often anything was read of one conversation.
@@ -71,6 +73,7 @@ impl Agent {
             sent: watch::channel(Vec::new()).0,
             has: Mutex::default(),
             switched: Mutex::default(),
+            waits: Mutex::new(SwitchWaits::Step),
             asking: Mutex::default(),
             reads: AtomicUsize::new(0),
         })
@@ -125,13 +128,13 @@ impl AgentSessionSource for Agent {
         })
     }
 
-    fn select_model<'a>(&'a self, id: &'a str, model: Value, said: Option<String>) -> AgentCall<'a, bool> {
+    fn switch_model<'a>(&'a self, id: &'a str, model: Value, said: Option<String>) -> AgentCall<'a, Option<Option<SwitchWaits>>> {
         Box::pin(async move {
             let mut sessions = self.sessions.lock().unwrap();
-            let Some(header) = sessions.get_mut(id) else { return Ok(false) };
+            let Some(header) = sessions.get_mut(id) else { return Ok(None) };
             header.insert("model".into(), model);
             self.switched.lock().unwrap().extend(said.map(|said| (id.to_owned(), said)));
-            Ok(true)
+            Ok(Some(self.running.borrow().contains(id).then(|| *self.waits.lock().unwrap())))
         })
     }
 
@@ -208,11 +211,9 @@ async fn fixture(agent: Arc<Agent>, mut queues: Value) -> Fixture {
         for item in queue["waiting"].as_array_mut().unwrap() {
             let id = format!("{}{}", item["id"].as_str().unwrap(), session.trim_start_matches("ses_"));
             item["id"] = json!(id);
-            let prompt = json!({ "id": id, "text": item["text"], "delivery": "queue", "formatVersion": 1 });
-            write(home.path(), &format!("run/waiting/{id}.json"), &prompt.to_string());
         }
+        kuvo_store::test_queue::save(home.path(), session, queue.clone());
     }
-    write(home.path(), "run/queues.json", &queues.to_string());
     write(home.path(), &format!("bots/{BOT}/bot.json"), &json!({ "kuvo": 1, "id": BOT, "name": "Mira" }).to_string());
     write(home.path(), &format!("bots/{BOT}/session"), LEAD);
     write(home.path(), &format!("bots/{BOT}/via"), "bridge");
@@ -256,8 +257,7 @@ impl Fixture {
     }
 
     fn queue(&self, session: &str) -> Value {
-        let queues: Value = serde_json::from_slice(&std::fs::read(self.home.path().join("run/queues.json")).unwrap()).unwrap();
-        queues[session].clone()
+        kuvo_store::test_queue::saved(self.home.path(), session)
     }
 
     /// How list_sessions says the lead's sessions stand.
@@ -281,7 +281,7 @@ fn at_limit(reset: u64, waits: bool) -> Value {
     } else {
         json!([])
     };
-    json!({ "paused": true, "held": [], "waiting": waiting, "formatVersion": 1,
+    json!({ "paused": true, "held": [], "waiting": waiting,
         "limitStop": { "message": "Usage limit reached.", "provider": "claude-code", "model": "opus", "resetsAt": reset, "stoppedAt": reset - 60_000 } })
 }
 
@@ -356,13 +356,13 @@ async fn a_stopped_bot_keeps_its_wake_ups_and_watches() {
 
 fn paused(by_user: bool, texts: &[&str]) -> Value {
     let waiting: Vec<Value> = texts.iter().enumerate().map(|(n, text)| json!({ "id": format!("msg_{n}"), "text": text, "words": text, "delivery": "queue", "at": now_ms_u64() })).collect();
-    let mut queue = json!({ "paused": true, "held": [], "waiting": waiting, "formatVersion": 1 });
+    let mut queue = json!({ "paused": true, "held": [], "waiting": waiting });
     queue["heldBy"] = json!(if by_user { "person" } else { "lead" });
     queue
 }
 
-// A bot moves sessions it started to another model: one at rest isn't started, one at work changes
-// from its next turn, one waiting at a limit goes on. Each keeps its folder and queue, and shows who
+// A bot moves sessions it started to another model: one at rest isn't started, one at work goes on
+// there after its step, one waiting at a limit goes on. Each keeps its folder and queue, and shows who
 // switched it.
 #[tokio::test]
 async fn a_bot_switches_the_model_of_a_session_it_started() {
@@ -379,7 +379,7 @@ async fn a_bot_switches_the_model_of_a_session_it_started() {
     let header = fixture.agent.sessions.lock().unwrap()["ses_rest"].clone();
     assert_eq!(header["model"], json!({ "providerID": "claude-code", "id": "sonnet", "variant": "low" }));
     assert_eq!(header["location"]["directory"], "/work");
-    assert_eq!(*fixture.agent.switched.lock().unwrap(), [("ses_rest".to_owned(), "Mira switched this session from Opus (claude-code, high effort) to Sonnet (claude-code, low effort)".to_owned())]);
+    assert_eq!(*fixture.agent.switched.lock().unwrap(), [("ses_rest".to_owned(), "Mira switched to Sonnet · Low".to_owned())]);
 
     // Only its effort, then what it's on already.
     let (refused, said) = fixture.tool("switch_model", json!({ "session": "ses_rest", "effort": "high" })).await;
@@ -389,8 +389,18 @@ async fn a_bot_switches_the_model_of_a_session_it_started() {
 
     // At work, and to another coding agent.
     let (refused, said) = fixture.tool("switch_model", json!({ "session": "ses_busy", "model": "codex-cli/gpt" })).await;
-    assert!(!refused && said.contains("this turn ends on the old model") && said.contains("Another coding agent takes over"), "{said}");
+    assert!(!refused && said.contains("goes on with the same work on the new model by itself") && said.contains("Another coding agent takes over"), "{said}");
     assert!(fixture.agent.running.borrow().contains("ses_busy"));
+
+    // What it waits for first is said, and an agent that can't be moved in a turn says so.
+    for (waits, model, words) in [
+        (SwitchWaits::Subagents(2), "claude-code/opus", "waits for its 2 subagents first"),
+        (SwitchWaits::Turn, "claude-code/sonnet", "this turn ends on the old model"),
+    ] {
+        *fixture.agent.waits.lock().unwrap() = waits;
+        let (refused, said) = fixture.tool("switch_model", json!({ "session": "ses_busy", "model": model })).await;
+        assert!(!refused && said.contains(words), "{said}");
+    }
 
     // Its queue is paused: it stays so.
     let (refused, said) = fixture.tool("switch_model", json!({ "session": "ses_held", "model": "claude-code/sonnet" })).await;

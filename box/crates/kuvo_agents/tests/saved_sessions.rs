@@ -919,7 +919,6 @@ async fn an_unreadable_agent_record_cannot_be_replaced_by_a_new_native_id() {
         br#"{"threads":{"codex-cli":{"state":["bad state"]}}}"#,
         br#"{"inbox":{}}"#,
         br#"{"inbox":[{}]}"#,
-        br#"{"inboxHeld":[123]}"#,
         br#"{"kuvoInstructions":[]}"#,
     ];
     let state = json!({"codexThread":"thr_new"})
@@ -938,7 +937,7 @@ async fn an_unreadable_agent_record_cannot_be_replaced_by_a_new_native_id() {
         assert!(store.context("ses_corrupt", "codex-cli").await.is_err());
         assert!(
             store
-                .hold_line("ses_corrupt", vec!["msg_queued".into()], true)
+                .edit_line("ses_corrupt", |_| ((), true))
                 .await
                 .is_err()
         );
@@ -1087,6 +1086,29 @@ async fn a_session_says_which_agent_switched_its_model() {
     let page = store.message_page("ses_led", None, 10, MessageOrder::OldestFirst).await.unwrap().unwrap();
     let rows: Vec<_> = page.messages.iter().map(|row| (row["type"].as_str().unwrap(), row["text"].as_str())).collect();
     assert_eq!(rows, [("model-switched", None), ("system", Some(said)), ("model-switched", None)]);
+}
+
+// A pick back to the model it was on, sent while the pick before is still being written: it's the
+// last, so it counts.
+#[tokio::test]
+async fn a_pick_back_while_another_is_written_isnt_taken_for_no_change() {
+    use kuvo_agents::session_store::SessionStore;
+    use serde_json::json;
+
+    let temp = tempfile::tempdir().unwrap();
+    let header = temp.path().join("ses_back/session.json");
+    std::fs::create_dir(header.parent().unwrap()).unwrap();
+    let model = |id: &str| json!({"providerID":"claude-code","id":id});
+    let write = |id: &str| std::fs::write(&header, json!({"id":"ses_back","model":model(id),"time":{"created":1}}).to_string()).unwrap();
+    write("opus");
+    let store = SessionStore::new(temp.path().to_owned());
+    let held = kuvo_store::locks::OwnedLock::acquire(&temp.path().join(".ses_back.lock"), std::time::Duration::from_secs(1)).unwrap();
+    let mut back = Box::pin(store.select_model("ses_back", model("opus"), None, true));
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(200), &mut back).await.is_err(), "answered before the other was written");
+    write("sonnet");
+    drop(held);
+    assert_eq!(back.await.unwrap(), Some(Some(model("sonnet"))));
+    assert_eq!(store.read("ses_back").await.unwrap().unwrap().shared_fields()["model"], model("opus"));
 }
 
 /// Whoever would take a conversation that isn't listed for deleted (its worktree goes with it) is

@@ -24,6 +24,8 @@ kuvo_server = { path = "../kuvo_server" }
 kuvo_store = { path = "../kuvo_store" }
 kuvo_telemetry = { path = "../kuvo_telemetry" }
 kuvo_wire = { path = "../kuvo_wire" }
+kuvo_words = { path = "../kuvo_words" }
+memchr = "2"
 markdown = "=1.0.0"
 percent-encoding = "2"
 regex = "1"

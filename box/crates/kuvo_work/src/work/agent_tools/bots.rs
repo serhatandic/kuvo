@@ -6,7 +6,7 @@
 
 use http::StatusCode;
 use kuvo_engine::{ProposalPress, folded};
-use kuvo_peers::{calls::{BOTS_FEATURE, DELETE_NAMED}, directory::Member, reach::Standing};
+use kuvo_peers::{calls::{BOTS_FEATURE, DELETE_NAMED, JOB_ASKS}, directory::Member, reach::Standing};
 use kuvo_server::Refusal;
 use kuvo_services::proposals::{Answer, Asker, AtOnce, Change, Done, Draft, Later, Named, Offered, ProposalKind, Row, Style, Then, View, refused_text};
 use kuvo_setup::bot_suggestions::{self, Suggestions};
@@ -128,6 +128,19 @@ struct NewBot {
     changes: Vec<Change>,
 }
 
+/// Another job in place of a bot's own, as its card is called.
+fn job_kept(name: &str) -> Named {
+    Named { title: name.into(), declined: format!("{name} kept its job."), declined_words: "Kept its job".into() }
+}
+
+/// A job's text, or its line where that's all of it.
+fn job_text(job: &Value) -> &str {
+    match job["details"].as_str() {
+        Some(details) if !details.is_empty() => details,
+        _ => job["line"].as_str().unwrap_or_default(),
+    }
+}
+
 fn not_deleted(name: &str) -> Named {
     Named { title: name.into(), declined: format!("The bot {name} wasn’t deleted."), declined_words: "Not deleted".into() }
 }
@@ -198,7 +211,7 @@ fn wakes_of(plan: &Value) -> Vec<(&str, &str)> {
 /// What of a new bot is different from how it was proposed before, by its lines' keys.
 fn changed_keys(before: &Value, now: &Value) -> Vec<String> {
     let (was, is) = (&before["plan"], &now["plan"]);
-    let mut keys: Vec<String> = [("name", "name"), ("job", "job"), ("model", "model"), ("personality", "personality"), ("project", "project")]
+    let mut keys: Vec<String> = [("name", "name"), ("job", "job"), ("model", "model"), ("personality", "personality"), ("project", "project"), ("approval", "approval")]
         .into_iter().filter(|(field, _)| was[field] != is[field]).map(|(_, key)| key.to_owned()).collect();
     let (then, wakes) = (wakes_of(was), wakes_of(is));
     if then.iter().map(|wake| wake.0).ne(wakes.iter().map(|wake| wake.0)) { keys.push("when".into()); }
@@ -213,7 +226,7 @@ fn changed_words(keys: &[String]) -> Option<String> {
     for key in keys {
         let words = match key.as_str() {
             "name" => "its name", "job" => "what it does", "when" => "when", "model" => "its model",
-            "personality" => "its personality", "project" => "its project", "computer" => "where it runs",
+            "personality" => "its personality", "project" => "its project", "computer" => "where it runs", "approval" => "its access",
             _ => "what it’s told each time",
         };
         if !said.contains(&words) { said.push(words); }
@@ -248,6 +261,7 @@ impl Work {
                     let mut now: Vec<Value> = work.all_bots().iter().map(|row| json!([row["id"], row["name"], row["box"]])).collect();
                     for payload in &open {
                         if payload["do"] == "delete" { now.push(json!(work.deletion_view(payload).stale)); }
+                        if payload["do"] == "job" { now.push(json!(work.job_now(payload))); }
                         now.push(json!(work.holds(payload).await));
                         for member in members(payload) {
                             let ends = work.limit_of(&member);
@@ -664,9 +678,17 @@ impl Work {
             Ok(found) => found,
             Err(why) => return refused(why),
         };
+        // (An older one puts any job in place without asking.)
+        if let Some(peer) = &found.there
+            && ["job", "passage", "add"].iter().any(|field| args.contains_key(*field))
+            && !self.peers.view().advertises(&peer.key, JOB_ASKS)
+        {
+            return refused(format!("{}’s Kuvo has to update before a job can be changed from here. The user can change it on the bot's page.", name_of(peer)));
+        }
         let mut given = args.clone();
         given.remove("session");
         given.insert("bot".into(), json!(found.id));
+        given.insert("asks".into(), json!(true));
         // (Who changed it, for a person who's editing the same. An older computer ignores it.)
         given.remove("by");
         if caller.bot.is_some() {
@@ -723,10 +745,6 @@ impl Work {
                 }
             }
         }
-        // (An older Kuvo passes over a part of the job it's asked to change.)
-        if args.contains_key("passage") && done["now"]["job"].is_null() {
-            told.push("not its job, as its computer's Kuvo is older: give the whole job there".into());
-        }
         // (Without its Undo a change doesn't stay.)
         let mut stopped = done["stopped"].as_str().map(|why| format!(" The rest wasn't changed: {why}")).unwrap_or_default();
         if let Some(why) = why_lost {
@@ -740,9 +758,96 @@ impl Work {
             if steps.is_empty() { return refused(said); }
             stopped.push_str(&format!(" {said}"));
         }
-        let mut answer = said(format!("Changed {name}: {}. The user sees that here and can undo it.{stopped}", told.join("; ")));
-        answer.wake.changed = Some(json!(steps));
+        let mut answer = said(if steps.is_empty() { String::new() } else {
+            format!("Changed {name}: {}. The user sees that here and can undo it.{stopped} ", told.join("; "))
+        });
+        answer.wake.changed = (!steps.is_empty()).then(|| json!(steps));
+        if done["asks"].is_object() {
+            let own = caller.bot.as_ref().is_some_and(|bot| bot.id == found.id);
+            match self.ask_job(caller, proposals, &found.id, &name, &done["asks"], own).await {
+                Ok(words) => answer.text.push_str(&words),
+                Err(why) if steps.is_empty() => return refused(why),
+                Err(why) => answer.text.push_str(&format!("Its job wasn't changed: {why}")),
+            }
+        }
+        answer.text.truncate(answer.text.trim_end().len());
         answer
+    }
+
+    /// Another job in place of the one a bot has: asked on a card, and nothing waits for it.
+    async fn ask_job(&self, caller: &Caller, proposals: &kuvo_services::proposals::Proposals, id: &str, name: &str, asks: &Value, own: bool) -> Result<String, String> {
+        let Named { title, declined, declined_words } = job_kept(name);
+        proposals.propose(asker(caller), Draft {
+            kind: KIND,
+            key: format!("job:{id}"),
+            title,
+            declined,
+            declined_words,
+            quiet: false,
+            reason: None,
+            payload: json!({ "do": "job", "bot": id, "was": asks["was"], "now": asks["now"] }),
+        }).await?;
+        let whose = if own { "your".to_owned() } else { format!("{name}'s") };
+        Ok(format!("This puts another job in place of {whose} whole job, so the user is asked on a card in this conversation, and nothing changed yet. If they only gave a task, do it now: a task needs no change of the job. To add something to the job, use add."))
+    }
+
+    /// The job a card would put another in place of, as it is now: of a bot on another computer, as
+    /// it was when it was asked. None: the bot isn't there any more.
+    fn job_now(&self, payload: &Value) -> Option<Value> {
+        let id = payload["bot"].as_str()?;
+        let row = self.all_bots().into_iter().find(|row| row["id"] == id)?;
+        if row["box"].is_null() { self.list.field_for_agent(id, "job") } else { Some(payload["was"].clone()) }
+    }
+
+    fn job_view(&self, payload: &Value) -> View {
+        let shown = View { line: Some("Another job".into()), ..View::default() };
+        let row = self.all_bots().into_iter().find(|row| row["id"] == payload["bot"]);
+        let (Some(row), Some(is)) = (row, self.job_now(payload)) else {
+            return View { stale: Some(GONE.into()), base: "gone".into(), ..shown };
+        };
+        let found = self.found(row);
+        let (had, new) = (job_text(&is), job_text(&payload["now"]));
+        let clears = new.is_empty();
+        let first = |key: &str, title: &str, text: &str, lines| Change { style: Style::Markdown, first: Some(lines), ..line(key, title, text) };
+        let mut changes = vec![first("was", if clears { "What goes" } else { "In place of" }, had, FIRST_LINES)];
+        if !clears { changes.insert(0, first("job", "New job", new, 3 * FIRST_LINES)); }
+        View {
+            asks: Some(if clears {
+                (format!("Clear {}’s job?", found.name), "It has no job after that.".into())
+            } else {
+                (format!("Give {} another job?", found.name), "It takes the place of the one it has.".into())
+            }),
+            look: found.row.get("look").cloned(),
+            verb: Some(if clears { "Clear Job" } else { "Change Job" }.into()),
+            reject: Some("Keep Its Job".into()),
+            named: Some(job_kept(&found.name)),
+            base: is.to_string(),
+            changes,
+            ..shown
+        }
+    }
+
+    /// The person's yes to another job.
+    async fn change_job_asked(&self, payload: &Value, answer: &Answer) -> Result<Done, Refusal> {
+        let conflict = |why: String| Refusal::new(StatusCode::CONFLICT, why);
+        let id = payload["bot"].as_str().unwrap_or_default();
+        let found = self.all_bots().into_iter().find(|row| row["id"] == id)
+            .map(|row| self.found(row)).ok_or_else(|| conflict(GONE.into()))?;
+        let caller = self.asking(&answer.session).await;
+        // (In place of the one they saw.)
+        let was: Value = serde_json::from_str(&answer.base).map_err(|_| conflict(GONE.into()))?;
+        let given = Map::from_iter([("bot".into(), json!(id)), ("was".into(), was), ("now".into(), payload["now"].clone())]);
+        self.bots_do(found.there.as_ref(), caller.as_ref(), "replace", given).await.map_err(|failed| conflict(failed.why))?;
+        let (name, clears) = (found.name, job_text(&payload["now"]).is_empty());
+        let own = caller.as_ref().and_then(|caller| caller.bot.as_ref()).is_some_and(|bot| bot.id == id);
+        let whose = if own { "your job".to_owned() } else { format!("the job of the bot {name}") };
+        Ok(Done {
+            line: if clears { format!("You cleared {name}’s job.") } else { format!("You gave {name} another job.") },
+            words: if clears { "Job cleared" } else { "Job changed" }.into(),
+            open: Some(format!("bot:{id}")),
+            told: if clears { format!("The user said yes: {whose} is cleared.") } else { format!("The user said yes: {whose} is now the one you asked about.") },
+            ..Done::default()
+        })
     }
 
     async fn take_back(&self, there: Option<&Member>, caller: Option<&Caller>, payload: &Value) -> Result<Value, Failed> {
@@ -786,6 +891,10 @@ impl Work {
             None if account.is_empty() => format!("Uses {model}"),
             None => format!("Uses your {account} account with {model}"),
         }));
+        // (An older computer it would run on says nothing: its bots start as its sessions do.)
+        if plan["approval"] == "fullAccess" {
+            changes.push(fact("approval", "approval", "Access", "Works without asking you at each step (Full Access)"));
+        }
         // (Another computer than this one is said at once.)
         let there = payload["computer"]["name"].as_str();
         let runs_on = |name: &str| fact("computer", "computer", "Runs on", format!("Runs on {name}"));
@@ -1144,8 +1253,13 @@ impl Work {
             return Some("Isn’t there any more".into());
         };
         let (key, now) = payload["now"].as_object()?.iter().next()?;
-        let is = if row["box"].is_null() { self.list.field_for_agent(id, key)? } else { row.get(key.as_str()).filter(|_| matches!(key.as_str(), "name" | "paused"))?.clone() };
-        if &is == now { return None; }
+        let (still, is) = if row["box"].is_null() {
+            (self.list.still_for_agent(id, key, now)?, self.list.field_for_agent(id, key)?)
+        } else {
+            let is = row.get(key.as_str()).filter(|_| matches!(key.as_str(), "name" | "paused"))?.clone();
+            (&is == now, is)
+        };
+        if still { return None; }
         Some(match key.as_str() {
             "job" => "Job was changed again since",
             "model" => "Model was changed again since",
@@ -1250,6 +1364,7 @@ impl ProposalKind for BotProposals {
                 Some("make") => self.0.new_bot_view(payload).await,
                 Some("team") => self.0.team_view(payload).await,
                 Some("delete") => Ok(self.0.deletion_view(payload)),
+                Some("job") => Ok(self.0.job_view(payload)),
                 _ => Err("Kuvo couldn't read this proposal.".into()),
             }
         })
@@ -1260,6 +1375,7 @@ impl ProposalKind for BotProposals {
             match payload["do"].as_str() {
                 Some("make" | "team") => self.0.make_proposed(payload, &answer).await,
                 Some("delete") => self.0.delete_proposed(payload, &answer).await,
+                Some("job") => self.0.change_job_asked(payload, &answer).await,
                 _ => Err(Refusal::new(StatusCode::CONFLICT, "Kuvo couldn't read this proposal.")),
             }
         })

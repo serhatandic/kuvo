@@ -1,6 +1,9 @@
 use super::*;
 
 // Keep these declarations with the stored-format inventory.
+/// The chats and their mail share one database.
+const GROUP_CHATS: Location = Location { snapshot: Snapshot::Sqlite, ..Location::bytes("home/group_chats/group_chats-1.sqlite") };
+
 pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
     DataDeclaration {
         kind: "setupLeadership",
@@ -334,11 +337,16 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         owner: Authority::Fixed(Owner::SessionComputer),
         conflict: Conflict::OwnerOrder,
         backup: Backup::Storage(&[
+            // (BETA ONLY, the first two: `messages::beta_queue`.)
             Location::bytes("home/run/queues.json"),
             Location::bytes("home/run/waiting/"),
+            Location {
+                snapshot: Snapshot::Sqlite,
+                ..Location::bytes("home/run/messages/messages.db")
+            },
         ]),
         restore: Restore::NeedsFreshApproval,
-        families: &["Conversation metadata and queue"],
+        families: &["Conversation metadata and queue", "Messages"],
         shared: None,
         external: None,
     },
@@ -882,7 +890,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         kind: "group_chats",
         owner: Authority::Fixed(Owner::LocalComputer),
         conflict: Conflict::OwnerOrder,
-        backup: Backup::Storage(&[Location::bytes("home/group_chats/group_chat_*/group_chat-v2.json"), Location::bytes("home/group_chats/group_chat_*/group_chat.json")]),
+        backup: Backup::Storage(&[GROUP_CHATS, Location::bytes("home/group_chats/group_chat_*/group_chat-v2.json"), Location::bytes("home/group_chats/group_chat_*/group_chat.json"), Location::bytes("home/group_chats/group_chat_*/replaced-*.json"), Location::bytes("home/group_chats/earlier/*.json")]),
         restore: Restore::NeedsFreshApproval,
         families: &["Group chats"],
         shared: None,
@@ -892,7 +900,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         kind: "groupChatPeerJournals",
         owner: Authority::Fixed(Owner::LocalComputer),
         conflict: Conflict::OwnerOrder,
-        backup: Backup::Storage(&[Location::bytes("home/group_chats/peer-v2/*.json"), Location::bytes("home/group_chats/peer-v2-files/*.json"), Location::bytes("home/group_chats/peer/*.json")]),
+        backup: Backup::Storage(&[GROUP_CHATS, Location::bytes("home/group_chats/peer-v2/*.json"), Location::bytes("home/group_chats/peer-v2-files/*.json"), Location::bytes("home/group_chats/peer-v2-manage/*.json"), Location::bytes("home/group_chats/peer/*.json")]),
         restore: Restore::NeedsFreshApproval,
         families: &["Group chats"],
         shared: None,
@@ -1164,7 +1172,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         owner: Authority::Fixed(Owner::SessionComputer),
         conflict: Conflict::OwnerOrder,
         backup: Backup::Storage(&[
-            Location::bytes("artifacts/log/*.jsonl"),
+            Location { snapshot: Snapshot::Sqlite, ..Location::bytes("artifacts/artifacts.db") },
             Location::bytes("artifacts/copies/"),
         ]),
         restore: Restore::Portable,
@@ -1379,16 +1387,16 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         owner: Authority::Fixed(Owner::LocalComputer),
         conflict: Conflict::Fields,
         backup: Backup::Storage(&[
-            Location::bytes("home/box/settings.json"),
+            Location {
+                // (Its pins are among the setup's choices: an old copy would send old places.)
+                restore: Some(Restore::MachineLocal),
+                snapshot: Snapshot::Sqlite,
+                ..Location::bytes("home/box/settings.db")
+            },
             // These defaults belong to this computer, not a moved conversation.
             Location::bytes("home/box/conversation-compaction.json"),
             Location::bytes("home/box/conversation-compaction-bots.json"),
             Location::bytes("home/box/conversation-compaction-sessions.json"),
-            Location::bytes("home/box/settings-flows.json"),
-            Location::bytes("home/box/work.json"),
-            Location::bytes("home/box/auto.json"),
-            Location::bytes("home/box/approval.json"),
-            Location::bytes("home/box/commands.json"),
             Location {
                 restore: Some(Restore::MachineLocal),
                 ..Location::bytes("home/box/marketplace/removed-here-v1/")
@@ -1426,7 +1434,6 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         backup: Backup::Storage(&[
             Location::bytes("home/box/models.json"),
             Location::bytes("home/box/model-names.json"),
-            Location::bytes("home/box/kuvo-models.json"),
         ]),
         restore: Restore::Portable,
         families: &[
@@ -1634,7 +1641,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         shared: None,
         external: None,
     },
-    // The bots and group chats pinned on top of the sidebar (box/pins.json). The setup's choices
+    // The bots and group chats pinned on top of the sidebar (`pins` in box/settings.db). The setup's choices
     // have them too, each by itself: an old copy brought back would send old places to every computer.
     DataDeclaration {
         kind: "pinnedBots",

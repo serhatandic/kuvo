@@ -9,7 +9,7 @@ use gpui::{AnyElement, App, Context, Entity, FocusHandle, InteractiveElement, In
 use kuvo_ui::chat_list::ChatListState;
 use kuvo_ui::menu::{ContextMenuArea, Menu};
 use kuvo_ui::selection::{self, SelectionArea, SelectionState};
-use kuvo_ui::theme::space;
+use kuvo_ui::theme::{ActiveTheme as _, space};
 
 use crate::entries::COLUMN;
 
@@ -32,11 +32,14 @@ pub fn dock(id: &'static str, list: &ChatListState, over: Vec<AnyElement>, compo
         .child(list.floating())
         // (The row under the box is on the page's ground too: nothing shows through behind it.)
         .child(kuvo_ui::chat_list::composer_floor(space::S5 + super::ROW, cx))
+        // (So is the stack itself: the transcript ends at its top edge, not round its corners.)
         .child(
             div()
                 .id(id)
+                .debug_selector(|| "composer-stack".into())
                 .min_h_0()
                 .occlude()
+                .bg(cx.theme().colors.surface)
                 .w_full()
                 .max_w(px(COLUMN))
                 .flex()

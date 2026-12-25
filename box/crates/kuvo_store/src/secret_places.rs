@@ -46,6 +46,18 @@ pub const AGENTS_WITH_SIGN_INS: &[&str] = &["claude", "codex", "grok", "cursor",
 /// The engine's sign-ins (its providers' keys and MCP servers'), in its data folder.
 const ENGINE_SIGN_IN_FILES: &[&str] = &["auth.json", "mcp-auth.json"];
 
+/// Everything in the folder `home` that has or may have a sign-in or a key, to delete before the rest
+/// where all of it goes: whole folders, more than the browser is kept out of.
+pub fn first_to_erase(home: &Path) -> Vec<PathBuf> {
+    // (`backup` has the backups' recovery key, `config` what engines and integrations were set up with.
+    // The engine's own files are its sign-ins and databases; the worktrees beside them are folders.)
+    let engine = std::fs::read_dir(home.join("data/opencode")).into_iter().flatten().flatten();
+    let engine = engine.filter(|entry| entry.file_type().is_ok_and(|kind| !kind.is_dir())).map(|entry| entry.path());
+    let folders = FOLDERS.iter().chain(&["backup", "config"]).map(|folder| home.join(folder));
+    let agents = AGENTS_WITH_SIGN_INS.iter().map(|agent| home.join("agents").join(agent));
+    folders.chain(agents).chain(engine).collect()
+}
+
 /// Whether `name` is `file`, or a draft or copy of it Kuvo writes beside it (`auth.json.tmp`).
 pub fn starts_with_file(name: &str, file: &str) -> bool {
     name.strip_prefix(file).is_some_and(|rest| rest.is_empty() || rest.starts_with('.') || rest.starts_with('-'))

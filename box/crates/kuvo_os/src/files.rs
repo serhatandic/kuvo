@@ -60,6 +60,48 @@ impl PinnedDirectory {
     }
 }
 
+/// Whether two full paths name one folder here: the same path, or one that differs only in the case
+/// of its letters where the disk says both are the same folder. Never by the spelling alone: on a
+/// disk that tells `App` from `app` they're two folders, whichever system it is. One that isn't
+/// there, or can't be looked at, is only the folder it's spelled as.
+pub fn same_folder(one: &Path, other: &Path) -> bool {
+    one == other || (same_but_for_case(one, other) && one_on_disk(one, other))
+}
+
+/// Whether `inside` is `folder` or in it, its folders told as `same_folder` does.
+pub fn folder_holds(folder: &Path, inside: &Path) -> bool {
+    if inside.starts_with(folder) {
+        return true;
+    }
+    let deeper = inside.components().count().checked_sub(folder.components().count());
+    deeper.and_then(|deeper| inside.ancestors().nth(deeper)).is_some_and(|there| same_folder(folder, there))
+}
+
+fn same_but_for_case(one: &Path, other: &Path) -> bool {
+    let (mut one, mut other) = (one.components(), other.components());
+    loop {
+        match (one.next(), other.next()) {
+            (None, None) => return true,
+            (Some(a), Some(b)) if a == b => {}
+            (Some(a), Some(b)) => {
+                let lower = |part: std::path::Component<'_>| part.as_os_str().to_str().map(str::to_lowercase);
+                if lower(a).is_none_or(|a| lower(b) != Some(a)) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+fn one_on_disk(one: &Path, other: &Path) -> bool {
+    let at = |path: &Path| {
+        let stamp = file_stamp(path).ok()?;
+        (path.is_dir() && stamp.file != 0).then_some((stamp.device, stamp.file))
+    };
+    at(one).is_some_and(|one| at(other) == Some(one))
+}
+
 /// Native identity and revision of an input to a resumable local index.
 /// Replacing a file changes identity even when its size and mtime are kept.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -75,11 +117,17 @@ pub struct FileStamp {
 impl FileStamp {
     /// Whether a directory scan starting at this time can distinguish a
     /// later rename by its timestamp. Allow for a coarse kernel clock tick
-    /// (up to 10 ms on Linux and 15.625 ms on Windows).
+    /// (up to 10 ms on Linux and 15.625 ms on Windows). Never one without a time: the top folder of
+    /// a FAT or exFAT disk has none on a Mac, and doesn't change with its names.
     pub fn predates_scan(&self, start: std::time::SystemTime) -> bool {
         // (Whole seconds only: a disk that keeps no finer time, some of them only every other one.)
         let coarse = self.modified_ns % 1_000_000_000 == 0 && self.changed_ns % 1_000_000_000 == 0;
-        let tick_ns = if coarse { 2_000_000_000 } else if cfg!(target_os = "macos") { 1_000 } else { 20_000_000 };
+        // (exFAT keeps steps of 10 ms.)
+        let steps = self.modified_ns % 10_000_000 == 0 && self.changed_ns % 10_000_000 == 0;
+        let tick_ns = if coarse { 2_000_000_000 } else if cfg!(target_os = "macos") && !steps { 1_000 } else { 20_000_000 };
+        if self.modified_ns <= 0 || self.changed_ns <= 0 {
+            return false;
+        }
         start.duration_since(std::time::UNIX_EPOCH).is_ok_and(|elapsed| {
             self.modified_ns.max(self.changed_ns) < elapsed.as_nanos() as i128 - tick_ns
         })
@@ -210,6 +258,22 @@ pub fn node_loop_error(at: &Path) -> Option<io::Error> {
 mod tests {
     use super::*;
 
+    /// A time tells of a later change only once it's older than its disk's own steps, and a folder
+    /// without one never does (the top of a FAT or exFAT disk on a Mac).
+    #[test]
+    fn a_time_tells_of_a_change_only_past_its_disks_steps() {
+        let now = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(1_800_000_000_123_456_789);
+        let tells = |changed_ns: i128| {
+            FileStamp { device: 1, file: 1, created_ns: None, modified_ns: changed_ns, changed_ns, size: 0 }.predates_scan(now)
+        };
+        assert!(!tells(0));
+        assert!(!tells(-1_000_000_000));
+        // Whole seconds, steps of 10 ms, and finer times.
+        assert!(!tells(1_799_999_999_000_000_000) && tells(1_799_999_997_000_000_000));
+        assert!(!tells(1_800_000_000_120_000_000) && tells(1_800_000_000_090_000_000));
+        assert!(!tells(1_800_000_000_123_456_788) && tells(1_800_000_000_100_000_001));
+    }
+
     #[test]
     fn pinned_publish_leaves_a_concurrent_edit_and_cleans_the_draft() {
         let root = tempfile::tempdir().unwrap();
@@ -223,6 +287,27 @@ mod tests {
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read_to_string(file).unwrap(), "another edit");
         assert_eq!(dir.entries().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn letter_case_never_makes_two_folders_one() {
+        let root = tempfile::tempdir().unwrap();
+        let (upper, lower) = (root.path().join("App"), root.path().join("app"));
+        fs::create_dir_all(upper.join("Sub")).unwrap();
+        // (Whether this disk tells the two apart is asked of it: a Mac's or Windows' may.)
+        let one = lower.exists();
+        assert_eq!(same_folder(&upper, &lower), one);
+        assert_eq!(folder_holds(&upper, &lower.join("sub")), one);
+        assert_eq!(folder_holds(&lower, &upper.join("Sub")), one);
+        assert!(same_folder(&upper, &upper) && folder_holds(&upper, &upper.join("Sub")));
+        if !one {
+            fs::create_dir(&lower).unwrap();
+            assert!(!same_folder(&upper, &lower) && !folder_holds(&upper, &lower.join("Sub")));
+        }
+        // Folders that aren't there are only what they're spelled as, and so is any other name.
+        let gone = root.path().join("Gone");
+        assert!(same_folder(&gone, &gone) && !same_folder(&gone, &root.path().join("gone")));
+        assert!(!same_folder(&upper, &root.path().join("App2")) && !folder_holds(&upper, root.path()));
     }
 
     #[test]

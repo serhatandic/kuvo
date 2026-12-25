@@ -23,7 +23,7 @@ use crate::{
     rpc::{Failure, Framing, Incoming, Options as RpcOptions, Rpc, RpcError},
     runtime::AdapterCall,
     session::{
-        ActiveTurn, Delivery, EventEnvelope, MessageRead, ModelRef, Outcome, PermissionMode, Position, Prompt,
+        ActiveTurn, Delivery, EventEnvelope, Leave, MessageRead, ModelRef, Outcome, PermissionMode, Position, Prompt,
         SessionContext, Steer, Thread, ToolState, TurnError, TurnEvent, TurnInput, TurnKind,
         TurnResult, TurnSink, VendorState,
     },
@@ -32,6 +32,7 @@ use crate::{
 
 use super::{
     Shared,
+    folders::Folder,
     projection::Projection,
     worker::{self, CURSOR_SDK, SidecarError},
 };
@@ -199,6 +200,11 @@ impl ActiveTurn for TurnHandle {
             }
             Ok(())
         })
+    }
+
+    // (It doesn't say what it left running, nor what ending its run does to that.)
+    fn leave(&self) -> AdapterCall<'_, Leave> {
+        Box::pin(async { Ok(Leave::Never) })
     }
 }
 
@@ -726,7 +732,10 @@ impl Actor {
         cancel: &CancellationToken,
     ) -> io::Result<Worker> {
         let (script, config) = worker::ensure_script(runtime_dir)?;
+        let folder = self.folder();
+        folder.make()?;
         let mut env = self.shared.environment();
+        worker::keep_data_in(&mut env, folder.data());
         env.insert("OPENCODE_SESSION_ID".into(), self.session_id.clone().into());
         let mut command = vec![bun.to_owned()];
         command.extend(
@@ -782,6 +791,20 @@ impl Actor {
         })
     }
 
+    fn folder(&self) -> Folder {
+        Folder::of(&self.shared.account_folder, &self.session_id)
+    }
+
+    /// The agent to go on with: the saved one, if it's in the conversation's own folder. One from
+    /// before each had its own (or that an older version made since) isn't: a fresh one is given
+    /// the conversation instead.
+    fn own_agent(&self) -> Option<&str> {
+        let saved = self.state.get("cursorAgent").and_then(Value::as_str)?;
+        (self.state.get("cursorFolderAgent").and_then(Value::as_str) == Some(saved)
+            && self.folder().store().is_dir())
+        .then_some(saved)
+    }
+
     async fn ensure_agent(
         &mut self,
         options: &Value,
@@ -794,11 +817,8 @@ impl Actor {
         if let Some(id) = self.worker.as_ref().and_then(|w| w.agent_id.clone()) {
             return Ok(id);
         }
-        let saved = self
-            .state
-            .get("cursorAgent")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+        let had = self.state.contains_key("cursorAgent");
+        let saved = self.own_agent().map(str::to_owned);
         let mut agent_id = None;
         let mut resumed = false;
         for resume in [saved.as_deref(), None] {
@@ -840,11 +860,12 @@ impl Actor {
         let agent_id =
             agent_id.ok_or_else(|| io::Error::other("Grok Build didn't create an agent."))?;
         let mut state = self.state.clone();
-        if saved.is_some() && !resumed {
+        if had && !resumed {
             state.remove("cursorInstructions");
             state.remove("cursorInstructed");
         }
         state.insert("cursorAgent".into(), json!(agent_id));
+        state.insert("cursorFolderAgent".into(), json!(agent_id));
         if state != self.state {
             let saved = if !resumed {
                 sink.save_fresh_state(state.clone()).await
@@ -884,16 +905,16 @@ impl Actor {
         approving: bool,
         mcp: &Map<String, Value>,
     ) -> Value {
-        let store_root = self.shared.account_folder.join("agents");
-        let _ = fs::create_dir_all(&store_root);
+        let folder = self.folder();
         let mut obj = json!({
             "model": selection, "name": "Kuvo Code: session", "mode": "agent", "apiKey": api_key,
             "local": {
                 "cwd": self.directory.to_string_lossy(), "autoReview": !approving,
                 "settingSources": ["project", "user", "team", "mdm", "plugins"],
                 "sandboxOptions": { "enabled": !approving }, "enableAgentRetries": true,
-                "store": { "root": store_root.to_string_lossy() },
-            }
+                "store": { "root": folder.store().to_string_lossy() },
+            },
+            "stateRoot": folder.state().to_string_lossy(),
         });
         if approving {
             obj["workerPrewarm"] = json!(true);
@@ -1046,6 +1067,8 @@ impl Actor {
             }
             self.handed_over.push(live.sink.clone());
             result?;
+        } else if let Some(worker) = &self.worker {
+            worker.rpc.prepare_idle().await;
         }
         Ok(())
     }

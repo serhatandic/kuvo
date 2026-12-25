@@ -733,7 +733,7 @@ fn rental_passive(request: &DispatchRequest) -> bool {
         "kuvo/line" | "kuvo/computers/events" | "kuvo/sessions/list/events" |
         "kuvo/work/events" |
         "kuvo/work/background" | "kuvo/work/background/events" | "kuvo/work/oversight" | "kuvo/work/oversight/events" |
-        "kuvo/work/asks" | "kuvo/work/asks/events" | "kuvo/groups" | "kuvo/groups/events" | "kuvo/waiting" | "kuvo/waiting/events" |
+        "kuvo/work/asks" | "kuvo/work/asks/events" | "kuvo/waiting" | "kuvo/waiting/events" |
         "kuvo/asks" | "kuvo/asks/events" | "kuvo/wakes" | "kuvo/wakes/events" |
         "kuvo/box/at-work" | "kuvo/box/at-work/events" |
         "kuvo/sessions/glance/events" | "kuvo/sessions/queues/events" | "kuvo/sessions/page" |

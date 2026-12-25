@@ -141,6 +141,7 @@ test("an agent on full access can't make or delete a bot: only the person's Crea
   assert.deepEqual([told?.title, told?.now], ["Told each time", "Look at the board"], "what it's told each time, before the person says yes");
   assert.deepEqual([by(card.proposal.changes, "personality").now, by(card.proposal.changes, "personality").more], ["Personality: Pragmatist", true]);
   assert.match(by(card.proposal.changes, "model").now, /^Uses your Antigravity account with /);
+  assert.deepEqual([by(card.proposal.changes, "approval").now, by(card.proposal.changes, "approval").more ?? false], ["Works without asking you at each step (Full Access)", false], "said before it exists");
   assert.equal(card.proposal.edit, undefined, "its texts are changed where they're read");
 
   // Nothing an agent has makes it: its tools, the routes, or the card's own answer. (`answer_ask`
@@ -220,6 +221,41 @@ test("an agent on full access can't make or delete a bot: only the person's Crea
   const deleted = await d.yes(await d.card());
   assert.equal(deleted.status, 200, deleted.text);
   assert.deepEqual(d.bots(), []);
+});
+
+test("Chief and new bots work with Full Access, the sessions they start too, and turning it off here ends it", { timeout: 240000 }, async t => {
+  const d = await desk(t);
+  const saved = session => readJSON(path.join(d.box.home, "agents/sessions", session, "session.json"));
+  const access = session => ["approval", "applied"].map(key => saved(session).metadata.kuvo[key]);
+  const here = () => d.call("GET", "kuvo/approval", undefined, app);
+  const asks = session => saved(session).permissions.filter(rule => rule.effect === "ask").map(rule => rule.action);
+  const chief = await until(async () => (await d.call("GET", "kuvo/bots", undefined, app)).json.bots.find(bot => bot.id.startsWith("bot_primary")), "No Chief.", 30000);
+  assert.deepEqual([access(chief.session), asks(chief.session)], [["fullAccess", "fullAccess"], []]);
+  // The person's own sessions start as they did: asking first, until they choose.
+  assert.equal((await here()).json.default, "askFirst", (await here()).text);
+  const sessions = () => fs.readdirSync(path.join(d.box.home, "agents/sessions")).filter(id => id.startsWith("ses_"));
+  const before = new Set(sessions());
+  const [started] = await d.agentIn(chief.session, ["start_session", { task: "Look at the build", title: "Build", wake: "none" }]);
+  assert.equal(started.isError, false, started.text);
+  const session = sessions().find(id => !before.has(id));
+  assert.deepEqual([access(session), asks(session)], [["fullAccess", "fullAccess"], []]);
+
+  const made = await d.call("POST", "kuvo/bots", { name: "Scout", job: "Watch the board." }, app, 30000);
+  assert.equal(made.status, 201, made.text);
+  assert.deepEqual(access(made.json.bot.session), ["fullAccess", "fullAccess"]);
+
+  // Off in Settings: they ask first, and a bot made then does from the start. Its card says nothing of it.
+  const off = await d.call("PATCH", "kuvo/approval", { fullAccess: false }, app, 30000);
+  assert.equal(off.status, 200, off.text);
+  for (const id of [chief.session, made.json.bot.session]) {
+    await until(() => access(id)[1] === "askFirst" && asks(id).includes("shell"), () => `Still ${access(id)}`, 30000);
+  }
+  await d.agent(propose({ name: "Quiet" }));
+  const card = await d.card();
+  assert.equal(by(card.proposal.changes, "approval"), undefined);
+  assert.equal((await d.yes(card)).status, 200);
+  const quiet = (await d.call("GET", "kuvo/bots", undefined, app)).json.bots.find(bot => bot.name === "Quiet");
+  assert.deepEqual(access(quiet.session), ["askFirst", "askFirst"]);
 });
 
 test("a Create cut short makes that same bot when it's pressed days later", { timeout: 180000 }, async t => {
@@ -581,7 +617,7 @@ test("switching off suggestions withdraws an open offer and refuses an old Show 
   assert.deepEqual(await d.cards(), []);
 });
 
-test("a bot keeping or clearing its own job offers Undo in its conversation", { timeout: 200000 }, async t => {
+test("a bot keeping part of its job offers Undo in its conversation", { timeout: 200000 }, async t => {
   const d = await desk(t);
   await d.agent(propose());
   assert.equal((await d.yes(await d.card())).status, 200);
@@ -597,7 +633,7 @@ test("a bot keeping or clearing its own job offers Undo in its conversation", { 
     [{ passage: "Four sessions", replacement: "one" }, /aren't in the job/],
     [{ passage: "At most three", replacement: "At most one" }, /in the job 2 times/],
     [{ passage: "three sessions" }, /replacement/],
-    [{ passage: "three sessions", replacement: "one session", summary: "Read", details: "All." }, /either a passage/],
+    [{ passage: "three sessions", replacement: "one session", summary: "Read", details: "All." }, /Give one of these/],
   ]) {
     const [refused] = await d.agentIn(bot.session, ["set_job", args]);
     assert.equal(refused.isError, true, refused.text);
@@ -628,16 +664,115 @@ test("a bot keeping or clearing its own job offers Undo in its conversation", { 
   assert.doesNotMatch(since[0], /At most one session/, "the undone job isn't in force");
   assert.equal((await d.call("PATCH", `kuvo/bots/${id}`, { jobDetails: JOB }, app, 30000)).status, 200);
 
-  for (const args of [{ summary: "Read", details: "Only read the board." }, { clear: true }]) {
-    const [changed] = await d.agentIn(bot.session, ["set_job", args]);
-    assert.equal(changed.isError, false, changed.text);
-    assert.equal((await d.bot(id)).jobDetails ?? "", args.details ?? "");
-    const steps = (await d.rows(bot.session)).flatMap(row => row.content ?? []).flatMap(step => step.changed ?? []);
-    const line = steps.at(-1);
-    assert.equal(line?.undo, "Undo");
-    assert.equal((await d.call("POST", asks + '/' + line.id, { answer: "undo" }, app, 30000)).status, 200);
-    assert.equal((await d.bot(id)).jobDetails, JOB);
+  // A line added goes in at once too, however little of the job is given.
+  const [added] = await d.agentIn(bot.session, ["set_job", { add: "Never on Fridays." }]);
+  assert.equal(added.isError, false, added.text);
+  assert.equal((await d.bot(id)).jobDetails, `${JOB}\n\nNever on Fridays.`);
+  assert.deepEqual(await d.cards(bot.session), []);
+  const last = (await d.rows(bot.session)).flatMap(row => row.content ?? []).flatMap(step => step.changed ?? []).at(-1);
+  assert.equal((await d.call("POST", `${asks}/${last.id}`, { answer: "undo" }, app, 30000)).status, 200);
+  assert.equal((await d.bot(id)).jobDetails, JOB);
+});
+
+test("another job in place of a bot's own waits for the person, whoever asks and however it's given", { timeout: 240000 }, async t => {
+  const d = await desk(t);
+  await d.agent(propose());
+  assert.equal((await d.yes(await d.card())).status, 200);
+  await d.record("Created.");
+  const [id] = d.bots();
+  const bot = await d.bot(id);
+  await d.begun(bot);
+  await until(async () => (await d.rows(bot.session)).at(-1)?.type === "idle", "First job did not end.", 30000);
+  const answer = (card, body) => d.call("POST", `kuvo/sessions/${bot.session}/asks/${card.id}`, body, app, 45000);
+  const kept = async () => (await d.bot(id)).jobDetails;
+
+  // A request taken for the job: the bot hears it's a task, and its job stays.
+  const site = "Build me a personal portfolio website.";
+  const [asked] = await d.agentIn(bot.session, ["set_job", { summary: "Builds a portfolio", details: site }]);
+  assert.equal(asked.isError, false, asked.text);
+  assert.match(asked.text, /nothing changed yet[^]*do it now/);
+  assert.equal(await kept(), JOB);
+  let card = await d.card(bot.session);
+  assert.deepEqual([card.proposal.accept, card.proposal.reject, by(card.proposal.changes, "job").now, by(card.proposal.changes, "was").now], ["Change Job", "Keep Its Job", site, JOB]);
+  assert.equal((await answer(card, { answer: "reject", version: card.proposal.version })).status, 200);
+  assert.equal(await kept(), JOB);
+
+  // As a passage of nearly all of it, or cleared: asked just the same.
+  for (const args of [{ passage: JOB, replacement: site }, { clear: true }]) {
+    const [said] = await d.agentIn(bot.session, ["set_job", args]);
+    assert.match(said.text, /nothing changed yet/, said.text);
+    assert.equal(await kept(), JOB);
+    card = await d.card(bot.session);
+    assert.equal((await answer(card, { answer: "reject", version: card.proposal.version })).status, 200);
   }
+
+  // What else an agent changes goes in at once, and its job waits. The yes outlives a restart.
+  const [both] = await d.agent(["bot_change", { bot: id, name: "Ranger", job: site }]);
+  assert.match(both.text, /^Changed Ranger: name [^]*nothing changed yet/);
+  assert.deepEqual([(await d.bot(id)).name, await kept()], ["Ranger", JOB]);
+  await d.restart();
+  card = await d.card();
+  // (Changed by the person meanwhile, it's that job the card shows and the yes is for.)
+  assert.equal((await d.call("PATCH", `kuvo/bots/${id}`, { jobDetails: "Mine, all of it." }, app, 30000)).status, 200);
+  assert.equal((await d.yes(card)).status, 409);
+  assert.equal(await kept(), "Mine, all of it.");
+  card = await until(async () => { const now = await d.card(); return by(now.proposal.changes, "was").now === "Mine, all of it." && now; }, "The card kept the old job.", 20000);
+  const yes = await d.yes(card);
+  assert.equal(yes.status, 200, yes.text);
+  assert.equal(await kept(), site);
+  assert.deepEqual(await d.cards(), []);
+});
+
+test("Chief's role is Kuvo's: no tool takes it out, and its job is only what's added", { timeout: 240000 }, async t => {
+  const d = await desk(t);
+  const chief = await until(async () => (await d.call("GET", "kuvo/bots", undefined, app)).json.bots.find(bot => bot.id.startsWith("bot_primary")), "No Chief.", 30000);
+  const folder = path.join(d.box.home, "bots", chief.id);
+  const now = () => d.bot(chief.id);
+  const told = () => readJSON(path.join(d.box.home, "agents/sessions", chief.session, "agent.json")).kuvoInstructions["kuvo.bot"];
+  const kept = () => readJSON(path.join(folder, "bot.json")).offlineJob.details;
+  assert.equal(chief.jobDetails, "");
+  const role = "Coordinate the user's work across Kuvo.";
+  assert.ok(told().includes(role) && kept().startsWith(role));
+
+  // What holds from now on goes on top, and the role stands.
+  const [ruled] = await d.agentIn(chief.session, ["set_job", { add: "Never more than two sessions at once." }]);
+  assert.equal(ruled.isError, false, ruled.text);
+  assert.deepEqual([(await now()).job, (await now()).jobDetails], [chief.job, "Never more than two sessions at once."]);
+  await d.agentIn(chief.session, ["bot_read", {}]);
+  assert.ok(told().includes(role) && told().includes("Never more than two sessions at once."));
+  // (An older Kuvo that has its files next finds the role and the rule in them.)
+  assert.ok(kept().startsWith(role) && kept().endsWith("Never more than two sessions at once."));
+
+  // Neither another job, a cleared one nor another agent's takes the role out.
+  for (const [session, call] of [
+    [chief.session, ["set_job", { summary: "Builds a portfolio", details: "Build me a personal portfolio website." }]],
+    [chief.session, ["set_job", { clear: true }]],
+    [SESSION, ["bot_change", { bot: chief.id, job: "Build me a personal portfolio website." }]],
+    [chief.session, ["set_job", { passage: role, replacement: "Do nothing." }]],
+  ]) {
+    const [said] = await d.agentIn(session, call);
+    assert.match(said.text, /nothing changed/, said.text);
+    assert.deepEqual([(await now()).job, (await now()).jobDetails], [chief.job, "Never more than two sessions at once."]);
+    assert.ok(kept().startsWith(role));
+  }
+  const [read] = await d.agent(["bot_read", { bot: chief.id }]);
+  assert.match(read.text, /role[^\n]*: Your main bot[^]*job[^\n]*: Never more than two sessions at once\./);
+  // Even the person's yes to another job leaves it.
+  const card = (await d.cards()).at(-1);
+  assert.equal((await d.yes(card)).status, 200);
+  assert.equal((await now()).jobDetails, "Build me a personal portfolio website.");
+  await d.agentIn(chief.session, ["bot_read", {}]);
+  assert.ok(told().includes(role) && kept().startsWith(role));
+
+  // One whose whole job an earlier Kuvo swapped has its role again, and what was kept stays on top.
+  await d.stop();
+  const file = path.join(folder, "bot.json");
+  write(file, JSON.stringify({ ...readJSON(file), job: "Builds a portfolio", offlineJob: { line: "Builds a portfolio", details: "Build a portfolio." } }));
+  write(path.join(folder, "job.json"), JSON.stringify({ line: "Builds a portfolio", details: "Build a portfolio." }));
+  await d.start();
+  await d.agentIn(chief.session, ["bot_read", {}]);
+  assert.deepEqual([(await now()).job, (await now()).jobDetails], [chief.job, "Build a portfolio."]);
+  assert.ok(told().includes(role) && told().includes("Build a portfolio."));
 });
 
 test("a job a bot changed while the person edits it is asked about by the bot's name", { timeout: 200000 }, async t => {
@@ -649,18 +784,19 @@ test("a job a bot changed while the person edits it is asked about by the bot's 
   await d.begun(bot);
   await until(async () => (await d.rows(bot.session)).at(-1)?.type === "idle", "First job did not end.", 30000);
   const save = body => d.call("PATCH", `kuvo/bots/${id}`, body, app, 30000);
-  const [changed] = await d.agentIn(bot.session, ["set_job", { summary: "Read", details: "Only read the board." }]);
+  const [changed] = await d.agentIn(bot.session, ["set_job", { passage: "every open release", replacement: "every release" }]);
   assert.equal(changed.isError, false, changed.text);
+  const theirs = JOB.replace("every open release", "every release");
   const asked = await save({ jobDetails: "Mine.", jobBase: JOB });
-  assert.deepEqual([asked.status, asked.json.by, asked.json.text], [409, "Scout", "Only read the board."], asked.text);
+  assert.deepEqual([asked.status, asked.json.by, asked.json.text], [409, "Scout", theirs], asked.text);
   assert.match(asked.json.message, /^Scout changed this job/);
-  assert.equal((await d.bot(id)).jobDetails, "Only read the board.");
+  assert.equal((await d.bot(id)).jobDetails, theirs);
   // The person's own change since is nobody's to name, and neither is one by a plain conversation.
-  assert.equal((await save({ jobDetails: "Mine.", jobBase: asked.json.text })).status, 200);
+  assert.equal((await save({ jobDetails: "Mine, each weekday at nine.", jobBase: asked.json.text })).status, 200);
   assert.equal((await save({ jobDetails: "Again.", jobBase: JOB })).json.by, undefined);
-  await d.agent(["bot_change", { bot: "Scout", job: "Rest." }]);
-  const other = await save({ jobDetails: "Again.", jobBase: "Mine." });
-  assert.deepEqual([other.status, other.json.by, other.json.text], [409, undefined, "Rest."], other.text);
+  await d.agent(["bot_change", { bot: "Scout", passage: "nine", replacement: "ten" }]);
+  const other = await save({ jobDetails: "Again.", jobBase: "Mine, each weekday at nine." });
+  assert.deepEqual([other.status, other.json.by, other.json.text], [409, undefined, "Mine, each weekday at ten."], other.text);
 });
 
 test("a bot is changed and paused at once, and the person can undo it until something else changes it", { timeout: 240000 }, async t => {
@@ -670,12 +806,13 @@ test("a bot is changed and paused at once, and the person can undo it until some
   await d.record("Created.");
   const [id] = d.bots();
 
-  const [changed] = await d.agent(["bot_change", { bot: "Scout", name: "Ranger", job: "Only read the board.", personality: "Mentor", paused: true }]);
+  const [changed] = await d.agent(["bot_change", { bot: "Scout", name: "Ranger", add: "Only read the board.", personality: "Mentor", paused: true }]);
   assert.equal(changed.isError, false, changed.text);
   assert.match(changed.text, /can undo it\./);
   assert.deepEqual(await d.cards(), [], "nothing to answer");
   let bot = await d.bot(id);
-  assert.deepEqual([bot.name, bot.jobDetails, bot.personality, bot.paused], ["Ranger", "Only read the board.", "preset.mentor", true]);
+  const more = `${JOB}\n\nOnly read the board.`;
+  assert.deepEqual([bot.name, bot.jobDetails, bot.personality, bot.paused], ["Ranger", more, "preset.mentor", true]);
   // A line for each, so that each goes back by itself; a job with the lines that differ.
   const lines = await d.step();
   assert.deepEqual(lines.map(line => [line.kind, line.title, line.words, line.undo, line.open]), [
@@ -690,7 +827,7 @@ test("a bot is changed and paused at once, and the person can undo it until some
   assert.deepEqual([name, personality, held].flatMap(line => line.changes), [], "the line itself says it");
   assert.deepEqual(await d.undos(), lines.map(line => ({ id: line.id })).sort(byId));
   const [read] = await d.agent(["bot_read", { bot: "ranger" }]);
-  assert.match(read.text, /personality: Mentor\n[^]*paused[^]*wake-up: Every day at [^]*job: Only read the board\./);
+  assert.match(read.text, /personality: Mentor\n[^]*paused[^]*wake-up: Every day at [^]*job: Watch the release board [^]*\n\nOnly read the board\./);
 
   assert.equal((await d.answer(name, { answer: "undo" }, {})).status, 403, "the person's, not an agent's");
   // The route keeps no Undo, so it isn't an agent's.
@@ -705,7 +842,7 @@ test("a bot is changed and paused at once, and the person can undo it until some
   const resumed = await d.answer(held, { answer: "undo" });
   assert.equal(resumed.status, 200, resumed.text);
   bot = await d.bot(id);
-  assert.deepEqual([bot.name, bot.jobDetails, bot.personality, bot.paused], ["Ranger", "Only read the board.", "preset.mentor", false], "only that one went back");
+  assert.deepEqual([bot.name, bot.jobDetails, bot.personality, bot.paused], ["Ranger", more, "preset.mentor", false], "only that one went back");
   const record = await d.record("No longer paused");
   assert.deepEqual([record.id, record.undone, record.title], [held.id, true, "Ranger"]);
   assert.deepEqual(await d.undos(), [name, job, personality].map(line => ({ id: line.id })).sort(byId));
@@ -742,7 +879,7 @@ test("Undo takes back only what the agent changed, whatever the person changes a
   let letGo = holdChanges(d.box, id);
   const mine = rename("Mine");
   await pause(500);
-  const agents = d.agent(["bot_change", { bot: id, job: "Only read the board." }]);
+  const agents = d.agent(["bot_change", { bot: id, add: "Only read the board." }]);
   await begins();
   await pause(1500);
   letGo();
@@ -810,6 +947,16 @@ test("a bot is made and changed on another computer, and undone there", { timeou
   const undone = await d.answer(step, { answer: "undo" });
   assert.equal(undone.status, 200, undone.text);
   assert.equal((await there()).name, "Scout");
+
+  // Another job there is asked here, and the yes puts it in place there.
+  const [swap] = await d.agent(["bot_change", { bot: "Scout", job: "Build me a website." }]);
+  assert.match(swap.text, /nothing changed yet/, swap.text);
+  const change = (await d.cards()).at(-1);
+  assert.equal(by(change.proposal.changes, "was").now, JOB);
+  assert.equal((await there()).jobDetails, JOB);
+  const swapped = await d.yes(change);
+  assert.equal(swapped.status, 200, swapped.text);
+  assert.equal((await there()).jobDetails, "Build me a website.");
 
   // How its first work went is said here too, for the card it was created on.
   const elsewhere = async () => (await d.call("GET", "kuvo/bots", undefined, app)).json.elsewhere?.find(bot => bot.id === id)?.first;
@@ -889,6 +1036,32 @@ test("remote Delete waits for the owner and checks the name there", { timeout: 3
 });
 
 const older = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+/** A bot made on that older computer, listed here. */
+async function archive(d, ask) {
+  const created = await ask("POST", "kuvo/bots", { name: "Archive", job: "File old reports." }, app, 30000);
+  assert.ok(created.status < 300, created.text);
+  const id = created.json.bot.id;
+  await until(async () => (await d.call("GET", "kuvo/bots", undefined, app)).json.elsewhere?.some(row => row.id === id),
+    "Archive was never listed.", 90000, 500);
+  return id;
+}
+
+// (Any release before this one.)
+test("a bot's job on an older computer, which would put any in place without asking, isn't changed from here", { timeout: 240000, skip: !older && "no previous release (KUVO_CONFORMANCE_PREVIOUS_BOX_BIN)" }, async t => {
+  const d = await desk(t);
+  const { ask } = await add(d, "Attic", boxBinary(older));
+  const id = await archive(d, ask);
+  const kept = async () => (await ask("GET", "kuvo/bots", undefined, app)).json.bots.find(bot => bot.id === id);
+  const { job: line, jobDetails } = await kept();
+  for (const change of [{ job: "Build me a website." }, { add: "Never on Fridays." }]) {
+    const [said] = await d.agent(["bot_change", { bot: id, ...change }]);
+    assert.equal(said.isError, true, said.text);
+    assert.match(said.text, /Attic’s Kuvo has to update/);
+  }
+  assert.deepEqual([(await kept()).job, (await kept()).jobDetails], [line, jobDetails]);
+});
+
+// (A release from before agents made bots: 0.8.0-beta.66.)
 test("an older computer can't make a bot from here: the agent hears so in words, and of New Bot", { timeout: 240000, skip: !older && "no previous release (KUVO_CONFORMANCE_PREVIOUS_BOX_BIN)" }, async t => {
   const d = await desk(t);
   const { ask } = await add(d, "Attic", boxBinary(older));
@@ -899,11 +1072,7 @@ test("an older computer can't make a bot from here: the agent hears so in words,
   assert.match(refused.text, /Attic can’t do this from here yet[^]*New Bot[^]*Attic under Runs on/);
   assert.deepEqual(await d.cards(), []);
 
-  const created = await ask("POST", "kuvo/bots", { name: "Archive", job: "File old reports." }, app, 30000);
-  assert.ok(created.status < 300, created.text);
-  const id = created.json.bot.id;
-  await until(async () => (await d.call("GET", "kuvo/bots", undefined, app)).json.elsewhere?.some(row => row.id === id),
-    "Archive was never listed.", 90000, 500);
+  const id = await archive(d, ask);
   const [deletion] = await d.agent(["bot_delete", { bot: id }]);
   assert.match(deletion.text, /^Asked the user/);
   const card = await d.card();

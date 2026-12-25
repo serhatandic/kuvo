@@ -18,7 +18,7 @@ use http::StatusCode;
 use kuvo_protocol::routes::{get_kuvo_waiting_events as waiting, post_kuvo_agent_tools as tool};
 use kuvo_server::{
     Access, LineTiming, Refusal, Registry, Reply, Resident, RouteReply,
-    ssh::{Command, Grant, IdentityRefusal, NoPairings, Pairings, pipe},
+    ssh::{Command, Grant, IdentityRefusal, NoPairings, Pairings, Unanswered, ask, pipe},
 };
 use kuvo_wire::noise as desktop_noise;
 use serde_json::{Value, json};
@@ -399,6 +399,52 @@ async fn a_tool_call_queues_through_startup_and_keeps_its_operation_after_admiss
     assert_eq!(queued.read().await["status"], 409);
     queued.finish().await;
     server.stop().await;
+}
+
+/// A command's request says whether the box was asked: it's sent again after a cut, and only one
+/// the box may have taken is left unknown.
+#[tokio::test(start_paused = true)]
+async fn a_local_request_outlasts_a_restart_and_says_whether_it_was_asked() {
+    let home = tempfile::tempdir().unwrap();
+    let (observed, mut calls) = mpsc::unbounded_channel();
+    let routes = |answers: bool| {
+        let observed = observed.clone();
+        let mut registry = Registry::new();
+        registry.register::<tool::Spec, _, _>(Access::Internal, move |_| {
+            let observed = observed.clone();
+            async move {
+                observed.send(()).unwrap();
+                if answers {
+                    Err(Refusal::new(StatusCode::CONFLICT, "Fixture answered."))
+                } else {
+                    std::future::pending().await
+                }
+            }
+        });
+        registry
+    };
+    let request = json!({"path":"kuvo/agent-tools","method":"POST","body":{}});
+    let within = |seconds| {
+        let (home, request) = (home.path().to_owned(), request.clone());
+        let until = time::Instant::now() + Duration::from_secs(seconds);
+        tokio::spawn(async move { ask(&home, &request, until).await })
+    };
+    assert_eq!(within(3).await.unwrap(), Err(Unanswered::NotReached));
+
+    let asked = within(60);
+    let server = Server::start(home.path(), routes(false), Arc::new(NoPairings)).await;
+    calls.recv().await.unwrap();
+    server.stop().await;
+    let server = Server::start(home.path(), routes(true), Arc::new(NoPairings)).await;
+    calls.recv().await.unwrap();
+    assert_eq!(asked.await.unwrap().unwrap()["status"], 409);
+    server.stop().await;
+
+    let asked = within(60);
+    let server = Server::start(home.path(), routes(false), Arc::new(NoPairings)).await;
+    calls.recv().await.unwrap();
+    server.stop().await;
+    assert_eq!(asked.await.unwrap(), Err(Unanswered::Unheard));
 }
 
 #[tokio::test]
