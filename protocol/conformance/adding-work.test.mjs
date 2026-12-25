@@ -6,6 +6,7 @@ import path from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { until, write, readJSON, openLine, queueReady } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { savedState } from "./queue-store.mjs";
 
 const app = { "x-kuvo-from": "app" };
 const items = "kuvo/work-queue/items";
@@ -129,7 +130,7 @@ for (const existingMember of [false, true]) {
     assert.equal(installed.find(row => row.id === labApp).url, "https://unique.example.com/mcp");
     if (headers) assert.deepEqual(installed.find(row => row.id === labApp).headers, headers);
     assert.equal(readJSON(path.join(folder, "bot.json")).personality, mainPersonality);
-    await until(() => existsSync(path.join(c.home, "run/work-queue/moved.json")), "The move was not acknowledged.");
+    await until(() => savedState(path.join(c.home, "run/work-queue"), "moved"), "The move was not acknowledged.");
     await until(async () => (await main("GET", "kuvo/bots")).json?.elsewhere?.some(row => row.id === bot), "Studio did not list Lab's bot.", 30000);
     assert.equal(readFileSync(path.join(folder, "MEMORY.md"), "utf8"), "My own work");
     await until(async () => (await local("GET", "kuvo/sessions/list")).json?.sessions?.[session], "Lab lost its conversation");
@@ -158,7 +159,7 @@ for (const existingMember of [false, true]) {
     assert.equal(rejoined.code, 0, rejoined.log);
     local = c.connect(await c.start().ready());
     await numbered(main, later.id);
-    await until(() => existsSync(path.join(c.home, "run/work-queue/moved.json")), "The second move was not acknowledged.");
+    await until(() => savedState(path.join(c.home, "run/work-queue"), "moved"), "The second move was not acknowledged.");
     assert.equal((await get(main, first.id)).number, moved.number);
     assert.equal((await get(main, second.id)).number, movedSecond.number);
     assert.equal((await get(main, original.id)).number, original.number);

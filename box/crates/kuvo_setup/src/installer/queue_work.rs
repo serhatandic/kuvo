@@ -2,8 +2,9 @@
 //! another setup. A running resident keeps lock files and empty lists in these
 //! folders, so only kept numbers, items, labels and pending exchanges count.
 
-use std::{collections::HashSet, fs, io, time::SystemTime};
+use std::collections::HashSet;
 
+use kuvo_store::work_queue::{OWN, change, state};
 use serde_json::Value;
 
 use crate::{Error, storage::Files};
@@ -16,7 +17,8 @@ const FORWARD_AGAIN: u64 = 5_000;
 
 pub(super) fn has_queue_or_session_work(files: &Files, now: u64) -> Result<bool, Error> {
     Ok(numbers_in_use(files)?
-        || kept_items(files)?
+        || files.queue(|tables| tables.has_items(OWN))?.unwrap_or_default()
+        || waiting_here(files, |forward| pending_forward(Some(forward), now))?
         || labels_kept(files)?
         || files.read::<Value>(&format!("{QUEUE}/categories.json"))?.is_some_and(|value| !value.is_null())
         || unanswered_asks(files)?
@@ -27,8 +29,23 @@ pub(super) fn has_queue_or_session_work(files: &Files, now: u64) -> Result<bool,
         || background_work(files)?)
 }
 
+/// Whether the Work Queue has anything of this computer's own, or an edit or a request on its way.
+/// (What waits for the main it had doesn't count: that main may never be back.)
+pub(super) fn queue_kept(files: &Files) -> Result<bool, Error> {
+    Ok(numbers_in_use(files)?
+        || files.queue(|tables| tables.has_items(OWN))?.unwrap_or_default()
+        || waiting_here(files, |_| true)?)
+}
+
+/// An edit made in the app, or a request sent on to another computer that `waits` for its answer.
+fn waiting_here(files: &Files, waits: impl Fn(&Value) -> bool) -> Result<bool, Error> {
+    let kept = files.queue(|tables| Ok((tables.changes(change::EDIT)?, tables.changes(change::FORWARD)?, tables.changes(change::ANSWER)?)))?;
+    let (edits, forwards, answers) = kept.unwrap_or_default();
+    Ok(!edits.is_empty() || forwards.iter().any(|(id, forward)| !answers.iter().any(|(answered, _)| answered == id) && waits(forward)))
+}
+
 fn numbers_in_use(files: &Files) -> Result<bool, Error> {
-    let Some(numbers) = files.read::<Value>(&format!("{QUEUE}/numbers.json"))? else {
+    let Some(numbers) = files.queue_state::<Value>(state::NUMBERS)? else {
         return Ok(false);
     };
     let filled = |field: &str| match &numbers[field] {
@@ -44,108 +61,8 @@ fn numbers_in_use(files: &Files) -> Result<bool, Error> {
         || ["leases", "used", "given", "granted"].into_iter().any(filled))
 }
 
-/// Format 1 keeps an owner's rows in `<owner>.json` under `items`. Format 2 keeps
-/// only a header there (no `items`) and each row in `<owner>~<hex id>.json`. An
-/// item file counts only beside a format 2 header: under a format 1 one the old
-/// document is still authoritative (a conversion was interrupted), and one with
-/// no header at all belongs to no queue (it's set aside on the next edit).
-///
-/// The running box may write the folder meanwhile (converting it to format 2, or
-/// handing an item from one owner to another), and this check doesn't hold its
-/// lock: "no work" is answered only if no file changed during the scan.
-fn kept_items(files: &Files) -> Result<bool, Error> {
-    // (A change journaled but not yet written to the item files is kept work too.)
-    if files.read::<Value>(&format!("{QUEUE}/copy-transition.json"))?.is_some() {
-        return Ok(true);
-    }
-    let folder = format!("{QUEUE}/queues");
-    let before = queue_stamp(files, &folder)?;
-    if kept_in(files, &folder)? {
-        return Ok(true);
-    }
-    if queue_stamp(files, &folder)? != before {
-        return Err(Error::Invalid("Work Queue store"));
-    }
-    Ok(false)
-}
-
-/// Each file's name and identity: a replaced or rewritten file has a new one.
-fn queue_stamp(files: &Files, folder: &str) -> Result<Vec<(String, u64, u64, Option<SystemTime>)>, Error> {
-    let mut stamp = Vec::new();
-    for name in files.names(folder)? {
-        let path = files.path(&format!("{folder}/{name}"));
-        match fs::symlink_metadata(&path) {
-            Ok(meta) => stamp.push((name, meta.len(), file_id(&meta), meta.modified().ok())),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => stamp.push((name, 0, 0, None)),
-            Err(source) => return Err(Error::File { action: "reading", path, source }),
-        }
-    }
-    stamp.sort();
-    Ok(stamp)
-}
-
-#[cfg(unix)]
-fn file_id(meta: &fs::Metadata) -> u64 {
-    std::os::unix::fs::MetadataExt::ino(meta)
-}
-
-#[cfg(not(unix))]
-fn file_id(_: &fs::Metadata) -> u64 {
-    0
-}
-
-fn kept_in(files: &Files, folder: &str) -> Result<bool, Error> {
-    let mut headers = HashSet::new();
-    let mut item_files = Vec::new();
-    for name in files.names(folder)? {
-        let Some(stem) = name.strip_suffix(".json") else {
-            continue;
-        };
-        if let Some((owner, _)) = stem.split_once('~') {
-            item_files.push((owner.to_owned(), name.clone()));
-            continue;
-        }
-        let Some(queue) = files.read::<Value>(&format!("{folder}/{name}"))? else {
-            continue;
-        };
-        if legacy_version(&queue) {
-            if holds_items(&queue)? {
-                return Ok(true);
-            }
-        } else if queue["formatVersion"] == 2 && queue.get("items").is_none() {
-            headers.insert(stem.to_owned());
-        } else {
-            return Err(Error::Invalid("Work Queue store"));
-        }
-    }
-    for (owner, name) in item_files {
-        if !headers.contains(&owner) {
-            continue;
-        }
-        if let Some(item) = files.read::<Value>(&format!("{folder}/{name}"))?
-            && holds_items(&item)?
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-fn holds_items(queue: &Value) -> Result<bool, Error> {
-    let items = queue["items"]
-        .as_array()
-        .ok_or(Error::Invalid("Work Queue store"))?;
-    if items.iter().any(|item| item["id"].is_string()) {
-        return Ok(true);
-    }
-    if !items.is_empty() {
-        return Err(Error::Invalid("Work Queue item"));
-    }
-    Ok(false)
-}
-
 fn labels_kept(files: &Files) -> Result<bool, Error> {
-    let Some(labels) = files.read::<Value>(&format!("{QUEUE}/labels.json"))? else {
+    let Some(labels) = files.queue_state::<Value>(state::LABELS)? else {
         return Ok(false);
     };
     Ok(["labels", "removed"]
@@ -167,7 +84,6 @@ fn unanswered_asks(files: &Files) -> Result<bool, Error> {
     }))
 }
 
-// COMPAT(2027-03-11): Read queues from before the per-item format while bringing in work. Goes when supported upgrades, restores and rollbacks no longer need the old records.
 fn legacy_version(record: &Value) -> bool {
     matches!(record.get("formatVersion"), None | Some(Value::Null))
         || record["formatVersion"] == 0
@@ -258,105 +174,47 @@ fn background_work(files: &Files) -> Result<bool, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kuvo_store::work_queue::{COPY, Database, Tables};
     use serde_json::json;
 
-    const QUEUES: &str = "run/work-queue/queues";
-
-    fn home() -> (tempfile::TempDir, Files) {
+    fn kept(put: impl FnOnce(&Tables<'_>) -> Result<(), kuvo_store::work_queue::Error>) -> (bool, bool) {
         let dir = tempfile::tempdir().unwrap();
         let files = Files::new(dir.path().to_path_buf());
-        std::fs::create_dir_all(files.path(QUEUES)).unwrap();
-        (dir, files)
-    }
-
-    fn put(files: &Files, name: &str, value: Value) {
-        std::fs::write(files.path(&format!("{QUEUES}/{name}")), value.to_string()).unwrap();
-    }
-
-    /// Saved as the box saves it: a header without rows, then one file per row.
-    fn header(files: &Files, owner: &str) {
-        put(files, &format!("{owner}.json"), json!({"formatVersion": 2, "owner": owner}));
-    }
-
-    fn item_file(files: &Files, owner: &str, id: &str) {
-        put(
-            files,
-            &format!("{owner}~{}.json", hex::encode(id)),
-            json!({"formatVersion": 1, "owner": owner,
-                   "items": [{"id": id, "owner": owner, "title": "Kept", "status": "todo"}]}),
-        );
-    }
-
-    #[test]
-    fn a_per_item_queue_with_only_empty_owners_keeps_no_work() {
-        let (_dir, files) = home();
-        header(&files, "usr_you");
-        header(&files, "ses_emptied");
         assert!(!has_queue_or_session_work(&files, 0).unwrap());
+        Database::of(dir.path()).write(put).unwrap();
+        (has_queue_or_session_work(&files, 1_000_000).unwrap(), queue_kept(&files).unwrap())
     }
 
     #[test]
-    fn a_per_item_queue_with_an_item_keeps_work() {
-        let (_dir, files) = home();
-        header(&files, "ses_emptied");
-        header(&files, "usr_you");
-        item_file(&files, "usr_you", "wqi_aaaaaaaaaaaaaaaaaaaa");
-        assert!(has_queue_or_session_work(&files, 0).unwrap());
+    fn only_what_this_computer_keeps_of_its_own_is_kept_work() {
+        let item = json!({"id": "wqi_aaaaaaaaaaaaaaaaaaaa", "title": "Kept", "status": "todo"});
+        let item = item.as_object().unwrap();
+        assert_eq!(kept(|_| Ok(())), (false, false), "an empty queue");
+        assert_eq!(kept(|tables| tables.put_item(OWN, "usr_you", item)), (true, true));
+        assert_eq!(kept(|tables| tables.put_item(COPY, "usr_you", item)), (false, false), "the main has these");
+        assert_eq!(kept(|tables| tables.put_state(state::NUMBERS, &json!({"next": 1, "leases": []}))), (false, false));
+        assert_eq!(kept(|tables| tables.put_state(state::NUMBERS, &json!({"next": 2}))), (true, true));
+        assert_eq!(kept(|tables| tables.put_state(state::LABELS, &json!({"labels": [{"id": "lbl_a"}]}))), (true, false));
+        assert_eq!(kept(|tables| tables.put_change(change::EDIT, "op", &json!({}))), (true, true));
     }
 
     #[test]
-    fn an_ownerless_leftover_item_file_is_not_kept_work() {
-        let (_dir, files) = home();
-        header(&files, "usr_you");
-        // (Its owner's header is gone: the item lives on in the queue it was handed to.)
-        item_file(&files, "ses_gone", "wqi_bbbbbbbbbbbbbbbbbbbb");
-        assert!(!has_queue_or_session_work(&files, 0).unwrap());
+    fn a_request_sent_on_is_kept_work_until_its_answered_or_too_late() {
+        let sent = |at: u64| json!({"act": {"at": at, "area": "queue"}});
+        assert_eq!(kept(|tables| tables.put_change(change::FORWARD, "wqa_1", &sent(999_000))), (true, true));
+        assert_eq!(kept(|tables| tables.put_change(change::FORWARD, "wqa_1", &sent(1))), (false, true));
+        assert_eq!(kept(|tables| {
+            tables.put_change(change::FORWARD, "wqa_1", &sent(999_000))?;
+            tables.put_change(change::ANSWER, "wqa_1", &json!({}))
+        }), (false, false));
     }
 
     #[test]
-    fn whole_file_queues_are_still_read() {
-        let (_dir, files) = home();
-        put(&files, "usr_you.json", json!({"formatVersion": 1, "owner": "usr_you", "items": []}));
-        put(&files, "ses_old.json", json!({"owner": "ses_old", "items": []}));
-        assert!(!has_queue_or_session_work(&files, 0).unwrap());
-
-        put(
-            &files,
-            "ses_old.json",
-            json!({"owner": "ses_old", "items": [{"id": "wqi_cccccccccccccccccccc", "title": "Kept"}]}),
-        );
-        assert!(has_queue_or_session_work(&files, 0).unwrap());
-    }
-
-    #[test]
-    fn rows_staged_under_a_whole_file_owner_are_not_read_twice_or_instead() {
-        let (_dir, files) = home();
-        // (An interrupted conversion: the old document is still the queue.)
-        put(&files, "usr_you.json", json!({"formatVersion": 1, "owner": "usr_you", "items": []}));
-        item_file(&files, "usr_you", "wqi_dddddddddddddddddddd");
-        assert!(!has_queue_or_session_work(&files, 0).unwrap());
-    }
-
-    #[test]
-    fn a_change_journaled_but_not_yet_written_is_kept_work() {
-        let (_dir, files) = home();
-        header(&files, "usr_you");
-        std::fs::write(
-            files.path("run/work-queue/copy-transition.json"),
-            json!({"OwnItems": {"patches": {"usr_you": {"put": [{"id": "wqi_eeeeeeeeeeeeeeeeeeee", "title": "Kept"}], "remove": []}}}}).to_string(),
-        )
-        .unwrap();
-        assert!(has_queue_or_session_work(&files, 0).unwrap());
-    }
-
-    #[test]
-    fn an_unreadable_owner_still_refuses_to_answer() {
-        let (_dir, files) = home();
-        put(&files, "usr_you.json", json!({"formatVersion": 2, "owner": "usr_you", "items": []}));
-        assert!(has_queue_or_session_work(&files, 0).is_err());
-        put(&files, "usr_you.json", json!({"formatVersion": 3, "owner": "usr_you"}));
-        assert!(has_queue_or_session_work(&files, 0).is_err());
-        put(&files, "usr_you.json", json!({"formatVersion": 1, "owner": "usr_you"}));
+    fn a_queue_that_cant_be_read_refuses_to_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files::new(dir.path().to_path_buf());
+        std::fs::create_dir_all(files.path(QUEUE)).unwrap();
+        std::fs::write(files.path(kuvo_store::work_queue::FILE), "not a database ".repeat(20)).unwrap();
         assert!(has_queue_or_session_work(&files, 0).is_err());
     }
 }

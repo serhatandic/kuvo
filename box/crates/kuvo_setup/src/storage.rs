@@ -3,6 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use kuvo_store::work_queue;
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::Error;
@@ -18,30 +19,21 @@ fn file_error(path: &Path, action: &'static str, source: io::Error) -> Error {
 #[derive(Clone)]
 pub(crate) struct Files {
     home: PathBuf,
-    queue_numbers: Option<QueueNumbers>,
 }
-
-/// The highest number in a home's Work Queue, from what keeps its items in memory.
-pub type QueueNumbers = fn(&Path) -> io::Result<u64>;
 
 impl Files {
     pub fn new(home: PathBuf) -> Self {
-        Self { home, queue_numbers: None }
+        Self { home }
     }
 
-    pub fn with_queue_numbers(self, queue_numbers: QueueNumbers) -> Self {
-        Self { queue_numbers: Some(queue_numbers), ..self }
+    /// Reads the Work Queue as it was last saved. None: there's none here.
+    pub fn queue<T>(&self, read: impl FnOnce(&work_queue::Tables<'_>) -> Result<T, work_queue::Error>) -> Result<Option<T>, Error> {
+        work_queue::read(&self.home, read).map_err(|error| file_error(&self.path(work_queue::FILE), "read", io::Error::other(error)))
     }
 
-    /// The highest number a Work Queue item here has.
-    pub fn queue_high(&self) -> Result<u64, Error> {
-        let queues = "run/work-queue/queues";
-        match self.queue_numbers {
-            Some(read) => read(&self.home).map_err(|error| file_error(&self.path(queues), "read", error)),
-            // (Never taken for an empty queue: a number would be given out twice.)
-            None if !self.names(queues)?.is_empty() => Err(Error::Invalid("Work Queue numbers without their reader")),
-            None => Ok(0),
-        }
+    pub fn queue_state<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, Error> {
+        let Some(kept) = self.queue(|tables| tables.state(name))?.flatten() else { return Ok(None) };
+        serde_json::from_value(kept).map(Some).map_err(|error| file_error(&self.path(work_queue::FILE), "read", error.into()))
     }
 
     pub fn path(&self, relative: &str) -> PathBuf {

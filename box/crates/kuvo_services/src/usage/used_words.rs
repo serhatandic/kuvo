@@ -158,8 +158,16 @@ impl Asked<'_> {
 pub fn describe(summary: &Value, asked: &Asked, accounts: &[(String, Option<Value>)], reaches: &dyn Fn(&Value) -> bool) -> String {
     let about = asked.about.map(|about| format!(" by {about}")).unwrap_or_default();
     let period = asked.period();
-    let pending: Vec<&str> = summary["pendingComputers"].as_array().into_iter().flatten().filter_map(|each| each["name"].as_str()).collect();
+    let told: Vec<&Value> = summary["behindComputers"].as_array().into_iter().flatten().map(|each| &each["id"]).collect();
+    let pending: Vec<&str> = summary["pendingComputers"].as_array().into_iter().flatten().filter(|each| !told.contains(&&each["id"])).filter_map(|each| each["name"].as_str()).collect();
     let mut behind: Vec<String> = pending.iter().map(|name| format!("What ran on {name} isn't counted yet: it hasn't sent it.")).collect();
+    for each in summary["updatingComputers"].as_array().into_iter().flatten() {
+        let Some(name) = each["name"].as_str().filter(|name| !pending.contains(name)) else { continue };
+        behind.push(match each["at"].as_u64().and_then(|at| asked.moment(at)) {
+            Some(at) => format!("{name}'s latest is still on its way: what ran there after {at} isn't in it."),
+            None => format!("{name}'s latest is still on its way: what ran there lately may not be in it."),
+        });
+    }
     // (Another computer has none of a session that ran here.)
     let ran: Vec<&Value> = summary["lists"].as_array().into_iter().flatten().filter(|list| list["key"] == "computers").flat_map(|list| list["rows"].as_array().into_iter().flatten()).map(|row| &row["id"]).collect();
     for each in summary["behindComputers"].as_array().into_iter().flatten().filter(|each| !asked.session || ran.is_empty() || ran.contains(&&each["id"])) {
@@ -167,6 +175,13 @@ pub fn describe(summary: &Value, asked: &Asked, accounts: &[(String, Option<Valu
         let away = each["away"] == true;
         if each["older"] == true {
             behind.push(format!("{name} has an older version of Kuvo that doesn't send its usage: what ran there isn't in it."));
+            continue;
+        }
+        if each["cutOff"] == true {
+            behind.push(match each["at"].as_u64().and_then(|at| asked.moment(at)) {
+                Some(at) => format!("This computer can't reach {name} now: what ran there after {at} isn't in it."),
+                None => format!("This computer can't reach {name} now: what ran there lately may not be in it."),
+            });
             continue;
         }
         behind.push(match each["at"].as_u64().and_then(|at| asked.moment(at)) {

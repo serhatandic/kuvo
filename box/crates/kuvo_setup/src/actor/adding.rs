@@ -9,7 +9,7 @@ use crate::{
     Error, document,
     edits::Submitter,
     installer::{
-        self, Applicant, CLAIM_LIFETIME, Cancellation, Claim, Device, INVITE_LIFETIME, Invitation,
+        self, Applicant, Approval, CLAIM_LIFETIME, Cancellation, Claim, Device, INVITE_LIFETIME, Invitation,
         hash, relay_url,
     },
     model::{Membership, Peer, Role, SharedKind, Status, safe_token},
@@ -321,15 +321,11 @@ impl Owner {
         )))
     }
 
-    pub(super) async fn issue_installer_code(
-        &mut self,
-        credentials: Option<crate::seed::source::Prepared>,
-        submitter: Submitter,
-    ) -> Result<Response, Error> {
+    /// For the computer being added over SSH, whose connection alone gets the token.
+    pub(super) async fn issue_ssh_code(&mut self, submitter: Submitter) -> Result<Response, Error> {
         let token = encode(&random::<24>()?);
-        let consent = credentials.map_or(Consent::None, Consent::Selected);
         let offer = self
-            .issue_installer_offer(hash(&token), consent, submitter)
+            .issue_installer_offer(hash(&token), Consent::None, Some(Approval::Ssh), submitter)
             .await?;
         installer::complete_offer(offer, token)
     }
@@ -338,6 +334,7 @@ impl Owner {
         &mut self,
         id: String,
         credentials: Consent,
+        approval: Option<Approval>,
         submitter: Submitter,
     ) -> Result<Response, Error> {
         if !safe_token(&id, 43, 43) {
@@ -403,7 +400,21 @@ impl Owner {
                 "primary": own.public, "address": encode(&address_of(&own.secret)),
             }),
         };
-        if prior.is_some() {
+        if let Some(prior) = prior {
+            match (&prior.approved, approval) {
+                (Some(known), Some(asked)) if *known != asked => {
+                    return Ok(refused(
+                        409,
+                        "This code was approved for another computer. Get a new one in Add a Computer.",
+                    ));
+                }
+                (None, Some(asked)) => {
+                    let mut next = self.link.clone();
+                    next.installer_invites.get_mut(&id).ok_or(Error::Conflict)?.approved = Some(asked);
+                    self.commit(next).await?;
+                }
+                _ => {}
+            }
             return Ok(answer);
         }
         if matches!(credentials, Consent::Kept(_)) {
@@ -434,6 +445,7 @@ impl Owner {
                 expires: expiry,
                 actor,
                 claim: None,
+                approved: approval,
                 extra: fields,
             },
         );
@@ -533,6 +545,11 @@ impl Owner {
         {
             Some(
                 json!({"message": "This installer code is no longer available. Get a new code from your setup."}),
+            )
+        } else if !(claimed && enrolled) && !invite.admits(&peer.key) {
+            // (Said before the other computer notes anything about this code, so a new one works there.)
+            Some(
+                json!({"message": "Nobody approved this computer. Update Kuvo on the computer that showed the code, then get a new code in Add a Computer."}),
             )
         } else if invite.extra.contains_key("credentialSeed")
             && !given.credential_receipt
@@ -1263,3 +1280,7 @@ fn roster_keys<'a>(boxes: &'a [Peer], own: &'a str) -> impl Iterator<Item = Stri
         .map(|peer| peer.key.clone())
         .filter(move |key| key != own)
 }
+
+#[cfg(test)]
+#[path = "unapproved_join_tests.rs"]
+mod unapproved_join_tests;

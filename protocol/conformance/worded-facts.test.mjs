@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { write, openLine, queueReady } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { saveItems } from "./queue-store.mjs";
 
 test("file metadata, Library and Work Queue use the same words for size and age", { timeout: 30000 }, async t => {
   const { computer } = await bench(t);
@@ -22,13 +23,11 @@ test("file metadata, Library and Work Queue use the same words for size and age"
   write(path.join(box.home, "library", "backfill.json"), JSON.stringify({ done: 1 }));
   const item = "wqi_" + "A".repeat(20);
   const stamp = { at, by: { user: true } };
-  write(path.join(box.home, "run", "work-queue", "queues", "usr_you.json"), JSON.stringify({
-    formatVersion: 1, owner: "usr_you", items: [{
+  saveItems(path.join(box.home, "run", "work-queue"), "usr_you", [{
       id: item, owner: "usr_you", title: "Notes", status: "todo", priority: "normal", order: 1,
       number: 1, created: stamp, updated: stamp, notes: [{ at, by: stamp.by, text: "A note" }, { at: lately, by: stamp.by, text: "A later note" }],
       files: [{ name: "notes.txt", type: "text/plain", size: 1500 }],
-    }]
-  }));
+  }]);
   const resident = await box.start().ready();
   const ask = box.connect(resident);
   const uri = encodeURIComponent(pathToFileURL(file).href);

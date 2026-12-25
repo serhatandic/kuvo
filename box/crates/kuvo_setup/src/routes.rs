@@ -248,10 +248,14 @@ impl SetupHandle {
                     let input = read(&call.request.body)?;
                     let by = submitter(&call.request.caller)?;
                     let answer = active
-                        .answer(&input, setup.config_receipt_scope(), by)
+                        .answer(&input, &setup, by)
                         .await
                         .map_err(code_refused)?;
-                    typed::<post_kuvo_computers_add_pairing::Spec, 200>(answer)
+                    if answer.status == 200 {
+                        typed::<post_kuvo_computers_add_pairing::Spec, 200>(answer.value)
+                    } else {
+                        Err(response_refusal(answer))
+                    }
                 }
             },
         );
@@ -272,7 +276,7 @@ impl SetupHandle {
                         )
                     })?;
                     let answer = setup
-                        .installer_on_main(selection, by.clone())
+                        .installer_on_main(selection.clone(), None, by.clone())
                         .await
                         .map_err(refusal)?;
                     if answer.status == 201 {
@@ -280,7 +284,7 @@ impl SetupHandle {
                         if input["short"] != true && answer.value["code"].as_str().is_some_and(crate::installer::fixture_invitation) {
                             return typed::<post_kuvo_computers_add_code::Spec, 201>(answer.value);
                         }
-                        let value = offers.start(&answer.value, setup.config_receipt_scope(), by)
+                        let value = offers.start(&answer.value, selection, setup.config_receipt_scope(), by)
                             .await
                             .map_err(code_refused)?;
                         typed::<post_kuvo_computers_add_code::Spec, 201>(value)

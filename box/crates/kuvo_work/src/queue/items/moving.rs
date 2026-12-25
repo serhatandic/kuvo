@@ -2,14 +2,12 @@
 //! Queue lived on the main sends them, with their attachments, to the main once it can reach it.
 //! Numbers are already unique within a setup, so nothing is renumbered; an item both have keeps
 //! its newer change. The main answers once its copy holds them (`copyMoved`), and the computer then
-//! sets its own queue files aside where they are (`moved.json`): this version reads them no more,
-//! and going back a version finds them as they were. One that's off sends when it's back.
+//! lets go of its own items (`state` "moved"). One that's off sends when it's back.
 //!
 //! COMPAT(2027-03-11): Mail: the items in pages (`copyMove`, each with the attachments of its rows), each attachment in
-//! chunks (`copyMoveFile`), the main's answer (`copyMoved`). A move is named by what's sent (the
-//! queue files' names and contents): sent again after a change, it's another move, never mixed with
-//! the first; and an older version that changed the files after a rollback has them sent again. The
-//! main keeps the names of the moves it took (`taken.json`): one sent again is answered again, never
+//! chunks (`copyMoveFile`), the main's answer (`copyMoved`). A move is named by what's sent:
+//! sent again after a change, it's another move, never mixed with the first. The main keeps the
+//! names of the moves it took (`state` "taken"): one sent again is answered again, never
 //! merged twice.
 //! Goes when supported upgrades, restores and rollbacks no longer need the old records.
 
@@ -17,7 +15,7 @@ use super::*;
 use crate::queue::{
     attachments,
     copies::files::{self as copy_files, Row},
-    memory,
+    saved::Place,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use kuvo_peers::directory::ComputerKey;
@@ -53,11 +51,13 @@ pub(super) struct Moving {
     sent: Mutex<Option<(String, Instant)>>,
     sending: AtomicBool,
     answered: Mutex<Option<Answered>>,
-    /// Which version of the queue files was read (`memory::version`), and the name of their contents.
-    contents: Mutex<Option<(u64, String)>>,
+    /// The name of this computer's own items, as they were when they were last named.
+    contents: Contents,
     /// On the main: each move arriving, by sender and move.
     arriving: Mutex<HashMap<(ComputerKey, String), Arrival>>,
 }
+
+type Contents = Mutex<Option<(std::sync::Weak<Vec<Arc<Item>>>, String)>>;
 
 struct Answered {
     setup: String,
@@ -86,49 +86,29 @@ impl Arrival {
     }
 }
 
-/// What a moved computer keeps of its move: its own queue files are set aside from then on.
+/// What a moved computer keeps of its move: its own items are the main's from then on.
 #[derive(Serialize, Deserialize)]
-pub(in crate::queue) struct Moved {
-    pub setup: String,
-    pub main: String,
-    pub at: i64,
-    pub items: usize,
-    /// COMPAT(2027-03-11): The name of the queue files' contents when sent: changed since (by an older version), they
-    /// go again.
-    /// Goes when all supported peers, clients and rollback releases use the replacement.
-    #[serde(default)]
-    pub stamp: String,
+struct Moved {
+    setup: String,
+    main: String,
+    at: i64,
+    items: usize,
 }
 
 use serde::{Deserialize, Serialize};
 
-const MOVED: ObjectFormat = ObjectFormat::additive("Work Queue moved to the main");
-
-pub(in crate::queue) fn moved_path(store: &Store) -> PathBuf {
-    store.root.join("moved.json")
-}
-
-pub(in crate::queue) fn read_moved(store: &Store) -> Option<Moved> {
-    let fields = store::read(&moved_path(store), MOVED).ok()??;
-    serde_json::from_value(Value::Object(fields)).ok()
-}
-
-fn write_moved(store: &Store, moved: &Moved) -> Result<(), Error> {
-    let fields: Fields = serde_json::from_value(json!(moved)).map_err(io::Error::other)?;
-    store::write(&moved_path(store), MOVED, fields)?;
-    Ok(())
-}
-
-/// Sets this computer's own items aside as moved, unless they've changed since the move was named:
-/// the main doesn't have those, so they stay, and go as another move. (Under the queue's lock, from
-/// each file as it is now.)
-fn set_aside(store: &Store, known: &Mutex<Option<(u64, String)>>, moved: &Moved) -> Result<bool, Error> {
-    memory::look_over(&store.root.join("queues"))?;
-    if queue_contents(store, known)? != moved.stamp {
-        return Ok(false);
-    }
-    write_moved(store, moved)?;
-    Ok(true)
+/// Takes this computer's own items out as moved, unless they've changed since the move was named:
+/// the main doesn't have those, so they stay, and go as another move. (Under the queue's lock.)
+fn set_aside(store: &Store, known: &Contents, moved: &Moved, stamp: &str) -> Result<bool, Error> {
+    store.change(|| {
+        let (named, rows) = own_to_move(store, known)?;
+        if named != stamp {
+            return Ok(false);
+        }
+        store.save_items(Place::Own, Vec::new(), rows.iter().filter_map(|row| row.id().map(str::to_owned)).collect())?;
+        store.put_state(state::MOVED, moved)?;
+        Ok(true)
+    })
 }
 
 /// The folder a move's attachments arrive in on the main, before they're placed.
@@ -137,50 +117,18 @@ fn arriving_folder(store: &Store, sender: &ComputerKey, id: &str) -> PathBuf {
     store.root.join("arriving").join(format!("{}-{}", &sender[..sender.len().min(16)], id))
 }
 
-/// The queue files' names and contents, named: what a move is named by. Read again only once the
-/// queue changed. (Which may be with no change to what's in them, on a copy or a restore.)
-fn queue_contents(store: &Store, known: &Mutex<Option<(u64, String)>>) -> Result<String, Error> {
-    let folder = store.root.join("queues");
-    let version = memory::version(&folder)?;
-    if let Some((was, named)) = known.lock().expect("move").as_ref()
-        && *was == version
-    {
-        return Ok(named.clone());
+/// This computer's own items to send, and the name of exactly these: what a move is named by. (Named
+/// again only once one changed.)
+fn own_to_move(store: &Store, known: &Contents) -> Result<(String, Vec<Row>), Error> {
+    let items = store.view()?.items(&Place::Own);
+    let rows = copy_files::item_rows(&items);
+    let mut known = known.lock().expect("move");
+    if let Some((_, named)) = known.as_ref().filter(|(was, _)| std::ptr::eq(was.as_ptr(), Arc::as_ptr(&items))) {
+        return Ok((named.clone(), rows));
     }
-    let named = contents_name(&folder)?;
-    *known.lock().expect("move") = Some((version, named.clone()));
-    Ok(named)
-}
-
-fn contents_name(folder: &Path) -> Result<String, Error> {
-    let mut contents = Vec::new();
-    for path in store::queue_files_checked(folder)? {
-        let name = path.file_name().and_then(|name| name.to_str())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Work Queue file name is unreadable"))?;
-        contents.push(json!([name, String::from_utf8_lossy(&fs::read(&path)?)]));
-    }
-    Ok(key(json!(contents)))
-}
-
-/// This computer's own items to send, and the name of exactly these: none of the files changed
-/// from before either was read to after (`Error::Busy`: ask again).
-fn own_to_move(store: &Store) -> Result<(String, Vec<Row>), Error> {
-    let folder = store.root.join("queues");
-    let version = memory::look_over(&folder)?;
-    let named = contents_name(&folder)?;
-    let rows = copy_files::own_rows(store)?;
-    if memory::look_over(&folder)? != version {
-        return Err(Error::Busy);
-    }
+    let named = key(json!(rows));
+    *known = Some((Arc::downgrade(&items), named.clone()));
     Ok((named, rows))
-}
-
-/// A rollback may have changed the queue files that were set aside. Do not archive those
-/// later changes when the computer becomes standalone or takes over.
-pub(in crate::queue) fn moved_contents_unchanged_checked(store: &Store) -> Result<Option<bool>, Error> {
-    let Some(record) = MOVED.read(&moved_path(store))? else { return Ok(None) };
-    let moved: Moved = serde_json::from_value(Value::Object(record.fields)).map_err(io::Error::other)?;
-    Ok(Some(moved.stamp == contents_name(&store.root.join("queues"))?))
 }
 
 fn move_id(setup: &str, here: &str, stamp: &str) -> String {
@@ -201,7 +149,7 @@ impl Writer {
         let Role::Member { .. } = self.copies.role() else {
             return false;
         };
-        !self.moved() && copy_files::own_rows(&self.store).is_ok_and(|rows| !rows.is_empty())
+        self.store.view().is_ok_and(|view| !view.items(&Place::Own).is_empty())
     }
 
     /// While a standalone queue is arriving, its numbers/labels are not in the main's space.
@@ -211,10 +159,10 @@ impl Writer {
             && self.unmoved()
     }
 
-    /// Whether this computer's own items are on the main of `setup`: moved, and not changed since.
+    /// Whether this computer's own items went to the main, and it has had none since.
     pub(super) fn moved(&self) -> bool {
-        read_moved(&self.store).is_some_and(|moved| {
-            queue_contents(&self.store, &self.moving.contents).is_ok_and(|contents| contents == moved.stamp)
+        self.store.view().is_ok_and(|view| {
+            view.items(&Place::Own).is_empty() && view.states(state::MOVED).next().is_some()
         })
     }
 
@@ -224,8 +172,7 @@ impl Writer {
         let role = self.copies.role();
         let Role::Member { setup, main } = role else {
             if let Role::Main { setup, .. } = &role {
-                // Upkeep has recovered any interrupted local write and run
-                // takeover. A completed move can now take its own writer turn.
+                // Upkeep has run the takeover. A completed move can now take its own turn.
                 let ready: Vec<_> = self.moving.arriving.lock().expect("move").iter()
                     .filter(|(_, arrival)| arrival.setup == *setup && arrival.done())
                     .map(|(key, _)| key.clone())
@@ -244,14 +191,12 @@ impl Writer {
             return Ok(None);
         }
         let writer = self.clone();
-        let (moved, stamp, own) = tokio::task::spawn_blocking(move || {
-            let stamp = queue_contents(&writer.store, &writer.moving.contents)?;
-            let moved = read_moved(&writer.store).is_some_and(|moved| moved.stamp == stamp);
-            Ok::<_, Error>((moved, stamp, if moved { 0 } else { copy_files::own_rows(&writer.store)?.len() }))
+        let (stamp, own) = tokio::task::spawn_blocking(move || {
+            own_to_move(&writer.store, &writer.moving.contents).map(|(stamp, rows)| (stamp, rows.len()))
         })
         .await
         .map_err(io::Error::other)??;
-        if moved || own == 0 {
+        if own == 0 {
             return Ok(None);
         }
         let id = move_id(&setup, &here, &stamp);
@@ -272,9 +217,9 @@ impl Writer {
                     return Err(error);
                 }
             };
-            let moved = Moved { setup: setup.clone(), main: sender.clone(), at: kuvo_store::now_ms(), items: own, stamp };
+            let moved = Moved { setup: setup.clone(), main: sender.clone(), at: kuvo_store::now_ms(), items: own };
             let writer = self.clone();
-            let aside = tokio::task::spawn_blocking(move || set_aside(&writer.store, &writer.moving.contents, &moved))
+            let aside = tokio::task::spawn_blocking(move || set_aside(&writer.store, &writer.moving.contents, &moved, &stamp))
                 .await.map_err(io::Error::other)??;
             *self.moving.sent.lock().expect("move") = None;
             if !aside {
@@ -337,7 +282,7 @@ impl Writer {
         let (writer, setup_id, here, sending) = (self.clone(), setup.to_owned(), here.to_owned(), id.to_owned());
         let pages = tokio::task::spawn_blocking(move || {
             // (The main's answer sets aside what this name names, so only that is sent under it.)
-            let (named, rows) = own_to_move(&writer.store)?;
+            let (named, rows) = own_to_move(&writer.store, &writer.moving.contents)?;
             if move_id(&setup_id, &here, &named) != sending {
                 return Err(Error::Busy);
             }
@@ -434,8 +379,6 @@ impl Writer {
         if file.is_none() && page.is_none() {
             return Ok(queue.get("copyMoveFile").is_some() || queue.get("copyMove").is_some() || queue.get("copyMoved").is_some());
         }
-        // A local writer's journal temporarily blocks commits. It must
-        // not discard a page or attachment sent during that write.
         let Some(setup) = setup else { return Ok(true) };
         if !matches!(self.copies.role(), Role::Main { setup: current, .. } if current == setup)
             || self.peers.view().roster.member(&from).is_none()
@@ -528,8 +471,7 @@ impl Writer {
             let store = self.store.clone();
             let kept = tokio::task::spawn_blocking(move || store.shared_items()).await.map_err(io::Error::other)??;
             let mut existing: HashMap<_, _> = kept.iter().filter_map(|item| Some((item.id.clone(), item.number? as u64))).collect();
-            // Existing IDs keep their number on a retry (including after a restart between
-            // writing the queue and recording taken.json).
+            // Existing IDs keep their number.
             rows.sort_by_key(|row| (row.item["number"].as_u64().unwrap_or(u64::MAX),
                 row.item["created"]["at"].as_i64().unwrap_or_default(), row.id().unwrap_or_default().to_owned()));
             let numbered = |row: &Row| Item::read(&row.owner, &row.item).is_some_and(|item| item.source().is_none());
@@ -602,10 +544,12 @@ impl Writer {
             let placed = place_files(&writer.store, &folder, &files);
             let _ = fs::remove_dir_all(&folder);
             placed?;
-            copy_files::merge_own(&writer.store, rows)?;
-            take(&writer.store, &kuvo_wire::keys::encode(&from), &taken_id)?;
-            // (Its items are here now: what it last told of them goes.)
-            told::forget(&writer.store, &from)
+            writer.store.change(|| {
+                copy_files::merge_own(&writer.store, rows)?;
+                take(&writer.store, &kuvo_wire::keys::encode(&from), &taken_id)?;
+                // (Its items are here now: what it last told of them goes.)
+                told::forget(&writer.store, &from)
+            })
         })
         .await
         .map_err(io::Error::other)?;
@@ -703,10 +647,7 @@ impl Writer {
             }
             let mut rows = copy_files::own_rows(&store)?;
             rows.retain_mut(drop_handing);
-            if !rows.is_empty() {
-                copy_files::replace_own(&store, rows)?;
-            }
-            Ok(())
+            store.save_items(Place::Own, rows, Vec::new())
         })
         .await
         .map_err(io::Error::other)?
@@ -748,36 +689,26 @@ fn place_files(store: &Store, folder: &Path, sent: &BTreeMap<(String, String), (
     Ok(())
 }
 
-const TAKEN: ObjectFormat = ObjectFormat::additive("Work Queue moves taken");
 /// The moves of each computer the main keeps the names of.
 const MOST_TAKEN: usize = 8;
 
-fn taken_path(store: &Store) -> PathBuf {
-    store.root.join("taken.json")
-}
-
 /// Whether the main took this move already.
 fn taken(store: &Store, sender: &str, id: &str) -> Result<bool, Error> {
-    let path = taken_path(store);
-    let fields = TAKEN.read(&path)?.map(|record| record.fields).unwrap_or_default();
-    let known = store::array(fields.get(sender)).iter().any(|taken| taken == id);
-    if known { files::seal_file(&path)?; }
-    Ok(known)
+    Ok(store::array(store.fields(state::TAKEN)?.get(sender)).iter().any(|taken| taken == id))
 }
 
 /// Whether the main took a move of this computer's: its items are here.
 pub(in crate::queue) fn took_from(store: &Store, sender: &str) -> bool {
-    store::read(&taken_path(store), TAKEN).ok().flatten().is_some_and(|fields| fields.contains_key(sender))
+    store.fields(state::TAKEN).is_ok_and(|fields| fields.contains_key(sender))
 }
 
 fn take(store: &Store, sender: &str, id: &str) -> Result<(), Error> {
-    let mut fields = TAKEN.read(&taken_path(store))?.map(|record| record.fields).unwrap_or_default();
+    let mut fields = store.fields(state::TAKEN)?;
     let mut ids = store::array(fields.get(sender)).to_vec();
     ids.push(id.into());
     ids.drain(..ids.len().saturating_sub(MOST_TAKEN));
     fields.insert(sender.to_owned(), ids.into());
-    store::write(&taken_path(store), TAKEN, fields)?;
-    Ok(())
+    store.put_state(state::TAKEN, &fields)
 }
 
 async fn mail(relay: &RelayHandle, to: &kuvo_wire::keys::Host, value: Value) -> Result<(), Error> {
@@ -794,82 +725,31 @@ async fn mail(relay: &RelayHandle, to: &kuvo_wire::keys::Host, value: Value) -> 
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_move_is_named_by_what_its_queue_files_hold_not_by_when_they_were_written() {
-        let home = tempfile::tempdir().unwrap();
-        let store = Store::new(home.path());
-        let queues = store.root.join("queues");
-        fs::create_dir_all(&queues).unwrap();
-        let file = queues.join("usr_you.json");
-        fs::write(&file, r#"{"formatVersion":1,"owner":"usr_you","items":[]}"#).unwrap();
-        let known = Mutex::default();
-        let first = queue_contents(&store, &known).unwrap();
-        // (Written again as it was, as a copy or a restore does: the same move.)
-        fs::remove_file(&file).unwrap();
-        fs::write(&file, r#"{"formatVersion":1,"owner":"usr_you","items":[]}"#).unwrap();
-        assert_eq!(queue_contents(&store, &known).unwrap(), first);
-        assert_eq!(queue_contents(&store, &Mutex::default()).unwrap(), first);
-        fs::write(&file, r#"{"formatVersion":1,"owner":"usr_you","items":[{"id":"x"}]}"#).unwrap();
-        memory::look_again(&store.root);
-        assert_ne!(queue_contents(&store, &known).unwrap(), first);
-    }
-
-    /// The main's answer to a move sets aside what its name names. An edit made outside that memory
-    /// hasn't heard of must be in both the name and the rows, or in neither.
-    #[test]
-    fn a_moves_name_and_its_rows_are_of_one_reading_of_the_files() {
-        let home = tempfile::tempdir().unwrap();
-        let store = Store::new(home.path());
-        files::write_atomic(&store.root.join("model.json"), br#"{"formatVersion":1,"model":3,"itemFilesReady":true}"#).unwrap();
-        let row = json!({"id":format!("wqi_{:020}", 1),"title":"Before","status":"todo","number":1});
-        copy_files::save_local_owner(&store, "usr_you", &[], &[row]).unwrap();
-        // (Past a coarse clock's tick: the folder's own stamp stands for its files.)
-        std::thread::sleep(Duration::from_millis(50));
-        let known = Mutex::default();
-        let named = queue_contents(&store, &known).unwrap();
-        assert_eq!(own_to_move(&store).unwrap().0, named);
-
-        let queues = store.root.join("queues");
-        let file = queues.join(format!("usr_you~{}.json", hex::encode(format!("wqi_{:020}", 1))));
-        let text = fs::read_to_string(&file).unwrap();
-        fs::write(&file, text.replace("Before", "Offline")).unwrap();
-        let (now, rows) = own_to_move(&store).unwrap();
-        assert_ne!(now, named, "the move being sent isn't this one");
-        assert_eq!(rows[0].item["title"], "Offline");
-        assert_eq!(queue_contents(&store, &known).unwrap(), now, "the next move is");
-
-        // Asking whether they moved reads nothing again while the queue is as it was.
-        let reads = memory::lookups(|| for _ in 0..20 { queue_contents(&store, &known).unwrap(); });
-        assert!(reads <= 40, "{reads} lookups to ask 20 times");
-    }
-
-    /// The main's answer is about what was sent to it. Items changed while the answer waited for the
-    /// queue's lock are still this computer's: shown here, and sent as another move.
+    /// The main's answer is about what was sent to it. Items changed while the answer waited for its
+    /// turn are still this computer's: shown here, and sent as another move.
     #[test]
     fn items_changed_as_their_move_is_answered_arent_set_aside() {
         let home = tempfile::tempdir().unwrap();
         let store = Store::new(home.path());
-        files::write_atomic(&store.root.join("model.json"), br#"{"formatVersion":1,"model":3,"itemFilesReady":true}"#).unwrap();
-        let row = json!({"id":format!("wqi_{:020}", 1),"title":"Before","status":"todo","number":1});
-        copy_files::save_local_owner(&store, "usr_you", &[], &[row]).unwrap();
-        std::thread::sleep(Duration::from_millis(50));
-        let known = Mutex::default();
-        let answered = |stamp| Moved { setup: "lab".into(), main: "main".into(), at: 1, items: 1, stamp };
-        let sent = answered(queue_contents(&store, &known).unwrap());
+        let save = |title: &str| store.save_items(Place::Own, vec![Row {
+            owner: "usr_you".into(), item: json!({"id":format!("wqi_{:020}", 1),"title":title,"status":"todo","number":1}),
+        }], Vec::new()).unwrap();
+        save("Before");
+        let known = Contents::default();
+        let moved = Moved { setup: "lab".into(), main: "main".into(), at: 1, items: 1 };
+        let (sent, _) = own_to_move(&store, &known).unwrap();
+        assert_eq!(own_to_move(&store, &Contents::default()).unwrap().0, sent, "named by what they are");
 
-        let file = store.root.join("queues").join(format!("usr_you~{}.json", hex::encode(format!("wqi_{:020}", 1))));
-        let text = fs::read_to_string(&file).unwrap();
-        fs::write(&file, text.replace("Before", "Changed")).unwrap();
-        let _lock = lock_queue_wait(&store, Duration::from_secs(3)).unwrap();
-        assert!(!set_aside(&store, &known, &sent).unwrap());
-        assert!(!moved_path(&store).exists());
+        save("Changed");
+        assert!(!set_aside(&store, &known, &moved, &sent).unwrap());
         assert_eq!(store.shared_items().unwrap()[0].title, "Changed");
 
-        let next = answered(queue_contents(&store, &known).unwrap());
-        assert_ne!(next.stamp, sent.stamp);
-        assert!(set_aside(&store, &known, &next).unwrap());
-        assert_eq!(read_moved(&store).unwrap().stamp, next.stamp);
+        let (next, rows) = own_to_move(&store, &known).unwrap();
+        assert_ne!(next, sent);
+        assert_eq!(rows[0].item["title"], "Changed");
+        assert!(set_aside(&store, &known, &moved, &next).unwrap());
         assert!(store.shared_items().unwrap().is_empty());
+        assert_eq!(store.fields(state::MOVED).unwrap()["setup"], "lab");
     }
 
     #[test]

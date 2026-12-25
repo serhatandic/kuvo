@@ -26,10 +26,6 @@ impl Writer {
         .map_err(internal)?;
         match decision {
             Ok(answer) => {
-                if answer.as_ref().is_some_and(|answer| {
-                    matches!(answer["status"].as_str(), Some("committed" | "choice"))
-                }) {
-                }
                 Ok(answer)
             }
             Err(error) => {
@@ -61,9 +57,9 @@ impl Writer {
             return Ok(None);
         };
         let now = kuvo_store::now_ms();
-        let (all, compaction) = self.changes(now)?;
+        let (all, compaction) = self.changes()?;
         let decision = self.decide_change(draft, sender, &id, now, &all)?;
-        compaction.finish(self, now)?;
+        compaction.finish(self)?;
         Ok(decision)
     }
 
@@ -82,7 +78,7 @@ impl Writer {
         let edit_target = &edit.target;
         let item = all.iter().find(|item| item.id == edit_target.id);
         let deletion = if item.is_none() {
-            self.fence(Fence::Deleted, &edit_target.id)?
+            self.store.fence(Fence::Deleted, &edit_target.id).map_err(storage_refusal)?
         } else {
             None
         };
@@ -158,7 +154,7 @@ impl Writer {
         let Some(item) = item else {
             if edit.create()
                 && deletion.is_none()
-                && self.fence(Fence::Departed, &edit_target.id)?.is_none()
+                && self.store.fence(Fence::Departed, &edit_target.id).map_err(storage_refusal)?.is_none()
             {
                 return self
                     .add_offline(&edit, digest, all, now)
@@ -177,7 +173,7 @@ impl Writer {
             Err(outcome) => {
                 let decision = remember(&mut history, draft, &edit, digest, outcome, Vec::new());
                 row["offlineEdits"] = json!(history);
-                self.save_edit_row(&item.owner, &item.id, row, now)?;
+                self.save_row(&item.owner, row)?;
                 return Ok(answer_for_sender(decision));
             }
         };
@@ -284,7 +280,7 @@ impl Writer {
             decision.expect("saved offline decision")
         } else {
             let decision = write(&mut row)?;
-            self.save_edit_row(&item.owner, &item.id, row, now)?;
+            self.save_row(&item.owner, row)?;
             decision
         };
         Ok(answer_for_sender(decision))
@@ -450,7 +446,7 @@ impl Writer {
         );
         row["offlineEdits"] = json!(history);
         published.commit();
-        self.save_edit_row(owner, &item.id, row, now)?;
+        self.save_row(owner, row)?;
         Ok(decision)
     }
 }
