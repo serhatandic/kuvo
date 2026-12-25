@@ -981,6 +981,27 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn switch_model<'a>(&'a self, id: &'a str, model: Value, said: String) -> AgentCall<'a, Option<Option<kuvo_engine::SwitchWaits>>> {
+        use kuvo_agents::session_runs::SwitchWaits as Waits;
+        use kuvo_engine::SwitchWaits;
+        Box::pin(async move {
+            self.taken(id).await?;
+            if !Inventory::select_model(self, id, model.clone(), Some(said)).await? {
+                return Ok(None);
+            }
+            let waits = self.runs()?.switch_turn(id, model).await?;
+            Ok(Some(waits.map(|waits| match waits {
+                Waits::Step => SwitchWaits::Step,
+                Waits::Answer => SwitchWaits::Answer,
+                Waits::Summary => SwitchWaits::Summary,
+                Waits::Subagents(count) => SwitchWaits::Subagents(count),
+                Waits::LeftRunning => SwitchWaits::LeftRunning,
+                Waits::Turn => SwitchWaits::Turn,
+                Waits::Nothing => SwitchWaits::Nothing,
+            })))
+        })
+    }
+
     fn set_delivery<'a>(&'a self, id: &'a str, item: &'a str, queue: bool) -> AgentCall<'a, ()> {
         Box::pin(async move {
             self.taken(id).await?;

@@ -52,6 +52,14 @@ impl TurnRules {
             .await?
             .ok_or(io::ErrorKind::NotFound)?
             .into_fields();
+        // (What its commands printed is its to read, and its subagents': no other conversation's.)
+        if let Some(outputs) = crate::saved_outputs::folder(
+            &crate::saved_outputs::root(&self.settings.home),
+            &self.session,
+        ) {
+            let pattern = super::external_directory_pattern(&outputs);
+            policy.agent_rules.push(Rule::new("external_directory", pattern, super::Effect::Allow));
+        }
         policy.session_rules = header
             .get("permissions")
             .and_then(serde_json::Value::as_array)

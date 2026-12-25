@@ -663,15 +663,6 @@ fn a_sleeping_sandbox_says_so_on_its_bots_row_face_and_page(cx: &mut TestAppCont
     assert!(bounds(cx, "bot-lives-Sandbox, waking up").is_some());
     assert_eq!(drawn(cx, "bot_release"), Some(State::Asleep));
 
-    click(cx, "group-grp_planning");
-    cx.simulate_input("@Release");
-    assert!(bounds(cx, "mention-face-bot_release").is_some());
-    let chat = workspace.read_with(cx, |workspace, cx| {
-        workspace.area_view(Area::Bots).unwrap().read(cx).groups().unwrap().read(cx).chat("grp_planning").unwrap().clone()
-    });
-    let offers = chat.read_with(cx, |chat, cx| chat.composer().read(cx).shown_offers(cx));
-    assert!(offers.iter().any(|offer| offer.name == "Release Captain" && offer.summary == "Asleep on Sandbox"));
-
     // The Computers stream can change while the bots list stays exactly the same.
     sandbox.row = json!({"reach":"connecting", "title":"Waking…"});
     sandbox.said = json!({"botStatus":{"asleep":false,"words":"Waking Sandbox…"}});

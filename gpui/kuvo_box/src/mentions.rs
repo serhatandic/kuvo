@@ -1,4 +1,4 @@
-//! Suggestions for @ in a conversation or group chat. The box ranks them and supplies the
+//! Suggestions for @ in a conversation. The box ranks them and supplies the
 //! text to insert, the session to name and the bot's sidebar appearance when known.
 
 use serde::Deserialize;
@@ -34,17 +34,6 @@ impl BoxClient {
         }
         let id = paths::segment(session.unwrap_or("new"));
         let answer: Answer = self.get(&format!("kuvo/sessions/{id}/mentions?for=agents&q={}", paths::query_value(query)))?;
-        Ok(answer.mentions)
-    }
-
-    /// What "@" offers in group chat `group` for `query`: its bots first, then the guests a
-    /// message there can name, as its box ranks them.
-    pub fn group_mentions(&self, group: &str, query: &str) -> Result<Vec<Mention>> {
-        #[derive(Deserialize)]
-        struct Answer {
-            mentions: Vec<Mention>,
-        }
-        let answer: Answer = self.get(&format!("kuvo/groups/{}/mentions?q={}", paths::segment(group), paths::query_value(query)))?;
         Ok(answer.mentions)
     }
 }

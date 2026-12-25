@@ -499,7 +499,10 @@ impl Writer {
             if exchange.returned_computers != returned {
                 let mapping = returned.clone();
                 self.round_in_turn(move |writer| {
-                    let mut rows = crate::queue::copies::files::own_rows(&writer.store)?;
+                    let mut rows = crate::queue::copies::files::own_rows_where(&writer.store, |item| {
+                        store::array(item.saved.get("sessions")).iter()
+                            .any(|link| link["computer"].as_str().is_some_and(|key| mapping.contains_key(key)))
+                    })?;
                     rows.retain_mut(|row| {
                         let mut changed = false;
                         if let Some(links) = row.item.get_mut("sessions").and_then(Value::as_array_mut) {

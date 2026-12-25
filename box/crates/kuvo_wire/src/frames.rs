@@ -19,7 +19,16 @@ pub enum FromRelay {
         address: Address,
         replaced: bool,
     },
+    /// The answer to a lease renewal said at `at`: when it ends by the relay's clock and in how many
+    /// milliseconds, or none when it isn't renewed.
+    Lease {
+        at: u64,
+        renewed: Option<(u64, u32)>,
+    },
 }
+
+/// What the relay gives the main computer to renew its lease with on its connection.
+pub type Pass = [u8; 16];
 
 pub fn relay_hello(secret: &[u8; 32]) -> Vec<u8> {
     [&[1u8][..], secret].concat()
@@ -29,11 +38,28 @@ pub fn relay_send(to: &Address, payload: &[u8]) -> Vec<u8> {
     [&[2u8][..], to, payload].concat()
 }
 
+/// `at`: this computer's wall time in milliseconds, which the answer names.
+pub fn relay_renew(pass: &Pass, at: u64) -> Vec<u8> {
+    [&[8u8][..], pass, &at.to_be_bytes()].concat()
+}
+
 pub const MAX_RELAY_PAYLOAD: usize = 65_600;
 
 /// What the relay sent; none for a kind this client doesn't know (skipped, as the protocol says).
 pub fn read_relay(bytes: &[u8]) -> Option<FromRelay> {
     let kind = *bytes.first()?;
+    if kind == 8 {
+        let at = u64::from_be_bytes(bytes.get(1..9)?.try_into().ok()?);
+        let renewed = match bytes.len() {
+            9 => None,
+            21 => Some((
+                u64::from_be_bytes(bytes[9..17].try_into().ok()?),
+                u32::from_be_bytes(bytes[17..21].try_into().ok()?),
+            )),
+            _ => return None,
+        };
+        return Some(FromRelay::Lease { at, renewed });
+    }
     let address: Address = bytes.get(1..17)?.try_into().ok()?;
     match (kind, bytes.len()) {
         (1, 17) => Some(FromRelay::Welcome(address)),

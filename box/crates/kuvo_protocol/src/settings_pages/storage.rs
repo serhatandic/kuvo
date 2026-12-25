@@ -147,6 +147,8 @@ pub struct Read {
     pub old: Option<Result<Vec<Old>, String>>,
     /// What older versions of files take.
     pub older: Option<Result<u64, String>>,
+    /// The most they may take.
+    pub older_most: u64,
     pub downloads: Option<Result<Downloads, String>>,
     pub yours: Vec<Yours>,
     /// Older versions and downloads get a row once they take this much (`WORTH_A_ROW`).
@@ -442,7 +444,8 @@ pub fn page(read: &Read) -> Value {
         None => known = false,
     }
     match &read.older {
-        Some(Ok(bytes)) if *bytes >= read.worth_a_row => rows.push(json!({"id":"older-copies","title":"Older versions of files agents changed","kind":"actions","value":bytes,"aside":file_size(*bytes),
+        Some(Ok(bytes)) if *bytes >= read.worth_a_row => rows.push(json!({"id":"older-copies","title":"Older versions of files agents changed","kind":"actions","value":bytes,
+            "line":format!("Kuvo keeps up to {} of them. A deleted file’s last copy goes after 30 days, unless it’s pinned or an agent showed it to you.", file_size(read.older_most)),"aside":file_size(*bytes),
             "actions":[{"id":"clear","title":"Delete…","confirm":{"title":"Delete older versions?",
                 "body":"You can’t go back to how a file was before. The files themselves and their newest version stay.","button":"Delete Older Versions"}}]})),
         Some(Ok(_)) => {}
@@ -549,6 +552,7 @@ mod tests {
                 Old { days: 90, ..Default::default() },
             ])),
             older: Some(Ok(120_000_000)),
+            older_most: 1_000_000_000,
             downloads: Some(Ok(Downloads::default())),
             worth_a_row: WORTH_A_ROW,
             yours: Vec::new(),

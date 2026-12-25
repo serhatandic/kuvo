@@ -470,12 +470,15 @@ pub async fn finish_headless_member(home: &Path) -> io::Result<bool> {
         saved_backup(&candidate)?.as_ref(),
         || {
             kept.write_bytes("run/off", b"").map_err(io::Error::other)?;
-            erase(&root)
+            if let Err(stays) = erase_tree(&root) {
+                leave(&root, receipts, &wipe.operation, &stays);
+            }
+            Ok(())
         },
     )?;
     drop((owner, link, guard));
     completion
-        .publish(&root, receipts, member::Report::Wipe)
+        .publish(receipts, member::Report::Wipe)
         .await?;
     Ok(true)
 }
@@ -854,7 +857,20 @@ fn erase_approved(
 
 /// All of it that can go, whatever in it can't yet: that keeps the wipe unfinished, to be tried again.
 fn erase(folder: &Path) -> io::Result<()> {
-    files::erase_tree(folder, std::time::Instant::now() + Duration::from_secs(30)).map_err(io::Error::from)
+    erase_tree(folder).map_err(io::Error::from)
+}
+
+fn erase_tree(folder: &Path) -> Result<(), files::Stays> {
+    files::erase_tree(folder, std::time::Instant::now() + Duration::from_secs(30))
+}
+
+/// What a member's wipe can't delete is named and set aside, where a later install or removal tries it
+/// again: this Kuvo's program is gone, so the main computer would wait for its word for ever.
+fn leave(root: &Path, receipts: &Path, operation: &str, stays: &files::Stays) {
+    let aside = receipts.join(format!("{}{operation}", crate::leaving::DETACHED));
+    // (A folder that can't be moved, like a disk's own, stays where it is.)
+    let there = files::replace_synced(root, &aside).is_ok().then(|| stays.path.strip_prefix(root).map(|within| aside.join(within)).ok()).flatten();
+    eprintln!("Wiping this computer: {} stays: {}", there.as_ref().unwrap_or(&stays.path).display(), stays.error);
 }
 
 fn identity(path: &Path) -> io::Result<Option<String>> {

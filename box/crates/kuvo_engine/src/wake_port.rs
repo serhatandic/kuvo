@@ -92,7 +92,6 @@ pub struct LateAnswer<'a> {
     pub line: &'a str,
     /// The card as it was answered.
     pub card: Option<&'a Value>,
-    pub group: Option<&'a str>,
 }
 
 impl LateAnswer<'_> {
@@ -329,10 +328,6 @@ impl WakeEngine {
         if let Some(card) = answer.card {
             kuvo["proposal"] = card.clone();
         }
-        // (Asked in a group chat's turn: what it goes on with is that group's.)
-        if let Some(group) = answer.group {
-            kuvo["groupCard"] = json!(group);
-        }
         self.tell(answer.session, BoxMessage {
             id: answer.message(),
             text: format!("[The user answered] {}", answer.told),
@@ -356,9 +351,6 @@ impl WakeEngine {
         let mut kuvo = json!({ "notice": true });
         if let Some(card) = left.card {
             kuvo["proposal"] = card.clone();
-        }
-        if let Some(group) = left.group {
-            kuvo["groupCard"] = json!(group);
         }
         source.keep_line(left.session, &left.message(), left.line.to_owned(), json!({ "kuvo": kuvo })).await
             .map(|_| ())
