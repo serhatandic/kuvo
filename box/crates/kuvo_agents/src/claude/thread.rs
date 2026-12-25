@@ -871,6 +871,8 @@ struct PendingCompletion {
 struct Preparing {
     reply: Reply<()>,
     from: u64,
+    /// A turn, a child or an answer has to reach the next resident.
+    open: bool,
     reply_generation: u64,
 }
 
@@ -1424,11 +1426,15 @@ impl Actor {
                     meta.insert("claudeChildren".into(), json!(children));
                     pipe.input.note(meta).await?;
                 }
+                let open = from.is_some()
+                    || self.pipe.as_ref().is_some_and(|pipe| pipe.reply_generation != 0);
                 if let Some(pipe) = &mut self.pipe
                     && let Some(from) = from.or_else(|| {
-                        // An idle conversation can still have answered a hook. Fence
-                        // its writes too, without retaining an earlier turn's range.
-                        (pipe.can_reconnect && pipe.reply_generation != 0).then_some(pipe.sequence)
+                        // An idle conversation can still have answered a hook, or just noted that
+                        // its turn ended: the next resident must not find that turn open, and stop
+                        // Claude Code with the work it left running. Fence its writes too, without
+                        // retaining an earlier turn's range.
+                        pipe.can_reconnect.then_some(pipe.sequence)
                     })
                 {
                     if !pipe.can_reconnect {
@@ -1436,11 +1442,14 @@ impl Actor {
                             "This Claude Code cannot reconnect to an open turn.",
                         )));
                     } else if let Err(error) = pipe.input.prepare(from).await {
-                        let _ = reply.send(Err(error));
+                        // (With nothing open, a Claude Code that is gone leaves nothing to hand over.)
+                        self.closing |= !open;
+                        let _ = reply.send(if open { Err(error) } else { Ok(()) });
                     } else {
                         self.prepare = Some(Preparing {
                             reply,
                             from,
+                            open,
                             reply_generation: pipe.reply_generation,
                         });
                     }
@@ -2770,9 +2779,10 @@ impl Actor {
                     let Preparing {
                         reply,
                         from,
+                        open,
                         reply_generation,
                     } = preparing;
-                    if prepared {
+                    if prepared || !open {
                         // The holder delivered all frames through the prepare boundary, including
                         // requests that arrived as we prepared. Settle those answers too.
                         if let Err(error) = self.drain_answers().await {
@@ -2792,6 +2802,7 @@ impl Actor {
                                 self.prepare = Some(Preparing {
                                     reply,
                                     from,
+                                    open: true,
                                     reply_generation: pipe.reply_generation,
                                 });
                             }
@@ -3645,7 +3656,19 @@ impl Actor {
         if self.asks.contains_key(&request_id) || self.answered.contains(&request_id) {
             return Ok(());
         }
-        let request = serde_json::from_value::<Request>(data.clone())?;
+        let mut request = serde_json::from_value::<Request>(data.clone())?;
+        if let Some(printed) = request.printed() {
+            let (program, session, directory) = (self.program.clone(), self.session.clone(), self.directory.clone());
+            let task = self.replies.spawn({
+                let id = request_id.clone();
+                async move {
+                    let answer = tokio::task::spawn_blocking(move || as_before(&program, &session, &directory, printed)).await;
+                    (id, answer.map_err(io::Error::other))
+                }
+            });
+            self.asks.insert(request_id.clone(), Ask { child: false, sink: None, stable: request_id, task, stopped: None });
+            return Ok(());
+        }
         let stable = request.stable_id(&request_id);
         let stable = match &self.pipe {
             Some(pipe) => pipe.ask_name(stable),
@@ -3742,7 +3765,16 @@ impl Actor {
         if self.answered.contains(&id) {
             return Ok(());
         }
-        let request = serde_json::from_value::<Request>(request)?;
+        let mut request = serde_json::from_value::<Request>(request)?;
+        if let Some(printed) = request.printed() {
+            let (program, session, directory) = (self.program.clone(), self.session.clone(), self.directory.clone());
+            let answer = tokio::task::spawn_blocking(move || as_before(&program, &session, &directory, printed)).await;
+            if let Some(pipe) = &mut self.pipe {
+                pipe.reply(&id, answer.map_err(|_| "Kuvo could not complete this tool request.")).await?;
+            }
+            self.answered.insert(id);
+            return Ok(());
+        }
         let rules = self.between_turns(&request);
         let body = request.answer(rules, id.clone(), false).await;
         if let Some(pipe) = &mut self.pipe {
@@ -4010,7 +4042,8 @@ impl Actor {
                 }
             });
         if let Some(preparing) = self.prepare.take() {
-            let _ = preparing.reply.send(Err(stopped()));
+            self.closing |= !preparing.open;
+            let _ = preparing.reply.send(if preparing.open { Err(stopped()) } else { Ok(()) });
         }
         self.finish(outcome, None, Delivery::Live).await
     }
@@ -4219,6 +4252,12 @@ fn turn_launch(
     if let Some(effort) = &subagents.effort {
         env.insert("CLAUDE_CODE_SUBAGENT_EFFORT".into(), effort.into());
     }
+    // Of a failed command that printed more than its limit, Claude Code keeps only the beginning,
+    // so its error is lost. The highest limit it takes keeps it: a failure is still cut to 10,000
+    // characters, but from its beginning and its end. (A success stays as it was: `Printed`.)
+    if !program.own_output_limit(&directory) {
+        env.insert("BASH_MAX_OUTPUT_LENGTH".into(), "150000".into());
+    }
     env.entry("CLAUDE_CODE_ENTRYPOINT".into())
         .or_insert_with(|| "sdk-ts".into());
     env.insert("CLAUDE_CODE_SDK_READS_SESSION_STATE".into(), "1".into());
@@ -4338,11 +4377,22 @@ fn hidden_skills(names: &[String]) -> Option<Value> {
     Some(json!({ "skillOverrides": overrides }))
 }
 
+/// What Claude Code is told once a command succeeded: nothing where the person set a limit.
+fn as_before(program: &Program, session: &str, directory: &Path, printed: super::permissions::Printed) -> Value {
+    if program.own_output_limit(directory) {
+        return json!({});
+    }
+    printed.answer(program.home.root(), session)
+}
+
 fn initialize(instructions: &str, subagents: &crate::custom_subagents::ClaudeSettings) -> Value {
     let mut request = json!({
         "subtype":"initialize",
         "appendSystemPrompt":instructions,
-        "hooks": {"PreToolUse":[{"hookCallbackIds":["kuvo-pre-tool-use"]}]},
+        "hooks": {
+            "PreToolUse":[{"hookCallbackIds":["kuvo-pre-tool-use"]}],
+            "PostToolUse":[{"matcher":"Bash|PowerShell", "hookCallbackIds":[super::permissions::PRINTED]}],
+        },
     });
     if !subagents.agents.is_empty() {
         request["agents"] = json!(subagents.agents);

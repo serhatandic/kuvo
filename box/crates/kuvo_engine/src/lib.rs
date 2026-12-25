@@ -16,7 +16,7 @@ mod ended_sign_ins;
 mod legacy_sign_ins;
 mod external_asks;
 mod how_it_ended;
-pub mod group_turn;
+pub mod turn_origin;
 mod launch;
 mod led_session;
 pub mod logs;
@@ -44,6 +44,8 @@ mod queue;
 mod raw_prompts;
 mod read;
 mod receipt_index;
+mod find;
+mod receipts;
 mod search;
 mod search_words;
 mod send;
@@ -51,7 +53,6 @@ mod send_result;
 mod session_list;
 mod session_move;
 mod sessions;
-mod short_receipts;
 mod start_session;
 mod submissions;
 mod transcript;
@@ -91,7 +92,7 @@ pub const FEATURES: &[&str] = &[
     "typed.submission-recovery",
 ];
 
-pub use active_tool::{ActiveTool, QueueToolOrigin, StartedComputer, StartedSession, ToolApproval, ToolApproved};
+pub use active_tool::{ActiveTool, AnswerWords, QueueToolOrigin, StartedComputer, StartedSession, ToolApproval, ToolApproved};
 pub use send_result::{SEND_RESULT_FEATURE, SendOutcome, SendResult};
 pub use agent_models::{
     AgentCatalog, AgentModel, AgentModelSource, CapInForce, CatalogRead, EarlyVersion, ModelAccount, PlanAccount, PlanCap,
@@ -104,8 +105,9 @@ pub use agent_sessions::{
     AgentLinePrompt, AgentListedRow, AgentListingRead, AgentPrompt, NotHeard,
     AgentSessionPatch,
     AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,
-    HeardUntil, LineGate, MessageVisitor, NewAgentSession, PlanLimitContext, TurnEnds, TurnEndsRead,
+    HeardUntil, LineGate, MessageScan, MessageVisitor, Scanned, NewAgentSession, PlanLimitContext, TurnEnds, TurnEndsRead,
 };
+pub use find::{Finding, Found, Place};
 pub use sessions::SIDE_OF;
 pub use attachments::{attachment_name, shared_attachment};
 pub use attachment_retention::{AttachmentRead, AttachmentSource, AttachmentVisitor};
@@ -113,6 +115,7 @@ pub use external_asks::{
     ProposalPress, AskResult, ExternalAsk, ExternalAskKind, ExternalAsks, ExternalCard, ExternalDecision,
     ExternalReply, ExternalWaiting,
 };
+pub use agent_sessions::SwitchWaits;
 pub use led_session::{AfterSwitch, LedQueue, PickedModel, same_agent};
 pub use launch::native_sign_in_environment;
 pub use lifetime::{Engine, EngineEvent, State};
@@ -142,7 +145,7 @@ pub use session_move::{
     AgentMove, LetterDelivery, LetterDeliveryError, LetterReport, RunningStep, LetterPrompt, LetterText, LetterTiming, MoveEngineError,
 };
 pub use start_session::{
-    GroupLeader, ParentLead, Permission as SessionPermission, RemoteLead, StartSteps, asks_with_its_tool,
+    GroupLeader, ParentLead, Permission as SessionPermission, RemoteLead, StartStep, StartSteps, asks_with_its_tool,
     letter_hint, reports_to, session_note, started_by,
 };
 pub use typed::from_persons_app;
@@ -210,7 +213,7 @@ impl Engine {
                 Ok(RouteReply::json::<202>(restart::Status202 {}))
             }
         });
-        short_receipts::start(self);
+        receipts::take_in(self);
         list
     }
 }

@@ -3,7 +3,7 @@
 //! your computers, checked here first as a start is and sent with who's calling as this computer
 //! knows it. Both counted, and held to the limits you set for its bot (`limits`).
 
-use kuvo_engine::{GroupLeader, ParentLead, StartSteps};
+use kuvo_engine::{GroupLeader, ParentLead, StartStep, StartSteps};
 use kuvo_peers::{calls::note_homes, directory::Member};
 use serde_json::{Map, Value, json};
 
@@ -32,6 +32,15 @@ const START_FIELDS: &[&str] = &[
 /// The most rules a start carries.
 const MOST_HELD: usize = 300;
 
+/// Of a start cut short between making its session and keeping its task: what's left to do.
+pub(in crate::work) fn made_without_task(header: &Value) -> String {
+    format!(
+        "Kuvo stopped just after it made this session (\"{}\", address {}), so it was never given its task. Give it the task with send_message.",
+        header["title"].as_str().filter(|title| !title.is_empty()).unwrap_or("New Session"),
+        header["id"].as_str().unwrap_or_default(),
+    )
+}
+
 /// What a start here keeps as it goes: its session counted for its bot's limits, and the Work
 /// Queue item it names (only from its agent's real call) linked before it's given its task.
 struct Steps<'a> {
@@ -45,28 +54,32 @@ struct Steps<'a> {
 }
 
 impl StartSteps for Steps<'_> {
-    fn making(&self, making: &Value) {
-        if let Some(operation) = self.operation {
-            operation.keep(&json!({ "making": making }));
-        }
+    fn making<'b>(&'b self, making: Value) -> StartStep<'b, std::io::Result<()>> {
+        Box::pin(async move {
+            match self.operation {
+                Some(operation) => operation.keep(json!({ "making": making })).await,
+                None => Ok(()),
+            }
+        })
     }
 
     fn made(&self, session: &str) {
         self.counted.went(session, false);
     }
 
-    fn prompted(&self) {
-        if let Some(operation) = self.operation {
-            let mut progress = operation.progress();
-            progress["prompted"] = json!(true);
-            operation.keep(&progress);
-        }
+    // (What fails to be kept here is only that its task arrived: it goes again under its own ID.)
+    fn prompted<'b>(&'b self) -> StartStep<'b> {
+        Box::pin(async move {
+            if let Some(operation) = self.operation
+                && let Ok(mut progress) = operation.progress().await
+            {
+                progress["prompted"] = json!(true);
+                let _ = operation.keep(progress).await;
+            }
+        })
     }
 
-    fn prompting<'a>(
-        &'a self,
-        session: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+    fn prompting<'b>(&'b self, session: &'b str) -> StartStep<'b> {
         Box::pin(async move {
             if let (Some(link), Some(item)) = (self.work.links.get(), &self.item) {
                 link.link(Some(item), &self.task, self.starter.clone(), session)
@@ -389,22 +402,25 @@ impl Work {
         item: Option<&Value>,
         args: &Map<String, Value>,
     ) -> Result<Option<Said>, String> {
-        let progress = operation.progress();
+        let progress = operation.progress().await
+            .map_err(|_| "Waiting for this computer's records of the start.".to_owned())?;
         let Some(engine) = self.list.engine().bot_engine() else {
             return Err("Waiting for the coding agents to answer.".into());
         };
-        let list: Vec<Value> = engine
-            .agent_sessions()
-            .await
-            .into_iter()
-            .map(|(header, _)| header)
-            .filter(|header| header["parentID"].is_null())
-            .collect();
-        let Some(header) = list.iter()
-            .find(|each| each["metadata"]["kuvo"]["call"] == operation.key.as_str())
-        else { return Ok(None); };
+        let begun = progress["begun"] == true || progress["making"].is_object();
+        let made = engine.session_of_call(&operation.key, begun).await
+            .map_err(|_| "Waiting for the list of sessions here.".to_owned())?;
+        let Some(header) = made else {
+            if !begun {
+                operation.keep(json!({ "begun": true })).await.map_err(|error| format!("Nothing was started: {}", kuvo_store::messages::done::not_begun(&error)))?;
+            }
+            return Ok(None);
+        };
         let Some(session) = header["id"].as_str() else { return Ok(None); };
         let making = &progress["making"];
+        if making.is_null() && args.get("task").and_then(Value::as_str).is_some_and(|task| !task.trim().is_empty()) {
+            return Ok(Some(refused(made_without_task(&header))));
+        }
         if progress["prompted"] != true
             && let Some(text) = making["prompt"]["text"].as_str()
         {
@@ -432,7 +448,7 @@ impl Work {
             }
             let mut progress = progress.clone();
             progress["prompted"] = json!(true);
-            operation.keep(&progress);
+            let _ = operation.keep(progress).await;
         }
         let mut started = making["started"].clone();
         if !started.is_object() {
@@ -500,7 +516,7 @@ impl Work {
             ));
         }
         if given("approval").is_some_and(|approval| Approval::of(approval).is_none()) {
-            return refused("approval is askFirst, acceptEdits, auto or fullAccess.");
+            return refused("approval is askFirst, acceptEdits or fullAccess.");
         }
         // (A folder here means nothing there.)
         if args.get("chat") != Some(&Value::Bool(true))

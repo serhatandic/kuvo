@@ -4,7 +4,8 @@
 //! otherwise be huge. Named like the system's screenshots: "Pasted Image 2026-11-16 at 15.32.10".
 //!
 //! They're kept in the app's own folder (`~/.kuvo-code/desktop/Pasted`), so they go when it does,
-//! and each is let go a week after it was pasted: a message carries its pictures' bytes (as to
+//! and each is let go a week after it was pasted, unless something typed and not sent goes with it
+//! ([`crate::unsent`], kept beside this folder): a message carries its pictures' bytes (as to
 //! another computer: `parts::carried`), never a path to one here, so its box keeps its own copy.
 
 use std::path::{Path, PathBuf};
@@ -30,7 +31,7 @@ pub fn folder(cx: &App) -> PathBuf {
 }
 
 /// `image` written to a new file in `folder`, named for `now`; what went wrong, in plain words,
-/// where it couldn't be. Pictures pasted more than a week ago are let go first.
+/// where it couldn't be. Pictures pasted more than a week ago, and in nothing unsent, are let go first.
 pub fn save(image: &Image, folder: &Path, now: SystemTime) -> Result<PathBuf, String> {
     let (bytes, extension) = engine_bytes(image).ok_or_else(|| "That picture couldn’t be read.".to_owned())?;
     std::fs::create_dir_all(folder).map_err(|_| "The picture couldn’t be kept to attach.".to_owned())?;
@@ -85,13 +86,14 @@ fn engine_bytes(image: &Image) -> Option<(Vec<u8>, &'static str)> {
 }
 
 /// What was kept here more than `KEPT_FOR` ago, let go: pictures pasted, and copies of files
-/// attached from another app's data (each in a folder of its own).
+/// attached from another app's data (each in a folder of its own). Not what's still to be sent.
 fn let_old_go(folder: &Path, now: SystemTime) {
+    let Some(unsent) = folder.parent().and_then(crate::unsent::files) else { return };
     let Ok(entries) = std::fs::read_dir(folder) else { return };
     for entry in entries.flatten() {
         let old = entry.metadata().ok().and_then(|meta| meta.modified().ok()).and_then(|at| now.duration_since(at).ok()).is_some_and(|age| age > KEPT_FOR);
         let Ok(kind) = entry.file_type() else { continue };
-        if !old {
+        if !old || unsent.iter().any(|file| file.starts_with(entry.path())) {
             continue;
         }
         if kind.is_file() && entry.file_name().to_string_lossy().starts_with("Pasted Image ") {

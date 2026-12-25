@@ -42,6 +42,7 @@ struct DeleteIntent {
     /// The existing trash layout: the batch name, not an arbitrary path.
     trash: String,
     retired: bool,
+    /// The group chats of 0.7.2 it was still in. Today's know by themselves.
     groups: bool,
     conversation: bool,
 }
@@ -98,7 +99,7 @@ fn no(status: u16, message: impl Into<String>) -> Answer {
     Err((status, message.into()))
 }
 
-fn same_model(a: Option<&Value>, b: Option<&Value>) -> bool {
+pub(super) fn same_model(a: Option<&Value>, b: Option<&Value>) -> bool {
     let field = |model: Option<&Value>, key: &str| {
         model
             .and_then(|model| model.get(key))
@@ -291,6 +292,15 @@ pub(crate) struct AsOf<'a> {
     pub authorize: Option<&'a (dyn Fn() -> bool + Send + Sync)>,
 }
 
+/// An agent that changes a bot.
+#[derive(Clone, Debug)]
+pub(super) struct ByAgent<'a> {
+    /// The bot it is, by name; none for a session.
+    pub name: Option<&'a str>,
+    /// With a changed job, `another_job::agreed_after`.
+    pub agreed: Value,
+}
+
 /// What's said while the submitting device is being confirmed.
 const CONFIRMING: &str = "Waiting to confirm the submitting device.";
 
@@ -343,7 +353,7 @@ impl Bots {
 
     /// The bot under the same admission claim as deletion and a move's pause publication: held
     /// while it's reconciled and changed.
-    fn claimed(&self, id: &str) -> Result<(BotHere, kuvo_store::locks::OwnedLock), (u16, String)> {
+    pub(super) fn claimed(&self, id: &str) -> Result<(BotHere, kuvo_store::locks::OwnedLock), (u16, String)> {
         let claim = self.inner.run.join("bots-deleting").join(format!("{id}.lock"));
         let ownership = kuvo_store::locks::OwnedLock::acquire(&claim, std::time::Duration::from_secs(10))
             .map_err(|error| (503, error.to_string()))?;
@@ -378,8 +388,9 @@ impl Bots {
         .map_err(|error| said((503, error.to_string())))?
     }
 
-    /// Edit under the bot's existing one-at-a-time guard. `by`: the bot that changes it, by name.
-    pub(super) async fn change_locked(&self, id: &str, given: Value, as_of: Option<AsOf<'_>>, by: Option<&str>) -> Answer {
+    /// Edit under the bot's existing one-at-a-time guard. `by`: the agent that changes it, none for
+    /// the person.
+    pub(super) async fn change_locked(&self, id: &str, given: Value, as_of: Option<AsOf<'_>>, by: Option<&ByAgent<'_>>) -> Answer {
         let authorize = as_of.and_then(|as_of| as_of.authorize);
         let allowed = || authorize.is_none_or(|authorize| authorize());
         let (mut here, _ownership) = self.claimed(id)?;
@@ -413,6 +424,13 @@ impl Bots {
             super::job::reconcile_job(&here).map_err(|error| (503, error.to_string()))?;
             here = BotHere::read(&self.inner.bots, id).ok_or_else(|| (404, BOT_GONE.to_owned()))?;
             project_edited(&here).map_err(|error| (503, error.to_string()))?;
+        }
+        // (Compared with, and an effort set for, what it runs on now.)
+        if ["model", "effort"].iter().any(|field| given.contains_key(*field))
+            && let Some(engine) = self.inner.engine.bot_engine()
+            && self.keep_model(&engine, &here, false).await.unwrap_or(false)
+        {
+            here = BotHere::read(&self.inner.bots, id).ok_or_else(|| (404, BOT_GONE.to_owned()))?;
         }
         let described = here.described.clone();
         let mut changed = described.clone();
@@ -589,7 +607,11 @@ impl Bots {
                     note_edited(&mut times, &fields, as_of.map(|as_of| as_of.times));
                     let mut next = keep_allowed(onto(now.clone(), &described, changed), now.as_ref(), names_allowed);
                     if fields.iter().any(|field| matches!(*field, "job" | "jobDetails")) {
-                        match by {
+                        match by.map(|by| &by.agreed) {
+                            Some(agreed) => next.insert(super::another_job::AGREED.into(), agreed.clone()),
+                            None => next.remove(super::another_job::AGREED),
+                        };
+                        match by.and_then(|by| by.name) {
                             Some(name) => next.insert("jobEditedBy".into(), json!({ "name": name, "at": last_edited(&times, "jobDetails") })),
                             None => next.remove("jobEditedBy"),
                         };
@@ -818,7 +840,7 @@ impl Bots {
                     trash = format!("{base}-{number}");
                 }
                 let intent = DeleteIntent {
-                    id: id.into(), session: here.session.clone(), trash, retired: false, groups: true,
+                    id: id.into(), session: here.session.clone(), trash, retired: false, groups: false,
                     conversation: !here.session.is_empty(),
                 };
                 // As for Cancel, let any delivery already in progress finish.
@@ -914,29 +936,25 @@ impl Bots {
             proposals.forget_bot(&intent.id);
         }
         let mut left = json!({"id": intent.id, "session": intent.session,
-            "groups": intent.groups, "conversation": intent.conversation});
+            "groups": false, "conversation": intent.conversation});
         let still = self.leave_behind(&mut left).await;
-        intent.groups = left["groups"] == true;
+        intent.groups = false;
         intent.conversation = left["conversation"] == true;
         if still { self.keep_delete(&intent) }
         else { kuvo_store::files::remove_file_synced(&self.intent_file(&intent.id)) }
     }
 
-    /// A deleted bot's conversation and group memberships are gone as far as they can be now.
+    /// A deleted bot's conversation is gone as far as it can be now.
     /// Whether anything is still left.
     async fn leave_behind(&self, left: &mut Value) -> bool {
-        if left["groups"] == true && let Some(cleanup) = self.inner.group_cleanup.get()
-            && let Some(id) = left["id"].as_str()
-        {
-            left["groups"] = json!(!cleanup(id.to_owned()).await);
-        }
+        left["groups"] = json!(false);
         let session = left["session"].as_str().unwrap_or_default().to_owned();
         if left["conversation"] == true {
             let engine = self.inner.engine.work_engine();
             let gone = engine.delete_agent_session(&session).await;
             left["conversation"] = json!(!gone);
         }
-        left["groups"] == true || left["conversation"] == true
+        left["conversation"] == true
     }
 
     fn left_file(&self) -> std::path::PathBuf {

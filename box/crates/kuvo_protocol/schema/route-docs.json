@@ -10,7 +10,6 @@
     "changes": "Changes: a project's changes on the box as git has them, for a client to show and parse, and staging, unstaging, discarding, committing and pushing them there, bringing a branch's work back (Merge into…, Create Pull Request), and the repository's branches and status.",
     "custom-auto": "The model-list settings kept by the agents service; running a turn on one is separate.",
     "group_chats": "Requires group_chats. Times are Unix milliseconds. Host and member references use stable keys. Clients echo the group chat reference and reuse one operation ID per write across retries. Only the host confirms acceptance. The serving computer projects freshness, display words and allowed actions. Mutations require desktop or paired access.",
-    "groups": "Group chats (PROTOCOL.md, \"Per area\"): those that live on the box asked, one chat's messages, who can be in one, and what a client does to them. The coding agents' bridge there runs them and answers (src/agents/groups/link.ts), and the box passes its answers on as they are: these are the shapes it answers in.",
     "integrations": "Integrations (PROTOCOL.md, \"Per area\"): Marketplace, each box its own, from the catalog its Mac leaves in its `bin` (`integrations.json`), with how each is doing there.",
     "library": "The Library (PROTOCOL.md, \"Per area\"): what was handed over to you on each of your computers (a file an agent showed, a picture it generated, a file you attached), gathered by the box a client asks; an item's file and thumbnail; removing one from it. Times are seconds since 1970.",
     "line": "The one line (PROTOCOL.md, \"The line\"; server/line.ts): every change a client draws, pushed on one stream, numbered, with a heartbeat.",
@@ -196,7 +195,7 @@
     },
     "GET kuvo/bots/:id/page": {
       "area": "bots",
-      "description": "The bot’s page on its own computer. jobChanged is when its job last changed, where that’s known (it’s kept for 30 days); jobBy says that the job is still the one Kuvo wrote. With memory=apart its notes are left out: they have a read of their own. Without it (an app from before bots.memory), memory lists MEMORY.md and memory/*.md; a listed file’s label, where it has one, is its name to show, with the file’s beside it. Pass memoryFile with a listed title to select it. The editable row has action edit, its text in detail and its revision in meta. With work=short the work is what a page shows: the sessions under way and the latest, all being how many there are (the others are read a page at a time, from kuvo/work/background/:session/finished), and one row for its Work Queue items."
+      "description": "The bot’s page on its own computer. jobChanged is when its job last changed, where that’s known (it’s kept for 30 days); role is what Chief is for, which Kuvo gives it and nothing changes: its job is what the person added to that. With memory=apart its notes are left out: they have a read of their own. Without it (an app from before bots.memory), memory lists MEMORY.md and memory/*.md; a listed file’s label, where it has one, is its name to show, with the file’s beside it. Pass memoryFile with a listed title to select it. The editable row has action edit, its text in detail and its revision in meta. With work=short the work is what a page shows: the sessions under way and the latest, all being how many there are (the others are read a page at a time, from kuvo/work/background/:session/finished), and one row for its Work Queue items."
     },
     "GET kuvo/bots/:id/memory": {
       "area": "bots",
@@ -784,62 +783,17 @@
       "area": "group_chats",
       "description": "Make one of `leaders` the leader, with the wait’s ID where the chat waits for the present one."
     },
-    "GET kuvo/groups": {
-      "area": "groups",
-      "description": "Each group's last message carries timeWords and timeShort beside time (seconds), and `line`, its words in one plain line after who said them; a meeting carries nextWords and nextShort."
+    "GET kuvo/group_chats/:id/actions": {
+      "area": "group_chats",
+      "description": "What its menu offers beside its pin (`?host=`), with each one's words and what's asked first. `held`: why none of it can be done now, as while its computer is away."
     },
-    "GET kuvo/groups/events": {
-      "area": "groups"
+    "POST kuvo/group_chats/:id/rename": {
+      "area": "group_chats",
+      "description": "Name it. Its leader’s plans don’t name it any more. Refused while its computer is away."
     },
-    "POST kuvo/groups": {
-      "area": "groups",
-      "description": "Makes a group chat here (`{name, members, purpose?, meeting?}`, at least two of the joinable bots)."
-    },
-    "GET kuvo/groups/joinable": {
-      "area": "groups",
-      "description": "Who can be in a chat made here: offer exactly these in New and Edit Group Chat."
-    },
-    "GET kuvo/groups/:id": {
-      "area": "groups",
-      "description": "One chat's latest messages, who's talking and what they're doing. Each message has timeWords and timeShort beside time (seconds)."
-    },
-    "GET kuvo/groups/:id/events": {
-      "area": "groups",
-      "description": "One chat as it changes; a line without `messages` means they're as they were."
-    },
-    "POST kuvo/groups/:id": {
-      "area": "groups",
-      "description": "Writes to the chat (`{text, pasted?}`, only the words and where in them a long paste is, as a session's send has it: the chat's computer adds the named-agents block)."
-    },
-    "PATCH kuvo/groups/:id": {
-      "area": "groups"
-    },
-    "DELETE kuvo/groups/:id": {
-      "area": "groups"
-    },
-    "POST kuvo/groups/:id/stop": {
-      "area": "groups",
-      "description": "Stops the discussion; the bot talking stops mid-sentence."
-    },
-    "POST kuvo/groups/:id/keep-going": {
-      "area": "groups",
-      "description": "After the limit of turns, lets the bots go on talking."
-    },
-    "POST kuvo/groups/:id/viewed": {
-      "area": "groups",
-      "description": "Marks the chat read, on every client."
-    },
-    "POST kuvo/groups/:id/undo": {
-      "area": "groups",
-      "description": "Takes a message of yours back (`{message}`) and answers what it said."
-    },
-    "POST kuvo/groups/:id/start": {
-      "area": "groups",
-      "description": "Hands each proposed part of a wrap-up (`{message}`) to its bot's own conversation."
-    },
-    "GET kuvo/groups/:id/mentions": {
-      "area": "groups",
-      "description": "What @ offers in this chat. Members come first, then guests. A bot can include its id and look."
+    "POST kuvo/group_chats/:id/delete": {
+      "area": "group_chats",
+      "description": "Stop it, and delete its messages and results. Work already handed out goes on, and its members keep their conversations. Refused while its computer is away."
     },
     "GET kuvo/integrations": {
       "area": "integrations",
@@ -1294,7 +1248,7 @@
     },
     "GET kuvo/agents/api/session/:id/message": {
       "area": "sessions",
-      "description": "The transcript of a coding-agent session, kept in the same format across box updates. Each of your messages says `attachments`: the files it carries, named, kinded and placed by the box, each with the `uri` a client opens it by where the box keeps it on disk (null for one carried in the message, whose `file` holds its bytes; see `message_files.rs`); a row without them, or files without `uri`, is from an older box. A turn's end (`idle`) says `line` and `tone` (`danger`, `quiet`; both `null` where it shows nothing), a step that stopped with an error `metadata.kuvo.stopped` (`title`, `line`), and a page's tool steps are grouped in `metadata.kuvo.stepGroups`, a group other pages cut keyed and counted whole (PROTOCOL.md, “Words are the box's”); none from an older box."
+      "description": "The transcript of a coding-agent session, kept in the same format across box updates. Each of your messages says `attachments`: the files it carries, named, kinded and placed by the box, each with the `uri` a client opens it by where the box keeps it on disk (null for one carried in the message, whose `file` holds its bytes; see `message_files.rs`); a row without them, or files without `uri`, is from an older box. A turn's end (`idle`) says `line` and `tone` (`danger`, `quiet`; both `null` where it shows nothing), a step that stopped with an error `metadata.kuvo.stopped` (`title`, `line`), and a page's tool steps are grouped in `metadata.kuvo.stepGroups`, a group other pages cut keyed and counted whole (PROTOCOL.md, “Words are the box's”); none from an older box. `?cursor=find&find=<words>` answers where the conversation says them, and `?around=<id>` the page round one message (`conversation_find.rs`)."
     },
     "POST kuvo/agents/api/session/:id/prompt": {
       "area": "sessions"
@@ -1327,7 +1281,7 @@
     },
     "POST kuvo/agents/api/session/:id/model": {
       "area": "sessions",
-      "description": "A coding-agent conversation's model (with its effort as `variant`) from its next turn."
+      "description": "A coding-agent conversation's model (with its effort as `variant`): a turn under way goes on on it once the step it's at is done."
     },
     "POST kuvo/agents/api/session/:id/agent": {
       "area": "sessions",

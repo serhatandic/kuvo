@@ -6,6 +6,7 @@ use std::{
 };
 
 use http::StatusCode;
+use kuvo_os::files::same_folder;
 use kuvo_protocol::routes::post_kuvo_sessions as start;
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use kuvo_store::folders::Place;
@@ -249,13 +250,8 @@ async fn create_as(
 
     let settings = kuvo_store::settings::value_async(&engine.home, kuvo_os::mac_box::mac_home(&engine.home)).await
         .map_err(|error| Refusal::new(StatusCode::CONFLICT, error.to_string()))?;
-    let approval_file = engine.home.join("box/approval.json");
-    let approvals = disk::read::<Value>(&approval_file)
-        .await
-        .ok()
-        .flatten()
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}));
+    let home = engine.home.clone();
+    let approvals = Value::Object(tokio::task::spawn_blocking(move || kuvo_store::new_sessions::approvals(&home)).await.unwrap_or_default());
     let allows_full = approvals["fullAccess"] == true;
     let default = from_approval(&approvals["last"])
         .filter(|last| *last != Approval::Auto && (allows_full || *last != Approval::FullAccess))
@@ -313,7 +309,7 @@ async fn create_as(
     // (Or, from a lead on another computer, its own project where this one has none by that
     // name: `projectFrom`.)
     let named_here = |name: &str| projects.iter().any(|entry| {
-        entry.directory == Path::new(name) || entry.name.as_deref().is_some_and(|own| own.eq_ignore_ascii_case(name))
+        same_folder(&entry.directory, Path::new(name)) || entry.name.as_deref().is_some_and(|own| own.eq_ignore_ascii_case(name))
     });
     let elsewhere = given.get("project").filter(|project| project.is_object()).or_else(|| {
         given.get("projectFrom").filter(|from| from.is_object() && remote.is_some() && string("project").is_some_and(|name| !named_here(name)))
@@ -345,7 +341,7 @@ async fn create_as(
         return Err(bad("A chat has no folder: leave out chat to use a folder."));
     }
     let mut named = if let Some(placed) = placed.as_ref().filter(|_| flag("worktree")) {
-        Some(projects.iter().find(|project| !project.removed && project.directory == placed.folder)
+        Some(projects.iter().find(|project| !project.removed && same_folder(&project.directory, &placed.folder))
             .ok_or_else(|| Refusal::new(StatusCode::CONFLICT, "The project is no longer here. Choose it again."))?)
     } else {
         None
@@ -360,7 +356,7 @@ async fn create_as(
                 projects
                     .iter()
                     .find(|entry| {
-                        entry.directory == Path::new(project)
+                        same_folder(&entry.directory, Path::new(project))
                             || entry
                                 .name
                                 .as_deref()
@@ -854,8 +850,15 @@ async fn create_as(
         let person = person && parent.is_none() && remote.is_none();
         let metadata = json!({ "kuvo": { "parts": parts::read_parts(&text), "person": person } });
         let message = send::new_id(engine)?;
-        if let Some(steps) = steps {
-            steps.making(&json!({ "session": id, "prompt": { "id": message, "text": text }, "started": answer }));
+        let not_given = |why: &str| Refusal::json(
+            StatusCode::BAD_GATEWAY,
+            json!({ "session": id, "message": format!("Started a session (address {id}), but {why}.") }),
+        );
+        if let Some(steps) = steps
+            && let Err(error) = steps.making(json!({ "session": id, "prompt": { "id": message, "text": text }, "started": answer })).await
+        {
+            eprintln!("A new session's task couldn't be kept: {error}");
+            return Err(not_given("its task couldn't be kept, so it wasn't given to it"));
         }
         if let Some(steps) = steps {
             steps.prompting(id).await;
@@ -869,8 +872,9 @@ async fn create_as(
             Ok(true) => {
                 answer["waits"] = json!(true);
                 answer["line"] = json!(engine.queues.get(id).await.ok().and_then(|q| q.limit_line(&engine.home)));
+                // (Its task is in its line already: this only says that it waits.)
                 if let Some(steps) = steps {
-                    steps.making(&json!({"session":id,"prompt":{"id":prompt.id,"text":prompt.text},"started":answer}));
+                    let _ = steps.making(json!({"session":id,"prompt":{"id":prompt.id,"text":prompt.text},"started":answer})).await;
                 }
                 true
             }
@@ -878,14 +882,10 @@ async fn create_as(
             Err(_) => false,
         };
         if !sent {
-            return Err(Refusal::json(
-                StatusCode::BAD_GATEWAY,
-                json!({ "session": id,
-                "message": format!("Started a session (address {id}), but the task didn't reach it.") }),
-            ));
+            return Err(not_given("the task didn't reach it"));
         }
         if let Some(steps) = steps {
-            steps.prompted();
+            steps.prompted().await;
         }
         if wait && remote.is_none() {
             answer["answer"] = Value::Null;
@@ -940,20 +940,20 @@ pub struct RemoteLead {
     pub cap_lead: Option<Value>,
 }
 
+pub type StartStep<'a, T = ()> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
 /// What a start keeps of itself as it goes, so it can be finished from the step it got to: the
 /// session made, and its task given.
 pub trait StartSteps: Send + Sync {
-    /// About to be made: its marks (`kuvo`) and its task's message (`prompt`: `id`, `text`).
-    fn making(&self, _making: &Value) {}
     fn made(&self, _session: &str) {}
+    /// Made, and about to be given its task's message (`prompt`: `id`, `text`), which it isn't
+    /// where this can't be kept: sent again, it would be given twice.
+    fn making<'a>(&'a self, making: Value) -> StartStep<'a, std::io::Result<()>>;
     /// Just before the new session (`session`) is given its task: what's to be ready by then.
-    fn prompting<'a>(
-        &'a self,
-        _session: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+    fn prompting<'a>(&'a self, _session: &'a str) -> StartStep<'a> {
         Box::pin(async {})
     }
-    fn prompted(&self) {}
+    fn prompted<'a>(&'a self) -> StartStep<'a>;
 }
 
 /// A conversation here starting a session with its agent's tool, as the box knows it: its name as
@@ -1550,7 +1550,7 @@ async fn move_projects(engine: &Engine) -> Result<Vec<Project>, Refusal> {
 /// Additional folders of an active destination project, not a folder merely on disk.
 pub(crate) async fn project_folders(engine: &Engine, directory: &str) -> Result<Vec<String>, Refusal> {
     move_projects(engine).await?.into_iter()
-        .find(|project| !project.removed && project.directory == Path::new(directory))
+        .find(|project| !project.removed && same_folder(&project.directory, Path::new(directory)))
         .map(|project| project.folders.into_iter().map(|folder| folder.to_string_lossy().into_owned()).collect())
         .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "That project isn't listed here."))
 }
@@ -1578,13 +1578,13 @@ pub(crate) async fn standalone_chat(engine: &Engine, session: &Session) -> Resul
     }
     if let Some(filed) = session.notes().and_then(|notes| notes.get("filed"))
         && filed["folder"].as_str() == Some(session.directory())
-        && projects.iter().any(|project| filed["project"].as_str().is_some_and(|named| project.directory == Path::new(named)))
+        && projects.iter().any(|project| filed["project"].as_str().is_some_and(|named| same_folder(&project.directory, Path::new(named))))
     {
         return Ok(false);
     }
     let linked = linked_location(directory).await;
-    Ok(projects.iter().all(|project| project.directory != directory
-        && !project.folders.iter().any(|folder| folder == directory))
+    Ok(projects.iter().all(|project| !same_folder(&project.directory, directory)
+        && !project.folders.iter().any(|folder| same_folder(folder, directory)))
         && touched_project(directory, linked.as_deref(), &projects).await.is_none())
 }
 

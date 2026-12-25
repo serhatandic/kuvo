@@ -107,14 +107,12 @@ impl Living {
                 .ok()
                 .map(|url| url.to_string());
         }
-        let settings: Value = kuvo_store::files::text_of(&self.home.join("browser/settings.json"))
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        let engine = super::super::settings::search_engine(&self.home);
         let chosen = self
             .config
             .search_engines
             .iter()
-            .find(|e| settings["searchEngine"] == e.id)
+            .find(|e| engine == Some(&*e.id))
             .map(|e| e.url.clone())
             .or_else(|| std::env::var("KUVO_SEARCH").ok())
             .unwrap_or_else(|| "https://www.google.com/search?q=%s".into());
@@ -572,9 +570,6 @@ impl<'a> Context<'a> {
         params["targetId"] = json!(self.p.target);
         if let Some(caller) = self.caller {
             params["session"] = json!(caller);
-            if let Some(group) = finder.turn_group(caller).await {
-                params["group"] = json!(group.id);
-            }
         }
         self.pause().await;
         let answer = self.live.asks.ask(params, self.cancel).await;

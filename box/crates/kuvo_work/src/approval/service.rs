@@ -356,11 +356,7 @@ impl ApprovalService {
             let mut sessions = service.sessions.clone();
             let mut last: Option<String> = None;
             let mut settings_made: Option<String> = None;
-            let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
-            files.set_files(vec![
-                service.approvals.home.join(kuvo_store::new_sessions::APPROVALS),
-                service.approvals.home.join(kuvo_store::settings::FILE),
-            ]);
+            let mut chosen = kuvo_store::settings_store::changes(&service.approvals.home, &[kuvo_store::settings_store::SETTINGS, kuvo_store::settings_store::APPROVAL]);
             loop {
                 let mut retry = false;
                 // Adopt after a short, one-shot grace once an engine or settings event arrives.
@@ -398,7 +394,7 @@ impl ApprovalService {
                 tokio::select! {
                     changed = states.changed() => if changed.is_err() { return },
                     changed = sessions.changed_beyond_moments() => if !changed { return },
-                    _ = files.changed() => {},
+                    _ = chosen.changed() => {},
                     _ = timer_fires::sleep(Timer::ApprovalRetry, RETRY), if retry => {},
                 }
             }

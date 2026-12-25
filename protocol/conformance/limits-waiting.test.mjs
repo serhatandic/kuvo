@@ -16,6 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { readJSON, request, until, write } from "./adapter.mjs";
+import { savedQueue, saveQueue } from "./line.mjs";
 import { headers, provider as claudeProvider, result, scriptedClaude, streams } from "./claude.mjs";
 import { provider as codexProvider, scriptedCodex } from "./codex.mjs";
 import { providers as acpProviders, scriptedAcp } from "./acp.mjs";
@@ -91,7 +92,7 @@ const agents = {
 const day = 24 * 3_600_000;
 /** A queue as Kuvo Code beta.62 kept one (#5749): not paused, no stop kept, a limit it went on
  * from days ago, and two messages from another agent that waited weeks. (Made-up words.) */
-const keptQueue = (now, rows) => ({ paused: false, held: [], resumedLimitAt: now - 5 * day, formatVersion: 1,
+const keptQueue = (now, rows) => ({ paused: false, held: [], resumedLimitAt: now - 5 * day,
   waiting: rows.map(([id, text, at]) => ({ id, text, from: "The lead", at })) });
 
 for (const [name, agent] of Object.entries(agents)) {
@@ -109,8 +110,7 @@ for (const [name, agent] of Object.entries(agents)) {
       // (As someone who updates from beta.62 may have it.)
       const now = Date.now();
       const kept = [["msg_keptFirst", "From the lead: finish the drafts.", now - 18 * day], ["msg_keptSecond", "From the lead: one more for the icons.", now - 18 * day + 3_600_000]];
-      write(path.join(box.home, "run", "queues.json"), JSON.stringify({ ses_limitKept: keptQueue(now, kept) }));
-      for (const [id, text] of kept) write(path.join(box.home, "run", "waiting", `${id}.json`), JSON.stringify({ id, text, delivery: "queue", formatVersion: 1 }));
+      saveQueue(box.home, "ses_limitKept", keptQueue(now, kept));
       box.script("From the lead: finish the drafts.", agent.limitedNow());
       await box.start();
     });
@@ -219,10 +219,9 @@ for (const [name, agent] of Object.entries(agents)) {
       fs.rmSync(folders[gone], { recursive: true, force: true });
       // (A week went by: as its saved queue says, while Kuvo was stopped.)
       await box.stop();
-      const file = path.join(box.home, "run", "queues.json");
-      const saved = readJSON(file);
-      saved[old].waiting[0].at = Date.now() - 8 * 24 * 3_600_000;
-      write(file, JSON.stringify(saved));
+      const saved = savedQueue(box.home, old);
+      saved.waiting[0].at = Date.now() - 8 * 24 * 3_600_000;
+      saveQueue(box.home, old, saved);
       await box.start();
       for (const [id, reason] of [[gone, "folder"], [old, "old"]]) {
         const waits = await until(async () => { const shown = await queue(id); return shown.waitsForYou && shown.items?.length === 1 && shown; }, () => `${id} never waited for the person.\n${box.log()}`, 60000, 200);
@@ -306,7 +305,9 @@ for (const [name, agent] of Object.entries(agents)) {
       const now = await request(box.listener, "POST", `kuvo/sessions/${id}/queue/msg_keptFirst/now`, {}, headers, 20000);
       assert.equal(now.status, 200, now.text);
       await box.idles(id, 1, "The one sent never ended.");
-      const held = await until(async () => { const shown = await queue(id); return shown.limit && shown.items?.length === 1 && shown; }, () => `It never stopped at the limit.\n${box.log()}`, 20000, 50);
+      let last;
+      const held = await until(async () => { last = await queue(id); return last.limit && last.items?.length === 1 && last; },
+        () => `It never stopped at the limit: ${JSON.stringify(last)}\n${fs.readFileSync(path.join(box.home, "run", "queues.json"), "utf8")}\n${box.log()}`, 20000, 50);
       waitsAWhile(held);
       assert.deepEqual(held.items.map(item => item.words), ["From the lead: one more for the icons."]);
       assert.equal(await told(id, "From the lead: finish the drafts."), 1);

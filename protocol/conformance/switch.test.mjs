@@ -46,7 +46,6 @@ async function seen(listener) {
     conversations: Object.fromEntries(Object.entries(sessions).map(([id, row]) => [id, row.title ?? null])),
     items,
     bots: (await get("kuvo/bots")).bots.map(({ id, name }) => ({ id, name })).sort((a, b) => a.id.localeCompare(b.id)),
-    groups: (await get("kuvo/groups")).groups?.map(({ id, name }) => ({ id, name })) ?? [],
     // (The beta doesn't say what to call one.)
     projects: (await get("kuvo/projects")).projects.map(({ displayName: _, ...kept }) => kept),
     personalities: (await get("kuvo/personalities")).personalities,
@@ -149,7 +148,7 @@ test("a beta home switches to Rust with everything kept and its running turn end
   for (const [id, title] of Object.entries(before.conversations)) {
     if (title) assert.equal(after.conversations[id], title, id);
   }
-  for (const key of ["items", "bots", "groups", "projects", "personalities", "setup", "vault"]) {
+  for (const key of ["items", "bots", "projects", "personalities", "setup", "vault"]) {
     assert.deepEqual(after[key], before[key], key);
   }
   assert.ok(after.items.some(item => item.number === 1), "the Work Queue keeps its numbers");
@@ -177,7 +176,7 @@ test("a beta home switches to Rust with everything kept and its running turn end
   const rows = await turnRows(agents, listener, token);
   assert.equal(rows.filter(row => row.type === "idle").length, 1);
   const later = await seen(listener);
-  for (const key of ["conversations", "items", "bots", "groups", "projects", "personalities", "setup", "vault"]) {
+  for (const key of ["conversations", "items", "bots", "projects", "personalities", "setup", "vault"]) {
     assert.deepEqual(later[key], after[key], key);
   }
   // The beta's copy is the one kept for going back.

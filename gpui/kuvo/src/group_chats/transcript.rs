@@ -1,8 +1,12 @@
 use super::*;
 use crate::{
-    composer::dock::{self, Transcript},
+    composer::{
+        dock::{self, Transcript},
+        tiles::sent_row,
+    },
     entries,
     pictures::Looks,
+    queue::chat_references::{self, Items},
     quote_reply::OnBar,
 };
 use kuvo_box::messages::{Content, Message as Drawn, Step, Time, UserMessage};
@@ -11,9 +15,11 @@ use kuvo_ui::{
     menu::{Menu, MenuEntry, PopoverMenu},
     selection::{self, Lead, SelectableText, SelectionState, Unit, UnitId},
 };
-use std::rc::Rc;
+use std::{borrow::Cow, rc::Rc};
 
 const STATUS: &str = "group-chat-status";
+/// The way back to earlier messages, while there are some.
+const EARLIER: &str = "group-chat-earlier";
 
 #[derive(PartialEq)]
 pub(super) struct Row {
@@ -24,9 +30,9 @@ pub(super) struct Row {
     pub(super) drawn: Option<Drawn>,
 }
 impl Row {
-    fn units(&self) -> Vec<Unit> {
+    fn units(&self, items: Option<&Items>) -> Vec<Unit> {
         match (&self.drawn, &self.message) {
-            (Some(drawn), _) => entries::message_units(drawn, &HashSet::new(), None),
+            (Some(drawn), _) => entries::message_units(drawn, &HashSet::new(), items),
             (None, Some(m)) => vec![Unit::new(&[0], m.text.clone(), Lead::Paragraph)],
             (None, None) => Vec::new(),
         }
@@ -53,7 +59,7 @@ fn said(key: &str, created: f64, words: String) -> Drawn {
     })
 }
 
-/// A file you sent, as its tile. One that isn't on this computer has no address.
+/// A file that came with a message, as its tile. One that isn't on this computer has no address.
 fn tile(file: &SentFile) -> kuvo_box::attachments::Said {
     kuvo_box::attachments::Said {
         name: file.name.clone(),
@@ -67,7 +73,33 @@ fn tile(file: &SentFile) -> kuvo_box::attachments::Said {
     }
 }
 
+fn yours(key: String, m: &Message) -> UserMessage {
+    UserMessage {
+        id: key,
+        time: Time { created: m.at.as_f64().unwrap_or_default(), completed: None },
+        text: m.text.clone(),
+        files: vec![],
+        metadata: None,
+        read_parts: None,
+        can_edit: false,
+        attachments: m.files.as_ref().map(|files| files.iter().map(tile).collect()),
+    }
+}
+
 impl Chat {
+    /// Opens a message's file, as a conversation's opens. Where it can't, its tile says so.
+    fn open_file(&mut self, path: &str, uri: Option<&str>, cx: &mut Context<Self>) {
+        let (client, shown) = (self.client.clone(), kuvo_box::attachments::sent_file(path, uri));
+        let task = cx.background_executor().spawn(async move { crate::open_shown::open_shown_file(&client, &shown) });
+        let (previews, path) = (self.composer.read(cx).previews().clone(), std::path::PathBuf::from(path));
+        cx.spawn(async move |chat, cx| {
+            let trouble = task.await.err().map(|error| crate::conversation::sent_file_trouble(&error));
+            previews.update(cx, |previews, cx| previews.set_trouble(path, trouble, cx));
+            let _ = chat.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
     pub(super) fn sync_rows(&mut self, cx: &App) {
         let data = self.data.read(cx);
         let Some(d) = &data.detail else { return };
@@ -78,16 +110,7 @@ impl Chat {
                 let key = format!("group-chat-message-{}", m.sequence);
                 let created = m.at.as_f64().unwrap_or_default();
                 let drawn = match m.kind {
-                    MessageKind::User => Some(Drawn::User(UserMessage {
-                        id: key.clone(),
-                        time: Time { created, completed: None },
-                        text: m.text.clone(),
-                        files: vec![],
-                        metadata: None,
-                        read_parts: None,
-                        can_edit: false,
-                        attachments: m.files.as_ref().map(|files| files.iter().map(tile).collect()),
-                    })),
+                    MessageKind::User => Some(Drawn::User(yours(key.clone(), m))),
                     MessageKind::Speech | MessageKind::Question | MessageKind::Result => Some(said(&key, created, m.text.clone())),
                     _ => None,
                 };
@@ -99,21 +122,33 @@ impl Chat {
             })
             .collect();
         self.selection.set_rows(rows.iter().map(|r| r.key.as_str()));
+        if data.has_earlier() {
+            rows.insert(0, Row { key: EARLIER.into(), message: None, drawn: None });
+        }
         // Keep one stable final row outside the selectable message history.
         if data.says_status(d) {
             rows.push(Row { key: STATUS.into(), message: None, drawn: None });
         }
+        // (As a conversation's: the reader stays on the first message under it as the page before comes.)
+        let is_earlier = |rows: &[Row]| rows.first().is_some_and(|row| row.key == EARLIER);
+        let start = usize::from(is_earlier(&self.rows) && (!is_earlier(&rows) || self.rows.get(1).map(|row| &row.key) != rows.get(1).map(|row| &row.key)));
+        if start > 0 {
+            self.list.list_state().splice(0..1, 0);
+        }
         self.list.sync_rows(
-            &self.rows,
+            &self.rows[start..],
             &rows,
             |r| r.key.as_str(),
-            |a, b| self.rows[a] != rows[b] || rows[b].message.is_none(),
+            |a, b| self.rows[start + a] != rows[b] || rows[b].message.is_none(),
         );
         self.rows = rows;
     }
     fn row(&self, i: usize, view: &Entity<Self>, cx: &App) -> AnyElement {
         let Some(row) = self.rows.get(i) else { return div().into_any_element() };
         let data = self.data.read(cx);
+        if row.key == EARLIER {
+            return entries::frame(i, &row.key, self.earlier(cx), false);
+        }
         let Some(d) = &data.detail else { return div().into_any_element() };
         let starts = |what| {
             let selector = format!("starts-{}", row.key);
@@ -127,10 +162,26 @@ impl Chat {
             self.status(d, view, cx)
         } else if let Some(m) = &row.message {
             let author = m.author.as_ref().and_then(|id| person(d, id));
-            let drawn = row
-                .drawn
-                .as_ref()
-                .map(|drawn| entries::message_body(i, &row.key, drawn, &HashSet::new(), |_, _| {}, &self.selection, &Looks::none(), cx));
+            let opens_file = |view: &Entity<Self>| {
+                let view = view.clone();
+                move |path: &str, uri: Option<&str>, cx: &mut App| view.update(cx, |chat, cx| chat.open_file(path, uri, cx))
+            };
+            let mut looks = Looks::none();
+            looks.previews = Some(self.composer.read(cx).previews().read(cx));
+            looks.items = self.items.items();
+            let open = opens_file(view);
+            looks.file_actions.open_path = Rc::new(move |path, uri, _, cx| open(path, uri, cx));
+            // (A picture is named by its message and its path.)
+            let open = opens_file(view);
+            looks.open = Rc::new(move |id, _, cx| {
+                if let Some((_, path)) = id.split_once('@') {
+                    open(path, None, cx);
+                }
+            });
+            let drawn = row.drawn.as_ref().map(|drawn| entries::message_body(i, &row.key, drawn, &HashSet::new(), |_, _| {}, &self.selection, &looks, cx));
+            let files = m.files.as_ref().filter(|_| m.kind != MessageKind::User).and_then(|_| {
+                sent_row(i, &kuvo_box::attachments::of_message(&yours(row.key.clone(), m)).carried, &looks, cx)
+            });
             if let Some(drawn) = drawn {
                 if m.kind == MessageKind::User {
                     // (What it answers, over it: that may be far above.)
@@ -153,6 +204,7 @@ impl Chat {
                                 .child(note(m.time_words.clone(), cx)),
                         )
                         .child(div().pl(WORDS).child(words_of(div()).child(drawn)))
+                        .children(files.map(|files| line().pl(WORDS).child(files)))
                         .into_any_element()
                 }
             } else {
@@ -173,6 +225,18 @@ impl Chat {
         };
         let selector = row.key.clone();
         entries::frame(i, &row.key, div().debug_selector(move || selector).child(body).into_any_element(), row.key == STATUS)
+    }
+
+    /// The top row, while there are earlier messages: they're read as it comes into view.
+    fn earlier(&self, cx: &App) -> AnyElement {
+        let data = self.data.clone();
+        if let Some(why) = &data.read(cx).earlier_failed {
+            return kuvo_ui::CouldntLoad::new("earlier-failed", "Earlier messages couldn’t be read.")
+                .then(why.clone())
+                .on_retry(move |_, _, cx| data.update(cx, |data, cx| data.try_earlier_again(cx)))
+                .into_any_element();
+        }
+        kuvo_ui::LoadingLabel::new("earlier", "Loading earlier messages…").compact().into_any_element()
     }
 
     /// What the chat does, with the way on without whoever it waits for. While their turn shows what
@@ -236,7 +300,13 @@ impl Chat {
 
     pub(super) fn transcript(&self, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity();
-        let list = chat_list(&self.list, move |i, _, cx| view.read(cx).row(i, &view, cx));
+        let list = chat_list(&self.list, move |i, _, cx| {
+            if view.read(cx).rows.get(i).is_some_and(|row| row.key == EARLIER) {
+                let data = view.read(cx).data.clone();
+                cx.defer(move |cx| data.update(cx, |data, cx| data.read_earlier(cx)));
+            }
+            view.read(cx).row(i, &view, cx)
+        });
         let list = if self.rows.last().is_some_and(|row| row.key == STATUS) { list } else { list.bottom_space(S3) };
         let scroll = self.list.clone();
         dock::transcript(
@@ -248,11 +318,19 @@ impl Chat {
             cx,
         )
     }
+    /// Asks which items its messages name, newest first, as its leader's own conversation has them.
+    pub(super) fn read_items(&mut self, d: &GroupChatDetail, cx: &mut Context<Self>) {
+        let Some(owner) = leader(d).and_then(|person| person.conversation.as_deref()) else { return };
+        let texts = self.rows.iter().rev().filter_map(|row| row.drawn.as_ref()).flat_map(chat_references::message_text).map(Cow::Borrowed);
+        self.items.refresh(texts, owner, &self.client, self.live, self.list.clone(), cx);
+    }
     fn selected_text(&self) -> String {
-        self.selection.text(&self.rows, |r| &r.key, Row::units, false)
+        let items = self.items.items();
+        self.selection.text(&self.rows, |r| &r.key, |r| r.units(items.as_deref()), false)
     }
     fn clipboard_text(&self) -> String {
-        self.selection.clipboard_text(&self.rows, |r| &r.key, Row::units)
+        let items = self.items.items();
+        self.selection.clipboard_text(&self.rows, |r| &r.key, |r| r.units(items.as_deref()))
     }
     /// Whether it's read yet, so there's a composer to answer a quote in.
     fn quotes(&self, cx: &App) -> bool {
@@ -266,7 +344,8 @@ impl Chat {
     pub(super) fn selection_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let quote: Option<OnBar<Self>> = self.quotes(cx).then(|| Rc::new(Self::quote_selection) as OnBar<Self>);
         let markdown: OnBar<Self> = Rc::new(|this, _, cx| {
-            selection::copy_to_clipboard(this.selection.text(&this.rows, |r| &r.key, Row::units, true), cx);
+            let items = this.items.items();
+            selection::copy_to_clipboard(this.selection.text(&this.rows, |r| &r.key, |r| r.units(items.as_deref()), true), cx);
             this.selection.put_card_away();
             cx.notify();
         });
@@ -281,7 +360,7 @@ impl Transcript for Chat {
         selection::copy_to_clipboard(self.clipboard_text(), cx);
     }
     fn select_all(&mut self, _: &selection::SelectAll, _: &mut Window, cx: &mut Context<Self>) {
-        if let (Some(a), Some(b)) = (self.rows.first(), self.rows.iter().rfind(|r| r.key != STATUS)) {
+        if let (Some(a), Some(b)) = (self.rows.iter().find(|r| r.key != EARLIER), self.rows.iter().rfind(|r| r.key != STATUS)) {
             self.selection.select_all(&a.key, &b.key);
             cx.notify();
         }

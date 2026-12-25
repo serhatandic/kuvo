@@ -9,6 +9,7 @@ import { boxBinary, boxCommand, isolatedEnv, launch, privateHome, readJSON, scra
 import { bench } from "./bench.mjs";
 import { nativeSignIns } from "./engine.mjs";
 import { openCodeSignIns, refuseSignIns, signedInBefore, withOpenCode, withoutOpenCode } from "./stand-ins/opencode-sign-ins.mjs";
+import { settingsOf } from "./settings-store.mjs";
 
 test("a short setup code joins only the computer approved in the app", { timeout: 90000 }, async t => {
   const { createServer } = await import("node:http");
@@ -661,7 +662,7 @@ test("a seed keeps existing sign-ins and keys and takes portable credentials jus
       "OpenCode's sign-in service, started for the copy, stopped after it; nothing else started");
   }
   assert.equal(fs.readFileSync(key, "utf8"), keys.KUVO_KEY_GITHUB_TOKEN);
-  const integration = readJSON(path.join(remote.home, "box/kuvo-settings-v1.json")).mcp.github;
+  const integration = settingsOf(remote.home).mcp.github;
   assert.equal(integration.disabled, true);
   assert.equal(integration.url, "https://api.githubcopilot.com/mcp/");
   assert.ok(integration.headers.Authorization.endsWith("/KUVO_KEY_GITHUB_TOKEN}"));

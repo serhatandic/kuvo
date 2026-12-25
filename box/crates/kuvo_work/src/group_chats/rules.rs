@@ -36,7 +36,7 @@ pub(super) fn plan(group_chat: &mut GroupChat, mut plan: Plan, fresh: bool) -> R
     if !group_chat.agenda.is_empty() {
         require(
             fresh || scope.is_some_and(|scope| group_chat.scopes.contains(&scope)),
-            "Only a new message can change what is discussed. Give its sequence as scopeMessage.",
+            "Only a new message can change what is discussed. Give its sequence as scope_message.",
         )?;
     }
     if let Some(scope) = scope {
@@ -118,7 +118,7 @@ pub(super) fn plan(group_chat: &mut GroupChat, mut plan: Plan, fresh: bool) -> R
             group_chat.agenda.push(entry);
         }
     }
-    if let Some(name) = plan.name.filter(|n| !n.trim().is_empty()) {
+    if let Some(name) = plan.name.filter(|n| !group_chat.named && !n.trim().is_empty()) {
         group_chat.name = name
     }
     Ok(plan.points)

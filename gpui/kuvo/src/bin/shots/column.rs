@@ -23,7 +23,7 @@ pub fn stand_in(stand_in: &StandIn, slug: &str, now: f64) {
         return;
     }
     super::pins::stand_in(stand_in, "pins-nine", now);
-    let few = ["bot_mira", "bot_inbox", "grp_launch", "bot_docs"].map(str::to_owned).to_vec();
+    let few = ["bot_mira", "bot_inbox", "group_chat_search", "bot_docs"].map(str::to_owned).to_vec();
     if slug != "column-nine" {
         stand_in.change_bots(|bots| bots.pins = Some(few));
     }

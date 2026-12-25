@@ -138,7 +138,7 @@ exec ${quote(process.execPath)} ${quote(fixture)} ${quote(log)} "$@"
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, "box/opencode.json"), "{}");
   write(log + ".steer-loss", mode);
-  const heard = () => fs.existsSync(log) ? fs.readFileSync(log,"utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
+  const heard = () => fs.existsSync(log) ? fs.readFileSync(log,"utf8").split("\n").slice(0, -1).map(line => JSON.parse(line)) : [];
   const relay = await localRelay();
   let box, nativePid;
   try {
@@ -228,7 +228,7 @@ exec ${quote(process.execPath)} ${quote(fixture)} ${quote(log)} "$@"
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, "box/opencode.json"), "{}");
   write(log + ".start-stall", "");
-  const heard = () => fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map(JSON.parse) : [];
+  const heard = () => fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").slice(0, -1).map(JSON.parse) : [];
   const relay = await localRelay();
   let box;
   try {

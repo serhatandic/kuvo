@@ -51,10 +51,12 @@ pub(super) async fn answer(
         "store": store.to_string_lossy(),
         "prompt": prompt,
     });
+    let mut env = shared.environment();
+    worker::keep_data_in(&mut env, notes.path().join("data"));
     let result = worker::call_stoppable(
         bun.executable().to_owned(),
         runtime_dir,
-        shared.environment(),
+        env,
         "answer",
         params,
         ANSWER,

@@ -171,6 +171,18 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         }))?);
     }
 
+    // What its menu offers beside its pin, in the shape of a session's: each with its words and what's
+    // asked first. `held`: why none of it can be done now.
+    answers.routes.push(serde_json::from_value::<Route>(json!({
+        "route":"GET kuvo/group_chats/:id/actions","feature":"group_chats.manage","answers":{"200":{"object":{
+            "actions":{"list":{"object":{
+                "id":choices(&["rename","delete"]),"label":"string","destructive?":{"literal":true},
+                "confirm?":{"object":{"title":"string","message":"string","label":"string"}}
+            }}},
+            "held?":"string"
+        }}}
+    }))?);
+
     // Clients mint operation IDs once, echo references, cursor and an ask's ID
     // from confirmed views and supply only picks and public text. An answer with
     // `yes: false` skips the question, or leaves the work as proposed. A message's `files` go as a
@@ -206,9 +218,19 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             "kuvo/group_chats/:id/lead",
             json!({"operation":"string","groupChat":group_chat,"leader":"string","waiting?":"string"}),
         ),
+        (
+            "kuvo/group_chats/:id/rename",
+            json!({"operation":"string","groupChat":group_chat,"name":"string"}),
+        ),
+        (
+            "kuvo/group_chats/:id/delete",
+            json!({"operation":"string","groupChat":group_chat}),
+        ),
     ] {
+        let manages = path.ends_with("/rename") || path.ends_with("/delete");
+        let feature = if manages { "group_chats.manage" } else { "group_chats" };
         answers.routes.push(serde_json::from_value::<Route>(json!({
-            "route":format!("POST {path}"),"feature":"group_chats","body":{"object":body},"answers":{"200":receipt}
+            "route":format!("POST {path}"),"feature":feature,"body":{"object":body},"answers":{"200":receipt}
         }))?);
     }
     Ok(())

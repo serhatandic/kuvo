@@ -15,6 +15,9 @@ const MOST_ENV: usize = 50;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Facts {
+    /// The project's own ID here. None from a computer that doesn't give projects one yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub name: String,
     /// A repository of its own.
     pub git: bool,
@@ -58,6 +61,7 @@ pub fn env_like(path: &str) -> bool {
 pub async fn facts(box_home: &Path, directory: &str) -> Option<Facts> {
     let (folder, entry) = listed(box_home, directory)?;
     let mut facts = Facts {
+        id: kuvo_services::git::id_of(&entry).map(str::to_owned),
         name: name_of(&folder, &entry),
         copy_env: entry.get("copyEnv").and_then(Value::as_bool),
         ..Facts::default()

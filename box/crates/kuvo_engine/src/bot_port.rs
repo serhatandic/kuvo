@@ -86,6 +86,16 @@ impl BotEngine {
             .collect()
     }
 
+    /// The session that a start's call made, by its mark. Where one may have been made (`begun`),
+    /// it's an error if any conversation here can't be read: it could be that one.
+    pub async fn session_of_call(&self, call: &str, begun: bool) -> std::io::Result<Option<Value>> {
+        let source = self.engine.agent_sessions.get()
+            .ok_or_else(|| std::io::Error::other("The coding agents aren't ready yet."))?;
+        let rows = if begun { source.worktree_inventory().await? } else { source.inventory().await? };
+        Ok(rows.into_iter().map(|row| Value::Object(row.header))
+            .find(|header| header["parentID"].is_null() && header["metadata"]["kuvo"]["call"] == call))
+    }
+
     /// The conversation's turn stopped; whether it was.
     pub async fn interrupt(&self, session: &str) -> bool {
         let Some(source) = self.theirs(session).await else {
@@ -160,16 +170,6 @@ impl BotEngine {
             .filter(|row| keep(&row.header, row.running))
             .map(|row| (Value::Object(std::sync::Arc::unwrap_or_clone(row.header)), row.running))
             .collect()
-    }
-
-    /// The group chat `session`'s current turn is for ([`Engine::turn_group`]).
-    pub async fn turn_group(&self, session: &str) -> Option<crate::group_turn::TurnGroup> {
-        self.engine.turn_group(session).await
-    }
-
-    /// The group chat whose turn in `session` asked something at `at` ([`Engine::asked_group`]).
-    pub async fn asked_group(&self, session: &str, at: u64) -> Option<crate::group_turn::TurnGroup> {
-        self.engine.asked_group(session, at).await
     }
 
     /// A conversation's last `limit` rows, newest first; none where it isn't here.
@@ -486,13 +486,14 @@ impl BotEngine {
         matches!(source.update(session, patch).await, Ok(Some(_)))
     }
 
-    /// The conversation put on `model` from its next turn; whether it was.
+    /// The conversation put on `model`, as its person's pick is: a turn under way goes on there once
+    /// the step it's at is done. Whether it was.
     pub async fn select_model(&self, session: &str, model: &Value) -> bool {
         let Some(source) = self.theirs(session).await else {
             return false;
         };
-        let chosen = source.select_model(session, model.clone(), None);
-        chosen.await.unwrap_or(false)
+        let chosen = source.switch_model(session, model.clone(), None);
+        chosen.await.is_ok_and(|here| here.is_some())
     }
 
     /// What a coding agents' conversation is told under `key`: `None` where it isn't theirs

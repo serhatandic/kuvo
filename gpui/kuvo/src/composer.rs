@@ -25,7 +25,6 @@ use kuvo_box::approval::{Approval, Here, Picked, Shown};
 use kuvo_box::client::DraftReceiptStatus;
 use kuvo_box::models::{ModelState, Offered, OfferedModel, RunsOnComputer, Side, StartHow, StartIn, Starred, effort_beside};
 use kuvo_box::typed::ModelRef;
-use kuvo_box::groups::GroupMember;
 use kuvo_box::mentions::{BotFace, Mention};
 use kuvo_box::session_context::{ContextSize, short_tokens};
 use kuvo_box::quoting::{self, Quote};
@@ -82,10 +81,7 @@ pub enum Target {
     New(StartIn),
     /// A bot not made yet: New Bot makes it from what's written, which stays here until it's made.
     NewBot,
-    /// A group chat on the box: only words go to it (`POST kuvo/groups/<id>`), and the box there
-    /// names whoever they name.
-    Group { id: String },
-    /// The owner sends commands and keeps the draft until the host acknowledges it.
+    /// A group chat: its page sends commands and keeps the draft until the host acknowledges it.
     GroupChat { id: String },
 }
 
@@ -170,8 +166,6 @@ pub enum ComposerEvent {
     /// The user sent a new message here, before any delivery updates.
     Submitted,
     StopRequested,
-    /// A group chat took what was written, or stopped: it's to be read again.
-    Wrote,
     /// Your accounts, where its model's agent is signed in to (or installed, or given a key).
     Accounts,
     /// What's on its way from here changed (`outgoing`): the conversation draws it again.
@@ -434,8 +428,7 @@ pub struct Composer {
     context_reads: u64,
     /// The keyboard to come back to the field as it's next drawn (a reply added from its box).
     focus_field: bool,
-    /// What "@" suggests for the mention being typed (the box's: `sessions.mentions`, or in a
-    /// group chat `groups.mentions`), and which mention that was; which read of them is the latest.
+    /// What "@" suggests for the mention being typed (the box's: `sessions.mentions`), and which mention that was; which read of them is the latest.
     mentions: Vec<Mention>,
     mentions_for: Option<String>,
     mention_reads: u64,
@@ -444,8 +437,7 @@ pub struct Composer {
     /// The agents and sessions picked from "@"'s list, by what went in the message: the send names
     /// those still in it.
     named: Vec<(String, String)>,
-    /// A group chat's bots, as its box lists them: "@" offers them, and each face asks one.
-    members: Vec<GroupMember>,
+    /// A group chat's members, whom "@" offers.
     group_chat_members: Vec<Mention>,
     /// What the empty field says.
     placeholder: SharedString,
@@ -532,7 +524,6 @@ impl Composer {
         match &self.target {
             _ if self.item_editor => None,
             Target::Session { id, .. } => Some(id.clone()),
-            Target::Group { id } => Some(format!("group:{id}")),
             Target::GroupChat { id } => Some(id.clone()),
             Target::New(StartIn::Side(main)) => Some(format!("side:{main}")),
             Target::New(_) => self.new_on.as_deref().map(crate::unsent::new_on),
@@ -548,7 +539,10 @@ impl Composer {
 
     fn take_kept(&mut self, cx: &mut Context<Self>) {
         let id = cx.entity_id();
-        if let Some(written) = self.whose().and_then(|whose| crate::unsent::take(&whose, id, cx)) {
+        let Some(whose) = self.whose() else { return };
+        // COMPAT(2027-03-11): what was being written to a group chat of 0.7.2 waits under its earlier id.
+        let earlier = || crate::group_chats::reference(&whose)?.id.strip_prefix("group_chat_grp").map(|rest| format!("group:grp_{rest}"));
+        if let Some(written) = crate::unsent::take(&whose, id, cx).or_else(|| crate::unsent::take(&earlier()?, id, cx)) {
             self.write_again(written, cx);
         }
     }
@@ -642,15 +636,13 @@ impl Composer {
             Target::New(StartIn::Side(_)) => "Ask a side question…".into(),
             Target::New(_) => "What should we work on?".into(),
             Target::NewBot => "What should it do?".into(),
-            Target::Group { .. } | Target::GroupChat { .. } => "Message the group…".into(),
+            Target::GroupChat { .. } => "Message the group…".into(),
         };
-        // (A group chat's messages carry no files.)
-        let takes_files = !matches!(target, Target::Group { .. });
         let field = cx.new(|cx| {
             let field = TextField::new(cx).counted_by_owner().multi_line(item.map_or(1, |(lines, _)| lines), if item_editor { 12 } else { 10 }).bare().submits_on_enter(!item_editor && crate::yours::now(cx).general.send_with == crate::yours::SendWith::Return).placeholder(item.map_or_else(|| placeholder.clone(), |(_, words)| words.into()));
             // (What's pasted long is kept apart in what's sent: drawn monospaced, folded, in a
             // group chat's too, whose messages carry only words and what was pasted in them.)
-            let field = if takes_files && !item_editor { field.takes_files() } else { field };
+            let field = if !item_editor { field.takes_files() } else { field };
             if item_editor { field.markdown() } else { field.marks_pastes(kuvo_box::parts::is_long_paste) }
         });
         let pasting = cx.subscribe(&field, |this: &mut Composer, _, pasted: &Pasted, cx| this.paste(pasted.clone(), cx));
@@ -659,7 +651,7 @@ impl Composer {
         let removing = cx.subscribe(&field, |this: &mut Composer, _, removed: &AtomsRemoved, cx| this.forget_named(&removed.0, cx));
         // ↑ on its first line, ↓ on its last: the messages sent before (`history`).
         let stepping = cx.subscribe(&field, |this: &mut Composer, _, edge: &PastEdge, cx| this.step_history(*edge, cx));
-        if takes_files && !item_editor {
+        if !item_editor {
             let find = names::name_atoms(names.clone());
             field.update(cx, |field, cx| field.set_atoms(find, cx));
         }
@@ -779,7 +771,6 @@ impl Composer {
             mention_reads: 0,
             mention_pending: false,
             named: Vec::new(),
-            members: Vec::new(),
             group_chat_members: Vec::new(),
             placeholder,
             approval: None,
@@ -816,7 +807,7 @@ impl Composer {
         cx.on_release(move |_, cx| crate::unsent::let_go(id, cx)).detach();
         composer.take_kept(cx);
         // A group chat has no model of its own to pick: its bots each have theirs.
-        if read && !matches!(composer.target, Target::Group { .. } | Target::GroupChat { .. }) {
+        if read && !matches!(composer.target, Target::GroupChat { .. }) {
             composer.read_models(cx);
             // (A conversation's mode is read as it's shown: `set_shown`.)
             if matches!(composer.target, Target::New(_)) {
@@ -824,18 +815,6 @@ impl Composer {
             }
         }
         composer
-    }
-
-    /// A composer for group chat `id`, named `name` in its placeholder.
-    pub fn for_group(client: BoxClient, id: String, name: &str, live: bool, cx: &mut Context<Self>) -> Composer {
-        let mut composer = Composer::new(client, Target::Group { id }, live, cx);
-        composer.set_group_name(name, cx);
-        composer
-    }
-
-    /// The group chat's name, as its placeholder says it.
-    pub fn set_group_name(&mut self, name: &str, cx: &mut Context<Self>) {
-        self.set_placeholder(format!("Message {name}…").into(), cx);
     }
 
     pub(crate) fn set_placeholder(&mut self, placeholder: SharedString, cx: &mut Context<Self>) {
@@ -866,28 +845,6 @@ impl Composer {
         self.set_quotes(Vec::new(), cx);
         self.clear_attachments(cx);
         self.field.update(cx, |field, cx| field.set_text("", cx));
-    }
-
-    /// A group chat's bots, as its box lists them now.
-    pub fn set_members(&mut self, members: Vec<GroupMember>, cx: &mut Context<Self>) {
-        if self.members != members {
-            self.members = members;
-            self.mentions_for = None;
-            self.read_mentions(cx);
-            cx.notify();
-        }
-    }
-
-    /// "@Name " where the message goes on: the bot's asked by name.
-    pub fn ask(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let mut text = self.text(cx);
-        if !text.is_empty() && !text.ends_with(char::is_whitespace) {
-            text.push(' ');
-        }
-        text.push_str(&format!("@{name} "));
-        self.field.update(cx, |field, cx| field.set_text(text, cx));
-        window.focus(&self.field.focus_handle(cx), cx);
-        cx.notify();
     }
 
     pub fn field(&self) -> &Entity<TextField> {
@@ -956,7 +913,7 @@ impl Composer {
             Target::Session { .. } => self.folder.clone(),
             // (The box reads its own lists for one that isn't a folder there.)
             Target::New(StartIn::Project(project)) => Some(there(project).to_owned()),
-            Target::New(_) | Target::NewBot | Target::Group { .. } | Target::GroupChat { .. } => None,
+            Target::New(_) | Target::NewBot | Target::GroupChat { .. } => None,
         }
     }
 
@@ -1135,7 +1092,7 @@ impl Composer {
         match &self.target {
             Target::Session { .. } => self.models.state.as_ref().map_or_else(|| self.header_model.clone(), |state| state.model.clone()),
             Target::New(_) | Target::NewBot => self.picked.clone().or_else(|| self.models.offered.as_ref()?.starting.clone().flatten()),
-            Target::Group { .. } | Target::GroupChat { .. } => None,
+            Target::GroupChat { .. } => None,
         }
     }
 
@@ -1144,7 +1101,7 @@ impl Composer {
     pub fn menu_models(&self) -> Vec<OfferedModel> {
         let side = match &self.target {
             Target::Session { place, .. } => Some(Side::of(*place)),
-            Target::New(_) | Target::NewBot | Target::Group { .. } | Target::GroupChat { .. } => None,
+            Target::New(_) | Target::NewBot | Target::GroupChat { .. } => None,
         };
         let models = self.models.offered.as_ref().map(|offered| offered.models.as_slice()).unwrap_or_default();
         models.iter().filter(|model| model.is_offered() && (self.models.offered.as_ref().is_some_and(|offered| offered.scoped) || side.is_none_or(|side| model.side == side))).cloned().collect()
@@ -1221,7 +1178,7 @@ impl Composer {
         match &self.target {
             Target::Session { .. } => self.models.state.as_ref().is_some_and(|state| state.choose),
             Target::New(_) | Target::NewBot => self.picked.is_none() && self.models.offered.as_ref().is_some_and(|offered| offered.starting == Some(None)),
-            Target::Group { .. } | Target::GroupChat { .. } => false,
+            Target::GroupChat { .. } => false,
         }
     }
 
@@ -1365,7 +1322,7 @@ impl Composer {
                 self.take_context_read(context, cx);
             }
             Target::New(_) => self.here = self.client.approval_here().ok(),
-            Target::NewBot | Target::Group { .. } | Target::GroupChat { .. } => {}
+            Target::NewBot | Target::GroupChat { .. } => {}
         }
     }
 
@@ -1486,7 +1443,7 @@ impl Composer {
     pub fn pick(&mut self, model: ModelRef, cx: &mut Context<Self>) {
         match self.target.clone() {
             // (Each of a group chat's bots has its own model.)
-            Target::Group { .. } | Target::GroupChat { .. } => {}
+            Target::GroupChat { .. } => {}
             Target::New(_) | Target::NewBot => {
                 self.picked = Some(model);
                 self.read_models(cx);
@@ -1497,7 +1454,8 @@ impl Composer {
                 self.reads += 1;
                 self.model_read_pending = false;
                 self.deferred_context = None;
-                self.picking = Some(model.clone());
+                // (One at a time, so the last one picked is the last its box hears of.)
+                let on_its_way = self.picking.replace(model.clone()).is_some();
                 // Shown at once; what its box says of it comes with the next read.
                 // As without the box's word on it, until it's asked again.
                 let name = self.menu_models().into_iter().find(|offered| offered.is(&model)).map(|offered| offered.name);
@@ -1507,21 +1465,27 @@ impl Composer {
                     state.unsaid();
                 }
                 cx.notify();
-                let client = self.client.clone();
-                let picked = model.clone();
-                self.spawn(cx, move || client.select_model(&id, place, &model), move |this, result, cx| {
-                    // (Only the latest pick's change ends the wait: an earlier one's coming back
-                    // first leaves the latest's.)
-                    if this.picking.as_ref() == Some(&picked) {
-                        this.picking = None;
-                    }
-                    if let Err(error) = result {
-                        this.set_note(Note { text: format!("The model wasn’t changed: {error}").into(), warning: true }, cx);
-                    }
-                    this.read_models(cx);
-                });
+                if !on_its_way {
+                    self.send_pick(id, place, model, cx);
+                }
             }
         }
+    }
+
+    /// Puts the conversation on `picked`, then on the latest one picked meanwhile.
+    fn send_pick(&mut self, id: String, place: Where, picked: ModelRef, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        let (session, model) = (id.clone(), picked.clone());
+        self.spawn(cx, move || client.select_model(&session, place, &model), move |this, result, cx| {
+            if let Some(latest) = this.picking.clone().filter(|latest| *latest != picked) {
+                return this.send_pick(id, place, latest, cx);
+            }
+            this.picking = None;
+            if let Err(error) = result {
+                this.set_note(Note { text: format!("The model wasn’t changed: {error}").into(), warning: true }, cx);
+            }
+            this.read_models(cx);
+        });
     }
 
     /// The computer it's on, by name, for the Full Access question ("This Mac", a machine's name).
@@ -1545,7 +1509,7 @@ impl Composer {
     /// Reads the mode: the conversation's, or for a new one, this computer's.
     pub fn read_approval(&mut self, cx: &mut Context<Self>) {
         match self.target.clone() {
-            Target::NewBot | Target::Group { .. } | Target::GroupChat { .. } => {}
+            Target::NewBot | Target::GroupChat { .. } => {}
             Target::Session { id, .. } => {
                 let (client, picks) = (self.client.clone(), self.approval_picks);
                 self.spawn(cx, move || client.session_approval(&id), move |this, read, cx| {
@@ -1574,7 +1538,7 @@ impl Composer {
         match &self.target {
             Target::Session { .. } => self.approval.clone(),
             Target::New(_) => self.here.as_ref().map(|here| here.shown(self.picked_approval.clone().unwrap_or_else(|| here.default.clone()))),
-            Target::NewBot | Target::Group { .. } | Target::GroupChat { .. } => None,
+            Target::NewBot | Target::GroupChat { .. } => None,
         }
     }
 
@@ -1594,7 +1558,7 @@ impl Composer {
         }
         self.confirming_full_access = false;
         match self.target.clone() {
-            Target::NewBot | Target::Group { .. } | Target::GroupChat { .. } => {}
+            Target::NewBot | Target::GroupChat { .. } => {}
             Target::New(_) => {
                 self.picked_approval = Some(approval);
                 cx.notify();
@@ -1697,11 +1661,10 @@ impl Composer {
         }
         let text = self.text(cx);
         let pasted: Vec<kuvo_box::parts::Pasted> = self.field.read(cx).pasted().into_iter().map(|range| kuvo_box::parts::Pasted { start: range.start, end: range.end }).collect();
-        let group = matches!(self.target, Target::Group { .. });
         // (A conversation's messages queue behind each other here: Send is never held for one on
-        // its way. Starting one, or a group's, is one request at a time.)
+        // its way. Starting one is one request at a time.)
         let session = matches!(self.target, Target::Session { .. });
-        if (text.trim().is_empty() && self.quotes.is_empty() && (group || self.attached.is_empty())) || (self.sending && !session) {
+        if (text.trim().is_empty() && self.quotes.is_empty() && self.attached.is_empty()) || (self.sending && !session) {
             return;
         }
         if matches!(self.target, Target::GroupChat { .. }) {
@@ -1746,35 +1709,11 @@ impl Composer {
         });
         cx.notify();
         let client = self.client.clone();
-        if matches!(self.target, Target::Session { .. } | Target::Group { .. }) {
+        if matches!(self.target, Target::Session { .. }) {
             cx.emit(ComposerEvent::Submitted);
         }
         match self.target.clone() {
             Target::NewBot | Target::GroupChat { .. } => unreachable!(),
-            Target::Group { id } => {
-                self.attached = files;
-                self.named.clear();
-                // (What it replies to goes ahead of its words, as every app writes a quote.)
-                let quotes = std::mem::take(&mut self.quotes);
-                let words = if quotes.is_empty() { text.clone() } else { quoting::message(&quotes, &text) };
-                // (What was pasted moves past what it replies to, as in a session's.)
-                let pasted = kuvo_box::parts::pasted_for(&text, &words, &draft.pasted);
-                self.spawn(cx, move || client.write_to_group(&id, &words, &pasted), move |this, result, cx| {
-                    this.sending = false;
-                    this.starting = None;
-                    match result {
-                        Ok(()) => cx.emit(ComposerEvent::Wrote),
-                        // Turned down (moving, its bridge not there): it stays to send again, with why.
-                        Err(error) => {
-                            let mut quotes = quotes;
-                            quotes.append(&mut this.quotes);
-                            this.set_quotes(quotes, cx);
-                            this.put_back(&text, Some(kuvo_box::accounts::said(&error)), cx)
-                        }
-                    }
-                    cx.notify();
-                });
-            }
             Target::Session { id, .. } => {
                 // Keep the quote with the draft for display and delivery.
                 let quotes = std::mem::take(&mut self.quotes);
@@ -2246,17 +2185,6 @@ impl Composer {
             cx.emit(ComposerEvent::StopRequested);
             return;
         }
-        if let Target::Group { id } = self.target.clone() {
-            let client = self.client.clone();
-            self.spawn(cx, move || client.stop_group(&id), |this, result, cx| {
-                match result {
-                    Ok(()) => cx.emit(ComposerEvent::Wrote),
-                    Err(error) => this.set_note(Note { text: format!("It didn’t stop: {}", kuvo_box::accounts::said(&error)).into(), warning: true }, cx),
-                }
-                cx.notify();
-            });
-            return;
-        }
         let Target::Session { id, .. } = self.target.clone() else { return };
         let client = self.client.clone();
         // (What's still on its way goes with it: its box holds it as it comes.)
@@ -2442,7 +2370,7 @@ impl Composer {
                 added.push(path);
             }
         }
-        if !self.item_editor && !matches!(self.target, Target::Group { .. }) {
+        if !self.item_editor {
             self.read_tiles(added, None, cx);
         }
         cx.notify();
@@ -2584,15 +2512,14 @@ impl Composer {
         if text.is_empty() {
             return;
         }
-        let takes_files = !matches!(self.target, Target::Group { .. });
         let to = match &self.target {
-            Target::Group { .. } | Target::GroupChat { .. } => "Reply…".to_owned(),
+            Target::GroupChat { .. } => "Reply…".to_owned(),
             _ => "Reply to the agent…".to_owned(),
         };
         let atoms = names::name_atoms(self.names.clone());
         let field = cx.new(|cx| {
             let field = TextField::new(cx).counted_by_owner().multi_line(1, 6).bare().submits_on_enter(true).placeholder(to);
-            let mut field = if takes_files { field.takes_files() } else { field };
+            let mut field = field.takes_files();
             field.set_atoms(atoms, cx);
             field
         });
@@ -2719,7 +2646,6 @@ impl Composer {
         let client = self.preview_client();
         let strip = tiles::strip(&reply.attached.clone(), &self.previews, &client, reply.field.focus_handle(cx), |this: &mut Composer, at, cx| this.detach_from_reply(at, cx), cx);
         let written = !reply.field.read(cx).text().trim().is_empty() || !reply.attached.is_empty();
-        let takes_files = !matches!(self.target, Target::Group { .. });
         Some(
             div()
                 .debug_selector(|| "quote-reply-box".into())
@@ -2727,7 +2653,7 @@ impl Composer {
                 .flex()
                 .flex_col()
                 .gap(space::S2)
-                .when(takes_files, |d| d.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.attach_to_reply(paths.paths().to_vec(), cx))))
+                .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.attach_to_reply(paths.paths().to_vec(), cx)))
                 .child(
                     div()
                         .flex()
@@ -2766,7 +2692,7 @@ impl Composer {
     /// Files and pictures put in the reply being written (pasted, dropped): each picture named
     /// where you're writing in it, after the message's own.
     pub fn attach_to_reply(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let Some(id) = self.reply.as_ref().map(|reply| reply.id).filter(|_| !matches!(self.target, Target::Group { .. })) else { return };
+        let Some(id) = self.reply.as_ref().map(|reply| reply.id) else { return };
         self.attach_named_into(Writing::Reply(id), paths, cx);
     }
 
@@ -2834,10 +2760,9 @@ impl Composer {
             return;
         }
         let place = match &self.target {
-            Target::Group { id } => Place::Group(id.clone()),
-            Target::Session { id, .. } => Place::Session(Some(id.clone())),
-            Target::New(_) if !self.item_editor => Place::Session(None),
-            Target::NewBot => Place::Session(None),
+            Target::Session { id, .. } => Some(id.clone()),
+            Target::New(_) if !self.item_editor => None,
+            Target::NewBot => None,
             _ => return,
         };
         let typed = mention_query(&text).map(|(_, query)| query.to_owned());
@@ -2857,10 +2782,7 @@ impl Composer {
         // half typed.
         self.mention_pending = true;
         let client = self.client.clone();
-        let ask = move || match &place {
-            Place::Group(group) => client.group_mentions(group, &query),
-            Place::Session(session) => client.mentions(session.as_deref(), &query),
-        };
+        let ask = move || client.mentions(place.as_deref(), &query);
         if self.live {
             // Asked once typing pauses a moment, not on every key.
             self.tasks.retain(|task| !task.is_ready());
@@ -2974,25 +2896,6 @@ impl Composer {
             .into_any_element()
     }
 
-    /// A group chat's bots, each a still face that asks it by name.
-    fn member_faces(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let held = self.client.gate().is_held();
-        self.members
-            .iter()
-            .map(|member| {
-                let name = member.name.clone();
-                let face = crate::groups::chat::face(&member.id, member.look.as_ref(), px(20.));
-                Button::mark_only(SharedString::from(format!("ask-{}", member.id)), face, format!("Ask {}", member.name))
-                    .pill()
-                    .size(ButtonSize::Row)
-                    // (Held: the face as it is, asking nothing.)
-                    .when(held, |face| face.said())
-                    .on_click(cx.listener(move |this, _, window, cx| this.ask(&name, window, cx)))
-                    .into_any_element()
-            })
-            .collect()
-    }
-
     /// What the picker offers here, worked out once for what the box last said.
     /// (A list not read for its conversation, unscoped, has both sides': its side's are kept.)
     fn catalog(&mut self) -> Arc<Catalog> {
@@ -3001,7 +2904,7 @@ impl Composer {
         }
         let side = match &self.target {
             Target::Session { place, .. } => Some(Side::of(*place)),
-            Target::New(_) | Target::NewBot | Target::Group { .. } | Target::GroupChat { .. } => None,
+            Target::New(_) | Target::NewBot | Target::GroupChat { .. } => None,
         };
         let catalog = Arc::new(self.models.offered.as_ref().map(|offered| Catalog::new(offered, |model| self.models.offered.as_ref().is_some_and(|offered| offered.scoped) || side.is_none_or(|side| model.side == side))).unwrap_or_default());
         self.catalog = Some(catalog.clone());
@@ -3312,7 +3215,7 @@ fn models_of(client: &BoxClient, target: &Target, picked: Option<&ModelRef>, fol
             Some(state) => Said::Is(Box::new(state)),
             None => Said::Unsaid(client.session_model_reference(id, *place).ok().flatten()),
         }),
-        Target::New(_) | Target::NewBot | Target::Group { .. } | Target::GroupChat { .. } => None,
+        Target::New(_) | Target::NewBot | Target::GroupChat { .. } => None,
     };
     (offered, said_all, state)
 }
@@ -3340,12 +3243,6 @@ impl First {
         self.draft.files = message_files(&self.files, &self.names, client.here(), pasted)?;
         Ok(())
     }
-}
-
-/// Where a mention's suggestions are asked: a group chat, or a conversation.
-enum Place {
-    Group(String),
-    Session(Option<String>),
 }
 
 /// Whether `name` (as "@" put it in) is still in `text`, as a word of its own.
@@ -3613,9 +3510,8 @@ impl Render for Composer {
         self.list_at = self.list_at.min(offers.len().saturating_sub(1));
         self.follow_suggestion(cx);
         let suggested = self.show_suggestion(cx);
-        let group = matches!(self.target, Target::Group { .. });
         let stop = self.running && (matches!(self.target, Target::GroupChat { .. })
-            || empty && matches!(self.target, Target::Session { .. } | Target::Group { .. }));
+            || empty && matches!(self.target, Target::Session { .. }));
         let save = self.save_button(empty, cx);
         let send = if let Some(save) = save {
             save
@@ -3640,7 +3536,7 @@ impl Render for Composer {
         // The other ways to send while the agent works, beside Send (none while editing: Save).
         let choices = (self.running && !empty && self.editing.is_none() && matches!(self.target, Target::Session { .. })).then(|| self.send_choices(cx));
         // The list's keys while it shows, and while a mention's suggestions are on their way.
-        let waiting = self.mention_pending && !group && mention_query(&text).is_some() && self.list_dismissed.as_deref() != Some(text.as_str());
+        let waiting = self.mention_pending && mention_query(&text).is_some() && self.list_dismissed.as_deref() != Some(text.as_str());
         let context = if !offers.is_empty() || waiting {
             format!("{CONTEXT} {LIST}")
         } else if suggested {
@@ -3691,7 +3587,7 @@ impl Render for Composer {
                 this.list_dismissed = Some(this.text(cx));
                 cx.notify();
             }))
-            .when(!group, |d| d.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.attach_named(paths.paths().to_vec(), cx))))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.attach_named(paths.paths().to_vec(), cx)))
             .w_full()
             .flex()
             .flex_col()
@@ -3708,7 +3604,6 @@ impl Composer {
     /// conversation under what takes the box's place (an agent's question, a subagent that takes
     /// no messages), so the row stays.
     pub fn row(&mut self, notices: Vec<kuvo_ui::Said>, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let group = matches!(self.target, Target::Group { .. });
         let mut left: Vec<AnyElement> = Vec::new();
         if self.read_only {
             // (A conversation that takes no messages: no +, no Runs on, no mode; its model and
@@ -3716,15 +3611,11 @@ impl Composer {
             let right: Vec<AnyElement> = self.model_chip(cx).into_iter().collect();
             return row_saying(left, notices, right, status_slot(self.context, cx)).into_any_element();
         }
-        if group {
-            left.extend(self.member_faces(cx));
-        } else {
-            left.push(div().debug_selector(|| "composer-attach".into()).child(attach_button().disabled(self.client.gate().is_held() || (self.sending && self.target == Target::NewBot)).on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))).into_any_element());
-        }
+        left.push(div().debug_selector(|| "composer-attach".into()).child(attach_button().disabled(self.client.gate().is_held() || (self.sending && self.target == Target::NewBot)).on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))).into_any_element());
         left.extend(self.runs_on_chip(cx));
         left.extend(self.worktree_chip(cx));
         let right: Vec<AnyElement> = self.model_chip(cx).into_iter().collect();
-        let context = (!group).then_some(self.context).flatten();
+        let context = self.context;
         row_saying(left, notices, right, status_slot(context, cx)).into_any_element()
     }
 

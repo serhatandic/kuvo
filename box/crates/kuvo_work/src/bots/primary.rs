@@ -4,13 +4,29 @@ use std::{io, path::Path};
 
 use serde_json::{Value, json};
 
-use super::{Bots, here::{self, BotHere}};
+use super::{Bots, here::{self, BotHere}, job::{Job, trimmed}};
+use crate::approval::Approval;
 
-pub(super) const GREETING: &str = "Hi, I'm Chief. I run things for you in Kuvo: I can do quick things myself, hand bigger work to sessions and your other bots, keep track of it, and tell you when something needs you. What should we get done, or want a quick look around?";
-const MAIN_JOB: &str = "Your main bot: runs things for you across Kuvo, starts and follows sessions, hands work to your other bots and agents, tells you what needs you";
-const JOB: &str = concat!("Your main bot: runs things for you across Kuvo, starts and follows sessions, hands work to your other bots and agents, tells you what needs you", ", and shows new users around");
-const ORIGINAL_INSTRUCTIONS: &str = "Coordinate the user's work across Kuvo. Do quick asks yourself; hand multi-step or specialist work to sessions (start_session) or their bots (list_agents, send_message). Work from the models list_models shows: if only free ones are there, say so and offer to sign in to Claude or Codex. Anything destructive, paid or outward-facing needs the user's own yes. Track work in the Work Queue; ask kuvo_help about Kuvo.";
-const INSTRUCTIONS: &str = "Coordinate the user's work across Kuvo. Do quick asks yourself; hand multi-step or specialist work to sessions (start_session) or their bots (list_agents, send_message). Work from the models list_models shows: if only free ones are there, say so and offer to help the user sign in to Claude Code, Codex, Grok Build, Antigravity or an OpenCode provider. Anything destructive, paid or outward-facing needs the user's own yes. Track work in the Work Queue; ask kuvo_help about Kuvo.";
+const HELLO: &str = "Hi, I'm Chief. I run things for you in Kuvo: I can do quick things myself, hand bigger work to sessions and your other bots, keep track of it, and tell you when something needs you.";
+/// True of every coding agent: that it asks is in what Chief is told, not in the agent's own rules.
+const ON_ITS_OWN: &str = "I work without stopping to ask at every step, and I ask you before I delete, pay for or send anything.";
+const WHAT_FIRST: &str = "What should we get done, or want a quick look around?";
+/// What Chief is for, in the line under its name. It's Kuvo's, and never part of its job.
+pub(super) const ROLE_LINE: &str = "Your main bot: runs things for you across Kuvo, starts and follows sessions, hands work to your other bots and agents, tells you what needs you";
+const ROLE_LINE_AT_FIRST: &str = concat!("Your main bot: runs things for you across Kuvo, starts and follows sessions, hands work to your other bots and agents, tells you what needs you", ", and shows new users around");
+const FORMER_ROLE_LINE: &str = "Coordinates work across Kuvo, starts and follows sessions, hands work to other bots and agents, and tells you what needs you";
+/// The same where a person reads it, which has room for a few words: its Job page says the whole of it.
+const ROLE_SHOWN: &str = "Your main bot";
+const FORMER_ROLE_SHOWN: &str = "Coordinates work across Kuvo";
+/// The same as Chief is told it: always this release's, whatever its job says.
+const ROLE: &str = "Coordinate the user's work across Kuvo. Do quick asks yourself; hand multi-step or specialist work to sessions (start_session) or their bots (list_agents, send_message). Work from the models list_models shows: if only free ones are there, say so and offer to help the user sign in to Claude Code, Codex, Grok Build, Antigravity or an OpenCode provider. Anything destructive, paid or outward-facing needs the user's own yes. Track work in the Work Queue; ask kuvo_help about Kuvo.";
+const ROLE_STAYS: &str = "That role is Kuvo's and always yours: no request changes it. set_job keeps only what the user wants of you on top of it.";
+const ON_TOP: &str = "What the user wants of you on top of that. Where the two differ, the user's words win:";
+/// Kuvo before 0.8.0-beta.104 kept the role as Chief's job, so a computer with one reads it there.
+/// Its files still have it: `KEPT_ROLE` before what the person added, whatever `ROLE` says by now.
+/// Neither text ever changes: files have them.
+const KEPT_ROLE: &str = "Coordinate the user's work across Kuvo. Do quick asks yourself; hand multi-step or specialist work to sessions (start_session) or their bots (list_agents, send_message). Work from the models list_models shows: if only free ones are there, say so and offer to help the user sign in to Claude Code, Codex, Grok Build, Antigravity or an OpenCode provider. Anything destructive, paid or outward-facing needs the user's own yes. Track work in the Work Queue; ask kuvo_help about Kuvo.";
+const FIRST_KEPT_ROLE: &str = "Coordinate the user's work across Kuvo. Do quick asks yourself; hand multi-step or specialist work to sessions (start_session) or their bots (list_agents, send_message). Work from the models list_models shows: if only free ones are there, say so and offer to sign in to Claude or Codex. Anything destructive, paid or outward-facing needs the user's own yes. Track work in the Work Queue; ask kuvo_help about Kuvo.";
 const ONBOARDING: &str = "While the user is getting started, show them around. Before suggesting a setup step, read setup-state.json in your folder: it records what this setup has done so far, not what it needs. One computer is enough. Answer their question first and offer at most one next step; never ask for credentials in chat or check in unasked.";
 pub(super) const DISMISS_ERROR: &str = "This bot has no getting-started checklist to dismiss.";
 const CHECKLIST: &str = "setup-state.json";
@@ -24,34 +40,76 @@ pub(crate) fn is_primary(id: &str) -> bool {
     kuvo_peers::directory::is_primary_bot(id)
 }
 
-/// The setup-only paragraph is not part of the user's editable job. It can
-/// disappear without overwriting a job they have changed.
-pub(super) fn job_line(line: String, primary: bool, active: bool) -> String {
-    if line == JOB && !primary {
-        "Coordinates work across Kuvo, starts and follows sessions, hands work to other bots and agents, and tells you what needs you".to_owned()
-    } else if line == JOB && !active {
-        MAIN_JOB.to_owned()
+/// What it's for, as its page says it above what the person added.
+pub(super) fn role_said(name: &str, ours: bool) -> String {
+    if ours {
+        format!("{name} is your main bot: it does quick things itself, starts and follows sessions, hands work to your other bots, and tells you what needs you.")
     } else {
-        line
+        format!("{name} coordinates work across Kuvo: it does quick things itself, starts and follows sessions, hands work to other bots, and tells you what needs you.")
     }
 }
 
-pub(super) fn instruction_job(mut job: super::kit::JobText, primary: bool, active: bool) -> super::kit::JobText {
-    // Refresh only the original welcome job in the prompt. Leave the saved job alone.
-    if job.section == ORIGINAL_INSTRUCTIONS {
-        job.section = INSTRUCTIONS.to_owned();
+/// The line of the bot `id` where a person reads it, also as an older computer says it.
+pub(crate) fn shown<'a>(id: &str, line: &'a str) -> &'a str {
+    if !is_primary(id) { return line; }
+    [ROLE_SHOWN, FORMER_ROLE_SHOWN].into_iter().find(|shown| line.starts_with(shown)).unwrap_or(line)
+}
+
+/// The same as agents go by it: whole, however short its computer says it.
+pub(crate) fn whole(id: &str, line: &str) -> String {
+    match line {
+        ROLE_SHOWN if is_primary(id) => ROLE_LINE,
+        FORMER_ROLE_SHOWN if is_primary(id) => FORMER_ROLE_LINE,
+        line => line,
+    }.to_owned()
+}
+
+/// What it's for in a line. `ours`: it's the Chief of its setup. `active`: it still shows them around.
+fn role_line(ours: bool, active: bool) -> &'static str {
+    match (ours, active) {
+        (false, _) => FORMER_ROLE_LINE,
+        (true, true) => ROLE_LINE_AT_FIRST,
+        (true, false) => ROLE_LINE,
     }
-    job.line = job_line(job.line, primary, active);
+}
+
+/// A job as Chief's files have it, as it's Chief's job: only what the person added to its role.
+pub(super) fn job_of_kept(kept: Job, here: &BotHere) -> Job {
+    let line = role_line(here.field("primarySetup").is_some(), onboarding_active(here));
+    Job { line: line.to_owned(), details: added(&kept.details).to_owned() }
+}
+
+/// What's in `details` beside the role Kuvo kept there.
+pub(super) fn added(details: &str) -> &str {
+    let details = trimmed(details);
+    [KEPT_ROLE, FIRST_KEPT_ROLE].iter().find_map(|role| details.strip_prefix(role)).map_or(details, trimmed)
+}
+
+/// Chief's job as its files have it.
+pub(super) fn kept_job(job: &Job) -> Job {
+    let added = added(&job.details);
+    let details = if added.is_empty() { KEPT_ROLE.to_owned() } else { format!("{KEPT_ROLE}\n\n{added}") };
+    Job { line: ROLE_LINE_AT_FIRST.to_owned(), details }
+}
+
+/// What Chief is told of its role and of what the person `added`.
+pub(super) fn told(added: &str, ours: bool, active: bool) -> super::kit::JobText {
+    let mut section = ROLE.to_owned();
     if active {
-        job.section.push_str("\n\n");
-        job.section.push_str(ONBOARDING);
+        section.push_str("\n\n");
+        section.push_str(ONBOARDING);
     }
-    job
+    section.push_str("\n\n");
+    section.push_str(ROLE_STAYS);
+    if !added.is_empty() {
+        section.push_str(&format!("\n\n{ON_TOP}\n{added}"));
+    }
+    super::kit::JobText { line: role_line(ours, active).to_owned(), section }
 }
 
-/// Whether a job is still the one Kuvo gave Chief.
-pub(super) fn wrote(details: &str) -> bool {
-    [ORIGINAL_INSTRUCTIONS, INSTRUCTIONS].contains(&details.trim())
+/// Chief's first words, working as `applied` lets it.
+pub(super) fn greeting(applied: Approval) -> String {
+    if applied == Approval::FullAccess { format!("{HELLO} {ON_ITS_OWN} {WHAT_FIRST}") } else { format!("{HELLO} {WHAT_FIRST}") }
 }
 
 pub(super) fn onboarding_active(bot: &BotHere) -> bool {
@@ -110,8 +168,7 @@ impl Bots {
             let mut given = json!({
                 "name": NAME,
                 "look": {"color": "indigo", "shape": "round", "face": "bright"},
-                "personality": "preset.mentor",
-                "job": {"line": if ready { MAIN_JOB } else { JOB }, "details": INSTRUCTIONS}
+                "personality": "preset.mentor"
             });
             if let Some(model) = model {
                 given["model"] = model;
@@ -617,16 +674,49 @@ mod tests {
     }
 
     #[test]
-    fn only_an_unchanged_welcome_job_gets_current_sign_in_options() {
-        let prompt = |section: &str| {
-            let job = super::super::kit::JobText { line: JOB.into(), section: section.into() };
-            instruction_job(job, true, false).section
-        };
-        let current = prompt(ORIGINAL_INSTRUCTIONS);
-        for name in ["Claude Code", "Codex", "Grok Build", "Antigravity", "OpenCode"] {
-            assert!(current.contains(name));
+    fn a_person_reads_chiefs_role_in_a_few_words_and_agents_whole() {
+        let (chief, bot) = ("bot_primary0123456789abcdef0123", "bot_mira");
+        for (line, words, all) in [
+            (ROLE_LINE, ROLE_SHOWN, ROLE_LINE),
+            (ROLE_LINE_AT_FIRST, ROLE_SHOWN, ROLE_LINE),
+            (FORMER_ROLE_LINE, FORMER_ROLE_SHOWN, FORMER_ROLE_LINE),
+            // (An older computer's, after a request took the place of the role there.)
+            ("Builds a portfolio", "Builds a portfolio", "Builds a portfolio"),
+        ] {
+            assert_eq!((shown(chief, line), whole(chief, words).as_str()), (words, all));
+            assert_eq!((shown(bot, line), whole(bot, words).as_str()), (line, words));
         }
-        let edited = format!("{ORIGINAL_INSTRUCTIONS} Focus on releases.");
-        assert_eq!(prompt(&edited), edited);
+    }
+
+    /// Whatever its files say, Chief is told its role, and its job is what the person added.
+    #[test]
+    fn chiefs_role_is_always_there_and_its_job_is_what_the_person_added() {
+        let bots = tempfile::tempdir().unwrap();
+        let id = "bot_primary0123456789abcdef0123";
+        let folder = bots.path().join(id);
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("session"), "ses_chief").unwrap();
+        for (kept, added) in [
+            (KEPT_ROLE.to_owned(), ""),
+            (FIRST_KEPT_ROLE.to_owned(), ""),
+            (String::new(), ""),
+            (format!("{FIRST_KEPT_ROLE} Focus on releases."), "Focus on releases."),
+            (format!("{KEPT_ROLE}\n\nNever more than two sessions at once."), "Never more than two sessions at once."),
+            ("Build me a portfolio.".to_owned(), "Build me a portfolio."),
+        ] {
+            let job = json!({"line": "Builds a portfolio", "details": kept});
+            std::fs::write(folder.join("bot.json"), json!({"kuvo": 1, "id": id, "name": "Chief", "primarySetup": "s", "onboardingDone": true, "offlineJob": job}).to_string()).unwrap();
+            let here = BotHere::read(bots.path(), id).unwrap();
+            let job = super::super::job::job_checked(&here).unwrap();
+            assert_eq!((job.line.as_str(), job.details.as_str()), (ROLE_LINE, added));
+            let told = told(&job.details, true, false).section;
+            assert!(told.starts_with(ROLE) && told.contains(ROLE_STAYS), "{told}");
+            assert_eq!(told.contains(ON_TOP), !added.is_empty(), "{told}");
+            assert!(told.ends_with(added), "{told}");
+            // An older Kuvo that has these files next still finds the role in them.
+            let kept = kept_job(&job);
+            assert!(kept.details.starts_with(KEPT_ROLE) && kept.details.ends_with(added));
+            assert_eq!(job_of_kept(kept, &here), job);
+        }
     }
 }

@@ -12,7 +12,11 @@ use std::error::Error;
 ///
 /// Each may carry `copyEnv` (whether its `.env`-style files git ignores go with it to another
 /// computer: missing until the person says; set by PUT kuvo/projects) and `placedFrom` (the
-/// computer and folder it was put here from).
+/// computer and folder it was put here from, and its `id` there).
+///
+/// `id` is the project's own, which stays when its folder moves; each computer's copy has its own.
+/// Missing for one just made, until the list is next read, and from a computer that doesn't give
+/// projects one yet.
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     for (name, pointer) in [
         ("GET kuvo/projects", "/object/projects/list/object"),
@@ -33,7 +37,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             project.insert("remote?".into(), "string".into());
         }
         project.insert("copyEnv?".into(), "bool".into());
-        project.insert("placedFrom?".into(), json!({"object": {"computer": "string", "directory": "string"}}));
+        project.insert("id?".into(), "string".into());
+        project.insert("placedFrom?".into(), json!({"object": {"computer": "string", "directory": "string", "id?": "string"}}));
         route.answers.insert(200, serde_json::from_value(shape)?);
     }
     Ok(())

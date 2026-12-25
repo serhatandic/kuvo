@@ -8,8 +8,10 @@ import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { boxBinary, boxCommand, isolatedEnv, openLine, request, scratch, until } from "./adapter.mjs";
+import { seedArtifacts, seedNewerArtifacts } from "./artifacts-db.mjs";
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
+import { saveSettings, settingsOf } from "./settings-store.mjs";
 
 const sha256 = data => createHash("sha256").update(data).digest("hex");
 const artId = filePath => "art_" + sha256(filePath).slice(0, 24);
@@ -29,19 +31,6 @@ test("an unused artifact store and empty background inventory do not write files
   assert.equal(artifacts.status, 200, artifacts.text);
   assert.ok(existsSync(path.join(artifactRoot, "key")));
 });
-
-function seedArtifacts(home, entries, copies = []) {
-  mkdirSync(path.join(home, "artifacts", "log"), { recursive: true });
-  mkdirSync(path.join(home, "artifacts", "copies"), { recursive: true });
-  writeFileSync(path.join(home, "artifacts", "key"), Buffer.alloc(32, 0x24));
-  for (const [hex, bytes] of copies) {
-    const dir = path.join(home, "artifacts", "copies", hex.slice(0, 2));
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(path.join(dir, hex), bytes);
-  }
-  const lines = entries.map(e => JSON.stringify({ ...e, formatVersion: 1 })).join("\n") + "\n";
-  writeFileSync(path.join(home, "artifacts", "log", "2026-10.jsonl"), lines);
-}
 
 function seedLibrary(home, items) {
   mkdirSync(path.join(home, "library"), { recursive: true });
@@ -297,18 +286,38 @@ test("library routes: list, filter, hide, gone fallback, backfill and format ref
   assert.equal(unhidden.json.hidden, undefined);
 });
 
-test("future artifact index formatVersion is refused with 409 without touching the log", async t => {
+test("a deleted file whose last copy went stays in its list and says why", async t => {
+  const { computer } = await bench(t);
+  const box = await computer("CopyWent");
+  const file = path.join(box.home, "went.txt"), id = artId(file), at = "2026-10-26T10:00:00.000Z";
+  const version = (n, rest) => ({ n, at, by: { kind: "agent", session: "ses_1" }, via: ["write"], edits: 1, size: 5, ...rest });
+  const a = {
+    id, path: file, name: "went.txt", kind: "document", type: "text/plain",
+    where: { bots: [], sessions: ["ses_1"], groups: [] }, pinned: null, gone: at, updated: at,
+  };
+  seedArtifacts(box.home, [
+    { a, v: version(1, { status: "added", hash: "sha256:" + sha256("words"), kept: false, reason: "cleared" }) },
+    { a, v: version(2, { status: "deleted", hash: null, size: 0, kept: false }) },
+  ]);
+  const ask = box.connect(await box.start().ready());
+  const listed = await ask("GET", "kuvo/setup/outputs?session=ses_1");
+  assert.deepEqual(listed.json.artifacts.map(each => each.name), ["went.txt"], listed.text);
+  for (const n of [1, 2]) {
+    const opened = await ask("GET", `kuvo/artifacts/${id}/versions/${n}`);
+    assert.equal(opened.status, 410);
+    assert.equal(opened.json.message, "This file was deleted. Kuvo keeps a deleted file’s last copy for 30 days, then clears it.");
+  }
+});
+
+test("artifacts from a newer Kuvo are refused with 409 and stay as they are", async t => {
   const { computer } = await bench(t);
   const box = await computer("FutureFormat");
-  const logFile = path.join(box.home, "artifacts", "log", "2026-08.jsonl");
-  mkdirSync(path.dirname(logFile), { recursive: true });
-  const futureLine = '{"formatVersion":2}\n';
-  writeFileSync(logFile, futureLine);
+  const newer = seedNewerArtifacts(box.home);
   const ask = box.connect(await box.start().ready());
   const reply = await ask("GET", "kuvo/artifacts?bot=bot_ada");
   assert.equal(reply.status, 409, reply.text);
   assert.equal(reply.json.code, "unsupportedFormatVersion");
-  assert.equal(readFileSync(logFile, "utf8"), futureLine);
+  assert.deepEqual(readFileSync(path.join(box.home, "artifacts/artifacts.db")), newer);
 });
 
 test("library backfill runs once from saved sessions", async t => {
@@ -612,7 +621,6 @@ test("an output change doesn't republish an unchanged Library to another compute
 test("Marketplace migrations remove old owned MCP projections, not independent servers", {timeout:30000}, async t => {
   const {computer}=await bench(t);
   const box=await computer("MarketplaceWatch");
-  const config=path.join(box.home,"box/kuvo-settings-v1.json");
   const old=path.join(box.home,"box/marketplace/mcp-projection-v1.json");
   const native=path.join(box.home,"config/opencode/opencode.json");
   const removed={type:"remote",url:"https://docs.example.com/mcp",oauth:false,codemode:false,headers:{"X-Doc-Key":"{file:fixture.txt}"}};
@@ -620,18 +628,15 @@ test("Marketplace migrations remove old owned MCP projections, not independent s
   // adds codemode:false to command servers written before that field existed.
   const edited={type:"local",command:["fixture-tool"],codemode:false};
   const servers={"marketplace-docs-mcp":removed,"marketplace-edited":edited};
-  for (const file of [config,native]) {
-    mkdirSync(path.dirname(file),{recursive:true});
-    const entries = file===native ? {...servers,"marketplace-docs-mcp":{...removed,headers:{"X-Doc-Key":`{file:${path.join(box.home,"box","fixture.txt")}}`}}} : servers;
-    writeFileSync(file,JSON.stringify({mcp:{servers:entries}}));
-  }
+  saveSettings(box.home,{mcp:{servers}});
+  mkdirSync(path.dirname(native),{recursive:true});
+  writeFileSync(native,JSON.stringify({mcp:{servers:{...servers,"marketplace-docs-mcp":{...removed,headers:{"X-Doc-Key":`{file:${path.join(box.home,"box","fixture.txt")}}`}}}}}));
   mkdirSync(path.dirname(old),{recursive:true});
   writeFileSync(old,JSON.stringify({before:{"marketplace-docs-mcp":removed,"marketplace-edited":removed}}));
   const ready=await box.start().ready();
   const added=await request(ready,"POST","kuvo/marketplace/apps/custom",{title:"Docs MCP",url:"https://docs.example.com/mcp",auth:"open"},{"x-kuvo-from":"app"});
   assert.equal(added.status,200,added.text);
-  for (const file of [config,native]) {
-    const current=JSON.parse(readFileSync(file,"utf8"));
+  for (const current of [settingsOf(box.home),JSON.parse(readFileSync(native,"utf8"))]) {
     assert.deepEqual(current.mcp.servers,{"marketplace-edited":edited});
   }
   const index=JSON.parse(readFileSync(path.join(box.home,"box/marketplace/mcp-tools-v1.json"),"utf8"));
@@ -645,7 +650,7 @@ test("marketplace and programs list what the computer holds; the old MCP catalog
   mkdirSync(path.join(box.home, "bin"), { recursive: true });
   // A server added before Marketplace took over remains a local server.
   const saved = { mcp: { servers: { context7: { type: "remote", url: "https://c7.example/mcp", codemode: false } } } };
-  writeFileSync(path.join(box.home, "box/kuvo-settings-v1.json"), JSON.stringify(saved));
+  saveSettings(box.home, saved);
   writeFileSync(path.join(box.home, "bin", "mcp-catalog.json"), JSON.stringify({
     servers: [
       { id: "context7", title: "Context7", summary: "Docs", access: "open", settings: { type: "remote", url: "https://c7.example/mcp" } },
@@ -710,13 +715,12 @@ test("marketplace and programs list what the computer holds; the old MCP catalog
     });
     assert.equal(cust.status, 200);
     assert.equal(cust.json.id, "docs-mcp");
-    const config = path.join(box.home, "box/kuvo-settings-v1.json");
-    const cfg1 = JSON.parse(readFileSync(config, "utf8"));
+    const cfg1 = settingsOf(box.home);
     const index = path.join(box.home,"box/marketplace/mcp-tools-v1.json");
     assert.equal(cfg1.mcp?.servers?.["marketplace-docs-mcp"], undefined);
     assert.match(JSON.parse(readFileSync(index, "utf8"))["marketplace-docs-mcp"].url,/^http:\/\/127\.0\.0\.1:\d+\/marketplace\/mcp\/docs-mcp$/);
     assert.equal((await appAsk("DELETE", "kuvo/marketplace/apps/docs-mcp")).status, 200);
-    const cfg2 = JSON.parse(readFileSync(config, "utf8"));
+    const cfg2 = settingsOf(box.home);
     assert.equal(cfg2.mcp?.servers?.["marketplace-docs-mcp"], undefined);
     assert.deepEqual(JSON.parse(readFileSync(index, "utf8")), {});
 
@@ -750,7 +754,7 @@ test("Marketplace lists only Kuvo skills, and explicitly adding an agent's skill
   const { computer } = await bench(t);
   const box = await computer("SkillImport");
   mkdirSync(path.join(box.home, "box"), { recursive: true });
-  writeFileSync(path.join(box.home, "box", "kuvo-settings-v1.json"), "{}");
+  saveSettings(box.home, {});
   const account = box.env.HOME ?? box.env.USERPROFILE;
   const name = "external-test";
   const source = path.join(account, ".claude", "skills", "synced", name);
@@ -795,7 +799,7 @@ test("Marketplace refuses to change skills through a linked store parent", async
   mkdirSync(path.join(box.home,"config"),{recursive:true});
   symlinkSync(path.join(account,".claude"),path.join(box.home,"config","opencode"),"junction");
   mkdirSync(path.join(box.home,"box"),{recursive:true});
-  writeFileSync(path.join(box.home,"box","kuvo-settings-v1.json"),"{}");
+  saveSettings(box.home, {});
   const ready=await box.start().ready();
   const ask=(method,route,body)=>request(ready,method,route,body,{"x-kuvo-from":"app"});
   const listed=await ask("GET","kuvo/marketplace");
@@ -818,7 +822,7 @@ test("Add to Kuvo reads from the current added-agent account layout", async t =>
   writeFileSync(path.join(folder,"SKILL.md"),text);
   writeFileSync(path.join(box.home,"agents","accounts.json"),JSON.stringify([{formatVersion:1},{kind:"codex",id:"work"}]));
   mkdirSync(path.join(box.home,"box"),{recursive:true});
-  writeFileSync(path.join(box.home,"box","kuvo-settings-v1.json"),"{}");
+  saveSettings(box.home, {});
   const ready=await box.start().ready();
   const ask=(method,route,body)=>request(ready,method,route,body,{"x-kuvo-from":"app"});
   assert.ok(!(await ask("GET","kuvo/marketplace")).json.areas[2].items.some(s=>s.id==="managed-test"));
@@ -838,7 +842,7 @@ test("Marketplace neither lists nor changes another tool’s project skills", as
   const text = "---\nname: project-test\ndescription: Test skill\n---\nInstructions.\n";
   writeFileSync(path.join(folder,"SKILL.md"),text);
   mkdirSync(path.join(box.home,"box"),{recursive:true});
-  writeFileSync(path.join(box.home,"box","kuvo-settings-v1.json"),"{}");
+  saveSettings(box.home, {});
   writeFileSync(path.join(box.home,"box","projects.json"),JSON.stringify({version:1,projects:[{directory:project,folders:[]}]}));
   const ready = await box.start().ready();
   const ask = (method, route, body) => request(ready,method,route,body,{"x-kuvo-from":"app"});
@@ -860,7 +864,7 @@ test("Marketplace's Restore never brings a skill back beside another tool's skil
   const { computer } = await bench(t);
   const box = await computer("SkillRestore");
   mkdirSync(path.join(box.home, "box"), { recursive: true });
-  writeFileSync(path.join(box.home, "box/kuvo-settings-v1.json"), "{}\n");
+  saveSettings(box.home, {});
   // A folder skill put in Recently Deleted, and another tool's skill of the same name.
   const entry = `notes-${Math.floor(Date.now() / 1000)}`;
   const away = path.join(box.home, "trash", "skills", entry);
@@ -882,7 +886,7 @@ test("Marketplace never edits a folder skill that came from GitHub", async t => 
   const { computer } = await bench(t);
   const box = await computer("SkillEdit");
   mkdirSync(path.join(box.home, "box"), { recursive: true });
-  writeFileSync(path.join(box.home, "box/kuvo-settings-v1.json"), "{}\n");
+  saveSettings(box.home, {});
   const folder = path.join(box.home, "config", "opencode", "skills", "notes");
   mkdirSync(folder, { recursive: true });
   const text = "---\nname: notes\ndescription: Take notes\n---\nWrite it down.\n";

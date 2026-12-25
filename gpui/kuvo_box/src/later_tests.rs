@@ -93,7 +93,6 @@ fn the_lists_of_bots_computers_and_work_keep_every_row_they_can_read() {
     reads("kuvo/bots", Beside::All, |said| says(said).bots(), Vec::len);
     followed::<crate::areas::Computers>("kuvo/computers", |said| said.computers.len());
     reads("kuvo/work-queue", Beside::All, |said| says(said).work_queue_narrowed(&Default::default()), |said| said.items.len() + said.owners.len() + said.labels.len());
-    followed::<crate::groups::Groups>("kuvo/groups", |said| said.groups.len());
     for path in ["kuvo/group_chats", "kuvo/group_chats/stream"] {
         answered::<crate::group_chats::GroupChatList>(path, |said| said.group_chats.len());
     }

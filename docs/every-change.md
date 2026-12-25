@@ -10,11 +10,60 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - The Vault holds tens of thousands of logins, and all your computers have them. Each login is saved by itself, so bringing over a whole password manager takes seconds, not minutes, and adding or changing one stays quick.
 - You can bring over a password manager’s export also where you have several computers and the Vault is still empty.
 - A computer that was away never takes a login you removed back into your Vault. One that was away too long to know whether you removed a login keeps it paused, for you to remove or resume.
+- Uninstalling Kuvo in a terminal on Linux waits for a Kuvo that takes long to look through its worktrees. After a minute it took it as not running and removed it, and your other computers kept showing that computer. It says what takes so long now, and if Kuvo runs but doesn’t answer, it removes nothing and says how to stop it.
+- Kuvo looks at several worktrees at once, so removing Kuvo, or its list of worktrees, takes much less time where there are hundreds.
+- An agent that stops, starts or answers a session on another computer hears how it went once. Now and then it was told twice.
+- What an agent asks Kuvo to do, here or on another of your computers, isn't done twice after a restart, a crash or an update in the middle of it, however late it's asked again. Where Kuvo can't note it first, like on a full disk, it does nothing and says why. The thousands of small files this took before are now in one database.
+- The files and changes of a session on a Windows computer open from your other computers too. And on Windows and Mac, a folder written with other capital letters, like `C:\App` and `C:\app`, no longer becomes a second project.
+- Find in a conversation answers at once, however long the conversation is and whichever computer it’s on. It covers everything back to the very first message, starts at the newest match and says exactly how many there are. **Esc** takes you back to where you were reading.
+- Going to an old message, from Find, a link or a search, opens it right away, without reading everything after it first. You can read on from there both ways, and the arrow button takes you to the newest.
+- A very long conversation takes far less memory in the app.
+- Settings are saved together in one place, so a change is kept whole or, if it can't be saved, says so. In the first minutes after this update, a change to Full Access, how sessions start or whether your other computers may start work here asks you to try again a little later: if the update had to be taken back, it would be lost.
+- Deleting a Grok Build conversation or bot deletes everything Grok Build kept of it on that computer too, its subagents’ conversations and long command output included. A Grok Build conversation from before this update goes on with a fresh agent that’s given the conversation so far.
+- If the settings on a computer can’t be read, you can start over from there: **Start Over…** says first what goes back to how it was, what comes back by itself and what stays. The file that can’t be read is kept beside the new one, each time.
+- Settings are saved together in one place, so a change is kept whole or, if it can't be saved, says so. In the first minutes after this update, a change to Full Access, your permissions, how sessions start or whether your other computers may start work here asks you to try again a little later: if the update had to be taken back, it would be lost.
+- Chief stays your main bot whatever you ask of it. What it’s for is Kuvo’s now, and a request can’t replace it: its **Job** page shows it, with what you added under it. A Chief that lost its role to a request has it back.
+- A bot takes what you ask as a task and keeps its job. It adds to its job only what should hold from now on, and asks you on a card before another job takes the place of its own.
+- Chief and every new bot start with **Full Access**: they work without stopping to ask at each step. The card for a new bot says so before you create it. Bots you already have keep their access, and your own sessions start as you set them. To have bots ask first, turn **Full Access** off in **Settings › Permissions**.
+- When a bot or another session puts a session that’s working on another model, it finishes the step it’s at and goes on with the same work there by itself. It used to end its whole turn on the old model first. It waits for its subagents, a question to you and a summary under way. Grok Build can’t be moved in the middle of its work: its next turn is on the new model.
+- Picking another model, effort, account or coding agent for a session or bot that’s working does the same: it takes over right after the current step, and the work goes on by itself. It used to count from your next message.
+- The line about such a switch is short (“Kuvo Foreman switched to Opus 5.6 · Low”) and never runs out of the chat, also in a narrow window.
+- **Unlink + wipe** of a computer without the app finishes on your main computer too when a file there can’t be deleted. It stayed “pending” for good. The rest is erased, and the next Kuvo installed there tries that file again.
+- Group chats from earlier versions are today’s group chats now, with their bots and messages. They rest until you write in them. A planned meeting is in a bot’s schedule from then on.
+- Rename or delete a group chat: right-click it, or press **⋯** beside its title. Deleting takes its messages and results. Its bots and sessions keep their own conversations.
+- An agent’s answer that’s very long (over 256 KB) no longer keeps a group chat from opening: the chat shows its beginning, and all of it comes with it as a file.
+- On Linux, Kuvo needs two to five times less of the processor while many conversations are at work, and gets through them faster.
+- A group chat is saved piece by piece, however long it is: one with thousands of messages wrote all of itself again for each new one. If a single message or chat can’t be read, all others still open.
+- A long group chat opens at its latest messages, and earlier ones load as you scroll back. Following one on another computer sends only what changed.
+- When a group chat on another computer doesn’t open, it says why: that computer isn’t connected, didn’t answer or couldn’t open it.
+- Moving a conversation works on a computer that’s in use, however much it has done before. It was refused for a minute or more with “still indexing the receipts”, and on a busy computer every time.
+- What you never allow counts on all your computers, however many rules there are. With over 500 on one computer, its rules weren’t shared at all, and nothing said so. The page now names the rules there’s no room for on the others.
+- Files you attach stay as long as their conversation. They used to go after 14 days, and a picture pasted into something you hadn’t sent yet after a week.
+- When a file an agent made is deleted, Kuvo keeps its last copy for 30 days, then clears it. It keeps the copy for good if the file is pinned or an agent showed it to you. Settings › Storage says so.
+- Kuvo keeps its list of the files your agents made once instead of twice. On a busy computer that frees more than 100 MB.
+- **Delete everything** takes your sign-ins, keys and the Vault first, and a file it can’t delete no longer stops the rest: Kuvo names the folder that stays. If the computer goes off half way, the next Kuvo you install here finishes it, and Git forgets the worktrees that went.
+- Removing Kuvo and keeping its data signs out all it can, also when one sign-in can’t be cleared.
+- A bot’s settings name the model it really runs on, also after you switched it in its chat. “Model unavailable” shows only when it can’t run.
+- On Windows, an agent can set its wake-ups and watches from its shell too, with `kuvo-wake`. On every computer that command now asks Kuvo itself. While Kuvo restarts it waits, and it says so when Kuvo isn't running or when it isn't known whether a change went through.
+- A long question named in a conversation (**Asked: …**) stays inside the column, cut off with “…”. An answer an agent gave to several questions of another session at once reads as words, each question with its answer, instead of as code.
+- A conversation that reaches its usage limit, or that you stop, right after your message always waits as it says. On a busy computer that wait could be lost, and what was waiting then stayed where it was.
+- What Claude Code left running in the background goes on when Kuvo updates or starts again just as a turn ends. It could be stopped, and stay shown as running.
+- Saving is lighter on the disk: folders that haven’t changed aren’t written out again with every save.
+- Kuvo installs with one line in a terminal on Windows and the Mac too: `irm https://kuvo.run/install.ps1 | iex` in PowerShell, `curl -fsSL https://kuvo.run/install.sh | sh` on a Mac. It downloads Kuvo for your computer, checks it and opens it. On a Mac that has Kuvo already, it only opens it.
+- Right after you sign in to Codex, its models are in the model picker. The list could stay empty when Kuvo looked at what it knew of them while Codex was still listing them.
+- A command that fails after printing a lot no longer loses its error in Claude Code: the agent gets the end of what it printed too, where the error is. If you set your own limit for what commands print, that stays. The files with long outputs and answers stay for a week, 200 MB at most, and a conversation reads its own without asking you.
+- In a bot’s chat each thing it writes is a message of its own, with its face and its time above it, also while it works. A picture stands with the words it came with, and **Copy** and **Quote** take just that message. Everything a bot says in a turn you began stays: short remarks along the way used to go once the answer came.
+- “Conversation summarized” shows in a bot’s chat only when you asked for the summary.
+- Nothing of a chat shows through at the round corners of the message box, or of what waits over it.
+- A picture you sent shows sharp on its small tile, and a chat with many of them opens faster: the whole picture is only read when you open it.
+- Above the message box of a bot only your own messages wait. What its sessions tell it still reaches it, without a line there. A paused queue still says so, with **Resume**.
 - What’s New is a page beside your sidebar now, with every version since 0.8.0, newest first. After an update that moves things it opens once, when you start Kuvo, and each thing that moved opens its new place. After a smaller one a note says what’s new for a few seconds, and after fixes alone nothing shows. It works offline, marks the version you had when you skipped a few, and says which of your computers hasn’t updated yet. It’s in **⋯** › Help, and the update card and Help no longer list changes of their own.
 - If Kuvo can’t get an update from GitHub, it looks for it at a second address of Kuvo’s own. Every update is checked as before, wherever it comes from.
 - Kuvo gets its updates also on a network that uses its own certificates, such as a company’s, if your computer trusts them.
 - Just after Kuvo starts, what you change on another computer (its Marketplace, Library, archived conversations or waiting messages) works right away. It could fail because the Work Queue was still starting. Work Queue items, search and changes wait a moment for it too, and items named in a chat always get their links.
 - A group chat with thousands of messages opens on your other computers too. It said its computer couldn’t be reached. Following one there also takes far less data.
+- Your computers send each other far less when a bot or an agent begins or ends a turn: only what changed, in one message. A message in a group chat that’s open on another computer takes about 6 KB where it took 30.
+- Your other computers list all conversations of a computer that has very many. From about 19,000 on they kept showing an old list, and a computer you added showed none. One on an earlier Kuvo shows the newest ones until it’s updated.
 - Kuvo clears its old copies of your OpenCode conversations once it has checked, message by message, that they’re all in OpenCode’s own database. It can hand back more than a gigabyte. Your own OpenCode isn’t touched.
 - Conversations from before Kuvo’s faster way of saving them move over by themselves, quietly and a few at a time, and their old copies go once every message is checked. On a computer with many of them that frees hundreds of megabytes, and an old conversation opens at once.
 - What a bot is due to do starts on time also when another bot is being deleted at that moment. It could start up to a minute late.
@@ -27,6 +76,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Usage from your other computers comes when you look at it, and Insights says **Updating…** until it’s all there. For a computer that’s offline it shows the last numbers and says from when they are.
 - Only a computer you approved can join your computers. Your main computer now checks that itself, also when a computer that hasn’t updated yet made the code. If it refuses one, update Kuvo on the computer that showed the code and get a new code there.
 - A Linux computer you had already worked on joins with the number you compared in **Add a Computer**. It used to join with another key than the one you approved.
+- A change to the Work Queue saves sooner on a very busy computer: it no longer waits behind another change that’s itself waiting for the computer.
 - The Work Queue is saved more safely and with less work for your disk. A change to an item, with its links and history, is saved whole or not at all, even if your computer goes off in the middle of it, and it’s never made twice.
 - What a session asks the bot or session that started it no longer asks you too. You see it, and hear of it once, when its starter gives it to you, ends its turn without an answer, or can’t run. In the session itself you can always see and answer it.
 - A bot’s work can be read again while the bot itself is at work.
@@ -129,6 +179,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - On Linux, Kuvo now notices when a session arrives with its whole folder and marks its worktree in use.
 - Help › Keyboard Shortcuts lists the right and left arrow shortcuts for showing and hiding sub-sessions in the sidebar.
 - Vault has its own page in Settings. You can add an item while activity from another computer is still loading. If that computer disconnects, its activity loads when it returns. Settings keeps what’s ready on screen and fills in the rest as it arrives.
+- Many messages waiting for a computer that's off no longer keep you from sending to your other computers.
 
 - Updating a project copied from another computer no longer replaces your own files there, like a local `.env` that a new commit starts to track. The copy stays as it was, says which file is in the way, and updates once you’ve moved it and try again.
 - A file you delete on one computer without committing that goes from the project’s copy on another computer too. It used to come back there.
@@ -2304,3 +2355,4 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - An earlier change to your instructions, a computer’s name or another setting for all your computers no longer comes back over a newer one when the connection is slow.
 - Settings › Accounts is easier to read. Each agent’s logo stands once, at its name, and OpenCode’s accounts have their provider’s. A row says which computers an account is on, never where it isn’t, and accounts are in order of their names. It no longer says “OAuth” or “Default account”, calls two keys two accounts, or says “Signed out” when a subscription ended.
 - The line under a working agent counts every second, also after the first minute, so a long step no longer looks stuck. With several steps at once it names the one that has run longest.
+- An item number like #234 in a group chat is a link again, as in any conversation: hover for the item, click to open it.

@@ -283,7 +283,7 @@ test("OpenCode: a message stands where its next step takes it up", {
   const box = startBox({ binary: boxBinary(), home, env, relay });
   try {
     const listener = await box.ready();
-    const heard = () => fs.readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    const heard = () => fs.readFileSync(log, "utf8").split("\n").slice(0, -1).map(line => JSON.parse(line));
     const rows = async () => (await request(listener, "GET", `kuvo/agents/api/session/${id}/message?order=asc`, undefined, headers, 20000)).json?.data ?? [];
     const fixture = { listener, rows, idles: () => until(async () => {
       const all = await rows();

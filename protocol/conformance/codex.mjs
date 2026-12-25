@@ -682,7 +682,7 @@ export async function scriptedCodex(fixture = {}) {
     },
     go: (name) => write(path.join(base.HOME, name), ""),
     heard: () => fs.existsSync(heardFile)
-      ? fs.readFileSync(heardFile, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [],
+      ? fs.readFileSync(heardFile, "utf8").split("\n").slice(0, -1).map((line) => JSON.parse(line)) : [],
     /** What Kuvo sent the stand-in, by method. */
     sent: (method) => codex.heard().filter((line) => line.message?.method === method).map((line) => line.message),
     seed: (id, options) => seedCodexSession(home, id, options),

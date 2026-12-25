@@ -1,17 +1,15 @@
-//! Keep inline attachments in the conversation's folder and pass what its model can read.
+//! Keep inline attachments in the conversation's folder and pass what its model can read. They stay
+//! as long as the conversation (`attachment_retention`).
 
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http::{HeaderMap, Method};
 use kuvo_server::{DispatchRequest, LocalOrigin, Transport};
+use kuvo_store::{kuvo_updates::on_trial, message_files::{inline_at, inline_bytes}};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::fs;
@@ -20,8 +18,6 @@ use crate::{Engine, lifetime::Demand};
 
 const MODEL_BYTES: usize = 20 * 1024 * 1024;
 const MODEL_WAIT: Duration = Duration::from_secs(1);
-const KEEP_FOR: Duration = Duration::from_secs(14 * 24 * 60 * 60);
-const SWEEP_EVERY_MS: u64 = 60 * 60 * 1000;
 
 #[derive(Default)]
 pub(crate) struct Attachments {
@@ -32,7 +28,7 @@ pub(crate) struct Attachments {
 
 impl Attachments {
     pub async fn keep(engine: &Engine, session: &str, files: Vec<Value>) -> Self {
-        Self::keep_in(engine, session, files, &HeaderMap::new()).await
+        Self::keep_in(engine, session, files, &HeaderMap::new(), true).await
     }
 
     async fn keep_in(
@@ -40,11 +36,13 @@ impl Attachments {
         session: &str,
         files: Vec<Value>,
         headers: &HeaderMap,
+        aside: bool,
     ) -> Self {
         let mut kept = Self::default();
+        // (An update on trial can go back to a version that reads the bytes only in the message.)
+        let aside = aside && !on_trial(&engine.home);
         let mut input = None;
-        let root = engine.home.join("attachments");
-        let mut folder = root.clone();
+        let mut folder = engine.home.join("attachments");
         if session_folder(session) {
             folder.push(session);
         }
@@ -55,7 +53,6 @@ impl Attachments {
             };
             if input.is_none() {
                 input = Some(model_input(engine, session, headers).await);
-                engine.attachment_expiry.schedule(root.clone());
             }
             let formats = input.as_ref().and_then(Option::as_deref);
             let text = text_mime(&mime);
@@ -74,7 +71,9 @@ impl Attachments {
                             STANDARD.encode(bytes)
                         ));
                     }
-                    kept.files.push(file);
+                    let mime = if text { "text/plain" } else { &mime };
+                    let light = saved.as_ref().filter(|_| aside).and_then(|path| inline_at(Path::new(path), mime, file["name"].as_str()));
+                    kept.files.push(light.unwrap_or(file));
                     kept.included.extend(saved);
                 }
                 (false, Some(path)) => kept.paths.push(path),
@@ -88,6 +87,7 @@ impl Attachments {
     /// too, together within what one message may hold. Each one's path is said.
     pub async fn here(engine: &Engine, session: &str, paths: Vec<PathBuf>) -> Self {
         let mut kept = Self::default();
+        let aside = !on_trial(&engine.home);
         let mut input = None;
         let mut room = MODEL_BYTES as u64;
         for path in paths {
@@ -102,10 +102,12 @@ impl Attachments {
                 }
                 if accepts_input(input.as_ref().and_then(Option::as_deref), "image") {
                     room -= bytes.len() as u64;
-                    kept.files.push(serde_json::json!({
+                    let name = path.file_name().map(|name| name.to_string_lossy());
+                    let light = Some(&path).filter(|_| aside).and_then(|path| inline_at(path, mime, name.as_deref()));
+                    kept.files.push(light.unwrap_or_else(|| serde_json::json!({
                         "uri": format!("data:{mime};base64,{}", STANDARD.encode(bytes)),
-                        "name": path.file_name().map(|name| name.to_string_lossy()),
-                    }));
+                        "name": name,
+                    })));
                     kept.included.push(said);
                     continue;
                 }
@@ -152,7 +154,7 @@ pub(crate) fn session_folder(name: &str) -> bool {
 }
 
 impl Engine {
-    /// Keep a file requested by a running tool alongside the session's other temporary
+    /// Keep a file requested by a running tool alongside the session's other
     /// attachments. The tool gets its own copy, never the queue's original.
     pub async fn keep_tool_attachment(
         &self,
@@ -163,16 +165,13 @@ impl Engine {
         if !session_folder(session) {
             return None;
         }
-        let root = self.home.join("attachments");
-        self.attachment_expiry.schedule(root.clone());
-        save(&root.join(session), name, bytes).await
+        save(&self.home.join("attachments").join(session), name, bytes).await
     }
 
-    /// Keeps a file as it is now for this computer's and others' agents to get, by its SHA-256,
-    /// as long as other attachments. Shared again, that time starts over.
+    /// Keeps a file as it is now for this computer's and others' agents to get, by its SHA-256. It
+    /// stays, as the group chat it's shared in does.
     pub async fn share_attachment(&self, name: &str, bytes: Vec<u8>) -> std::io::Result<String> {
         let root = self.home.join("attachments");
-        self.attachment_expiry.schedule(root.clone());
         let name = attachment_name(name).to_owned();
         tokio::task::spawn_blocking(move || {
             use sha2::Digest as _;
@@ -194,7 +193,6 @@ impl Engine {
 
     /// A whole file brought to `from`, in the conversation's folder, under its own name.
     pub async fn keep_brought(&self, from: &Path, to: &Path) -> std::io::Result<()> {
-        self.attachment_expiry.schedule(self.home.join("attachments"));
         let (from, to) = (from.to_owned(), to.to_owned());
         tokio::task::spawn_blocking(move || {
             let _change = kuvo_store::attachment_changes::begin();
@@ -230,79 +228,6 @@ pub(crate) async fn for_edit(home: &Path, removed: &Value, mut files: Vec<Value>
     files
 }
 
-#[derive(Clone, Default)]
-pub(crate) struct Expiry(Arc<AtomicU64>);
-
-impl Expiry {
-    fn schedule(&self, root: PathBuf) {
-        let at = crate::disk::now();
-        if self
-            .0
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
-                (at >= next).then_some(u64::MAX)
-            })
-            .is_err()
-        {
-            return;
-        }
-        let next = self.0.clone();
-        tokio::spawn(async move {
-            sweep_expired(&root).await;
-            next.store(
-                crate::disk::now().saturating_add(SWEEP_EVERY_MS),
-                Ordering::Relaxed,
-            );
-        });
-    }
-}
-
-async fn sweep_expired(root: &Path) {
-    // The cutoff is compared with native SystemTime modification times.
-    let Some(before) = SystemTime::now().checked_sub(KEEP_FOR) else {
-        return;
-    };
-    let Ok(mut entries) = fs::read_dir(root).await else {
-        return;
-    };
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        let folder = entry.path();
-        if entry.file_name().to_str().is_some_and(session_folder)
-            && entry.file_type().await.is_ok_and(|kind| kind.is_dir())
-        {
-            if let Ok(mut files) = fs::read_dir(&folder).await {
-                while let Ok(Some(file)) = files.next_entry().await {
-                    let name = file.file_name();
-                    let name = name.to_string_lossy();
-                    if name == "transcript-pictures"
-                        || name.strip_prefix("move-mov_").is_some_and(|id| {
-                            (1..=40).contains(&id.len())
-                                && id.bytes().all(|ch| ch.is_ascii_alphanumeric())
-                        })
-                    {
-                        continue;
-                    }
-                    expire(&file.path(), before).await;
-                }
-            }
-            let _ = fs::remove_dir(&folder).await;
-        } else {
-            expire(&folder, before).await;
-        }
-    }
-}
-
-async fn expire(file: &Path, before: SystemTime) {
-    if let Ok(metadata) = fs::symlink_metadata(file).await
-        && metadata.modified().is_ok_and(|modified| modified < before)
-    {
-        if metadata.is_dir() {
-            let _ = fs::remove_dir_all(file).await;
-        } else {
-            let _ = fs::remove_file(file).await;
-        }
-    }
-}
-
 /// COMPAT(2027-03-11): Keep inline payloads on legacy prompt and command routes, using the caller's model folder.
 /// Goes when all supported peers, clients and rollback releases use the replacement.
 pub(crate) async fn raw(engine: &Engine, request: &DispatchRequest) -> Option<Vec<u8>> {
@@ -327,7 +252,7 @@ pub(crate) async fn raw(engine: &Engine, request: &DispatchRequest) -> Option<Ve
         return None;
     }
     let kept =
-        Attachments::keep_in(engine, &session, std::mem::take(files), &request.headers).await;
+        Attachments::keep_in(engine, &session, std::mem::take(files), &request.headers, false).await;
     let from_mac = matches!(
         request.caller.transport(),
         Transport::Http {
@@ -356,6 +281,40 @@ pub(crate) async fn raw(engine: &Engine, request: &DispatchRequest) -> Option<Ve
         given.insert("files".into(), Value::Array(kept.files));
     }
     serde_json::to_vec(&given).ok()
+}
+
+/// `files` that wait here from now on, the bytes of those carried inline kept in the conversation's
+/// folder. One that can't be kept there stays as it is.
+pub(crate) async fn aside(engine: &Engine, session: &str, mut files: Vec<Value>) -> Vec<Value> {
+    if on_trial(&engine.home) {
+        return files;
+    }
+    let folder = engine.home.join("attachments").join(session);
+    for file in &mut files {
+        let Some((mime, bytes)) = inline(file) else { continue };
+        let saved = save(&folder, file["name"].as_str().unwrap_or_default(), &bytes).await;
+        if let Some(light) = saved.and_then(|path| inline_at(&path, &mime, file["name"].as_str())) {
+            *file = light;
+        }
+    }
+    files
+}
+
+/// `files` with the bytes of those carried inline in them, for whoever isn't to know where they're
+/// kept. One that can't be read stays as it is.
+pub(crate) async fn whole(files: Vec<Value>) -> Vec<Value> {
+    let light = files.clone();
+    let read = move || files.into_iter().map(|file| match inline_bytes(&file) {
+        Some(Ok((mime, data))) => {
+            let mut whole = serde_json::json!({ "uri": format!("data:{mime};base64,{data}") });
+            if let Some(name) = file.get("name") {
+                whole["name"] = name.clone();
+            }
+            whole
+        }
+        _ => file,
+    }).collect();
+    tokio::task::spawn_blocking(read).await.unwrap_or(light)
 }
 
 fn inline_data(file: &Value) -> Option<(&str, &str)> {

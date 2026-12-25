@@ -9,12 +9,12 @@ use kuvo_protocol::bot_words;
 use serde_json::{Map, Value, json};
 
 use super::{
-    BOT_GONE, Bots, edit,
+    BOT_GONE, Bots, another_job, edit::{self, ByAgent},
     here::{BotHere, MOVING, bot_id, plain_name_of},
     import::words::schedule,
-    job::{Job, first_message_of, trimmed},
+    job::{Job, first_message_of, given_job, trimmed},
     make::{MadeAs, Setup, box_projects, new_id, pick, typed_job},
-    reach,
+    primary, reach,
 };
 use crate::wakes::{
     Wakes, clock,
@@ -47,6 +47,7 @@ impl Bots {
             Some("plan") => self.plan(args).await,
             Some("make") => self.make_planned(&args["plan"]).await,
             Some("change") => self.change_by_agent(text(args, "bot").unwrap_or_default(), args).await,
+            Some("replace") => self.replace_by_person(args).await,
             Some("undo") => self.undo_by_person(args).await,
             Some("delete") => {
                 let Some(id) = text(args, "bot").filter(|id| bot_id(id)) else { return no(400, BOT_GONE) };
@@ -69,7 +70,7 @@ impl Bots {
         let job = super::job::job_of(&here, false);
         let mut fields = Map::new();
         fields.insert("name".into(), json!(here.listed_name()));
-        fields.insert("job".into(), json!({ "line": job.line, "details": job.details }));
+        fields.insert("job".into(), job_value(id, &job));
         fields.insert("personality".into(), here.described.get("personality").cloned().unwrap_or_default());
         fields.insert("model".into(), here.described.get("model").cloned().unwrap_or_default());
         fields.insert("paused".into(), json!(folder::read(&here.folder, Detail::Line).paused));
@@ -150,7 +151,12 @@ impl Bots {
             told.push_str(&format!("watches: {}\n", listing.watches.len()));
         }
         let (line, details) = (fields["job"]["line"].as_str().unwrap_or_default(), fields["job"]["details"].as_str().unwrap_or_default());
-        told.push_str(&format!("\njob: {}", if details.is_empty() { line } else { details }));
+        told.push_str(&if primary::is_primary(id) {
+            let added = if details.is_empty() { "nothing yet" } else { details };
+            format!("\nrole, which Kuvo gives it and nothing changes: {line}\njob, what the user wants of it on top of that: {added}")
+        } else {
+            format!("\njob: {}", if details.is_empty() { line } else { details })
+        });
         Ok(json!({ "text": told }))
     }
 
@@ -166,7 +172,7 @@ impl Bots {
             return no(400, "Give its whole job: what it does, when, and any limit the user gave.");
         };
         let job = job_from(job)?;
-        let mut plan = json!({ "id": new_id(), "name": name, "job": { "line": job.line, "details": job.details } });
+        let mut plan = json!({ "id": new_id(), "name": name, "job": { "line": job.line, "details": job.details }, "approval": self.inner.approvals.of_new_bot() });
         if let Some(id) = text(args, "id").filter(|id| bot_id(id)) {
             plan["id"] = json!(id);
         }
@@ -233,7 +239,7 @@ impl Bots {
     }
 
     fn zone_here(&self) -> jiff::tz::TimeZone {
-        self.group_zone().and_then(|zone| jiff::tz::TimeZone::get(&zone).ok()).unwrap_or_else(jiff::tz::TimeZone::system)
+        self.set_zone().and_then(|zone| jiff::tz::TimeZone::get(&zone).ok()).unwrap_or_else(jiff::tz::TimeZone::system)
     }
 
     /// The planned bot, made with its first piece of work begun. Its id is the plan's, so asked
@@ -311,21 +317,32 @@ impl Bots {
         if let Some(name) = text(args, "name") {
             patch.insert("name".into(), json!(name));
         }
-        if let Some(job) = args.get("job").filter(|job| job.is_object()) {
-            // set_job supplies both fields, including the explicit empty pair for clearing.
-            // change_locked checks them with the same rules as Edit Bot.
-            patch.insert("job".into(), job.clone());
+        let was = super::job::job_of(&before.here, false);
+        let given = ["job", "passage", "add"].into_iter().filter(|field| args.get(*field).is_some_and(|given| given.is_object() || text(args, field).is_some())).count();
+        if given > 1 {
+            return no(400, "Give one of these: a line to add, a passage and its replacement, or the whole job.");
+        }
+        let job = if let Some(job) = args.get("job").filter(|job| job.is_object()) {
+            // (set_job's: the whole of it, or an empty pair to clear it.)
+            Some(whole(id, given_job(job).map_err(|why| (400, why.to_owned()))?))
         } else if let Some(passage) = args.get("passage").and_then(Value::as_str).filter(|passage| !passage.trim().is_empty()) {
-            if args.contains_key("job") {
-                return no(400, "Give either a passage and its replacement, or the whole job.");
-            }
             let Some(replacement) = args.get("replacement").and_then(Value::as_str) else {
                 return no(400, "Give the replacement too: what stands there instead, or empty words to take the passage out.");
             };
-            let job = with_passage(&super::job::job_of(&before.here, false), passage, replacement, text(args, "summary"))?;
-            patch.insert("job".into(), json!({ "line": job.line, "details": job.details }));
-        } else if let Some(job) = text(args, "job") {
-            let job = job_from(job)?;
+            Some(with_passage(&was, passage, replacement, text(args, "summary"))?)
+        } else if let Some(add) = text(args, "add") {
+            Some(with_added(id, &was, add, text(args, "summary"))?)
+        } else {
+            text(args, "job").map(job_from).transpose()?.map(|job| whole(id, job))
+        };
+        // (Another job in place of the one it has is the person's to decide, whichever way it's given.)
+        let asked = job.as_ref().filter(|job| another_job::asks(&before.here, &was, job));
+        if asked.is_some() && args.get("asks") != Some(&json!(true)) {
+            return no(409, "That puts another job in place of the one it has, which only the user decides: they can change it on the bot's page.");
+        }
+        let mut by = ByAgent { name: text(args, "by"), agreed: Value::Null };
+        if let Some(job) = job.as_ref().filter(|_| asked.is_none()) {
+            by.agreed = another_job::agreed_after(&before.here, &was, job);
             patch.insert("job".into(), json!({ "line": job.line, "details": job.details }));
         }
         if let Some(wanted) = text(args, "personality") {
@@ -339,13 +356,14 @@ impl Bots {
             patch.insert("effort".into(), json!(effort));
         }
         let paused = args.get("paused").and_then(Value::as_bool);
-        if patch.is_empty() && paused.is_none() {
-            return no(400, "Say what changes: name, job (or a passage of it), personality, model, effort or paused.");
+        let asks = asked.map(|job| json!({ "was": job_value(id, &was), "now": job_value(id, job) }));
+        if patch.is_empty() && paused.is_none() && asks.is_none() {
+            return no(400, "Say what changes: name, job (add a line, or a passage of it), personality, model, effort or paused.");
         }
         let mine: Vec<String> = patch.keys().map(|field| if field == "effort" { "model" } else { field.as_str() })
             .chain(paused.map(|_| "paused")).map(str::to_owned).collect();
         // (Stopped partway, what was changed is still said, with its Undo.)
-        let stopped = self.change_and_pause(&before.here, patch, paused, text(args, "by")).await.err();
+        let stopped = self.change_and_pause(&before.here, patch, paused, Some(&by)).await.err();
         let after = self.state_of(id)?;
         let (mut was, mut now, mut changes) = (Map::new(), Map::new(), Vec::new());
         for (field, then) in &before.fields {
@@ -369,10 +387,10 @@ impl Bots {
         if let Some(stopped) = stopped.clone().filter(|_| changes.is_empty()) {
             return Err(stopped);
         }
-        if changes.is_empty() {
+        if changes.is_empty() && asks.is_none() {
             return no(400, format!("{name} is that way already. Nothing changed."));
         }
-        Ok(json!({ "name": name, "changes": changes, "was": was, "now": now, "stopped": stopped.map(|(_, why)| why) }))
+        Ok(json!({ "name": name, "changes": changes, "was": was, "now": now, "stopped": stopped.map(|(_, why)| why), "asks": asks }))
     }
 
     async fn said_value(&self, field: &str, value: &Value) -> String {
@@ -391,7 +409,7 @@ impl Bots {
     }
 
     /// Under the bot's turn (`one_at_a_time`).
-    async fn change_and_pause(&self, here: &BotHere, patch: Map<String, Value>, paused: Option<bool>, by: Option<&str>) -> Result<(), (u16, String)> {
+    async fn change_and_pause(&self, here: &BotHere, patch: Map<String, Value>, paused: Option<bool>, by: Option<&ByAgent<'_>>) -> Result<(), (u16, String)> {
         if !patch.is_empty() {
             if patch.contains_key("model") {
                 self.forget_model_names();
@@ -405,6 +423,27 @@ impl Bots {
         Ok(())
     }
 
+    /// The job an agent asked for, once the person said yes to it on a card: in place of the one the
+    /// card showed (`was`), and no other. Said yes to again after a stop halfway, it's finished.
+    async fn replace_by_person(&self, args: &Map<String, Value>) -> Told {
+        let id = text(args, "bot").unwrap_or_default();
+        let session = self.state_of(id)?.here.session;
+        let _one = self.one_at_a_time(&session).await;
+        let state = self.state_of(id)?;
+        let (was, now, is) = (&args["was"], &args["now"], &state.fields["job"]);
+        if is != was && is != now {
+            return no(409, format!("{}’s job was changed since this was asked. Ask for it again.", state.here.listed_name()));
+        }
+        self.change_and_pause(&state.here, Map::from_iter([("job".into(), now.clone())]), None, None).await?;
+        Ok(json!({ "name": state.here.listed_name() }))
+    }
+
+    /// Whether a bot's field still is `now`, as an agent's change left it.
+    pub(crate) fn still_for_agent(&self, id: &str, field: &str, now: &Value) -> Option<bool> {
+        let is = self.field_for_agent(id, field)?;
+        Some(if field == "job" { is == kept_job_value(id, now) } else { &is == now })
+    }
+
     /// A change by an agent taken back, where nothing else has changed it since.
     async fn undo_by_person(&self, args: &Map<String, Value>) -> Told {
         let id = text(args, "bot").unwrap_or_default();
@@ -415,16 +454,59 @@ impl Bots {
         let (Some(was), now) = (args.get("was").and_then(Value::as_object), &args["now"]) else {
             return no(400, "That isn’t a change to a bot.");
         };
+        let (mut was, mut now) = (was.clone(), now.clone());
+        for job in [was.get_mut("job"), now.get_mut("job")].into_iter().flatten() {
+            *job = kept_job_value(id, job);
+        }
         if was.iter().any(|(field, was)| state.fields.get(field).is_none_or(|is| is != was && is != &now[field])) {
             return no(409, format!("{name} has been changed since, so this can’t be undone. Change it on its page."));
         }
-        let mut patch = was.clone();
+        let mut patch = was;
         let paused = patch.remove("paused").and_then(|paused| paused.as_bool());
         // (One that had no model can't be given none.)
         patch.retain(|field, value| field != "model" || !value.is_null());
         self.change_and_pause(&state.here, patch, paused, None).await?;
         Ok(json!({ "name": self.state_of(&state.here.id)?.here.listed_name() }))
     }
+}
+
+/// A bot's job as an agent's change to it is kept. (Chief's line isn't its job's.)
+fn job_value(id: &str, job: &Job) -> Value {
+    let line = if primary::is_primary(id) { primary::ROLE_LINE } else { &job.line };
+    json!({ "line": line, "details": job.details })
+}
+
+/// One kept before, as `job_value` has it now: Chief's had its role in it once.
+fn kept_job_value(id: &str, kept: &Value) -> Value {
+    if !primary::is_primary(id) { return kept.clone(); }
+    let details = primary::added(kept["details"].as_str().unwrap_or_default()).to_owned();
+    job_value(id, &Job { line: String::new(), details })
+}
+
+/// A job given whole. A short one is only its line, which Chief's own takes the place of.
+fn whole(id: &str, mut job: Job) -> Job {
+    if primary::is_primary(id) && job.details.is_empty() { job.details.clone_from(&job.line); }
+    job
+}
+
+/// `job` with `add` after it, in its own lines' way.
+fn with_added(id: &str, job: &Job, add: &str, line: Option<&str>) -> Result<Job, (u16, String)> {
+    let had = if job.details.is_empty() && !primary::is_primary(id) { &job.line } else { &job.details };
+    if had.contains(add) {
+        return no(400, "Its job says that already. Nothing changed.");
+    }
+    if had.is_empty() {
+        let mut first = job_from(add)?;
+        if let Some(line) = line { first.line = line.to_owned(); }
+        return Ok(whole(id, first));
+    }
+    let mark = had.lines().last().and_then(|last| ["- ", "* "].into_iter().find(|mark| last.starts_with(mark)));
+    let details = match mark {
+        Some(mark) if add.starts_with(mark) => format!("{had}\n{add}"),
+        Some(mark) => format!("{had}\n{mark}{add}"),
+        None => format!("{had}\n\n{add}"),
+    };
+    Ok(Job { line: line.map_or_else(|| job.line.clone(), str::to_owned), details })
 }
 
 /// `job` with the one place `passage` stands in it changed.

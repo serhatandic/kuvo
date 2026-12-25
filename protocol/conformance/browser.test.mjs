@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { bench as benchOf } from "./bench.mjs";
+import { chosen, saveSettings } from "./settings-store.mjs";
 
 // A conversation here as the box keeps one: a coding agent's.
 const stableList = "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json";
@@ -31,8 +32,7 @@ test("browser settings keep independent preferences and validate edits", async t
   const saved = await ask("PATCH", "kuvo/browser/settings", changes);
   assert.equal(saved.status, 200, saved.text);
   assert.deepEqual(saved.json, {...initial.json, ...changes, never:["bank.example.com"]});
-  const folder = path.join(box.home,"browser");
-  assert.deepEqual(JSON.parse(readFileSync(path.join(folder,"settings.json"),"utf8")),
+  assert.deepEqual(chosen(box.home,"browser"),
     {searchEngine:"ecosia",offersToSave:false,never:["bank.example.com"]});
   for (const [invalid, message] of [
     [{searchEngine:"altavista"},"The search engine is one of google, duckDuckGo, bing, brave, kagi, ecosia."],
@@ -443,7 +443,7 @@ stream.on("data", chunk => {
   view.send({id:1,method:"Kuvo.go",params:{targetId,input:url}});
   assert.ok((await view.until(m => m.id === 1)).result);
   await view.until(m => m.method === "Kuvo.pages" && m.params.pages.some(p => p.title === "Browser fixture"));
-  const calls = () => fs.existsSync(log) ? fs.readFileSync(log,"utf8").trim().split("\n").map(JSON.parse) : [];
+  const calls = () => fs.existsSync(log) ? fs.readFileSync(log,"utf8").split("\n").slice(0, -1).map(JSON.parse) : [];
   return {box, relay, record, view, targetId, calls, until, hold:() => write(path.join(path.dirname(log),"hold"),"1")};
 }
 
@@ -724,7 +724,7 @@ test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and stre
     assert.ok(!view.has(m=>m.method==="Kuvo.viewport"&&m.params.targetId===target&&m.params.by==="agent"));
     const history=await ask("GET","kuvo/browser/history");assert.equal(history.status,200);assert.ok(history.json.sites.some(s=>s.host===new URL(url).host));
     await view.close();view=null;
-    write(path.join(box.home,"box/kuvo-settings-v1.json"),"{}");
+    saveSettings(box.home, {});
     write(path.join(box.home,"bin","integrations.json"),JSON.stringify({integrations:[{id:"fixture",title:"Fixture",summary:"Local fixture",kind:"Social",symbol:"at",site:url,how:"In the browser",way:"browser",signInCookie:{domain:"localhost",name:"fixture_login"}}]}));
     const signedIn=async()=>{const result=await ask("GET","kuvo/integrations");assert.equal(result.status,200,result.text);return result.json.integrations.find(i=>i.id==="fixture")?.siteSignedIn;};
     await mcp.call("browser_navigate",{url:url+"/cookie"});
@@ -2545,7 +2545,7 @@ async function stableBrowser(t,{outcome="success",older=false,holdList=false,leg
   const status=async()=>{const reply=await ask("GET","kuvo/browser");assert.equal(reply.status,200);return reply.json;};
   const current=()=>installedBuild(fs,browser);
   const launchLog=path.join(browser,"home","launch-fixture.jsonl");
-  const launches=()=>fs.existsSync(launchLog)?fs.readFileSync(launchLog,"utf8").trim().split("\n").map(JSON.parse):[];
+  const launches=()=>fs.existsSync(launchLog)?fs.readFileSync(launchLog,"utf8").split("\n").slice(0, -1).map(JSON.parse):[];
   const checked=()=>until(async()=>{const state=await status();return state.lastChecked!=null&&state;}, "Stable was not checked",30000);
   const staged=()=>until(()=>fs.readdirSync(browser).filter(name=>name.startsWith(stableVersion+"-")).map(name=>path.join(browser,name)).find(folder=>fs.existsSync(path.join(folder,"chromium-version"))),"The Stable build was not prepared",30000);
   const asleep=()=>until(()=>!fs.existsSync(path.join(box.home,"run","browser.pid")),"Chrome did not sleep",15000);

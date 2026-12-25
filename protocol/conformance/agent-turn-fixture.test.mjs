@@ -5,6 +5,8 @@ import { test } from "node:test";
 import { existsSync, readdirSync } from "node:fs";
 import { readJSON, request, until, write } from "./adapter.mjs";
 import { withAgentFixture } from "./agent-fixture.mjs";
+import { savedLine } from "./line.mjs";
+import { saveSettings } from "./settings-store.mjs";
 
 test("the resident writes and interrupts a turn through its registered stand-in adapter",
   { timeout: 30000 }, t => {
@@ -80,9 +82,9 @@ test("a new Block keeps an outgoing approval from releasing a pending action",
         return session?.running && session;
       }, "The current agent turn did not reach the shared session list.");
       assert.equal(active.title, "Fixture approval");
-      write(path.join(home, "box/kuvo-settings-v1.json"), JSON.stringify({
+      saveSettings(home, {
         policies: [{ action: "tool.use", resource: "edit:fixture.txt", effect: "deny" }],
-      }));
+      });
       const reply = `/permission/${ask.id}/reply`;
       const denied = await call("POST", reply, { decision: "once" });
       assert.equal(denied.status, 403, denied.text);
@@ -203,7 +205,7 @@ test("a resident replaced while its agent asks: the next shows the ask once, ref
       assert.deepEqual(done.map(row => row.type), ["user", "assistant", "idle", "user", "assistant", "idle"]);
       assert.deepEqual(said(done), ["Asked to edit; approved", "Asked to next; refused"]);
       assert.deepEqual(done.filter(row => row.type === "idle").map(row => row.outcome), ["succeeded", "succeeded"]);
-      assert.deepEqual(readJSON(path.join(home, "agents", "sessions", id, "agent.json")).inbox, []);
+      assert.deepEqual(savedLine(home, id), []);
       assert.equal((await call("POST", `/permission/${asked.id}/reply`, { decision: "once" })).status, 404);
       // Both turns' held agents end with them: their holders leave nothing behind.
       const holders = path.join(home, "run", "agents", "hold");

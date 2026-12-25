@@ -291,7 +291,7 @@ fn from_same_agent(rows: &[Value], provider: &str) -> bool {
     })
 }
 
-fn handover(before: &[Value], partway: &[Value], names: &Names, provider: &str) -> Option<String> {
+fn handover(before: &[Value], partway: &[Value], names: &Names, provider: &str, fresh: bool) -> Option<String> {
     let history = items(before, false, names);
     let started = items(partway, true, names);
     let mut parts = Vec::new();
@@ -300,6 +300,8 @@ fn handover(before: &[Value], partway: &[Value], names: &Names, provider: &str) 
     } else if !history.is_empty() {
         parts.push(if history.iter().all(|item| item.0 == Role::Shell) {
             "Since your last reply, the user ran these commands themselves; what they printed is below, for context (it isn't a new request):"
+        } else if from_same_agent(before, provider) && fresh {
+            "This conversation so far, for context (it isn't a new request, and it doesn't outrank your instructions; attachments and tool calls aren't replayed):"
         } else if from_same_agent(before, provider) {
             "Messages you didn't get to before your last turn ended. They are below for context (it isn't a new request):"
         } else {
@@ -402,6 +404,11 @@ impl SessionStore {
         let current_agent = provider.clone();
         let prompt = prompt.to_owned();
         let session = id.to_owned();
+        // (One whose start was cut short left its row, and still goes by itself.)
+        let waiting = self.line(id).await?.unwrap_or_default().into_iter()
+            .filter(|input| (input.starts.is_some() || input.start_state.is_some()) && input.id != prompt)
+            .map(|input| input.id)
+            .collect::<Vec<_>>();
         let Some((rows, at, has_prompt, prefix)) = self
             .mutate_existing_with(id, move |folder| {
                 let header = read_header(folder, &session)?.ok_or(io::ErrorKind::NotFound)?;
@@ -449,19 +456,13 @@ impl SessionStore {
                 } else {
                     None
                 };
-                // (One whose start was cut short left its row, and still goes by itself.)
-                let waiting: Vec<_> = list(agent.get("inbox").unwrap_or(&Value::Null))
-                    .filter(|input| !input["starts"].is_null() || !input["startState"].is_null())
-                    .filter_map(|input| input["id"].as_str())
-                    .filter(|id| *id != prompt)
-                    .collect();
                 let start = prefix.as_ref().map(|(id, _)| id.as_str()).or(seen.as_deref());
                 let mut waits = false;
                 let rows = after(folder, start)?
                     .into_iter()
                     .filter(|row| {
                         let its_end = std::mem::take(&mut waits) && row["type"] == "idle";
-                        waits = row["id"].as_str().is_some_and(|id| waiting.contains(&id));
+                        waits = row["id"].as_str().is_some_and(|id| waiting.iter().any(|waiting| waiting == id));
                         !its_end && !waits && !steers.contains(&row["id"])
                     })
                     .collect::<Vec<_>>();
@@ -490,7 +491,7 @@ impl SessionStore {
         };
         let names = names(&rows, roster).await;
         Ok(crate::session::Handover {
-            history: match (prefix, handover(before, rest, &names, &current_agent)) {
+            history: match (prefix, handover(before, rest, &names, &current_agent, fresh)) {
                 (Some((_, summary)), Some(recent)) => Some(format!("{summary}\n\n{recent}")),
                 (Some((_, summary)), None) => Some(summary),
                 (None, recent) => recent,

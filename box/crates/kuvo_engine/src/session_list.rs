@@ -84,6 +84,11 @@ impl SessionCatalog {
         self.0.as_ref()?.pull_reason.as_deref()
     }
 
+    /// The model a bot's own conversation runs on from its next turn. None until it's read here.
+    pub fn bot_model(&self, id: &str) -> Option<&Value> {
+        self.facts(id)?.model.as_ref()
+    }
+
     pub fn title(&self, id: &str) -> Option<&str> {
         self.facts(id)?.extra.get("title")?.as_str().filter(|title| !title.is_empty())
     }
@@ -1617,6 +1622,9 @@ struct Facts {
     has_run: bool,
     #[serde(skip)]
     work_provider: Option<String>,
+    /// A bot's own conversation's model, for what keeps it with the bot.
+    #[serde(skip)]
+    model: Option<Value>,
     #[serde(skip)]
     ask_for_bot: bool,
     #[serde(skip)]
@@ -2271,6 +2279,8 @@ async fn load(home: &Path) -> Option<Snapshot> {
 
 #[derive(Clone, Deserialize, PartialEq)]
 struct Project {
+    #[serde(default)]
+    id: Option<String>,
     directory: String,
     name: Option<String>,
     #[serde(default)]
@@ -2479,6 +2489,8 @@ struct Filing<'a> {
     other_folders: BTreeMap<&'a str, &'a str>,
     /// Every listed project's folder, removed ones too (their archived sessions keep its name).
     listed: BTreeSet<&'a str>,
+    /// The projects' folders by their letters alone, for one spelled in another case.
+    any_case: BTreeMap<String, Vec<&'a str>>,
 }
 
 impl<'a> Filing<'a> {
@@ -2503,7 +2515,14 @@ impl<'a> Filing<'a> {
                 }
             }
         }
+        let mut any_case = BTreeMap::<String, Vec<&str>>::new();
+        for project in projects {
+            for folder in std::iter::once(&project.directory).chain(&project.folders) {
+                any_case.entry(folder.to_lowercase()).or_default().push(folder);
+            }
+        }
         Self {
+            any_case,
             saved,
             bot_sessions,
             engine,
@@ -2521,6 +2540,7 @@ impl<'a> Filing<'a> {
     /// folder no project holds.
     fn holder<'s>(&'s self, folder: &'s str, filed: &'s Value) -> Option<&'s str> {
         let held = |folder: &'s str| {
+            let folder = self.spelled(folder);
             let tree = || {
                 let repository = self.engine.worktree(folder).and_then(Path::to_str)?;
                 let listed = self.listed.contains(repository) || self.other_folders.contains_key(repository);
@@ -2530,6 +2550,7 @@ impl<'a> Filing<'a> {
                 .or_else(|| self.other_folders.get(folder).copied())
                 .or_else(tree)
                 .or_else(|| self.listed.contains(folder).then_some(folder))?;
+            let project = self.spelled(project);
             Some(self.other_folders.get(project).copied().unwrap_or(project))
         };
         if let Some(project) = held(folder) {
@@ -2537,6 +2558,15 @@ impl<'a> Filing<'a> {
         }
         let named = filed["project"].as_str().filter(|named| *named != folder)?;
         held((filed["folder"] == folder).then_some(named)?)
+    }
+
+    /// A folder as the projects spell it, where one names the same folder in another case.
+    fn spelled<'s>(&'s self, folder: &'s str) -> &'s str {
+        if self.listed.contains(folder) || self.other_folders.contains_key(folder) {
+            return folder;
+        }
+        let same = |listed: &&&str| kuvo_os::files::same_folder(Path::new(listed), Path::new(folder));
+        self.any_case.get(&folder.to_lowercase()).and_then(|listed| listed.iter().find(same)).copied().unwrap_or(folder)
     }
 
     fn known(&self, folder: &str) -> Option<&str> {
@@ -2632,6 +2662,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
         turn,
         has_run: matches!(kind, Kind::Chat | Kind::Project) && (turn || session.time.idle.is_some_and(|at| at > 0)),
         work_provider: session.extra.get("model").and_then(|model| model["providerID"].as_str()).map(str::to_owned),
+        model: session.extra.get("model").filter(|_| kind == Kind::Bot).cloned(),
         ask_for_bot: false,
         asking_message: None,
         waiting_for_ask_news: false,
@@ -2643,7 +2674,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
         set("project", json!(project));
     }
     // (One made to take part in a group chat; one invited later was a session of its own before.)
-    if matches!(kind, Kind::Project | Kind::Chat) && note("groupChatAdmission").is_string() {
+    if matches!(kind, Kind::Project | Kind::Chat) && note("groupChatAdmission").is_string() && note("groupChatGone") != true {
         set(GROUP_CHAT, json!(true));
     }
     if !session.title.is_empty() {
@@ -3114,4 +3145,30 @@ fn parse_cursor(cursor: &str, list: char) -> Option<(usize, u32)> {
     }
     let (shown, step) = (shown.parse().ok()?, step.parse().ok()?);
     ((6..=5000).contains(&shown) && step <= 20).then_some((shown, step))
+}
+
+#[cfg(test)]
+mod filing_tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_in_another_case_is_its_projects_only_where_the_disk_says_so() {
+        let root = tempfile::tempdir().unwrap();
+        let at = |name: &str| root.path().join(name).to_string_lossy().into_owned();
+        std::fs::create_dir(at("App")).unwrap();
+        let one = Path::new(&at("app")).exists();
+        if !one {
+            std::fs::create_dir(at("app")).unwrap();
+        }
+        let projects: Vec<Project> = serde_json::from_value(json!([
+            { "directory": at("App"), "folders": [] }, { "directory": at("Gone"), "folders": [] },
+        ])).unwrap();
+        let (saved, bots, engine) = (BTreeMap::new(), BTreeMap::new(), EngineFacts::default());
+        let filing = Filing::new(&projects, &saved, &bots, &engine);
+        let (app, other, gone, not_gone) = (at("App"), at("app"), at("Gone"), at("gone"));
+        assert_eq!(filing.holder(&app, &Value::Null), Some(app.as_str()));
+        assert_eq!(filing.holder(&other, &Value::Null), one.then_some(app.as_str()));
+        assert_eq!(filing.holder(&gone, &Value::Null), Some(gone.as_str()));
+        assert_eq!(filing.holder(&not_gone, &Value::Null), None);
+    }
 }

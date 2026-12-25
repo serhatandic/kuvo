@@ -718,3 +718,77 @@ fn unreadable_ownership_from_symlinked_session_records_never_deletes_native_file
     assert!(outside.join("agent.json").is_file());
     assert!(outside.join("session.json").is_file());
 }
+
+/// The start of a text of `size` bytes, below 16 KB, in the SDK's records.
+fn length(size: usize) -> Vec<u8> {
+    match size {
+        0..128 => vec![0x0a, size as u8],
+        _ => vec![0x0a, size as u8 | 0x80, (size >> 7) as u8],
+    }
+}
+
+fn until_gone(path: &Path) {
+    for _ in 0..500 {
+        if !path.exists() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("left {}", path.display());
+}
+
+/// Grok Build keeps each conversation in a folder of its own, and output too long for it in the
+/// user's own folder.
+#[test]
+fn deleting_a_grok_build_conversation_or_bot_leaves_nothing_of_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap().join("home");
+    let tools = home.with_file_name("user").join(".cursor/projects/made-up/agent-tools");
+    let workspace = home.join("project");
+    let bot_home = home.join("bots/bot_fixture");
+    fs::create_dir_all(&workspace).unwrap();
+    fs::create_dir_all(bot_home.join("workspace")).unwrap();
+    put(&bot_home.join("session"), "ses_bot");
+    put(&bot_home.join("via"), "bridge");
+    put(&bot_home.join("bot.json"), json!({"kuvo":1,"id":"bot_fixture","name":"Fixture","look":{"color":"sky","shape":"gem","face":"happy"}}).to_string());
+    let grok = home.join("agents/cursor");
+    let mut kept = std::collections::BTreeMap::new();
+    for (id, output, bot) in [("ses_grok", CLAUDE, None), ("ses_bot", BOT, Some("bot_fixture")), ("ses_other", OTHER, None), ("ses_lost", CODEX, None)] {
+        if id != "ses_lost" {
+            let directory = if bot.is_some() { bot_home.join("workspace") } else { workspace.clone() };
+            seed(&home, id, &directory, "cursor", json!({"cursorAgent": output, "cursorFolderAgent": output}), bot);
+        }
+        let output = tools.join(format!("{output}.txt"));
+        put(&output, "long output");
+        let folder = grok.join("sessions").join(id);
+        // (The SDK's note of a file it wrote: its path, then its size.)
+        let path = output.to_str().unwrap();
+        let blob = STANDARD.encode([&length(path.len())[..], path.as_bytes(), b"\x10\x0b\x18\x01"].concat());
+        put(&folder.join("store/checkpoints.ndjson"), format!("{}\n", json!({"dataBase64": blob})));
+        put(&folder.join("data/projects/made-up/agent-transcripts/agent/subagents/other.jsonl"), "{}\n");
+        kept.insert(id, (folder, output));
+    }
+    let yours = tools.join("55555555-5555-4555-8555-555555555555.txt");
+    put(&yours, "the user's own");
+    put(&grok.join("agents/agents.ndjson"), "{}\n");
+    put(&grok.join("data/projects/made-up/agent-transcripts/agent/agent.jsonl"), "{}\n");
+    put(&grok.join("auth.json"), "{}");
+
+    let running = BoxProcess::start(&home);
+    let gone = |id: &str| {
+        let (folder, output) = &kept[id];
+        until_gone(folder);
+        assert!(!output.exists(), "left {}", output.display());
+    };
+    // A conversation that went before, and what all shared: they go by themselves.
+    gone("ses_lost");
+    until_gone(&grok.join("agents"));
+    until_gone(&grok.join("data"));
+    running.delete("kuvo/sessions/ses_grok");
+    gone("ses_grok");
+    running.delete("kuvo/bots/bot_fixture");
+    gone("ses_bot");
+    let (folder, output) = &kept["ses_other"];
+    assert!(folder.join("store/checkpoints.ndjson").is_file() && output.is_file());
+    assert!(yours.is_file() && grok.join("auth.json").is_file());
+}

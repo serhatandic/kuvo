@@ -12,6 +12,7 @@ import { after, before, describe, test } from "node:test";
 import { boxBinary, boxCommand, isolatedEnv, localRelay, privateHome, request, scratch, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
 import { answerSessionAsk, askFirst, assertCommandCard, assertMatch, headers, idles, sessionAsks, texts, toolCalls, keptListener, stopFixtureHolders, stopPids, transcript, twoReleases } from "./claude.mjs";
 import { providers, scriptedAcp, standInAcp, seedAgyAuth, seedAcpSession } from "./acp.mjs";
+import { saveSettings } from "./settings-store.mjs";
 
 const provider = providers.agy;
 const oauth = `kuvo/agents/api/integration/${provider}/connect/oauth`;
@@ -901,14 +902,14 @@ test("Antigravity's record children and parent finish once through a resident re
     const system=process.platform==="win32"?[path.join(base.SystemRoot,"System32"),path.dirname(binary.file)]:["/usr/bin:/bin"];
     const env={...base,KUVO_TEST_PATH_ONLY:"1",KUVO_SANDBOX:"off",KUVO_ACP_ROOT:base.HOME,PATH:[bin,...system].join(path.delimiter)};
     write(path.join(home,"folder-version.json"),'{"version":23}\n');
-    write(path.join(home,"box/kuvo-settings-v1.json"),"{}\n");
+    saveSettings(home, {});
     seedAgyAuth(home);seedAcpSession(home,parent,providers.agy);
     const chunk=text=>({update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}});
     write(path.join(base.HOME,"acp-script.json"),JSON.stringify({"Keep a worker":[chunk("Worker starting."),{until:"agy-after-tool"},chunk("Parent continuing."),{until:"agy-finish-parent"},chunk("Parent done.")]}));
     const brain=path.join(home,"agents","antigravity","profile","antigravity-acp","brain");
     const record=(id,steps)=>write(path.join(brain,id,".system_generated","logs","transcript.jsonl"),steps.map((step,index)=>JSON.stringify({step_index:index,status:"DONE",...step})).join("\n")+"\n");
     const {old,next,control}=twoReleases(binary,home,env,relay);
-    const heard=()=>{try{return fs.readFileSync(path.join(base.HOME,"acp-heard.jsonl"),"utf8").trim().split("\n").map(JSON.parse);}catch{return[];}};
+    const heard=()=>{try{return fs.readFileSync(path.join(base.HOME,"acp-heard.jsonl"),"utf8").split("\n").slice(0, -1).map(JSON.parse);}catch{return[];}};
     try{
       await control(["select",old]);keeper=boxCommand(binary,home,env,relay,["keep"]);
       const first=await keptListener(home,keeper);residents.push(first.pid);

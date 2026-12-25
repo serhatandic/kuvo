@@ -3,7 +3,7 @@ use super::*;
 
 impl StoreInner {
     pub(super) fn bytes(&self, id: &str, n: u64) -> Option<Option<Vec<u8>>> {
-        let version = self.artifacts.get(id)?.versions.into_iter().find(|v| v.n == n)?;
+        let version = self.artifacts.get(id).ok()??.versions.into_iter().find(|v| v.n == n)?;
         if !version.kept || version.reason.is_some_and(NoCopy::is_private) { return Some(None); }
         let hash = version.hash.as_deref().filter(|h| h.starts_with("sha256:"))?;
         let Ok(bytes) = fs::read(self.copy_path(hash)) else { return Some(None) };
@@ -56,7 +56,7 @@ impl StoreInner {
                 artifacts.push(make_summary(artifact));
             }
             (artifacts, None)
-        })
+        }).unwrap_or_default()
     }
 
     pub(super) fn session_outputs(&self, sessions: Option<&[String]>) -> Vec<Summary> {
@@ -66,7 +66,7 @@ impl StoreInner {
         };
         let (mut seen, mut found) = (HashSet::new(), Vec::new());
         for scope in scopes {
-            self.artifacts.read_values(&scope, false, |rows| {
+            let _ = self.artifacts.read_values(&scope, false, |rows| {
                 for artifact in rows {
                     if seen.insert(artifact.id.clone())
                         && !artifact.where_.sessions.is_empty()
@@ -109,7 +109,7 @@ impl StoreInner {
     pub(super) fn timeline<T>(&self, scope: &Scope, limit: usize, before: Option<&str>, mut project: impl FnMut(&ArtifactHeader, Version) -> T) -> (Vec<T>, Option<String>) {
         let after: Option<Vec<&str>> = before.map(|b| b.split('|').collect());
         let mut entries = std::collections::BTreeMap::new();
-        self.artifacts.read_values(scope, false, |rows| {
+        let _ = self.artifacts.read_values(scope, false, |rows| {
             for artifact in rows {
                 if !Self::matches(&artifact, scope) { continue; }
                 let header = artifact.header;
@@ -137,47 +137,24 @@ impl StoreInner {
         (entries.into_values().rev().collect(), next)
     }
 
-    pub(super) fn prunable(&self) -> io::Result<Vec<(String, u64, String, u64)>> {
-        let mut found = Vec::new();
-        let mut after = String::new();
-        loop {
-            let batch = self.artifacts.page_checked(&after)?;
-            let Some((last, _)) = batch.last() else { break };
-            after = last.clone();
-            for (_, body) in batch {
-                let artifact: Artifact = serde_json::from_str(&body).map_err(io::Error::other)?;
-                if artifact.pinned.is_some() || kinds_kept_whole(artifact.kind) { continue; }
-                let deleted = artifact.versions.last().is_some_and(|v| v.status == VersionStatus::Deleted);
-                let newest_n = (!deleted).then(|| artifact.versions.iter().rev().find(|v| v.kept).map(|v| v.n)).flatten();
-                for version in &artifact.versions {
-                    if version.kept && Some(version.n) != newest_n {
-                        found.push((artifact.id.clone(), version.n, version.at.clone(), version.size));
-                    }
-                }
-            }
-        }
-        found.sort_by(|a, b| a.2.cmp(&b.2));
-        Ok(found)
-    }
-
-    pub(super) fn storage(&self) -> io::Result<StorageInfo> {
-        let older = self.prunable()?.iter().map(|(_, _, _, s)| *s).sum();
+    pub(super) fn storage(&self) -> Result<StorageInfo, StoreError> {
+        let older = self.artifacts.older()?.iter().map(|(_, _, _, s)| *s).sum();
         let (free, floor) = self.policy.space();
-        Ok(StorageInfo { copies: self.copy_bytes, older, budget: self.budget(), free, floor, low: free < floor })
+        Ok(StorageInfo { copies: self.artifacts.copy_bytes()?, older, budget: self.budget(), free, floor, low: free < floor })
     }
 }
 
 impl StoreInner {
     /// One record of each file in the order a page lists them, including records
     /// of a file reached through more than one path.
-    pub(super) fn ordered_outputs(&self, sessions: Option<&[String]>, words: &[String], kind: Option<Kind>, mut take: impl FnMut(Summary)) -> io::Result<()> {
+    pub(super) fn ordered_outputs(&self, sessions: Option<&[String]>, words: &[String], kind: Option<Kind>, mut take: impl FnMut(Summary)) -> Result<(), StoreError> {
         // Pictures found and not recorded yet take the places they'll have once they are.
         let mut waiting = self.waiting_outputs(sessions, kind)?;
         let by_kind = kind.is_some();
         waiting.sort_by(|a, b| place(a, by_kind).cmp(&place(b, by_kind)));
         let unrecorded: HashSet<String> = waiting.iter().map(|summary| summary.header.id.clone()).collect();
         let mut files = HashSet::new();
-        let mut list = |summary: Summary| -> io::Result<()> {
+        let mut list = |summary: Summary| -> Result<(), StoreError> {
             let header = &summary.header;
             // The conversation owns the actual attachment. When retention removes it,
             // an unpinned reference with no saved copy is no longer a listed picture.
@@ -186,7 +163,7 @@ impl StoreInner {
                     Ok(meta) if meta.is_file() => {},
                     Ok(_) => return Ok(()),
                     Err(error) if is_not_found(&error) => return Ok(()),
-                    Err(error) => return Err(error),
+                    Err(error) => return Err(error.into()),
                 }
             }
             if header.where_.sessions.is_empty()
@@ -210,7 +187,7 @@ impl StoreInner {
     }
 }
 
-/// Where an output stands in a page, as the index orders them: the greatest first.
+/// Where an output stands in a page, as the database orders them: the greatest first.
 fn place(summary: &Summary, by_kind: bool) -> (bool, &str, &str) {
     (!by_kind && summary.header.pinned.is_some(), summary.header.updated.as_str(), summary.header.id.as_str())
 }
@@ -218,8 +195,8 @@ fn place(summary: &Summary, by_kind: bool) -> (bool, &str, &str) {
 impl ArtifactStore {
     /// Stream summaries in a page's order, from its beginning, so the count
     /// and every page use the same file identities.
-    pub(crate) fn ordered_outputs(&self, sessions: Option<&[String]>, words: &[String], kind: Option<Kind>, take: impl FnMut(Summary)) -> io::Result<()> {
-        self.ensure_history().map_err(io::Error::other)?;
+    pub(crate) fn ordered_outputs(&self, sessions: Option<&[String]>, words: &[String], kind: Option<Kind>, take: impl FnMut(Summary)) -> Result<(), StoreError> {
+        self.ensure_history()?;
         if let Some(inner) = self.deferred.inner.get() {
             inner.lock().unwrap().ordered_outputs(sessions, words, kind, take)?;
         }

@@ -1,14 +1,16 @@
 //! Where new projects go on this box (PROTOCOL.md, "Work"): a folder you pick once per computer,
-//! kept in `box/work.json` as `projectsFolder`; none until you pick one. And Keep This Mac Awake:
+//! kept in its settings as `projectsFolder`; none until you pick one. And Keep This Mac Awake:
 //! a Mac's box keeps its Mac from falling asleep by itself while agents work there, as its setting
 //! says (`keepsAwake`, on unless you turn it off).
 
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
+    io,
     path::{Path, PathBuf},
     time::Duration,
 };
 
+use kuvo_store::settings_store::{self, WORK};
 use serde_json::{Map, Value, json};
 
 /// What's said when `keepsAwake` isn't true or false.
@@ -16,10 +18,10 @@ pub const KEEPS_AWAKE_REFUSED: &str =
     "Say whether to keep this Mac awake while agents work: keepsAwake, true or false.";
 const CHANGED_SINCE: &str = "It changed since you read it.";
 
-/// This box's work settings (`box/work.json`), and whether it keeps its Mac awake itself.
+/// This box's work settings, and whether it keeps its Mac awake itself.
 #[derive(Clone)]
 pub struct WorkSettings {
-    file: PathBuf,
+    home: PathBuf,
     account: PathBuf,
     is_mac: bool,
     /// Whether this box keeps its Mac awake while agents work (a Mac's, on macOS).
@@ -31,10 +33,24 @@ fn is_folder(folder: &Path) -> bool {
     folder.is_dir()
 }
 
+/// The folder new projects go in, as `kept` has it.
+fn folder_in(kept: &Map<String, Value>) -> Option<PathBuf> {
+    let folder = PathBuf::from(kept.get("projectsFolder")?.as_str()?);
+    (folder.is_absolute() && is_folder(&folder)).then_some(folder)
+}
+
+fn is_on(kept: &Map<String, Value>, name: &str) -> bool {
+    kept.get(name) != Some(&Value::Bool(false))
+}
+
+fn unread(_: io::Error) -> (u16, String) {
+    (500, "Where new projects go and whether agents keep this computer awake can’t be read here, so Kuvo leaves it alone.".into())
+}
+
 impl WorkSettings {
     pub fn new(home: &Path, account: &Path, is_mac: bool) -> Self {
         Self {
-            file: home.join("box/work.json"),
+            home: home.to_owned(),
             account: account.to_owned(),
             is_mac,
             keeps_mac_awake: is_mac && cfg!(target_os = "macos"),
@@ -42,15 +58,9 @@ impl WorkSettings {
         }
     }
 
-    fn kept(&self) -> Map<String, Value> {
-        kuvo_store::files::text_of(&self.file)
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-            .and_then(|value| value.as_object().cloned())
-            .unwrap_or_default()
-    }
-
-    pub fn file(&self) -> &Path {
-        &self.file
+    /// (One that can't be read is never taken for nothing chosen.)
+    fn kept(&self) -> io::Result<Map<String, Value>> {
+        settings_store::read(&self.home, WORK).inspect_err(|error| eprintln!("Kuvo could not read this computer's work settings: {error}"))
     }
 
     /// Whether this computer is a Mac.
@@ -72,10 +82,10 @@ impl WorkSettings {
         }
     }
 
-    /// The folder new projects go in here, or none until you pick one (or once it's gone).
-    pub fn projects_folder(&self) -> Option<PathBuf> {
-        let folder = PathBuf::from(self.kept().get("projectsFolder")?.as_str()?);
-        (folder.is_absolute() && is_folder(&folder)).then_some(folder)
+    /// The folder new projects go in here, or none until you pick one (or once it's gone); why,
+    /// where that can't be read.
+    pub fn projects_folder(&self) -> Result<Option<PathBuf>, (u16, String)> {
+        Ok(folder_in(&self.kept().map_err(unread)?))
     }
 
     /// The folder to offer when none is picked, if there's one.
@@ -92,8 +102,8 @@ impl WorkSettings {
     }
 
     pub(super) fn follow_paths(&self) -> Vec<PathBuf> {
-        let mut paths = vec![self.file.clone()];
-        if let Some(path) = self.kept().get("projectsFolder").and_then(Value::as_str).map(PathBuf::from)
+        let mut paths = Vec::new();
+        if let Some(path) = self.kept().unwrap_or_default().get("projectsFolder").and_then(Value::as_str).map(PathBuf::from)
             && path.is_absolute() { paths.push(path); }
         paths.extend(["Developer", "Projects", "projects", "dev", "code"].map(|name| self.account.join(name)));
         paths
@@ -125,16 +135,6 @@ impl WorkSettings {
         Ok(folder)
     }
 
-    /// Keep This Mac Awake, as this box keeps it: on unless you turned it off.
-    pub fn keeps_awake(&self) -> bool {
-        self.kept().get("keepsAwake") != Some(&Value::Bool(false))
-    }
-
-    /// Whether it stays awake for agents on battery too (a laptop's): on unless you turned it off.
-    pub fn awake_on_battery(&self) -> bool {
-        self.kept().get("awakeOnBattery") != Some(&Value::Bool(false))
-    }
-
     /// One change at a time, from any of this box's processes; `was`, only while the fields named
     /// are still as they were read.
     fn write(
@@ -142,32 +142,36 @@ impl WorkSettings {
         change: Map<String, Value>,
         was: Option<&Map<String, Value>>,
     ) -> Result<(), (u16, String)> {
-        let lock = self.file.with_extension("json.lock");
-        let _lock = kuvo_store::locks::OwnedLock::acquire(&lock, Duration::from_secs(10))
-            .map_err(|error| (500, error.to_string()))?;
-        if let Some(was) = was {
-            let now = |key: &str| match key {
-                "projectsFolder" => json!(
-                    self.projects_folder()
-                        .map(|folder| folder.display().to_string())
-                ),
-                "awakeOnBattery" => json!(self.awake_on_battery()),
-                _ => json!(self.keeps_awake()),
-            };
-            if change.keys().any(|key| was.get(key) != Some(&now(key))) {
-                return Err((409, CHANGED_SINCE.into()));
+        // (Whether that folder is there is asked before, as nothing else is read meanwhile: it can
+        // be on a disk that doesn't answer.)
+        let shown = was.map(|_| self.kept()).transpose().map_err(unread)?.unwrap_or_default();
+        let folder = json!(folder_in(&shown).map(|folder| folder.display().to_string()));
+        let changed = settings_store::change(&self.home, WORK, |kept| {
+            if let Some(was) = was {
+                let now = |key: &str| match key {
+                    "projectsFolder" if kept.get(key) != shown.get(key) => json!("changed meanwhile"),
+                    "projectsFolder" => folder.clone(),
+                    key => json!(is_on(kept, key)),
+                };
+                if change.keys().any(|key| was.get(key) != Some(&now(key))) {
+                    return Ok(false);
+                }
             }
+            kept.extend(change);
+            Ok(true)
+        });
+        match changed {
+            Ok(true) => Ok(()),
+            Ok(false) => Err((409, CHANGED_SINCE.into())),
+            Err(error) => Err((500, error.to_string())),
         }
-        let mut kept = self.kept();
-        kept.extend(change);
-        let text = serde_json::to_string_pretty(&Value::Object(kept)).expect("JSON");
-        kuvo_store::files::write_secret(&self.file, text.as_bytes())
-            .map_err(|error| (500, error.to_string()))
     }
 
-    /// The settings as clients read them.
-    pub fn shown(&self) -> Value {
-        let folder = self.projects_folder();
+    /// The settings as clients read them: Keep This Mac Awake is on unless you turned it off, and
+    /// so is staying awake on battery too (a laptop's).
+    pub fn shown(&self) -> Result<Value, (u16, String)> {
+        let kept = self.kept().map_err(unread)?;
+        let folder = folder_in(&kept);
         let mut shown =
             json!({ "projectsFolder": folder.as_ref().map(|folder| folder.display().to_string()) });
         if folder.is_none()
@@ -176,18 +180,24 @@ impl WorkSettings {
             shown["suggested"] = json!(suggested.display().to_string());
         }
         if self.keeps_mac_awake {
-            shown["keepsAwake"] = json!(self.keeps_awake());
+            shown["keepsAwake"] = json!(is_on(&kept, "keepsAwake"));
             shown["awakeNow"] = json!(self.awake_now());
             // (Said only for a Mac with a battery.)
             if power::source().is_some_and(|source| source.battery) {
-                shown["awakeOnBattery"] = json!(self.awake_on_battery());
+                shown["awakeOnBattery"] = json!(is_on(&kept, "awakeOnBattery"));
             }
         }
-        shown
+        Ok(shown)
     }
 
-    /// `PATCH kuvo/work/settings`: both checked before either is kept.
+    /// `PATCH kuvo/work/settings`.
     pub fn change(&self, given: &Value) -> Result<Value, (u16, String)> {
+        self.keep(given)?;
+        self.shown()
+    }
+
+    /// All of `given` is checked before any is kept. (What's shown asks disks, which may not answer.)
+    pub fn keep(&self, given: &Value) -> Result<(), (u16, String)> {
         let given = given.as_object().cloned().unwrap_or_default();
         let battery = self.keeps_mac_awake && given.contains_key("awakeOnBattery");
         let awake = self.keeps_mac_awake && given.contains_key("keepsAwake");
@@ -228,11 +238,10 @@ impl WorkSettings {
             change.insert("projectsFolder".into(), folder);
         }
         match given.get("was") {
-            None => self.write(change, None)?,
-            Some(Value::Object(was)) => self.write(change, Some(was))?,
-            Some(_) => return Err((400, "Send was as the fields you read.".into())),
+            None => self.write(change, None),
+            Some(Value::Object(was)) => self.write(change, Some(was)),
+            Some(_) => Err((400, "Send was as the fields you read.".into())),
         }
-        Ok(self.shown())
     }
 
     /// Whether the Mac is held awake for agents' work now, by whichever process holds it.
@@ -263,8 +272,7 @@ impl WorkSettings {
         Some(tokio::spawn(async move {
             let mut held: Option<tokio::process::Child> = None;
             let mut noted = String::new();
-            let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
-            files.set_files(vec![settings.file.clone()]);
+            let mut chosen = settings_store::changes(&settings.home, &[WORK]);
             loop {
                 if let Some(child) = held.as_mut()
                     && child.try_wait().ok().flatten().is_some()
@@ -273,9 +281,11 @@ impl WorkSettings {
                 }
                 let working = !sessions.activity().is_empty();
                 // (On battery, only where it's to stay awake on battery too: looked at again each minute.)
-                let plugged_only = working && settings.keeps_awake() && !settings.awake_on_battery();
+                // (Not read, it stays as it is.)
+                let (keeps, battery_too) = settings.kept().map_or((held.is_some(), true), |kept| (is_on(&kept, "keepsAwake"), is_on(&kept, "awakeOnBattery")));
+                let plugged_only = working && keeps && !battery_too;
                 let on_battery = if plugged_only { power::source().map(|source| source.on_battery) } else { None };
-                let wanted = awake_wanted(settings.keeps_awake(), working, settings.awake_on_battery(), on_battery);
+                let wanted = awake_wanted(keeps, working, battery_too, on_battery);
                 if wanted && held.is_none() {
                     held = tokio::process::Command::new("/usr/bin/caffeinate")
                         .args(["-i", "-w", &std::process::id().to_string()])
@@ -298,7 +308,7 @@ impl WorkSettings {
                 let pause = if retry { Duration::from_secs(10) } else { Duration::from_secs(60) };
                 tokio::select! {
                     changed = sessions.changed_beyond_moments() => if !changed { return; },
-                    _ = files.changed() => {},
+                    _ = chosen.changed() => {},
                     _ = async { match &mut held {
                         Some(child) => { let _ = child.wait().await; },
                         None => std::future::pending().await,

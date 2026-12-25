@@ -6,10 +6,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { boxBinary, keptRows, readJSON, relayAddress, until, withoutPersonLine, write } from "./adapter.mjs";
+import { boxBinary, keptRows, readJSON, relayAddress, staysAt, until, withoutPersonLine, write } from "./adapter.mjs";
 import { asksWhich } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { askFirst, claudeEnvironment, result, seedSession } from "./claude.mjs";
+import { doneRows } from "./done-store.mjs";
 import { parkedTimers } from "./idle-counter.mjs";
 
 const leadFile = process.env.KUVO_LEAD_BIN || process.env.KUVO_BOX_BIN;
@@ -175,6 +176,8 @@ test("a lead on another computer lists, stops, summarizes and answers its sessio
   const notMine = await tool("answer_ask", { session: "ses_mine", ask: mine.id, decision: "allow", reason: "Fine." });
   assert.equal(notMine.isError, true);
   assert.match(notMine.text, /"Mine" isn't one of your sessions: only the user answers what it asks\./);
+  // Its tools gave it every answer: none comes as a message too.
+  await staysAt(0, () => studio.agents.prompts().filter(text => text.includes("[On Lab]")).length, "What a tool answered isn't told again.");
 });
 
 test("a lead's permission denial reason reaches a remote session's agent and is kept", { timeout: 120000, skip }, async t => {
@@ -464,7 +467,81 @@ test("a stop given while the computer its session is on is away is kept, done on
   const told = await until(() => studio.agents.prompts().find(text => /Stopped "Build"\./.test(text)),
     "The lead never heard how its stop went.", 60000, 250);
   assert.match(told, /Stopped "Build"\./);
+  await staysAt(1, () => studio.agents.prompts().filter(text => /Stopped "Build"\./.test(text)).length, "The lead hears once how its stop went.");
 });
+
+/** Lab, stopped at `step` of the next call it takes, and started again once it has. */
+async function cutAt({ lab, labBox }, step) {
+  await labBox.stop();
+  const cut = lab.start(undefined, { KUVO_TEST_SEND_STOP: step });
+  await cut.ready();
+  // (In an object: returned by itself, whoever awaits this would wait for it.)
+  return { back: cut.exited.then(() => lab.start().ready()) };
+}
+
+for (const step of ["call-claimed", "call-done"]) {
+  test(`a start on another computer that stops at ${step} is never made twice`, { timeout: 300000, skip }, async t => {
+    const all = await joined(t, ({ lab }) => {
+      const api = path.join(lab.home, "..", "projects", "api");
+      fs.mkdirSync(api, { recursive: true });
+      write(path.join(lab.home, "box", "projects.json"), JSON.stringify({ projects: [{ directory: api, name: "api" }] }));
+      lab.agents.script("Fix the sign-in.", ["hang"]);
+    });
+    const { lab, main, tool } = all;
+    const { back } = await cutAt(all, step);
+    let last;
+    const listed = () => until(async () => {
+      last = await tool("list_projects", { computer: "Lab" });
+      return /Projects on Lab:\n- api: /.test(last.text);
+    }, () => `Lab's projects never came: ${JSON.stringify(last)}`, 90000, 500);
+    await listed();
+    // (It waits for Lab longer than a request does by itself.)
+    const { json: said } = await main("POST", "kuvo/agent-tools", { session: "ses_lead", operation: "start-cut", name: "start_session",
+      arguments: { computer: "Lab", project: "api", title: "Sign-in", task: "Fix the sign-in." } }, undefined, 180000);
+    // A start whose tool no longer waits isn't sent again: its lead is told to look first.
+    assert.match(said.text, /^Couldn't confirm the session started on Lab: .* Check with list_sessions before you start it again\.$/);
+    assert.equal(said.isError, true);
+    await back;
+    await listed();
+    assert.equal(storedSessions(lab).filter(each => each.title === "Sign-in").length, step === "call-done" ? 1 : 0);
+    assert.ok(lab.agents.prompts().filter(text => text.includes("Fix the sign-in.")).length <= 1);
+    // (The lists it was asked for are kept as answered.)
+    const begun = doneRows(lab.home, "call").filter(row => row.at === null);
+    assert.equal(begun.length, 1, `Lab keeps that it began, and only that: ${JSON.stringify(begun)}`);
+    assert.equal(begun[0].answer, null);
+  });
+
+  test(`a kept call that stops at ${step} on another computer isn't done again, and its lead hears so once`, { timeout: 300000, skip }, async t => {
+    const all = await joined(t, ({ lab, studioKey }) => {
+      const work = { startedBy: "ses_lead", line: ["ses_lead"], depth: 1 };
+      lab.agents.seed("ses_build", { title: "Build", directory: path.join(lab.home, "..", "app"), metadata: { kuvo: work } });
+      write(path.join(lab.home, "run", "work", "homes.json"), JSON.stringify({ ses_lead: { key: studioKey, at: Date.now() } }));
+    });
+    const { studio, lab, main, tool } = all;
+    const { back } = await cutAt(all, step);
+    let last;
+    await until(async () => {
+      last = await tool("list_sessions", { all: true });
+      return /On Lab/.test(last.text);
+    }, () => `The lead never listed its sessions on Lab: ${JSON.stringify(last)}`, 90000, 500);
+    const lists = new Set(doneRows(lab.home, "call").map(row => row.id));
+    const { json: said } = await main("POST", "kuvo/agent-tools", { session: "ses_lead", operation: "summary-cut", name: "compact_session",
+      arguments: { session: "ses_build" } }, undefined, 180000);
+    await back;
+    // It's said as the tool's answer or, where that no longer waited, as a message: once.
+    const words = "Kuvo can't tell there whether this was already done";
+    const heard = () => studio.agents.prompts().filter(text => text.includes(words)).length;
+    if (!said.text.includes(words)) {
+      assert.match(said.text, /^Lab isn't answering \(.*\)\. Your summary is kept and done when it's back/);
+      await until(heard, () => `Its lead never heard how it went: ${JSON.stringify(doneRows(lab.home, "call"))}`, 150000, 250);
+    }
+    // Its lead's computer has the answer: Lab lets it go, and keeps that it was done.
+    let rows;
+    await until(() => (rows = doneRows(lab.home, "call").filter(row => !lists.has(row.id))).length === 1 && rows[0].at && rows[0].answer === null,
+      () => `The answer is still there: ${JSON.stringify(rows)}`, 90000, 250);
+    assert.ok(heard() <= 1);
+  });
+}
 
 test("a conversation writes to one on another computer and reads its conversation there", { timeout: 180000, skip }, async t => {
   const { studio, lab, labBox, tool } = await joined(t, ({ lab }) => {
@@ -513,8 +590,8 @@ test("a letter from another computer honors now and explicitly queued delivery",
   const queued = await tool("send_message", { to: "ses_docs", text: "After this turn.", delivery: "queue" });
   assert.equal(queued.isError, false, queued.text);
   await until(async () => {
-    const queue = await labCall("GET", "kuvo/sessions/ses_docs/queue?items=1", undefined, { "x-kuvo-from": "app" });
-    return queue.json?.items?.some(item => JSON.stringify(item).includes("After this turn."));
+    const queue = await labCall("GET", "kuvo/agents/api/session/ses_docs/inbox", undefined, { "x-kuvo-from": "app" });
+    return queue.json?.data?.some(item => JSON.stringify(item).includes("After this turn."));
   }, "The queued letter did not arrive", 60000, 250);
   assert.equal(lab.agents.sent("session/cancel").length, 0);
   lab.agents.go("letter-done");

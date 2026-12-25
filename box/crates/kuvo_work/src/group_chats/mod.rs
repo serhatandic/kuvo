@@ -38,14 +38,20 @@ pub type Reply<T> = Result<T, GroupChatError>;
 pub type Pending<'a, T> = BoxFuture<'a, Reply<T>>;
 
 /// Storage owns atomic writes and format checks. None means create only.
+/// `save_since` writes only what isn't as in `saved`, which is what's kept.
 /// Held group chats are excluded from live enumeration. Journal operations are
 /// keyed by authenticated peer, direction and delivery ID.
 pub trait GroupChatStore: Send + Sync {
     fn list(&self) -> Reply<Vec<GroupChatId>>;
     fn load(&self, id: &GroupChatId) -> Reply<GroupChat>;
     fn save(&self, group_chat: &GroupChat, previous_revision: Option<u64>) -> Reply<()>;
+    fn save_since(&self, group_chat: &GroupChat, saved: &GroupChat) -> Reply<()>;
     fn journals(&self) -> Reply<Vec<PeerJournal>>;
     fn save_journal(&self, journal: &PeerJournal) -> Reply<()>;
+    /// Keeps `journal` in place of what was kept of that delivery.
+    fn shorten_journal(&self, journal: &PeerJournal) -> Reply<()>;
+    /// The same, with nothing left of what was kept.
+    fn empty_journal(&self, journal: &PeerJournal) -> Reply<()>;
 }
 
 /// A result for the person who asked that bot for it, with the chat's name. `ended`: how its work
@@ -86,6 +92,10 @@ pub trait Voice: Send + Sync {
         member: MemberId,
         tell: Option<Tell>,
     ) -> Pending<'_, ()>;
+    /// The chat was deleted. A member that was made for it is listed as any session from then on.
+    fn forget(&self, _group_chat: GroupChatRef, _member: MemberId) -> Pending<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// Service resolves the authenticated origin, allocates a group chat reference at
@@ -155,6 +165,21 @@ pub trait Dispatch: Send + Sync {
     fn deliver(&self, group_chat: Arc<GroupChat>, delivery: Delivery) -> Pending<'_, ()>;
 }
 
+/// Which messages of a group chat are read: those after `after`, or, where `newest` and more than a
+/// page came since, from the last page on. With `before`, only the page that ends before it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Reading {
+    pub after: u64,
+    pub newest: bool,
+    pub before: Option<u64>,
+}
+
+impl From<u64> for Reading {
+    fn from(after: u64) -> Self {
+        Self { after, ..Self::default() }
+    }
+}
+
 /// The tool bridge and route handlers call the service. Only the authenticated
 /// peer receiver supplies the sender key, never the message body.
 pub trait GroupChatService: Send + Sync {
@@ -166,14 +191,56 @@ pub trait GroupChatService: Send + Sync {
     fn candidates(&self) -> Pending<'_, Candidates>;
     fn list(&self) -> Pending<'_, watch::Receiver<Arc<GroupChatList>>>;
     fn older(&self, cursor: GroupChatRef) -> Pending<'_, GroupChatList>;
-    fn detail(&self, group_chat: GroupChatRef, after: u64) -> Pending<'_, watch::Receiver<Arc<GroupChatDetail>>>;
+    /// Marks each one kept here read. How many had something new.
+    fn read_all(&self) -> Pending<'_, u64>;
+    /// What its menu offers.
+    fn actions(&self, group_chat: GroupChatRef) -> Pending<'_, serde_json::Value>;
+    fn detail(&self, group_chat: GroupChatRef, reading: Reading) -> Pending<'_, watch::Receiver<Arc<GroupChatDetail>>>;
+}
+
+/// A value as agents read and write it: every tool's names are in snake_case, while group chats are
+/// saved and sent between computers with the names of their routes.
+pub(crate) fn for_agents(value: serde_json::Value) -> serde_json::Value {
+    renamed(value, &|key| {
+        key.chars().fold(String::new(), |mut name, c| {
+            if c.is_ascii_uppercase() { name.push('_'); }
+            name.push(c.to_ascii_lowercase());
+            name
+        })
+    })
+}
+
+/// What an agent gave a group chat's tool, with the names it's saved and sent with.
+pub(crate) fn from_agent(value: serde_json::Value) -> serde_json::Value {
+    renamed(value, &|key| {
+        let mut words = key.split('_');
+        let first = words.next().unwrap_or_default().to_owned();
+        words.fold(first, |mut name, word| {
+            let mut letters = word.chars();
+            name.extend(letters.next().map(|c| c.to_ascii_uppercase()));
+            name.push_str(letters.as_str());
+            name
+        })
+    })
+}
+
+fn renamed(value: serde_json::Value, name: &dyn Fn(&str) -> String) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::Object(fields) => fields.into_iter().map(|(key, value)| (name(&key), renamed(value, name))).collect(),
+        Value::Array(items) => items.into_iter().map(|item| renamed(item, name)).collect(),
+        value => value,
+    }
 }
 
 pub mod discussion;
 mod asks;
 pub use asks::{OpenAsk, OpenAsks};
 mod earlier;
+pub mod old_files;
+mod old_groups;
 pub(crate) mod files;
+mod menu;
 pub mod result;
 pub mod rules;
 pub mod runner;
