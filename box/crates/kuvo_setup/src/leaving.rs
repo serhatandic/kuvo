@@ -263,6 +263,14 @@ impl Places {
         Ok(running)
     }
 
+    /// Whether this computer's Kuvo runs, or is about to: its keeper starts it again after an update
+    /// or a crash, unless it was turned off.
+    pub fn kuvo_runs(&self) -> io::Result<bool> {
+        let running = self.still_running()?;
+        let off = ["run/off", "run/paused"].iter().any(|mark| self.home.join(mark).exists());
+        Ok(running.contains(&"server") || running.contains(&crate::uninstall::KEEPER) && !off)
+    }
+
     fn files(&self) -> Files {
         Files::new(self.home.clone())
     }

@@ -5,7 +5,7 @@
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 
-use super::{damaged::Damaged, every_account::Standing, everywhere::{NotTold, Telling, and, line, not_told, saved_for}, in_words, titled, untitled};
+use super::{damaged::{Damaged, Over}, every_account::Standing, everywhere::{NotTold, Telling, and, line, not_told, saved_for}, in_words, titled, untitled};
 use crate::approval::{Asks, FIRST, OFFERED, offered};
 
 pub const SECTION: &str = "permissions";
@@ -274,8 +274,9 @@ fn modes(whose: &str, there: &str) -> Vec<Value> {
 
 /// The approvals' card, where they can't be read on the computer called `computer` in a sentence.
 /// (Sessions start in the first mode then, and Full Access isn't allowed.)
-pub fn damaged<'a>(computer: &str, file: &'a str, opens: Option<String>) -> Damaged<'a> {
-    Damaged { id: "start-unread", title: format!("How new sessions start on {computer} can’t be read"), until: "They start in Ask First until the file is put right.", file, opens }
+pub fn damaged<'a>(computer: &str, file: &'a str, opens: Option<String>, over: Option<Over>) -> Damaged<'a> {
+    let until = if over.is_some() { "They start in Ask First until you start over." } else { "They start in Ask First until the file is put right." };
+    Damaged { id: "start-unread", title: format!("How new sessions start on {computer} can’t be read"), until, file, opens, over: over.map(|over| over.button(computer)) }
 }
 
 /// How sessions start on every computer (`mode`), and on those that are different.
@@ -591,7 +592,7 @@ mod tests {
 
     #[test]
     fn what_couldnt_be_read_is_said_and_offers_nothing() {
-        let card = || super::super::damaged::card(&damaged("this Mac", "~/.kuvo-code/box/approval.json", None));
+        let card = || super::super::damaged::card(&damaged("this Mac", "~/.kuvo-code/box/approval.json", None, None));
         let unread = page(&[], Err(card()), Rules::Unread("It didn’t answer."), None, &Week::default());
         assert_eq!((rows(&unread, 0).len(), rows(&unread, 1).len()), (1, 1));
         assert!(!unread.to_string().contains(ADD_BUTTON) && !unread.to_string().contains("choices"));

@@ -327,6 +327,21 @@ fn populate(home: &Path, studio: bool) -> (Local, Vec<String>) {
     (local, ids)
 }
 
+/// What a tool answered an agent, as it's saved.
+fn from_what_agents_read(value: Value) -> Value {
+    match value {
+        Value::Object(fields) => fields.into_iter().map(|(key, value)| {
+            assert!(!key.bytes().any(|b| b.is_ascii_uppercase()), "an agent reads {key}");
+            let mut words = key.split('_');
+            let first = words.next().unwrap().to_owned();
+            let name = words.fold(first, |name, word| name + &word[..1].to_uppercase() + &word[1..]);
+            (name, from_what_agents_read(value))
+        }).collect(),
+        Value::Array(items) => items.into_iter().map(from_what_agents_read).collect(),
+        value => value,
+    }
+}
+
 impl Machine {
     async fn boot(
         home: tempfile::TempDir,
@@ -595,7 +610,11 @@ impl Machine {
             answer.text,
             self.agent.recent(session, 4).await.unwrap()
         );
-        serde_json::from_str(&answer.text).unwrap()
+        // (An agent reads every name in snake_case, and no link: nothing opens one.)
+        let mut said: Value = serde_json::from_str(&answer.text).unwrap();
+        assert!(said["outcome"].get("link").is_none(), "{said}");
+        if said["outcome"]["kind"] == "opened" { said["outcome"]["link"] = "".into(); }
+        serde_json::from_value(from_what_agents_read(said)).unwrap()
     }
     /// The call changes nothing, and the turn stays.
     async fn refused(&self, session: &str, name: &str, args: Value) -> String {
@@ -926,7 +945,7 @@ async fn a_leader_that_plans_as_it_opens_gets_one_answer_and_hears_later_news_fr
         let mut a = Machine::single().await;
         let r = a.open_here("Which five features go on X?", json!([{"bot":"bot_expert"}])).await;
         let points = json!([{"id":"p","question":"Which five?","sources":[{"id":"a","role":"Archive","essential":true}]}]);
-        a.call(LEAD, "group_chat_plan", json!({"groupChat":r,"points":points})).await;
+        a.call(LEAD, "group_chat_plan", json!({"group_chat":r,"points":points})).await;
         a.ask(json!({"bot":"bot_expert"}), need("a")).await;
         let asked = a.say(EXPERT, "Group chats, Undo, Storage, Teams and Insights.").await;
         a.finish("Those five.").await;
@@ -938,11 +957,11 @@ async fn a_leader_that_plans_as_it_opens_gets_one_answer_and_hears_later_news_fr
         assert_eq!(turns(&saved), 4);
         let late = a.refused(EXPERT, "group_chat_say", json!({"text":"Also…"})).await;
         assert!(late.contains("at rest"), "{late}");
-        let late = a.refused(EXPERT, "group_chat_say", json!({"groupChat":r,"text":"Also…"})).await;
+        let late = a.refused(EXPERT, "group_chat_say", json!({"group_chat":r,"text":"Also…"})).await;
         assert!(late.contains("at rest"), "an old group turn passed for a new message: {late}");
         assert_eq!(a.saved(&r).messages, saved.messages);
         a.write_to(EXPERT, "Undo isn’t out yet, tell them.").await;
-        a.call(EXPERT, "group_chat_say", json!({"groupChat":r,"text":"Undo isn’t out yet."})).await;
+        a.call(EXPERT, "group_chat_say", json!({"group_chat":r,"text":"Undo isn’t out yet."})).await;
         let told = a.take(LEAD).await;
         assert!(told["text"].as_str().unwrap().contains("Undo isn’t out yet."));
         assert_ne!(asked["id"], told["id"]);
@@ -1201,7 +1220,7 @@ async fn release_waits_for_the_durable_feed_event_and_does_not_publish() {
         let event=checks.run_tool(&a.engine,json!({"command":"read answer < feed && test \"$answer\" = ready"}).as_object().unwrap(),LEAD,LEAD,
             &json!({"directory":a.home.path()}),false,&Default::default()).await.unwrap().id;
         let until=a.clock.load(Ordering::SeqCst)+120000;
-        a.call(LEAD,"group_chat_wait",json!({"need":need("a"),"operation":{"computer":a.here(),"event":event},"neededBy":until})).await;
+        a.call(LEAD,"group_chat_wait",json!({"need":need("a"),"operation":{"computer":a.here(),"event":event},"needed_by":until})).await;
         let waiting=a.saved(&r);
         assert_eq!(waiting.state,GroupChatState::WaitingForEvidence);
         assert!(waiting.grant.is_none()&&a.messages.try_recv().is_err());
@@ -1272,7 +1291,7 @@ async fn user_starts_the_saved_remote_split_once_in_dependency_order() {
         a.take(LEAD).await;
         a.joined(&r).await;
         let result=a.finish_now(json!({"summary":"Build then review","decided":[],"open":[],"go":true,
-            "assignments":[{"member":{"session":BUILD},"task":"Build"},{"member":{"session":NEON},"task":"Review","dependsOn":[{"session":BUILD}]}]})).await;
+            "assignments":[{"member":{"session":BUILD},"task":"Build"},{"member":{"session":NEON},"task":"Review","depends_on":[{"session":BUILD}]}]})).await;
         let group_chat=a.wait_saved(&r,|r|r.outbox.iter().all(|d|d.status!=DeliveryStatus::Pending)).await;
         assert!(group_chat.tasks().all(|t|t.status==TaskStatus::Proposed));
         let first=json!({"groupChat":r,"ask":format!("split:{}",result.id),"yes":true,"operation":"start"});
@@ -1695,7 +1714,7 @@ async fn work_that_goes_on_after_a_limit_still_releases_what_waits_for_it() {
         let r = a.open("Plan the handoff", json!([{"session":BUILD},{"session":UNUSED}])).await;
         a.take(LEAD).await;
         let result = a.finish_now(json!({"summary":"Build then review","decided":[],"open":[],
-            "assignments":[{"member":{"session":BUILD},"task":"Build"},{"member":{"session":UNUSED},"task":"Review","dependsOn":[{"session":BUILD}]}]})).await;
+            "assignments":[{"member":{"session":BUILD},"task":"Build"},{"member":{"session":UNUSED},"task":"Review","depends_on":[{"session":BUILD}]}]})).await;
         let body = json!({"groupChat":r,"ask":format!("split:{}", result.id),"yes":true,"operation":"start"});
         request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/answer", r.id), Some(body), 200).await;
         a.take(BUILD).await;
@@ -1721,7 +1740,7 @@ async fn what_a_chat_asks_is_in_the_bell_until_you_answer_it() {
         let _news = a.work.follow_group_chat_asks();
         let r = a.open("Which clip first?", json!([{"session":BUILD}])).await;
         a.take(LEAD).await;
-        let result = a.finish_now(json!({"summary":"Two ways","decided":[],"open":[{"point":"first","question":"Which clip first?","forYou":true,"beforeWork":true,"cites":{}}],
+        let result = a.finish_now(json!({"summary":"Two ways","decided":[],"open":[{"point":"first","question":"Which clip first?","for_you":true,"before_work":true,"cites":{}}],
             "assignments":[{"member":{"session":BUILD},"task":"Record it"}]})).await;
         let told = async |work: &Work, request: Option<&str>| loop {
             let rows: Vec<_> = work.notices.read().into_iter().filter(|row| row.notice.data.contains_key("request")).collect();
@@ -1758,7 +1777,7 @@ async fn only_what_you_wrote_or_answered_counts_as_yours() {
         let yours = |row: &Value| (row["metadata"]["kuvo"]["person"].clone(), kuvo_store::message_origin::persons_word(row));
         let turn = a.take(LEAD).await;
         assert_eq!(yours(&turn), (json!(false), false), "a turn in the chat");
-        let result = a.finish_now(json!({"summary":"Two ways","decided":[],"open":[{"point":"first","question":"Which clip first?","forYou":true,"cites":{}}]})).await;
+        let result = a.finish_now(json!({"summary":"Two ways","decided":[],"open":[{"point":"first","question":"Which clip first?","for_you":true,"cites":{}}]})).await;
         a.complete(LEAD).await;
         let (here, chats) = (a.here(), a.group_chats.clone());
         let post = async |ask: String, mut body: Value| {
@@ -2149,7 +2168,7 @@ async fn work_waits_for_a_computer_that_was_away_when_its_turn_came() {
         a.take(LEAD).await;
         a.joined(&r).await;
         let result = a.finish_now(json!({"summary":"Build then review","decided":[],"open":[],
-            "assignments":[{"member":{"session":BUILD},"task":"Build"},{"member":{"session":NEON},"task":"Review","dependsOn":[{"session":BUILD}]}]})).await;
+            "assignments":[{"member":{"session":BUILD},"task":"Build"},{"member":{"session":NEON},"task":"Review","depends_on":[{"session":BUILD}]}]})).await;
         a.delivered(&r).await;
         let body = json!({"groupChat":r,"ask":format!("split:{}", result.id),"yes":true,"operation":"start"});
         request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/answer", r.id), Some(body), 200).await;
@@ -2341,7 +2360,7 @@ async fn work_for_a_conversation_you_archived_or_deleted_goes_back_to_the_leader
             a.take(LEAD).await;
             a.joined(&r).await;
             let result = a.finish_now(json!({"summary":"Build then review","decided":[],"open":[],
-                "assignments":[{"member":{"session":BUILD},"task":"Build"},{"member":{"session":UNUSED},"task":"Review","dependsOn":[{"session":BUILD}]}]})).await;
+                "assignments":[{"member":{"session":BUILD},"task":"Build"},{"member":{"session":UNUSED},"task":"Review","depends_on":[{"session":BUILD}]}]})).await;
             a.delivered(&r).await;
             let body = json!({"groupChat":r,"ask":format!("split:{}", result.id),"yes":true,"operation":"start"});
             request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/answer", r.id), Some(body), 200).await;
@@ -2376,7 +2395,7 @@ impl Machine {
         self.take(LEAD).await;
         self.joined(&r).await;
         self.finish_now(json!({"summary":"Go on.","decided":[],"open":[],"go":true,
-            "assignments":[{"member":{"session":BUILD},"task":first,"from":"job"},{"member":{"session":UNUSED},"task":then,"from":"job","dependsOn":[{"session":BUILD}]}]})).await;
+            "assignments":[{"member":{"session":BUILD},"task":first,"from":"job"},{"member":{"session":UNUSED},"task":then,"from":"job","depends_on":[{"session":BUILD}]}]})).await;
         self.delivered_but_work(&r).await;
         assert_eq!(self.take(BUILD).await["metadata"]["kuvo"]["groupChatTask"], self.saved(&r).results[0].tasks[0].id);
         r
@@ -2453,7 +2472,7 @@ async fn work_whose_go_ahead_you_took_back_never_starts() {
             a.take(LEAD).await;
             a.joined(&r).await;
             a.finish_now(json!({"summary":"Go on.","decided":[],"open":[],"go":true,
-                "assignments":[{"member":{"session":BUILD},"task":"Look at the picture","from":"job"},{"member":{"session":UNUSED},"task":"Look again","from":"job","dependsOn":[{"session":BUILD}]}]})).await;
+                "assignments":[{"member":{"session":BUILD},"task":"Look at the picture","from":"job"},{"member":{"session":UNUSED},"task":"Look again","from":"job","depends_on":[{"session":BUILD}]}]})).await;
             a.delivered_but_work(&r).await;
             a.take(BUILD).await;
             let about = a.home.path().join("bots/bot_ivy/bot.json");
@@ -2506,7 +2525,7 @@ impl Machine {
         self.joined(r).await;
         let assignments: Vec<_> = parts.iter().enumerate().map(|(n, (member, task))| {
             let after: Vec<_> = n.checked_sub(1).map(|before| parts[before].0.clone()).into_iter().collect();
-            json!({"member":member,"task":task,"dependsOn":after})
+            json!({"member":member,"task":task,"depends_on":after})
         }).collect();
         let result = self.finish_now(json!({"summary":"Go on.","decided":[],"open":[],"assignments":assignments})).await;
         self.delivered(r).await;
@@ -2827,7 +2846,7 @@ impl Machine {
         self.joined(r).await;
         let assignments: Vec<_> = parts.iter().enumerate().map(|(n, (member, task))| {
             let after: Vec<_> = n.checked_sub(1).map(|before| parts[before].0.clone()).into_iter().collect();
-            json!({"member":member,"task":task,"dependsOn":after})
+            json!({"member":member,"task":task,"depends_on":after})
         }).collect();
         self.finish_now(json!({"summary":"Go on.","decided":[],"open":[],"go":go,"assignments":assignments})).await;
     }
@@ -3058,7 +3077,7 @@ async fn what_you_write_meanwhile_is_dealt_with_before_anything_else_starts() {
             assert!(a.messages.try_recv().is_err());
             let mut drop = json!({"part":"1.2","choice":"drop"});
             if !in_chat {
-                drop["groupChat"] = json!(r);
+                drop["group_chat"] = json!(r);
             }
             a.part(drop).await;
             a.complete(LEAD).await;
@@ -3368,7 +3387,7 @@ impl Machine {
     /// Something new comes from Builder, which wakes the leader.
     async fn hears_news(&self, r: &GroupChatRef) {
         self.write_to(BUILD, "Look at the server").await;
-        self.call(BUILD, "group_chat_say", json!({"groupChat":r,"text":"The server is slow."})).await;
+        self.call(BUILD, "group_chat_say", json!({"group_chat":r,"text":"The server is slow."})).await;
         self.complete(BUILD).await;
     }
     fn waits_on_the_card(&self, r: &GroupChatRef) -> bool {
@@ -3456,7 +3475,7 @@ async fn what_you_ask_the_leader_later_counts_when_it_plans_again() {
             json!({"type":"user","id":format!("msg_{n}"),"text":"Add tags as well.","time":{"created":n},"metadata":{"kuvo":{"person":true}}})
         ]).await.unwrap();
         a.agent.start(LEAD);
-        a.call(LEAD, "group_chat_plan", json!({"groupChat":r,"points":[{"id":"tags","question":"Which tags?","sources":[{"id":"a","role":"Builder"}]}]})).await;
+        a.call(LEAD, "group_chat_plan", json!({"group_chat":r,"points":[{"id":"tags","question":"Which tags?","sources":[{"id":"a","role":"Builder"}]}]})).await;
         a.complete(LEAD).await;
         a.goes(&r, "Add tags").await;
         assert!(a.take(BUILD).await["text"].as_str().unwrap().contains("> Add tags as well."));

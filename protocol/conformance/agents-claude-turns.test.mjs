@@ -13,6 +13,7 @@ import {
   stopFixtureHolders, toolCalls, toolResult,
 } from "./claude.mjs";
 import { openLine, request, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
+import { saveSettings } from "./settings-store.mjs";
 
 
 for (const mode of ["edit", "undo", "crash"]) {
@@ -1161,8 +1162,7 @@ describe("Claude Code's permissions", () => {
   });
 
   test("your Blocks refuse a tool before it runs, under Approve All too: any command in a line counts, and Claude Code is told why", async () => {
-    const settings = path.join(box.claude.home, "box/kuvo-settings-v1.json");
-    fs.writeFileSync(settings, JSON.stringify({ policies: [{ action: "tool.use", resource: "shell:rm *", effect: "deny" }] }));
+    saveSettings(box.claude.home, { policies: [{ action: "tool.use", resource: "shell:rm *", effect: "deny" }] });
     try {
       const { id } = await box.begin([
         hook("h1", "Bash", { command: "npm test && rm -rf build" }, "toolu_1"), { reply: "h1" },
@@ -1179,7 +1179,7 @@ describe("Claude Code's permissions", () => {
       await box.claude.idles(id);
       assert.deepEqual(await box.claude.permissions(id), []);
     } finally {
-      fs.writeFileSync(settings, "{}\n");
+      saveSettings(box.claude.home, {});
     }
   });
 

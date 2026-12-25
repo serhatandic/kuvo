@@ -124,7 +124,7 @@ impl Settings {
         if !self.agent_settings.on {
             return None;
         }
-        let page = if self.damaged { super::pages::damaged_page("agents", "Subagents") } else { self.agent_settings.page() };
+        let page = if self.damaged { self.damaged_page("agents", "Subagents") } else { self.agent_settings.page() };
         Some(match (method, tail) {
             ("GET", []) | ("GET", ["events"]) => (200, page),
             ("POST", [row, action, rest @ ..]) => {

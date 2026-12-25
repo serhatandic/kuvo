@@ -280,7 +280,7 @@ async fn return_address(settings: &OAuthSettings) -> Result<(TcpListener, String
 pub(super) async fn start(ctx: &Context, row: &str, name: &str, entry: &Value, where_: &str) -> Result<Started, NotStarted> {
     let not_started = || (StatusCode::BAD_GATEWAY, "The sign-in couldn't be started.".to_owned());
     let (Some(integration), Some(url)) = (signs_in(name, entry), entry["url"].as_str()) else { return Ok(Started::NotAsked) };
-    let folder = ctx.settings.config_file.parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| ctx.settings.home.clone());
+    let folder = ctx.settings.home.join("box");
     let settings = OAuthSettings::of(entry, &folder);
     // (The row's sign-in before this one lets go of its address.)
     ctx.settings.mcp_sign_ins.drop_row(row);

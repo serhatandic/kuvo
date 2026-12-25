@@ -438,7 +438,7 @@ fn cut(text: &str, maximum: usize) -> String {
     cut
 }
 
-fn definitions() -> Vec<Value> {
+pub(crate) fn definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "vault_items", "title": "List vault items",

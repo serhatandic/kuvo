@@ -1,11 +1,10 @@
 //! Startup integration and MCP server upgrades (`upgrade_before_engine`, `upgrade_integrations`).
 
-use std::{collections::HashSet, fs, path::{Path, PathBuf}, time::Duration};
+use std::{collections::HashSet, fs, path::{Path, PathBuf}};
 
-use kuvo_store::locks::OwnedLock;
 use serde_json::{Map, Value};
 
-use crate::config::{ConfigPaths, SERVERS, SettingChange, SettingsChanged, SettingsRead, is_own_home_mac, map_value_at, read_settings_file, rewrite_key_refs, sorted_json, write_settings_file};
+use crate::config::{ConfigPaths, SERVERS, SettingChange, SettingsChanged, SettingsRead, is_own_home_mac, map_value_at, rewrite_key_refs, sorted_json};
 
 use super::keys::{KeyStore, is_stored_key};
 
@@ -148,18 +147,13 @@ fn upgrade_changes(settings: &Map<String, Value>, catalog: &[CatalogIntegration]
 }
 
 fn write_upgrade(catalog: &[CatalogIntegration], popular: Option<&Map<String, Value>>, keys_gone: &HashSet<String>, config: &ConfigPaths) {
-    let Ok(_g) = OwnedLock::acquire(&config.lock_file, Duration::from_secs(15)) else { return };
-    let read = read_settings_file(&config.config_file);
-    let (changes, written) = match &read {
-        SettingsRead::Ok(s) => {
-            let c = upgrade_changes(s, catalog, keys_gone, popular, &config.keys_named);
-            let w = (!c.is_empty()).then(|| write_settings_file(s, &c, &config.config_file, &config.keys_named));
-            (c, w)
-        }
-        SettingsRead::Problem(_) => (Vec::new(), None),
-    };
-    let trouble = read.problem().map(str::to_owned).or_else(|| match &written { Some(SettingsChanged::Err { message, .. }) => Some(message.clone()), _ => None });
-    if let Some(t) = trouble && (!keys_gone.is_empty() || !changes.is_empty()) { eprintln!("Integrations couldn't be brought up to date: {t}"); }
+    let mut wanted = !keys_gone.is_empty();
+    let changed = config.change_with(|settings| {
+        let changes = upgrade_changes(settings, catalog, keys_gone, popular, &config.keys_named);
+        wanted |= !changes.is_empty();
+        Ok(changes)
+    });
+    if let SettingsChanged::Err { message, .. } = changed && wanted { eprintln!("Integrations couldn't be brought up to date: {message}"); }
 }
 
 /// Whether an update is on trial (`run/update-trial`, as the keeper marks it): what can't come
@@ -194,7 +188,7 @@ pub async fn upgrade_integrations(config: &ConfigPaths, keys: &KeyStore, catalog
     keys.key_work(|| async {
         let catalog = integration_catalog(catalog_file, config.is_mac);
         let mut keys_gone = HashSet::new();
-        if !update_on_trial(&config.home) && let SettingsRead::Ok(before) = read_settings_file(&config.config_file) {
+        if !update_on_trial(&config.home) && let SettingsRead::Ok(before) = config.read_settings() {
             for entry in &catalog {
                 let Some(raw) = map_value_at(&before, &[SERVERS[0], SERVERS[1], entry.id.as_str()]) else { continue };
                 if !raw.as_object().is_some_and(|srv| left_for_its_maker(entry, srv)) { continue; }

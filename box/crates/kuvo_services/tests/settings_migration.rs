@@ -11,7 +11,7 @@ fn a_new_computer_owns_its_defaults_before_the_first_edit_and_after_restart() {
     assert!(paths.owns_settings());
     assert!(matches!(paths.read_settings(), SettingsRead::Ok(values) if values.is_empty()));
     // Reading defaults must leave room for an older computer's one-time SSH seed.
-    assert!(!paths.config_file.exists());
+    assert!(kuvo_store::settings::load(home.path(), false).unwrap().is_none());
 
     kuvo_store::settings::initialize(home.path(), false).unwrap();
     let restarted = ConfigPaths::for_home(home.path(), false);
@@ -55,6 +55,9 @@ fn corrupt_legacy_settings_are_refused_and_never_overwritten() {
     let legacy = home.path().join("config/opencode/opencode.json");
     fs::create_dir_all(legacy.parent().unwrap()).unwrap();
     fs::write(&legacy, b"{bad").unwrap();
+    // (As Kuvo starts.)
+    kuvo_store::settings_store::Settings::of(home.path()).start().unwrap();
+    assert!(kuvo_store::settings::initialize(home.path(), true).is_err());
     let paths = ConfigPaths::for_home(home.path(), true);
     assert!(matches!(paths.read_settings(), SettingsRead::Problem(_)));
     assert!(matches!(
@@ -62,35 +65,35 @@ fn corrupt_legacy_settings_are_refused_and_never_overwritten() {
         SettingsChanged::Err { .. }
     ));
     assert_eq!(fs::read(&legacy).unwrap(), b"{bad");
-    assert!(!home.path().join("box/kuvo-settings-v1.json").exists());
-    assert!(!home.path().join("box/kuvo-settings-v1-migrated").exists());
+    assert!(!kuvo_store::settings::are_its_own(home.path()));
     fs::write(&legacy, br#"{"branch_prefix":"recovered/"}"#).unwrap();
     let SettingsRead::Ok(settings) = ConfigPaths::for_home(home.path(), true).read_settings()
     else {
         panic!("corrected file should migrate")
     };
     assert_eq!(settings["branch_prefix"], "recovered/");
-    assert!(home.path().join("box/kuvo-settings-v1.json").is_file());
-    assert!(home.path().join("box/kuvo-settings-v1-migrated").is_file());
+    // Kept from then on: OpenCode's start writes its own file anew.
+    fs::remove_file(&legacy).unwrap();
+    assert!(matches!(paths.read_settings(), SettingsRead::Ok(settings) if settings["branch_prefix"] == "recovered/"));
 }
 
 #[test]
 fn projection_at_open_code_start_uses_the_current_settings_and_only_native_fields() {
-    use kuvo_store::settings::{FILE, project_opencode};
+    use kuvo_store::settings::{load, project_opencode};
     let home = tempfile::tempdir().unwrap();
     let legacy = home.path().join("config/opencode/opencode.json");
     fs::create_dir_all(legacy.parent().unwrap()).unwrap();
     fs::write(&legacy, br#"{"branch_prefix":"old/","model":"test/model","permissions":[{"action":"shell","resource":"*","effect":"deny"}]}"#).unwrap();
     let paths = ConfigPaths::for_home(home.path(), true);
     assert!(matches!(paths.change_settings(&json!([{"path":["mcp","servers","sample"],"value":{"type":"local","command":["sample"]}}])), SettingsChanged::Ok(_)));
-    let before = fs::read(home.path().join(FILE)).unwrap();
+    let before = load(home.path(), true).unwrap();
     project_opencode(home.path()).unwrap();
     let got: serde_json::Value = serde_json::from_slice(&fs::read(&legacy).unwrap()).unwrap();
     assert_eq!(
         got,
         json!({"model":"test/model","permissions":[{"action":"shell","resource":"*","effect":"deny"}],"mcp":{"servers":{"sample":{"type":"local","command":["sample"]}}}})
     );
-    assert_eq!(fs::read(home.path().join(FILE)).unwrap(), before);
+    assert_eq!(load(home.path(), true).unwrap(), before);
 }
 
 #[test]
@@ -109,7 +112,7 @@ fn a_fresh_computers_later_opencode_config_is_not_imported() {
 
 #[test]
 fn layered_settings_keep_blocks_and_replace_mcp_servers_whole() {
-    use kuvo_store::settings::{FILE, project_opencode};
+    use kuvo_store::settings::{load, project_opencode};
     let home = tempfile::tempdir().unwrap();
     let legacy = home.path().join("config/opencode/opencode.json");
     let comments = legacy.with_extension("jsonc");
@@ -145,13 +148,13 @@ fn layered_settings_keep_blocks_and_replace_mcp_servers_whole() {
     ));
     // Independent OpenCode config edits survive the next start.
     fs::write(&legacy,br#"{"model":"other/model","provider":{"other":{}},"mcp":{"servers":{"same":{"type":"remote","url":"https://old.invalid"}}}}"#).unwrap();
-    let before = fs::read(home.path().join(FILE)).unwrap();
+    let before = load(home.path(), true).unwrap();
     project_opencode(home.path()).unwrap();
     let projected: serde_json::Value = serde_json::from_slice(&fs::read(&legacy).unwrap()).unwrap();
     assert_eq!(projected["model"], "other/model");
     assert_eq!(projected["provider"], json!({"other":{}}));
     assert!(projected["mcp"]["servers"].get("same").is_none());
-    assert_eq!(fs::read(home.path().join(FILE)).unwrap(), before);
+    assert_eq!(load(home.path(), true).unwrap(), before);
 }
 
 #[test]
@@ -163,8 +166,7 @@ fn the_opencode_projection_keeps_relative_file_references_pointing_at_the_same_f
         paths.change_settings(&json!([{"path":["mcp","servers","sample"],"value":server}])),
         SettingsChanged::Ok(_)
     ));
-    let own = home.path().join(kuvo_store::settings::FILE);
-    let before = fs::read(&own).unwrap();
+    let before = kuvo_store::settings::load(home.path(), true).unwrap();
     kuvo_store::settings::project_opencode(home.path()).unwrap();
     let projected: serde_json::Value = serde_json::from_slice(
         &fs::read(home.path().join("config/opencode/opencode.json")).unwrap(),
@@ -177,7 +179,7 @@ fn the_opencode_projection_keeps_relative_file_references_pointing_at_the_same_f
             home.path().join("box/token.txt").display()
         )
     );
-    assert_eq!(fs::read(&own).unwrap(), before);
+    assert_eq!(kuvo_store::settings::load(home.path(), true).unwrap(), before);
 }
 
 #[test]
@@ -231,7 +233,7 @@ fn an_mcp_server_added_in_opencode_stays_when_kuvos_projection_changes() {
 
 #[test]
 fn old_marketplace_projections_with_resolved_file_references_are_retired_exactly() {
-    use kuvo_store::settings::{FILE, project_opencode, retire_opencode_marketplace};
+    use kuvo_store::settings::{load, project_opencode, retire_opencode_marketplace};
     let home = tempfile::tempdir().unwrap();
     let paths = ConfigPaths::for_home(home.path(), true);
     let recorded = json!({"type":"remote","url":"https://mcp.invalid","headers":{"Authorization":"Bearer {file:token.txt}"}});
@@ -250,12 +252,12 @@ fn old_marketplace_projections_with_resolved_file_references_are_retired_exactly
         ("marketplace-owned".into(), recorded.clone()),
         ("marketplace-edited".into(), recorded),
     ]);
-    let canonical = fs::read(home.path().join(FILE)).unwrap();
+    let canonical = load(home.path(), true).unwrap();
     retire_opencode_marketplace(home.path(), &entries, &serde_json::Map::new()).unwrap();
     let after: serde_json::Value = serde_json::from_slice(&fs::read(&own).unwrap()).unwrap();
     assert!(after["mcp"]["servers"].get("marketplace-owned").is_none());
     assert_eq!(after["mcp"]["servers"]["marketplace-edited"], projected["mcp"]["servers"]["marketplace-edited"]);
-    assert_eq!(fs::read(home.path().join(FILE)).unwrap(), canonical);
+    assert_eq!(load(home.path(), true).unwrap(), canonical);
     assert!(matches!(paths.change_settings(&json!([
         {"path":["mcp","servers","marketplace-owned"],"value":null},
         {"path":["mcp","servers","marketplace-edited"],"value":null},

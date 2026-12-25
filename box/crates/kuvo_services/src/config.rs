@@ -1,17 +1,15 @@
-//! Engine settings (`opencode.json`): atomic symlink-preserving save, key-path rewriting,
-//! and `GET/PATCH kuvo/config`.
+//! The computer's own settings: changes by key path, key-path rewriting, and `GET/PATCH kuvo/config`.
 
 use std::{
     collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use http::StatusCode;
 use kuvo_protocol::routes::{get_kuvo_config, patch_kuvo_config};
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
-use kuvo_store::locks::OwnedLock;
+use kuvo_store::settings;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -78,40 +76,76 @@ pub fn is_own_home_mac(home: &Path, is_mac: bool) -> bool {
 pub struct ConfigPaths {
     pub home: PathBuf,
     pub is_mac: bool,
-    pub config_file: PathBuf,
     pub lock_file: PathBuf,
     pub keys_named: String,
 }
 
 impl ConfigPaths {
     pub fn for_home(home: &Path, is_mac: bool) -> Self {
-        let config_file = home.join(kuvo_store::settings::FILE);
         let default_keys = shown_root(&home.join("box").join("keys"));
         let keys_named = if is_mac { app_key_files(home).unwrap_or(default_keys) } else { default_keys };
-        Self { home: home.to_owned(), is_mac, config_file, lock_file: home.join("run").join(".config.lock"), keys_named }
+        Self { home: home.to_owned(), is_mac, lock_file: home.join("run").join(".config.lock"), keys_named }
     }
 
-    // initialize records a completed migration even when there was nothing to import.
-    // Those defaults belong here. Leave the file absent until an edit or an SSH seed.
+    /// Whether this computer's settings are its own: it started once, or has some to read.
     pub fn owns_settings(&self) -> bool {
-        self.is_mac
-            || self.home.join(kuvo_store::settings::MIGRATED).is_file()
-            || self.config_file.symlink_metadata().is_ok()
-            // COMPAT(2027-03-11): Recognize older settings before their first resident start.
-            // Goes when supported upgrades, restores and rollbacks no longer need the old records.
-            || kuvo_store::settings::legacy_exists(&self.home)
+        self.is_mac || settings::exist(&self.home)
     }
     pub fn read_settings(&self) -> SettingsRead {
-        match kuvo_store::settings::load(&self.home, self.is_mac) {
+        match settings::load(&self.home, self.is_mac) {
             Ok(settings) => SettingsRead::Ok(settings.unwrap_or_default()),
             Err(error) => SettingsRead::Problem(error.to_string()),
         }
     }
     pub fn change_settings(&self, changes: &Value) -> SettingsChanged {
-        let changed = change_settings_file(changes, &self.config_file, &self.lock_file, &self.keys_named);
-        crate::setup_choices::look();
+        self.change_recorded(changes, |_, _, _| {})
+    }
+
+    pub(crate) fn change_recorded(&self, raw: &Value, record: impl FnOnce(&Map<String, Value>, &Map<String, Value>, &[SettingChange])) -> SettingsChanged {
+        let Some(changes) = parse_changes(raw) else {
+            return SettingsChanged::Err { status: 400, message: BAD_CHANGES.into(), problem: None };
+        };
+        let mut before = Map::new();
+        let changed = self.change_with(|settings| {
+            can_change(settings, &changes)?;
+            before.clone_from(settings);
+            Ok(changes.clone())
+        });
+        if let SettingsChanged::Ok(after) = &changed { record(&before, after, &changes); }
         changed
     }
+
+    /// Makes the changes `make` answers for the settings as they are, in one go.
+    pub(crate) fn change_with(&self, make: impl FnOnce(&Map<String, Value>) -> Result<Vec<SettingChange>, SettingsChanged>) -> SettingsChanged {
+        if let SettingsRead::Problem(problem) = self.read_settings() {
+            return SettingsChanged::Err { status: 409, message: cant_change(&problem), problem: Some(problem) };
+        }
+        let mut refused = None;
+        let changed = settings::change(&self.home, self.is_mac, |settings| {
+            let made = make(settings).and_then(|changes| {
+                let next = changes.iter().fold(settings.clone(), |settings, change| setting_at(&settings, &change.path, sorted_keys(&rewrite_key_refs(&change.value, &self.keys_named, false))));
+                match settings::validate(&next) {
+                    Ok(_) => Ok(next),
+                    Err(error) => Err(SettingsChanged::Err { status: 400, message: format!("Invalid settings: {error}"), problem: None }),
+                }
+            });
+            match made {
+                Ok(next) => { settings.clone_from(&next); Ok(next) }
+                Err(why) => { refused = Some(why); Err(io::Error::other("refused")) }
+            }
+        });
+        match changed {
+            Ok(next) => SettingsChanged::Ok(next),
+            Err(error) => refused.unwrap_or_else(|| match error.kind() {
+                io::ErrorKind::ResourceBusy => SettingsChanged::Err { status: 409, message: error.to_string(), problem: None },
+                _ => SettingsChanged::Err { status: 500, message: format!("It couldn't be saved: {error}"), problem: None },
+            }),
+        }
+    }
+}
+
+fn cant_change(problem: &str) -> String {
+    format!("The engine's settings file can't be changed from here: {problem}")
 }
 
 #[derive(Debug, Clone)]
@@ -143,17 +177,10 @@ impl SettingsChanged {
 }
 
 pub(crate) fn problem_refusal(problem: &str) -> Refusal {
-    Refusal::json(StatusCode::CONFLICT, json!({ "message": format!("The engine's settings file can't be changed from here: {problem}"), "problem": problem }))
+    Refusal::json(StatusCode::CONFLICT, json!({ "message": cant_change(problem), "problem": problem }))
 }
 
 pub fn read_settings_file(file: &Path) -> SettingsRead {
-    if file.ends_with(kuvo_store::settings::FILE) {
-        let home = file.parent().and_then(Path::parent).expect("settings path has a home");
-        return match kuvo_store::settings::load(home, kuvo_os::mac_box::mac_home(home)) {
-            Ok(settings) => SettingsRead::Ok(settings.unwrap_or_default()),
-            Err(error) => SettingsRead::Problem(error.to_string()),
-        };
-    }
     let text = match fs::read_to_string(file) {
         Ok(t) => t,
         Err(err) => {
@@ -243,30 +270,6 @@ fn rewrite_key_refs_str(input: &str, keys_named: &str, include_env: bool) -> Str
     out
 }
 
-fn link_target(file: &Path) -> PathBuf {
-    let mut target = file.to_path_buf();
-    for _ in 0..8 {
-        let Ok(dest) = fs::read_link(&target) else { break };
-        target = if dest.is_absolute() { dest } else { target.parent().unwrap_or_else(|| Path::new(".")).join(dest) };
-    }
-    target
-}
-
-pub(crate) fn write_settings_file(settings: &Map<String, Value>, changes: &[SettingChange], file: &Path, keys_named: &str) -> SettingsChanged {
-    let next = changes.iter().fold(settings.clone(), |acc, ch| setting_at(&acc, &ch.path, rewrite_key_refs(&ch.value, keys_named, false)));
-    if file.ends_with(kuvo_store::settings::FILE) && let Err(error) = kuvo_store::settings::validate(&next) {
-        return SettingsChanged::Err { status: 400, message: format!("Invalid settings: {error}"), problem: None };
-    }
-    let target = link_target(file);
-    let res = serde_json::to_string_pretty(&sorted_keys(&Value::Object(next.clone())))
-        .map_err(|e| io::Error::other(e.to_string()))
-        .and_then(|mut s| { s.push('\n'); if file.ends_with(kuvo_store::settings::FILE) { kuvo_store::files::write_secret(file, s.as_bytes()) } else { kuvo_store::files::write_atomic(&target, s.as_bytes()) } });
-    match res {
-        Ok(()) => SettingsChanged::Ok(next),
-        Err(e) => SettingsChanged::Err { status: 500, message: format!("It couldn't be saved: {e}"), problem: None },
-    }
-}
-
 fn parse_changes(raw: &Value) -> Option<Vec<SettingChange>> {
     raw.as_array().filter(|a| !a.is_empty() && a.len() <= 100)?.iter().map(|item| {
         let obj = item.as_object()?;
@@ -277,41 +280,18 @@ fn parse_changes(raw: &Value) -> Option<Vec<SettingChange>> {
     }).collect()
 }
 
-pub(crate) fn change_settings_file(raw: &Value, file: &Path, lock: &Path, keys_named: &str) -> SettingsChanged {
-    change_settings_recorded(raw,file,lock,keys_named,|_,_,_|{})
-}
-
-pub(crate) fn change_settings_recorded(raw: &Value, file: &Path, lock: &Path, keys_named: &str,
-    record: impl FnOnce(&Map<String,Value>,&Map<String,Value>,&[SettingChange])) -> SettingsChanged {
-    let Some(parsed) = parse_changes(raw) else {
-        return SettingsChanged::Err { status: 400, message: BAD_CHANGES.into(), problem: None };
-    };
-    let Ok(_guard) = OwnedLock::acquire(lock, Duration::from_secs(15)) else {
-        return SettingsChanged::Err { status: 500, message: "It couldn't be saved: lock failed".into(), problem: None };
-    };
-    let settings = match read_settings_file(file) {
-        SettingsRead::Ok(s) => s,
-        SettingsRead::Problem(p) => return SettingsChanged::Err { status: 409, message: format!("The engine's settings file can't be changed from here: {p}"), problem: Some(p) },
-    };
-    let val = Value::Object(settings.clone());
-    for ch in &parsed {
-        for depth in 1..ch.path.len() {
-            let prefix: Vec<&str> = ch.path[..depth].iter().map(String::as_str).collect();
-            if value_at(&val, &prefix).is_some_and(|v| !v.is_object()) {
-                return SettingsChanged::Err { status: 400, message: "A path goes through objects only; send a list whole, at its own path.".into(), problem: None };
-            }
+/// Why `changes` can't be made to the settings as they are now, if they can't.
+fn can_change(settings: &Map<String, Value>, changes: &[SettingChange]) -> Result<(), SettingsChanged> {
+    for change in changes {
+        let path: Vec<&str> = change.path.iter().map(String::as_str).collect();
+        if (1..path.len()).any(|depth| map_value_at(settings, &path[..depth]).is_some_and(|value| !value.is_object())) {
+            return Err(SettingsChanged::Err { status: 400, message: "A path goes through objects only; send a list whole, at its own path.".into(), problem: None });
         }
-        if let Some(expected) = &ch.was {
-            let refs: Vec<&str> = ch.path.iter().map(String::as_str).collect();
-            let actual = value_at(&val, &refs).cloned().unwrap_or(Value::Null);
-            if sorted_json(&actual) != sorted_json(expected) {
-                return SettingsChanged::Err { status: 409, message: CHANGED_SINCE.into(), problem: None };
-            }
+        if let Some(expected) = &change.was && sorted_json(map_value_at(settings, &path).unwrap_or(&Value::Null)) != sorted_json(expected) {
+            return Err(SettingsChanged::Err { status: 409, message: CHANGED_SINCE.into(), problem: None });
         }
     }
-    let result=write_settings_file(&settings, &parsed, file, keys_named);
-    if let SettingsChanged::Ok(after)=&result {record(&settings,after,&parsed);}
-    result
+    Ok(())
 }
 
 pub fn register(routes: &mut Registry, paths: ConfigPaths, setup: kuvo_setup::SetupHandle) {
@@ -373,7 +353,7 @@ pub fn register(routes: &mut Registry, paths: ConfigPaths, setup: kuvo_setup::Se
             if !p.owns_settings() { return Err(Refusal::new(StatusCode::CONFLICT, UNOWNED_SETTINGS)); }
             let (res,receipts) = tokio::task::spawn_blocking(move || {
                 let mut receipts=Vec::new();
-                let mut result=change_settings_recorded(&changes,&p.config_file,&p.lock_file,&p.keys_named,|before,after,changes|{
+                let mut result=p.change_recorded(&changes,|before,after,changes|{
                     if receipt && let Some(scope)=setup.config_receipt_scope() && let Ok(Some(id))=crate::config_receipts::record(&p.home,scope,before,after,changes) {receipts.push(id);}
                 });
                 if let SettingsChanged::Ok(settings) = &mut result {

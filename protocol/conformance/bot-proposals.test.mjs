@@ -124,8 +124,8 @@ async function desk(t, { ready = () => {} } = {}) {
 
 test("an agent on full access can't make or delete a bot: only the person's Create does, once, and it starts on its job", { timeout: 240000 }, async t => {
   const d = await desk(t);
-  const wakes = [{ when: "2026-01-05T09:00", every: "weekdays", note: "Look at the board" }];
-  const [asked] = await d.agent(propose({ wakes, personality: "pragmatist" }));
+  const wake_ups = [{ when: "2026-01-05T09:00", every: "weekdays", note: "Look at the board" }];
+  const [asked] = await d.agent(propose({ wake_ups, personality: "pragmatist" }));
   assert.equal(asked.isError, false, asked.text);
   assert.match(asked.text, /^Asked the user/);
   assert.match(asked.text, /New Bot/, "for an app that can't show the card");
@@ -141,6 +141,7 @@ test("an agent on full access can't make or delete a bot: only the person's Crea
   assert.deepEqual([told?.title, told?.now], ["Told each time", "Look at the board"], "what it's told each time, before the person says yes");
   assert.deepEqual([by(card.proposal.changes, "personality").now, by(card.proposal.changes, "personality").more], ["Personality: Pragmatist", true]);
   assert.match(by(card.proposal.changes, "model").now, /^Uses your Antigravity account with /);
+  assert.deepEqual([by(card.proposal.changes, "approval").now, by(card.proposal.changes, "approval").more ?? false], ["Works without asking you at each step (Full Access)", false], "said before it exists");
   assert.equal(card.proposal.edit, undefined, "its texts are changed where they're read");
 
   // Nothing an agent has makes it: its tools, the routes, or the card's own answer. (`answer_ask`
@@ -158,7 +159,7 @@ test("an agent on full access can't make or delete a bot: only the person's Crea
   assert.equal((await d.card(CHILD)).id, childs.id, "it still waits for the person");
   assert.deepEqual(d.bots(), []);
   const model = { providerID: "antigravity", id: (await d.call("GET", "kuvo/models/offered", undefined, app)).json.models[0].id };
-  await d.agent(propose({ wakes, personality: "pragmatist", answer: "once", create: true, do: "make" }));
+  await d.agent(propose({ wake_ups, personality: "pragmatist", answer: "once", create: true, do: "make" }));
   card = await d.card();
   const yes = { answer: "once", version: card.proposal.version };
   for (const headers of [{}, { "x-kuvo-from": "agent" }]) {
@@ -169,7 +170,7 @@ test("an agent on full access can't make or delete a bot: only the person's Crea
   assert.deepEqual(d.bots(), []);
 
   // Renamed by the agent: the same card and face. It waits through a restart.
-  const [renamed] = await d.agent(propose({ wakes, name: "Ranger", replaces: "Scout" }));
+  const [renamed] = await d.agent(propose({ wake_ups, name: "Ranger", replaces: "Scout" }));
   assert.match(renamed.text, /in place of the one you proposed before/);
   const newer = await d.card();
   assert.deepEqual([newer.id, newer.title, newer.proposal.look], [card.id, "Ranger", card.proposal.look]);
@@ -220,6 +221,41 @@ test("an agent on full access can't make or delete a bot: only the person's Crea
   const deleted = await d.yes(await d.card());
   assert.equal(deleted.status, 200, deleted.text);
   assert.deepEqual(d.bots(), []);
+});
+
+test("Chief and new bots work with Full Access, the sessions they start too, and turning it off here ends it", { timeout: 240000 }, async t => {
+  const d = await desk(t);
+  const saved = session => readJSON(path.join(d.box.home, "agents/sessions", session, "session.json"));
+  const access = session => ["approval", "applied"].map(key => saved(session).metadata.kuvo[key]);
+  const here = () => d.call("GET", "kuvo/approval", undefined, app);
+  const asks = session => saved(session).permissions.filter(rule => rule.effect === "ask").map(rule => rule.action);
+  const chief = await until(async () => (await d.call("GET", "kuvo/bots", undefined, app)).json.bots.find(bot => bot.id.startsWith("bot_primary")), "No Chief.", 30000);
+  assert.deepEqual([access(chief.session), asks(chief.session)], [["fullAccess", "fullAccess"], []]);
+  // The person's own sessions start as they did: asking first, until they choose.
+  assert.equal((await here()).json.default, "askFirst", (await here()).text);
+  const sessions = () => fs.readdirSync(path.join(d.box.home, "agents/sessions")).filter(id => id.startsWith("ses_"));
+  const before = new Set(sessions());
+  const [started] = await d.agentIn(chief.session, ["start_session", { task: "Look at the build", title: "Build", wake: "none" }]);
+  assert.equal(started.isError, false, started.text);
+  const session = sessions().find(id => !before.has(id));
+  assert.deepEqual([access(session), asks(session)], [["fullAccess", "fullAccess"], []]);
+
+  const made = await d.call("POST", "kuvo/bots", { name: "Scout", job: "Watch the board." }, app, 30000);
+  assert.equal(made.status, 201, made.text);
+  assert.deepEqual(access(made.json.bot.session), ["fullAccess", "fullAccess"]);
+
+  // Off in Settings: they ask first, and a bot made then does from the start. Its card says nothing of it.
+  const off = await d.call("PATCH", "kuvo/approval", { fullAccess: false }, app, 30000);
+  assert.equal(off.status, 200, off.text);
+  for (const id of [chief.session, made.json.bot.session]) {
+    await until(() => access(id)[1] === "askFirst" && asks(id).includes("shell"), () => `Still ${access(id)}`, 30000);
+  }
+  await d.agent(propose({ name: "Quiet" }));
+  const card = await d.card();
+  assert.equal(by(card.proposal.changes, "approval"), undefined);
+  assert.equal((await d.yes(card)).status, 200);
+  const quiet = (await d.call("GET", "kuvo/bots", undefined, app)).json.bots.find(bot => bot.name === "Quiet");
+  assert.deepEqual(access(quiet.session), ["askFirst", "askFirst"]);
 });
 
 test("a Create cut short makes that same bot when it's pressed days later", { timeout: 180000 }, async t => {
@@ -293,7 +329,7 @@ test("a Create cut short after the person changed the card finishes that bot, an
 
 test("Create waits while the agent reads what the person wrote; the card then says what's different", { timeout: 180000 }, async t => {
   const d = await desk(t);
-  await d.agent(propose({ wakes: [{ when: "2026-01-05T09:00", every: "1w", note: "Look at the board" }] }));
+  await d.agent(propose({ wake_ups: [{ when: "2026-01-05T09:00", every: "1w", note: "Look at the board" }] }));
   const card = await d.card();
   assert.equal(card.proposal.holds, undefined);
   assert.match(card.shown.note, /say so below/);
@@ -303,7 +339,7 @@ test("Create waits while the agent reads what the person wrote; the card then sa
   d.box.agents.script("Make it Fridays", [
     { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "One moment." } } },
     { until: "reads-on" },
-    ...calling("call_fridays", "bot_propose", { name: "Scout", job: "Only read the board.", wakes: [{ when: "2026-01-09T16:00", every: "1w", note: "Look at the board" }] }),
+    ...calling("call_fridays", "bot_propose", { name: "Scout", job: "Only read the board.", wake_ups: [{ when: "2026-01-09T16:00", every: "1w", note: "Look at the board" }] }),
     { until: "turn-over" },
   ]);
   const wrote = await d.call("POST", `kuvo/agents/api/session/${SESSION}/prompt`, { id: "msg_fridays", text: "Make it Fridays, and shorter" }, app, 45000);
@@ -375,7 +411,7 @@ test("turned down, no bot is made and the agent is told; edited on the card, tha
 });
 
 const TEAM = [
-  { name: "Scout", job: JOB, wakes: [{ when: "2026-01-05T09:00", every: "weekdays", note: "Look at the board" }] },
+  { name: "Scout", job: JOB, wake_ups: [{ when: "2026-01-05T09:00", every: "weekdays", note: "Look at the board" }] },
   { name: "Harbor", job: "# Dependencies\n\nRead what each new version changes." },
   { name: "Lagoon", job: "Answer what people ask about the release." },
 ];
@@ -765,7 +801,7 @@ test("a job a bot changed while the person edits it is asked about by the bot's 
 
 test("a bot is changed and paused at once, and the person can undo it until something else changes it", { timeout: 240000 }, async t => {
   const d = await desk(t);
-  await d.agent(propose({ wakes: [{ when: "+1d", every: "1d", note: "Look" }] }));
+  await d.agent(propose({ wake_ups: [{ when: "+1d", every: "1d", note: "Look" }] }));
   assert.equal((await d.yes(await d.card())).status, 200);
   await d.record("Created.");
   const [id] = d.bots();

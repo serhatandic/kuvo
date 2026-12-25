@@ -1017,35 +1017,47 @@ impl Calls {
         Ok((messages, next))
     }
 
+    /// The call made here that `mail` answers; none for any other letter. Such an answer is only
+    /// `remote_work`'s: it goes to the tool that waits for it, or its conversation is told. An error
+    /// where that isn't known yet.
+    pub(crate) async fn asked(&self, key: ComputerKey, mail: &IncomingLetter) -> io::Result<Option<Asked>> {
+        let Some(call) = mail.letter.answers.as_ref().filter(|call| call_id(call.as_str())) else { return Ok(None) };
+        if mail.id.as_str() != format!("{}-a", call.as_str()) {
+            return Ok(None);
+        }
+        // (In this order: an answer is noted before its call goes.)
+        let queued = kept::read::<Pending>(&self.outgoing(call));
+        let answered = call.as_str().to_owned();
+        if let Some(prior) = self.messages.read(move |db| done::find(db, ANSWERED, &answered)).await? {
+            return Ok((prior.digest == Some(between(&key, &mail.letter.to))).then_some(Asked::Answered));
+        }
+        Ok(queued
+            .filter(|queued| {
+                queued.sent_to.as_deref() == Some(&encode(&key))
+                    && queued.from == mail.letter.to
+                    && queued.call.tool != Tool::StopWork
+                    && mail.letter.read.is_some() == queued.call.tool.is_list()
+            })
+            .map(|queued| Asked::Waits(Box::new(queued))))
+    }
+
     pub(crate) async fn answer(
         &self,
         key: ComputerKey,
         mail: IncomingLetter,
         now: Millis,
     ) -> io::Result<Option<ReceivedAnswer>> {
-        let Some(call) = mail.letter.answers.as_ref().filter(|call| call_id(call.as_str())) else { return Ok(None) };
-        let asked = call.as_str().to_owned();
-        let prior = self.messages.read(move |db| done::find(db, ANSWERED, &asked)).await?;
-        Ok(self.answered(key, mail, now, prior))
+        let asked = self.asked(key, &mail).await?;
+        Ok(asked.and_then(|asked| Self::answered(key, asked, mail, now)))
     }
 
-    fn answered(&self, key: ComputerKey, mail: IncomingLetter, now: Millis, prior: Option<done::Row>) -> Option<ReceivedAnswer> {
-        let call = mail.letter.answers.as_ref()?;
-        if mail.id.as_str() != format!("{}-a", call.as_str()) {
-            return None;
-        }
+    fn answered(key: ComputerKey, asked: Asked, mail: IncomingLetter, now: Millis) -> Option<ReceivedAnswer> {
         let ack = |message| ReceivedAnswer::Ack(receipt(&mail.id, message, now));
-        if let Some(prior) = prior {
-            return (prior.digest == Some(between(&key, &mail.letter.to))).then(|| ack(None));
-        }
-        let queued = kept::read::<Pending>(&self.outgoing(call))?;
-        if queued.sent_to.as_deref() != Some(&encode(&key))
-            || queued.from != mail.letter.to
-            || queued.call.tool == Tool::StopWork
-            || mail.letter.read.is_some() != queued.call.tool.is_list()
-        {
-            return None;
-        }
+        let queued = match asked {
+            Asked::Answered => return Some(ack(None)),
+            Asked::Waits(queued) => queued,
+        };
+        let call = mail.letter.answers.as_ref()?;
         if mail.refusal(now.max(0) as u64).is_some() {
             return Some(ack(Some(("That isn't a current call answer.", true))));
         }
@@ -1093,6 +1105,12 @@ fn not_kept(error: &io::Error) -> String {
 
 fn earlier(next: &mut Option<Millis>, at: Millis) {
     *next = Some(next.map_or(at, |before| before.min(at)));
+}
+
+/// Where a call made here stands (`Calls::asked`).
+pub(crate) enum Asked {
+    Waits(Box<Pending>),
+    Answered,
 }
 
 /// What `Calls::take` makes of a call.
