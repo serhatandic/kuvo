@@ -307,6 +307,45 @@ fn done_lasts_until_its_conversation_is_seen(cx: &mut TestAppContext) {
     assert_eq!(drawn(cx, "bot_release"), Some(State::Idle), "then idle, as the box says");
 }
 
+/// An hour in which a bot finishes 20 times, 4 of them with something for you: how often its box is
+/// told you've seen it. In the background nothing goes before you're back, and what it did by itself
+/// never does.
+#[gpui::test]
+fn an_hour_of_a_bot_at_work_tells_its_box_only_whats_new(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_bot_now("bot_docs", idle(NOW));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    cx.update(|window, _| window.activate_window());
+    cx.dispatch_action(kuvo::area::ShowBots);
+    let told = || stand_in.seen_at("POST", "kuvo/bots/bot_docs/seen").len();
+    let hour = |cx: &mut VisualTestContext, from: usize| for turn in from..from + 20 {
+        let at = NOW + 180_000. * (turn + 1) as f64;
+        let state = if turn % 5 == 0 { "done" } else { "idle" };
+        box_says(&stand_in, &workspace, cx, "bot_docs", json!({ "working": 0, "asking": 0, "finished": at, "state": state, "since": at }));
+    };
+    hour(cx, 0);
+    assert_eq!(told(), 0, "its chat is closed");
+    click(cx, "bot-bot_docs");
+    click(cx, "bot-chat");
+    assert_eq!(told(), 1, "you came to it");
+    hour(cx, 20);
+    assert_eq!(told(), 5, "and what was for you, as it came");
+
+    cx.deactivate_window();
+    cx.run_until_parked();
+    hour(cx, 40);
+    assert_eq!(told(), 5, "nothing as you leave, and nothing while you're away");
+    box_says(&stand_in, &workspace, cx, "bot_docs", json!({ "working": 0, "asking": 0, "finished": NOW + 1e7, "state": "done", "since": NOW + 1e7 }));
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert_eq!(told(), 6, "all of it at once, as you're back");
+    cx.deactivate_window();
+    cx.run_until_parked();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert_eq!(told(), 6, "nothing new: nothing goes");
+}
+
 /// Nothing replays: a copy drawn after a change (its conversation's header, opened later) shows
 /// the state settled, and bots coming back from offline (the box reached again after a sleep)
 /// don't play what they did meanwhile, Done's celebration least of all.

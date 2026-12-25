@@ -31,7 +31,7 @@ use tokio::sync::{mpsc, watch};
 const NOW: i64 = 1_800_000_000_000;
 /// How many of the features of Group chats today's Kuvo has, and one from before it said when a chat
 /// was made (`connect_as`).
-const NEWEST: usize = 4;
+const NEWEST: usize = 5;
 const BEFORE_CREATED: usize = 3;
 const STUDIO: [u8; 32] = [11; 32];
 const ATLAS: [u8; 32] = [12; 32];
@@ -186,16 +186,6 @@ async fn request(
     serde_json::from_slice(&bytes).unwrap()
 }
 
-async fn connect(
-    home: &std::path::Path,
-    key: [u8; 32],
-    other: [u8; 32],
-    enabled: bool,
-    clock: Arc<dyn Fn() -> i64 + Send + Sync>,
-) -> (ResidentPeers, TestRelay) {
-    connect_as(home, key, other, enabled, NEWEST, clock).await
-}
-
 /// `served`: how many of the features of Group chats it has. An older Kuvo has the first ones alone.
 async fn connect_as(
     home: &std::path::Path,
@@ -237,7 +227,7 @@ async fn connect_as(
         None,
         clock,
         None,
-        if enabled { &[kuvo_peers::project_link::FEATURE, FEATURE, WISHES_FEATURE, FILES_FEATURE, CREATED_FEATURE][..=served] } else { &[] },
+        if enabled { &[kuvo_peers::project_link::FEATURE, FEATURE, WISHES_FEATURE, FILES_FEATURE, CREATED_FEATURE, FROM_FEATURE][..=served] } else { &[] },
         false,
         false,
     )
@@ -286,7 +276,7 @@ impl Dispatch for OtherEffects {
     }
 }
 impl Voice for Script {
-    fn admit(&self, _: Invitation, _: Option<FreshSession>) -> Pending<'_, AdmissionReceipt> {
+    fn admit(&self, _: Invitation, _: Option<FreshSession>, _: Option<StartLead>) -> Pending<'_, AdmissionReceipt> {
         Box::pin(async { Err(GroupChatError::Unsupported) })
     }
     fn prompt(&self, g: Grant, p: ReadPage) -> Pending<'_, ()> {
@@ -1264,7 +1254,7 @@ async fn a_turn_ends_even_when_its_member_moved_to_another_computer_meanwhile() 
             reader.changed().await.unwrap();
         }
         // Atlas says how the turn ended that it had.
-        let settle = GroupChatMail { kuvo: 1, delivery: "ended".into(), body: MailKind::Settle { key: neon.key.clone(), outcome: Settlement::NoReply } };
+        let settle = GroupChatMail { kuvo: 1, delivery: "ended".into(), body: MailKind::Settle { key: neon.key.clone(), outcome: Settlement::NoReply, unposted: None } };
         assert!(still(&neon).await);
         let mut chat = a.script.watch(&neon.key.group_chat).unwrap();
         a.group_chats.receive(atlas, settle).await.unwrap();
@@ -1305,7 +1295,7 @@ async fn an_answer_kept_while_its_host_was_away_arrives_before_the_end_of_its_tu
             operation: "say".into(), member: neon, computer: atlas, conversation: "ses_neon".into(), prompt: grant.key.prompt.clone(), grant: Some(grant.key.clone()),
             work_source: None, tool: serde_json::from_value(json!({"name":"group_chat_say","arguments":{"text":"It’s ready."}})).unwrap(),
         };
-        for (delivery, body) in [("1_end", MailKind::Settle { key: grant.key.clone(), outcome: Settlement::NoReply }), ("2_say", MailKind::Action { call })] {
+        for (delivery, body) in [("1_end", MailKind::Settle { key: grant.key.clone(), outcome: Settlement::NoReply, unposted: None }), ("2_say", MailKind::Action { call })] {
             let mail = GroupChatMail { kuvo: 1, delivery: delivery.into(), body };
             b.script.store.save_journal(&PeerJournal { kuvo: 2, peer: studio.clone(), direction: Direction::Outgoing, mail, digest: delivery.into(), acknowledged: false, unsent: false }).unwrap();
         }

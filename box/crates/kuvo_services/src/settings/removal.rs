@@ -7,7 +7,9 @@ use kuvo_setup::leaving::{self, Choice, Job, Places};
 use std::path::Path;
 
 /// The sheet's one calming line.
-const NEVER: &str = "Your project folders and your own coding agents are never touched.";
+fn never(here: bool) -> String {
+    format!("Kuvo stops {} and no longer starts by itself. Your project folders and your own coding agents are never touched.", if here { "here" } else { "there" })
+}
 /// How long the setup has to let this computer go before the removal gives up.
 const LEAVING: Duration = Duration::from_secs(300);
 
@@ -55,14 +57,16 @@ pub(super) async fn describe(ctx: &Context) -> Value {
     let name = info["name"].as_str().filter(|name| !name.is_empty()).unwrap_or("this computer").to_owned();
     let home = ctx.settings.home.clone();
     let shown = crate::config::shown_root(&home);
+    let from_here = super::advanced::from_here(ctx);
+    let places = Places::for_home(&home);
     let mut answer = json!({
         "computer": name,
-        "title": question(&name, super::advanced::from_here(ctx)),
-        "line": NEVER,
+        "title": question(&name, from_here),
+        "line": never(from_here),
         "choices": [],
         "uncommitted": [],
         "button": "Remove",
-        "done": done(ctx, &name, &shown),
+        "done": if from_here { done_here(&name, &shown) } else { done_there(&name, &shown) },
     });
     // (Its worker gave up while this resident still runs: it's no longer under way.)
     let under_way = matches!(ctx.settings.removal.get(), Some(None));
@@ -88,14 +92,11 @@ pub(super) async fn describe(ctx: &Context) -> Value {
         answer["why"] = json!(leaving::RENTED);
         return answer;
     }
-    let places = match Places::for_home(&home) {
-        Ok(places) => places,
-        Err(_) => {
-            answer["why"] = json!(leaving::NOT_HERE);
-            return answer;
-        }
+    let Ok(places) = places else {
+        answer["why"] = json!(leaving::NOT_HERE);
+        return answer;
     };
-    let (others, main) = setup_facts(ctx);
+    let (_, main) = setup_facts(ctx);
     if let Some(main) = main {
         match main {
             Ok(next) => answer["mainMoves"] = json!(format!("The main role moves to {next} first.")),
@@ -107,44 +108,36 @@ pub(super) async fn describe(ctx: &Context) -> Value {
         Err(()) => (Vec::new(), true),
     };
     let all_waits = unknown.then_some("Kuvo couldn’t check its worktrees here for work that isn’t committed, so nothing can be deleted yet. Try again once the coding agents are ready.");
-    choices(&mut answer, &places, &shown, others, all_waits, &dirty).await;
-    if places.platform == kuvo_os::platform::Platform::Mac
-        && super::advanced::from_here(ctx)
-        && let Some(app) = app_bundle(&places.account)
-    {
-        answer["app"] = json!(app.to_string_lossy());
-        for choice in ["keep", "all"] {
-            let line = answer["done"][choice]["line"].as_str().unwrap_or_default().to_owned();
-            answer["done"][choice]["line"] = json!(format!("{line} The Kuvo app is still in {}. Drag it to the Trash to finish.", if app.starts_with(&places.account) { "your Applications folder" } else { "Applications" }));
-        }
+    choices(&mut answer, &places, &shown, from_here, all_waits, &dirty).await;
+    // (This Mac's app goes to the Trash last: said by the app, once it's told that it has.)
+    #[cfg(target_os = "macos")]
+    if from_here && places.app_goes() {
+        answer["trash"] = json!({
+            "keep": format!("Your sessions and bots stay in {shown}, and the app is in the Trash."),
+            "all": "Everything Kuvo kept on this Mac is gone, and the app is in the Trash.",
+        });
     }
     answer
 }
 
 /// The sheet's two choices, what All Data frees and why it waits where it does, and the uncommitted
 /// work it would delete.
-async fn choices(answer: &mut Value, places: &Places, shown: &str, others: bool, all_waits: Option<&str>, dirty: &[Dirty]) {
+async fn choices(answer: &mut Value, places: &Places, shown: &str, here: bool, all_waits: Option<&str>, dirty: &[Dirty]) {
     let measured = sizes::kept(&places.home).filter(|sizes| now() - sizes.at < 86_400_000).map(|sizes| sizes.home);
-    let (facts, app) = {
+    let facts = {
         let places = places.clone();
-        tokio::task::spawn_blocking(move || (leaving::facts(&places, measured), places.app_goes())).await.unwrap_or_default()
+        tokio::task::spawn_blocking(move || leaving::facts(&places, measured)).await.unwrap_or_default()
     };
-    // (On Windows the app goes too, on either choice.)
-    let goes = if app { "the app, its startup entries" } else { "its startup entries" };
-    let keep_line = if others {
-        format!("Its sessions, bots and settings stay in {shown}: add it again later and they’re back. What goes is {goes} and the sign-ins Kuvo keeps for itself.")
-    } else {
-        format!("Your sessions, bots and settings stay in {shown}: install Kuvo again later and they’re back. What goes is {goes} and the sign-ins Kuvo keeps for itself.")
-    };
-    let mut all = json!({"id": "all", "title": "Delete it too",
-        "line": format!("Its sessions, bots, settings, Vault, sign-ins and the worktrees Kuvo made go for good, with Kuvo’s other files{}.",
-            if places.platform == kuvo_os::platform::Platform::Mac { ", the app’s caches, logs and preferences among them" } else if app { ", and removes the app" } else { "" }),
+    let (its, again, there) = if here { ("your", "Install Kuvo again", "here") } else { ("its", "Add it again", "there") };
+    let mut all = json!({"id": "all", "title": "Delete everything",
+        "line": "Sessions, bots, settings, the Vault, sign-ins and the worktrees Kuvo made are gone for good.",
         "size": leaving::size_words(facts.bytes)});
     if let Some(why) = all_waits {
         all["why"] = json!(why);
     }
     answer["choices"] = json!([
-        {"id": "keep", "title": "Keep what Kuvo has there", "line": keep_line},
+        {"id": "keep", "title": if here { "Keep my sessions and bots" } else { "Keep its sessions and bots" },
+            "line": format!("They stay in {shown}, with {its} settings and Vault. {again} and they’re back; accounts you added {there} need signing in again.")},
         all,
     ]);
     if !dirty.is_empty() {
@@ -157,31 +150,26 @@ async fn choices(answer: &mut Value, places: &Places, shown: &str, others: bool,
     }
 }
 
-/// What's said once each choice is done, where the app is on this computer.
+/// What's said once each choice is done, where the app is on this computer: it sees Kuvo stop.
 fn done_here(name: &str, shown: &str) -> Value {
-    let here = format!("this {}", kuvo_os::platform::KIND_NAME);
     json!({
-        "keep": {"title": format!("Kuvo was removed from {name}"), "line": format!("Kuvo’s folder stays at {shown}, with your sessions and settings, for a reinstall.")},
-        "all": {"title": format!("Kuvo was removed from {name}"), "line": format!("Everything Kuvo kept on {here} is gone.")},
+        "keep": {"title": format!("Kuvo was removed from {name}"), "line": format!("Your sessions and bots stay in {shown}.")},
+        "all": {"title": format!("Kuvo was removed from {name}"), "line": format!("Everything Kuvo kept on this {} is gone.", kuvo_os::platform::KIND_NAME)},
     })
 }
 
-/// What's said once each choice is done. Asked here, the app is on this computer and sees Kuvo
-/// stop; asked from another, it sees this computer leave your setup and stop answering.
-fn done(ctx: &Context, name: &str, shown: &str) -> Value {
-    if super::advanced::from_here(ctx) {
-        return done_here(name, shown);
-    }
+/// The same asked from another computer, which sees this one leave your setup and stop answering.
+fn done_there(name: &str, shown: &str) -> Value {
     json!({
-        "keep": {"title": format!("{name} left your setup"), "line": format!("Kuvo stopped on {name} for good, and its folder stays at {shown} for a reinstall.")},
-        "all": {"title": format!("{name} left your setup"), "line": format!("Kuvo stopped on {name}, and everything it kept on {name} is being erased.")},
+        "keep": {"title": format!("{name} left your setup"), "line": format!("Kuvo stopped on {name} for good. Its sessions and bots stay in {shown} there.")},
+        "all": {"title": format!("{name} left your setup"), "line": format!("Kuvo stopped on {name}, and everything it kept there is being deleted.")},
     })
 }
 
 /// Starts the removal (POST kuvo/removal): checked against what the sheet says now, then the
 /// setup lets this computer go and the worker takes over, after this answers.
 pub(super) async fn remove(ctx: &Context, body: &Value) -> Result<Value, Refusal> {
-    let choice: Choice = serde_json::from_value(body["choice"].clone()).map_err(|_| bad("Choose Keep Data or All Data."))?;
+    let choice: Choice = serde_json::from_value(body["choice"].clone()).map_err(|_| bad("Choose whether to keep your sessions and bots."))?;
     let sheet = describe(ctx).await;
     if let Some(why) = refusal(&sheet, choice, body["discard"].as_u64()) {
         return Err(refused(StatusCode::CONFLICT, why));
@@ -374,13 +362,6 @@ fn changed_files(folder: &Path) -> Option<usize> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).lines().filter(|line| !line.is_empty()).count())
 }
 
-/// Kuvo Code.app where it's installed for this account, if it's there.
-fn app_bundle(account: &Path) -> Option<PathBuf> {
-    [PathBuf::from("/Applications/Kuvo Code.app"), account.join("Applications/Kuvo Code.app")]
-        .into_iter()
-        .find(|app| app.is_dir())
-}
-
 use kuvo_store::now_ms as now;
 
 /// The same sheet where this computer's Kuvo isn't running to describe it: an uninstall still says
@@ -398,7 +379,7 @@ pub mod while_stopped {
         let mut answer = json!({
             "computer": name,
             "title": question(&name, true),
-            "line": NEVER,
+            "line": never(true),
             "choices": [],
             "uncommitted": [],
             "button": "Remove",
@@ -424,13 +405,13 @@ pub mod while_stopped {
             answer["problem"] = json!(format!("Removing Kuvo here didn’t finish: {stopped} Choose again to go on with it."));
         }
         if leaving::in_a_setup(home) {
-            answer["line"] = json!(format!("{NEVER} Kuvo isn’t running here, so your other computers aren’t told: remove {name} from their Computers afterwards."));
+            answer["line"] = json!(format!("{} Kuvo isn’t running here, so your other computers aren’t told: remove {name} from their Computers afterwards.", never(true)));
         }
         let mut dirty = changed_worktrees(home, Vec::new()).await;
         let kept = put_away(home).await;
-        let all_waits = kept.is_err().then_some("Kuvo couldn’t read which worktrees are put away here, so All Data waits.");
+        let all_waits = kept.is_err().then_some("Kuvo couldn’t read which worktrees are put away here, so nothing can be deleted yet.");
         dirty.extend(kept.unwrap_or_default());
-        choices(&mut answer, &places, &shown, false, all_waits, &dirty).await;
+        choices(&mut answer, &places, &shown, true, all_waits, &dirty).await;
         answer
     }
 }

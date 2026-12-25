@@ -351,7 +351,7 @@ impl Kept {
         for need in &self.made.peers.needs {
             needs.insert(need.session.clone(), need.clone());
         }
-        let mut needs_you: Vec<_> = needs.into_values().collect();
+        let mut needs_you: Vec<_> = needs.into_values().filter(|need| !line.sessions.get(&need.session).is_some_and(of_group_chat)).collect();
         let at = |id: &str| {
             line.sessions.get(id).and_then(|facts| facts.asked.as_ref()).and_then(Number::as_f64).unwrap_or_default()
         };

@@ -323,8 +323,6 @@ pub struct TurnEnd {
     pub tone: Option<String>,
     /// Ended at its agent's usage limit, as its box marks it (`kuvo.limit`, #5631); none otherwise.
     pub limit: Option<LimitEnd>,
-    /// Quiet work of a bot's, as its box decided it (`kuvo.quiet`): the one line it is in its chat.
-    pub quiet: Option<String>,
 }
 
 /// A turn that ended at its agent's usage limit: whose limit (`plan`, or one `model`'s), its reset
@@ -633,7 +631,6 @@ impl<'de> Deserialize<'de> for Message {
                         line: line.as_str().filter(|line| !line.trim().is_empty()).map(str::to_owned),
                         tone: raw.get("tone").and_then(Value::as_str).map(str::to_owned),
                         limit: raw.pointer("/metadata/kuvo/limit").and_then(|limit| serde_json::from_value(limit.clone()).ok()),
-                        quiet: raw.pointer("/metadata/kuvo/quiet/line").and_then(Value::as_str).map(str::to_owned),
                     }),
                 },
                 _ => Message::Other {
@@ -743,10 +740,11 @@ pub struct Cursor {
 }
 
 impl Page {
-    /// The way back to the messages before it, when it was full (so there may be more).
+    /// The way back to the messages before it, where there may be more. (A bot's page can be short
+    /// of `limit`, or empty, with more before it: its quiet work isn't on it.)
     pub fn earlier(&self, limit: usize) -> Option<String> {
         let cursor = self.cursor.as_ref()?;
-        (self.data.len() >= limit).then(|| cursor.next.clone().or_else(|| cursor.previous.clone())).flatten()
+        cursor.next.clone().or_else(|| cursor.previous.clone().filter(|_| self.data.len() >= limit))
     }
 }
 
@@ -1004,8 +1002,8 @@ impl Conversation {
             let id = message.id().to_owned();
             self.changed(&id);
         }
-        // Nothing new: there's nothing before.
-        self.earlier = if newest_first.is_empty() { None } else { earlier };
+        // Nothing new, and no further back: there's nothing before.
+        self.earlier = earlier.filter(|next| !newest_first.is_empty() || self.earlier.as_ref() != Some(next));
         self.paged = true;
         newest_first.append(&mut self.messages);
         self.messages = newest_first;

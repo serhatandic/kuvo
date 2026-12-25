@@ -13,6 +13,7 @@ pub mod changes;
 pub mod file;
 mod file_preview;
 pub mod files;
+pub mod job;
 mod new_tab;
 pub mod process;
 pub mod side_chat;
@@ -114,6 +115,7 @@ enum View {
     Browser(Entity<crate::browser_view::BrowserView>),
     Changes(Entity<ChangesView>),
     Branches(Entity<BranchesView>),
+    Job(Entity<job::JobView>),
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -426,7 +428,8 @@ impl SidePanel {
             };
             return Some(Selection::Browser(page));
         }
-        Some(Selection::Tab(conversation.strip.active().kind.clone()))
+        // (A changed job is opened from its line.)
+        Some(Selection::Tab(conversation.strip.active().kind.clone())).filter(|selection| *selection != Selection::Tab(Kind::Job))
     }
 
     /// Seed a fresh strip once. Existing tabs and their live views win on later visits.
@@ -668,6 +671,24 @@ impl SidePanel {
         let next = &mut self.next;
         self.conversations.get_mut(&self.key).expect("made above").strip.open(kind, next);
         self.after_move(cx);
+    }
+
+    /// Shows a bot's job as a change of it left it, in the place of the one shown before.
+    pub fn open_job(&mut self, view: Entity<job::JobView>, cx: &mut Context<Self>) {
+        self.open(Kind::Job, cx);
+        let conversation = self.conversations.get_mut(&self.key).expect("open");
+        let id = conversation.strip.active().id;
+        conversation.views.insert(id, View::Job(view));
+        cx.notify();
+    }
+
+    /// The changed job showing.
+    pub fn job(&self) -> Option<Entity<job::JobView>> {
+        let conversation = self.current()?;
+        match conversation.views.get(&conversation.strip.active().id) {
+            Some(View::Job(view)) => Some(view.clone()),
+            _ => None,
+        }
     }
 
     /// Opens `path` from a conversation: a local `.html` or `.htm` regular file in the conversation
@@ -1063,6 +1084,7 @@ impl SidePanel {
             for (id, view) in &conversation.views {
                 let on = here && *id == active.id;
                 match view {
+                    View::Job(_) => {}
                     View::File(view) => view.update(cx, |view, cx| view.set_place(conversation.place.clone(), on, cx)),
                     View::Process(view) => view.update(cx, |view, cx| view.set_shown(on, cx)),
                     View::Subagents(view) => view.update(cx, |view, cx| view.set_shown(on, cx)),
@@ -1170,6 +1192,7 @@ impl SidePanel {
     fn named(tab: &Tab) -> SharedString {
         match &tab.kind {
             Kind::New => "New tab".into(),
+            Kind::Job => "Job".into(),
             Kind::Files => "Files".into(),
             Kind::File(path) => path.rsplit('/').next().unwrap_or(path).to_owned().into(),
             Kind::Changes => "Changes".into(),
@@ -1185,6 +1208,7 @@ impl SidePanel {
     fn icon(kind: &Kind) -> IconName {
         match kind {
             Kind::New => IconName::Plus,
+            Kind::Job => IconName::Pencil,
             Kind::Files => IconName::Folder,
             Kind::File(_) => IconName::File,
             Kind::Changes | Kind::Branches => IconName::Branch,
@@ -1377,6 +1401,7 @@ impl SidePanel {
                 (Some(_), Some(files)) => files.clone().into_any_element(),
                 _ => no_folder(),
             },
+            (_, Some(View::Job(view))) => view.clone().into_any_element(),
             (_, Some(View::File(view))) => view.clone().into_any_element(),
             (_, Some(View::Process(view))) => view.clone().into_any_element(),
             (_, Some(View::Subagents(view))) => view.clone().into_any_element(),

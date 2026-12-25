@@ -324,35 +324,12 @@ pub fn clone_entry(from: &Path, to: &Path) -> io::Result<bool> {
     }
 }
 
-/// Kept for the old shell launcher protocol, which identifies owners by command line.
-pub fn launcher_runs(pid: u32) -> io::Result<bool> {
-    let line = if cfg!(target_os = "linux") {
-        match fs::read(format!("/proc/{pid}/cmdline")) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-            result => result?,
-        }
-    } else {
-        let output = std::process::Command::new("/bin/ps")
-            .args(["-ww", "-o", "command=", "-p", &pid.to_string()])
-            .output()?;
-        output.stdout
-    };
-    let line = String::from_utf8_lossy(&line);
-    Ok(["kuvo-start", "kuvo-launch", "kuvo_script", "kuvo-link"]
-        .iter()
-        .any(|role| line.contains(role)))
-}
-
 pub fn directory_conflict(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(libc::EEXIST | libc::ENOTEMPTY))
 }
 
 pub fn open_for_sync(path: &Path) -> io::Result<File> {
     File::open(path)
-}
-
-pub fn directory_id(path: &Path) -> Option<u64> {
-    directory_id_of(&fs::metadata(path).ok()?)
 }
 
 pub fn directory_id_of(meta: &Metadata) -> Option<u64> {

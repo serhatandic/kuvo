@@ -25,6 +25,7 @@ use kuvo_protocol::routes::{
     post_kuvo_agents_check_updates as check_updates,
     post_kuvo_agents_early_versions as early_versions, post_kuvo_models_look as look_again,
 };
+use kuvo_store::message_origin::{groups_word, persons_word};
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use serde_json::{Value, json};
 
@@ -299,6 +300,7 @@ pub(crate) fn register(
                     yield Ok(said("server.connected", json!({}), None));
                     // (Each conversation's folder, read once: streamed pieces come many to a turn.)
                     let mut folders = Folders::default();
+                    let mut bots = BotTurns::default();
                     let mut beat = timer_fires::interval_at(Timer::WireSse,
                         tokio::time::Instant::now() + HEARTBEAT,
                         HEARTBEAT,
@@ -313,19 +315,35 @@ pub(crate) fn register(
                             // it missed, rather than showing a run that ended as still running.
                             event = feed.recv() => match event {
                                 // (A subagent's turn is told here.)
-                                Ok(FeedEvent { kind, mut data, directory }) => {
-                                    mark_live(&engine, &kind, &mut data).await;
-                                    Some(said(&kind, data, directory))
-                                }
+                                Ok(FeedEvent { kind, mut data, directory }) => match bots.hear(&engine, &kind, &data).await {
+                                    Hears::It => {
+                                        mark_live(&engine, &kind, &mut data).await;
+                                        Some(said(&kind, data, directory))
+                                    }
+                                    Hears::ToRead(session) => Some(said(READ_AGAIN, session, directory)),
+                                    Hears::Nothing => None,
+                                },
                                 Err(_) => break,
                             },
                             event = async { turns.as_mut()?.recv().await.ok() }, if turns.is_some() => {
                                 match event {
                                     Some(event) => {
                                         let (session, kind, mut data) = event.engine_words();
-                                        mark_live(&engine, kind, &mut data).await;
                                         let folder = folder_of(&store, &mut folders, session).await;
-                                        Some(said(kind, data, folder))
+                                        // (A turn's end is told whatever it held, after what it held.)
+                                        let hears = bots.hear(&engine, kind, &data).await;
+                                        let ends = kind.starts_with(EXECUTION);
+                                        if ends && let Hears::ToRead(session) = &hears {
+                                            yield Ok(said(READ_AGAIN, session.clone(), folder.clone()));
+                                        }
+                                        match hears {
+                                            Hears::ToRead(session) if !ends => Some(said(READ_AGAIN, session, folder)),
+                                            Hears::Nothing => None,
+                                            _ => {
+                                                mark_live(&engine, kind, &mut data).await;
+                                                Some(said(kind, data, folder))
+                                            }
+                                        }
                                     }
                                     None => break,
                                 }
@@ -355,6 +373,79 @@ async fn folder_of(store: &SessionStore, folders: &mut Folders, session: &str) -
     let folder = directory(store, session).await;
     folders.insert(session.to_owned(), folder.clone());
     folder
+}
+
+/// What has a client read a conversation again.
+const READ_AGAIN: &str = "session.message.updated";
+const EXECUTION: &str = "session.execution.";
+
+/// What a client hears of an event.
+pub(super) enum Hears {
+    It,
+    Nothing,
+    /// That there's more to read: what follows says the session.
+    ToRead(Value),
+}
+
+/// The bots' turns that a follower of the events hears nothing of while they do what isn't for the
+/// person (`Engine::live_turn`), by conversation: once some of it is, or they're over and it is,
+/// its page is to be read again.
+#[derive(Default)]
+pub(super) struct BotTurns(std::collections::HashMap<String, Follows>);
+
+enum Follows {
+    /// Not a bot's conversation.
+    Whole,
+    /// A bot's turn: what was known of it last.
+    Turn(kuvo_engine::LiveTurn),
+}
+
+impl BotTurns {
+    pub(super) async fn hear(&mut self, engine: &kuvo_engine::Engine, kind: &str, data: &Value) -> Hears {
+        let Some(session) = data["sessionID"].as_str() else { return Hears::It };
+        let begins = matches!(kind, "session.execution.started" | "session.inbox.delivered");
+        let told = matches!(kind, "session.step.started" | "session.step.ended" | "session.step.failed" | "session.tool.called" | "session.tool.success" | "session.tool.failed" | READ_AGAIN)
+            || kind.starts_with(EXECUTION);
+        let streamed = ["session.text.", "session.reasoning.", "session.tool.", "session.compaction."].iter().any(|of| kind.starts_with(of));
+        if !(begins || told || streamed) {
+            return Hears::It;
+        }
+        let was = match self.0.get(session) {
+            Some(Follows::Whole) => return Hears::It,
+            Some(Follows::Turn(turn)) => Some(*turn),
+            None => None,
+        };
+        // (Nothing of a turn that's theirs is held back, up to the next one.)
+        let now = match was {
+            Some(turn) if turn.theirs && !begins => turn,
+            Some(turn) if !begins && !told => turn,
+            _ => match engine.live_turn(session).await {
+                Ok(None) => {
+                    self.0.insert(session.to_owned(), Follows::Whole);
+                    return Hears::It;
+                }
+                Ok(Some(turn)) => turn,
+                Err(()) => return Hears::It,
+            },
+        };
+        let over = kind.starts_with(EXECUTION) && kind != "session.execution.started";
+        match over {
+            true => self.0.remove(session),
+            false => self.0.insert(session.to_owned(), Follows::Turn(now)),
+        };
+        // (What came to the bot in it isn't theirs to read; a group chat's turn is named by it.)
+        let others = kind == "session.inbox.delivered" && !persons_word(&data["message"]) && !groups_word(&data["message"]);
+        // (Where what a client has read isn't known, what's shown by now may be news to it.)
+        let more = was.map_or(0, |was| was.shown) != now.shown;
+        match now.theirs {
+            true if others => Hears::Nothing,
+            true => Hears::It,
+            false if more => Hears::ToRead(json!({ "sessionID": session })),
+            // (That one may be about a message of an earlier turn.)
+            false if kind.starts_with(EXECUTION) || kind == READ_AGAIN => Hears::It,
+            false => Hears::Nothing,
+        }
+    }
 }
 
 /// The groups a step's row is in as it starts, is called or ends (`stepGroups`, as its page says

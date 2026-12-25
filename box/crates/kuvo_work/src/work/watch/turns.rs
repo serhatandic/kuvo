@@ -108,6 +108,28 @@ pub fn work_outcome(rows: &[Value], outcome: &Value) -> Value {
         .unwrap_or(outcome.clone())
 }
 
+impl LastReply {
+    /// Whether its last turn failed or was only just cut short: it finishes once it goes on.
+    pub fn may_go_on(&self) -> bool {
+        self.ended_as("failed") || self.cut_short() && !self.quiet_since_its_end()
+    }
+
+    /// Whether its last turn was cut short.
+    pub fn cut_short(&self) -> bool {
+        self.ended_as("interrupted")
+    }
+
+    fn ended_as(&self, outcome: &str) -> bool {
+        let end = last_turn_end(&self.whole).unwrap_or_default();
+        !self.under_way && work_outcome(&self.whole, &end["outcome"]) == outcome
+    }
+
+    fn quiet_since_its_end(&self) -> bool {
+        let ended = last_turn_end(&self.whole).and_then(|end| end["time"]["created"].as_f64()).unwrap_or(0.);
+        super::told::now().saturating_sub(ended as u64) >= super::due::QUIET
+    }
+}
+
 /// What's part of a turn: what began it, and what its agent said.
 pub fn of_turn(message: &Value) -> bool {
     ["user", "synthetic", "assistant"].contains(&message["type"].as_str().unwrap_or_default())
@@ -535,6 +557,8 @@ fn next_request(work: &[Value], newest: usize, first: usize, starter: &str) -> O
 pub struct Request {
     pub id: String,
     pub at: Option<u64>,
+    /// When its newest message was written.
+    pub asked_last: Option<u64>,
     pub order: Option<super::background::WorkOrder>,
     pub ended: bool,
     pub turns: Vec<TurnSaid>,
@@ -573,6 +597,7 @@ impl Request {
             Some(Box::new(Self {
                 id: news[own_newest]["id"].as_str()?.to_owned(),
                 at,
+                asked_last: time_of(Some(&news[own_newest])),
                 order: order_of(asked),
                 ended: true,
                 turns: turns_in(rows, starter),
@@ -587,6 +612,7 @@ impl Request {
         Some(Self {
             id: news[newest]["id"].as_str()?.to_owned(),
             at,
+            asked_last: time_of(Some(&news[newest])),
             order: order_of(asked),
             ended: last_end.is_some(),
             turns: turns_in(&news[..from], starter),
@@ -601,6 +627,7 @@ impl Request {
         Self {
             id: open.request.clone(),
             at: open.since,
+            asked_last: open.since,
             order: None,
             ended: true,
             turns: turns_in(news, starter),
@@ -633,6 +660,7 @@ impl Request {
         Some(Self {
             id,
             at: time_of(Some(&news[first])),
+            asked_last: time_of(Some(&news[newest])),
             order: order_of(&news[first]),
             ended: last_end.is_some(),
             turns: turns_in(&news[..=first], starter),
@@ -939,92 +967,6 @@ mod tests {
             "idle" => json!({ "id": id, "type": "idle", "outcome": "succeeded", "time": { "created": at } }),
             _ => json!({ "id": id, "type": "user", "time": { "created": at }, "text": text }),
         }
-    }
-
-    #[tokio::test]
-    async fn an_unlisted_report_is_no_source_for_a_split_but_the_users_message_is() {
-        let home = tempfile::tempdir().unwrap();
-        let report = kuvo_engine::LetterText::from_agent(
-            "Manager", "ses_cpu", "Deploy", &Value::Null, false, Some(false), false,
-        );
-        let mut letter = row("msg_cpu", "user", 1, &report.text);
-        letter["metadata"] = json!(report.metadata);
-        let steer = row("msg_user", "user", 2, "Check the screenshot");
-        let mut news = row("msg_child", "user", 3, "Deploy");
-        news["metadata"] = json!({"kuvo":{"note":{"from":kuvo_engine::SESSION_NEWS_FROM,"sessions":["ses_child"]}}});
-        let rows = vec![letter, steer, news];
-        let engine = kuvo_engine::Engine::new(home.path().to_owned(), Default::default())
-            .unwrap().with_agent_sessions(std::sync::Arc::new(LongTurn { rows, read: Default::default() }));
-        use kuvo_engine::group_turn::Delegation;
-        use crate::group_chats::WorkSource;
-        assert_eq!(engine.check_work("ses_lead", "Check the screenshot", None, true).await,
-            Delegation::Verified(WorkSource::UserMessage("msg_user".into())));
-        assert_eq!(engine.check_work("ses_lead", "Deploy", None, true).await, Delegation::NeedsSource);
-        assert_eq!(engine.check_work("ses_lead", "Deploy", None, false).await, Delegation::Ordinary);
-    }
-
-    #[tokio::test]
-    async fn only_the_same_assignment_survives_group_chat_and_letter_reports() {
-        use crate::group_chats::WorkSource;
-        use kuvo_engine::group_turn::Delegation;
-
-        for (computer, builder) in [("Studio", "ses_builder"), ("Atlas", "ses_remote")] {
-            let target = Some(builder);
-            let task = "Check the screenshot";
-            let start = json!({
-                "type":"assistant", "id":"msg_receipt", "time":{"created":1},
-                "metadata":{"kuvo":{"startedSessions":{"step":{"session":builder,"title":"Builder",
-                    "computer":{"id":computer,"name":computer}}}}},
-                "content":[{"type":"tool","id":"step","name":"kuvo_start_session","state":{
-                    "status":"completed","input":{"task":task,"computer":computer}}}]
-            });
-            let manager = kuvo_engine::LetterText::from_agent(
-                &format!("Manager on {computer}"), "ses_cpu", "Deploy", &Value::Null, false, Some(false), false,
-            );
-            // (A letter holds nothing back in its own turn; a split still needs its source.)
-            for (metadata, split) in [
-                (manager.metadata.unwrap(), true),
-                (json!({"kuvo":{"groupChatGrant":{"prompt":"msg_cpu"},"informationOnly":true}}), false),
-                (json!({"kuvo":{"groupChatGrant":{"prompt":"msg_cpu"}}}), false),
-            ] {
-                for steered in [false, true] {
-                    let mut report = row("msg_cpu", "user", 3, "High CPU. Deploy.");
-                    report["metadata"] = metadata.clone();
-                    let mut rows = vec![start.clone(), row("idl_old", "idle", 2, ""), report];
-                    rows.extend((0..125).map(|i| row(&format!("msg_{i}"), "assistant", i+4, "")));
-                    if steered {
-                        rows.push(row("msg_steer", "user", 130, "Measure latency"));
-                    }
-                    let home = tempfile::tempdir().unwrap();
-                    let engine = kuvo_engine::Engine::new(home.path().into(), Default::default()).unwrap()
-                        .with_agent_sessions(std::sync::Arc::new(LongTurn { rows, read: Default::default() }));
-                    assert_eq!(engine.check_work("ses_lead", task, target, split).await,
-                        Delegation::Verified(WorkSource::SessionLineage(builder.into())));
-                    if steered {
-                        assert_eq!(engine.check_work("ses_lead", "Measure latency", None, split).await,
-                            Delegation::Verified(WorkSource::UserMessage("msg_steer".into())));
-                    }
-                    for (words, to) in [("Deploy", None), ("Deploy", target), ("Check the screenshot and deploy", target),
-                        (task, Some("ses_unrelated"))] {
-                        assert_eq!(engine.check_work("ses_lead", words, to, split).await, Delegation::NeedsSource);
-                    }
-                }
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn checking_a_discussion_stops_before_the_old_history() {
-        let home = tempfile::tempdir().unwrap();
-        let mut long = LongTurn::new(0, 5_000);
-        long.rows.last_mut().unwrap()["metadata"] = json!({"kuvo":{"groupChatGrant":{"prompt":"msg_cpu"},"informationOnly":true}});
-        let long = std::sync::Arc::new(long);
-        let engine = kuvo_engine::Engine::new(home.path().into(), Default::default()).unwrap()
-            .with_agent_sessions(long.clone());
-        assert_eq!(engine.check_work("ses_lead", "Deploy", Some("ses_child"), false).await,
-            kuvo_engine::group_turn::Delegation::NeedsSource);
-        let read = long.read.load(std::sync::atomic::Ordering::SeqCst);
-        assert!(read <= 120, "read {read} messages beyond the first page");
     }
 
     #[tokio::test]

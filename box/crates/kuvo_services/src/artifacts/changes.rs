@@ -34,6 +34,13 @@ pub fn changes(before: &str, after: &str, prose: bool) -> Changes {
         let diff = unified(before, after, 3);
         return Changes::Lines { patch: diff.patch, added: diff.additions, removed: diff.deletions };
     }
+    let (lines, added, removed) = marked(before, after);
+    Changes::Words { lines: fold(lines), added, removed }
+}
+
+/// All of `after`, with what came and went since `before` marked in its words; how many lines came,
+/// and how many went.
+pub fn marked(before: &str, after: &str) -> (Vec<DiffLine>, usize, usize) {
     let (a, b) = (lines(before), lines(after));
     let ops = edits(&a, &b);
     let (mut out, mut added, mut removed, mut i) = (Vec::new(), 0, 0, 0);
@@ -65,7 +72,7 @@ pub fn changes(before: &str, after: &str, prose: bool) -> Changes {
         for &text in &gone[pairs..] { out.push(DiffLine::Removed { text: text.to_owned() }); removed += 1; }
         for &text in &come[pairs..] { out.push(DiffLine::Added { text: text.to_owned() }); added += 1; }
     }
-    Changes::Words { lines: fold(out), added, removed }
+    (out, added, removed)
 }
 
 fn is_word_char(c: char) -> bool {
@@ -135,6 +142,47 @@ pub fn words(before: &str, after: &str) -> Vec<Run> {
         push(&mut runs, "+", &come);
     }
     runs
+}
+
+/// Words that stayed between two changes read as part of them where they're fewer than this.
+const LEAST_KEPT: usize = 3;
+
+/// `lines` with what changed as whole phrases: a word or two that happen to stay between two
+/// changes belong to them.
+pub fn phrases(lines: Vec<DiffLine>) -> Vec<DiffLine> {
+    let joined = |runs: Vec<Run>| {
+        let (mut out, mut gone, mut come, mut kept): (Vec<Run>, String, String, String) = Default::default();
+        let close = |out: &mut Vec<Run>, gone: &mut String, come: &mut String| {
+            for (t, text) in [("-", std::mem::take(gone)), ("+", std::mem::take(come))] {
+                if !text.is_empty() { out.push(Run { t, text }); }
+            }
+        };
+        for run in runs {
+            if run.t == " " {
+                kept = run.text;
+                continue;
+            }
+            if !kept.is_empty() {
+                let kept = std::mem::take(&mut kept);
+                let changing = !gone.is_empty() || !come.is_empty();
+                if changing && kept.split_whitespace().filter(|word| word.contains(char::is_alphanumeric)).count() < LEAST_KEPT {
+                    gone.push_str(&kept);
+                    come.push_str(&kept);
+                } else {
+                    close(&mut out, &mut gone, &mut come);
+                    out.push(Run { t: " ", text: kept });
+                }
+            }
+            if run.t == "-" { gone.push_str(&run.text); } else { come.push_str(&run.text); }
+        }
+        close(&mut out, &mut gone, &mut come);
+        if !kept.is_empty() { out.push(Run { t: " ", text: kept }); }
+        out
+    };
+    lines.into_iter().map(|line| match line {
+        DiffLine::Changed { runs } => DiffLine::Changed { runs: joined(runs) },
+        line => line,
+    }).collect()
 }
 
 fn fold(all: Vec<DiffLine>) -> Vec<DiffLine> {
@@ -230,6 +278,28 @@ pub fn unapply_exactly(patch: &str, text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phrases_that_changed_are_marked_whole() {
+        let (lines, ..) = marked(
+            "Run at most 3 sessions at once on the plan, and answer in English.",
+            "Run at most 1 session at once on the plan, and answer in Dutch.",
+        );
+        let run = |t, text: &str| Run { t, text: text.into() };
+        assert_eq!(phrases(lines), [DiffLine::Changed { runs: vec![
+            run(" ", "Run at most "), run("-", "3 sessions"), run("+", "1 session"), run(" ", " at once on the plan, and answer in "),
+            run("-", "English"), run("+", "Dutch"), run(" ", "."),
+        ] }]);
+        let (lines, ..) = marked("Look at three open pages of it every day.", "Look at one closed page of it every day.");
+        assert_eq!(phrases(lines), [DiffLine::Changed { runs: vec![
+            run(" ", "Look at "), run("-", "three open pages"), run("+", "one closed page"), run(" ", " of it every day."),
+        ] }]);
+        // One word stayed between two that didn't: read as one change.
+        let (lines, ..) = marked("Ask two people here every single day.", "Ask nine people there every single day.");
+        assert_eq!(phrases(lines), [DiffLine::Changed { runs: vec![
+            run(" ", "Ask "), run("-", "two people here"), run("+", "nine people there"), run(" ", " every single day."),
+        ] }]);
+    }
 
     #[test]
     fn word_diff_marks_changed_words_and_preserves_growth() {

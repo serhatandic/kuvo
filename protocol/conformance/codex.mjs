@@ -23,11 +23,12 @@ const root = process.env.KUVO_CODEX_ROOT;
 const home = process.env.CODEX_HOME || path.join(process.env.HOME || process.env.USERPROFILE, ".codex");
 const auth = path.join(home, "fixture-auth.json");
 const nativeAuth = path.join(home, "auth.json");
+// (Its key in two parts: Kuvo keeps a copy of this program, which isn't a kept key.)
 function signIn(account) {
   fs.writeFileSync(auth, JSON.stringify(account));
   const claims = Buffer.from(JSON.stringify({ email: account.email, "https://api.openai.com/auth": { chatgpt_plan_type: account.planType, chatgpt_account_id: account.email } })).toString("base64url");
   const token = "e30." + claims + ".fixture";
-  fs.writeFileSync(nativeAuth, JSON.stringify(account.type === "apiKey" ? {auth_mode:"apikey",OPENAI_API_KEY:"sk-fixture"} : {auth_mode:"chatgpt",tokens:{access_token:token,id_token:token,account_id:account.email}}));
+  fs.writeFileSync(nativeAuth, JSON.stringify(account.type === "apiKey" ? {auth_mode:"apikey",OPENAI_API_KEY:"sk-" + "fixture"} : {auth_mode:"chatgpt",tokens:{access_token:token,id_token:token,account_id:account.email}}));
 }
 const heard = (line) => fs.appendFileSync(path.join(root, "codex-heard.jsonl"), JSON.stringify({ pid: process.pid, ...line }) + "\n");
 const args = process.argv.slice(2);

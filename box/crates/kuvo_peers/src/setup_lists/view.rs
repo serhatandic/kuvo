@@ -611,6 +611,21 @@ impl View {
         Some(&self.lists.get(key)?.value.sessions)
     }
 
+    /// Whether that computer last told that `session` waits for the person.
+    pub fn peer_waits(&self, key: &ComputerKey, session: &str) -> bool {
+        self.lists.get(key).is_some_and(|lists| lists.value.waiting.iter().any(|row| row.session == session))
+    }
+
+    /// Whether `session` of `peer` (none: this computer's) was made for a group chat and waits for the
+    /// person: no list of sessions has it, so its group chat says so.
+    pub fn asks_in_group_chat(&self, peer: Option<&ComputerKey>, session: &str) -> bool {
+        let asks = lists::asks_in_group_chat;
+        match peer {
+            None => self.local.list.as_ref().and_then(|list| list.sessions.get(session)).is_some_and(|row| asks(&row.facts)),
+            Some(key) => self.peer_sessions(key).into_iter().flatten().any(|row| row.id == session && asks(&row.facts)),
+        }
+    }
+
     pub fn announcement(&self, key: &str) -> Option<&crate::directory::Announcement> {
         self.announced.get(key)
     }

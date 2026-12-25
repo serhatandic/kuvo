@@ -6,7 +6,7 @@ use kuvo_store::{
     format::{self, Error as VersionError, ObjectFormat},
     home::Home,
     layout::{self, Layout},
-    locks::{LaunchLock, OnBusy, OwnedLock, StaleLock, file_lock, try_file_lock, try_shared_file_lock},
+    locks::{OnBusy, OwnedLock, StaleLock, file_lock, try_file_lock, try_shared_file_lock},
     sqlite,
 };
 use serde_json::json;
@@ -436,81 +436,6 @@ fn required_legacy_lock_fails_closed_and_best_effort_reports_no_guard() {
     assert!(!lock.exists());
 }
 
-fn mark(run: &std::path::Path, pid: Option<u32>) {
-    let lock = run.join(".launching");
-    fs::create_dir(&lock).unwrap();
-    #[cfg(unix)]
-    File::open(lock)
-        .unwrap()
-        .set_times(
-            std::fs::FileTimes::new()
-                .set_modified(std::time::SystemTime::now() - Duration::from_secs(30)),
-        )
-        .unwrap();
-    if let Some(pid) = pid {
-        fs::write(run.join(".launching.pid"), format!("{pid}\n")).unwrap();
-    }
-}
-
-#[test]
-fn launch_lock_waits_for_a_live_or_older_owner() {
-    for owner in [Some(std::process::id()), None] {
-        let temp = tempfile::tempdir().unwrap();
-        mark(temp.path(), owner);
-        assert_eq!(
-            LaunchLock::acquire(temp.path(), STALE, Duration::ZERO)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::WouldBlock
-        );
-        assert!(temp.path().join(".launching").is_dir());
-        if let Some(pid) = owner {
-            assert_eq!(
-                fs::read_to_string(temp.path().join(".launching.pid")).unwrap(),
-                format!("{pid}\n")
-            );
-        }
-    }
-}
-
-#[test]
-fn launch_lock_reclaims_a_dead_owner_and_only_one_breaker_takes_over() {
-    let temp = tempfile::tempdir().unwrap();
-    let run = temp.path();
-    let mut child = Probe::start("exit", run);
-    let pid = child.child.id();
-    child.finish();
-    mark(run, Some(pid));
-    let breaking = run.join(".launching.breaking");
-    fs::create_dir(&breaking).unwrap();
-    fs::write(breaking.join("pid"), format!("{}\n", std::process::id())).unwrap();
-    assert!(LaunchLock::acquire(run, STALE, Duration::ZERO).is_err());
-    fs::write(breaking.join("pid"), format!("{pid}\n")).unwrap();
-    let gone = run.join(format!(".launching.breaking.gone-{pid}"));
-    fs::create_dir(&gone).unwrap();
-    assert!(LaunchLock::acquire(run, STALE, Duration::ZERO).is_err());
-    assert_eq!(
-        fs::read_to_string(breaking.join("pid")).unwrap(),
-        format!("{pid}\n")
-    );
-    fs::remove_dir(&gone).unwrap();
-
-    let lock = LaunchLock::acquire(run, STALE, WAIT).unwrap();
-    assert_eq!(
-        fs::read_to_string(run.join(".launching.pid")).unwrap(),
-        format!("{}\n", std::process::id())
-    );
-    drop(lock);
-    assert!(!run.join(".launching").exists());
-    assert!(!run.join(".launching.pid").exists());
-    assert!(gone.is_dir());
-
-    mark(run, Some(pid));
-    let guard = LaunchLock::acquire(run, STALE, WAIT).unwrap();
-    drop(guard);
-    assert!(!run.join(".launching").exists());
-}
-
 #[test]
 fn opens_and_extends_a_wal_store_created_with_rusqlite_0_37() {
     use base64::{Engine, engine::general_purpose::STANDARD};
@@ -874,43 +799,6 @@ fn a_failed_sqlite_schema_change_rolls_back_schema_and_version_together() {
         .unwrap(),
         0
     );
-}
-
-#[test]
-fn best_effort_async_writes_still_wait_their_turn_in_one_process() {
-    use kuvo_store::locks::SerialLock;
-    use std::{
-        future::{Future, poll_fn},
-        task::Poll,
-    };
-
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("answer");
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .unwrap();
-    runtime.block_on(async {
-        let writer = SerialLock::new(temp.path().join(".notes.lock"));
-        let first = writer
-            .acquire(STALE, Duration::ZERO, OnBusy::Proceed)
-            .await
-            .unwrap();
-        let second_writer = writer.clone();
-        let mut second =
-            std::pin::pin!(second_writer.acquire(STALE, Duration::ZERO, OnBusy::Proceed));
-        poll_fn(|cx| {
-            assert!(second.as_mut().poll(cx).is_pending());
-            Poll::Ready(())
-        })
-        .await;
-
-        files::write_atomic(&path, b"first\n").unwrap();
-        drop(first);
-        let _second = second.await.unwrap();
-        assert_eq!(fs::read(&path).unwrap(), b"first\n");
-        files::write_atomic(&path, b"first\nsecond\n").unwrap();
-    });
-    assert_eq!(fs::read(path).unwrap(), b"first\nsecond\n");
 }
 
 #[test]

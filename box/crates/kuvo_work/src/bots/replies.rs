@@ -263,11 +263,11 @@ mod tests {
         let mut rows: Vec<Value> = Vec::new();
         for n in 0..3 {
             rows.push(json!({"type":"idle","id":format!("end_{n}"),"outcome":"succeeded"}));
-            rows.push(json!({"type":"assistant","time":{"completed":1},"content":[{"type":"text","text":"[note] All quiet."}]}));
+            rows.push(json!({"type":"assistant","time":{"completed":1},"content":[{"type":"text","text":"All quiet."}]}));
             rows.push(json!({"type":"user","text":"[Wake-up] Check"}));
         }
         rows.push(json!({"type":"idle","id":"end_said","outcome":"succeeded"}));
-        rows.push(json!({"type":"assistant","content":[{"type":"text","text":"The build broke."}]}));
+        rows.push(json!({"type":"assistant","content":[{"type":"text","text":"[for you] The build broke."}]}));
         rows.push(json!({"type":"user","text":"[Wake-up] Check"}));
         kuvo_store::bot_note::read(&mut rows);
         let mut history = History::default();

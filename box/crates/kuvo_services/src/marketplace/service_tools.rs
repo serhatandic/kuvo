@@ -266,7 +266,7 @@ impl MarketplaceService {
                 self.switch(&id, None, false).await.map_err(message)?;
                 let told = format!("Turned off {title} on {computer_name}: no agent there can use it from its next message. The user sees that here, with Undo.");
                 Ok(Came::Done(AtOnce {
-                    kind: KIND, title: title.clone(), words: format!("Turned off on {computer_name}"), look: None, undo: "Undo", show: None, changes: Vec::new(),
+                    kind: KIND, title: title.clone(), words: format!("Turned off on {computer_name}"), line: None, look: None, undo: "Undo", show: None, changes: Vec::new(),
                     open: Some(format!("service:{id}")), payload: json!(Act::TurnOff { id, title }),
                 }, told))
             }

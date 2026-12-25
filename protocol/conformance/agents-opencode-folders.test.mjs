@@ -29,7 +29,11 @@ describe("the folders OpenCode keeps open", { skip }, () => {
     installOpenCode(root, home, pinned);
     model = await standInModel(script);
     write(openCodeConfig(root), JSON.stringify(standInSettings(model.url)));
-    write(path.join(home, "box", "opencode.json"), "{}\n");
+    write(path.join(home, "box", "opencode.json"), JSON.stringify({
+      agents: { "size-checker": { mode: "subagent", description: "Checks sizes.", system: "Check the size." } },
+    }));
+    write(path.join(home, "config/opencode/skills/measure-twice/SKILL.md"),
+      "---\nname: measure-twice\ndescription: How to measure.\n---\nMeasure it twice.\n");
     const env = { ...openCodeEnv(root, isolatedEnv(root)), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1",
       KUVO_TEST_OPENCODE_FOLDER_IDLE: "5 seconds" };
     relay = await localRelay();
@@ -134,6 +138,36 @@ describe("the folders OpenCode keeps open", { skip }, () => {
     await idles(approval, 1);
     assert.equal(fs.readFileSync(path.join(folder("approval"), "removed.txt"), "utf8"), "gone\n");
     assert.equal((await call("GET", "kuvo/work/background")).json.sessions[command]?.commands, 1);
+  });
+
+  // OpenCode reads its settings again for a folder it opens again, when Kuvo's own are long out of its
+  // environment (`opencode/withheld.rs`).
+  test("a folder that opens again gives its conversation all it had, and its programs still nothing of Kuvo's", { timeout: 200000, skip: process.platform === "win32" }, async () => {
+    const withheld = ["OPENCODE_CONFIG_CONTENT", "OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD", "OPENCODE_USERNAME", "OPENCODE_SERVER_USERNAME"];
+    const step = { tools: [
+      { name: "shell", args: { command: "env | cut -d= -f1 > names.txt", description: "List the names" } },
+      { name: "kuvo_queue_list", args: {} },
+    ] };
+    script.push({ when: lastly("Look around first."), ...step }, { when: lastly("Look around once more."), ...step });
+    /** What it was offered with these words, once its turn has ended: the command only as you allow it. */
+    const looked = async (id, words, turns) => {
+      await allow(id);
+      await idles(id, turns);
+      const [asked, answered] = model.requests.filter(each => each.tools?.length && JSON.stringify(each.messages).includes(words));
+      const names = path.join(folder("again"), "names.txt");
+      const given = fs.readFileSync(names, "utf8").split("\n");
+      fs.rmSync(names);
+      assert.ok(given.includes("PATH"));
+      assert.deepEqual(given.filter(name => withheld.includes(name)), []);
+      assert.match(JSON.stringify(answered.messages.filter(each => each.role === "tool").slice(-2)), /Work Queue/);
+      return { tools: asked.tools, system: asked.messages.filter(each => each.role === "system") };
+    };
+    const id = await conversation("again", "Look around first.");
+    const first = await looked(id, "Look around first.", 1);
+    for (const own of ["size-checker", "measure-twice", "kuvo_queue_list"]) assert.ok(JSON.stringify(first).includes(own), `It never had ${own}.`);
+    await until(async () => !(await opened()).includes(folder("again")), "The folder stayed open.", 150000, 1000);
+    await send(id, "Look around once more.");
+    assert.deepEqual(await looked(id, "Look around once more.", 2), first);
   });
 
   test("one-off answers given at once share one folder", { timeout: 90000 }, async () => {

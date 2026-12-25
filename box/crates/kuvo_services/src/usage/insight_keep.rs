@@ -3,8 +3,13 @@
 //! ignore anything older than `KEEP`. The coding agents' own calls are read by the usage history
 //! (35 days) and, for Kuvo's turns, into their records: they're kept `KEEP_CALLS`, and a turn begun
 //! before the calls let go is settled, its records kept as they were read (#5574). What has aged
-//! past these is let go a little at a time while the computer is quiet, records written before
-//! #5574 are slimmed (`slim`), and the space it frees is handed back once that's worth it.
+//! past these is let go a little at a time, records written before #5574 are slimmed (`slim`), and
+//! the space it frees is handed back once that's worth it.
+//!
+//! None of it waits for the computer to be quiet: one at work all day, or in touch with another
+//! computer, never is. A batch holds Insights for milliseconds. The two steps that go through the
+//! whole file (`Step::Rebuild`), once each, hold it longer: what's asked or counted meanwhile
+//! waits for the gate, and is answered from, or written to, the file that's there after.
 //!
 //! Records older than 40 days are folded into quarter-hour rollups (`rollup`, #5599), which every
 //! view reads as it read the records, once this release is confirmed (a release it could go back to
@@ -41,13 +46,8 @@ impl Default for Bounds {
         }
     }
 }
-/// How long Insights must have been unchanged, with no coding-agent turn running, to count as quiet.
-const QUIET: Duration = Duration::from_secs(5 * 60);
 /// A pause between batches, so writers waiting on the index go first.
 const BREATHE: Duration = Duration::from_millis(200);
-/// The longest a pass waits for the strict quiet the rebuild needs: then it ends, to try again
-/// the next day.
-const STRICT_WAIT: Duration = Duration::from_secs(6 * 60 * 60);
 /// The first pass after the box starts, and then one a day.
 const FIRST: Duration = Duration::from_secs(15 * 60);
 const EVERY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -62,7 +62,7 @@ pub(super) struct Pass {
     compacting: bool,
     /// Tries at handing the WAL's space back while a reader still held it.
     checkpoints: u8,
-    /// Insights has been left alone long enough for the one-time rebuild.
+    /// The file was just read through (`read_through`), for the step that goes through all of it.
     pub(super) may_rebuild: bool,
 }
 
@@ -82,13 +82,22 @@ pub(super) enum Step {
     Worked,
     /// Nothing left to do on this pass.
     Done,
-    /// The file is to be rebuilt once (`may_rebuild`), which holds Insights while it runs: it
-    /// waits for Insights to be left alone a while.
+    /// The next step goes through the whole file, holding Insights: it's to be read through first
+    /// (`may_rebuild`), without holding anything.
     Rebuild,
 }
 
-/// When an index made before #5499 was rebuilt (or that was tried): never again.
+/// When an index made before #5499 was rebuilt: never again.
 const REBUILT: &str = "keep-rebuilt";
+/// How often a rebuild was begun without finishing: the box can be stopped in the middle of one,
+/// and does it again, but not for ever.
+const REBUILD_TRIES: &str = "keep-rebuild-tries";
+/// The same for the rebuild once its bodies are slimmed.
+const SLIM_REBUILD_TRIES: &str = "keep-slim-rebuild-tries";
+const MOST_TRIES: i64 = 3;
+/// How often the move was begun, and when last: once cut short `MOST_TRIES` times, it's done again
+/// once a day, not at every start.
+const MOVE_TRIES: &str = "keep-move-tries";
 
 /// The file's pages, as SQLite counts them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,7 +151,7 @@ impl Service {
         // index in use, and what it kept there was gone once a later release came back to the
         // moved one.)
         if older && step == Step::Done && !self.on_trial() {
-            return self.move_index(db, pass);
+            return self.move_index(db, now, pass);
         }
         Ok(step)
     }
@@ -211,10 +220,8 @@ impl Service {
         } else {
             // Once per file made before #5499 (newer ones hand pages back from the start), and once
             // its bodies are slimmed (#5574): a full rebuild switches it to handing pages back in
-            // steps, and leaves no free page. It
-            // holds Insights while it runs, so it waits for a long quiet, and is recorded before
-            // it starts so it never runs again, even if cut short. It needs room for a copy of
-            // what's kept, and its log.
+            // steps, and leaves no free page. Cut short, it leaves the file as it was, and is
+            // done again. It needs room for a copy of what's kept, and its log.
             if get(&db, REBUILT)?.is_some() && !slimmed {
                 pass.compacting = false;
                 return Ok(Step::Done);
@@ -230,23 +237,50 @@ impl Service {
                 pass.compacting = false;
                 return Ok(Step::Done);
             }
+            let counter = if slimmed { SLIM_REBUILD_TRIES } else { REBUILD_TRIES };
+            let tries = tries(&db, counter)?;
+            if tries >= MOST_TRIES {
+                eprintln!("Insights' usage database isn't compacted: it was cut short {tries} times.");
+                pass.compacting = false;
+                return Ok(Step::Done);
+            }
+            set(&db, counter, &json!(tries + 1))?;
+            pass.may_rebuild = false;
+            eprintln!("Compacting Insights' usage database ({} MB).", pages.bytes() >> 20);
+            rollup::kill_point("rebuilding");
+            let started = std::time::Instant::now();
+            if let Err(error) = db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; VACUUM;") {
+                // (It wasn't cut short: it said why it couldn't.)
+                set(&db, counter, &json!(tries))?;
+                return Err(error.into());
+            }
+            rollup::kill_point("rebuilt");
             set(&db, REBUILT, &json!(now))?;
             if !older {
                 set(&db, SLIM_REBUILT, &json!(now))?;
             }
-            db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; VACUUM;")?;
+            set(&db, counter, &Value::Null)?;
+            eprintln!(
+                "Compacted Insights' usage database to {} MB in {:.1} s.",
+                Pages::read(&db)?.bytes() >> 20,
+                started.elapsed().as_secs_f64()
+            );
         }
         Ok(Step::Worked)
     }
 
     /// COMPAT(2027-03-11): Moves the index from before #5574 to its new path (`INDEX`), once, after the release is
     /// confirmed: copied whole, it's read and written there from then on, and its bodies slimmed
-    /// there a batch at a time. The older one is left as it was. The copy holds Insights while it's made
-    /// (as the one-time rebuild does: about half a minute for a gigabyte), so it waits for a long
-    /// quiet; it needs room for a copy. One cut short leaves the older index as the one in use,
-    /// and is made again.
+    /// there a batch at a time. The older one is left as it was. The copy holds Insights while it's made,
+    /// so nothing is written to the older index that the copy lacks; it needs room for a copy. One
+    /// cut short leaves the older index as the one in use, and is made again.
     /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
-    fn move_index(&self, db: Connection, pass: &Pass) -> Result<Step> {
+    fn move_index(&self, db: Connection, now: i64, pass: &mut Pass) -> Result<Step> {
+        let tried = get(&db, MOVE_TRIES)?;
+        let [tries, last] = [0, 1].map(|at| tried.as_ref().and_then(|tried| tried[at].as_i64()).unwrap_or(0));
+        if tries >= MOST_TRIES && (now - last).abs() < DAY {
+            return Ok(Step::Done);
+        }
         if !pass.may_rebuild {
             return Ok(Step::Rebuild);
         }
@@ -263,12 +297,21 @@ impl Service {
             eprintln!("Insights' usage database isn't moved to its new format: not enough free disk space.");
             return Ok(Step::Done);
         }
+        pass.may_rebuild = false;
+        eprintln!("Moving Insights' usage database to its smaller format ({} MB).", pages.bytes() >> 20);
+        let started = std::time::Instant::now();
+        set(&db, MOVE_TRIES, &json!([tries + 1, now]))?;
+        // (The copy hands its free pages back in steps from then on.)
+        db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL")?;
         db.execute("VACUUM INTO ?", [partial.to_string_lossy()])?;
         drop(db);
+        rollup::kill_point("copied");
         kuvo_store::files::sync_file_through(&partial, &self.home)?;
         let index = folder.join(INDEX);
         std::fs::rename(&partial, &index)?;
         kuvo_store::files::sync_parent(&index)?;
+        eprintln!("Moved Insights' usage database in {:.1} s.", started.elapsed().as_secs_f64());
+        rollup::kill_point("moved");
         Ok(Step::Worked)
     }
 
@@ -292,95 +335,82 @@ impl Service {
         Ok(())
     }
 
-    /// Keeps the index bounded in the background: a pass a day, run only while the
-    /// computer is quiet, with `busy` saying whether a coding-agent turn is running.
-    pub fn keep_bounded(
-        &self,
-        busy: Arc<dyn Fn() -> bool + Send + Sync>,
-    ) -> tokio::task::JoinHandle<()> {
+    /// Keeps the index bounded in the background: a pass some time after the box starts, and then
+    /// one a day.
+    pub fn keep_bounded(&self) -> tokio::task::JoinHandle<()> {
         let service = self.clone();
         tokio::spawn(async move {
             let mut wait = FIRST;
             loop {
                 timer_fires::sleep(Timer::UsageInsightsKeep, wait).await;
                 wait = EVERY;
-                let pass =
-                    service.keep_pass(&*busy, QUIET, BREATHE, STRICT_WAIT, Bounds::default());
-                if let Err(error) = pass.await {
+                if let Err(error) = service.keep_pass(BREATHE, Bounds::default()).await {
                     eprintln!("Couldn't keep Insights bounded: {error}");
                 }
             }
         })
     }
 
-    /// One pass, from wherever the index is to nothing left to do. It waits for quiet before
-    /// each run of batches, and stops a run as soon as Insights changes or a turn starts.
+    /// One pass, from wherever the index is to nothing left to do, a step at a time.
     pub(super) async fn keep_pass(
         &self,
-        busy: &(dyn Fn() -> bool + Send + Sync),
-        quiet: Duration,
         breathe: Duration,
-        strict_wait: Duration,
         bounds: Bounds,
     ) -> std::result::Result<(), String> {
-        use std::sync::atomic::Ordering::Acquire;
         let mut pass = Pass::default();
-        // Before the one-time rebuild, quiet is strict: nobody has asked Insights for anything
-        // (a view, folding, a peer's page) for a while either.
-        let mut strict = None;
         loop {
-            // Quiet: nothing new in Insights for a while, and no turn running now.
-            let revision = loop {
-                // (A strict quiet that doesn't come today ends the pass: the rebuild waits for
-                // tomorrow's, and the next day's retention isn't held up.)
-                if strict.is_some_and(|since: tokio::time::Instant| since.elapsed() >= strict_wait) {
-                    return Ok(());
-                }
-                let before = self.summary_revision.load(Acquire);
-                timer_fires::sleep(Timer::UsageInsightsKeep, quiet).await;
-                let after = self.summary_revision.load(Acquire);
-                let asked = kuvo_store::now_ms() - self.activity.load(Acquire);
-                let left_alone = strict.is_none() || asked >= quiet.as_millis() as i64;
-                if before == after && !busy() && left_alone {
-                    break after;
-                }
+            let service = self.clone();
+            let long = pass.may_rebuild;
+            let work = move || {
+                let step = service
+                    .keep_step(kuvo_store::now_ms(), &mut pass, bounds)
+                    .map_err(|e| e.to_string());
+                (step, pass)
             };
-            pass.may_rebuild = strict.is_some();
-            loop {
-                if busy() || self.summary_revision.load(Acquire) != revision {
-                    break;
+            // (What goes through the whole file can take minutes: on a thread of its own.)
+            let (step, kept) = if long {
+                kuvo_os::threads::own_thread("insights-keep", work).await.map_err(|e| e.to_string())?
+            } else {
+                tokio::task::spawn_blocking(work).await.map_err(|e| e.to_string())?
+            };
+            pass = kept;
+            match step? {
+                Step::Done => return Ok(()),
+                Step::Rebuild => {
+                    let path = index_path(&self.home);
+                    kuvo_os::threads::own_thread("insights-keep", move || read_through(&path))
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    pass.may_rebuild = true;
                 }
-                let service = self.clone();
-                let now = kuvo_store::now_ms();
-                let (step, kept) = tokio::task::spawn_blocking(move || {
-                    let step = service
-                        .keep_step(now, &mut pass, bounds)
-                        .map_err(|e| e.to_string());
-                    (step, pass)
-                })
-                .await
-                .map_err(|e| e.to_string())?;
-                pass = kept;
-                match step? {
-                    Step::Done => return Ok(()),
-                    Step::Worked => {}
-                    Step::Rebuild => {
-                        strict.get_or_insert_with(tokio::time::Instant::now);
-                        break;
-                    }
-                }
-                timer_fires::sleep(Timer::UsageInsightsKeep, breathe).await;
+                Step::Worked => {}
             }
+            timer_fires::sleep(Timer::UsageInsightsKeep, breathe).await;
         }
     }
 }
 
+/// Reads a file from end to end, so the system has it at hand: going through all of it takes a
+/// disk many times longer in the database's order than in the file's, and Insights is held for it.
+/// (Only for speed: what can't be read is read by the step itself.)
+fn read_through(path: &Path) {
+    if let Ok(mut file) = std::fs::File::open(path) {
+        let mut reader = std::io::BufReader::with_capacity(1 << 20, &mut file);
+        let _ = std::io::copy(&mut reader, &mut std::io::sink());
+    }
+}
+
 /// Whether the file is to be rebuilt once for its slimmed bodies: they're all slimmed, it's big
-/// enough, and it hasn't been rebuilt since (`SLIM_REBUILT`).
+/// enough, and it hasn't been rebuilt since (`SLIM_REBUILT`), nor cut short every time.
 fn slim_rebuild(db: &Connection, pages: &Pages, floor: i64) -> Result<bool> {
     Ok(pages.bytes() >= floor
         && get(db, SLIMMED)?.is_some_and(|walked| walked.is_null())
-        && get(db, SLIM_REBUILT)?.is_none())
+        && get(db, SLIM_REBUILT)?.is_none()
+        && tries(db, SLIM_REBUILD_TRIES)? < MOST_TRIES)
+}
+
+fn tries(db: &Connection, counter: &str) -> Result<i64> {
+    Ok(get(db, counter)?.and_then(|n| n.as_i64()).unwrap_or(0))
 }
 
 /// Where SQLite writes a rebuild's temporary copy.

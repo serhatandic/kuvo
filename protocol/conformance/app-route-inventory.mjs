@@ -42,7 +42,7 @@ function rustFiles(folder) {
   return fs.readdirSync(path.join(root, folder), { withFileTypes: true }).flatMap(entry => {
     if (["bin", "stand_in", "stand_in.rs", "tests"].includes(entry.name)) return [];
     const file = `${folder}/${entry.name}`;
-    return entry.isDirectory() ? rustFiles(file) : entry.name.endsWith(".rs") ? [file] : [];
+    return entry.isDirectory() ? rustFiles(file) : entry.name.endsWith(".rs") && !entry.name.endsWith("_tests.rs") ? [file] : [];
   });
 }
 

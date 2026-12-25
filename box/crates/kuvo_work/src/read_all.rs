@@ -83,7 +83,7 @@ pub fn register(
                 let seen = tokio::task::spawn_blocking(move || {
                     let mut complete = true;
                     for bot in selected_bots {
-                        if let Err(error) = bots.note_seen(&bot.id, clicked) {
+                        if let Err(error) = bots.note_seen(&bot.id, clicked, crate::bots::seen::Look::Still) {
                             eprintln!("Could not mark bot {} seen: {error}", bot.id);
                             complete = false;
                         }
