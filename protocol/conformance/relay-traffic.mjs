@@ -3,6 +3,7 @@
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { until, write } from "./adapter.mjs";
+import { saveItems } from "./queue-store.mjs";
 import { setTimeout as delay } from "node:timers/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -26,7 +27,7 @@ try {
     const box = await computer(name);
     const setup = seedPeerSetup(box.home, relay.url, i + 1, 3);
     addresses[i] = Buffer.from([setup.main, setup.member, setup.spare][i].address, "base64url");
-    if (!i) setup.save("run/work-queue/queues/usr_you.json", { formatVersion: 1, owner: "usr_you", items });
+    if (!i) saveItems(path.join(box.home, "run/work-queue"), "usr_you", items);
     for (let n = 0; n < 60; n++) {
       box.agents.seed("ses_" + name + n, { title: "Review release changes for project " + n, directory: box.home });
     }

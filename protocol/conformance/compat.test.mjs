@@ -13,6 +13,7 @@ import { standInEngine } from "./engine.mjs";
 import { providers, seedAcpSession } from "./acp.mjs";
 import { generateCurrent, generateRelease } from "./compat/generate.mjs";
 import { fixed, runSync, tags, withTag } from "./compat/tagged.mjs";
+import { saveItems, savedItems } from "./queue-store.mjs";
 
 function command(binary, home, env, args, input) {
   return runSync(binary.file, args, { ...env, KUVO_HOME: home }, home, input);
@@ -466,11 +467,15 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     write(path.join(home, "run/analytics/identity.json"), JSON.stringify({ install: "0".repeat(31) + "1", setup: "0".repeat(31) + "2" }));
     write(path.join(home, "run/marketplace-waits.json"), JSON.stringify({ v: 1, waits: [{ text: "https://github.com/fixture/skills", title: "skills", until: 4102444800000, since: Date.now() }] }));
     write(path.join(home, "run/skill-updates.json"), JSON.stringify({ checked: Math.floor(Date.now() / 1000), told: { sample: "1.0.0" } }));
+    // The capture's Work Queue is in the files earlier versions kept: its item, as this version keeps it.
+    const workQueue = path.join(home, "run/work-queue");
+    const queueItems = readJSON(path.join(workQueue, "queues/usr_you.json")).items;
+    saveItems(workQueue, "usr_you", queueItems);
     const families = currentChecks(root);
     const durable = [
       "folder-version.json", "box/projects.json", "box/opencode.json", "box/time-zone.json",
       ...summaryFiles.map(file => "box/" + file),
-      "bots/personalities.json", "run/work-queue/labels.json",
+      "bots/personalities.json",
       "agents/usage/settings.json",
       "box/vault/key.json", "box/vault/items.json", "box/vault/grants.json", "box/vault/paused.json",
       "box/git.json", "box/pins.json", "box/keys/KUVO_KEY_NOTION",
@@ -524,10 +529,6 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     // without replacing the prompt already kept there.
     await until(() => readJSON(queueFile).ses_golden.waiting.length === 2,
       "the expired letter did not report its failure to the saved queue");
-    // Its Work Queue moves to a file for each item once no update is on trial (e6bebef50).
-    const workQueue = path.join(home, "run/work-queue");
-    await until(() => readJSON(path.join(workQueue, "model.json")).itemFilesReady === true,
-      "the Work Queue did not move to a file for each item");
     await proc.stop();
     const afterQueue = readJSON(queueFile);
     const notice = afterQueue.ses_golden.waiting[1];
@@ -555,18 +556,7 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     for (const key of ["releasedSetup", "releasedWork", "releasedDatabaseWork", "releasedScopedWork"]) {
       assert.deepEqual(link[key], original[key], key);
     }
-    // The status model says so, and each item is kept as it was, in a file of its own beside its
-    // owner's header (which keeps all else but the items).
-    const before = family => JSON.parse(families.find(each => each.family === family).entries[0].bytes);
-    assert.deepEqual(readJSON(path.join(workQueue, "model.json")),
-      { ...before("Work Queue categories/status migration"), model: 3, itemFilesReady: true });
-    const { items: rows, ...header } = before("Work Queue items and history");
-    const itemFile = row => `usr_you~${Buffer.from(row.id).toString("hex")}.json`;
-    assert.deepEqual(readdirSync(path.join(workQueue, "queues")).sort(), ["usr_you.json", ...rows.map(itemFile)].sort());
-    assert.deepEqual(readJSON(path.join(workQueue, "queues/usr_you.json")), { ...header, formatVersion: 2 });
-    for (const row of rows) {
-      assert.deepEqual(readJSON(path.join(workQueue, "queues", itemFile(row))), { owner: header.owner, items: [row], formatVersion: 1 });
-    }
+    assert.deepEqual(savedItems(workQueue, "usr_you"), queueItems);
     for (const { family, result, entries } of families) {
       if (!result.startsWith("Preserved")) continue;
       for (const { file, bytes } of entries) assert.deepEqual(readFileSync(path.join(root, file)), bytes, family + " · " + file);

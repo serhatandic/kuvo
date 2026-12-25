@@ -177,17 +177,16 @@ impl Writer {
         let writer = self.clone();
         tokio::task::spawn_blocking(move || {
             let _guard = _guard;
-            let now = kuvo_store::now_ms();
-            let (all, compaction) = writer.changes(now)?;
+            let (all, compaction) = writer.changes()?;
             let item = all.iter().find(|item| item.id == target.id);
             let deletion = if item.is_none() {
-                writer.fence(Fence::Deleted, &target.id)?
+                writer.store.fence(Fence::Deleted, &target.id).map_err(storage_refusal)?
             } else {
                 None
             };
             let target = fence_target(&target, deletion.as_ref());
             if !writer.owns_editor(&target, &id.here, item.map(Arc::as_ref)) {
-                compaction.finish(&writer, now)?;
+                compaction.finish(&writer)?;
                 return Ok(Reply {
                     status: 409,
                     value: json!({"message":"This computer could not confirm the current record."}),
@@ -198,7 +197,7 @@ impl Writer {
                 let history = writer.revisions.observe_item(&mut row, &item.id, None);
                 row["offlineEdits"] = json!(history);
                 if row.as_object() != Some(&item.saved) {
-                    writer.save_edit_row(&item.owner, &item.id, row, now)?;
+                    writer.save_row(&item.owner, row)?;
                 }
                 history.view()
             } else {
@@ -207,21 +206,11 @@ impl Writer {
                     .absent(&target.id, deletion.is_some())
                     .view()
             };
-            compaction.finish(&writer, now)?;
+            compaction.finish(&writer)?;
             Ok(Reply { status: 200, value })
         })
         .await
         .map_err(internal)?
-    }
-
-    fn save_edit_row(&self, owner: &str, id: &str, row: Value, now: i64) -> Result<(), Refusal> {
-        let mut document = self.read_owner(owner, now)?;
-        if let Some(item) = document.items.find_mut(|item| item["id"] == id) {
-            *item = row;
-        } else {
-            document.items.push(row);
-        }
-        document.save(&self.store).map_err(storage_refusal)
     }
 
     async fn submit_edit(
@@ -340,7 +329,7 @@ impl Writer {
     }
 }
 
-fn fence_target(target: &Target, deletion: Option<&Fields>) -> Target {
+fn fence_target(target: &Target, deletion: Option<&Value>) -> Target {
     let mut target = target.clone();
     if let Some(queue) = deletion
         .and_then(|record| record.get("queue"))

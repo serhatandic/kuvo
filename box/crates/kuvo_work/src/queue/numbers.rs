@@ -9,14 +9,10 @@ pub(super) use claims::{Grant, contains, runs};
 use super::store::{self, Error, Store};
 use kuvo_peers::setup_lists::Reader;
 use kuvo_setup::{QueueNumberLease, QueueSetup, SetupHandle};
-use kuvo_store::{
-    files,
-    format::{Fields, ObjectFormat},
-};
+use kuvo_store::{format::Fields, work_queue::state};
 use serde_json::{Value, json};
-use std::{io, path::PathBuf, time::Duration};
+use std::{io, sync::Arc};
 
-const LEDGER: ObjectFormat = ObjectFormat::additive("Work Queue number ledger");
 const MAX: u64 = 999_999;
 const BLOCK: u64 = 50;
 const LOW: u64 = 15;
@@ -24,20 +20,18 @@ const MOST_RANGES: usize = 400;
 
 #[derive(Clone)]
 pub(super) struct Numbers {
-    file: PathBuf,
+    store: Store,
+    /// A change of the ledger can wait for the setup to answer.
+    turn: Arc<tokio::sync::Mutex<()>>,
     setup: SetupHandle,
     peers: Reader,
-}
-
-pub(super) fn check(store: &Store) -> Result<(), Error> {
-    LEDGER.read(&store.root.join("numbers.json"))?;
-    Ok(())
 }
 
 impl Numbers {
     pub fn new(store: &Store, setup: SetupHandle, peers: Reader) -> Self {
         Self {
-            file: store.root.join("numbers.json"),
+            store: store.clone(),
+            turn: Default::default(),
             setup,
             peers,
         }
@@ -81,14 +75,7 @@ impl Numbers {
         };
         // A quiet main has no number request to answer. In particular, don't ask
         // setup for a new reservation simply because the exchange task woke up.
-        let file = self.file.clone();
-        let asking = tokio::task::spawn_blocking(move || {
-            LEDGER
-                .read(&file)
-                .map(|row| row.is_some_and(|row| row.fields.get("asking").is_some_and(valid_ask)))
-        })
-        .await
-        .map_err(io::Error::other)??;
+        let asking = self.ledger(|ledger| ledger.get("asking").is_some_and(valid_ask)).await?;
         if !asking {
             return Ok(None);
         }
@@ -108,21 +95,17 @@ impl Numbers {
         .await
     }
 
+    async fn ledger<T: Send + 'static>(&self, read: impl FnOnce(&Fields) -> T + Send + 'static) -> Result<T, Error> {
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || Ok(read(&store.fields(state::NUMBERS)?))).await.map_err(io::Error::other)?
+    }
+
     async fn change<T: Send + 'static>(
         &self,
         local_max: u64,
         change: impl FnOnce(&mut Ledger, Scope) -> io::Result<T> + Send + 'static,
     ) -> Result<T, Error> {
-        let lock = self.file.with_file_name(".numbers.json.lock");
-        let guard =
-            tokio::task::spawn_blocking(move || kuvo_store::locks::LineLock::acquire(&lock, Duration::from_secs(3)).map_err(|error| {
-                if error.kind() == io::ErrorKind::WouldBlock {
-                    return io::Error::new(io::ErrorKind::WouldBlock, "Kuvo Code is updating its link. Try again in a moment.");
-                }
-                error
-            }))
-                .await
-                .map_err(io::Error::other)??;
+        let _turn = self.turn.lock().await;
         let setup = self.setup.queue_setup();
         let lease = if setup.as_ref().is_some_and(|setup| setup.main_here) {
             self.setup
@@ -138,23 +121,13 @@ impl Numbers {
             lease,
             independent,
         };
-        let file = self.file.clone();
+        let store = self.store.clone();
         tokio::task::spawn_blocking(move || {
-            let _guard = guard;
-            let stored = LEDGER.read(&file)?;
-            // COMPAT(2027-03-11): Adopt the unversioned number ledger. Goes when supported upgrades, restores and rollbacks no longer need the old records.
-            let legacy = stored.as_ref().is_some_and(|record| record.version == 0);
-            let fields = stored.map_or_else(Fields::new, |record| record.fields);
+            let fields = store.fields(state::NUMBERS)?;
             let mut ledger = Ledger::read(fields.clone(), local_max);
             let result = change(&mut ledger, scope)?;
-            if legacy || ledger.fields != fields {
-                let through = file
-                    .parent()
-                    .and_then(std::path::Path::parent)
-                    .ok_or_else(|| io::Error::other("Work Queue ledger has no run folder"))?;
-                let bytes =
-                    serde_json::to_vec(&LEDGER.encode(ledger.fields)).map_err(io::Error::other)?;
-                files::write_atomic_through(&file, &bytes, through)?;
+            if ledger.fields != fields {
+                store.put_state(state::NUMBERS, &ledger.fields)?;
             }
             Ok(result)
         })
