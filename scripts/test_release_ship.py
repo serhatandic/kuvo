@@ -150,13 +150,13 @@ exec "$TEST_SPARKLE/bin/sign_update" --ed-key-file - "$@" < "$HOME/keys/sparkle.
             script = repo/"scripts"/name
             shutil.copy(repo/"scripts/release-test/build.sh", script)
             script.chmod(0o700)
-        executable(repo/"scripts/desktop-pc/check-install.sh", 'test -s "$1/install.sh"')
+        executable(repo/"scripts/desktop-pc/check-install.sh", 'test -s "$1/install.sh" && test -s "$1/install.ps1"')
         with (repo/"scripts/build-desktop-app.sh").open("a") as app:
             for line in (ROOT/"scripts/build-desktop-app.sh").read_text().splitlines():
                 if line.startswith("REAL_"):
                     print(line, file=app)
         executable(repo/"scripts/heavy.sh", 'shift; exec "$@"')
-        for name in ["box/resources", "gpui/scripts/linux"]:
+        for name in ["box/resources", "gpui/scripts/linux", "gpui/scripts/windows"]:
             (repo/name).parent.mkdir(parents=True, exist_ok=True)
             (repo/name).symlink_to(ROOT/name)
         (repo/"mac/helper").mkdir(parents=True)

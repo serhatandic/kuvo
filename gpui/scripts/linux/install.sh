@@ -1,12 +1,14 @@
 #!/bin/sh
-# Installs Kuvo on Linux, for the person running it and without root:
+# Installs Kuvo on Linux or a Mac, for the person running it and without root:
 #
 #   curl -fsSL https://kuvo.run/install.sh | sh
-#       the app. Run again, it updates or repairs it.
+#       the app. Run again on Linux, it updates or repairs it. On a Mac, a Kuvo that's there is only
+#       opened: it updates itself.
 #   curl -fsSL https://kuvo.run/install.sh | sh -s -- --server
 #       a computer without a screen, added to your other ones with a setup code
 #   curl -fsSL https://kuvo.run/install.sh | sh -s -- --uninstall [--keep-data | --all-data]
 #       removes Kuvo from this computer
+#   (The last two are for Linux.)
 #
 # Each release publishes its own copy of this script, with its version and its files' SHA-256 written
 # in it (scripts/linux-installer.py), so a file that isn't the one published is never opened. What
@@ -48,11 +50,12 @@ kuvo_install() {
     [ -z "$older" ] || [ "$doing" = app ] || usage
 
     case "$(uname -s)" in
-        Linux) ;;
-        Darwin) stop 'This installs Kuvo on Linux. For a Mac, download it from https://kuvo.run/download.' ;;
-        *) stop 'This installs Kuvo on Linux. Kuvo for other systems is at https://kuvo.run/download.' ;;
+        Linux) system=linux ;;
+        Darwin) system=mac ;;
+        *) stop 'This installs Kuvo on Linux and the Mac. Kuvo for other systems is at https://kuvo.run/download.' ;;
     esac
-    case "$(uname -m)" in
+    [ "$system" = linux ] || kuvo_mac_fits
+    [ "$system" = mac ] || case "$(uname -m)" in
         x86_64 | amd64) processor=x86_64 sum='@SUM_X86_64@' bytes='@BYTES_X86_64@' unpacked='@UNPACKED_X86_64@' server='@SERVER_X86_64@' ;;
         aarch64 | arm64) processor=aarch64 sum='@SUM_AARCH64@' bytes='@BYTES_AARCH64@' unpacked='@UNPACKED_AARCH64@' server='@SERVER_AARCH64@' ;;
         *) stop "Kuvo doesn’t run on this processor ($(uname -m)). It needs a 64-bit Intel, AMD or ARM one." ;;
@@ -63,7 +66,7 @@ kuvo_install() {
         [ -z "${SUDO_USER:-}" ] || [ "$SUDO_USER" = root ] || stop "Kuvo is installed for one person. Run this as $SUDO_USER, without sudo."
         [ "$doing" != app ] || stop 'Kuvo’s app is installed for one person, not for root. Run this as yourself.'
     fi
-    if [ "$doing" = app ]; then
+    if [ "$system-$doing" = linux-app ]; then
         case "$(uname -r)" in
             *[Mm]icrosoft* | *WSL*)
                 [ -n "${KUVO_TEST_WSL_DESKTOP:-}" ] ||
@@ -80,7 +83,12 @@ kuvo_install() {
 
     work=$HOME/.kuvo-code-install
     # A process's number and when it started: a number alone may be another's by now.
-    when() { cut -d ' ' -f 22 "/proc/$1/stat" 2>/dev/null || :; }
+    when() {
+        case "$system" in
+            linux) cut -d ' ' -f 22 "/proc/$1/stat" 2>/dev/null || : ;;
+            mac) LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' _ || : ;;
+        esac
+    }
     # Whether the folder $1 is a running install's.
     owned() {
         owner='' started=''
@@ -147,7 +155,10 @@ kuvo_install() {
             '' | *[!0-9]*) ;;
             *) [ $((free / 1000 * 1024)) -ge $((needed / 1000)) ] || stop "Kuvo needs $(megabytes "$needed") MB free in your home folder, and there’s $((free * 1024 / 1000000)) MB. Free some up, then run this again. $nothing" ;;
         esac
-        file=Kuvo-linux-$processor.tar.gz
+        case "$system" in
+            linux) file=Kuvo-linux-$processor.tar.gz ;;
+            mac) file=app-$version-$processor-apple-darwin.zip ;;
+        esac
         say "Downloading Kuvo $version ($(megabytes "$bytes") MB)…"
         got=0
         if has curl; then
@@ -179,23 +190,79 @@ kuvo_install() {
             [ "$there" -gt "$bytes" ] || unreachable
         fi
         [ "$(sum_of "$work/$file")" = "$sum" ] || stop "The download isn’t the file Kuvo published, so it was thrown away. $nothing Run this again; if it happens again, please tell us: https://github.com/serhatandic/kuvo/issues"
-        if ! tar -xzof "$work/$file" -C "$work" "$@" </dev/null 2>"$work/said"; then
+        case "$system" in
+            linux) unpack() { tar -xzof "$work/$file" -C "$work" "$@"; } ;;
+            mac) unpack() { ditto -x -k "$work/$file" "$work"; } ;;
+        esac
+        if ! unpack "$@" </dev/null 2>"$work/said"; then
             case "$(free_here)" in [0-9] | [0-9][0-9] | [0-9][0-9][0-9] | [0-9][0-9][0-9][0-9]) no_space ;; esac
             stop "Kuvo’s download couldn’t be unpacked: $(tail -n 1 "$work/said"). $nothing"
         fi
         rm -f -- "$work/$file"
+        [ "$system" = linux ] || return 0
         program=$work/kuvo/box-release/kuvo-install-bin
         [ "$("$program" selftest </dev/null 2>/dev/null)" = ok ] || stop "Programs can’t be run from your home folder ($HOME) on this computer, and Kuvo needs that. $nothing"
     }
 
     case "$doing" in
         app)
+            [ "$system" = linux ] || { kuvo_mac; return; }
             download kuvo
             "$program" install-app "$work/kuvo" $older </dev/null || exit $?
             ;;
         server) kuvo_server ;;
         uninstall) kuvo_uninstall ;;
     esac
+}
+
+# Whether Kuvo runs on this Mac, and what's downloaded for it.
+kuvo_mac_fits() {
+    case "$doing" in
+        server) stop 'Adding a server with this is for Linux. On a Mac, install the app: run this without --server.' ;;
+        uninstall) stop 'To remove Kuvo from this Mac, open Settings in Kuvo and pick this Mac. “Remove Kuvo from this Mac” is at the foot of its page.' ;;
+    esac
+    # (Asked of the Mac itself: a terminal that runs as an Intel one is told x86_64.)
+    [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] || stop 'Kuvo’s app needs a Mac with Apple silicon. An Intel Mac can join your other computers: in Kuvo on one of them, choose Add a Computer.'
+    processor=aarch64 sum='@SUM_MAC@' bytes='@BYTES_MAC@' unpacked='@UNPACKED_MAC@' needs='@NEEDS_MAC@' team='@TEAM_MAC@'
+    here=$(sw_vers -productVersion)
+    [ "${here%%.*}" -ge "${needs%%.*}" ] || stop "Kuvo needs macOS ${needs%.0} or later, and this Mac has $here. Update macOS, then run this again."
+}
+
+# The app on a Mac: downloaded, checked with Apple's own tools, and put in Applications. A Kuvo that's
+# there is never touched, whatever its version: it updates itself, and may be at work.
+kuvo_mac() {
+    apps=/Applications
+    noted=''
+    [ ! -f "$HOME/.kuvo-code/app/where" ] || read -r noted <"$HOME/.kuvo-code/app/where" || :
+    for there in "$noted" "$apps/Kuvo.app" "$HOME/Applications/Kuvo.app" "$apps/Kuvo Code.app" "$HOME/Applications/Kuvo Code.app"; do
+        [ -n "$there" ] && [ -e "$there" ] || continue
+        [ "$(plutil -extract CFBundleIdentifier raw -o - "$there/Contents/Info.plist" 2>/dev/null)" = run.kuvo.code ] ||
+            stop "There’s something else at $there, so nothing was installed. Move it or rename it, then run this again."
+        say "Kuvo $(plutil -extract CFBundleShortVersionString raw -o - "$there/Contents/Info.plist") is on this Mac already, in ${there%/*}. It updates itself, so nothing was changed. Opening it…"
+        open "$there" || stop "It couldn’t be opened. Move it to the Trash, then run this again: your sessions and settings stay."
+        return
+    done
+    if [ ! -w "$apps" ]; then
+        # (An account that isn't an administrator's has an Applications folder of its own.)
+        apps=$HOME/Applications
+        mkdir -p "$apps" && [ -w "$apps" ] || stop "Kuvo couldn’t be put in $apps, as this account can’t write there. $nothing"
+    fi
+    download
+    app=$work/Kuvo.app
+    refused="macOS doesn’t confirm that the download is Kuvo’s app, so it was thrown away. $nothing Run this again; if it happens again, please tell us: https://github.com/serhatandic/kuvo/issues"
+    codesign --verify --deep --strict "$app" 2>/dev/null || stop "$refused"
+    # (Kuvo's own Developer ID, and Apple's word that it checked the app. A test's app has neither.)
+    if [ -n "$team" ]; then
+        codesign --verify -R="anchor apple generic and certificate leaf[subject.OU] = \"$team\" and identifier \"run.kuvo.code\"" "$app" 2>/dev/null || stop "$refused"
+        spctl --assess --type execute "$app" 2>/dev/null || stop "$refused"
+    fi
+    [ ! -e "$apps/Kuvo.app" ] || stop "Kuvo was put in $apps meanwhile, so this left it as it is."
+    if ! mv "$app" "$apps/Kuvo.app"; then
+        rm -rf -- "$apps/Kuvo.app"
+        stop "Kuvo couldn’t be put in $apps. $nothing"
+    fi
+    say "Kuvo $version is installed in $apps. Opening it…"
+    open "$apps/Kuvo.app" || stop "It couldn’t be opened by itself. Open Kuvo from $apps."
 }
 
 # What the box's installer answered for $1, in its last line's JSON.

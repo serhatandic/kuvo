@@ -49,6 +49,19 @@ Every change is noted before it's made, and undone in reverse if a later one fai
 
 It never goes back to an older version unasked: its window says so and offers it.
 
+### From a terminal
+
+```powershell
+irm https://kuvo.run/install.ps1 | iex
+```
+
+`install.ps1` downloads the setup and opens it; everything else is the setup's. Each release publishes its own: `scripts/windows-installer.py` writes the version, the setups' address on the release's own tag, and their SHA-256 and sizes into `gpui/scripts/windows/install.ps1`. It goes on the version's tag and, just before `install.sh`, on the channel's (`beta`), where the website's address leads, as [on Linux](linux-app.md#from-a-release-to-the-command).
+
+- It picks x64 or ARM64 by the PC's own processor, from the registry: an x64 PowerShell on an ARM64 PC is told it's on x64.
+- The download gets an `.exe` name only once its SHA-256 is right. Its folder in the account's temporary folder goes when the setup ends.
+- It changes no security setting or execution policy, takes no mark off a file and never asks for an administrator. Where Windows won't open the setup (Smart App Control may refuse an unsigned one), it says what Windows said.
+- All of it is one block, so a script that's cut short runs nothing, and nothing of it stays in the window. It never calls `exit`, which would close that window: `$LASTEXITCODE` is 0 or 1.
+
 | Option | |
 | --- | --- |
 | `--quiet` | No window. Kuvo isn't opened, unless it was open. It says what happened in the terminal, or where its output is sent, and ends with 0 (installed), 1 (not), 2 (asked wrongly), 3 (a newer Kuvo is installed) or 4 (not Windows 11) |
