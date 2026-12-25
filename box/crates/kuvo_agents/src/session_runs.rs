@@ -3455,6 +3455,8 @@ impl Service {
         .await?
         .with_limits(self.limits.clone())
         .telling(self.tell(session));
+        #[cfg(debug_assertions)]
+        kuvo_store::test_stop::at("start-shown");
         // The user row now durably confirms the handoff. Until that write,
         // the selected input remains in the saved line. The agent hasn't
         // received the prompt, so the repository capture is still before it.
@@ -3473,12 +3475,18 @@ impl Service {
         };
         let immediate_start = !retry && pending_start.is_some() && matches!(input.kind, TurnKind::Prompt(_));
         match input.kind {
-            TurnKind::Prompt(_) | TurnKind::Compact { .. } if !immediate_start && !retry => {
+            TurnKind::Prompt(_) if !immediate_start && !retry => {
+                let starts = crate::inbox::Left::Starts(input.model.provider.clone());
+                self.leave_line(session, &input.id, row.clone(), starts).await?;
+            }
+            TurnKind::Compact { .. } => {
                 self.leave_line(session, &input.id, row.clone(), crate::inbox::Left::Began).await?;
             }
             TurnKind::AgentStarted => self.delivered(session, &input.id, row.clone()).await,
             _ => {}
         }
+        #[cfg(debug_assertions)]
+        kuvo_store::test_stop::at("start-left");
         let mut writer = writer.with_snapshots(snapshots);
         let id = input.id.clone();
         let compacting = matches!(input.kind, TurnKind::Compact { .. });

@@ -1963,6 +1963,15 @@ impl Service {
             })))
     }
 
+    /// What the agent itself says of a message that was going to it as Kuvo ended.
+    async fn agent_has(&self, session: &str, agent: &str, id: &str) -> Option<bool> {
+        let asked = async { self.thread(session, agent).await?.has_message(id).await };
+        asked.await.unwrap_or_else(|error| {
+            eprintln!("Kuvo could not ask whether the message reached its agent in {session}: {error}");
+            None
+        })
+    }
+
     /// Whether `session` is a subagent whose own turn may yet be taken up, with that of the
     /// conversation that started it.
     async fn started_by_one_starting(&self, state: &State, session: &str) -> bool {
@@ -2027,7 +2036,30 @@ impl Service {
             .filter(|input| input.steer_receipt.is_some() || input.start_state == Some(StartState::Handing))
         {
             if input.start_state == Some(StartState::Handing) {
-                if matches!(self.start_seen(session, &input.id).await, Ok(true)) {
+                let mut began = matches!(self.start_seen(session, &input.id).await, Ok(true));
+                // (Its start was cut short by a restart, and no turn of it goes on here.)
+                if !began && let (Some(agent), Under::None) = (&input.starts, turn) {
+                    match self.agent_has(session, agent, &input.id).await {
+                        Some(true) => began = true,
+                        Some(false) => {
+                            let id = input.id.clone();
+                            let changed = self.store.edit_line(session, move |line| {
+                                let Some(waiting) = line.find_mut(&id).filter(|waiting| waiting.starts.is_some()) else {
+                                    return (false, false);
+                                };
+                                waiting.start_state = None;
+                                waiting.keep_for_next();
+                                (true, true)
+                            }).await;
+                            match changed {
+                                Ok(again) => retry |= again == Some(true),
+                                Err(error) => eprintln!("Kuvo could not keep the message's retry in {session}: {error}"),
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                if began {
                     let _ = self.leave_line(session, &input.id, input.row(), Left::Began).await;
                 }
                 continue;
@@ -2183,6 +2215,12 @@ impl Service {
                 .await;
             return;
         }
+        // (One whose start was cut short goes on, however the turn before it ended.)
+        if retry && let Ok(Some(line)) = self.store.line(session).await
+            && line.iter().any(|input| input.starts.is_some() && input.held && input.start_state.is_none())
+        {
+            return self.wake(state, session).await;
+        }
         self.arm_idle(state, session);
         let succeeded = self.last_succeeded(session).await;
         let conversation = state.conversation(session);
@@ -2249,6 +2287,8 @@ impl Service {
             let recorded = retry && match input.as_ref().and_then(|input| input.start_state) {
                 Some(StartState::Handing) => self.start_seen(session, id).await?,
                 Some(StartState::Preparing) => false,
+                // (Its row can be from a start that a restart cut short: `advance` settles it.)
+                None if input.as_ref().is_some_and(|input| input.starts.is_some()) => false,
                 None => self.store.has_message(session, id).await?,
             };
             if recorded
@@ -2333,7 +2373,7 @@ impl Service {
             return Ok(());
         }
         let conversation = state.conversation(session);
-        if input.start_state.is_some() && !matches!(conversation.doing, Doing::Idle) {
+        if (input.start_state.is_some() || input.starts.is_some()) && !matches!(conversation.doing, Doing::Idle) {
             // A staged user row belongs to its own turn; never steer it into another
             // live turn, whose transcript could then mistake the staging for acceptance.
             conversation.go = true;
@@ -3017,7 +3057,7 @@ impl Service {
         let id = input.id.clone();
         let Ok(sent) = self.store.has_message(session, &id).await else { return };
         if sent {
-            let staged = input.start_state == Some(StartState::Preparing);
+            let staged = input.start_state == Some(StartState::Preparing) || input.starts.is_some();
             let recorded = if staged {
                 match self.start_seen(session, &id).await {
                     Ok(seen) => seen,
@@ -3153,7 +3193,10 @@ impl Service {
         if prepare {
             input.start_state = Some(StartState::Preparing);
         }
-        if keep || prepare {
+        let starts = (!input.is_compaction() && input.start_state.is_none()).then(String::new);
+        let marks = input.starts != starts;
+        input.starts.clone_from(&starts);
+        if keep || prepare || marks {
             let id = input.id.clone();
             match self
                 .store
@@ -3165,7 +3208,8 @@ impl Service {
                     if prepare {
                         selected.start_state = Some(StartState::Preparing);
                     }
-                    (true, changed || prepare)
+                    selected.starts = starts;
+                    (true, changed || prepare || marks)
                 })
                 .await
             {
@@ -3355,6 +3399,13 @@ impl Service {
         going_on.extend(retried.iter().cloned());
         for header in headers {
             let session = header.id().to_owned();
+            // (Before its unfinished turn is closed, which says that the message's start was cut
+            // short. A turn that goes on here settles its own.)
+            let line = if going_on.contains(&session) {
+                self.store.line(&session).await
+            } else {
+                self.store.line_after_restart(&session).await
+            };
             // (Closed, and a title an older bridge kept with Codex's directives as words read, as
             // its messages are first needed: one nobody opens stays as it was. One whose turn goes
             // on here has it read now. Its replies are read so a page at a time, as they're read.)
@@ -3363,7 +3414,7 @@ impl Service {
             } else if let Err(error) = crate::codex::read_kept_title(&self.store, &session).await {
                 eprintln!("Kuvo could not read Codex's citations in {session}: {error}");
             }
-            let line = match self.store.line(&session).await {
+            let line = match line {
                 Ok(Some(line)) => line,
                 Ok(None) => continue,
                 Err(error) => {

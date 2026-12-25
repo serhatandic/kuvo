@@ -185,6 +185,9 @@ impl TurnSink for ResidentSink {
                 self.roster.as_deref(),
             ).await?;
             handover.process_recovery = anchor.is_some();
+            self.store.start_handing(&self.session, prompt).await?;
+            #[cfg(debug_assertions)]
+            kuvo_store::test_stop::at("start-handing");
             Ok(handover)
         })
     }

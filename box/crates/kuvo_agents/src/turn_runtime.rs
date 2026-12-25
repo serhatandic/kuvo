@@ -569,6 +569,9 @@ async fn run<F, Fut>(
         let _ = retirement.end().await;
         break completion;
     };
+    if completion.is_ok() {
+        writer.started().await;
+    }
     retries.send_modify(|gate| gate.retry = Retry::No);
     if let Some(facts) = moments.facts.take() {
         let outcome = completion.as_ref().ok().and_then(Option::as_ref);

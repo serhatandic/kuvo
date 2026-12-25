@@ -107,6 +107,7 @@ enum Command {
     ResumeRoutine(String, Prompt, Reply<Steer>),
     Interrupt(String, Reply<()>),
     Resolve(SteerReceipt, Reply<Option<bool>>),
+    Has(String, Reply<Option<bool>>),
     ChildRoute(String, Option<CardAnswer>, Reply<Option<String>>),
     ChildStop(String, Reply<bool>),
     ChildPrompt(
@@ -304,6 +305,10 @@ impl Thread for Conversation {
     /// Codex keeps a steered message's client ID in its thread once it takes it.
     fn resolve_steer(&self, receipt: SteerReceipt) -> AdapterCall<'_, Option<bool>> {
         Box::pin(self.send(|reply| Command::Resolve(receipt, reply)))
+    }
+
+    fn has_message<'a>(&'a self, id: &'a str) -> AdapterCall<'a, Option<bool>> {
+        Box::pin(self.send(|reply| Command::Has(id.to_owned(), reply)))
     }
 }
 
@@ -731,6 +736,9 @@ impl Actor {
             }
             Command::Resolve(receipt, reply) => {
                 let _ = reply.send(self.resolve(receipt).await);
+            }
+            Command::Has(message, reply) => {
+                let _ = reply.send(self.has(&message).await);
             }
             Command::ChildStop(child, reply) => {
                 let stop = if let Some((native, lane)) = self
@@ -3205,8 +3213,8 @@ impl Actor {
         }
     }
 
-    /// Whether Codex took a steered message: its thread keeps the message's client ID.
-    async fn resolve(&mut self, receipt: SteerReceipt) -> io::Result<Option<bool>> {
+    /// Its thread as Codex keeps it, with every turn.
+    async fn read_thread(&mut self, native: &str) -> io::Result<(Arc<Server>, Value)> {
         let _used = self.shared.using();
         let server = match self.server.clone().filter(|server| !server.closed()) {
             Some(server) => server,
@@ -3216,10 +3224,39 @@ impl Actor {
             .rpc
             .request(
                 "thread/read",
-                Some(json!({ "threadId": receipt.thread, "includeTurns": true })),
+                Some(json!({ "threadId": native, "includeTurns": true })),
                 Some(STOP),
             )
             .await?;
+        Ok((server, answer))
+    }
+
+    /// Whether the thread has the message with this client ID. One it doesn't have was never sent
+    /// only where Codex says it keeps those IDs, and nothing runs in the thread.
+    async fn has(&mut self, message: &str) -> io::Result<Option<bool>> {
+        let Some(native) = self.native.clone() else {
+            return Ok(Some(false));
+        };
+        let (_, answer) = self.read_thread(&native).await?;
+        let thread = &answer["thread"];
+        if thread["id"].as_str() != Some(&native) {
+            return Ok(None);
+        }
+        if answer_turn(thread, message).is_some() {
+            return Ok(Some(true));
+        }
+        let turns = thread["turns"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let keeps_ids = turns.iter().flat_map(|turn| turn["items"].as_array().into_iter().flatten())
+            .any(|item| item["type"] == "userMessage" && item["clientId"].is_string());
+        // (An older Codex, without those IDs, would have a turn there.)
+        let whole = turns.iter().all(|turn| (turn["itemsView"].is_null() || turn["itemsView"] == "full")
+            && matches!(turn["status"].as_str(), Some("completed" | "interrupted" | "failed")));
+        Ok((turns.is_empty() || keeps_ids && whole).then_some(false))
+    }
+
+    /// Whether Codex took a steered message: its thread keeps the message's client ID.
+    async fn resolve(&mut self, receipt: SteerReceipt) -> io::Result<Option<bool>> {
+        let (server, answer) = self.read_thread(&receipt.thread).await?;
         let thread = &answer["thread"];
         if thread["id"].as_str() != Some(&receipt.thread) {
             return Ok(None);

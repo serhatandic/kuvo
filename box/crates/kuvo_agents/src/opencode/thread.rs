@@ -215,6 +215,17 @@ impl Thread for Conversation {
         true
     }
 
+    fn has_message<'a>(&'a self, id: &'a str) -> AdapterCall<'a, Option<bool>> {
+        Box::pin(async move {
+            let Some(native) = self.0.kept().await else {
+                return Ok(Some(false));
+            };
+            let used = self.0.server.use_it().await?;
+            // (One it doesn't have can go again: OpenCode takes one ID once.)
+            has(&used.caller(), &self.0.directory, &native, id).await.map(Some)
+        })
+    }
+
     fn resolve_steer(&self, receipt: SteerReceipt) -> AdapterCall<'_, Option<bool>> {
         Box::pin(async move {
             if receipt.thread.is_empty() {
@@ -969,27 +980,39 @@ impl Live {
 /// OpenCode 2.2.6's exact native input receipt (durable inbox and projected message).
 /// Absence is never proof the POST did not arrive: return only positive evidence.
 async fn confirmed(caller: &server::Caller, directory: &Path, receipt: &SteerReceipt) -> bool {
-    let at = format!("api/session/{}", server::encode(&receipt.thread));
-    let matches = |row: &Value| row["id"] == receipt.message && row["type"] == "user";
-    if let Ok(inbox) = caller
+    has(caller, directory, &receipt.thread, &receipt.message).await.unwrap_or(false)
+}
+
+/// Whether OpenCode's session `native` has the message, in its inbox or its transcript: its answer
+/// to both, or why there's none.
+async fn has(caller: &server::Caller, directory: &Path, native: &str, message: &str) -> io::Result<bool> {
+    let at = format!("api/session/{}", server::encode(native));
+    let matches = |row: &Value| row["id"] == message && row["type"] == "user";
+    let inbox = caller
         .call(Method::GET, &format!("{at}/inbox"), None, Some(directory))
-        .await
+        .await;
+    if let Ok(inbox) = &inbox
         && inbox["data"].as_array().is_some_and(|rows| {
             rows.iter()
-                .any(|row| matches(row) && row["sessionID"] == receipt.thread)
+                .any(|row| matches(row) && row["sessionID"] == native)
         })
     {
-        return true;
+        return Ok(true);
     }
-    caller
+    let kept = caller
         .call(
             Method::GET,
-            &format!("{at}/message/{}", server::encode(&receipt.message)),
+            &format!("{at}/message/{}", server::encode(message)),
             None,
             Some(directory),
         )
-        .await
-        .is_ok_and(|row| matches(&row["data"]))
+        .await;
+    match kept {
+        Ok(row) if matches(&row["data"]) => Ok(true),
+        Ok(_) => inbox.map(|_| false).map_err(io::Error::from),
+        Err(failure) if failure.status == Some(404) => inbox.map(|_| false).map_err(io::Error::from),
+        Err(failure) => Err(failure.into()),
+    }
 }
 
 /// A file as its prompt takes it: a picture inline, another by its path.

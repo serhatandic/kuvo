@@ -92,6 +92,8 @@ pub(crate) struct Projection {
     /// then (and for a turn that never runs) each save is tried once.
     waits: Option<Waits>,
     accepted_start: Option<AcceptedStart>,
+    /// Its agent showed that it has the message the turn starts with (`Line::starting`).
+    started: bool,
     /// What its agent took and won't say when it reads, in the order it took it.
     unread: Vec<Unread>,
     /// What its agent said it read.
@@ -180,6 +182,17 @@ impl Projection {
 
     pub(crate) fn awaiting_start(&self) -> bool {
         self.accepted_start.is_some()
+    }
+
+    /// The agent has the message the turn starts with, or the turn ended: no restart sends it again.
+    pub(crate) async fn started(&mut self) {
+        if self.started {
+            return;
+        }
+        match self.store.start_settled(&self.session, &self.turn).await {
+            Ok(()) => self.started = true,
+            Err(error) => eprintln!("Kuvo could not settle the start in {}: {error}", self.session),
+        }
     }
 
     async fn settle_start(&mut self) {
@@ -304,6 +317,7 @@ impl Projection {
             held_since: None,
             waits: None,
             accepted_start: None,
+            started: false,
             unread: Vec::new(),
             read: BTreeSet::new(),
             kept: Vec::new(),
@@ -1290,6 +1304,12 @@ impl TurnWriter for Projection {
                 TurnEvent::Finished(result) => result.took_prompt,
                 _ => false,
             };
+            // (An agent's start going well only says that the message was written to it.)
+            if accepted && !self.started {
+                #[cfg(debug_assertions)]
+                kuvo_store::test_stop::at("start-heard");
+                self.started().await;
+            }
             let mut ended = None;
             if let TurnEvent::Finished(result) = &event.event {
                 self.drop_unreplayed().await?;
