@@ -2,7 +2,7 @@
 //! at a time, and for what asks about its last turn. The rows are a stand-in's, given as the box's
 //! store gives them, with the marks in the bot's own words; the engine is the real one.
 
-use std::sync::{Arc, Mutex};
+use std::{sync::{Arc, Mutex}, time::Duration};
 
 use serde_json::{Map, Value, json};
 
@@ -459,8 +459,14 @@ async fn a_search_finds_what_the_chat_shows_and_nothing_else() {
     let page = shown(&chat.whole().await).join("\n");
     let mut found = Vec::new();
     for word in "walrus heron badger egret otter weasel plover lynx ferret gannet ibis polecat cuckoo mink marten stoat sable build".split(' ') {
-        let search = chat.engine.search_conversations(word, 20).await.unwrap_or_else(|_| panic!("{word}"));
-        assert!(!search.incomplete);
+        // (One search reads for a second at most and says when that wasn't all: it's asked again
+        // until it was, as the app does. A busy computer takes longer.)
+        let search = tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let search = chat.engine.search_conversations(word, 20).await.unwrap_or_else(|_| panic!("{word}"));
+                if !search.incomplete { break search; }
+            }
+        }).await.unwrap_or_else(|_| panic!("the search for {word} never read the whole conversation"));
         assert_eq!(!search.results.is_empty(), page.contains(word), "{word} in\n{page}");
         found.extend(search.results.first().map(|_| word));
     }

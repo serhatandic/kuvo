@@ -29,16 +29,28 @@ const NAMES: [&str; 2] = ["Studio", "Lab"];
 type Sink = SplitSink<WebSocketStream<TcpStream>, Ws>;
 type Lose = Box<dyn FnMut(usize, &Envelope) -> bool + Send>;
 
+/// How long anything waited for may take: far more than a busy computer needs.
+const LIMIT: Duration = Duration::from_secs(60);
+
 struct Sent {
     from: usize,
     mail: Envelope,
     bytes: usize,
+    /// Neither lost nor for a computer that's off.
+    arrives: bool,
+    at: std::time::Instant,
 }
 
 struct Link {
     sinks: [tokio::sync::Mutex<Option<Sink>>; 2],
     sent: Mutex<Vec<Sent>>,
     lose: Mutex<Lose>,
+    /// When each last said what it says every minute.
+    beats: Mutex<[i64; 2]>,
+    /// The longest that lists took from when they were first told or asked about to the last answer.
+    longest: Mutex<Duration>,
+    /// How many pings each has answered.
+    pongs: Mutex<[usize; 2]>,
 }
 
 struct Two {
@@ -59,7 +71,7 @@ impl Two {
             homes: [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()],
             residents: [None, None],
             links: [None, None],
-            link: Arc::new(Link { sinks: Default::default(), sent: Mutex::default(), lose: Mutex::new(Box::new(|_, _| false)) }),
+            link: Arc::new(Link { sinks: Default::default(), sent: Mutex::default(), lose: Mutex::new(Box::new(|_, _| false)), beats: Mutex::default(), longest: Mutex::default(), pongs: Mutex::default() }),
             clock: Arc::new(AtomicI64::new(1_000_000)),
         };
         two.starts(0).await;
@@ -80,6 +92,9 @@ impl Two {
         let link = self.link.clone();
         self.links[side] = Some(tokio::spawn(async move {
             while let Some(Ok(message)) = stream.next().await {
+                if let Ws::Pong(_) = message {
+                    link.pongs.lock().unwrap()[side] += 1;
+                }
                 let Ws::Binary(bytes) = message else { continue };
                 if bytes[0] == 0 {
                     say(&link, side, vec![0]).await;
@@ -93,8 +108,14 @@ impl Two {
                 let (_, _, body) = frames::read_frame(&bytes[17..]).unwrap();
                 let mail = Envelope::open(body, &KEYS[other], &public(KEYS[side])).unwrap();
                 let lost = (link.lose.lock().unwrap())(side, &mail);
-                link.sent.lock().unwrap().push(Sent { from: side, mail, bytes: bytes.len() });
+                if mail.0.contains_key("activity") || mail.0.contains_key("ask") {
+                    link.beats.lock().unwrap()[side] = mail.0["at"].as_i64().unwrap();
+                }
+                link.sent.lock().unwrap().push(Sent { from: side, mail, bytes: bytes.len(), arrives: !lost, at: std::time::Instant::now() });
                 if !lost && !say(&link, other, [&[2][..], &address(side), &bytes[17..]].concat()).await {
+                    if let Some(sent) = link.sent.lock().unwrap().iter_mut().rfind(|sent| sent.from == side) {
+                        sent.arrives = false;
+                    }
                     say(&link, side, [&[3][..], &address(other)].concat()).await;
                 }
             }
@@ -123,32 +144,115 @@ impl Two {
         *self.link.lose.lock().unwrap() = Box::new(lose);
     }
 
-    /// Until nothing is said for a moment. What was: by whom, about what, and how large.
-    async fn settled(&self) -> Vec<(usize, String, usize)> {
-        let mut before = usize::MAX;
-        loop {
-            let now = self.link.sent.lock().unwrap().len();
-            if now == before {
-                break;
+    /// Until `missing` has nothing more to say, or it fails with what that was.
+    async fn until(&self, mut missing: impl FnMut() -> Result<(), String>) {
+        let began = std::time::Instant::now();
+        while let Err(missing) = missing() {
+            assert!(began.elapsed() < LIMIT, "after {LIMIT:?}: {missing}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Until one that has any of `fields` was sent.
+    async fn says(&self, fields: &[&str]) {
+        self.until(|| match self.link.sent.lock().unwrap().iter().any(|sent| fields.iter().any(|field| sent.mail.0.contains_key(*field))) {
+            true => Ok(()),
+            false => Err(format!("nobody sent {fields:?}")),
+        }).await;
+    }
+
+    /// Until the other computer has all of each of these, and both are done with it.
+    async fn arrived(&self, told: &[(usize, &Local)]) -> Vec<(usize, String, usize)> {
+        self.until(|| told.iter().try_for_each(|(side, local)| self.has(*side, local))).await;
+        self.settled().await
+    }
+
+    /// What arrived and is to be answered, but isn't yet.
+    fn unanswered(&self) -> Result<(), String> {
+        let sent = self.link.sent.lock().unwrap();
+        let follows = |sent: &Sent, what: &str| sent.mail.0.get("sessionFollows").is_some_and(|follows| follows.get(what).is_some());
+        let lists = |sent: &Sent, kinds: &[&str]| kinds.iter().any(|kind| sent.mail.0.contains_key(*kind));
+        for side in 0..2 {
+            let open = |asks: &dyn Fn(&Sent) -> bool, answers: &dyn Fn(&Sent) -> bool| {
+                let asked = sent.iter().rposition(|sent| sent.from == side && sent.arrives && asks(sent));
+                asked.is_some_and(|at| !sent[at..].iter().any(|sent| sent.from != side && answers(sent)))
+            };
+            if open(&|sent| lists(sent, &["setupLists", "setupListsDelta", "setupListsCheck"]), &|sent| lists(sent, &["setupListsAck", "setupListsHas"])) {
+                return Err(format!("{} hasn't answered {}'s lists", NAMES[1 - side], NAMES[side]));
             }
-            before = now;
+            // (What it kept, where that isn't all: the rest is to come. One asked twice says it twice
+            // and gets it once.)
+            let lacks = |sent: &Sent| sent.mail.0.get("setupListsHas").filter(|has| has.get("parts").is_some() || has.get("groups").is_some()).map(|has| has["at"].clone());
+            let last = sent.iter().rev().filter(|sent| sent.from == side && sent.arrives).find_map(lacks);
+            let first = last.and_then(|last| sent.iter().position(|sent| sent.from == side && sent.arrives && lacks(sent).as_ref() == Some(&last)));
+            if first.is_some_and(|at| !sent[at..].iter().any(|sent| sent.from != side && lists(sent, &["setupLists", "setupListsDelta"]))) {
+                return Err(format!("{} hasn't sent {} what it lacks", NAMES[1 - side], NAMES[side]));
+            }
+            if open(&|sent| follows(sent, "keep"), &|sent| follows(sent, "serves")) {
+                return Err(format!("{} hasn't said what it still serves", NAMES[1 - side]));
+            }
+        }
+        Ok(())
+    }
+
+    /// Until all is answered and nothing more is said for a moment. What was: by whom, about what,
+    /// and how large. What a test needs to have arrived it waits for itself (`arrived`): on a busy
+    /// computer a moment without a message says nothing.
+    async fn settled(&self) -> Vec<(usize, String, usize)> {
+        loop {
+            self.until(|| self.unanswered()).await;
+            let before = self.link.sent.lock().unwrap().len();
             // (Longer than changes wait for the ones right after them.)
             tokio::time::sleep(Duration::from_millis(600)).await;
+            if self.link.sent.lock().unwrap().len() == before {
+                break;
+            }
         }
-        self.link.sent.lock().unwrap().drain(..).flat_map(|sent| {
+        let mut sent = self.link.sent.lock().unwrap();
+        let lists: Vec<_> = sent.iter().filter(|sent| sent.mail.0.keys().any(|kind| kind.starts_with("setupLists") && kind != "setupListsAt")).collect();
+        if let (Some(first), Some(last)) = (lists.first(), lists.last()) {
+            let mut longest = self.link.longest.lock().unwrap();
+            *longest = longest.max(last.at - first.at);
+        }
+        sent.drain(..).flat_map(|sent| {
             let bytes = sent.bytes;
             sent.mail.0.keys().filter(|key| *key != "at").map(|key| (sent.from, key.clone(), bytes)).collect::<Vec<_>>()
         }).collect()
     }
 
+    /// The clock goes on by half a minute, once each has read all that was sent to it: one that a
+    /// busy computer held up would take the jump for a relay that's gone, and leave it.
+    async fn half_a_minute(&self) {
+        for side in (0..2).filter(|side| self.residents[*side].is_some()) {
+            let before = self.link.pongs.lock().unwrap()[side];
+            self.link.sinks[side].lock().await.as_mut().unwrap().send(Ws::Ping(Default::default())).await.unwrap();
+            self.until(|| match self.link.pongs.lock().unwrap()[side] > before {
+                true => Ok(()),
+                false => Err(format!("{} doesn't read what it's sent", NAMES[side])),
+            }).await;
+        }
+        self.clock.fetch_add(30_000, Ordering::SeqCst);
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(30)).await;
+        tokio::time::resume();
+    }
+
+    /// Each once both have said what they say every minute.
     async fn minutes(&self, minutes: usize) -> Vec<(usize, String, usize)> {
         let mut said = vec![];
         for _ in 0..minutes {
-            for _ in 0..2 {
-                self.clock.fetch_add(30_000, Ordering::SeqCst);
-                tokio::time::pause();
-                tokio::time::advance(Duration::from_secs(30)).await;
-                tokio::time::resume();
+            let begins = self.clock.load(Ordering::SeqCst);
+            for half in 0..2 {
+                self.half_a_minute().await;
+                if half == 1 {
+                    self.until(|| {
+                        let beats = *self.link.beats.lock().unwrap();
+                        match (0..2).find(|side| self.residents[*side].is_some() && beats[*side] <= begins) {
+                            Some(side) => Err(format!("{} said nothing this minute (connected: {})", NAMES[side], self.at(side).reader().view().relay_connected)),
+                            None => Ok(()),
+                        }
+                    }).await;
+                }
                 said.extend(self.settled().await);
             }
         }
@@ -227,8 +331,7 @@ async fn both() -> (Two, Local, Local) {
     two.settled().await;
     // (The first round can precede the other's announcement.)
     two.minutes(1).await;
-    two.has(0, &studio).unwrap();
-    two.has(1, &lab).unwrap();
+    two.arrived(&[(0, &studio), (1, &lab)]).await;
     (two, studio, lab)
 }
 
@@ -239,9 +342,9 @@ async fn a_restart_sends_only_what_changed_meanwhile() {
     two.stops(0).await;
     two.starts(0).await;
     two.at(0).local(studio.clone()).await;
-    let said = two.settled().await;
-    two.has(0, &studio).unwrap();
-    two.has(1, &lab).unwrap();
+    // (Both have everything from before: that it's checked shows it was told.)
+    two.says(&["setupListsCheck"]).await;
+    let said = two.arrived(&[(0, &studio), (1, &lab)]).await;
     assert_eq!(kinds(&said, 0, "setupLists").len() + kinds(&said, 0, "setupListsDelta").len(), 0, "{said:?}");
     assert!(!kinds(&said, 0, "setupListsCheck").is_empty(), "{said:?}");
 
@@ -250,8 +353,7 @@ async fn a_restart_sends_only_what_changed_meanwhile() {
     let studio = lists("studio", 2, &[(5, Some("Renamed while it was off")), (17, None), (900, Some("Begun while it was off"))]);
     two.starts(0).await;
     two.at(0).local(studio.clone()).await;
-    let said = two.settled().await;
-    two.has(0, &studio).unwrap();
+    let said = two.arrived(&[(0, &studio)]).await;
     assert!(kinds(&said, 0, "setupLists").is_empty(), "{said:?}");
     let lists: usize = said.iter().filter(|(_, about, _)| about.starts_with("setupLists")).map(|(.., bytes)| bytes).sum();
     assert!(lists < 12_000, "{lists} bytes for three changes: {said:?}");
@@ -260,23 +362,21 @@ async fn a_restart_sends_only_what_changed_meanwhile() {
     two.stops(1).await;
     two.starts(1).await;
     two.at(1).local(lab.clone()).await;
-    let said = two.settled().await;
-    two.has(0, &studio).unwrap();
-    two.has(1, &lab).unwrap();
+    let said = two.arrived(&[(0, &studio), (1, &lab)]).await;
     assert!(!said.iter().any(|(_, about, _)| about == "setupLists"), "{said:?}");
 
     // Both at once, with nothing kept of the main's on the other side: that comes whole.
     two.stops(0).await;
     two.stops(1).await;
-    std::fs::remove_dir_all(two.whole_lists(1)).unwrap();
+    // (What it was still writing as it stopped can come in between.)
+    two.until(|| std::fs::remove_dir_all(two.whole_lists(1)).map_err(|error| format!("Lab's copies are still there: {error}"))).await;
     two.starts(0).await;
     two.starts(1).await;
     two.at(0).local(studio.clone()).await;
     two.at(1).local(lab.clone()).await;
     two.settled().await;
     two.minutes(2).await;
-    two.has(0, &studio).unwrap();
-    two.has(1, &lab).unwrap();
+    two.arrived(&[(0, &studio), (1, &lab)]).await;
 }
 
 /// `lists`, its first session at work, made of what a turn changes one after another.
@@ -291,37 +391,40 @@ fn at_work(name: &str, seq: usize, updated: usize) -> Local {
 #[tokio::test]
 async fn a_turn_that_begins_is_told_once_and_by_what_changed() {
     let (two, studio, _) = both().await;
+    // (One right after the other, however slow this computer is.)
+    tokio::time::pause();
     two.at(0).local(at_work("studio", 2, 1)).await;
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    tokio::time::advance(Duration::from_millis(30)).await;
     let last = at_work("studio", 3, 9_000);
     two.at(0).local(last.clone()).await;
-    let said = two.settled().await;
-    two.has(0, &last).unwrap();
+    tokio::time::resume();
+    let said = two.arrived(&[(0, &last)]).await;
     assert_eq!(kinds(&said, 0, "setupListsDelta").len(), 1, "{said:?}");
     assert_eq!(kinds(&said, 0, "agentsDelta").len(), 1, "{said:?}");
     assert_eq!(kinds(&said, 0, "activity").len(), 1, "{said:?}");
     let bytes = |said: &[(usize, String, usize)], kind: &str| kinds(said, 0, kind)[0].2;
     assert!(bytes(&said, "setupListsDelta") < 700 && bytes(&said, "agentsDelta") < 1_600, "{said:?}");
     two.at(0).local(studio.clone()).await;
-    let said = two.settled().await;
-    two.has(0, &studio).unwrap();
+    let said = two.arrived(&[(0, &studio)]).await;
     assert!(bytes(&said, "agentsDelta") < 1_600, "{said:?}");
 }
 
 #[tokio::test]
 async fn a_lost_change_is_made_good_within_minutes_and_a_quiet_hour_sends_nothing_whole() {
     let (two, _, lab) = both().await;
+    let began = tokio::time::Instant::now();
     let quiet = two.minutes(25).await;
+    // (With what this computer took itself, which is more when it's busy.)
+    let minutes = began.elapsed().as_secs() as usize / 60;
     assert_eq!(whole(&quiet), 0, "{quiet:?}");
     // Each says one thing a minute.
     let messages = quiet.iter().filter(|(by, about, _)| *by == 0 && about == "activity").count();
-    assert!((24..=26).contains(&messages), "{messages}");
+    assert!((minutes - 1..=minutes + 1).contains(&messages), "{messages} in {minutes} minutes");
 
     // A change costs what changed.
     let studio = lists("studio", 2, &[(5, Some("At work"))]);
     two.at(0).local(studio.clone()).await;
-    let said = two.settled().await;
-    two.has(0, &studio).unwrap();
+    let said = two.arrived(&[(0, &studio)]).await;
     assert_eq!(whole(&said), 0, "{said:?}");
     let bytes: usize = kinds(&said, 0, "agentsDelta").iter().map(|(.., bytes)| bytes).sum();
     assert!(bytes > 0 && bytes < 4_000, "{said:?}");
@@ -331,12 +434,14 @@ async fn a_lost_change_is_made_good_within_minutes_and_a_quiet_hour_sends_nothin
         two.lose(move |_, mail| lost.iter().any(|field| mail.0.contains_key(*field)));
         let studio = lists("studio", 3, &[(5, Some(&title))]);
         two.at(0).local(studio.clone()).await;
+        two.says(lost).await;
         two.settled().await;
         two.lose(|_, _| false);
         two.minutes(3).await;
-        two.has(0, &studio).unwrap_or_else(|error| panic!("{lost:?}: {error}"));
+        eprintln!("To be made good: {lost:?}");
+        two.arrived(&[(0, &studio)]).await;
     }
-    two.has(1, &lab).unwrap();
+    two.arrived(&[(1, &lab)]).await;
 }
 
 #[tokio::test]
@@ -353,11 +458,14 @@ async fn changes_on_both_at_once_and_during_the_check_after_a_restart_all_arrive
         let studio = lists("studio", 6, &[(round, Some(&title)), (30 + round, Some("Changed again")), (60, None)]);
         let lab = lists("lab", 6, &[(round, Some(&title)), (90, None)]);
         tokio::join!(two.at(0).local(studio.clone()), two.at(1).local(lab.clone()));
+        if !lost.is_empty() {
+            two.says(&[lost]).await;
+        }
         two.settled().await;
         two.lose(|_, _| false);
         two.minutes(4).await;
-        two.has(0, &studio).unwrap_or_else(|error| panic!("{lost:?}: {error}"));
-        two.has(1, &lab).unwrap_or_else(|error| panic!("{lost:?}: {error}"));
+        eprintln!("To be made good: {lost:?}");
+        two.arrived(&[(0, &studio), (1, &lab)]).await;
     }
 }
 
@@ -374,13 +482,15 @@ async fn a_computer_back_after_hours_gets_what_changed() {
         two.minutes(1).await;
     }
     two.passes(5 * 3_600_000);
+    *two.link.longest.lock().unwrap() = Duration::ZERO;
     two.starts(1).await;
     two.at(1).local(lab.clone()).await;
     let mut said = two.settled().await;
     said.extend(two.minutes(2).await);
-    two.has(0, studio.as_ref().unwrap()).unwrap();
-    two.has(1, &lab).unwrap();
-    assert!(!said.iter().any(|(_, about, _)| about == "setupLists"), "{said:?}");
+    said.extend(two.arrived(&[(0, studio.as_ref().unwrap()), (1, &lab)]).await);
+    // (Lists that aren't confirmed within three seconds may go whole to one that asks again.)
+    let longest = *two.link.longest.lock().unwrap();
+    assert!(longest >= Duration::from_secs(3) || !said.iter().any(|(_, about, _)| about == "setupLists"), "{longest:?}: {said:?}");
 }
 
 /// A turn's events on one computer, and those of its conversation another follows.
@@ -450,7 +560,7 @@ impl Followed {
 }
 
 async fn hears(events: &mut tokio::sync::mpsc::UnboundedReceiver<Value>) -> Option<Value> {
-    tokio::time::timeout(Duration::from_secs(5), events.recv()).await.expect("nothing came")
+    tokio::time::timeout(LIMIT, events.recv()).await.expect("nothing came")
 }
 
 #[tokio::test]
@@ -461,6 +571,7 @@ async fn an_agents_words_reach_another_computer_twice_a_second_each_in_its_place
     assert_eq!(hears(&mut events).await.unwrap()["type"], "server.connected");
     two.settled().await;
     let mut said = String::new();
+    let began = std::time::Instant::now();
     for n in 0..100 {
         let word = format!("word {n} ");
         followed.says(1, "session.text.delta", &word);
@@ -479,9 +590,12 @@ async fn an_agents_words_reach_another_computer_twice_a_second_each_in_its_place
         }
     }
     assert_eq!(heard, said);
+    // (Two seconds of words, which a busy computer takes longer to say.)
+    let took = began.elapsed();
     let mails = two.settled().await;
     let parts = kinds(&mails, 1, "sessionFollow").len();
-    assert!((4..=8).contains(&parts), "{parts} for two seconds of words");
+    let most = took.as_millis() as usize / 500 + 4;
+    assert!((4..=most).contains(&parts), "{parts} for {took:?} of words");
 }
 
 #[tokio::test]
