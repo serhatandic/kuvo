@@ -486,13 +486,14 @@ impl BotEngine {
         matches!(source.update(session, patch).await, Ok(Some(_)))
     }
 
-    /// The conversation put on `model` from its next turn; whether it was.
+    /// The conversation put on `model`, as its person's pick is: a turn under way goes on there once
+    /// the step it's at is done. Whether it was.
     pub async fn select_model(&self, session: &str, model: &Value) -> bool {
         let Some(source) = self.theirs(session).await else {
             return false;
         };
-        let chosen = source.select_model(session, model.clone(), None);
-        chosen.await.unwrap_or(false)
+        let chosen = source.switch_model(session, model.clone(), None);
+        chosen.await.is_ok_and(|here| here.is_some())
     }
 
     /// What a coding agents' conversation is told under `key`: `None` where it isn't theirs

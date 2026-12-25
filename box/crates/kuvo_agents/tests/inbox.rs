@@ -3059,7 +3059,7 @@ async fn agent_exit_retry_is_left_to_the_next_resident_and_goes_once() {
     tokio::time::sleep(PAST_RETRY).await;
     assert_eq!(case.runs().len(), 3, "the resident making way starts nothing");
 
-    // The model picked since is for the next message.
+    // A model picked where the turn wasn't told of it (an older box did that) is for the next message.
     let header = case.root.join("agents/sessions").join(&id).join("session.json");
     let mut saved: Value = serde_json::from_slice(&std::fs::read(&header).unwrap()).unwrap();
     saved["model"]["id"] = json!("two");

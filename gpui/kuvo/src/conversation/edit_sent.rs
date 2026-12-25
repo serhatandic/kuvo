@@ -218,6 +218,10 @@ impl ConversationView {
                     draft.keep(None, cx);
                 }
                 this.edit_sent_keys = Some(edit.field.focus_handle(cx));
+                // (All after it is gone from the conversation: its answer is the newest.)
+                if this.is_back() {
+                    this.show_newest(cx);
+                }
             }
             this.edited_row_changed(cx);
             this.edit_sent_read(cx);

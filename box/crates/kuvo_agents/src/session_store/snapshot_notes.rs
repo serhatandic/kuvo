@@ -1,7 +1,7 @@
 //! Snapshot marks live in agent.json beside native conversation slots; the
 //! trees and ignored paths live in the shared repository's own object store.
 
-use super::{SessionStore, TRANSCRIPT, open_transcript, read_agent, whose_files, write_messages};
+use super::{SessionStore, TRANSCRIPT, open_transcript, read_agent, told::Kind, whose_files, write_messages};
 use kuvo_store::{files, message_origin::has_automated_opening, sqlite};
 use futures_util::{FutureExt, future::{BoxFuture, Shared}};
 use serde::{Deserialize, Serialize};
@@ -545,6 +545,50 @@ impl SessionStore {
         }).await?
     }
 
+    /// `after_user` from what's kept of the rows, with only those that say what can be edited: the
+    /// person's and others' messages, summaries, and any other with files kept.
+    async fn told_after(&self, id: &str, message: &str) -> io::Result<Option<Following>> {
+        let Some(told) = self.told(id).await? else { return Ok(None) };
+        let Some(start) = told.iter().rposition(|row| *row.id == *message) else { return Ok(None) };
+        let known: BTreeSet<&str> = told.iter().map(|row| &*row.id).collect();
+        let others: Vec<String> = notes(&self.snapshot_agent(id).await?).into_keys().filter(|id| !known.contains(id.as_str())).collect();
+        let (from, mut rows) = (told[start].position, Vec::new());
+        if !others.is_empty() {
+            let db = self.folder(id).ok_or(ErrorKind::NotFound)?.join(TRANSCRIPT);
+            if !db.exists() {
+                return Ok(None);
+            }
+            rows = tokio::task::spawn_blocking(move || {
+                let db = sqlite::open_agent_index(&db, Duration::from_secs(1)).map_err(io::Error::other)?;
+                let mut at = db.prepare("SELECT position FROM message WHERE id=?1 AND position>?2").map_err(io::Error::other)?;
+                let mut found = Vec::new();
+                for id in others {
+                    let mut rows = at.query((&id, from)).map_err(io::Error::other)?;
+                    if let Some(row) = rows.next().map_err(io::Error::other)? {
+                        found.push((row.get::<_, i64>(0).map_err(io::Error::other)?, id));
+                    }
+                }
+                io::Result::Ok(found)
+            }).await??;
+        }
+        let mut following = Following { at: told[start].at, ..Following::default() };
+        for row in &told[start..] {
+            match row.kind {
+                Kind::Summary => { following.summaries.insert(row.id.to_string()); }
+                kind => {
+                    following.users.insert(row.id.to_string());
+                    if kind == Kind::NotYours {
+                        following.not_yours.insert(row.id.to_string());
+                    }
+                }
+            }
+            rows.push((row.position, row.id.to_string()));
+        }
+        rows.sort_unstable();
+        following.ids = rows.into_iter().map(|(_, id)| id).collect();
+        Ok(Some(following))
+    }
+
     /// Which messages can be edited, by the same marks as the edit itself. Where the
     /// conversation's folder is in a Git repository, an edit takes the files back too, so only
     /// a message with the files from before it kept (for 7 days) can be. Where it isn't (a bot's
@@ -558,6 +602,11 @@ impl SessionStore {
         earliest: &str,
         allow_open: bool,
     ) -> io::Result<Option<Going>> {
+        self.candidates_from(id, earliest, allow_open, false).await
+    }
+
+    /// `edit_candidates`; `page`: only to say so on a page, by what's kept of the rows (`told`).
+    async fn candidates_from(&self, id: &str, earliest: &str, allow_open: bool, page: bool) -> io::Result<Option<Going>> {
         self.prepare(id).await;
         let Some(header) = self.read(id).await? else {
             return Ok(None);
@@ -574,7 +623,14 @@ impl SessionStore {
         {
             return Ok(None);
         }
-        let following = self.after_user(id, earliest).await?;
+        let following = match page {
+            true => self.told_after(id, earliest).await?,
+            false => None,
+        };
+        let following = match following {
+            Some(following) => following,
+            None => self.after_user(id, earliest).await?,
+        };
         let outside = {
             let directory = directory.clone();
             tokio::task::spawn_blocking(move || crate::snapshots::outside_repository(&directory))
@@ -677,7 +733,7 @@ impl SessionStore {
         let Some(earliest) = earliest else {
             return;
         };
-        let (directory, candidates) = match self.edit_candidates(id, earliest, true).await {
+        let (directory, candidates) = match self.candidates_from(id, earliest, true, true).await {
             Ok(Some(Going::Files(directory, candidates))) => (directory, candidates),
             Ok(Some(Going::Words(editable))) => {
                 for row in rows.iter_mut().filter(|row| row["type"] == "user") {

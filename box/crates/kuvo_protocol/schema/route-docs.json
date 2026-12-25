@@ -1248,7 +1248,7 @@
     },
     "GET kuvo/agents/api/session/:id/message": {
       "area": "sessions",
-      "description": "The transcript of a coding-agent session, kept in the same format across box updates. Each of your messages says `attachments`: the files it carries, named, kinded and placed by the box, each with the `uri` a client opens it by where the box keeps it on disk (null for one carried in the message, whose `file` holds its bytes; see `message_files.rs`); a row without them, or files without `uri`, is from an older box. A turn's end (`idle`) says `line` and `tone` (`danger`, `quiet`; both `null` where it shows nothing), a step that stopped with an error `metadata.kuvo.stopped` (`title`, `line`), and a page's tool steps are grouped in `metadata.kuvo.stepGroups`, a group other pages cut keyed and counted whole (PROTOCOL.md, “Words are the box's”); none from an older box."
+      "description": "The transcript of a coding-agent session, kept in the same format across box updates. Each of your messages says `attachments`: the files it carries, named, kinded and placed by the box, each with the `uri` a client opens it by where the box keeps it on disk (null for one carried in the message, whose `file` holds its bytes; see `message_files.rs`); a row without them, or files without `uri`, is from an older box. A turn's end (`idle`) says `line` and `tone` (`danger`, `quiet`; both `null` where it shows nothing), a step that stopped with an error `metadata.kuvo.stopped` (`title`, `line`), and a page's tool steps are grouped in `metadata.kuvo.stepGroups`, a group other pages cut keyed and counted whole (PROTOCOL.md, “Words are the box's”); none from an older box. `?cursor=find&find=<words>` answers where the conversation says them, and `?around=<id>` the page round one message (`conversation_find.rs`)."
     },
     "POST kuvo/agents/api/session/:id/prompt": {
       "area": "sessions"
@@ -1281,7 +1281,7 @@
     },
     "POST kuvo/agents/api/session/:id/model": {
       "area": "sessions",
-      "description": "A coding-agent conversation's model (with its effort as `variant`) from its next turn."
+      "description": "A coding-agent conversation's model (with its effort as `variant`): a turn under way goes on on it once the step it's at is done."
     },
     "POST kuvo/agents/api/session/:id/agent": {
       "area": "sessions",

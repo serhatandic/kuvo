@@ -227,7 +227,7 @@ impl Engine {
     }
 }
 
-pub(super) fn rows_of(mut page: Value) -> Vec<Value> {
+pub(crate) fn rows_of(mut page: Value) -> Vec<Value> {
     match page["data"].take() {
         Value::Array(rows) => rows,
         _ => Vec::new(),
