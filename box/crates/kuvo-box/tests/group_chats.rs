@@ -276,7 +276,7 @@ impl Dispatch for OtherEffects {
     }
 }
 impl Voice for Script {
-    fn admit(&self, _: Invitation, _: Option<FreshSession>) -> Pending<'_, AdmissionReceipt> {
+    fn admit(&self, _: Invitation, _: Option<FreshSession>, _: Option<StartLead>) -> Pending<'_, AdmissionReceipt> {
         Box::pin(async { Err(GroupChatError::Unsupported) })
     }
     fn prompt(&self, g: Grant, p: ReadPage) -> Pending<'_, ()> {

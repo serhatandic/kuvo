@@ -54,7 +54,8 @@ pub struct Tell {
     pub ended: Vec<Ending>,
 }
 
-/// Session adapter. Verify identity on the destination again. A returned
+/// Session adapter. Verify identity on the destination again. `lead`: what the
+/// chat's host said of the leader that brings a fresh session. A returned
 /// follower is for one exact prompt. Reattaching must never start a second
 /// turn. Read cursors advance only on confirmed delivery.
 pub trait Voice: Send + Sync {
@@ -62,6 +63,7 @@ pub trait Voice: Send + Sync {
         &self,
         invitation: Invitation,
         fresh: Option<FreshSession>,
+        lead: Option<StartLead>,
     ) -> Pending<'_, AdmissionReceipt>;
     fn prompt(&self, grant: Grant, page: ReadPage) -> Pending<'_, ()>;
     fn follow(&self, key: GrantKey) -> Pending<'_, Settlement>;

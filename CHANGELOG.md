@@ -2247,6 +2247,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - On the pages of archived sessions and sessions started by bots, pointing at a row no longer opens a preview over the list and the sidebar.
 - When sessions nobody used are archived, usage notices and usage caps can be changed on any of your computers, not only the main one. If the main computer can’t be reached, Settings says so by its name under the row you changed, and nothing changes.
 - When a change in Settings is refused, the reason stands under its own row instead of over the top of the page.
+- A session a bot brings into its group chat may do what that bot may, also on another computer, so it no longer stops for every command. With Full Access that counts where you confirmed it. What it still has to ask goes to the bot first.
 - Settings says correctly which of your computers have a model. The menus of models show it before you pick: a model that isn’t on all of them says where it is, like “Only on This Mac”. On a computer without the model you picked for “Suggest what to write next”, Kuvo picks one there, so suggestions still come.
 - A bot’s name and its few words have no filled bar behind them while you type.
 - **New Skill** and **Ask an Agent to Find It** in Marketplace open the new session on **No project**, and your other new sessions keep starting in the project you last picked.

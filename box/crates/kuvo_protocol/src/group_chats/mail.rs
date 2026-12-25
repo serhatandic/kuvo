@@ -103,6 +103,16 @@ pub struct AskedFor {
     pub job: bool,
 }
 
+/// The bot that brings a new session into its group chat, for a computer that isn't its own:
+/// its conversation, its name, and what start_session sends of who calls (`as.start`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartLead {
+    pub conversation: String,
+    pub name: String,
+    pub start: serde_json::Value,
+}
+
 /// How one part of a result ended, for the bot that tells the person.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ending {
@@ -175,6 +185,10 @@ pub enum MailKind {
     Start {
         invitation: Invitation,
         fresh: FreshSession,
+        // The leader, as its own computer knows it when this leaves. A released computer reads
+        // the rest and starts the session in Ask First.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lead: Option<StartLead>,
     },
     Admitted {
         group_chat: GroupChatRef,

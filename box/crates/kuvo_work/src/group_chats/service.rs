@@ -309,6 +309,11 @@ impl GroupChats {
         fresh: bool,
     ) -> Reply<()> {
         if fresh && receipt.status == Admission::Joined {
+            if receipt.computer.as_deref() != Some(&self.here())
+                && let Some(native) = &self.0.native
+            {
+                native.work.group_chat_member_started(invitation).await;
+            }
             let mut reader = self.0.reader.clone();
             let MemberId::Session(id) = &invitation.member else {
                 return Err(GroupChatError::Conflict);
@@ -355,7 +360,7 @@ impl GroupChats {
                 let peer = invitation.computer.clone();
                 if peer == self.here() {
                     let starting = fresh.is_some();
-                    let receipt = self.0.voice.admit(invitation.clone(), fresh).await?;
+                    let receipt = self.0.voice.admit(invitation.clone(), fresh, None).await?;
                     return self.admitted(&invitation, receipt, starting).await;
                 }
                 let mail = match fresh {
@@ -366,7 +371,8 @@ impl GroupChats {
                         {
                             native.work.reserve_remote_group_chat_start(&invitation).await?;
                         }
-                        MailKind::Start { invitation, fresh }
+                        // (The leader's rights join it as it leaves: `with_lead`.)
+                        MailKind::Start { invitation, fresh, lead: None }
                     }
                 };
                 (peer, mail)

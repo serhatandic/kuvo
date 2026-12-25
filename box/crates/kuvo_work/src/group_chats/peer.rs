@@ -91,7 +91,7 @@ fn journal(
         peer: peer.to_owned(),
         direction,
         digest: digest(&mail)?,
-        unsent: direction == Direction::Outgoing && matches!(mail.body, MailKind::StartTask { .. }),
+        unsent: direction == Direction::Outgoing && matches!(mail.body, MailKind::StartTask { .. } | MailKind::Start { .. }),
         mail,
         acknowledged,
     })
@@ -409,6 +409,28 @@ impl GroupChats {
         Some(first)
     }
 
+    /// `mail`, as it leaves. A new session's start carries what its leader may do at that moment:
+    /// it can have waited for its computer for days. Once it left, it stays as it was sent.
+    async fn with_lead(&self, key: &Key, mail: &GroupChatMail) -> Reply<GroupChatMail> {
+        let MailKind::Start { invitation, fresh, .. } = &mail.body else { return Ok(mail.clone()) };
+        let kept = self.0.network.book.lock().unwrap().sent.get(key).cloned().ok_or(GroupChatError::Missing)?;
+        if !kept.unsent {
+            return Ok(kept.mail);
+        }
+        let lead = match &self.0.native {
+            Some(native) => native.work.group_chat_start_lead(invitation).await?,
+            None => None,
+        };
+        let body = MailKind::Start { invitation: invitation.clone(), fresh: fresh.clone(), lead };
+        let left = journal(&key.0, GroupChatMail { body, ..mail.clone() }, Direction::Outgoing, false)?;
+        let left = PeerJournal { unsent: false, ..left };
+        let mut b = self.0.network.book.lock().unwrap();
+        let sent = b.sent.get_mut(key).filter(|j| j.unsent).ok_or(GroupChatError::Conflict)?;
+        self.0.store.save_journal(&left)?;
+        *sent = left;
+        Ok(sent.mail.clone())
+    }
+
     /// The start that left didn't get anywhere, and none did before it.
     fn stayed(&self, key: &Key) {
         let mut b = self.0.network.book.lock().unwrap();
@@ -613,7 +635,10 @@ impl GroupChats {
                         _ => Ok(()),
                     };
                     if allowed.is_ok() {
-                        let _ = group_chats.send(&peer, &mail).await;
+                        match group_chats.with_lead(&key, &mail).await {
+                            Ok(mail) => drop(group_chats.send(&peer, &mail).await),
+                            Err(error) => eprintln!("A group chat's new session can't start on its computer yet: {error}"),
+                        }
                     }
                     next = Some(tokio::time::Instant::now() + delay);
                     delay = (delay * 2).min(MAX_RETRY);
@@ -1176,13 +1201,13 @@ impl GroupChats {
                 if invitation.group_chat.host == sender
                     && invitation.computer == self.here() =>
             {
-                let fresh = if let Start { fresh, .. } = &mail.body {
-                    Some(fresh.clone())
+                let (fresh, lead) = if let Start { fresh, lead, .. } = &mail.body {
+                    (Some(fresh.clone()), lead.clone())
                 } else {
                     self.require_owner(&invitation.member, &self.here())?;
-                    None
+                    (None, None)
                 };
-                let receipt = self.0.voice.admit(invitation.clone(), fresh).await?;
+                let receipt = self.0.voice.admit(invitation.clone(), fresh, lead).await?;
                 if receipt.status == Admission::Joined {
                     self.0
                         .voice

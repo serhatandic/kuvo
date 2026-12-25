@@ -223,9 +223,9 @@ impl kuvo_engine::AgentModelSource for Agent {
     fn catalog(&self, _: bool) -> kuvo_engine::CatalogRead<'_, kuvo_engine::AgentCatalog> {
         Box::pin(async {
             Ok(kuvo_engine::AgentCatalog {
-                accounts: vec![kuvo_engine::ModelAccount {
-                    provider: "claude-code".into(),
-                    kind: "claude".into(),
+                accounts: [("claude-code", "claude"), ("codex-cli", "codex")].map(|(provider, kind)| kuvo_engine::ModelAccount {
+                    provider: provider.into(),
+                    kind: kind.into(),
                     id: "default".into(),
                     name: "Test".into(),
                     short_name: "Test".into(),
@@ -237,10 +237,10 @@ impl kuvo_engine::AgentModelSource for Agent {
                     complete: true,
                     removed: false,
                     state: None,
-                }],
-                models: ["first", "second"]
-                    .map(|id| kuvo_engine::AgentModel {
-                        provider: "claude-code".into(),
+                }).into(),
+                models: [("claude-code", "first"), ("claude-code", "second"), ("codex-cli", "sol")]
+                    .map(|(provider, id)| kuvo_engine::AgentModel {
+                        provider: provider.into(),
                         id: id.into(),
                         name: id.into(),
                         aliases: vec![],
@@ -1293,7 +1293,7 @@ async fn leader_moves_during_a_builder_turn_and_finishes_on_the_original_host() 
 }
 
 #[tokio::test]
-async fn a_remote_specialist_joins_once_on_the_requested_model_without_a_starter() {
+async fn a_remote_specialist_joins_once_on_the_requested_model() {
     timeout(LIMIT,async{
         let (mut a,mut b,relay)=machines().await;
         let r=a.open("Read the archive.",json!([])).await;
@@ -1310,12 +1310,67 @@ async fn a_remote_specialist_joins_once_on_the_requested_model_without_a_starter
         a.finish("The study ran in 2024.").await;
         let made=b.agent.session(id).await.unwrap().unwrap();
         assert_eq!(made["model"]["id"],"second");
-        assert!(made["metadata"]["kuvo"]["startedBy"].is_null());
         assert_eq!(b.agent.recent(id,100).await.unwrap().iter().filter(|row|row["type"]=="user").count(),1);
         assert_eq!(a.saved(&r).members.len(),2);
         assert_eq!(b.agent.store.headers().await.unwrap().len(),3);
         relay.abort()
     }).await.unwrap()
+}
+
+impl Machine {
+    /// What Ivy may do on its own, and whether Full Access is confirmed on this computer.
+    async fn allows(&self, ivy: Option<&str>, full: bool) {
+        std::fs::write(self.home.path().join("box/approval.json"), json!({"fullAccess":full,"since":1}).to_string()).unwrap();
+        let Some(approval) = ivy else { return };
+        let rules = match approval {
+            "fullAccess" => json!([]),
+            "acceptEdits" => json!([{"action":"shell","resource":"*","effect":"ask"}]),
+            _ => json!([{"action":"shell","resource":"*","effect":"ask"},{"action":"edit","resource":"*","effect":"ask"}]),
+        };
+        let metadata = json!({"kuvo":{"approval":approval,"applied":approval}}).as_object().cloned();
+        self.agent.store.update(LEAD, SessionPatch { title: None, permissions: Some(rules), metadata }).await.unwrap().unwrap();
+    }
+    async fn marks(&self, session: &str) -> Value {
+        self.agent.session(session).await.unwrap().unwrap()["metadata"]["kuvo"].clone()
+    }
+}
+fn fresh(computer: &str, model: &str) -> Value {
+    json!({"fresh":{"chat":true,"computer":computer,"model":model,"title":format!("On {computer}")}})
+}
+fn sessions(chat: &GroupChat) -> Vec<String> {
+    chat.members.iter().filter_map(|m| match &m.admission.member {
+        Some(MemberId::Session(id)) => Some(id.clone()),
+        _ => None,
+    }).collect()
+}
+
+// A session the leader starts itself has its rights. One it brought into its group chat always
+// asked first, so a leader in Full Access waited on questions nobody saw (#6793).
+#[tokio::test]
+async fn a_new_member_may_do_what_its_leader_may_and_brings_it_what_it_asks() {
+    // Ivy's rights, Full Access confirmed on Atlas, and what the member there may do.
+    for (ivy, atlas, there) in [("fullAccess", true, "fullAccess"), ("fullAccess", false, "askFirst"), ("acceptEdits", true, "acceptEdits"), ("askFirst", true, "askFirst")] {
+        timeout(LIMIT, async {
+            let (a, b, relay) = machines().await;
+            a.allows(Some(ivy), true).await;
+            b.allows(None, atlas).await;
+            let r = a.open("Compare them", json!([fresh("Studio", "codex-cli/sol"), fresh("Atlas", "claude-code/second")])).await;
+            a.joined(&r).await;
+            let members = sessions(&a.saved(&r));
+            assert_eq!(members.len(), 2);
+            for (machine, session, may) in [(&a, &members[0], ivy), (&b, &members[1], there)] {
+                let marks = machine.marks(session).await;
+                assert_eq!((&marks["approval"], &marks["applied"]), (&json!(may), &json!(may)), "{ivy}, Full Access on Atlas: {atlas}");
+                // Its own: out of your sessions, its asks go to Ivy first, and its end is only the chat's to say.
+                assert_eq!(marks["startedBy"], LEAD);
+                assert_eq!(marks["wake"], json!(["asks"]));
+                assert_eq!(marks["by"], json!({"bot":"bot_ivy","name":"Ivy"}));
+            }
+            assert_eq!(b.marks(&members[1]).await["lead"]["name"], "Ivy");
+            assert_eq!(b.marks(&members[1]).await["lead"]["key"], a.here());
+            relay.abort()
+        }).await.unwrap()
+    }
 }
 
 #[tokio::test]

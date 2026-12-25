@@ -30,12 +30,12 @@ impl GroupChatVoice {
         Ok(())
     }
 
-    async fn join(&self, invitation: &Invitation, fresh: Option<FreshSession>) -> Reply<String> {
+    async fn join(&self, invitation: &Invitation, fresh: Option<FreshSession>, lead: Option<StartLead>) -> Reply<String> {
         if invitation.computer != self.work.group_chat_computer()? {
             return Err(GroupChatError::Conflict);
         }
         if let Some(fresh) = fresh {
-            self.work.start_group_chat_member(invitation, &fresh).await?;
+            self.work.start_group_chat_member(invitation, &fresh, lead.as_ref()).await?;
         }
         self.work.group_chat_conversation(&invitation.member).await
     }
@@ -248,9 +248,10 @@ impl Voice for GroupChatVoice {
         &self,
         invitation: Invitation,
         fresh: Option<FreshSession>,
+        lead: Option<StartLead>,
     ) -> Pending<'_, AdmissionReceipt> {
         Box::pin(async move {
-            let joined = self.join(&invitation, fresh).await;
+            let joined = self.join(&invitation, fresh, lead).await;
             let (status, conversation, reason) = match joined {
                 Ok(session) => (Admission::Joined, Some(session), None),
                 Err(error) => (Admission::Failed, None, Some(error.to_string())),
@@ -816,7 +817,7 @@ mod tests {
         .unwrap();
         for _ in 0..2 {
             let admission = voice
-                .admit(invite.clone(), Some(fresh.clone()))
+                .admit(invite.clone(), Some(fresh.clone()), None)
                 .await
                 .unwrap();
             assert_eq!(admission.status, Admission::Joined, "{admission:?}");
@@ -824,11 +825,12 @@ mod tests {
         }
         let saved = agent.session("ses_fresh").await.unwrap().unwrap();
         assert_eq!(saved["model"]["id"], "second");
-        assert!(saved["metadata"]["kuvo"]["startedBy"].is_null());
+        assert_eq!(saved["metadata"]["kuvo"]["startedBy"], "ses_lead");
+        assert_eq!(saved["metadata"]["kuvo"]["approval"], "askFirst");
         invite.member = MemberId::Session("ses_existing".into());
         invite.operation = "op_2".into();
         assert_eq!(
-            voice.admit(invite.clone(), None).await.unwrap().status,
+            voice.admit(invite.clone(), None, None).await.unwrap().status,
             Admission::Joined
         );
         let leader = MemberId::Bot("bot_lead".into());
@@ -1375,21 +1377,24 @@ mod tests {
                     "title":"Compare","model":"claude-code/second","computer":"Atlas","chat":true
                 }))
                 .unwrap(),
+                lead: None,
             },
         };
         let wire = serde_json::to_vec(&start).unwrap();
         let voice = recipient.group_chat_voice();
         for _ in 0..2 {
             let mail: GroupChatMail = serde_json::from_slice(&wire).unwrap();
-            let MailKind::Start { invitation, fresh } = mail.body else {
+            let MailKind::Start { invitation, fresh, lead } = mail.body else {
                 unreachable!()
             };
-            let answer = voice.admit(invitation, Some(fresh)).await.unwrap();
+            let answer = voice.admit(invitation, Some(fresh), lead).await.unwrap();
             assert_eq!(answer.status, Admission::Joined, "{answer:?}");
         }
         let made = agent.session("ses_remote").await.unwrap().unwrap();
         assert_eq!(made["model"]["id"], "second");
+        // (From a computer that doesn't say what the leader may do.)
         assert!(made["metadata"]["kuvo"]["startedBy"].is_null());
+        assert_eq!(made["metadata"]["kuvo"]["approval"], "askFirst");
         assert!(agent.recent("ses_remote", 10).await.unwrap().is_empty());
         assert_eq!(store.headers().await.unwrap().len(), 3);
     }
