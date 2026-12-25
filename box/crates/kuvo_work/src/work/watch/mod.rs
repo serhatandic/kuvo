@@ -196,6 +196,8 @@ enum Delay {
     Unread,
     /// Its agent has yet to say something of what it left running.
     Completion,
+    /// Its own wake-ups can't be read.
+    Wakes,
 }
 
 /// What's said of a session whose last turn was cut short and never went on.
@@ -1332,10 +1334,11 @@ impl Watcher {
         let places = self.work().list.wakes().places();
         let all = places.place_of(session)
             .and_then(|place| place.map_or(Ok(None), |place| places.database.read(|tables| tables.all(&place.id))));
+        let for_long = self.long(session, Delay::Wakes, all.is_err());
         let all = match all {
             Ok(all) => all.unwrap_or_default(),
             // (It may have one: looked at again.)
-            Err(_) => return true,
+            Err(_) => return !for_long,
         };
         if held::wake_holds(&all, asked, now()) {
             return true;

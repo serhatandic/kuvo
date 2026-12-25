@@ -2,6 +2,7 @@
 
 use std::{
     collections::BTreeSet,
+    io,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -28,6 +29,11 @@ impl Places {
     /// What's kept; an error also where nothing is known of it yet.
     pub(crate) fn read<T>(&self, read: impl FnOnce(&Tables<'_>) -> Kept<T>) -> Kept<T> {
         self.database.read(|tables| from_files::known(tables).and_then(|()| read(tables)))
+    }
+
+    /// The same of the bot or conversation `id`: an error also where its own aren't known yet.
+    pub(crate) fn read_of<T>(&self, id: &str, read: impl FnOnce(&Tables<'_>) -> Kept<T>) -> Kept<T> {
+        self.database.read(|tables| from_files::known_of(tables, id).and_then(|()| read(tables)))
     }
 
     /// Where a place's clock is set, and a bot's other things are. (A conversation has no folder:
@@ -66,9 +72,23 @@ impl Places {
         if !folder_name(session) || self.away().contains(session) {
             return Ok(None);
         }
-        let bot = names(&self.bots).into_iter().find(|id| text(&self.bots.join(id).join("session")).trim() == session);
+        // (While one can't be read, nobody knows whether it's that bot's.)
+        let mut bots = kuvo_store::files::list_checked(&self.bots).map(drop);
+        let bot = names(&self.bots).into_iter().find(|id| match std::fs::read(self.bots.join(id).join("session")) {
+            Ok(its) => String::from_utf8_lossy(&its).trim() == session,
+            Err(error) => {
+                if !matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) {
+                    bots = Err(error);
+                }
+                false
+            }
+        });
         let id = bot.as_deref().unwrap_or(session);
-        let kept = self.read(|tables| tables.place(id))?;
+        let kept = self.read_of(id, |tables| tables.place(id))?;
+        if bot.is_none() && kept.is_none() {
+            bots.map_err(kuvo_store::sqlite::Error::from)?;
+            self.read(from_files::bots_known)?;
+        }
         Ok(kept.or_else(|| bot.map(|id| Place { id, ..Place::default() })).filter(|place| self.stays(place, session)))
     }
 
@@ -116,7 +136,7 @@ impl Places {
 
     /// A bot's or a conversation's own, by its ID.
     pub(crate) fn listing(&self, id: &str, detail: Detail) -> Kept<Listing> {
-        Ok(self.read(|tables| tables.all(id))?.map(|all| Listing::of(&all, detail)).unwrap_or_default())
+        Ok(self.read_of(id, |tables| tables.all(id))?.map(|all| Listing::of(&all, detail)).unwrap_or_default())
     }
 }
 
@@ -132,11 +152,11 @@ impl Scheduled {
         Self { changes: places.database.changes(), places }
     }
 
-    /// How many there are now; none where they can't be read. What's asked last is what
+    /// How many there are now; none where some can't be read. What's asked last is what
     /// [`Self::changed`] follows.
     pub fn count(&mut self) -> Option<usize> {
         self.changes.borrow_and_update();
-        self.places.waiting().ok().map(|(wakes, watches)| wakes + watches)
+        self.places.read(from_files::all_known).and_then(|()| self.places.waiting()).ok().map(|(wakes, watches)| wakes + watches)
     }
 
     pub async fn changed(&mut self) {

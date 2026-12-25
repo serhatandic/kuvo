@@ -38,7 +38,7 @@ fn database(run: &Path) -> Arc<Database> {
 
 fn kept(run: &Path, id: &str) -> io::Result<Option<Place>> {
     // (Moved without them, they'd be lost.)
-    database(run).read(|tables| from_files::known(tables).and_then(|()| tables.place(id))).map_err(unread)
+    database(run).read(|tables| from_files::known_of(tables, id).and_then(|()| tables.place(id))).map_err(unread)
 }
 
 fn unread(error: kuvo_store::sqlite::Error) -> io::Error {
@@ -179,6 +179,7 @@ pub(super) fn place(run: &Path, row: &mut Journal, staged: &Path, chats: &Path) 
     database(run).write(|tables| {
         // (Left of one that was here and is gone.)
         tables.remove_place(&row.thing)?;
+        from_files::superseded(tables, &row.thing)?;
         tables.put_all(&all)
     }).map_err(io::Error::other)?;
     if !bot {
@@ -209,6 +210,8 @@ pub(super) fn release(run: &Path, row: &Journal) -> io::Result<()> {
     let hold = (row.extra.get("wasPaused") == Some(&Value::Bool(true)))
         .then(|| row.extra.get("pausedAs").and_then(Value::as_str).unwrap_or("paused").to_owned());
     let folder = at(run, row.kind.unwrap_or(Kind::Chat), &row.thing)?;
+    // (First: what can't be removed there keeps none of them held, and goes to the trash later.)
+    put(run, &Place { hold: hold.clone(), ..place })?;
     if on_trial(run)? {
         // (Its own files count again should the version before come back.)
         let paused = folder.join("paused");
@@ -221,7 +224,7 @@ pub(super) fn release(run: &Path, row: &Journal) -> io::Result<()> {
     } else {
         files::remove_tree_synced(&folder)?;
     }
-    put(run, &Place { hold, ..place })
+    Ok(())
 }
 
 pub(super) fn discard(run: &Path, row: &Journal) -> io::Result<()> {
@@ -267,4 +270,38 @@ fn invalid() -> io::Error {
         io::ErrorKind::InvalidData,
         "The move names an invalid wake-up folder.",
     )
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// A move given up lets them go on, also where the folder of the version before can't be removed.
+    #[test]
+    fn wake_ups_go_on_after_a_failed_move_though_their_old_folder_cant_go() {
+        let home = tempfile::tempdir().unwrap();
+        let (run, folder) = (home.path().join("run"), home.path().join("wakes/ses_a"));
+        std::fs::create_dir_all(folder.join("wakes")).unwrap();
+        std::fs::write(folder.join("session"), "ses_a").unwrap();
+        std::fs::write(folder.join("wakes/1800000700-Its"), "Its own").unwrap();
+        let mode = |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        let taken = from_files::take_in(home.path(), 1).unwrap();
+        mode(0o500);
+        if std::fs::write(folder.join("root"), "").is_ok() {
+            return;
+        }
+        from_files::settle(home.path(), 1, &taken).unwrap();
+        let mut row: Journal = serde_json::from_value(serde_json::json!({
+            "id": "mov_a", "thing": "ses_a", "peer": "peer", "role": "from", "stage": "holding", "sessions": ["ses_a"], "started": 1, "kind": "chat",
+        })).unwrap();
+        let place = || database(&run).read(|tables| tables.place("ses_a")).unwrap().unwrap();
+        hold(&run, &mut row, 1).unwrap();
+        assert!(place().hold.is_some());
+        let (carried, released) = (carry(&run, &row), release(&run, &row));
+        let after = place();
+        mode(0o700);
+        assert!(carried.is_err() && released.is_err());
+        assert_eq!(after.hold, None);
+    }
 }
