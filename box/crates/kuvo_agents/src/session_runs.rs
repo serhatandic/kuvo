@@ -40,6 +40,7 @@ mod update;
 
 pub use update::{HandedRetry, HandedTurn, Handover, NoticeRequests, Update};
 pub use crate::turn_runtime::SwitchWaits;
+pub use line::Switched;
 
 /// What a message to a conversation still on the retired Grok agent is told.
 const RETIRED: &str =
@@ -402,8 +403,8 @@ struct Conversation {
     own: Option<line::OwnStart>,
     /// Explicit Stop also declines an agent's late autonomous continuation.
     decline_own: bool,
-    /// The model its turn was put on while it got ready (none: it stays on its own).
-    switching: Option<Option<crate::session::ModelRef>>,
+    /// The model its turn was put on while it got ready.
+    switching: Option<crate::session::ModelRef>,
     /// A Stop went at once, and its place among what waits for the conversation hasn't come yet
     /// (`Command::Stopped`): nothing starts before it.
     stopped_ahead: bool,
@@ -1395,7 +1396,8 @@ impl SessionRuns {
         resolve_legacy_model(&self.store, &self.agents, session).await
     }
 
-    /// Puts the conversation on `model` from its next turn: one of an agent connected here.
+    /// Puts the conversation on `model` from its next turn: one of an agent connected here. (The
+    /// turn under way goes on there with `switch_turn`.)
     /// `None` when the conversation isn't here; otherwise the model it was on, when it changed.
     pub async fn select_model(
         &self,
@@ -1408,24 +1410,13 @@ impl SessionRuns {
             .as_str()
             .and_then(Provider::of_model)
             .is_some_and(|provider| agents.roster().find(&provider).is_some());
-        let by_person = said.is_none();
-        let changed = self.store.select_model(session, model, said, connected).await?;
-        // (Picked by its person, it's the model of its next turn, whatever was to come before.)
-        if by_person && matches!(changed, Some(Some(_))) && self.running.borrow().contains(session) {
-            self.line(|reply| line::Request::Switch { session: session.to_owned(), model: None, reply }).await?;
-        }
-        Ok(changed)
+        self.store.select_model(session, model, said, connected).await
     }
 
-    /// The turn under way in `session` goes on on `model`, once the step it's at is done: the
-    /// conversation is on it already (`select_model`). What it does first, or `None` with no turn
-    /// under way.
-    pub async fn switch_turn(&self, session: &str, model: Value) -> io::Result<Option<SwitchWaits>> {
-        let model = serde_json::from_value(model)?;
-        match self.line(|reply| line::Request::Switch { session: session.to_owned(), model: Some(model), reply }).await? {
-            Some((turn, subagents)) => Ok(Some(turn.waits(subagents).await)),
-            None => Ok(None),
-        }
+    /// The turn under way in `session` goes on on the model the conversation was put on
+    /// (`select_model`), once the step it's at is done. That turn, or `None` with none under way.
+    pub async fn switch_turn(&self, session: &str) -> io::Result<Option<Switched>> {
+        self.line(|reply| line::Request::Switch { session: session.to_owned(), reply }).await
     }
 
     pub async fn select_agent(
@@ -3604,7 +3595,7 @@ impl Service {
         );
         // Taken up from an earlier resident, it may wait to go on on another model still.
         if recovered && let Some(model) = self.store.switching(session, &id).await? {
-            turn.switch_to(Some(model));
+            turn.switch_to(model);
         }
         Ok(Live {
             _rental: rental,

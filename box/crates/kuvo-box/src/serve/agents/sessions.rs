@@ -13,7 +13,7 @@ use kuvo_agents::{
     session_view,
 };
 use kuvo_agents::{
-    session_runs::{Cancelled, Edited, LineEdit, SessionRuns},
+    session_runs::{Cancelled, Edited, LineEdit, SessionRuns, Switched},
     session_store::{MessageOrder, SessionStore},
 };
 use kuvo_engine::{
@@ -153,6 +153,15 @@ impl Inventory {
                 .emit_from("session.model.selected", data, directory);
         }
         Ok(true)
+    }
+
+    /// The conversation put on `model`, by its person or its lead (`said`): a turn under way goes on
+    /// there once the step it's at is done. Whether it's here, and that turn.
+    async fn switch_model(&self, id: &str, model: Value, said: Option<String>) -> io::Result<Option<Option<Switched>>> {
+        if !self.select_model(id, model, said).await? {
+            return Ok(None);
+        }
+        Ok(Some(self.runs()?.switch_turn(id).await?))
     }
 
     /// The agents' feed, where there are agents here.
@@ -974,23 +983,23 @@ impl AgentSessionSource for Inventory {
         Box::pin(async move { self.store.kuvo_instructions(id).await })
     }
 
-    fn select_model<'a>(&'a self, id: &'a str, model: Value, said: Option<String>) -> AgentCall<'a, bool> {
+    fn select_model<'a>(&'a self, id: &'a str, model: Value) -> AgentCall<'a, bool> {
         Box::pin(async move {
             self.taken(id).await?;
-            Inventory::select_model(self, id, model, said).await
+            Inventory::select_model(self, id, model, None).await
         })
     }
 
-    fn switch_model<'a>(&'a self, id: &'a str, model: Value, said: String) -> AgentCall<'a, Option<Option<kuvo_engine::SwitchWaits>>> {
+    fn switch_model<'a>(&'a self, id: &'a str, model: Value, said: Option<String>) -> AgentCall<'a, Option<Option<kuvo_engine::SwitchWaits>>> {
         use kuvo_agents::session_runs::SwitchWaits as Waits;
         use kuvo_engine::SwitchWaits;
         Box::pin(async move {
             self.taken(id).await?;
-            if !Inventory::select_model(self, id, model.clone(), Some(said)).await? {
+            let Some(turn) = Inventory::switch_model(self, id, model, said).await? else {
                 return Ok(None);
-            }
-            let waits = self.runs()?.switch_turn(id, model).await?;
-            Ok(Some(waits.map(|waits| match waits {
+            };
+            let Some(turn) = turn else { return Ok(Some(None)) };
+            Ok(Some(Some(match turn.waits().await {
                 Waits::Step => SwitchWaits::Step,
                 Waits::Answer => SwitchWaits::Answer,
                 Waits::Summary => SwitchWaits::Summary,
@@ -1728,10 +1737,11 @@ pub(crate) fn register_reads(inventory: Inventory, list: kuvo_engine::LocalSessi
                 .map_err(|_| missing(given))?
                 .into_owned();
             let model = call.body["model"].clone();
-            if !inventory
-                .select_model(&id, model, None)
+            if inventory
+                .switch_model(&id, model, None)
                 .await
                 .map_err(super::refuse)?
+                .is_none()
             {
                 return Err(missing(&id));
             }

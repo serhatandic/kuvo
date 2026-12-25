@@ -1,4 +1,4 @@
-//! A session put on another model by its lead while it works: it finishes the step it's at and
+//! A session put on another model by its lead or its person while it works: it finishes the step it's at and
 //! goes on with the same turn there, by itself, nothing done twice and nothing lost.
 
 use super::{reads::{read, step, text, tool}, *};
@@ -7,10 +7,22 @@ use kuvo_agents::session_runs::SwitchWaits;
 impl Case {
     /// Its lead puts `id` on `model`: what the turn does first.
     async fn switches(&self, id: &str, provider: &str, model: &str) -> Option<SwitchWaits> {
+        self.put_on(id, provider, model, Some(format!("Mira switched to {model}"))).await
+    }
+
+    /// Its person picks `model` for `id`: what the turn does first.
+    async fn picks(&self, id: &str, provider: &str, model: &str) -> Option<SwitchWaits> {
+        self.put_on(id, provider, model, None).await
+    }
+
+    async fn put_on(&self, id: &str, provider: &str, model: &str, said: Option<String>) -> Option<SwitchWaits> {
         let picked = json!({"providerID": provider, "id": model});
         let agents = self.with(|script| script.agents.clone()).unwrap();
-        self.runs.select_model(id, picked.clone(), Some(format!("Mira switched to {model}")), &agents).await.unwrap().unwrap();
-        self.runs.switch_turn(id, picked).await.unwrap()
+        self.runs.select_model(id, picked, said, &agents).await.unwrap().unwrap();
+        match self.runs.switch_turn(id).await.unwrap() {
+            Some(turn) => Some(turn.waits().await),
+            None => None,
+        }
     }
 
     /// A step's end: the tool `name` ran.
@@ -135,23 +147,85 @@ async fn switched_back_before_its_step_ended_nothing_is_interrupted() {
     assert_eq!((case.stops(), case.runs().len()), (0, 1));
 }
 
-// The picker's own way is as it was: the turn ends on its model, also where a lead's switch waited.
+// A switch means one thing, whoever makes it: the last one counts.
 #[tokio::test]
-async fn a_model_its_person_picks_is_the_next_turns() {
+async fn a_model_its_person_picks_takes_over_after_the_step_also_from_a_leads_switch() {
     let mut case = Case::new().await;
     let id = case.under_way("ses_picked", None).await;
+    let turn = case.ran()[0].0.clone();
+    case.send(&id, "next message", Delivery::Queue).await;
     case.switches(&id, "codex-cli", "two").await;
-    let agents = case.with(|script| script.agents.clone()).unwrap();
-    case.runs.select_model(&id, json!({"providerID": "codex-cli", "id": "three"}), None, &agents).await.unwrap();
+    assert_eq!(case.picks(&id, "codex-cli", "three").await, Some(SwitchWaits::Step));
     case.runs_a_tool("make").await;
+    case.on(2).await;
+    assert_eq!(case.ran()[1], (turn, "three".to_owned()), "the same turn, once");
+    assert!(case.idles(&id).await.is_empty(), "it never stopped");
+    assert_eq!(case.inbox(&id).await.len(), 1);
+    // Only a lead's switch is said by name.
+    assert_eq!(case.lines(&id).await, ["Mira switched to two"]);
+
+    // The model it's on, picked again: the turn just goes on.
+    assert_eq!(case.picks(&id, "codex-cli", "three").await, Some(SwitchWaits::Nothing));
+    case.runs_a_tool("test").await;
+    case.quiet().await;
+    assert_eq!((case.stops(), case.runs().len()), (1, 2));
+}
+
+// Two picks that come at once end alike, whichever is told to the turn last.
+#[tokio::test]
+async fn of_picks_at_once_the_turn_goes_on_on_the_conversations() {
+    let case = Case::new().await;
+    let id = case.under_way("ses_atonce", None).await;
+    let agents = case.with(|script| script.agents.clone()).unwrap();
+    for model in ["two", "three"] {
+        case.runs.select_model(&id, json!({"providerID": "codex-cli", "id": model}), None, &agents).await.unwrap();
+    }
+    let (one, other) = tokio::join!(case.runs.switch_turn(&id), case.runs.switch_turn(&id));
+    assert!(one.unwrap().is_some() && other.unwrap().is_some());
+    case.runs_a_tool("make").await;
+    case.on(2).await;
+    assert_eq!(case.ran()[1].1, "three");
+}
+
+// What it asks stays there to be answered, and the switch comes after.
+#[tokio::test]
+async fn a_question_stays_answerable_while_a_pick_waits() {
+    use kuvo_agents::{live_asks::Reply, session::{Answer, QuestionAsk}};
+    let mut case = Case::new().await;
+    let id = case.under_way("ses_asking", None).await;
+    let sink = case.with(|script| script.sink.as_ref().and_then(std::sync::Weak::upgrade)).unwrap();
+    let mut pending = case.runs.asks().pending();
+    let asked = tokio::spawn(async move {
+        sink.question(QuestionAsk {
+            id: "size".into(), title: "Which size?".into(), fields: Vec::new(), tool_call_id: None, metadata: Default::default(),
+        }).await
+    });
+    pending.wait_for(|asks| !asks.is_empty()).await.unwrap();
+    assert_eq!(case.picks(&id, "codex-cli", "two").await, Some(SwitchWaits::Answer));
+    case.runs_a_tool("beside the question").await;
     case.quiet().await;
     assert_eq!((case.stops(), case.runs().len()), (0, 1));
-    case.release(Outcome::Succeeded);
+    let key = pending.borrow().keys().next().unwrap().clone();
+    case.runs.asks().reply(key, Reply::Question(Answer::Submitted(Default::default()))).await.unwrap();
+    assert!(matches!(asked.await.unwrap(), Ok(Answer::Submitted(_))));
+    case.runs_a_tool("after it").await;
+    case.on(2).await;
+    assert_eq!(case.ran()[1].1, "two");
+}
+
+// The turn ends as failed, in the conversation: it doesn't sit idle without a word.
+#[tokio::test]
+async fn a_picked_model_that_cannot_start_ends_the_turn_and_says_why() {
+    let mut case = Case::new().await;
+    let id = case.under_way("ses_cannot", None).await;
+    case.with(|script| script.fails_to_open = true);
+    case.picks(&id, "codex-cli", "two").await;
+    case.runs_a_tool("make").await;
     case.settled(&id, 1).await;
-    case.with(|script| script.mode = Mode::Replies);
-    case.send(&id, "next", Delivery::Steer).await;
-    case.settled(&id, 2).await;
-    assert_eq!(case.ran()[1].1, "three");
+    let idles = case.idles(&id).await;
+    assert_eq!(idles[0]["outcome"], "failed", "{idles:?}");
+    assert!(serde_json::to_string(&case.rows(&id).await).unwrap().contains("It couldn't start."));
+    assert!(!case.runs.running().contains(&id));
 }
 
 #[tokio::test]

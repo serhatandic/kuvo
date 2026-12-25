@@ -132,7 +132,7 @@ impl BotEngine {
         let failed = |error: std::io::Error| Unreachable(error.to_string());
         let source = self.theirs(session).await.ok_or_else(|| Unreachable("That conversation isn't here.".into()))?;
         let waited = self.engine.queues.get(session).await.map_err(failed)?.has_limit_stop();
-        let Some(turn) = source.switch_model(session, model.clone(), said).await.map_err(failed)? else {
+        let Some(turn) = source.switch_model(session, model.clone(), Some(said)).await.map_err(failed)? else {
             return Err(Unreachable("That conversation isn't here.".into()));
         };
         if !waited {
