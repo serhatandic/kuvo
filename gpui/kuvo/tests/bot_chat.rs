@@ -392,3 +392,17 @@ fn a_message_from_another_day_says_so(cx: &mut TestAppContext) {
     assert_eq!(narrow.size, before.size);
     assert!(narrow.bottom() <= at(cx, "words-answer").top());
 }
+
+/// Held with nothing in it but what others told it, the queue says so on one line, with Resume.
+#[gpui::test]
+fn a_held_queue_with_nothing_of_yours_says_so(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.pause_queue(BOT, true);
+    stand_in.queue_line(BOT, Some("Queue paused"));
+    let (_view, cx) = opened_with(stand_in.clone(), BOT, &two_turns(), false, true, cx);
+    let (says, resume) = (at(cx, "queue-says"), at(cx, "queue-resume"));
+    assert!((says.center().y - resume.center().y).abs() <= px(1.) && says.right() < resume.left());
+    assert!(!shown(cx, "queue-line"), "once");
+    click(cx, "queue-resume");
+    assert_eq!(stand_in.seen_at("POST", &format!("kuvo/sessions/{BOT}/queue/resume")).len(), 1);
+}

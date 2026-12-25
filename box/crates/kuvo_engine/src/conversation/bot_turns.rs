@@ -136,7 +136,7 @@ impl Engine {
         }
     }
 
-    async fn is_bots(&self, session: &str) -> bool {
+    pub(crate) async fn is_bots(&self, session: &str) -> bool {
         match self.agent_session(session).await {
             Ok(Some((_, header))) => bot_note::is_bot(&Value::Object(header)),
             _ => false,

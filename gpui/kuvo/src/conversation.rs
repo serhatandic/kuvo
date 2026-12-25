@@ -2833,10 +2833,6 @@ impl ConversationView {
     fn queue_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mut items = self.queue_shown(cx);
         let sending: HashSet<String> = self.pending_queued(cx).into_iter().map(|item| item.id).collect();
-        // (With nothing waiting, nothing's said over it: a usage limit's row says it.)
-        if items.is_empty() && (self.queue.line.is_none() || self.queue.limit_said().is_some()) {
-            return None;
-        }
         let c = cx.theme().colors.clone();
         let running = self.running;
         // What's said over the queue now, as its box says it for whether the conversation runs.
@@ -2844,9 +2840,14 @@ impl ConversationView {
         // Held at a usage limit (#5631): what's said over what waits is its own view, with Send
         // All Now; the box's words for older clients (`line`) aren't said again.
         let limited = self.queue.limit_said().is_some();
+        // (With nothing waiting, nothing's said over it: a usage limit's row says it. Its box says
+        // where something waits that isn't listed.)
+        if items.is_empty() && if limited { bar.line.is_none() } else { self.queue.line.is_none() } {
+            return None;
+        }
         let bar = if limited { kuvo_box::queue::Offered::default() } else { bar };
         let header = limited.then(|| self.limit_header.clone());
-        let hide_line = limited;
+        let mut line = self.queue.line.clone().filter(|_| !limited);
         let can_drag = self.queue_move_pending.is_none() && items.iter().filter(|item| item.can_reorder()).take(2).count() == 2;
         let mut previous_slots = HashMap::new();
         let change = self.queue_drag.as_ref().or(self.queue_move_pending.as_ref());
@@ -3018,14 +3019,16 @@ impl ConversationView {
                 .flex_col()
                 .children(header)
                 .children((bar.line.is_some() || bar.go.is_some()).then(|| {
-                    div().flex().items_center().justify_between().px(space::S2)
+                    // (Why it waits stands beside what's offered on it.)
+                    let line = bar.line.clone().or_else(|| line.take());
+                    div().flex().items_center().justify_between().gap(space::S2).px(space::S2)
                         .text_ui(TypeSize::Caption).text_color(c.text_muted)
-                        .children(bar.line.clone())
+                        .child(div().min_w_0().debug_selector(|| "queue-says".into()).children(line))
                         .children(bar.go.clone().filter(|go| go.id == "resume").map(|go| div().debug_selector(|| "queue-resume".into()).child(
                             Button::new("queue-resume", go.title).ghost().size(ButtonSize::Small).when_some(go.tooltip, |button, tooltip| button.tooltip(tooltip)).on_click(cx.listener(|this, _, _, cx| this.resume_queue(cx))),
                         )))
                 }))
-                .children(self.queue.line.clone().filter(|_| !hide_line).map(|line| div().debug_selector(|| "queue-line".into()).px(space::S2).pb(space::S1).text_ui(TypeSize::Caption).text_color(c.text_muted).child(line)))
+                .children(line.map(|line| div().debug_selector(|| "queue-line".into()).px(space::S2).pb(space::S1).text_ui(TypeSize::Caption).text_color(c.text_muted).child(line)))
                 .child(div().id("queue-rows").max_h(QUEUE_ROW_HEIGHT * 4.).overflow_y_scroll().track_scroll(&self.queue_scroll)
                     .on_drag_move(cx.listener(Self::drag_over_queue))
                     .on_drop(cx.listener(|this, drag: &QueueDrag, window, cx| {

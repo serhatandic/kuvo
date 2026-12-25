@@ -852,7 +852,10 @@ every client, and with no client connected.
   whether it runs. A state is `{line?, go?, menu?}`: a line of words, the main action and the
   rest, each action `{id, title, tooltip?}`. The `id` names the route, on the list the message came
   from (its conversation's `queue`, or this box's `delivery`): `steer`, `now` and `edit` on the
-  message, `remove` its `DELETE`, `resume` the queue's. A paused queue's `bar.idle` says
+  message, `remove` its `DELETE`, `resume` the queue's. What sessions, wake-ups and others tell a bot
+  waits as the rest does and isn't in its `items`, unless its delivery isn't confirmed. Held with
+  nothing else in it, the queue says "Queue paused": as its `line`, or, where a usage limit has that,
+  as `bar`'s, and a client draws it with nothing listed. A paused queue's `bar.idle` says
   "Queue paused" (unless the queue's `line` says why) and offers Resume. A refusal's words are its
   `message`. A box before #5616 says none of these: a client offers Steer while the run goes on,
   Send Now on one for the next step or on the box, Send with none, and Resume over a paused queue
