@@ -120,8 +120,9 @@ impl GroupChats {
         Ok(group_chats)
     }
 
-    pub(super) async fn resume(&self) -> Reply<()> {
-        let group_chats = self;
+    /// How many chats couldn't be opened.
+    pub(super) async fn resume(&self) -> Reply<usize> {
+        let (group_chats, mut unopened) = (self, 0);
         let ids = group_chats.0.store.list()?;
         group_chats.listen();
         let mut deleted = std::collections::HashSet::new();
@@ -130,7 +131,13 @@ impl GroupChats {
                 host: group_chats.here(),
                 id,
             };
-            group_chats.submit(group_chat.clone(), Command::Resume).await?;
+            // (One that can't be opened keeps none of the others from it.)
+            if let Err(error) = group_chats.submit(group_chat.clone(), Command::Resume).await {
+                let why = group_chats.0.store.load(&group_chat.id).err().unwrap_or(error);
+                eprintln!("Kuvo could not open the group chat {}: {why}", group_chat.id);
+                unopened += 1;
+                continue;
+            }
             if group_chats.0.native.is_some() {
                 match group_chats.0.actor.watch(&group_chat) {
                     Ok(saved) => group_chats.resume_tasks(&saved.borrow())?,
@@ -150,7 +157,7 @@ impl GroupChats {
         if !deleted.is_empty() {
             group_chats.empty_mail(deleted);
         }
-        Ok(())
+        Ok(unopened)
     }
     pub fn here(&self) -> String {
         self.0.reader.view().roster.local().id
@@ -316,6 +323,7 @@ impl GroupChats {
         let reads = matches!(call.tool, GroupChatTool::GroupChatRead(_));
         let id = digest(&("action", &call.conversation, &call.operation))?;
         self.enqueue(group_chat.host.clone(), id.clone(), MailKind::Action { call })?;
+        let _asking = reads.then(|| self.asking(&group_chat.host, &id));
         match self
             .response(&group_chat.host, &id, std::time::Duration::from_secs(30))
             .await?

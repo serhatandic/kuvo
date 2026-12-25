@@ -97,8 +97,8 @@ impl Runner {
         let snapshot = match self.store.load(&key.id) {
             Ok(group_chat) if group_chat.group_chat == *key => Some(watch::channel(Arc::new(group_chat)).0),
             Err(GroupChatError::Missing) => None,
-            Ok(_) => return Err(GroupChatError::Conflict),
-            Err(e) => return Err(e),
+            // (It's asked again each time, and opens once it can.)
+            _ => return Err(store::unopened()),
         };
         let (tx, rx) = mpsc::channel(64);
         let mailbox = Mailbox {
@@ -188,8 +188,12 @@ impl Actor {
             .map(|tx| tx.borrow().clone())
     }
     fn save(&self, group_chat: GroupChat, previous: Option<u64>) -> Reply<()> {
-        self.store.save(&group_chat, previous)?;
-        news::committed(self.current().as_deref(), &group_chat);
+        let current = self.current();
+        match current.as_deref().filter(|saved| Some(saved.revision) == previous) {
+            Some(saved) => self.store.save_since(&group_chat, saved)?,
+            None => self.store.save(&group_chat, previous)?,
+        }
+        news::committed(current.as_deref(), &group_chat);
         let mut snapshot = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(tx) = snapshot.as_ref() {
             tx.send_replace(Arc::new(group_chat));
@@ -237,9 +241,11 @@ impl Actor {
         let last = group_chat.updated_at;
         group_chat.revision += 1;
         group_chat.updated_at = now.max(last);
+        // (Reading does nothing twice, and what was read isn't worth a copy of its own.)
+        let reads = matches!(&c, Command::Tool(call) if matches!(call.tool, GroupChatTool::GroupChatRead(_)));
         let outcome = group_chat.apply(self.host.as_ref(), c)?;
         if let (Some((origin, operation, digest)), Outcome::Receipt(response)) =
-            (identity, &outcome)
+            (identity.filter(|_| !reads), &outcome)
         {
             group_chat.receipts.push(Receipt {
                 origin,
@@ -982,16 +988,13 @@ mod tests {
     async fn a_failed_check_in_write_recovers_without_another_command() {
         let s = release().await;
         let mut updates = s.actor.watch(&s.key).unwrap();
-        let file = s.home.path().join("group_chats/group_chat_test/group_chat-v2.json");
-        let saved = file.with_extension("saved");
-        std::fs::rename(&file, &saved).unwrap();
-        std::fs::create_dir(&file).unwrap();
+        let database = rusqlite::Connection::open(s.home.path().join("group_chats/group_chats-1.sqlite")).unwrap();
+        database.execute_batch("ALTER TABLE rows RENAME TO away").unwrap();
         tokio::time::advance(Duration::from_secs(7001)).await;
         tokio::task::yield_now().await;
         tokio::task::yield_now().await;
         assert_eq!(updates.borrow().state, GroupChatState::WaitingForEvidence);
-        std::fs::remove_dir(&file).unwrap();
-        std::fs::rename(saved, file).unwrap();
+        database.execute_batch("ALTER TABLE away RENAME TO rows").unwrap();
         tokio::time::timeout(
             Duration::from_secs(30),
             updates.wait_for(|r| r.checks[0].outcome == Some(CheckOutcome::Overdue)),
@@ -1808,6 +1811,7 @@ mod tests {
         let file = s.home.path().join("group_chats/group_chat_test/group_chat.json");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, old.to_string()).unwrap();
+        assert_eq!(old_files::bring(s.home.path(), &store::Store::new(s.home.path())).unwrap(), 0);
         // Nothing old is asked again by itself.
         assert!(asked(&s).is_empty());
         let answer = |operation: &str| s.client("answer", json!({"operation":operation,"ask":"split:result_old","yes":true}));
@@ -2096,7 +2100,7 @@ mod tests {
             s.send(delete.clone()).await;
             assert!(open.borrow_and_update().deleted, "whoever has it open is told");
             assert!(matches!(s.actor.watch(&s.key), Err(GroupChatError::Missing)));
-            let saved = std::fs::read_to_string(s.home.path().join("group_chats/group_chat_test/group_chat-v2.json")).unwrap();
+            let saved = serde_json::to_string(&s.group_chat()).unwrap();
             for said in ["Ready?", "Review", "What changed?", "Hold."] {
                 assert!(!saved.contains(said), "{said}: {saved}");
             }

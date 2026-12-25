@@ -40,6 +40,21 @@ impl Drop for Starting {
     }
 }
 
+/// An agent reading a chat of another computer, until it has its page or no longer waits for it.
+pub(super) struct Asking(std::sync::Weak<service::Inner>, Key);
+impl Drop for Asking {
+    fn drop(&mut self) {
+        if let Some(inner) = self.0.upgrade() {
+            let (peer, id) = &self.1;
+            let mut b = inner.network.book.lock().unwrap();
+            b.sent.remove(&self.1);
+            b.received.remove(&(peer.clone(), format!("reply_{id}")));
+            drop(b);
+            inner.network.changed.send_replace(());
+        }
+    }
+}
+
 pub(super) struct Network {
     relay: Option<RelayHandle>,
     book: Mutex<Book>,
@@ -99,7 +114,29 @@ fn journal(
     })
 }
 
+/// Whether that asks for a page to read. It does nothing twice, so neither it nor its answer is kept.
+fn reads(body: &MailKind) -> bool {
+    matches!(body, MailKind::Action { call } if matches!(call.tool, GroupChatTool::GroupChatRead(_)))
+}
+
+/// What a turn was given to read, once it's there: nothing asks for that again.
+pub(super) fn shortened(journal: &PeerJournal) -> Option<PeerJournal> {
+    match &journal.mail.body {
+        MailKind::Grant { grant, page } if !page.messages.is_empty() => {
+            let page = ReadPage { messages: vec![], ..page.clone() };
+            let body = MailKind::Grant { grant: grant.clone(), page };
+            Some(PeerJournal { mail: GroupChatMail { body, ..journal.mail.clone() }, ..journal.clone() })
+        }
+        _ => None,
+    }
+}
+
 impl GroupChats {
+    /// What's asked under that ID goes once this is dropped.
+    pub(super) fn asking(&self, peer: &str, id: &str) -> Asking {
+        Asking(Arc::downgrade(&self.0), (peer.to_owned(), id.to_owned()))
+    }
+
     pub(super) fn computer(
         &self,
         key: &str,
@@ -356,7 +393,9 @@ impl GroupChats {
                 Err(GroupChatError::Conflict)
             };
         }
-        self.0.store.save_journal(&entry)?;
+        if !reads(&mail.body) {
+            self.0.store.save_journal(&entry)?;
+        }
         b.sent.insert(key, entry);
         drop(b);
         self.0.network.changed.send_replace(());
@@ -524,6 +563,17 @@ impl GroupChats {
             .is_ok_and(|rx| rx.borrow().grant.as_ref().is_some_and(|g| g.key == grant.key))
     }
 
+    /// Whether that's from a chat here that can't be opened now: nothing says yet whether it's still due.
+    fn cant_open(&self, mail: &GroupChatMail) -> bool {
+        let chat = match &mail.body {
+            MailKind::Grant { grant, .. } => &grant.key.group_chat,
+            MailKind::StartTask { part } | MailKind::CheckTask { part } => &part.group_chat,
+            MailKind::Invite { invitation } | MailKind::Start { invitation, .. } => &invitation.group_chat,
+            _ => return false,
+        };
+        chat.host == self.here() && self.0.actor.watch(chat).is_err_and(|error| !matches!(error, GroupChatError::Missing))
+    }
+
     fn retry(&self, peer: String, mail: GroupChatMail) {
         let key = (peer.clone(), mail.delivery.clone());
         if !self
@@ -560,6 +610,11 @@ impl GroupChats {
                 };
                 if done && !live {
                     break;
+                }
+                if group_chats.cant_open(&mail) {
+                    drop(group_chats);
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    continue;
                 }
                 let computer = group_chats.computer(&peer);
                 if live
@@ -754,8 +809,10 @@ impl GroupChats {
         }
     }
 
-    /// The same for mail that may just have been done with.
+    /// For mail that may just have been done with: takes out what nothing needs any more, and all its
+    /// words where its chat was deleted.
     fn finished(&self, direction: Direction, key: &Key) {
+        self.shorten(direction, key);
         let chat = {
             let b = self.0.network.book.lock().unwrap();
             let of = match direction { Direction::Outgoing => &b.sent, Direction::Incoming => &b.received };
@@ -773,6 +830,18 @@ impl GroupChats {
             return;
         }
         self.empty_done(direction, key);
+    }
+
+    fn shorten(&self, direction: Direction, key: &Key) {
+        let mut b = self.0.network.book.lock().unwrap();
+        let of = match direction { Direction::Outgoing => &mut b.sent, Direction::Incoming => &mut b.received };
+        let Some(kept) = of.get_mut(key) else { return };
+        if let Some(short) = shortened(kept) {
+            match self.0.store.shorten_journal(&short) {
+                Ok(()) => *kept = short,
+                Err(error) => eprintln!("Kuvo could not shorten the mail {} of a group chat: {error}", key.1),
+            }
+        }
     }
 
     fn empty_done(&self, direction: Direction, key: &Key) {
@@ -818,7 +887,14 @@ impl GroupChats {
         if !sent.acknowledged {
             let mut updated = sent.clone();
             updated.acknowledged = true;
-            self.0.store.save_journal(&updated)?;
+            match shortened(&updated) {
+                Some(short) => {
+                    self.0.store.shorten_journal(&short)?;
+                    updated = short;
+                }
+                None if reads(&updated.mail.body) => {}
+                None => self.0.store.save_journal(&updated)?,
+            }
             *sent = updated;
             self.0.network.changed.send_replace(());
         }
@@ -1085,7 +1161,9 @@ impl GroupChats {
                     return Err(GroupChatError::Conflict);
                 }
             } else {
-                self.0.store.save_journal(&entry)?;
+                if !reads(&mail.body) {
+                    self.0.store.save_journal(&entry)?;
+                }
                 b.received.insert(key.clone(), entry);
                 if matches!(mail.body, MailKind::Result { .. } | MailKind::Cancel { .. }) {
                     self.0.network.changed.send_replace(());
@@ -1132,9 +1210,13 @@ impl GroupChats {
                 delivery: response.1.clone(),
                 body: answer?,
             };
-            let answer = journal(&sender, reply.clone(), Direction::Outgoing, true)?;
-            self.0.store.save_journal(&answer)?;
-            b.sent.insert(response, answer);
+            if reads(&mail.body) {
+                b.received.remove(&key);
+            } else {
+                let answer = journal(&sender, reply.clone(), Direction::Outgoing, true)?;
+                self.0.store.save_journal(&answer)?;
+                b.sent.insert(response, answer);
+            }
             reply
         };
         if let MailKind::StartTask { part } = &mail.body
@@ -1314,7 +1396,9 @@ impl GroupChats {
             _ => return Err(GroupChatError::Conflict),
         }
         let entry = journal(sender, reply.clone(), Direction::Incoming, true)?;
-        self.0.store.save_journal(&entry)?;
+        if !reads(&request) {
+            self.0.store.save_journal(&entry)?;
+        }
         self.0
             .network
             .book

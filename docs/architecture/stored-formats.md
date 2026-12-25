@@ -43,7 +43,7 @@ What a later Kuvo tells (an answer to an app, a line of a followed list, what an
 | Wake-ups and watches | `wakes/`, bot schedules, `wakes.json` | Folder. The box and the shell keeper both read them. A one-off named `9999999999-<letters>-back` waits for the person instead of a time: the box renames it to its time once they're back. An older version keeps it listed last and never sends it. |
 | Whether the person is at a computer | `run/at-computer.json` | v1. The last word of this computer (`own`) and of each other one (`others`, by key): here, away or closed with since when, unknown, or no app, with the clock's seconds east of UTC. Never which app, what for or where. A newer version is left out and said again over the next connection. |
 | Group chats and bridge delivery | `groups/<id>/{group,messages}.json` | `group.json` carries `kuvo:1`; the messages are unmarked. Only read, once, to make each [one of today’s](#group-chats). What 0.7.2 kept beside them to deliver between computers (`pending-memory.json`, `agents/{peer-memory,peer-turns,peer-outbox,peer-work}.json`, `groups/peer-*.json`) is read by nothing and left as it is. |
-| Group chats | `group_chats/group_chat_*/group_chat-v2.json`, `group_chats/peer-v2/*.json`, `group_chats/peer-v2-files/*.json`, `group_chats/peer-v2-manage/*.json`, `group_chats/earlier/*.json` | Independent `kuvo:2` records. The `kuvo:1` ones before them (`group_chat.json`, `peer/*.json`) are read and never written. `earlier/` (`kuvo:1`) says what came along of each chat in `groups/`. The original host owns its group chat and each computer owns its journals. Both are backed up and held for review on restore. See [Group chats](#group-chats). |
+| Group chats | `group_chats/group_chats-1.sqlite{,-wal,-shm}`, `group_chats/earlier/*.json` | `user_version` 1; a newer one is refused, with words, and left as it is. One that’s damaged is kept beside a new one as `group_chats-1.damaged-<time>.sqlite`, and a notice says so. `earlier/` (`kuvo:1`) says what came along of each chat in `groups/`. The original host owns its group chat and each computer owns its mail. Both are backed up and held for review on restore. See [Group chats](#group-chats). |
 | Projects and worktrees | `box/{projects,worktrees,found-folders,folders,placements,bring-backs}.json`, `box/put-away/<id>/kept.json`, Git worktrees | v1. A worktree that's put away is a `restorable` record; its optional `id`, `at`, `bytes` and `aloneSince` (since when no session goes on in it: kept a week from then) are ignored by older readers, and `put-away/<id>/` holds what Git doesn't. A worktree's optional `mark` is also in the file `kuvo-worktree` of its own Git folder: only where both agree is it Kuvo's to put away. Its optional `takenOver` says that it got its mark later, so it's never surely Kuvo's. Its optional `named` is a digest of the worktree (or the id of what was kept) that the person agreed goes with its last session: only exactly that goes without being kept. `returned` keeps the records of what was kept of worktrees that are back, for a week. Rows and fields that can't be read are written back as they are. `kept.json` carries `formatVersion:1`; with an unknown version the worktree stays put away and says so. The project list checks its `version:1`; worktree records and first-seen paths write v1; the rehome folder list has a v1 header entry older readers skip. A project's optional `copyEnv` and `placedFrom` are ignored by older readers. `placements.json` (projects put here from another computer) carries `formatVersion:1`; a newer or damaged one is left untouched and nothing is placed until it's readable. The optional `placed.envFiles` holds local digests of shared configuration separately from working files. The optional `placed.keptEnv` names the files kept locally on the last refresh, or those that kept it from going in. `placed.files` says `deleted` of a committed file that's gone as it is on the source. The optional `placed.branches` holds where Kuvo left each branch it took the copy off; without it, one that was rewritten since counts as having commits made here. Older readers skip both fields. Without a digest, differing local files stay untouched. A placement's optional `sessions`, `pulling`, `bringing`, `brought` and `bringBack` are skipped by older readers. `bring-backs.json` (changes brought back to this computer onto a branch, the last per computer and folder) carries `formatVersion:1`; a newer or unreadable history is left untouched. `box/packs/` (packs made for another computer, gone after a day) and `.kuvo-placing-<id>/` beside a reserved project folder (a first clone or copy being prepared and gathered on the same volume, with its moved marker; an update being written, with `writing.json` and the files it moved aside in `aside/<their digest>/`, to go on from after a restart; one with a `writing.json` that can't be read stays until nothing is aside) and `box/bring-backs/<id>/` (what's being pulled) are working folders, never read across versions. `box/kept-files/<placement>/<n>/` holds the person's files that an update moved and that couldn't go back in their place, each under its path in the project: named in the placement's words while they're there, never deleted by Kuvo. Git owns the worktree layout. |
 | Git preferences and backups | `box/git.json`, per-repository backup objects and refs | v1 migration record. Git objects and refs are external. Settings embedded in engine configuration follow its schema. |
 | Artifacts | `artifacts/artifacts.db{,-wal,-shm}`, `artifacts/{copies,settings.json}`; the Library index and thumbnails | SQLite, `user_version` 1: a row for each file, one for each of its versions, and which conversations and bots it's from. A newer version closes only the artifacts, and leaves the file as it is. The running Kuvo is its only writer, and one change is one transaction. A copy is a plain file named by its hash, and goes once no version keeps it. `gone` in a file's row is since when it isn't there: 30 days later its last copy goes, unless it's pinned, was `shown` or a conversation names it. v1 on the storage budget and the Library log. Thumbnails are rebuilt from the files; content keeps its own format. |
@@ -156,17 +156,36 @@ The first effectful reader of a socket, command, signed envelope or archive chec
 
 ## Group chats
 
-The [group chat types](../../box/crates/kuvo_work/src/group_chats/types.rs) define the sealed
-`group_chats/<id>/group_chat-v2.json` document. It has its own `kuvo:2` marker. The host alone
-replaces the entire document atomically before dispatch. A group chat ID starts with
+Each computer keeps its group chats, and its mail about any, in one
+[database](../../box/crates/kuvo_work/src/group_chats/store.rs), `group_chats/group_chats-1.sqlite`. The
+[group chat types](../../box/crates/kuvo_work/src/group_chats/types.rs) define what’s in it, as JSON.
+
+- `chats` has one row for each chat: its `id`, its `revision` and the rest of its record in `body`, without the
+  lists that get longer as it goes on.
+- `rows` has those: each row of `messages`, `results`, `checks`, `outbox`, `partings` and `receipts`, with its
+  `place` in its list. A save writes the rows that changed and the chat’s own, in one transaction, only if
+  `revision` is still the one it started from. So it costs the same however long the chat is.
+- `mail` has what this computer sent and received, by `peer`, `direction` (`in` or `out`) and `delivery` ID, with
+  the `digest` it came or left with, `acknowledged`, `unsent` and the `body`.
+- A message that can’t be read shows as “This message can’t be read.” in its place, and its row stays. Any other
+  row of a chat that’s missing or can’t be read keeps that chat from opening, and the others open. What’s for it
+  and from it waits until it opens. Mail that can’t be read is left out: its digest is still known, so it’s neither
+  taken twice nor sent again.
+- An optional field can be added to a body: an older Kuvo reads the rest and drops it when it saves that body.
+  Anything an older one would misread needs a new `user_version`.
+- What an agent read isn’t kept, neither in `receipts` nor in `mail`: an agent that asks again reads again.
+
+The betas before kept each chat and each mail in a file: `group_chats/<id>/group_chat-v2.json` and
+`group_chat.json`, and `peer-v2*/*.json` and `peer/*.json`. As Kuvo starts, what isn’t in the database, or has a
+newer `revision` there, is [written into it](../../box/crates/kuvo_work/src/group_chats/old_files.rs). The files stay,
+so a beta that’s gone back to finds its own. If a chat went on in both, the one with the higher `revision` counts: the
+database’s is kept as `replaced-<revision>.json` in the chat’s folder where the file’s takes its place. One deleted
+in either stays deleted, and its folder goes. So do copies of what an agent read. A chat that couldn’t be taken over
+isn’t taken for missing: mail for it waits.
+
+The host alone writes a chat, before it dispatches anything. A group chat ID starts with
 `group_chat_` and stays paired with the creating computer’s key even when the leader
 moves. No group file or layout step changes.
-
-A chat saved as `kuvo:1` stays in `group_chat.json`. It is
-[read into today’s record](../../box/crates/kuvo_work/src/group_chats/earlier.rs), and its first change
-is written beside it as `group_chat-v2.json`, which then wins. The old file is never
-changed, so a build from before finds its chats as it left them, without what came later.
-Reading one starts nothing: a closed chat rests until someone writes in it.
 
 The group chats of 0.7.2 and the betas after it (`groups/<id>/{group,messages}.json`) are only read, and stay
 until the person deletes the chat. At the start,
@@ -193,10 +212,9 @@ once. `grp_x` is `group_chat_grpx` from then on, also where a pin names it.
   purpose commit together. A bot opening supplies both name and purpose.
 - `named` says that the person named the chat, so a leader’s plan doesn’t. `deleted` marks one that was
   deleted: what’s left are its IDs, `brought`, and what still has to reach other computers. Its members are in
-  `partings`, each until its computer no longer tells it of the chat. They aren’t in `outbox`, as an older Kuvo
-  can’t read that delivery and opens no group chat then. It’s in no list, and is kept so that late mail finds it
-  gone. An older Kuvo that saves the record drops all three, and shows a deleted chat as an empty one.
-- The mail of a deleted chat in `peer-v2*/` loses its body once it’s done with, on its host and on the computers of
+  `partings`, each until its computer no longer tells it of the chat. It’s in no list, and is kept so that late mail finds it
+  gone. What was in its rows is overwritten, also in the log, there at the latest when Kuvo next starts.
+- The mail of a deleted chat loses its body once it’s done with, on its host and on the computers of
   its members and those the person wrote from. It keeps its ID and digest, so one that comes again is known. A member’s computer keeps the results and
   parts it was given, as handed out work goes on. Files shared in the chat expire as other attachments do.
 - Ordered `members` keep requested specs, attribution, admission receipts,
@@ -225,7 +243,7 @@ once. `grp_x` is `group_chat_grpx` from then on, also where a pin names it.
   deadline: a turn ends when it answers, when that exact turn ends, or when the person says so. `requests` tracks hands raised. `checks`
   keeps pending and settled evidence bindings with their deadlines.
 - The host commits a result, its message, its `tasks` with stable IDs, `outbox` and `receipts`
-  in one replacement. `results` keeps every one in order, each immutable, with the time and the
+  in one transaction. `results` keeps every one in order, each immutable, with the time and the
   leader that wrote it. A task, a card and a Work Queue note name their own result.
   What the person answered to a result’s questions, and whether its work was handed out, is
   kept beside that result. `allowed` is what gave the go-ahead for each assignment in results from before
@@ -251,18 +269,9 @@ once. `grp_x` is `group_chat_grpx` from then on, also where a pin names it.
   A changed request under the same key conflicts. Delivery progress and task
   reports may change later.
 
-Each computer keeps sealed `group_chats/peer-v2/` journals with a separate `kuvo:2`,
-peer key, direction, mail, digest and acknowledgement. Readers and writers
-refuse unknown versions of either file without rewriting the bytes. The ordinary home wipe covers the entire directory.
-The peer journal filename is the lowercase hex SHA-256 digest of the compact
-JSON array `[peer,direction,delivery]`. Retries may only advance the acknowledgement and, before
-it, say whether a start left (`unsent`).
-A journal of mail about files (a client command with `files`, or the kind `files`) is kept in
-`group_chats/peer-v2-files/` in the same way. A Kuvo from before files can’t read one, and opens no
-group chat over a journal it can’t read: gone back to, it doesn’t see these, and they go on from
-where they were once it’s updated again. Mail that renames, deletes or forgets a group chat is in
-`group_chats/peer-v2-manage/` for the same reason. An emptied journal is always in `peer-v2/`.
-A `kuvo:1` journal in `group_chats/peer/` has the same name and still counts, so no delivery is taken twice.
+Mail is saved before it’s sent or acted on. Retries may only advance the acknowledgement and, before
+it, say whether a start left (`unsent`). A turn that arrived where it was given (kind `grant`) loses the messages it
+came with. The ordinary home wipe covers the entire directory.
 
 A start that left this computer is its recipient’s to settle: the host never declines that task
 itself, nor gives it to anyone else. `unsent` in its journal says it never left, and the host clears

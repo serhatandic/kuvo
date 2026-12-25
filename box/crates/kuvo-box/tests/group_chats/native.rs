@@ -1498,6 +1498,45 @@ async fn a_chat_of_another_computer_is_renamed_and_deleted_and_its_member_there_
     .unwrap()
 }
 
+/// What was said is in the chat. Neither computer keeps it again for each turn and each time an agent read it.
+#[tokio::test]
+async fn what_an_agent_read_or_was_given_isnt_kept_beside_the_chat() {
+    timeout(LIMIT, async {
+        let (mut a, mut b, relay) = machines().await;
+        let r = a.open("Offline search?", json!([{"session":NEON}])).await;
+        a.plan(sources()).await;
+        a.ask(json!({"session":NEON}), need("b")).await;
+        b.take(NEON).await;
+        for asked in [json!({"groupChat":r}), json!({"groupChat":r,"after":0})] {
+            let read = b.call(NEON, "group_chat_read", asked).await;
+            let ToolOutcome::Read { page } = read.outcome else { panic!() };
+            assert!(!page.messages.is_empty());
+        }
+        b.call(NEON, "group_chat_say", json!({"text":"Index titles."})).await;
+        a.take(LEAD).await;
+        assert!(a.saved(&r).messages.iter().any(|m| m.text == "Index titles."));
+        for m in [&a, &b] {
+            let mut given = 0;
+            for journal in Store::new(m.home.path()).journals().unwrap() {
+                match &journal.mail.body {
+                    MailKind::Grant { page, .. } => {
+                        given += 1;
+                        assert!(page.messages.is_empty(), "{journal:?}");
+                    }
+                    MailKind::Action { call } => assert!(!matches!(call.tool, GroupChatTool::GroupChatRead(_)), "{call:?}"),
+                    MailKind::Receipt { receipt, .. } => assert!(!matches!(receipt.outcome, ToolOutcome::Read { .. }), "{receipt:?}"),
+                    _ => {}
+                }
+            }
+            assert_eq!(given, 1);
+        }
+        assert!(a.saved(&r).receipts.iter().all(|r| !matches!(&r.response, Response::Tool(t) if matches!(t.outcome, ToolOutcome::Read { .. }))));
+        relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
 /// Nobody of it is on the computer you wrote from: that one still keeps nothing of it, and whoever has it
 /// open there is told.
 #[tokio::test]
@@ -1944,6 +1983,66 @@ async fn a_sleeping_sandbox_is_said_asleep_as_its_bots_say_it() {
     })
     .await
     .unwrap();
+}
+
+/// What's for a chat that can't be opened, and what's from it, waits until it can.
+#[test]
+fn a_chat_that_cannot_be_opened_for_a_while_loses_nothing() {
+    let (home, other, r) = run_cold_within(LONG, async {
+        let link = watch::channel(true).0;
+        let (mut a, b, relay) = machines_on(link.subscribe()).await;
+        let r = a.open("Can we ship?", json!([{"session":NEON}])).await;
+        a.plan(sources()).await;
+        a.joined(&r).await;
+        a.take(LEAD).await;
+        link.send_replace(false);
+        off_to(&a, ATLAS).await;
+        a.send(&r, "Look.", json!([{"session":NEON}])).await;
+        a.call(LEAD, "group_chat_pass", json!({})).await;
+        while !unsent_turn(&a) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        relay.abort();
+        (a.home, b.home, r)
+    });
+    let change = |home: &Path, sql: &str| {
+        let db = rusqlite::Connection::open(home.join("group_chats/group_chats-1.sqlite")).unwrap();
+        assert_eq!(db.execute(sql, []).unwrap(), 1);
+    };
+    change(home.path(), "UPDATE chats SET body = '-' || body");
+    let boot = async |home, other| {
+        let (a, one) = Machine::boot(home, true, true).await;
+        let (b, two) = Machine::boot(other, false, true).await;
+        let bridge = forward(one.unwrap(), two.unwrap());
+        tokio::join!(a.ready(), b.ready());
+        (a, b, bridge)
+    };
+    let said: GroupChatMail = serde_json::from_value(json!({"kuvo":1,"delivery":"said","body":{"kind":"client","command":{"action":"send","body":{
+        "operation":"said","groupChat":r,"text":"From Atlas.","mentions":[],"pasted":[]}}}})).unwrap();
+    let (home, other) = run_cold(async {
+        let (a, b, bridge) = boot(home, other).await;
+        a.group_chats.receive(b.here(), said.clone()).await.unwrap_err();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(unsent_turn(&a));
+        assert!(Store::new(a.home.path()).journals().unwrap().iter().all(|sent| !matches!(sent.mail.body, MailKind::Refused { .. })));
+        bridge.abort();
+        (a.home, b.home)
+    });
+    change(home.path(), "UPDATE chats SET body = substr(body, 2)");
+    run_cold(async {
+        let (a, mut b, bridge) = boot(home, other).await;
+        b.take(NEON).await;
+        // (Atlas sends it until it's answered.)
+        a.group_chats.receive(b.here(), said).await.unwrap();
+        assert!(a.saved(&r).messages.iter().any(|m| m.text == "From Atlas."));
+        bridge.abort();
+    });
+}
+
+/// A turn on another computer that's still to be sent there.
+fn unsent_turn(machine: &Machine) -> bool {
+    Store::new(machine.home.path()).journals().unwrap().iter()
+        .any(|sent| matches!(sent.mail.body, MailKind::Grant { .. }) && !sent.acknowledged)
 }
 
 /// Which words another computer gives when it can't open a group chat, and what is wrong there.

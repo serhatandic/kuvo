@@ -1,97 +1,289 @@
-//! One sealed snapshot per group chat and one sealed receipt per peer delivery.
-//! The version before kept both under other names. Those files are read and never
-//! written, so going back to it finds its own chats as it left them.
-//! The actor serializes changes. The disk lock also fences an overlapping
-//! resident during restart, including the version check before replacement.
-use super::{ClientCommand, GroupChatMail, MailKind, PeerJournal, earlier, service, Reply, GroupChat, GroupChatError, GroupChatId, GroupChatStore};
-use kuvo_store::{files, locks::LineLock};
-use serde::{Deserialize, de::DeserializeOwned};
-use sha2::{Digest, Sha256};
+//! Every group chat of this computer and its mail with others, in one database. What grows as a chat
+//! goes on is a row each, so saving writes what changed and never the whole chat.
+//! The actor serializes changes. A transaction also fences an overlapping resident during restart,
+//! including the revision check before anything is written.
+use super::{Direction, GroupChat, GroupChatError, GroupChatId, GroupChatMail, GroupChatStore, MailKind, Message, MessageKind, PeerJournal, Reply, old_files};
+use kuvo_store::{files, format, sqlite};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use serde::{Serialize, de::DeserializeOwned};
 use std::{
-    fs, io,
+    collections::HashSet,
+    io,
     path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard},
     time::Duration,
 };
 
-const VERSION: u64 = 2;
-const EARLIER: u64 = 1;
-const PEER: &str = "peer-v2";
-/// Journals of mail about files. A Kuvo from before them can't read those, and opens no group chat
-/// over one it can't read, so they're where it doesn't look.
-const PEER_FILES: &str = "peer-v2-files";
-/// The same for mail that renames, deletes or forgets a group chat.
-const PEER_MANAGE: &str = "peer-v2-manage";
+const VERSION: u32 = 2;
+const FILE: &str = "group_chats-1.sqlite";
+const BUSY: Duration = Duration::from_secs(5);
+const STEPS: &[fn(&Connection) -> rusqlite::Result<()>] = &[|db| {
+    // `place` is a row's index in its list. A mail's digest is the one it came or left with, also once its
+    // body lost what nothing needs any more.
+    db.execute_batch(
+        "CREATE TABLE chats (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, body TEXT NOT NULL);
+         CREATE TABLE rows (chat TEXT NOT NULL, list TEXT NOT NULL, place INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (chat, list, place));
+         CREATE TABLE mail (peer TEXT NOT NULL, direction TEXT NOT NULL, delivery TEXT NOT NULL, digest TEXT NOT NULL,
+             acknowledged INTEGER NOT NULL, unsent INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (peer, direction, delivery));",
+    )
+}];
 
-#[derive(Clone, Debug)]
+const UNREADABLE: &str = "This message can’t be read.";
+
 pub struct Store {
-    root: PathBuf,
+    path: PathBuf,
+    db: Mutex<Option<Connection>>,
+    /// Those that are still only in a file (`old_files`).
+    pub(super) left: Mutex<HashSet<GroupChatId>>,
 }
 
 impl Store {
     pub fn new(home: &Path) -> Self {
-        Self {
-            root: home.join("group_chats"),
+        Self { path: home.join("group_chats").join(FILE), db: Mutex::default(), left: Mutex::default() }
+    }
+
+    /// Before anything else at a start: a database that's damaged is kept beside the new one that takes
+    /// its place. Its path then.
+    pub fn set_damaged_aside(&self) -> Reply<Option<PathBuf>> {
+        let sound = (|| -> Result<bool, sqlite::Error> {
+            let db = open(&self.path)?;
+            let said: String = db.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+            *self.lock() = Some(db);
+            Ok(said == "ok")
+        })();
+        match sound {
+            Ok(true) => return Ok(None),
+            Ok(false) => {}
+            Err(sqlite::Error::Sql(error) | sqlite::Error::Open { source: error, .. }) if sqlite::is_damaged(&error) => {}
+            Err(error) => return Err(failed(error)),
         }
-    }
-
-    /// What the version before kept of a chat that was deleted since.
-    pub fn erase_earlier(&self, id: &GroupChatId) -> Reply<()> {
-        Ok(files::remove_file_synced(&self.earlier_path(id)?)?)
-    }
-
-    fn folder(&self, name: &str) -> Reply<PathBuf> {
-        directory(&self.root)?;
-        let path = self.root.join(name);
-        directory(&path)?;
-        Ok(path)
-    }
-
-    fn group_chat_path(&self, id: &GroupChatId) -> Reply<PathBuf> {
-        Ok(self.folder(id.as_str())?.join("group_chat-v2.json"))
-    }
-
-    fn earlier_path(&self, id: &GroupChatId) -> Reply<PathBuf> {
-        Ok(self.folder(id.as_str())?.join("group_chat.json"))
-    }
-
-    fn current(&self, id: &GroupChatId) -> Reply<Option<(GroupChat, PathBuf)>> {
-        let path = self.group_chat_path(id)?;
-        if let Some(record) = read(&path, VERSION)? {
-            return Ok(Some((record, path)));
-        }
-        let path = self.earlier_path(id)?;
-        let Some(bytes) = checked(&path, EARLIER)? else {
-            return Ok(None);
-        };
-        Ok(Some((earlier::read(&bytes)?, path)))
-    }
-
-    // Peer keys and remote delivery IDs never become path components.
-    fn journal_path(&self, journal: &PeerJournal) -> Reply<PathBuf> {
-        let folder = match &journal.mail.body {
-            body if has_files(body) => PEER_FILES,
-            MailKind::Forget { .. } | MailKind::Client { command: ClientCommand::Rename(_) | ClientCommand::Delete(_), .. } => PEER_MANAGE,
-            _ => PEER,
-        };
-        Ok(self.folder(folder)?.join(journal_name(journal)?))
-    }
-
-    fn current_journal(&self, journal: &PeerJournal) -> Reply<Option<PeerJournal>> {
-        for folder in [PEER, PEER_FILES, PEER_MANAGE] {
-            if let Some(saved) = read(&self.folder(folder)?.join(journal_name(journal)?), VERSION)? {
-                return Ok(Some(saved));
+        *self.lock() = None;
+        let aside = self.path.with_file_name(format!("group_chats-1.damaged-{}.sqlite", kuvo_store::now_ms_u64()));
+        for end in ["-wal", "-shm", ""] {
+            let beside = |path: &Path| PathBuf::from(format!("{}{end}", path.display()));
+            match std::fs::rename(beside(&self.path), beside(&aside)) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+                _ => {}
             }
         }
-        earlier_journal(&self.folder("peer")?.join(journal_name(journal)?))
+        files::sync_parent(&self.path)?;
+        self.with(|_| Ok(()))?;
+        Ok(Some(aside))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<Connection>> {
+        self.db.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn with<T>(&self, work: impl FnOnce(&mut Connection) -> Reply<T>) -> Reply<T> {
+        let mut db = self.lock();
+        let db = match &mut *db {
+            Some(db) => db,
+            none => none.insert(open(&self.path).map_err(failed)?),
+        };
+        work(db)
+    }
+
+    pub(super) fn change<T>(&self, work: impl FnOnce(&Transaction) -> Reply<T>) -> Reply<T> {
+        self.with(|db| {
+            let change = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql)?;
+            let done = work(&change)?;
+            // (A Kuvo that was replaced meanwhile writes nothing over what the new one read.)
+            kuvo_store::fence::check()?;
+            change.commit().map_err(sql)?;
+            Ok(done)
+        })
+    }
+
+    /// Leaves nothing in the log of what was taken out.
+    pub(super) fn forget(&self) -> Reply<()> {
+        self.with(|db| sqlite::empty_log(db).map(drop).map_err(sql))
     }
 }
 
-fn has_files(body: &MailKind) -> bool {
-    match body {
-        MailKind::Client { files, .. } => !files.is_empty(),
-        MailKind::Files { .. } => true,
-        _ => false,
+fn open(path: &Path) -> Result<Connection, sqlite::Error> {
+    if !path.try_exists()? {
+        // (An empty file is a new database. SQLite gives the files beside it the same access.)
+        files::private_folder(path.parent().expect("the database has its folder"))?;
+        match files::write_new(path, b"") {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error.into()),
+            _ => {}
+        }
     }
+    let db = sqlite::open_wal(path, BUSY, "group chats", STEPS)?;
+    db.query_row("PRAGMA secure_delete=ON", [], |_| Ok(()))?;
+    // (Kuvo may have stopped before what was deleted left the log.)
+    sqlite::empty_log(&db)?;
+    Ok(db)
+}
+
+fn failed(error: sqlite::Error) -> GroupChatError {
+    match error {
+        sqlite::Error::Format(format::Error::Unsupported { found, .. }) if found.parse::<u64>().is_ok() => {
+            GroupChatError::Version(found.parse().unwrap_or_default())
+        }
+        sqlite::Error::ReadLease(error) => error.into(),
+        error => io::Error::other(error).into(),
+    }
+}
+
+pub(super) fn sql(error: rusqlite::Error) -> GroupChatError {
+    io::Error::other(error).into()
+}
+
+/// It's here and can't be opened now: what's for it waits.
+pub(super) fn unopened() -> GroupChatError {
+    GroupChatError::Unavailable("This group chat couldn’t be opened.".into())
+}
+
+fn check(version: u32) -> Reply<()> {
+    if version != VERSION {
+        return Err(GroupChatError::Version(version.into()));
+    }
+    Ok(())
+}
+
+/// The lists of a chat that get longer as it goes on.
+macro_rules! each_list {
+    ($do:ident) => {
+        $do!(messages, results, checks, outbox, partings, receipts)
+    };
+}
+
+/// The chat without those.
+fn head(chat: &GroupChat) -> Reply<String> {
+    let mut head = chat.clone();
+    macro_rules! empty {
+        ($($list:ident),*) => { $(head.$list = vec![];)* };
+    }
+    each_list!(empty);
+    Ok(serde_json::to_string(&head)?)
+}
+
+fn rows<T: DeserializeOwned>(db: &Connection, id: &GroupChatId, list: &str, unreadable: impl Fn(&[T]) -> Option<T>) -> Reply<Vec<T>> {
+    let mut query = db.prepare_cached("SELECT place, body FROM rows WHERE chat = ?1 AND list = ?2 ORDER BY place").map_err(sql)?;
+    let mut found = query.query(params![id.as_str(), list]).map_err(sql)?;
+    let mut all = vec![];
+    while let Some(row) = found.next().map_err(sql)? {
+        if row.get::<_, usize>(0).map_err(sql)? != all.len() {
+            return Err(io::Error::other(format!("Some {list} of {} are missing.", id.as_str())).into());
+        }
+        let read = serde_json::from_str(row.get_ref(1).and_then(|body| Ok(body.as_str()?)).map_err(sql)?);
+        all.push(match read {
+            Ok(one) => one,
+            Err(error) => unreadable(&all).ok_or(error)?,
+        });
+    }
+    Ok(all)
+}
+
+/// Its row stays as it is, so whoever can read it finds it.
+fn unreadable(before: &[Message]) -> Option<Message> {
+    let last = before.last();
+    Some(Message {
+        sequence: last.map_or(1, |m| m.sequence + 1),
+        at: last.map_or(0, |m| m.at),
+        kind: MessageKind::Notice,
+        author: None,
+        text: UNREADABLE.into(),
+        reply_to: None,
+        mentions: vec![],
+        attachments: vec![],
+        files: vec![],
+        result_id: None,
+        answers: None,
+        turn: None,
+    })
+}
+
+pub(super) fn chat(db: &Connection, id: &GroupChatId) -> Reply<Option<GroupChat>> {
+    let head = db
+        .query_row("SELECT body FROM chats WHERE id = ?1", [id.as_str()], |row| row.get::<_, String>(0))
+        .optional()
+        .map_err(sql)?;
+    let Some(head) = head else { return Ok(None) };
+    let mut chat: GroupChat = serde_json::from_str(&head)?;
+    check(chat.kuvo)?;
+    if chat.group_chat.id != *id {
+        return Err(GroupChatError::Conflict);
+    }
+    chat.messages = rows(db, id, "messages", unreadable)?;
+    macro_rules! fill {
+        ($_messages:ident, $($list:ident),*) => { $(chat.$list = rows(db, id, stringify!($list), |_| None)?;)* };
+    }
+    each_list!(fill);
+    Ok(Some(chat))
+}
+
+fn write_rows<T: Serialize + PartialEq>(db: &Transaction, id: &GroupChatId, list: &str, was: &[T], now: &[T]) -> Reply<()> {
+    let mut put = db.prepare_cached("INSERT OR REPLACE INTO rows (chat, list, place, body) VALUES (?1, ?2, ?3, ?4)").map_err(sql)?;
+    for (place, row) in now.iter().enumerate().filter(|(place, row)| was.get(*place) != Some(*row)) {
+        put.execute(params![id.as_str(), list, place, serde_json::to_string(row)?]).map_err(sql)?;
+    }
+    if now.len() < was.len() {
+        db.execute("DELETE FROM rows WHERE chat = ?1 AND list = ?2 AND place >= ?3", params![id.as_str(), list, now.len()]).map_err(sql)?;
+    }
+    Ok(())
+}
+
+/// `was` is what's kept.
+pub(super) fn write(db: &Transaction, now: &GroupChat, was: Option<&GroupChat>) -> Reply<()> {
+    let id = &now.group_chat.id;
+    db.execute("INSERT OR REPLACE INTO chats (id, revision, body) VALUES (?1, ?2, ?3)", params![id.as_str(), now.revision, head(now)?]).map_err(sql)?;
+    macro_rules! differing {
+        ($($list:ident),*) => { $(write_rows(db, id, stringify!($list), was.map_or(&[], |was| &was.$list), &now.$list)?;)* };
+    }
+    each_list!(differing);
+    Ok(())
+}
+
+fn way(direction: Direction) -> &'static str {
+    match direction {
+        Direction::Incoming => "in",
+        Direction::Outgoing => "out",
+    }
+}
+
+/// One whose body can't be read stays as it is, and is known by its digest: it's neither taken twice nor
+/// sent again.
+fn mail(row: &rusqlite::Row) -> rusqlite::Result<PeerJournal> {
+    let (peer, direction, delivery): (_, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
+    let direction = if direction == "out" { Direction::Outgoing } else { Direction::Incoming };
+    let body = serde_json::from_str::<MailKind>(row.get_ref(6)?.as_str()?);
+    if let Err(error) = &body {
+        eprintln!("Kuvo could not read the group chat mail {delivery}, so it’s left out: {error}");
+    }
+    Ok(PeerJournal {
+        kuvo: VERSION,
+        peer,
+        direction,
+        digest: row.get(3)?,
+        acknowledged: row.get::<_, bool>(4)? || body.is_err() && direction == Direction::Outgoing,
+        unsent: row.get::<_, bool>(5)? && body.is_ok(),
+        mail: GroupChatMail { kuvo: 1, body: body.unwrap_or(MailKind::Ack { delivery: delivery.clone() }), delivery },
+    })
+}
+
+const MAIL: &str = "SELECT peer, direction, delivery, digest, acknowledged, unsent, body FROM mail";
+
+pub(super) fn kept(db: &Connection, journal: &PeerJournal) -> Reply<Option<PeerJournal>> {
+    db.query_row(
+        &format!("{MAIL} WHERE peer = ?1 AND direction = ?2 AND delivery = ?3"),
+        params![journal.peer, way(journal.direction), journal.mail.delivery],
+        mail,
+    )
+    .optional()
+    .map_err(sql)
+}
+
+pub(super) fn put_mail(db: &Connection, journal: &PeerJournal) -> Reply<()> {
+    db.execute(
+        "INSERT OR REPLACE INTO mail (peer, direction, delivery, digest, acknowledged, unsent, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![journal.peer, way(journal.direction), journal.mail.delivery, journal.digest, journal.acknowledged, journal.unsent,
+            serde_json::to_string(&journal.mail.body)?],
+    )
+    .map(drop)
+    .map_err(sql)
 }
 
 fn without_lead(mail: &GroupChatMail) -> GroupChatMail {
@@ -102,217 +294,93 @@ fn without_lead(mail: &GroupChatMail) -> GroupChatMail {
     mail
 }
 
-fn journal_name(journal: &PeerJournal) -> Reply<String> {
-    let key = serde_json::to_vec(&(&journal.peer, journal.direction, &journal.mail.delivery))?;
-    Ok(format!("{}.json", hex::encode(Sha256::digest(key))))
-}
-
-/// Both computers read the same mail into the same bytes, so the digest is
-/// made again from those. An unanswered delivery then still matches itself.
-fn earlier_journal(path: &Path) -> Reply<Option<PeerJournal>> {
-    let Some(bytes) = checked(path, EARLIER)? else {
-        return Ok(None);
-    };
-    let mut value: serde_json::Value = serde_json::from_slice(&bytes)?;
-    value["kuvo"] = VERSION.into();
-    earlier::mail(&mut value["mail"]);
-    let mut journal: PeerJournal = serde_json::from_value(value)?;
-    journal.digest = service::digest(&journal.mail)?;
-    Ok(Some(journal))
-}
-
-fn directory(path: &Path) -> io::Result<()> {
-    match path.symlink_metadata() {
-        Ok(meta) if meta.is_dir() => Ok(()),
-        Ok(_) => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Expected a group chat directory",
-        )),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
-}
-
-fn present(path: &Path) -> io::Result<bool> {
-    match path.symlink_metadata() {
-        Ok(meta) if meta.is_file() => Ok(true),
-        Ok(_) => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Expected a group chat file",
-        )),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
-fn check(version: u64, expected: u64) -> Reply<()> {
-    if version != expected {
-        return Err(GroupChatError::Version(version));
-    }
-    Ok(())
-}
-
-fn checked(path: &Path, version: u64) -> Reply<Option<Vec<u8>>> {
-    // Decode only the marker first. A future body may have no fields in
-    // common with today's record and must never be treated as absent.
-    #[derive(Deserialize)]
-    struct Header {
-        kuvo: u64,
-    }
-    if !present(path)? {
-        return Ok(None);
-    }
-    let bytes = fs::read(path)?;
-    check(serde_json::from_slice::<Header>(&bytes)?.kuvo, version)?;
-    Ok(Some(bytes))
-}
-
-fn read<T: DeserializeOwned>(path: &Path, version: u64) -> Reply<Option<T>> {
-    Ok(match checked(path, version)? {
-        Some(bytes) => Some(serde_json::from_slice(&bytes)?),
-        None => None,
-    })
-}
-
-fn lock(path: &Path) -> Reply<LineLock> {
-    let folder = path
-        .parent()
-        .expect("group chat files live inside their own folder");
-    Ok(LineLock::acquire(
-        &folder.join(".lock"),
-        Duration::from_secs(5),
-    )?)
-}
-
 impl GroupChatStore for Store {
     fn list(&self) -> Reply<Vec<GroupChatId>> {
-        directory(&self.root)?;
-        let mut ids = vec![];
-        for name in files::list_checked(&self.root)? {
-            let Some(id) = name.to_str().and_then(|s| s.parse::<GroupChatId>().ok()) else {
-                continue;
-            };
-            // A crash during first publication can leave a directory with
-            // only drafts. Load checks the version of every published ID.
-            if present(&self.group_chat_path(&id)?)? || present(&self.earlier_path(&id)?)? {
-                ids.push(id);
-            }
-        }
-        ids.sort();
-        Ok(ids)
+        self.with(|db| {
+            let mut query = db.prepare_cached("SELECT id FROM chats ORDER BY id").map_err(sql)?;
+            let ids = query.query_map([], |row| row.get::<_, String>(0)).map_err(sql)?.collect::<Result<Vec<_>, _>>().map_err(sql)?;
+            ids.iter().map(|id| id.parse().map_err(|_| GroupChatError::Conflict)).collect()
+        })
     }
 
     fn load(&self, id: &GroupChatId) -> Reply<GroupChat> {
-        let (record, path) = self.current(id)?.ok_or(GroupChatError::Missing)?;
-        if &record.group_chat.id != id {
-            return Err(GroupChatError::Conflict);
-        }
-        // A crash after rename can leave the new name visible before its
-        // directory barrier. Seal before the actor can replay any effects.
-        files::seal_file(&path)?;
-        Ok(record)
+        let read = self.with(|db| {
+            // (Its rows as they are together, whoever writes meanwhile.)
+            let db = db.transaction().map_err(sql)?;
+            chat(&db, id)
+        })?;
+        read.ok_or_else(|| if self.left.lock().unwrap().contains(id) { unopened() } else { GroupChatError::Missing })
     }
 
     fn save(&self, group_chat: &GroupChat, previous_revision: Option<u64>) -> Reply<()> {
-        check(group_chat.kuvo.into(), VERSION)?;
-        let path = self.group_chat_path(&group_chat.group_chat.id)?;
-        let _guard = lock(&path)?;
-        let Some((current, saved)) = self.current(&group_chat.group_chat.id)? else {
-            if previous_revision.is_some() {
-                return Err(GroupChatError::Missing);
+        check(group_chat.kuvo)?;
+        self.change(|db| match chat(db, &group_chat.group_chat.id)? {
+            None if previous_revision.is_some() => Err(GroupChatError::Missing),
+            None => write(db, group_chat, None),
+            // (An identical retry: it was saved, and only that wasn't known.)
+            Some(current) if current == *group_chat => Ok(()),
+            Some(current) if current.group_chat != group_chat.group_chat
+                || Some(current.revision) != previous_revision
+                || group_chat.revision <= current.revision => Err(GroupChatError::Conflict),
+            Some(current) => write(db, group_chat, Some(&current)),
+        })?;
+        if group_chat.deleted { self.forget() } else { Ok(()) }
+    }
+
+    fn save_since(&self, group_chat: &GroupChat, saved: &GroupChat) -> Reply<()> {
+        check(group_chat.kuvo)?;
+        self.change(|db| {
+            let kept: Option<u64> = db
+                .query_row("SELECT revision FROM chats WHERE id = ?1", [group_chat.group_chat.id.as_str()], |row| row.get(0))
+                .optional()
+                .map_err(sql)?;
+            let kept = kept.ok_or(GroupChatError::Missing)?;
+            if kept != saved.revision || saved.group_chat != group_chat.group_chat || group_chat.revision <= kept {
+                return Err(GroupChatError::Conflict);
             }
-            return Ok(files::write_new(&path, &serde_json::to_vec(group_chat)?)?);
-        };
-        // A previous publication may have reached rename but failed the
-        // directory barrier. Only an identical retry can seal it in place.
-        if current == *group_chat {
-            return Ok(files::seal_file(&saved)?);
-        }
-        if current.group_chat != group_chat.group_chat
-            || Some(current.revision) != previous_revision
-            || group_chat.revision <= current.revision
-        {
-            return Err(GroupChatError::Conflict);
-        }
-        Ok(files::write_atomic(&path, &serde_json::to_vec(group_chat)?)?)
+            write(db, group_chat, Some(saved))
+        })?;
+        if group_chat.deleted { self.forget() } else { Ok(()) }
     }
 
     fn journals(&self) -> Reply<Vec<PeerJournal>> {
-        let mut journals = vec![];
-        let mut seen = std::collections::HashMap::new();
-        for (folder, current) in [(PEER, true), (PEER_FILES, true), (PEER_MANAGE, true), ("peer", false)] {
-            let folder = self.folder(folder)?;
-            let mut names = files::list_checked(&folder)?;
-            names.sort();
-            for name in names {
-                if files::is_write_draft(&name)
-                    || !name.to_string_lossy().ends_with(".json")
-                {
-                    continue;
-                }
-                let path = folder.join(&name);
-                if let Some(first) = seen.get(&name) {
-                    // Kuvo stopped as `empty_journal` was about to remove this one.
-                    let first: &PeerJournal = &journals[*first];
-                    if matches!(first.mail.body, MailKind::Ack { .. } | MailKind::Refused { .. }) && first.digest != service::digest(&first.mail)? {
-                        files::remove_file_synced(&path)?;
-                    }
-                    continue;
-                }
-                seen.insert(name.clone(), journals.len());
-                let journal = if current {
-                    read(&path, VERSION)?
-                } else {
-                    earlier_journal(&path)?
-                }
-                .ok_or(GroupChatError::Missing)?;
-                if *journal_name(&journal)? != *name {
-                    return Err(GroupChatError::Conflict);
-                }
-                files::seal_file(&path)?;
-                journals.push(journal);
-            }
-        }
-        Ok(journals)
-    }
-
-    fn empty_journal(&self, journal: &PeerJournal) -> Reply<()> {
-        check(journal.kuvo.into(), VERSION)?;
-        let path = self.journal_path(journal)?;
-        let _guard = lock(&path)?;
-        files::write_atomic(&path, &serde_json::to_vec(journal)?)?;
-        for folder in [PEER, PEER_FILES, PEER_MANAGE, "peer"] {
-            let kept = self.folder(folder)?.join(journal_name(journal)?);
-            if kept != path {
-                files::remove_file_synced(&kept)?;
-            }
-        }
-        Ok(())
+        self.with(|db| {
+            let mut query = db.prepare_cached(MAIL).map_err(sql)?;
+            query.query_map([], mail).map_err(sql)?.collect::<Result<_, _>>().map_err(sql)
+        })
     }
 
     fn save_journal(&self, journal: &PeerJournal) -> Reply<()> {
-        check(journal.kuvo.into(), VERSION)?;
-        let path = self.journal_path(journal)?;
-        let _guard = lock(&path)?;
-        let known = present(&path)?;
-        let Some(mut current) = self.current_journal(journal)? else {
-            return Ok(files::write_new(&path, &serde_json::to_vec(journal)?)?);
-        };
-        // Only the acknowledgement may advance, and until then whether it left this computer. A
-        // repeated enqueue must never undo a received ack, even if it carries the original digest.
-        let (acknowledged, unsent) = (current.acknowledged, current.unsent);
-        // A new session's start gains what its leader may do as it leaves, once.
-        if unsent && !journal.unsent && without_lead(&current.mail) == without_lead(&journal.mail) {
-            (current.mail, current.digest) = (journal.mail.clone(), journal.digest.clone());
-        }
-        current.acknowledged = journal.acknowledged;
-        current.unsent = journal.unsent;
-        if current != *journal {
-            return Err(GroupChatError::Conflict);
-        }
-        if acknowledged || !journal.acknowledged && unsent == journal.unsent {
-            return if known { Ok(files::seal_file(&path)?) } else { Ok(()) };
-        }
-        Ok(files::write_atomic(&path, &serde_json::to_vec(journal)?)?)
+        check(journal.kuvo)?;
+        self.change(|db| {
+            let Some(mut current) = kept(db, journal)? else { return put_mail(db, journal) };
+            // Only the acknowledgement may advance, and until then whether it left this computer. A
+            // repeated enqueue must never undo a received ack, even if it carries the original digest.
+            let (acknowledged, unsent) = (current.acknowledged, current.unsent);
+            // A new session's start gains what its leader may do as it leaves, once.
+            if unsent && !journal.unsent && without_lead(&current.mail) == without_lead(&journal.mail) {
+                (current.mail, current.digest) = (journal.mail.clone(), journal.digest.clone());
+            }
+            current.acknowledged = journal.acknowledged;
+            current.unsent = journal.unsent;
+            if current != *journal {
+                return Err(GroupChatError::Conflict);
+            }
+            if acknowledged || !journal.acknowledged && unsent == journal.unsent {
+                return Ok(());
+            }
+            put_mail(db, journal)
+        })
+    }
+
+    fn shorten_journal(&self, journal: &PeerJournal) -> Reply<()> {
+        check(journal.kuvo)?;
+        self.change(|db| put_mail(db, journal))
+    }
+
+    fn empty_journal(&self, journal: &PeerJournal) -> Reply<()> {
+        self.shorten_journal(journal)?;
+        old_files::erase_mail(self.path.parent().expect("the database has its folder"), journal)?;
+        self.forget()
     }
 }
