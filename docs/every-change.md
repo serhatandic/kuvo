@@ -16,6 +16,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - When a group chat on another computer doesn’t open, it says why: that computer isn’t connected, didn’t answer or couldn’t open it.
 - Moving a conversation works on a computer that’s in use, however much it has done before. It was refused for a minute or more with “still indexing the receipts”, and on a busy computer every time.
 - What you never allow counts on all your computers, however many rules there are. With over 500 on one computer, its rules weren’t shared at all, and nothing said so. The page now names the rules there’s no room for on the others.
+- Files you attach stay as long as their conversation. They used to go after 14 days, and a picture pasted into something you hadn’t sent yet after a week.
+- When a file an agent made is deleted, Kuvo keeps its last copy for 30 days, then clears it. It keeps the copy for good if the file is pinned or an agent showed it to you. Settings › Storage says so.
+- Kuvo keeps its list of the files your agents made once instead of twice. On a busy computer that frees more than 100 MB.
 - **Delete everything** takes your sign-ins, keys and the Vault first, and a file it can’t delete no longer stops the rest: Kuvo names the folder that stays. If the computer goes off half way, the next Kuvo you install here finishes it, and Git forgets the worktrees that went.
 - Removing Kuvo and keeping its data signs out all it can, also when one sign-in can’t be cleared.
 - A bot’s settings name the model it really runs on, also after you switched it in its chat. “Model unavailable” shows only when it can’t run.

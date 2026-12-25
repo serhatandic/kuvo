@@ -117,6 +117,7 @@ const areas = new Map([
   ["bot-import", "./bot-import.test.mjs"],
   ["bots", "./routes.test.mjs"],
   ["wake-durability", "./wake-durability.test.mjs"],
+  ["artifact-beta-log", "./artifact-beta-log.test.mjs"],
   ["artifact-durability", "./artifact-durability.test.mjs"],
   ["crash-durability", "./crash-durability.test.mjs"],
   ["skill-durability", "./skill-durability.test.mjs"],

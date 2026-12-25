@@ -2487,6 +2487,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bots-compact-states", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "outputs-popover-media", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(conversation_activity) },
     Screen { slug: "outputs-popover-images", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(conversation_activity_images) },
+    Screen { slug: "outputs-copy-went", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(output_copy_went) },
+    Screen { slug: "outputs-copy-went-picture", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(output_copy_went_picture) },
     Screen { slug: "outputs-popover-bot", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_activity) },
     // A long schedule in the same popover: a few of each, then Show All (it scrolls as one).
     Screen { slug: "outputs-popover-bot-long", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_activity) },
@@ -2888,6 +2890,23 @@ fn conversation_activity_loading(workspace: &mut Workspace, _: &mut Window, cx: 
 
 fn conversation_activity_images(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     activity_with(workspace, cx, |card, cx| card.show_list(Section::Pictures, window, cx));
+}
+
+/// A deleted file opened from the Activity column after its last copy went.
+fn output_copy_went(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    activity_with(workspace, cx, |card, cx| card.open_output(&serde_json::from_value(copy_went("pricing-notes.md")).expect("a file"), window, cx));
+}
+
+fn output_copy_went_picture(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    activity_with(workspace, cx, |card, cx| card.open_output(&serde_json::from_value(copy_went("pricing.png")).expect("a file"), window, cx));
+}
+
+fn copy_went(name: &str) -> serde_json::Value {
+    let (kind, media) = if name.ends_with(".png") { ("image", "image/png") } else { ("document", "text/markdown") };
+    serde_json::json!({
+        "id": format!("art_{name}"), "path": format!("/Users/sam/Projects/website/{name}"), "name": name, "kind": kind, "type": media,
+        "shelf": if kind == "image" { "images" } else { "docs" }, "gone": 1_760_000_000., "latest": { "n": 1, "reason": "cleared" },
+    })
 }
 
 /// The Activity column open on all of its commands, its smallest.
@@ -8427,6 +8446,9 @@ fn main() -> anyhow::Result<()> {
                         }), b"notes");
                     }
                 }
+            },
+            "outputs-copy-went" | "outputs-copy-went-picture" => {
+                for name in ["pricing-notes.md", "pricing.png"] { stand_in.add_output("ses_signup", copy_went(name), b""); }
             },
             "outputs5505-totals" => {
                 use serde_json::json;

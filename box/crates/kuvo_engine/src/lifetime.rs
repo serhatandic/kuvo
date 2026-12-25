@@ -32,7 +32,6 @@ pub struct Engine {
     pub(crate) home: PathBuf,
     pub(crate) account_home: PathBuf,
     pub(crate) queues: crate::queue::QueueStore,
-    pub(crate) attachment_expiry: crate::attachments::Expiry,
     pub(crate) tool_words: std::sync::Arc<crate::conversation::tool_words::ToolWords>,
     pub(crate) step_groups: crate::conversation::step_groups::StepGroups,
     /// What each running turn is doing, as its line says.
@@ -147,7 +146,6 @@ impl Engine {
             context_windows: crate::context::Windows::open(&home),
             catalogs: crate::models::CatalogCache::new(),
             queues: crate::queue::QueueStore::open(&home),
-            attachment_expiry: Default::default(),
             tool_words,
             step_groups: Default::default(),
             activities: Default::default(),
