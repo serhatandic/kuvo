@@ -575,7 +575,7 @@ describe("A command Antigravity leaves running", () => {
         { spawn: "build-ends" },
         { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Started the build; waiting for it." } } },
         // (`agy` answers the prompt only once the command ends, and says so first.)
-        { until: "build-ends" },
+        { until: "build-ends-ran" },
         { update: { sessionUpdate: "tool_call_update", ...call, status: "completed", rawOutput: { output: "Command exited with code 0.\n\nCommand output:\nFinished build\n", exit_code: 0 }, content: [{ type: "content", content: { type: "text", text: "Finished build" } }] } },
         words("The build finished."),
       ]);
