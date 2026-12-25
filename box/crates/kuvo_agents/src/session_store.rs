@@ -20,6 +20,7 @@ enum VendorSave {
 mod activity;
 mod aliases;
 mod answers;
+mod arrays;
 mod branch;
 pub mod carry;
 mod edit_resend;
@@ -717,7 +718,7 @@ impl SessionStore {
             if !db.try_exists()? && folder.join("messages.json").try_exists()? {
                 // COMPAT(2027-03-11): A transcript kept as one array (an older release's) is taken into the database
                 // as it's first read, once: every page after reads only its own rows, not the
-                // whole array again. (The array stays, for going back a version.) Where it can't
+                // whole array again. (The array goes once that's checked: `arrays`.) Where it can't
                 // be now (another read or write taking it in, a full disk), it's read as before.
                 // Goes when supported upgrades, restores and rollbacks no longer need the old records.
                 match adopt_legacy(&folder, &id, &lock, attachments.as_deref()) {
@@ -2100,34 +2101,8 @@ fn write_messages_waiting(
         ).map_err(io::Error::other)?;
     }
     let transaction = db.transaction().map_err(io::Error::other)?;
-    let legacy_changed = if staging.is_some() {
-        import_legacy(folder, &transaction, pictures)?
-    } else {
-        false
-    };
-    if legacy_changed {
-        files::write_generated(&folder.join("messages.json"), |target| {
-            use std::io::Write;
-            let mut rows = transaction
-                .prepare("SELECT body FROM message ORDER BY position")
-                .map_err(io::Error::other)?;
-            let mut rows = rows.query([]).map_err(io::Error::other)?;
-            target.write_all(b"[")?;
-            let mut first = true;
-            while let Some(row) = rows.next().map_err(io::Error::other)? {
-                if !first {
-                    target.write_all(b",")?;
-                }
-                first = false;
-                let body = row
-                    .get_ref(0)
-                    .map_err(io::Error::other)?
-                    .as_str()
-                    .map_err(io::Error::other)?;
-                target.write_all(body.as_bytes())?;
-            }
-            target.write_all(b"]")
-        })?;
+    if staging.is_some() {
+        import_legacy(folder, &transaction, pictures)?;
     }
     // (Said from before a changed row is saved until this write is done.)
     let mut rewriting = None;
@@ -2220,30 +2195,29 @@ fn write_messages_waiting(
     Ok(())
 }
 
-/// COMPAT(2027-03-11): A streaming legacy import keeps one message in memory; only pictures in an opened legacy chat
-/// cause its rollback array to be normalized. The DB is not published until complete.
+/// COMPAT(2027-03-11): A streaming legacy import keeps one message in memory, and leaves the array as
+/// it was. The DB is not published until complete.
 /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 fn import_legacy(
     folder: &Path,
     transaction: &rusqlite::Transaction<'_>,
     picture_home: Option<(&Path, &str)>,
-) -> io::Result<bool> {
+) -> io::Result<()> {
     use serde::de::{SeqAccess, Visitor};
     struct Import<'a, 'db> {
         insert: rusqlite::Statement<'db>,
         pictures: Option<(&'a Path, &'a str)>,
     }
     impl<'de> Visitor<'de> for Import<'_, '_> {
-        type Value = bool;
+        type Value = ();
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.write_str("saved transcript array")
         }
-        fn visit_seq<A: SeqAccess<'de>>(mut self, mut rows: A) -> Result<bool, A::Error> {
-            let mut changed = false;
+        fn visit_seq<A: SeqAccess<'de>>(mut self, mut rows: A) -> Result<(), A::Error> {
             let mut position = 0;
             while let Some(mut body) = rows.next_element::<Value>()? {
                 if let Some((folder, id)) = self.pictures {
-                    changed |= pictures::retain(folder, id, &mut body);
+                    pictures::retain(folder, id, &mut body);
                 }
                 self.insert
                     .execute((
@@ -2258,27 +2232,26 @@ fn import_legacy(
                     .map_err(serde::de::Error::custom)?;
                 position += 1;
             }
-            Ok(changed)
+            Ok(())
         }
     }
     let file = match fs::File::open(folder.join("messages.json")) {
         Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
     let insert = transaction
         .prepare("INSERT INTO message(position,id,body,insight,artifacts) VALUES(?1,?2,?3,?4,?5)")
         .map_err(io::Error::other)?;
     let mut reader = serde_json::Deserializer::from_reader(io::BufReader::new(file));
-    let changed = serde::de::Deserializer::deserialize_seq(
+    serde::de::Deserializer::deserialize_seq(
         &mut reader,
         Import {
             insert,
             pictures: picture_home,
         },
     )?;
-    reader.end()?;
-    Ok(changed)
+    Ok(reader.end()?)
 }
 
 fn encoded_projection(body: &Value, view: projection::View) -> io::Result<Option<String>> {

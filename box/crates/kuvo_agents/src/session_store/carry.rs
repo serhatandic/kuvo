@@ -2,7 +2,7 @@
 //! the peer journal and the activation decision. This service knows only
 //! the local coding agents' records and their native conversation files.
 
-use super::{FORMAT, SessionStore, TRANSCRIPT, read_agent, read_header, slots, valid_id};
+use super::{FORMAT, SessionStore, arrays, TRANSCRIPT, read_agent, read_header, slots, valid_id};
 use crate::{
     accounts::Provider,
     native_carry::{self, Inventory},
@@ -1403,6 +1403,15 @@ fn place_now(
                 .map(|_| ())
             })?;
         }
+        // COMPAT(2027-03-11): It comes as an array, and is kept as its database. (Where that can't be
+        // now, the array is read as before, and taken in later.)
+        // Goes with `arrays`.
+        let attachments = store.attachments();
+        let settle = || arrays::settle(&destination, &session.id, attachments.as_deref());
+        // (The second time checks it and lets the array go.)
+        if let Err(error) = settle().and_then(|_| settle()) {
+            eprintln!("Kuvo couldn't take in the transcript of {}: {error}", session.id);
+        }
         // Its header last: that's what lists it, and only a change to it wakes the session list.
         // Listed before its messages, it stayed at the time it was made, not when it was last used.
         files::write_new(
@@ -1578,6 +1587,7 @@ fn undo_now(store: &SessionStore, keep: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session_store::MessageOrder;
 
     #[tokio::test]
     async fn a_taken_back_placement_waits_for_its_blocking_writer_before_undo() {
@@ -1718,11 +1728,9 @@ mod tests {
         assert!(!agent.contains_key("earlierThreads"));
         assert_eq!(agent["inboxHeld"], json!(["msg_next"]));
         assert_eq!(agent["inboxInTurn"], true);
-        let path = target.folder(&ids[0]).unwrap().join("messages.json");
-        assert_eq!(
-            serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap()[0]["text"],
-            "A request"
-        );
+        assert!(!target.folder(&ids[0]).unwrap().join("messages.json").exists(), "it's kept as its database only");
+        let page = target.message_page(&ids[0], None, 10, MessageOrder::OldestFirst).await.unwrap().unwrap();
+        assert_eq!(page.messages[0]["text"], "A request");
         undo_now(&target, &keep).unwrap();
         assert!(target.read(&ids[0]).await.unwrap().is_none());
         assert!(target.read(&ids[1]).await.unwrap().is_none());
