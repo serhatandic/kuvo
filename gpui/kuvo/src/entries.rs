@@ -2859,7 +2859,7 @@ pub fn sent_letters(step: &Step, part: usize) -> Vec<Letter> {
         from: sent.to,
         status: None,
         said: sent.text,
-        preview: None,
+        preview: answered.as_ref().filter(|_| kind == Kind::Answered).and_then(|answered| Some(answered.answer.as_ref()?.line.clone())),
         target: sent.session.clone().map(Opens::Session),
         busy: sent.busy,
         error: sent.error,
@@ -4333,6 +4333,28 @@ mod tests {
         assert_eq!(sent, [Letter { kind: Kind::Answered, from: "Pricing copy".into(), status: None, said: "Not on production.".into(), preview: None, target: Some(Opens::Session("ses_copy".into())), busy: false, error: None, note: None }]);
         assert_eq!(sent[0].line(false), ("Answered".into(), Some("Pricing copy".into())));
         assert!(matches!(&rows[1], Entry::Steps { .. }), "unnamed by its box: a step");
+    }
+
+    /// An answer to several questions, given as JSON, reads as its box words it: in one line, and each
+    /// question with its answer once it's opened. One its box doesn't word stays as it was written.
+    #[test]
+    fn an_answer_to_several_questions_reads_as_words() {
+        let raw = r#"{"1": "Wait for it", "2": "Yes"}"#;
+        let letter = |words: Option<Value>| {
+            let mut named = json!({ "session": "ses_copy", "title": "Pricing copy" });
+            if let Some(words) = words {
+                named["answer"] = words;
+            }
+            let tool = json!({ "type": "tool", "id": "t1", "name": "kuvo-browser_answer_ask", "title": "Answered a session", "answeredSession": named, "state": {
+                "status": "completed", "input": { "session": "Pricing", "ask": "ask_1", "answer": raw, "reason": "As agreed." }, "content": [{ "type": "text", "text": "Answered." }] } });
+            let (rows, _) = entries(conversation(json!([step("a1", 1.0, json!([tool]))]), false, None));
+            let Entry::Sent { step, part, .. } = &rows[0] else { panic!("the answer, as words sent") };
+            sent_letters(step, *part).remove(0)
+        };
+        let whole = "**Go on now?**\n\nWait for it\n\n**Tell the testers?**\n\nYes";
+        let several = letter(Some(json!({ "line": "Now: Wait for it; Testers: Yes", "words": whole })));
+        assert_eq!((several.folded_line().as_str(), several.said.as_str()), ("Now: Wait for it; Testers: Yes", whole));
+        assert_eq!((letter(None).folded_line().as_str(), letter(None).said.as_str()), (raw, raw));
     }
 
     /// The question kept open is the one its box names, and only that: never a guess.

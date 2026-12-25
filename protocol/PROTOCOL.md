@@ -1119,6 +1119,9 @@ A successful `answer_ask` step similarly carries optional `answeredSession: {ses
 resolved on the computer that answered the ask (even when the tool was given a name), and kept on
 the calling step across completion and receipt replays. Where the native step arrives late, the box
 recovers the saved identity from the exact successful call rather than looking up its current title.
+Where the answer was given as JSON (to several questions, or several choices), `answeredSession.answer:
+{line, words}` says it in words: in one line, and whole in Markdown, each question with its answer in the
+questions' order. Without it a client shows the call's own `answer` as it was written.
 
 A Kuvo `send_message` call has a `sendResult: {outcome, target, words}` on its tool step in
 conversation pages (a `session.message.updated` event tells clients to read that row again) and,
