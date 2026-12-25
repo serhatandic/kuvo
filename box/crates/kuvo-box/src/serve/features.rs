@@ -33,7 +33,6 @@ pub(super) fn advertised(
         "help.feedback",
         kuvo_setup::ANALYTICS_FEATURE,
         kuvo_setup::INSTRUCTIONS_FEATURE,
-        kuvo_setup::WHATS_NEW_FEATURE,
         super::found::FEATURE,
     ];
     // A rented guest may use account routes on another computer, but must not
@@ -77,6 +76,7 @@ pub(super) fn advertised(
         features.push(kuvo_protocol::group_chats::FEATURE);
         features.push(kuvo_protocol::group_chats::CREATED_FEATURE);
         features.push(kuvo_protocol::group_chats::FILES_FEATURE);
+        features.push(kuvo_protocol::group_chats::NEWEST_FEATURE);
         features.push(kuvo_protocol::group_chats::FROM_FEATURE);
         features.push(kuvo_protocol::group_chats::WISHES_FEATURE);
     }

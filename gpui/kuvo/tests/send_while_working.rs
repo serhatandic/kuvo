@@ -495,7 +495,7 @@ fn editing_a_queued_message_brings_back_its_picture_and_files_to_keep_remove_or_
 }
 
 /// #5475: a press on a sheet's dimmed backdrop runs the sheet's own close, wherever the keyboard
-/// is: with it in the composer of a working session, What's New goes, no key reaches the composer
+/// is: with it in the composer of a working session, the sheet goes, no key reaches the composer
 /// (so nothing there, such as Stop, is pressed), and what's written in it stays.
 #[gpui::test]
 fn a_press_on_the_backdrop_closes_the_sheet_without_a_key_reaching_the_composer(cx: &mut TestAppContext) {
@@ -503,9 +503,9 @@ fn a_press_on_the_backdrop_closes_the_sheet_without_a_key_reaching_the_composer(
     let (workspace, cx) = open(cx, stand_in.clone());
     let (_, composer) = open_session(&workspace, "ses_signup", cx);
     cx.simulate_input("A draft");
-    workspace.update_in(cx, |workspace, _, cx| workspace.show_whats_new(cx));
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_feedback(window, cx));
     cx.run_until_parked();
-    assert!(bounds(cx, "whats-new").is_some(), "What's New is open");
+    assert!(bounds(cx, "feedback-scrim").is_some(), "Send Feedback is open");
     // The keyboard stays in the composer, outside the sheet.
     let field = composer.read_with(cx, |composer, _| composer.field().clone());
     cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
@@ -514,11 +514,11 @@ fn a_press_on_the_backdrop_closes_the_sheet_without_a_key_reaching_the_composer(
     cx.update(|_, cx| cx.observe_keystrokes(move |_, _, _| seen.set(seen.get() + 1)).detach());
 
     // On the dimmed part, clear of the card and the title bar.
-    let window = bounds(cx, "whats-new").expect("its backdrop");
+    let window = bounds(cx, "feedback-scrim").expect("its backdrop");
     cx.simulate_click(gpui::point(window.left() + px(6.), window.bottom() - px(6.)), Modifiers::default());
     cx.run_until_parked();
 
-    assert!(bounds(cx, "whats-new").is_none(), "the press closed it");
+    assert!(bounds(cx, "feedback-scrim").is_none(), "the press closed it");
     assert_eq!(keys.get(), 0, "no key was sent to what had the keyboard");
     assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_signup/stop").is_empty(), "nothing in the composer was pressed");
     assert_eq!(composer.read_with(cx, |composer, cx| composer.field().read(cx).text().to_owned()), "A draft");

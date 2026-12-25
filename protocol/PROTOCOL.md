@@ -55,6 +55,8 @@ One WebSocket per device, binary messages, the first byte the kind (`relay/`).
 | `0x03` unreachable | relay | `to(16)` | Nothing is connected at `to`; what you sent is dropped. |
 | `0x04`–`0x06` | | | Retired: the phone app's push registration and pushes. The relay drops a `0x04` or `0x05` unread and never sends `0x06`. |
 | `0x07` gone | relay | `address(16) reason(1)` | A device you sent to on this connection has a new connection (0) or none (1, or any other value). Your sessions with it are over. |
+| `0x08` renew | device | `pass(16) at(8)` | Renews the setup's lease on this connection ("Your setup"). `at`: the device's wall time in milliseconds. |
+| `0x08` lease | relay | `at(8) expires(8) remaining(4)`, or `at(8)` | The lease as renewed: when it ends by the relay's clock and in how many milliseconds. With `at` alone it isn't renewed. |
 
 - Known kinds keep their lengths. Once welcomed, a device skips a kind it doesn't know, so a new
   kind goes only after the welcome.
@@ -233,6 +235,10 @@ digest. Nothing different: `base` is the acknowledged revision. Otherwise a `set
 `base` follows. A box that kept nothing, or too much of whose copy differs, answers
 `setupListsAck: 0` and gets a full copy, as does one that doesn't answer within a minute.
 
+What doesn't fit one mail goes in parts of 40,000 characters, and counts only once all of them are
+there. A box with `line.long-lists` takes up to 1,500 parts, about 45 MB. Any other takes 200, about
+6 MB: its `setupLists` has only the conversations used last, as many as fit.
+
 `agents` is what a box announces of itself. With `line.agents-delta`, a change to it goes as
 `agentsDelta`: `base`, `at`, and `delta` in the form of `line.copy-deltas`, over the announcement's
 compact JSON without its `at`. The minute's heartbeat has its revision in `agentsAt`. A box without
@@ -404,7 +410,9 @@ copy on, and no clock decides anything.
   the origin wrote it. `s` signs `"kuvo-link doc v1\0"` followed by those bytes. Boxes keep and
   forward the bytes unchanged. `n` goes up by one with each change (from 1 to 2^53−1). A document is
   at most 512 KiB plus up to 4.25 MiB for the Marketplace installation value alone in a
-  `setup-shared` replica or snapshot, or a `setup-checkpoint` manifest. A checkpoint never omits the
+  `setup-shared` replica or snapshot, or a `setup-checkpoint` manifest. Boxes read up to 2 MiB in
+  place of the 512 KiB (released betas don't), so a later version can write larger ones; one that
+  takes over a setup larger than it would make goes on writing it. A checkpoint never omits the
   library: released versions take that as an empty one. Where skills are over the previous limits
   (100 files and 64 KiB each), it has the same revision without them, named in `skillsLeftOut`. See
   [Marketplace sharing](../docs/architecture/skills.md#sharing-installed-skills). Vectors: `vectors/docs.json`.
@@ -417,9 +425,9 @@ copy on, and no clock decides anything.
   `leadership`. A member takes `peers` only from its setup's main, and never at a lower
   epoch.
 - **Exchange** (`docs` mail): a box sends `{give}`, or a big document in parts (40,000 characters
-  each). It also sends a digest, `{have: [[origin, kind, n, h]]}`, when it connects to the relay and
-  every ten minutes. A box that gets a digest answers with what the sender lacks, and with its own
-  digest when the sender has something newer. A document a box takes goes on to the other peers
+  each; unfinished ones take at most 32 MB per sender). It also sends a digest, `{have: [[origin,
+  kind, n, h]]}`, when it connects to the relay and every ten minutes. A box that gets a digest
+  answers with what the sender lacks, and with its own digest when the sender has something newer. A document a box takes goes on to the other peers
   that would take it, never back to where it came from.
 - **After reconnecting**, a member asks the main (`phoneSync`) for its signed `peers`, `phones` and
   shared values, and closes revoked devices' sessions as removals arrive.
@@ -432,6 +440,14 @@ goes down on any box. The setup's id is `set_` followed by 16 random bytes. The 
 on its own makes epoch 1. See [membership](../docs/architecture/membership-lifecycle.md).
 
 - **Lease.** The main holds a 60-second relay lease (`POST /setup-lease`) and renews it every 40 s.
+  While it's connected its signed renewal names its address (`connection`), and the relay answers
+  with a `pass`. It then renews with a `0x08` on that connection, which stands for the last signed
+  renewal and moves only the time. The relay renews by the same rules as for a request, `at` within
+  30 s of its clock and later than the last one. The main counts from before it said so.
+  A changed roster or more numbers, a new connection, no pass (an earlier relay), a refusal or no
+  answer in 3 s: it signs a request, at once. A pass is good for one relay process, connection and
+  term, until the next. Only a relay that gave one on this connection gets a `0x08`: an earlier one
+  closes on it. A connection that renewed isn't pinged as well.
   It tells each member that's there (`lease-changed`), which then needn't read the lease itself: a
   member reads it as it connects, when it hears of another grant, and once the main has said nothing
   for the length of a lease. The main's word never lets a member claim or lead.
@@ -714,6 +730,13 @@ agent's `settings_read` and `settings_change` of the page `app`.
   says it, so the box says it only where it’s asked; to another computer, only where that one has
   `group_chats.created` too. The detail route still accepts
   any saved group chat link. Use the detail revision for actions.
+  With `group_chats.newest`, `&newest=1` (on the detail and its events) begins at the last page, up to
+  50 messages or 64 KB, where more than that came after `after`; `page.after` says where it begins.
+  `&before=<n>` (on the detail) is the page that ends before message `n`, with only its own `results`.
+  With `newest`, `results` has only the latest one and those `asks` is about.
+  A chat’s computer from before answers both with the first page after `after`.
+  Between computers, a `read` with `changes: true` is answered with `changed`: the detail `whole`
+  first, then only what differs from the frame before (`delta`, as in `line.copy-deltas`).
   Every group chat takes messages, also at rest. `results` lists each result, oldest first, and
   `result` is the latest one. In `page`, a result is its leader's message (`kind` `result`): its
   `text` holds the conclusion, what happens now, what's still open and what's the person's call. `rest` says why nothing goes on.
@@ -1119,6 +1142,9 @@ A successful `answer_ask` step similarly carries optional `answeredSession: {ses
 resolved on the computer that answered the ask (even when the tool was given a name), and kept on
 the calling step across completion and receipt replays. Where the native step arrives late, the box
 recovers the saved identity from the exact successful call rather than looking up its current title.
+Where the answer was given as JSON (to several questions, or several choices), `answeredSession.answer:
+{line, words}` says it in words: in one line, and whole in Markdown, each question with its answer in the
+questions' order. Without it a client shows the call's own `answer` as it was written.
 
 A Kuvo `send_message` call has a `sendResult: {outcome, target, words}` on its tool step in
 conversation pages (a `session.message.updated` event tells clients to read that row again) and,

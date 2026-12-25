@@ -35,6 +35,9 @@ use sha2::{Digest, Sha256};
 
 use crate::storage::Files;
 
+mod aside;
+pub use aside::{finish_left, finish_left_held};
+use aside::Going;
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
@@ -61,8 +64,12 @@ const HELPER_ITEMS: &str = "run.kuvo.code.box";
 const APP_ID: &str = "run.kuvo.code";
 /// The receipts beside the home: an erase's detached folder, and the wipe's earlier ones.
 const RECEIPTS: &str = ".kuvo-code-removal-receipts";
-/// Kuvo's folder there, while it's being deleted; its process's number follows.
-const DETACHED: &str = "erase-removal-";
+/// Kuvo's folder there, while it's being deleted; its process's number follows, last.
+pub(crate) const DETACHED: &str = "erase-removal-";
+/// The folders of Kuvo's that its own programs run from. (A person may run theirs from a worktree.)
+const PROGRAMS: [&str; 8] = ["bin", "versions", "engine", "rescue", "updater", "browser", "agents", "run"];
+/// How long another program has to let go of Kuvo's folder (`Places::held`).
+const HELD: Duration = Duration::from_secs(30);
 /// How long a window that says Kuvo was removed has to be read and closed.
 #[cfg(unix)]
 const READ: Duration = Duration::from_secs(120);
@@ -143,8 +150,8 @@ pub struct Places {
     /// The app of this Mac, where it said it opens.
     #[cfg(target_os = "macos")]
     pub mac_app: Option<MacApp>,
-    /// How long another program may hold something open in the folder before its erase is given up.
-    #[cfg(windows)]
+    /// How long another program may hold something open in the folder, or write in it, before that's
+    /// left there.
     pub held: Duration,
 }
 
@@ -197,8 +204,7 @@ impl Places {
             tools,
             #[cfg(windows)]
             app: real.then(kuvo_installed_app::App::of_this_account).transpose()?,
-            #[cfg(windows)]
-            held: app::HELD,
+            held: HELD,
         })
     }
 
@@ -213,7 +219,7 @@ impl Places {
 
     /// Whether an All Data here was cut short, with some of what it erases still there.
     pub fn unfinished(&self) -> io::Result<bool> {
-        detached(&self.receipts()).map(|folders| !folders.is_empty())
+        aside::unfinished(&self.receipts())
     }
 
     /// Whether this computer has only the app, and no Kuvo it set up.
@@ -246,8 +252,7 @@ impl Places {
             real: false,
             #[cfg(windows)]
             app: None,
-            #[cfg(windows)]
-            held: app::HELD,
+            held: HELD,
         })
     }
 
@@ -300,9 +305,24 @@ impl Places {
         self.account.join(RECEIPTS)
     }
 
-    /// Where this process puts Kuvo's folder to delete it.
+    /// Where this process puts Kuvo's folder to delete it: a place of its own, also where an earlier
+    /// process of the same number left one.
     fn detached(&self) -> PathBuf {
-        self.receipts().join(format!("{DETACHED}{}", std::process::id()))
+        let (receipts, own) = (self.receipts(), std::process::id());
+        let mut place = receipts.join(format!("{DETACHED}{own}"));
+        let mut earlier = 0;
+        while fs::symlink_metadata(&place).is_ok() {
+            earlier += 1;
+            place = receipts.join(format!("{DETACHED}{earlier}-{own}"));
+        }
+        place
+    }
+
+    /// Moves Kuvo's folder aside, to be deleted: in one step, so nothing has gone until it's decided.
+    #[cfg(unix)]
+    fn move_when_free(&self) -> io::Result<()> {
+        files::create_private_dirs(&self.receipts())?;
+        files::replace_synced(&self.home, &self.detached())
     }
 
     /// A program it runs: the system's for the account's real home, else only the scratch's
@@ -430,7 +450,8 @@ pub fn give_up(home: &Path, job: &Job, problem: &str) -> bool {
 pub fn finish(places: &Places, choice: Choice, backup: Option<&Value>, startup: Startup) -> io::Result<Report> {
     #[cfg(unix)]
     let in_keyring = linux_app::in_keyring(places);
-    let mut report = carry_out(places, choice, backup, startup).inspect_err(|_| startable(&places.home))?;
+    #[cfg_attr(unix, allow(unused_variables))]
+    let (mut report, again) = carry_out(places, choice, backup, startup).inspect_err(|_| startable(&places.home))?;
     #[cfg(unix)]
     {
         linux_app::remove(places, in_keyring, &mut report);
@@ -440,13 +461,17 @@ pub fn finish(places: &Places, choice: Choice, backup: Option<&Value>, startup: 
     }
     #[cfg(windows)]
     {
+        app::forget_key(places, &mut report);
+        again?;
         app::decided(&places.home);
         app::remove(places, choice, &mut report);
     }
     Ok(report)
 }
 
-fn carry_out(places: &Places, choice: Choice, backup: Option<&Value>, startup: Startup) -> io::Result<Report> {
+/// (With it, why the app stays on Windows, to uninstall it again: what's left there to do.)
+fn carry_out(places: &Places, choice: Choice, backup: Option<&Value>, startup: Startup) -> io::Result<(Report, io::Result<()>)> {
+    let mut again = Ok(());
     let mut report = Report { choice: Some(choice), ..Report::default() };
     if fs::symlink_metadata(&places.home).is_err() {
         return Err(io::Error::other("There’s no Kuvo Code folder here."));
@@ -469,7 +494,8 @@ fn carry_out(places: &Places, choice: Choice, backup: Option<&Value>, startup: S
     match choice {
         Choice::Keep => {
             entries_go()?;
-            AddedAccounts::read(places).forget(places, &mut report);
+            AddedAccounts::read(places, &places.home).forget(places, &mut report);
+            forget_integration_keys(places, &mut report);
             if let Err(error) = crate::cleanup::clear_stores(&records) {
                 report.problems.push(format!("Some sign-ins in Kuvo’s folder stay: {error}"));
             }
@@ -484,68 +510,53 @@ fn carry_out(places: &Places, choice: Choice, backup: Option<&Value>, startup: S
                 .map(|point| serde_json::from_value::<crate::backup::ConfiguredPoint>(point.clone()))
                 .transpose()
                 .map_err(io::Error::other)?;
-            // (What's named by the folder is read before it goes; what can't be undone outside it,
-            // the vault's key, goes only once the erase is done.)
-            let added = AddedAccounts::read(places);
-            let repositories = worktree_repositories(&places.home);
-            let vault = vault_key_name(&places.home);
+            // (What's named by the folder is noted beside it before it goes, for whoever finishes this.)
+            let folders: Vec<PathBuf> = detached(&places.receipts()).unwrap_or_default().into_iter().chain([places.home.clone()]).collect();
+            let going = Going::of(places, &folders);
             // (A backup that can't be checked, its disk unplugged say, stops it before anything goes.)
             crate::backup::with_verified_configured_disk(&places.home, &places.home, point.as_ref(), || {
-                // (On Windows the folder is moved aside first, which is where it's decided: while
-                // anything in it is open it can't be, and nothing has gone.)
+                if !cfg!(windows) {
+                    entries_go()?;
+                }
+                going.note(places);
+                // (Until it's moved nothing has gone, on Windows not while anything in it is open; then
+                // it's decided.)
+                let earlier = folders.len() > 1;
+                places.move_when_free().inspect_err(|_| {
+                    if !earlier {
+                        Going::forget_note(places);
+                    }
+                })
+            })?;
+            if cfg!(windows) {
+                again = entries_go().map_err(|error| io::Error::new(error.kind(), format!("{error}. Uninstall Kuvo again to finish.")));
+            }
+            aside::finish(places, &going, true, places.held, &mut report);
+            // (A program with a folder of Kuvo's by name may have made some of it again. The app's own
+            // goes with the app, and one with a program in it is a Kuvo that was put there.)
+            if !only_the_apps(&places.home).unwrap_or(true)
+                && !places.home.join("bin").exists()
+                && let Err(stays) = files::erase_tree(&places.home, Instant::now() + places.held)
+            {
+                report.problems.push(stays.to_string());
+            }
+            if places.unfinished().unwrap_or(true) {
                 #[cfg(windows)]
                 {
-                    places.move_when_free()?;
-                    // (Said once the rest is done: the app stays then, to uninstall it again.)
-                    let entries = entries_go();
-                    added.forget(places, &mut report);
-                    erase_home(places)?;
-                    entries.map_err(|error| io::Error::new(error.kind(), format!("{error}. Uninstall Kuvo again to finish.")))
+                    again = again.and(Err(app::not_all_deleted(&places.receipts())));
                 }
-                #[cfg(not(windows))]
-                {
-                    entries_go()?;
-                    added.forget(places, &mut report);
-                    erase_home(places)
+            } else {
+                report.removed.push(places.home.clone());
+                // (On Windows this program runs from a copy in the receipts, which goes once this has
+                // exited: `forget_worker`.)
+                #[cfg(unix)]
+                if let Err(stays) = remove_any(&places.receipts()) {
+                    report.problems.push(stays.to_string());
                 }
-            })?;
-            report.removed.push(places.home.clone());
-            sign_out_vault(places, &vault, &mut report);
-            for path in places.mac_folders().into_iter().chain(places.beside()) {
-                match remove_any(&path) {
-                    Ok(true) => report.removed.push(path),
-                    Ok(false) => {}
-                    Err(error) => report.problems.push(format!("{} stays: {error}", path.display())),
-                }
-            }
-            forget_mac_preferences(places, &mut report);
-            for repository in repositories {
-                prune_worktrees(&repository);
             }
         }
     }
-    Ok(report)
-}
-
-/// The folder, detached beside itself in one step and then deleted; the receipts folder goes
-/// only once nothing of the erase is left in it.
-fn erase_home(places: &Places) -> io::Result<()> {
-    let receipts = places.receipts();
-    // (On Windows it's detached already, and this program runs from a copy in the receipts, which
-    // goes once this has exited: `forget_worker`.)
-    #[cfg(windows)]
-    return app::clear_detached(&receipts);
-    #[cfg(not(windows))]
-    {
-        files::create_private_dirs(&receipts)?;
-        let detached = places.detached();
-        files::replace_synced(&places.home, &detached)?;
-        files::remove_tree_synced(&detached).map_err(|error| io::Error::new(error.kind(), format!("Some of Kuvo’s files couldn’t be deleted: {error}")))?;
-        if fs::symlink_metadata(&places.home).is_ok() || fs::symlink_metadata(&detached).is_ok() {
-            return Err(io::Error::other("Kuvo’s folder couldn’t be erased whole."));
-        }
-        files::remove_tree_synced(&receipts)
-    }
+    Ok((report, again))
 }
 
 /// The app where it would be installed on Linux.
@@ -589,20 +600,20 @@ fn detached(receipts: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 /// Removes a file, link or folder; whether there was one.
-fn remove_any(path: &Path) -> io::Result<bool> {
+fn remove_any(path: &Path) -> Result<bool, files::Stays> {
     match fs::symlink_metadata(path) {
-        Ok(entry) if entry.is_dir() => files::remove_tree_synced(path).map(|()| true),
-        Ok(_) => files::remove_file_synced(path).map(|()| true),
+        Ok(_) => files::erase_tree(path, Instant::now() + Duration::from_secs(5)).map(|()| true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
+        Err(error) => Err(files::Stays { path: path.to_owned(), error }),
     }
 }
 
-/// The repositories whose linked worktrees are in Kuvo's folder (git's own note of each, read
-/// from the worktree's `.git` file), so their entries are pruned once the worktrees are gone.
-fn worktree_repositories(home: &Path) -> Vec<PathBuf> {
+/// The repositories whose linked worktrees are in `folder`, Kuvo's or where it was moved from `home`
+/// (git's own note of each, read from the worktree's `.git` file), so their entries are pruned once the
+/// worktrees are gone.
+fn worktree_repositories(folder: &Path, home: &Path) -> Vec<PathBuf> {
     let mut repositories = Vec::new();
-    let root = home.join("data/opencode/worktree");
+    let root = folder.join("data/opencode/worktree");
     for project in fs::read_dir(root).into_iter().flatten().flatten() {
         for tree in fs::read_dir(project.path()).into_iter().flatten().flatten() {
             let Ok(text) = fs::read_to_string(tree.path().join(".git")) else { continue };
@@ -636,6 +647,8 @@ fn prune_worktrees(repository: &Path) {
 /// keyring item of each Codex account and, on a Mac, of each Claude Code account (each named after
 /// its folder in Kuvo's, never the one the agent shares with the terminal). Read while the folder
 /// is there to name them.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
 struct AddedAccounts {
     /// Each one's ID, and its items' names.
     claude: Vec<(String, Vec<String>)>,
@@ -643,15 +656,16 @@ struct AddedAccounts {
 }
 
 impl AddedAccounts {
-    fn read(places: &Places) -> Self {
-        let agents = places.home.join("agents");
+    /// Those in `folder`, Kuvo's or where it was moved: named after where they were in Kuvo's.
+    fn read(places: &Places, folder: &Path) -> Self {
         let added = |kind: &str| -> Vec<(String, PathBuf)> {
-            let mut folders: Vec<PathBuf> = fs::read_dir(agents.join(kind).join("accounts"))
+            let accounts = Path::new("agents").join(kind).join("accounts");
+            let mut folders: Vec<PathBuf> = fs::read_dir(folder.join(&accounts))
                 .into_iter()
                 .flatten()
                 .flatten()
                 .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-                .map(|entry| entry.path())
+                .map(|entry| places.home.join(&accounts).join(entry.file_name()))
                 .collect();
             folders.sort();
             folders.into_iter().map(|folder| (folder.file_name().map(|id| id.to_string_lossy().into_owned()).unwrap_or_default(), folder)).collect()
@@ -672,8 +686,29 @@ impl AddedAccounts {
         }
     }
 
-    /// Forgets them, and the integration keys Kuvo Helper keeps. No agent's sign-out is run: an
-    /// agent's own sign-in stays as it is.
+    fn take_in(&mut self, more: Self) {
+        for account in more.claude {
+            if !self.claude.contains(&account) {
+                self.claude.push(account);
+            }
+        }
+        for account in more.codex {
+            if !self.codex.contains(&account) {
+                self.codex.push(account);
+            }
+        }
+    }
+
+    /// Those the Kuvo in `home` doesn't have, where there is one.
+    fn gone_from(&self, home: &Path) -> Self {
+        let gone = |kind: &str, id: &str| !home.join("agents").join(kind).join("accounts").join(id).exists();
+        Self {
+            claude: self.claude.iter().filter(|(id, _)| gone("claude", id)).cloned().collect(),
+            codex: self.codex.iter().filter(|(id, _)| gone("codex", id)).cloned().collect(),
+        }
+    }
+
+    /// Forgets them. No agent's sign-out is run: an agent's own sign-in stays as it is.
     fn forget(&self, places: &Places, report: &mut Report) {
         if places.platform == Platform::Mac {
             for (id, services) in &self.claude {
@@ -708,18 +743,21 @@ impl AddedAccounts {
                 report.signed_out.push(format!("Codex account {id}"));
             }
         }
-        if places.platform == Platform::Mac
-            && keychain_forget(places, &format!("{HELPER_ITEMS}.integrations"), None, report)
-        {
-            report.signed_out.push("Integration keys".into());
-        }
     }
 }
 
-/// With All Data, once the folder is erased: the vault's key (named before the folder went),
+/// The integration keys Kuvo Helper keeps.
+fn forget_integration_keys(places: &Places, report: &mut Report) {
+    if places.platform == Platform::Mac && keychain_forget(places, &format!("{HELPER_ITEMS}.integrations"), None, report) {
+        report.signed_out.push("Integration keys".into());
+    }
+}
+
+/// With All Data, once the folder is moved aside and the vault's files are gone: the vault's key,
 /// Kuvo Helper's keys and the desktop app's key on a Mac, the keyring's vault key on Linux.
 /// (Windows keeps the vault's key in a file in the folder, which went with it.)
-fn sign_out_vault(places: &Places, vault: &str, report: &mut Report) {
+fn sign_out_vault(places: &Places, report: &mut Report) {
+    let vault = &vault_key_name(&places.home);
     match places.platform {
         Platform::Mac => {
             if keychain_forget(places, vault, Some("key"), report) {
@@ -754,7 +792,8 @@ fn sign_out_vault(places: &Places, vault: &str, report: &mut Report) {
     }
 }
 
-/// The vault's key's name in the safe store: after the vault's folder, as the vault names it.
+/// The vault's key's name in the safe store: after the vault's folder, as the vault names it. (Kuvo's
+/// place in the account's real home folder, whether or not it's still there.)
 fn vault_key_name(home: &Path) -> String {
     let folder = home.join("box/vault");
     let path = home.canonicalize().map(|home| home.join("box/vault")).unwrap_or(folder);

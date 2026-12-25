@@ -189,10 +189,11 @@ pub fn started_session(started: &kuvo_box::messages::StartedSession, state: &Val
 }
 
 /// A session's question answered, as the words sent to it: the session as its box names it on the
-/// step (`answeredSession`), and the answer given (a question's words, else the line why).
+/// step (`answeredSession`), and the answer given (in its box's words, else as it was given, else
+/// the line why).
 pub fn answered_session(answered: &kuvo_box::messages::StartedSession, state: &Value) -> SentMessage {
     let input = state.get("input").unwrap_or(&Value::Null);
-    let text = first_text_field(input, &["answer", "reason"]).unwrap_or_default();
+    let text = answered.answer.as_ref().map(|answer| answer.words.clone()).or_else(|| first_text_field(input, &["answer", "reason"])).unwrap_or_default();
     SentMessage { to: answered.title.clone(), session: Some(answered.session.clone()), text, busy: false, error: None, note: None, reply: None }
 }
 

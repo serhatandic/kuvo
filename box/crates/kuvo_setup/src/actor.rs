@@ -52,7 +52,6 @@ mod changes;
 pub mod instructions;
 mod subagents;
 mod queue_use;
-mod whats_new;
 pub(crate) mod work_queue;
 mod startup;
 pub(crate) use startup::*;
@@ -565,7 +564,6 @@ pub(crate) struct View {
     analytics_here: analytics::Here,
     queue_use_revision: Option<(String, u64)>,
     subagents_revision: Option<(String, u64)>,
-    whats_new_seen: std::collections::BTreeSet<String>,
     primary_bot: Option<PrimaryBot>,
 }
 
@@ -597,7 +595,6 @@ pub(crate) enum Command {
     },
     Subagents { before: Value, after: Value },
     QueueUse { enabled: bool },
-    WhatsNewSeen { version: String },
     SealRentalOffer { peer: [u8; 32], setup: String, code: String, name: Option<String> },
     InstallerCancellation(installer::Cancellation),
     MayAdd,
@@ -711,8 +708,6 @@ struct Owner {
     pending_stars: HashMap<String, model_stars::Pending>,
     waiting_edits: HashMap<String, oneshot::Sender<Result<Response, Error>>>,
     next_stars_offer: Instant,
-    pending_whats_new: Option<whats_new::PendingSeen>,
-    next_whats_new_offer: Option<Instant>,
     forwarding: computer_requests::Forwarding,
     changes: changes::Changes,
     usage: analytics::Heard,
@@ -781,6 +776,18 @@ impl Owner {
         writable(&self.link, self.own()?, &self.lease)
     }
 
+    /// Whether `next` is something this computer signs as the main one of several, which counts
+    /// only under its lease.
+    fn signs_as_main(&self, next: &Link) -> bool {
+        let (Ok(setup), Ok(after), Ok(roster)) = (self.link.setup(), next.setup(), self.link.member_list()) else { return false };
+        let signed = |link: &Link| link.shared.iter().map(|(kind, entry)| (*kind, entry.sequence)).collect::<HashMap<_, _>>();
+        setup.role == Role::Primary && after.role == Role::Primary && setup.position == after.position
+            && roster.boxes.len() > 1
+            && !installer_pending(&self.link)
+            && !["macRotation", "setupMerge", "localWipe"].iter().any(|field| self.link.extra.get(*field).is_some_and(|value| !value.is_null()))
+            && signed(&self.link) != signed(next)
+    }
+
     async fn commit(&mut self, next: Link) -> Result<(), Error> {
         self.commit_link(next, None).await
     }
@@ -792,6 +799,7 @@ impl Owner {
     ) -> Result<(), Error> {
         let identity = rotation.as_ref().map(|next| &next.own).or(self.identity.as_ref());
         next.format_version = 1;
+        next.keep_recent_outcomes();
         let membership_changed = self
             .link
             .shared
@@ -851,7 +859,12 @@ impl Owner {
                 .member_list()
                 .is_ok_and(|roster| roster.devices().next().is_none());
         let before = self.link.clone();
+        let leads = if self.signs_as_main(&next) { self.lease.current().zip(Some(self.own()?.public.clone())) } else { None };
         let (written, subagents_dirty) = tokio::task::spawn_blocking(move || {
+            // (Asked at the last moment: the computer may have slept since the change began.)
+            if leads.is_some_and(|(lease, own)| lease.holder() != Some(own.as_str())) {
+                return Err(Error::Fenced);
+            }
             update_link(&files, &before, &mut next, kind)?;
             if position_changed && let Err(error) = subagents::prepare_scope(&files, &next) {
                 eprintln!("keeping local subagents: {error}");
@@ -1046,10 +1059,6 @@ impl Owner {
         }
         if let Command::Instructions { text } = command {
             self.instructions(text, reply).await;
-            return;
-        }
-        if let Command::WhatsNewSeen { version } = command {
-            self.whats_new_seen(version, reply).await;
             return;
         }
         if let Command::QueueUse { enabled } = command {
@@ -1341,8 +1350,7 @@ impl Owner {
             | Command::Analytics { .. }
             | Command::Instructions { .. }
             | Command::Subagents { .. }
-            | Command::QueueUse { .. }
-            | Command::WhatsNewSeen { .. } => {
+            | Command::QueueUse { .. } => {
                 unreachable!("this request can wait on relay mail")
             }
         }

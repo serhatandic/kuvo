@@ -120,7 +120,6 @@ groups.own
 groups.seats
 groups.task-title
 help
-help.setup-seen
 info
 instructions
 integrations

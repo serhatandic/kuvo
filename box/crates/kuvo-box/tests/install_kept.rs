@@ -345,3 +345,26 @@ fn a_release_that_requires_a_later_stop_still_sends_older_data_through_0_8_0() {
         assert_eq!(after.get(file), Some(bytes), "{} was changed", file.display());
     }
 }
+
+/// An All Data that was cut short (the computer went off) is finished by the next install, whatever comes
+/// of that one.
+#[test]
+fn the_next_install_finishes_a_removal_that_was_cut_short() {
+    let scratch = tempfile::tempdir().unwrap();
+    let user = scratch.path().canonicalize().unwrap();
+    let user = kuvo_os::platform::windows_conventional_path(&user).unwrap_or(user);
+    let receipts = user.join(".kuvo-code-removal-receipts");
+    kuvo_store::files::create_private_dirs(&receipts).unwrap();
+    for file in ["box/vault/key.json", "data/opencode/auth.json", "agents/codex/accounts/c3d4e5f6/auth.json"] {
+        let file = receipts.join("erase-removal-1").join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "{}").unwrap();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        fs::create_dir_all(user.join("Fixture.app/Contents")).unwrap();
+        fs::write(user.join("Fixture.app/Contents/Info.plist"), "<plist><dict><key>CFBundleIdentifier</key><string>run.kuvo.code.fixture</string></dict></plist>").unwrap();
+    }
+    let answer = installed_with(&user, &[]);
+    assert!(!receipts.exists(), "{answer}");
+}

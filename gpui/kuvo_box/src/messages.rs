@@ -531,6 +531,16 @@ pub struct StartedSession {
     pub title: String,
     #[serde(default)]
     pub computer: Option<StartedComputer>,
+    /// What was answered, in its box's words, where the call gave it as JSON.
+    #[serde(default)]
+    pub answer: Option<AnswerWords>,
+}
+
+/// An answer to one or several questions: in one line, and whole, each question with its answer.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct AnswerWords {
+    pub line: String,
+    pub words: String,
 }
 
 /// The computer a session was started on: its key (`here` on an unpaired computer) and its name.

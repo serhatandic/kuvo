@@ -15,14 +15,27 @@ pub fn put_items(home: &Path, place: &str, owner: &str, items: &Value) {
     write(home, |tables| items.as_array().unwrap().iter().try_for_each(|item| tables.put_item(place, owner, item.as_object().unwrap())));
 }
 
+/// As it was last saved. (A box makes its database as it starts, which can keep a reader out for
+/// longer than one read waits, on a slow disk.)
+#[allow(dead_code)]
+fn saved<T>(home: &Path, look: impl Fn(&Tables<'_>) -> Result<T, Error>) -> Option<T> {
+    for _ in 0..5 {
+        match read(home, &look) {
+            Err(error) if error.busy() => {}
+            seen => return seen.unwrap(),
+        }
+    }
+    read(home, &look).unwrap()
+}
+
 #[allow(dead_code)]
 pub fn item(home: &Path, place: &str, id: &str) -> Option<Value> {
-    read(home, |tables| tables.items(place)).unwrap()?.into_iter().map(|item| item.json).find(|item| item["id"] == id)
+    saved(home, |tables| tables.items(place))?.into_iter().map(|item| item.json).find(|item| item["id"] == id)
 }
 
 #[allow(dead_code)]
 pub fn state(home: &Path, name: &str) -> Value {
-    read(home, |tables| tables.state(name)).unwrap().flatten().unwrap_or_default()
+    saved(home, |tables| tables.state(name)).flatten().unwrap_or_default()
 }
 
 #[allow(dead_code)]

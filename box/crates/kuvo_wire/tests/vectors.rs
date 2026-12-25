@@ -125,11 +125,31 @@ fn addresses_frames_and_messages_match_the_link_vectors() {
                     replaced: case["reads"] == "replaced"
                 })
             ),
+            ("device", "renew") => assert_eq!(
+                frames::relay_renew(
+                    &hex(case["pass"].as_str().unwrap()).try_into().unwrap(),
+                    case["at"].as_u64().unwrap()
+                ),
+                bytes
+            ),
+            ("relay", "lease") => assert_eq!(
+                frames::read_relay(&bytes),
+                Some(frames::FromRelay::Lease {
+                    at: case["at"].as_u64().unwrap(),
+                    renewed: case["expires"]
+                        .as_u64()
+                        .map(|expires| (expires, case["remaining"].as_u64().unwrap() as u32)),
+                })
+            ),
             _ => panic!("unexpected relay vector {name}"),
         }
     }
     // The retired phone app's `pushed` answer (0x06) reads as a kind this client doesn't know.
     assert_eq!(frames::read_relay(&[6; 18]), None);
+    // A lease answer of any other length is no answer.
+    for length in [1, 8, 10, 20, 22] {
+        assert_eq!(frames::read_relay(&vec![8; length]), None);
+    }
     for case in link["frames"].as_array().unwrap() {
         let bytes = hex(case["bytes"].as_str().unwrap());
         let (kind, session, body) = frames::read_frame(&bytes).expect("a frame");
@@ -309,6 +329,40 @@ fn signed_documents_verify_or_fail_as_the_shared_cases_require() {
         assert!(pending.receive([1; 32], part.clone()).unwrap().is_none());
     }
     assert!(pending.receive([1; 32], changed).is_err());
+}
+
+#[test]
+fn a_document_may_be_larger_to_read_than_to_write() {
+    use kuvo_wire::documents::{
+        Error, Kind, MAX_BYTES, Parts, sign, sign_up_to, split, verify,
+    };
+    let body = |bytes: usize| {
+        serde_json::json!({"text": "x".repeat(bytes)}).as_object().unwrap().clone()
+    };
+    let seed = [3; 32];
+    // (Computers in use read this much for good, so it's written out here.)
+    const READ: usize = 2 * 1024 * 1024;
+    for kind in [Kind::Peers, Kind::SetupShared, Kind::SetupCheckpoint] {
+        assert_eq!(sign(&seed, kind, 1, body(MAX_BYTES)), Err(Error::Size));
+        let large = sign_up_to(&seed, kind, 1, body(READ - 1024), READ).unwrap();
+        assert_eq!(verify(large).unwrap().body, body(READ - 1024));
+        assert_eq!(sign_up_to(&seed, kind, 1, body(READ), usize::MAX), Err(Error::Size));
+    }
+
+    // Three large ones and a small one of one sender can come in side by side, in any order.
+    let sent: Vec<_> = [READ - 1024, READ - 2048, READ - 4096, 60_000]
+        .map(|bytes| sign_up_to(&seed, Kind::SetupShared, 1, body(bytes), READ).unwrap())
+        .into();
+    let mut parts = Parts::default();
+    let mut whole = Vec::new();
+    let pieces: Vec<_> = sent.iter().map(|doc| split(doc).unwrap()).collect();
+    for i in (0..pieces[0].len()).rev() {
+        for piece in pieces.iter().filter_map(|pieces| pieces.get(i)) {
+            whole.extend(parts.receive([1; 32], piece.clone()).unwrap());
+        }
+    }
+    assert_eq!(whole.len(), sent.len());
+    assert!(whole.iter().all(|doc| sent.contains(&doc.envelope)));
 }
 
 #[test]

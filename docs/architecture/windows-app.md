@@ -56,6 +56,19 @@ It never goes back to an older version unasked: its window says so and offers it
 
 In PowerShell, wait for a windowed program like this one with `Start-Process -Wait -PassThru`, or by sending its output somewhere.
 
+### From a terminal
+
+```powershell
+irm https://kuvo.run/install.ps1 | iex
+```
+
+`install.ps1` downloads the setup and opens it; everything else is the setup's. Each release publishes its own: `scripts/windows-installer.py` writes the version, the setups' address on the release's own tag, and their SHA-256 and sizes into `gpui/scripts/windows/install.ps1`. It goes on the version's tag and, just before `install.sh`, on the channel's (`beta`), where the website's address leads, as [on Linux](linux-app.md#from-a-release-to-the-command).
+
+- It picks x64 or ARM64 by the PC's own processor, from the registry: an x64 PowerShell on an ARM64 PC is told it's on x64.
+- The download gets an `.exe` name only once its SHA-256 is right. Its folder in the account's temporary folder goes when the setup ends.
+- It changes no security setting or execution policy, takes no mark off a file and never asks for an administrator. Where Windows won't open the setup (Smart App Control may refuse an unsigned one), it says what Windows said.
+- All of it is one block, so a script that's cut short runs nothing, and nothing of it stays in the window. It never calls `exit`, which would close that window: `$LASTEXITCODE` is 0 once the setup was opened and has ended, whatever its window said, and 1 where it wasn't opened.
+
 ## Switching versions
 
 An update needs no setup: the PC's updater makes the app's new version ready, switches to it, and goes back if it doesn't open ([how](updates-unstoppable.md#the-installed-app)). On Windows:
@@ -91,7 +104,7 @@ Installed apps runs `Kuvo.exe --uninstall`. That's Remove Kuvo's own sheet, in a
 
 The worker (`kuvo-box remove-kuvo`, `kuvo_setup::leaving`) runs from a copy outside every folder it removes. It stops Kuvo, keeps or erases `.kuvo-code`, removes its sign-in tasks, forgets Kuvo's own entries in Credential Manager, and then takes the app away (`App::remove`): its links and its Start menu entry, then, once its windows are closed, its folder in one step and its entry in Installed apps. The copy deletes itself once the worker has ended.
 
-Windows moves a folder only while nothing in it is open, so All Data starts with that one move of `.kuvo-code`. If another program holds it (a terminal in a worktree, an editor), none of it has gone: Kuvo starts again and the window says what to close. (A PC in a setup with other computers has left it by then, and the window says that too.) Once it's moved the removal is decided, and one that's cut short after that is finished by uninstalling again. Whoever asks from this PC learns how it ended from `uninstall-windows ended <root> keep|all`, as Kuvo itself has stopped by then.
+Windows moves a folder only while nothing in it is open, so All Data starts with that one move of `.kuvo-code`. If another program holds it (a terminal in a worktree, an editor), none of it has gone: Kuvo starts again and the window says what to close. (A PC in a setup with other computers has left it by then, and the window says that too.) Once it's moved the removal is decided, and what's left of one that's cut short after that goes when Kuvo is uninstalled again, installed again or started. Whoever asks from this PC learns how it ended from `uninstall-windows ended <root> keep|all`, as Kuvo itself has stopped by then.
 
 Remove Kuvo in the app, and from another computer, is the same removal. What works without Kuvo stays, as everywhere: coding agents' programs and their sign-ins, projects, git and WSL.
 
