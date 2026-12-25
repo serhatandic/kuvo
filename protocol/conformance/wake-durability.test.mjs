@@ -45,7 +45,8 @@ test("Kuvo ending at any step of taking the older files in loses none and sends 
       write(path.join(folder, "wakes", now - 5 + "-Once01"), "Wake once");
       write(path.join(folder, "wakes", now - 5 + "-Often1-1d"), "Every day");
       write(path.join(folder, "wakes", now + 3600 + "-Later1"), "Later");
-      const child = here.start(undefined, {KUVO_TEST_DATABASE_STOP: `wakes.db:${point}:${saves}`});
+      // (No turn begins before the cut: one cut off as it's handed to its agent is that message's own case.)
+      const child = here.start(undefined, {KUVO_TEST_DATABASE_STOP: `wakes.db:${point}:${saves}`, KUVO_TEST_ROUTINE_GATHER_MS: "3000"});
       const sent = until(() => heard("Wake once") && heard("Every day") && wakesOf(here.home, session).wakes.length === 2, "They did not go.", 20000);
       const ended = await Promise.race([child.exited.then(() => true), sent.then(() => false, () => false)]);
       let last = child;
