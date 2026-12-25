@@ -19,6 +19,9 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+/// What an agent hears of what a rule doesn't allow it.
+pub(crate) const NOT_ALLOWED: &str = "Kuvo Code's settings don't allow this (Settings › Permissions, or this session's rules).";
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Effect {

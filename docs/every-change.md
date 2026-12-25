@@ -7,6 +7,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- OpenCode starts however many permission rules and subagents you have. On Linux, about 1,400 rules, or as much text in subagents, kept every OpenCode conversation there from starting, with “Argument list too long”.
+- What you never allow holds in OpenCode conversations too when another rule allows more. With `git push --force*` never allowed and `git push *` allowed after it, OpenCode ran a forced push without asking.
+- A project's own OpenCode settings can't allow what Kuvo asks you about or what you never allow. Rules a project gave to OpenCode's agent or to a subagent of its own used to let commands and changes through without asking.
 - Settings are saved together in one place, so a change is kept whole or, if it can't be saved, says so. In the first minutes after this update, a change to Full Access, how sessions start or whether your other computers may start work here asks you to try again a little later: if the update had to be taken back, it would be lost.
 - Deleting a Grok Build conversation or bot deletes everything Grok Build kept of it on that computer too, its subagents’ conversations and long command output included. A Grok Build conversation from before this update goes on with a fresh agent that’s given the conversation so far.
 - Chief stays your main bot whatever you ask of it. What it’s for is Kuvo’s now, and a request can’t replace it: its **Job** page shows it, with what you added under it. A Chief that lost its role to a request has it back.

@@ -26,6 +26,20 @@ models and sign-ins are read.
   conversation releases its hold after three minutes, then the server parks after the shared
   five-second release grace. Active turns and their operations keep their holds
   (`opencode/server.rs`, `session_runs.rs`).
+- **Its settings, however long** (`opencode/told.rs`). OpenCode takes settings that stand over a
+  person's own (`OPENCODE_CONFIG` too) and a project's in one environment variable,
+  `OPENCODE_CONFIG_CONTENT`, and in no other way. Linux allows 131,072 bytes for it, Windows 32,767
+  characters. So what grows without end isn't in it. Rules that allow something aren't told: OpenCode
+  goes by the last rule that fits, so one could let through what another never allows. Where even
+  the others are too many, those for what OpenCode always asks about are left to the box's answer.
+  A subagent's instructions and description are files the settings name (`{file:…}`), in
+  `run/agents/opencode/texts`, for this account alone. OpenCode reads them again for every folder it opens, so they
+  go when its server has ended, or at the next look where a crash left them.
+- **What a project may not allow.** An agent's own rules count after Kuvo's, and a project can give
+  them (`agents.build.permissions`, a subagent of its own). Kuvo's plugin (`opencode/withheld.rs`)
+  looks at each action OpenCode would let through, and has it asked about where such a rule did it.
+  A subagent of yours keeps the rules you gave it, but is asked about what a rule of yours never
+  allows some of.
 - **The folders it has open.** OpenCode opens a project for each folder it's asked something in: about
   13 MB, and a process for each tool server, Kuvo's own (`kuvo-box mcp`) too. Kuvo has it let go of
   one after five minutes in which nothing happens (`experimental.location_idle_timeout`, an hour by
@@ -47,7 +61,7 @@ What the adapter maps from the server:
 | Behaviour | On its server |
 |---|---|
 | Permission asks | `permission.asked`, answered `once`, `always` or `reject`; a subagent's asks are its parent's |
-| Your own rules | It asks before changes, commands and web pages anyway. With a rule on reading, searching the web, subagents or skills, its session is set to ask before those too, and the box answers by the rule |
+| Your own rules | It asks before changes, commands and web pages anyway. With a rule on reading, searching the web, subagents or skills, its session is set to ask before those too, and the box answers by the rule. OpenCode itself is told only what's never allowed and what else to ask about, never what's allowed (see below). What's never allowed is in the session's own rules too, which count after everyone's and which its subagents have as well |
 | Question asks | `form.created`, shown as the app's card; answered, or withdrawn with your words |
 | Child sessions | `session.created` with `parentID`; the subagent's step names it, and it's a conversation of its own |
 | `/compact` | `POST …/compact`; `session.compaction.*` |

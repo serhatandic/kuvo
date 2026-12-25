@@ -836,6 +836,10 @@ const ASKED_TOO: &str = "kuvo_asks";
 /// always asks before): it's to ask then, and the box answers by the rules themselves. Before every
 /// file it reads: it knows one only by its path in the folder, a rule may have the full one.
 /// A skill that's switched off is left off: one it may ask for is one its model is told of.
+///
+/// What's never allowed of the tools it always asks before is said here too. A session's own rules
+/// come after its agent's, which a project can set (`agents.build.permissions`), and its subagents
+/// have them as well.
 fn own_asks(held: &[Rule]) -> Vec<Value> {
     let mut asks = Vec::new();
     for rule in held {
@@ -847,8 +851,14 @@ fn own_asks(held: &[Rule]) -> Vec<Value> {
                 asks.push(ask);
             }
         }
+        if rule.effect == Effect::Deny && !["read", "websearch", "subagent", "skill"].contains(&rule.action.as_str()) {
+            let never = json!({"action": rule.action, "resource": rule.resource, "effect": "deny"});
+            if !asks.contains(&never) {
+                asks.push(never);
+            }
+        }
     }
-    // (OpenCode goes by the last that fits: what's off stays so, whatever is to be asked of others.)
+    // (OpenCode goes by the last that fits: what's never allowed or off stays so, whatever is to be asked of others.)
     asks.sort_by_key(|ask| ask["effect"] == "deny");
     asks
 }
@@ -2262,7 +2272,8 @@ impl Listener {
         };
         self.asks.spawn(async move {
             let reply = match sink.preflight(ask.clone(), false).await {
-                Ok(Preflight::Deny) => Ok(PermissionReply::denied(None)),
+                // (With words, or it's a person's no, which ends its turn.)
+                Ok(Preflight::Deny) => Ok(PermissionReply::denied(Some(crate::permissions::NOT_ALLOWED.into()))),
                 _ => sink.permission(ask).await,
             };
             let reply = match reply {
@@ -2428,6 +2439,17 @@ mod tests {
         let said = |held: &[Rule]| own_asks(held).iter().map(|ask| (ask["resource"].as_str().unwrap().to_owned(), ask["effect"].as_str().unwrap().to_owned())).collect::<Vec<_>>();
         let is = |resource: &str, effect: &str| (resource.to_owned(), effect.to_owned());
         assert_eq!(said(&[rule("notes", Effect::Deny), rule("deploy", Effect::Ask), rule("team-*", Effect::Deny)]), [is("deploy", "ask"), is("team-*", "ask"), is("notes", "deny")]);
+    }
+
+    /// A session's own rules are the last OpenCode goes by: a project's or a subagent's can't allow
+    /// what you never do. What's to be asked isn't said, as it would let in what they hold back.
+    #[test]
+    fn a_session_is_told_what_is_never_allowed() {
+        let held = [Rule::new("shell", "rm *", Effect::Deny), Rule::new("shell", "git push *", Effect::Ask), Rule::new("read", "*.pem", Effect::Deny)];
+        assert_eq!(own_asks(&held), [
+            json!({"action": "read", "resource": "*", "effect": "ask"}),
+            json!({"action": "shell", "resource": "rm *", "effect": "deny"}),
+        ]);
     }
 
     /// A conversation whose decisions come as told, the next one each time.
