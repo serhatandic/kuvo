@@ -15,7 +15,12 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 const PART_BYTES: usize = 40_000;
+/// The most parts this release sends one whole in.
 const MAX_PARTS: usize = 200;
+/// The most it takes. More than it sends, so a later release can send larger wholes to this one.
+const READ_PARTS: usize = 512;
+/// The parts of all unfinished wholes of one sender together (32 MB).
+const MAX_PENDING_PARTS: usize = 800;
 
 #[derive(Deserialize, Serialize)]
 pub struct Part {
@@ -38,7 +43,7 @@ struct Assembly {
 
 impl Parts {
     pub fn add(&mut self, part: Part) -> Option<Vec<u8>> {
-        if !(2..=MAX_PARTS).contains(&part.of)
+        if !(2..=READ_PARTS).contains(&part.of)
             || part.i >= part.of
             || part.d.len() > PART_BYTES
             || decode(&part.whole)?.len() != 32
@@ -55,7 +60,10 @@ impl Parts {
                 if let Some(index) = before {
                     self.0.remove(index);
                 }
-                if self.0.len() == 4 {
+                while self.0.len() == 4
+                    || self.0.iter().map(|whole| whole.pieces.len()).sum::<usize>() + part.of
+                        > MAX_PENDING_PARTS
+                {
                     self.0.pop_front();
                 }
                 self.0.push_back(Assembly {
@@ -82,7 +90,7 @@ impl Parts {
     }
 }
 
-/// Whether `len` bytes go in parts: more than one, and no more than a whole may come in.
+/// Whether `len` bytes go in parts: more than one, and no more than one whole goes in.
 pub fn fits(len: usize) -> bool {
     (2..=MAX_PARTS).contains(&(len * 4).div_ceil(3).div_ceil(PART_BYTES))
 }
@@ -154,6 +162,52 @@ fn queue_mails(payload: Value, at: i64, memory: bool) -> Option<Vec<Envelope>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `bytes` in as many parts as it takes, as a later release may send them.
+    fn pieces(bytes: &[u8]) -> Vec<Part> {
+        let encoded = encode(bytes);
+        let whole = encode(&Sha256::digest(&encoded));
+        let of = encoded.len().div_ceil(PART_BYTES);
+        let part = |(i, d): (usize, &[u8])| Part {
+            whole: whole.clone(),
+            i,
+            of,
+            d: String::from_utf8(d.to_vec()).unwrap(),
+            s: String::new(),
+        };
+        encoded.as_bytes().chunks(PART_BYTES).enumerate().map(part).collect()
+    }
+
+    #[test]
+    fn a_whole_in_more_parts_than_are_sent_is_read_and_unfinished_ones_stay_under_32_mb() {
+        let of = |parts: usize, byte: u8| vec![byte; parts * PART_BYTES / 4 * 3];
+        assert!(split(&of(MAX_PARTS, 1)).is_some());
+        assert!(split(&of(MAX_PARTS + 1, 1)).is_none());
+
+        let mut parts = Parts::default();
+        let large = pieces(&of(READ_PARTS, 1));
+        assert_eq!(large.len(), 512, "computers in use read this many for good");
+        let (last, first) = large.split_last().unwrap();
+        let again = |part: &Part| serde_json::from_value(json!(part)).unwrap();
+        for part in first {
+            assert!(parts.add(again(part)).is_none());
+        }
+        assert_eq!(parts.add(again(last)), Some(of(READ_PARTS, 1)));
+        assert!(parts.add(pieces(&of(READ_PARTS + 1, 1)).remove(0)).is_none());
+        assert!(parts.0.is_empty(), "more than it reads is never kept");
+
+        // The oldest unfinished one makes room.
+        for part in first {
+            parts.add(again(part));
+        }
+        parts.add(pieces(&of(288, 2)).remove(0));
+        assert_eq!(parts.0.len(), 2);
+        parts.add(pieces(&of(2, 3)).remove(0));
+        assert_eq!(parts.0.len(), 2);
+        assert!(parts.add(again(last)).is_none());
+        let held = |parts: &Parts| parts.0.iter().map(|whole| whole.pieces.len()).sum::<usize>();
+        assert!(held(&parts) <= MAX_PENDING_PARTS);
+    }
 
     #[test]
     fn durable_peer_mail_keeps_its_sender_and_letter_on_every_part() {

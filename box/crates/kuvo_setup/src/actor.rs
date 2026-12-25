@@ -884,6 +884,7 @@ impl Owner {
     ) -> Result<(), Error> {
         let identity = rotation.as_ref().map(|next| &next.own).or(self.identity.as_ref());
         next.format_version = 1;
+        next.keep_recent_outcomes();
         let membership_changed = self
             .link
             .shared

@@ -1297,11 +1297,12 @@ impl Owner {
             && crate::marketplace_data::blobs::separate(&entry.value) {
             body["marketplaceHead"] = json!(entry.sequence);
         }
-        documents::sign(
+        documents::sign_up_to(
             &self.own()?.seed,
             Kind::SetupShared,
             setup.position.epoch,
             object(body),
+            self.link.room(),
         ).map_err(Into::into)
     }
 
@@ -1415,3 +1416,7 @@ mod lease_word_tests;
 #[cfg(test)]
 #[path = "older_computer_tests.rs"]
 mod older_computer_tests;
+
+#[cfg(test)]
+#[path = "newer_computer_tests.rs"]
+mod newer_computer_tests;
