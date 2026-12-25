@@ -470,7 +470,7 @@ pub async fn finish_headless_member(home: &Path) -> io::Result<bool> {
         saved_backup(&candidate)?.as_ref(),
         || {
             kept.write_bytes("run/off", b"").map_err(io::Error::other)?;
-            files::remove_tree_synced(&root)
+            erase(&root)
         },
     )?;
     drop((owner, link, guard));
@@ -845,11 +845,16 @@ fn erase_approved(
     if let Some(after_detach) = after_detach {
         after_detach()?;
     }
-    files::remove_tree_synced(&target)?;
+    erase(&target)?;
     journal.source = None;
     journal.phase = None;
     save(&journal)?;
     Ok(())
+}
+
+/// All of it that can go, whatever in it can't yet: that keeps the wipe unfinished, to be tried again.
+fn erase(folder: &Path) -> io::Result<()> {
+    files::erase_tree(folder, std::time::Instant::now() + Duration::from_secs(30)).map_err(io::Error::from)
 }
 
 fn identity(path: &Path) -> io::Result<Option<String>> {
