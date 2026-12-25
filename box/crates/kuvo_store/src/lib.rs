@@ -37,6 +37,7 @@ pub mod kuvo_updates;
 pub mod new_sessions;
 pub mod pins;
 pub mod your_instructions;
+pub mod once;
 pub mod own_tools;
 pub mod shown;
 pub mod queue_preferences;

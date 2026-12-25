@@ -153,6 +153,12 @@ pub fn symlink(target: &Path, link: &Path, folder: bool) -> io::Result<()> {
 pub fn private_file(_: &File) -> io::Result<()> {
     Ok(())
 }
+
+/// Only on a ReFS disk, which few have.
+pub fn clone_file(_: &Path, _: &Path) -> io::Result<File> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 pub fn restrict_folder(folder: &Path) -> io::Result<()> {
     crate::windows::private_folder(folder)
 }

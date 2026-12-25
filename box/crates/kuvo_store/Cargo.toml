@@ -30,6 +30,9 @@ tokio = { version = "1", features = ["signal", "time"] }
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 flate2 = "1"
 tar = "0.4"

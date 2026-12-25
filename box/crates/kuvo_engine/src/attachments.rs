@@ -8,6 +8,7 @@ use std::{
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http::{HeaderMap, Method};
+use kuvo_store::file_kinds::picture_mime;
 use kuvo_server::{DispatchRequest, LocalOrigin, Transport};
 use serde::Deserialize;
 use serde_json::Value;
@@ -56,7 +57,7 @@ impl Attachments {
                 && (text
                     || (mime == "application/pdf" && accepts_input(formats, "pdf"))
                     || (mime.starts_with("image/") && accepts_input(formats, "image")));
-            let saved = save(&folder, file["name"].as_str().unwrap_or_default(), &bytes)
+            let saved = save(&engine.home, &folder, file["name"].as_str().unwrap_or_default(), &bytes)
                 .await
                 .map(|path| path.to_string_lossy().into_owned());
             match (accepts, saved) {
@@ -109,17 +110,6 @@ impl Attachments {
     }
 }
 
-/// The kinds of picture every agent takes, by their first bytes.
-pub(crate) fn picture_mime(bytes: &[u8]) -> Option<&'static str> {
-    match bytes {
-        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
-        [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
-        [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
-        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
-        _ => None,
-    }
-}
-
 /// `name` as the last part of a path, whatever computer it comes from.
 pub fn attachment_name(name: &str) -> &str {
     let last = name.rsplit(['/', '\\']).next().unwrap_or_default().trim();
@@ -160,7 +150,7 @@ impl Engine {
         if !session_folder(session) {
             return None;
         }
-        save(&self.home.join("attachments").join(session), name, bytes).await
+        save(&self.home, &self.home.join("attachments").join(session), name, bytes).await
     }
 
     /// Keeps a file as it is now for this computer's and others' agents to get, by its SHA-256. It
@@ -338,7 +328,7 @@ fn accepts_input(input: Option<&[String]>, kind: &str) -> bool {
     input.is_none_or(|formats| formats.iter().any(|format| format == kind))
 }
 
-async fn save(folder: &Path, name: &str, bytes: &[u8]) -> Option<std::path::PathBuf> {
+async fn save(home: &Path, folder: &Path, name: &str, bytes: &[u8]) -> Option<std::path::PathBuf> {
     let basename = attachment_name(name);
     fs::create_dir_all(folder).await.ok()?;
     for _ in 0..10 {
@@ -348,10 +338,10 @@ async fn save(folder: &Path, name: &str, bytes: &[u8]) -> Option<std::path::Path
         match fs::create_dir(&directory).await {
             Ok(()) => {
                 let path = directory.join(basename);
-                let (target, bytes) = (path.clone(), bytes.to_vec());
+                let (home, target, bytes) = (home.to_owned(), path.clone(), bytes.to_vec());
                 tokio::task::spawn_blocking(move || {
                     let _change = kuvo_store::attachment_changes::begin();
-                    kuvo_store::files::write_new(&target, &bytes)
+                    kuvo_store::once::write(&home, &target, &bytes, None)
                 })
                     .await.ok()?.ok()?;
                 return Some(path);

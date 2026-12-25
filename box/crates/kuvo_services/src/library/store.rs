@@ -379,7 +379,7 @@ impl Inner {
             let size = bytes.len() as u64;
             if images.bytes.saturating_add(size) > IMAGE_STORE_LIMIT { return false; }
             let path = folder.join(format!("{hash}.{}", extension(original)));
-            if kuvo_store::files::write_secret(&path, &bytes).is_err() {
+            if kuvo_store::once::write(self.root.parent().unwrap_or(&self.root), &path, &bytes, [PathBuf::from(original)]).is_err() {
                 // Publishing may have succeeded before the final directory sync failed.
                 // Count that file against the limit until startup reclaims it.
                 if let Ok(meta) = fs::metadata(&path) && meta.is_file() {

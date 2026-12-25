@@ -3,7 +3,8 @@
 //! goes again when a try fails.
 
 use super::*;
-use crate::attachments::{attachment_name, picture_mime};
+use crate::attachments::attachment_name;
+use kuvo_store::file_kinds::picture_mime;
 use base64::engine::general_purpose::STANDARD;
 use std::{future::Future, pin::Pin};
 
