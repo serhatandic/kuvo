@@ -35,7 +35,7 @@ mod native_earlier;
 pub(crate) mod native_delete;
 mod native_owned;
 mod own_changes;
-pub use own_changes::{Going, Memory, MemoryFile, OwnChanges, Rewinding, Stands};
+pub use own_changes::{Going, Memory, MemoryFile, OwnChanges, Rewinding, Stands, Stays};
 pub use metadata::can_move_project;
 mod pictures;
 mod projection;

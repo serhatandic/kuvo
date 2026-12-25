@@ -916,8 +916,11 @@ ordinary authenticated connection (including through the relay).
 
 What the agent changed about itself in the messages that go is taken back with them, and Redo puts it
 back: a bot's job, name, personality and model, a setting or skill (whatever offers `undo`, below), its
-memory, and the wake-ups and watches it set. What someone else changed since stays as it is, and
-`warning` names it (`left` is only files). A box from before this leaves all of it as it is.
+memory, and what it did to its wake-ups and watches: those it set go, those it canceled are back, and a
+note it added to the one that waits for the person is out again. What someone else changed or canceled
+since stays as it is, and `warning` names it (`left` is only files). One that comes back goes on at its
+next time. A wake-up for one time that has passed meanwhile isn't sent late: it stays canceled, and
+`warning` says so in a sentence of its own. A box from before this leaves all of it as it is.
 
 For computers advertising `agents.edit-resend`, each user entry returned by the
 conversation transcript has a boolean `canEdit`, recalculated on each read from

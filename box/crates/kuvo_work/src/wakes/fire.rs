@@ -78,7 +78,7 @@ fn archived(session: &Value) -> bool {
 }
 
 /// `wake`'s next one, on its place's clock; none for one that comes once.
-fn next_of(folder: &Path, wake: &Wake, now: i64) -> Option<Wake> {
+pub(super) fn next_of(folder: &Path, wake: &Wake, now: i64) -> Option<Wake> {
     let (due, repeat) = (wake.due?, wake.repeat.as_deref()?);
     if !clock::repeats(repeat.split('@').next().unwrap_or_default()) {
         return None;
