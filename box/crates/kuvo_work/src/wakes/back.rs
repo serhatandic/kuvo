@@ -153,7 +153,7 @@ impl Wakes {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::Taken, *};
+    use super::{super::{Taken, changes::Noted}, *};
     use kuvo_engine::Engine;
     use kuvo_store::wakes::Place;
 
@@ -256,7 +256,7 @@ mod tests {
         tokio::task::yield_now().await;
         drop(turn);
         assert!(returning.await.unwrap().unwrap());
-        assert!(!adding.await.unwrap().unwrap().1);
+        assert_eq!(adding.await.unwrap().unwrap().1, Noted::New);
         let notes: Vec<_> = wakes.places().database.read(|tables| tables.wakes("ses_a")).unwrap()
             .into_iter().map(|wake| (wake.due.is_some(), wake.note)).collect();
         assert_eq!(notes, [(true, "Ask which database".to_owned()), (false, "Ask about the logo".to_owned())]);
@@ -276,11 +276,11 @@ mod tests {
     #[tokio::test]
     async fn a_conversation_keeps_one_with_every_note() {
         let (_dir, wakes) = home(&["ses_a"]);
-        let (name, again) = wakes.add_for_return("ses_a", None, "Ask which database").await.unwrap();
-        assert!(!again);
-        for _ in 0..2 {
-            assert_eq!(wakes.add_for_return("ses_a", None, "Ask about the logo").await.unwrap(), (name.clone(), true));
-        }
+        let (name, noted) = wakes.add_for_return("ses_a", None, "Ask which database").await.unwrap();
+        assert_eq!(noted, Noted::New);
+        let add = async || wakes.add_for_return("ses_a", None, "Ask about the logo").await.unwrap();
+        assert!(matches!(add().await, (same, Noted::Added(_)) if same == name));
+        assert_eq!(add().await, (name.clone(), Noted::Had));
         assert_eq!(only(&wakes, "ses_a").note, "Ask which database\nAsk about the logo");
         assert_eq!(wakes.places().next_due().unwrap(), None, "nothing is due for it");
     }

@@ -161,12 +161,12 @@ async fn a_file_a_message_that_waits_has_stays_until_the_message_left() {
 
 #[tokio::test]
 async fn a_file_a_wake_up_a_watch_or_a_bots_job_names_stays_as_long_as_that_does() {
-    use kuvo_store::{files, sqlite, wakes::{Database, Reading, Wake, Watch}};
+    use kuvo_store::{files, sqlite, wakes::{Database, Done, Reading, Undo, Wake, Watch}};
     let here = Here::new();
     let home = here.home.path();
-    let names = ["ses_earlier", "ses_wake", "ses_watch", "ses_job", "ses_undone", "ses_before"];
-    let [earlier, wake, watch, job, undone, before] = names.map(|id| here.files(id));
-    let all = [&earlier, &wake, &watch, &job, &undone, &before];
+    let names = ["ses_earlier", "ses_wake", "ses_watch", "ses_job", "ses_undone", "ses_before", "ses_canceled"];
+    let [earlier, wake, watch, job, undone, before, canceled] = names.map(|id| here.files(id));
+    let all = [&earlier, &wake, &watch, &job, &undone, &before, &canceled];
     let is_there = || all.map(|file| file.exists());
     let said = |file: &Path| format!("Go on with {}", file.display());
     // As the version before kept a wake-up, and the job of a bot with its copies.
@@ -181,10 +181,10 @@ async fn a_file_a_wake_up_a_watch_or_a_bots_job_names_stays_as_long_as_that_does
     }
     let orphan = here.files("ses_orphan");
     here.engine().reconcile_attachments().await.unwrap();
-    assert_eq!((is_there(), orphan.exists()), ([true, false, false, true, true, true], false), "nothing names two of them yet");
+    assert_eq!((is_there(), orphan.exists()), ([true, false, false, true, true, true, false], false), "nothing names three of them yet");
 
     // In the database, which counts once this version stays.
-    for id in ["ses_wake", "ses_watch"] { here.files(id); }
+    for id in ["ses_wake", "ses_watch", "ses_canceled"] { here.files(id); }
     let looked = attachment_changes::revision();
     Database::of(home).write::<_, sqlite::Error>(|tables| {
         tables.put_place(&kuvo_store::wakes::Place { id: "bot_a".into(), ..Default::default() })?;
@@ -195,15 +195,16 @@ async fn a_file_a_wake_up_a_watch_or_a_bots_job_names_stays_as_long_as_that_does
         tables.put_watch("bot_a", &Watch {
             letters: "Wt".into(), every: "5m".into(), check: format!("cat '{}'", watch.display()), note: "Look".into(), summary: None, next: 1, reading: Reading::default(),
         })?;
+        tables.put_undo("bot_a", &Undo { id: "Nt".into(), at: 1, what: Done::Noted { on: "Wk".into(), note: said(&canceled) } })?;
         tables.put_state("files", "taken")
     }).unwrap();
     here.engine().reconcile_attachments().await.unwrap();
-    assert_eq!(is_there(), [false, true, true, true, true, true]);
+    assert_eq!(is_there(), [false, true, true, true, true, true, true]);
 
     Database::of(home).write::<_, sqlite::Error>(|tables| tables.cancel_all("bot_a")).unwrap();
     for (record, _) in records { std::fs::remove_file(home.join(record)).unwrap(); }
     here.engine().reconcile_attachments().await.unwrap();
-    assert_eq!(is_there(), [false; 6]);
+    assert_eq!(is_there(), [false; 7]);
 }
 
 #[tokio::test]

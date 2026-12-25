@@ -1,7 +1,7 @@
 //! What an agent changed about itself goes with the messages it changed it in: what had an Undo
-//! there (its job, name, personality or model, a setting, a skill), its memory, and the wake-ups
-//! and watches it set. Redo brings all of it back. What someone else changed since stays, and is
-//! named.
+//! there (its job, name, personality or model, a setting, a skill), its memory, and what it
+//! did to its wake-ups and watches (set, canceled, added a note to). Redo brings all of it back. What
+//! someone else changed since stays, and is named.
 //!
 //! What's taken back is written down first (`run/undone/<session>.json`), and how far each of it
 //! is, so one cut short is finished when Kuvo starts again: which way, the conversation itself says
@@ -17,13 +17,13 @@ use std::{
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::future::BoxFuture;
-use kuvo_agents::session_store::{Going, Memory, MemoryFile, OwnChanges, Rewinding, SessionStore, Stands};
+use kuvo_agents::session_store::{Going, Memory, MemoryFile, OwnChanges, Rewinding, SessionStore, Stands, Stays};
 use kuvo_services::proposals::{DoneAtOnce, Proposals};
-use kuvo_store::files;
+use kuvo_store::{files, wakes::{self as kept, Canceled}};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::wakes::{Canceled, Wakes};
+use crate::wakes::{Wakes, passed, summary_of};
 
 const VERSION: u32 = 1;
 /// What waits for more than this computer, or couldn't be put back (another computer is away, the
@@ -53,6 +53,9 @@ struct Undone {
     changes: Vec<Item<DoneAtOnce>>,
     memory: Vec<Item<Kept>>,
     wakes: Vec<Item<Set>>,
+    /// What it did to others of them, the newest first.
+    #[serde(default)]
+    did: Vec<Item<kept::Undo>>,
 }
 
 /// One thing that goes.
@@ -166,11 +169,25 @@ fn name(stay: &mut Vec<String>, name: String) {
     if !stay.contains(&name) { stay.push(name); }
 }
 
+/// What one that stays is called.
+fn called(canceled: &Canceled) -> &'static str {
+    match canceled {
+        Canceled::Wake(_) => "a wake-up",
+        Canceled::Watch(_) => "a watch",
+    }
+}
+
+fn did_to(what: &kept::Done) -> String {
+    match what {
+        kept::Done::Canceled(was) => format!("{} it canceled", called(was)),
+        kept::Done::Noted { .. } => "a wake-up it added a note to".into(),
+    }
+}
+
 /// What came of putting it back.
 #[derive(Debug, Default)]
 struct Put {
-    /// The names of what stays.
-    stay: Vec<String>,
+    stay: Stays,
     /// Some of it is still to be put back.
     later: bool,
 }
@@ -236,7 +253,7 @@ impl OwnUndo {
         files::write_secret(&self.file(session), &serde_json::to_vec(undone)?)
     }
 
-    async fn taken_back(&self, line: &Rewinding, going: Going) -> io::Result<Vec<String>> {
+    async fn taken_back(&self, line: &Rewinding, going: Going) -> io::Result<Stays> {
         let session = line.session();
         // (One left from an earlier Undo is over by now, unless this goes further back than it.)
         let mut before = self.read(session)?;
@@ -244,7 +261,7 @@ impl OwnUndo {
             self.finish(line, Try::Told).await?;
             before = self.read(session)?;
         }
-        let mut undone = before.unwrap_or_else(|| Undone { version: VERSION, cut: String::new(), changes: Vec::new(), memory: Vec::new(), wakes: Vec::new() });
+        let mut undone = before.unwrap_or_else(|| Undone { version: VERSION, cut: String::new(), changes: Vec::new(), memory: Vec::new(), wakes: Vec::new(), did: Vec::new() });
         undone.cut.clone_from(&going.cut);
         // (An Undo further back than the one before: what that has taken back stays so.)
         let already: BTreeMap<PathBuf, Option<Vec<u8>>> = undone.memory.iter().filter(|item| item.ours()).filter_map(|Item { what, .. }| {
@@ -260,8 +277,16 @@ impl OwnUndo {
             name(&mut left, "its wake-ups".into());
             Vec::new()
         });
+        let mut did = self.0.wakes.did_in(session).unwrap_or_else(|error| {
+            eprintln!("Kuvo could not read what the agent of {session} did to its wake-ups: {error}");
+            name(&mut left, "its wake-ups".into());
+            Vec::new()
+        });
+        did.retain(|did| undone.did.iter().all(|had| had.what.id != did.undo.id));
         let done: Vec<_> = self.0.proposals.done_in(session).into_iter().filter(|done| undone.changes.iter().all(|had| had.what.id != done.id)).collect();
-        let said = going.said(done.iter().map(|done| done.id.clone()).chain(waiting.iter().flat_map(|(_, set)| set.clone())).collect()).await?;
+        let said = going.said(done.iter().map(|done| done.id.clone()).chain(waiting.iter().flat_map(|(_, set)| set.clone()))
+            .chain(did.iter().flat_map(|did| did.done.iter().chain(did.set.iter().flatten()).cloned())).collect()).await?;
+        let goes = |words: &[String; 2]| words.iter().filter_map(|words| said.get(words)).min() == Some(&true);
         undone.changes.extend(done.into_iter()
             // (One done as Kuvo stopped, before its step said so: by when it was.)
             .filter(|done| said.get(&done.id).copied().unwrap_or_else(|| going.at.is_some_and(|at| done.at >= at)))
@@ -273,20 +298,29 @@ impl OwnUndo {
             undone.memory.push(Item::new(Kept::of(file, from), &going.cut));
         }
         undone.wakes.extend(waiting.into_iter()
-            .filter(|(_, words)| words.iter().filter_map(|words| said.get(words)).min() == Some(&true))
+            .filter(|(_, words)| goes(words))
             .map(|(set, _)| Item::new(Set { set }, &going.cut)));
-        if undone.changes.is_empty() && undone.memory.is_empty() && undone.wakes.is_empty() {
-            return Ok(left);
+        undone.did.extend(did.into_iter()
+            .filter(|did| match &did.set {
+                // (One set in what goes too was never there before it.)
+                Some(set) => goes(&did.done) && !goes(set),
+                // (A shell says the same of every note: by when it was.)
+                None => said.get(&did.done[0]).copied().unwrap_or_else(|| said.contains_key(&did.done[1]) && going.at.is_some_and(|at| did.undo.at >= at as i64)),
+            })
+            .map(|did| Item::new(did.undo, &going.cut)));
+        undone.did.sort_by(|a, b| b.what.at.cmp(&a.what.at));
+        if undone.changes.is_empty() && undone.memory.is_empty() && undone.wakes.is_empty() && undone.did.is_empty() {
+            return Ok(Stays { names: left, ..Stays::default() });
         }
         let mut stay = self.undo(session, &mut undone).await?;
-        for each in left { name(&mut stay, each); }
+        for each in left { name(&mut stay.names, each); }
         Ok(stay)
     }
 
     /// Takes back what isn't yet. Each is written down before and after, so one that was put back by
     /// someone else before is told from one this took back.
-    async fn undo(&self, session: &str, undone: &mut Undone) -> io::Result<Vec<String>> {
-        let mut stay = Vec::new();
+    async fn undo(&self, session: &str, undone: &mut Undone) -> io::Result<Stays> {
+        let Stays { names: mut stay, mut said } = Stays::default();
         for at in 0..undone.changes.len() {
             if undone.changes[at].how != How::ToDo { continue; }
             undone.changes[at].how = How::Doing;
@@ -300,6 +334,7 @@ impl OwnUndo {
         }
         for item in &mut undone.memory { if item.how == How::ToDo { item.how = How::Doing; } }
         for item in &mut undone.wakes { if item.how == How::ToDo { item.how = How::Doing; } }
+        for item in &mut undone.did { if item.how == How::ToDo { item.how = How::Doing; } }
         self.write(session, undone)?;
         for item in undone.memory.iter_mut().filter(|item| item.how == How::Doing) {
             item.how = if item.what.turned(&item.what.from, &item.what.was) { How::TakenBack } else {
@@ -309,22 +344,40 @@ impl OwnUndo {
         }
         for item in undone.wakes.iter_mut().filter(|item| item.how == How::Doing) {
             item.how = match self.0.wakes.cancel_again(session, &item.what.set).await {
-                Ok(()) => How::TakenBack,
+                Ok(true) => How::TakenBack,
+                // (Someone else canceled it just before, or it went.)
+                Ok(false) => How::Left,
                 Err(error) => {
                     eprintln!("Kuvo could not cancel a wake-up in {session}: {error}");
-                    name(&mut stay, item.what.set.name().into());
+                    name(&mut stay, format!("{} it set", called(&item.what.set)));
+                    How::Left
+                }
+            };
+        }
+        for item in undone.did.iter_mut().filter(|item| item.how == How::Doing) {
+            if let kept::Done::Canceled(was) = &item.what.what && passed(was) {
+                said.push(format!("The wake-up “{}” stays canceled: its time has passed.", summary_of(was)));
+                item.how = How::Left;
+                continue;
+            }
+            item.how = match self.0.wakes.take_back(session, &item.what.what).await {
+                Ok(true) => How::TakenBack,
+                Ok(false) => How::Left,
+                Err(error) => {
+                    eprintln!("Kuvo could not undo what the agent of {session} did to a wake-up: {error}");
+                    name(&mut stay, did_to(&item.what.what));
                     How::Left
                 }
             };
         }
         self.write(session, undone)?;
-        Ok(stay)
+        Ok(Stays { names: stay, said })
     }
 
     /// Puts back what was taken back (`cut`: only by the Undo that went back to that). What can't be
     /// is named, and is all of it that's still in `undone`.
     async fn redo(&self, session: &str, undone: &mut Undone, cut: Option<&str>, how: Try) -> Put {
-        let (mut stay, mut waits) = (Vec::new(), false);
+        let (Stays { names: mut stay, mut said }, mut waits) = (Stays::default(), false);
         let its = |item: &str| cut.is_none_or(|cut| cut == item);
         // (As they were made: the oldest first.)
         for item in std::mem::take(&mut undone.changes).into_iter().rev() {
@@ -352,20 +405,40 @@ impl OwnUndo {
         for item in std::mem::take(&mut undone.wakes) {
             if !its(&item.cut) { undone.wakes.push(item); continue; }
             if !item.ours() { continue; }
+            // (Who asked hears of it; otherwise it goes late, as any that's due while Kuvo doesn't run.)
+            if how == Try::Told && passed(&item.what.set) {
+                said.push(format!("The wake-up “{}” isn’t set again: its time has passed.", summary_of(&item.what.set)));
+                continue;
+            }
             // (An update is being checked: they can be changed in a few minutes.)
             if !self.0.wakes.changeable() && how != Try::Last {
                 waits = true;
                 undone.wakes.push(item);
                 continue;
             }
-            if let Err(error) = self.0.wakes.put_back(session, &item.what.set).await {
+            if let Err(error) = self.0.wakes.put_back(session, &item.what.set, how == Try::Told).await {
                 eprintln!("Kuvo could not put back a wake-up: {error}");
-                name(&mut stay, item.what.set.name().into());
+                name(&mut stay, format!("{} it set", called(&item.what.set)));
                 undone.wakes.push(item);
             }
         }
+        // (As it did them, and after those: one it had set and canceled ends canceled.)
+        for item in std::mem::take(&mut undone.did).into_iter().rev() {
+            if !its(&item.cut) { undone.did.insert(0, item); continue; }
+            if !item.ours() { continue; }
+            if !self.0.wakes.changeable() && how != Try::Last {
+                waits = true;
+                undone.did.insert(0, item);
+                continue;
+            }
+            if let Err(error) = self.0.wakes.do_again(session, &item.what.what).await {
+                eprintln!("Kuvo could not do again what an agent did to a wake-up: {error}");
+                name(&mut stay, did_to(&item.what.what));
+                undone.did.insert(0, item);
+            }
+        }
         let later = waits || matches!(how, Try::Now | Try::Again) && !stay.is_empty();
-        Put { stay, later }
+        Put { stay: Stays { names: stay, said }, later }
     }
 
     async fn done_again(&self, item: &Item<DoneAtOnce>, how: Try) -> bool {
@@ -378,7 +451,7 @@ impl OwnUndo {
         }
     }
 
-    async fn settled(&self, line: &Rewinding, told: bool) -> io::Result<Vec<String>> {
+    async fn settled(&self, line: &Rewinding, told: bool) -> io::Result<Stays> {
         let session = line.session();
         let put = self.finish(line, if told { Try::Told } else { Try::Now }).await?;
         if put.later && self.0.again.lock().expect("undone again").insert(session.to_owned()) {
@@ -399,7 +472,7 @@ impl OwnUndo {
         }
         let line = self.0.store.rewinding(session).await;
         match self.finish(&line, Try::Last).await {
-            Ok(put) if put.stay.is_empty() => {}
+            Ok(put) if put.stay.names.is_empty() => {}
             put => eprintln!("Kuvo could not put back what the agent of {session} had changed: {put:?}"),
         }
     }
@@ -424,10 +497,11 @@ impl OwnUndo {
                 // (What can't be put back stays so.)
                 undone.changes.retain(|item| item.cut != last);
                 undone.wakes.retain(|item| item.cut != last);
+                undone.did.retain(|item| item.cut != last);
                 undone.memory.retain(|item| item.cut != last || item.how == How::TakenBack && item.what.was == item.what.from);
                 for item in undone.memory.iter_mut().filter(|item| item.cut == last) { item.cut.clone_from(&cut); }
                 self.write(session, &undone)?;
-                if !put.stay.is_empty() { eprintln!("Kuvo could not put back what the agent of {session} had changed: {:?}", put.stay); }
+                if !put.stay.names.is_empty() { eprintln!("Kuvo could not put back what the agent of {session} had changed: {:?}", put.stay.names); }
                 return Ok(Put::default());
             }
             Stands::There => {
@@ -455,11 +529,11 @@ impl OwnUndo {
 }
 
 impl OwnChanges for OwnUndo {
-    fn take_back<'a>(&'a self, line: &'a Rewinding, going: Going) -> BoxFuture<'a, io::Result<Vec<String>>> {
+    fn take_back<'a>(&'a self, line: &'a Rewinding, going: Going) -> BoxFuture<'a, io::Result<Stays>> {
         Box::pin(self.taken_back(line, going))
     }
 
-    fn settle<'a>(&'a self, line: &'a Rewinding, told: bool) -> BoxFuture<'a, io::Result<Vec<String>>> {
+    fn settle<'a>(&'a self, line: &'a Rewinding, told: bool) -> BoxFuture<'a, io::Result<Stays>> {
         Box::pin(self.settled(line, told))
     }
 }
@@ -543,7 +617,7 @@ mod tests {
         let taken = |what: Value| serde_json::from_value::<Item<DoneAtOnce>>(what).unwrap();
         let mut memory = Item::new(Kept { bot: bot.clone(), file: bot.join("MEMORY.md"), is: is("Changed."), from: is("Changed."), was: is("Before.") }, "msg_cut");
         memory.how = How::TakenBack;
-        own.write(session, &Undone { version: VERSION, cut: "msg_cut".into(), memory: vec![memory], wakes: Vec::new(), changes: vec![taken(serde_json::json!({
+        own.write(session, &Undone { version: VERSION, cut: "msg_cut".into(), memory: vec![memory], wakes: Vec::new(), did: Vec::new(), changes: vec![taken(serde_json::json!({
             "id": "und_1", "at": 1, "kind": "away", "thing": "Sounds", "payload": {}, "cut": "msg_cut", "how": "takenBack",
         }))] }).unwrap();
 
@@ -566,9 +640,49 @@ mod tests {
 
         // While an update is on trial no wake-up can be changed: Redo keeps it for afterwards.
         let wake = serde_json::json!({ "set": { "wake": { "letters": "Abc123", "name": "2000000000-Abc123", "due": 2_000_000_000, "note": "Look", "made": 1 } }, "cut": "msg_cut", "how": "takenBack" });
-        own.write(session, &Undone { version: VERSION, cut: "msg_cut".into(), memory: Vec::new(), changes: Vec::new(), wakes: vec![serde_json::from_value(wake).unwrap()] }).unwrap();
+        own.write(session, &Undone { version: VERSION, cut: "msg_cut".into(), memory: Vec::new(), changes: Vec::new(), did: Vec::new(), wakes: vec![serde_json::from_value(wake).unwrap()] }).unwrap();
         let line = store.rewinding(session).await;
-        assert_eq!(own.settled(&line, true).await.unwrap(), Vec::<String>::new());
+        assert_eq!(own.settled(&line, true).await.unwrap(), Stays::default());
         assert_eq!(own.read(session).unwrap().unwrap().wakes.len(), 1);
+    }
+
+    // An Undo took one that someone else had just canceled for one it had canceled itself, so Redo
+    // set it again.
+    #[tokio::test]
+    async fn redo_sets_only_what_undo_took_and_never_one_whose_time_has_passed() {
+        let home = tempfile::tempdir().unwrap();
+        let (session, bot) = ("ses_mira", home.path().join("bots/bot_mira"));
+        fs::create_dir_all(&bot).unwrap();
+        fs::write(bot.join("session"), session).unwrap();
+        let taken = crate::wakes::Taken::No.go_on(home.path()).unwrap();
+        let wakes = Wakes::new(home.path(), kuvo_engine::Engine::new(home.path().to_owned(), Default::default()).unwrap(), taken);
+        let own = OwnUndo::new(home.path(), SessionStore::new(home.path().join("agents/sessions")), Proposals::new(home.path()), wakes.clone());
+        let due = kuvo_store::now_secs() + 3_600;
+        for summary in ["Theirs", "Its own", "Late"] { wakes.add_wake(session, due, None, Some(summary.into()), "Look.", || Ok(())).await.unwrap(); }
+        let there = || wakes.waiting_in(session).unwrap().into_iter().map(|(set, _)| summary_of(&set)).collect::<BTreeSet<_>>();
+        let item = |set: Canceled| Item::new(Set { set }, "msg_cut");
+        let mut undone = Undone { version: VERSION, cut: "msg_cut".into(), changes: Vec::new(), memory: Vec::new(), did: Vec::new(),
+            wakes: wakes.waiting_in(session).unwrap().into_iter().map(|(set, _)| item(set)).collect() };
+        let theirs = undone.wakes.iter().find(|item| summary_of(&item.what.set) == "Theirs").unwrap().what.set.letters().to_owned();
+        wakes.cancel(session, &theirs, true, false, || Ok(())).await.unwrap().unwrap();
+        assert_eq!(own.undo(session, &mut undone).await.unwrap(), Stays::default());
+        assert!(there().is_empty());
+        for item in &mut undone.wakes {
+            if let Canceled::Wake(wake) = &mut item.what.set && wake.summary.as_deref() == Some("Late") { wake.due = Some(due - 7_200); }
+        }
+        let put = own.redo(session, &mut undone, None, Try::Told).await;
+        assert_eq!(there(), BTreeSet::from(["Its own".to_owned()]));
+        assert_eq!(put.stay, Stays { names: Vec::new(), said: vec!["The wake-up “Late” isn’t set again: its time has passed.".into()] });
+
+        // One it had canceled: Undo says the same of it.
+        let late = undone_late(due - 7_200);
+        let mut undone = Undone { did: vec![Item::new(late, "msg_cut")], ..undone };
+        assert_eq!(own.undo(session, &mut undone).await.unwrap().said, ["The wake-up “Late” stays canceled: its time has passed."]);
+        assert_eq!(there(), BTreeSet::from(["Its own".to_owned()]));
+    }
+
+    fn undone_late(due: i64) -> kept::Undo {
+        let wake = kept::Wake { letters: "Late01".into(), name: kept::name(Some(due), "Late01", None), due: Some(due), repeat: None, note: "Look.".into(), summary: Some("Late".into()), made: 1, sending: None };
+        kept::Undo { id: "Late01".into(), at: 1, what: kept::Done::Canceled(Canceled::Wake(wake)) }
     }
 }

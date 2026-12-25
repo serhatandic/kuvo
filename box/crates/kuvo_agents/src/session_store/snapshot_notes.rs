@@ -1,7 +1,7 @@
 //! Snapshot marks live in agent.json beside native conversation slots; the
 //! trees and ignored paths live in the shared repository's own object store.
 
-use super::{Rewinding, SessionStore, TRANSCRIPT, open_transcript, read_agent, told::Kind, whose_files, write_messages};
+use super::{Rewinding, SessionStore, Stays, TRANSCRIPT, open_transcript, read_agent, told::Kind, whose_files, write_messages};
 use kuvo_store::{files, message_origin::has_automated_opening, sqlite};
 use futures_util::{FutureExt, future::{BoxFuture, Shared}};
 use serde::{Deserialize, Serialize};
@@ -171,11 +171,12 @@ fn undone(agent: &Map<String, Value>, revert: &Value, notes: &BTreeMap<String, N
 }
 
 /// `answer` names the files that stay, with why, and what else does (`own`).
-pub(super) fn say_left(answer: &mut Value, stay: &[String], own: &[String]) {
-    if let Some(staying) = whose_files::staying(&[stay, own].concat()) {
+pub(super) fn say_left(answer: &mut Value, stay: &[String], own: &Stays) {
+    let staying = whose_files::staying(&[stay, &own.names].concat());
+    for said in staying.iter().chain(&own.said) {
         answer["warning"] = json!(match answer["warning"].as_str() {
-            Some(files) => format!("{files} {staying}"),
-            None => staying,
+            Some(files) => format!("{files} {said}"),
+            None => said.clone(),
         });
     }
     if !stay.is_empty() {
@@ -811,7 +812,7 @@ impl SessionStore {
         if answer["canRestoreFiles"] == true {
             let now = self.files_now(&directory).await?;
             let split = self.going_back(id, &directory, &after, &notes, &now).await?;
-            say_left(&mut answer, &split.others, &[]);
+            say_left(&mut answer, &split.others, &Stays::default());
             answer["paths"] = json!(split.agents);
         }
         Ok(answer)
@@ -1405,7 +1406,7 @@ mod tests {
     }
 
     impl super::super::OwnChanges for Own {
-        fn take_back<'a>(&'a self, _line: &'a Rewinding, going: super::super::Going) -> BoxFuture<'a, io::Result<Vec<String>>> {
+        fn take_back<'a>(&'a self, _line: &'a Rewinding, going: super::super::Going) -> BoxFuture<'a, io::Result<Stays>> {
             Box::pin(async move {
                 let memory = going.memory(&BTreeMap::new()).await?;
                 let was = |file: &super::super::MemoryFile| file.was.clone().map(|was| String::from_utf8(was).unwrap());
@@ -1423,11 +1424,11 @@ mod tests {
                 let early = tokio::time::timeout(Duration::from_millis(100), &mut retry).await;
                 *self.retry.lock().unwrap() = Some(retry);
                 assert!(early.is_err(), "it looked while the messages were on their way: {early:?}");
-                Ok(Vec::new())
+                Ok(Stays::default())
             })
         }
-        fn settle<'a>(&'a self, _line: &'a Rewinding, _told: bool) -> BoxFuture<'a, io::Result<Vec<String>>> {
-            Box::pin(async { Ok(Vec::new()) })
+        fn settle<'a>(&'a self, _line: &'a Rewinding, _told: bool) -> BoxFuture<'a, io::Result<Stays>> {
+            Box::pin(async { Ok(Stays::default()) })
         }
     }
 

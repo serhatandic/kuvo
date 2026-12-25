@@ -46,15 +46,24 @@ impl Rewinding {
     }
 }
 
+/// What stays of what its agent changed, as the person is told.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Stays {
+    /// The names of what someone else may have changed.
+    pub names: Vec<String>,
+    /// What stays for another reason, each a sentence of its own.
+    pub said: Vec<String>,
+}
+
 /// Takes back what a conversation's agent changed outside its folder. Both keep what they do
 /// before they do it, so one cut short is finished by `settle` when Kuvo runs again.
 pub trait OwnChanges: Send + Sync {
-    /// Takes back what it changed since a message, the newest first. The names of what stays.
-    fn take_back<'a>(&'a self, line: &'a Rewinding, going: Going) -> BoxFuture<'a, io::Result<Vec<String>>>;
+    /// Takes back what it changed since a message, the newest first. What stays.
+    fn take_back<'a>(&'a self, line: &'a Rewinding, going: Going) -> BoxFuture<'a, io::Result<Stays>>;
     /// Makes that go with how the conversation stands: put back once its messages are there again,
-    /// and let go for good with them. The names of what stays, where the person is told them
+    /// and let go for good with them. What stays, where the person is told of it
     /// (`told`); otherwise what can't be put back now is tried again.
-    fn settle<'a>(&'a self, line: &'a Rewinding, told: bool) -> BoxFuture<'a, io::Result<Vec<String>>>;
+    fn settle<'a>(&'a self, line: &'a Rewinding, told: bool) -> BoxFuture<'a, io::Result<Stays>>;
 }
 
 /// How a conversation that was taken back to a message stands.
@@ -372,20 +381,20 @@ impl SessionStore {
         Ok(if self.has_message(id, cut).await? { Stands::There } else { Stands::Gone })
     }
 
-    /// Takes back what its agent changed outside its folder since `cut`. The names of what stays.
-    pub(super) async fn take_back_own(&self, line: &Rewinding, cut: &str) -> io::Result<Vec<String>> {
-        let Some(own) = self.own.get() else { return Ok(Vec::new()) };
+    /// Takes back what its agent changed outside its folder since `cut`. What stays.
+    pub(super) async fn take_back_own(&self, line: &Rewinding, cut: &str) -> io::Result<Stays> {
+        let Some(own) = self.own.get() else { return Ok(Stays::default()) };
         let id = line.session();
         let (after, at) = self.from_message(id, cut).await?;
         own.take_back(line, Going { session: id.to_owned(), cut: cut.to_owned(), at, after, store: self.clone() }).await
     }
 
     /// (It's settled again when Kuvo starts, where it can't be now.)
-    pub(super) async fn settle_own(&self, line: &Rewinding, told: bool) -> Vec<String> {
-        let Some(own) = self.own.get() else { return Vec::new() };
+    pub(super) async fn settle_own(&self, line: &Rewinding, told: bool) -> Stays {
+        let Some(own) = self.own.get() else { return Stays::default() };
         own.settle(line, told).await.unwrap_or_else(|error| {
             eprintln!("Kuvo could not settle what the agent of {} changed: {error}", line.session());
-            vec!["what the bot changed about itself".into()]
+            Stays { names: vec!["what the bot changed about itself".into()], ..Stays::default() }
         })
     }
 

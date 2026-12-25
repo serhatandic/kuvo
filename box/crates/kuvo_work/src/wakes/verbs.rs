@@ -5,7 +5,7 @@ use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
 
 use kuvo_store::wakes::Contents;
 
-use super::{Wakes, changes::Not, clock, fire::{now, period}};
+use super::{Wakes, changes::{Not, Noted}, clock, fire::{now, period}};
 
 /// What's asked.
 #[derive(Debug, PartialEq, Eq)]
@@ -191,6 +191,12 @@ pub struct WakeResult {
     pub(crate) set: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cancel_summary: Option<String>,
+    /// The one it canceled, by its letters, to come back if its message is taken back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    canceled: Option<String>,
+    /// The note it added to one that waits for the person, to go the same way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    noted: Option<String>,
     /// What `bot_change` did, with its Undo, or the bot `bot_propose` suggested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<serde_json::Value>,
@@ -210,9 +216,10 @@ impl Wakes {
         let (zone, all) = all().map_err(|error| format!("Couldn't read wake-ups: {error}"))?;
         match verb {
             Verb::List => Ok(listed(&all, &zone)),
-            Verb::Cancel { id } => match self.cancel(session, &id, true, true, || Ok(())).await {
-                Ok(Some(summary)) => {
+            Verb::Cancel { id } => match self.cancel_own(session, &id).await {
+                Ok(Some((letters, summary))) => {
                     let text = format!("Canceled {id} ({summary}).");
+                    result.canceled = Some(letters);
                     result.cancel_summary = Some(summary);
                     Ok(text)
                 }
@@ -224,9 +231,10 @@ impl Wakes {
                 if note.is_empty() {
                     return Err("Add a note for yourself: what to do when they're back.".into());
                 }
-                let (id, again) = self.add_for_return(session, summary, &note).await.map_err(said)?;
-                result.set = (!again).then(|| id.clone());
-                Ok(if again {
+                let (id, noted) = self.add_for_return(session, summary, &note).await.map_err(said)?;
+                result.set = (noted == Noted::New).then(|| id.clone());
+                Ok(if noted != Noted::New {
+                    if let Noted::Added(note) = noted { result.noted = Some(note); }
                     format!("Your note was added to the wake-up you already have for that ({id}).")
                 } else {
                     format!("You'll be woken once, when they're back after a real absence ({id}). Cancel it with {}.", names.cancel)
@@ -345,7 +353,7 @@ mod tests {
         let id = wakes.places().database.read(|tables| tables.wakes("bot_a")).unwrap()[0].letters.clone();
         let mut result = WakeResult::default();
         assert_eq!(wakes.run_verb("ses_a", Verb::Cancel { id: id.clone() }, &tools, &mut result).await.unwrap(), format!("Canceled {id} (CI)."));
-        assert_eq!(result.cancel_summary.as_deref(), Some("CI"));
+        assert_eq!((result.cancel_summary.as_deref(), result.canceled), (Some("CI"), Some(id)));
         let gone = async |names| said(names, Verb::Cancel { id: "nope".into() }).await.unwrap_err();
         assert_eq!(gone(&typed).await, "No wake-up \"nope\". See kuvo-wake list.");
         let named = Names::command(Some("bot_a"));
