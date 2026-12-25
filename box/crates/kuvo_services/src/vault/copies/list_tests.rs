@@ -503,3 +503,56 @@ fn a_main_stopped_before_or_after_signing_goes_by_what_was_signed() {
         setup.computers[0].list.change(1, "main", DAY, &next, &[item(2).id].into()).unwrap();
     }
 }
+
+/// A list from a beta's setup document comes over whole, or the document's stays.
+#[test]
+fn a_list_from_the_document_comes_over_as_it_is() {
+    let mut old = Catalogue::default();
+    old.items = (0..2_000).rev().map(item).collect();
+    old.grants = (0..2_000).map(|n| grant(n, if n % 2 == 0 { How::Own } else { How::Ask })).collect();
+    old.paused_items.insert(item(4).id, "Paused by you.".into());
+    old.pause_versions.insert(PauseTarget::Item(item(4).id).key(), "p1".into());
+    old.paused_bots.insert("bot_a".into(), "Paused by you.".into());
+    let mut setup = Setup::of(2);
+    let made = setup.computers[0].list.first(1, "main", &old).unwrap();
+    assert!(setup.has(0).is_empty(), "not before it's signed");
+    setup.sign(made.value);
+    assert_eq!(setup.has(0).len(), 2_000);
+    assert!(setup.computers[0].list.first(1, "main", &old).is_err(), "once");
+    // The other one had it in the document too: it needs no mail.
+    let signed = Signed::read(&setup.signed).unwrap();
+    assert!(!setup.computers[1].list.follow(signed).unwrap());
+    assert!(!setup.computers[1].list.from_document(&Catalogue::default()).unwrap());
+    assert!(setup.computers[1].list.from_document(&old).unwrap());
+    assert_eq!((setup.has(1).len(), setup.sent), (2_000, (0, 0)));
+    assert!(setup.how(1, 3) == Some(How::Ask) && setup.computers[1].list.catalogue().unwrap().unwrap().paused_items.contains_key(&item(4).id));
+}
+
+/// A computer that was away as the list moved leads the setup, and moves the old one again: what
+/// changed since the first time is found, and nothing else.
+#[test]
+fn a_list_thats_moved_twice_keeps_what_was_said_in_between() {
+    let mut old = Catalogue::default();
+    old.items = (0..100).map(item).collect();
+    old.grants = (0..100).map(|n| grant(n, How::Own)).collect();
+    let mut setup = Setup::of(2);
+    let made = setup.computers[0].list.first(1, "one", &old).unwrap();
+    setup.sign(made.value);
+    setup.change(|list| list.remove(&item(3).id), &[3]);
+    setup.change(|list| list.items[4].name = "Garden".into(), &[5]);
+    setup.change(|list| list.items[5].revision = Some("newer".into()), &[6]);
+    setup.lead(1);
+    let made = setup.computers[1].list.first(2, "two", &old).unwrap();
+    setup.sign(made.value);
+    setup.away.clear();
+    setup.share(later(Instant::now(), 25));
+    assert!(setup.has(0).len() == 100 && setup.computers[0].list.whole().unwrap());
+    let mut missing = setup.missing(0);
+    missing.sort_by(|a, b| a.row.cmp(&b.row));
+    assert_eq!(missing.iter().map(|missing| missing.row.id.clone()).collect::<Vec<_>>(), [3, 5, 6].map(|n| item(n).id));
+    for missing in &missing {
+        assert_eq!(missing.why, Why::Since(At::default()));
+        assert!(rows::late(&missing.row, Some(At::default())).is_some());
+        assert!(setup.computers[1].list.older_than(&missing.row.id, At(1, 2)).unwrap());
+    }
+}

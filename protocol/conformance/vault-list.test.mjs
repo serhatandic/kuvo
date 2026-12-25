@@ -1,5 +1,5 @@
 // The Vault's list beside the setup document (`vaultList`), with real computers over the stand-in
-// relay: what each has when rows are lost, the main goes or a box dies halfway.
+// relay: what each has when rows are lost, the main goes, a box dies halfway or a beta's list moves.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -178,6 +178,54 @@ test("a login whose row was lost with the main stays on its computer and is adde
   const back = await starts(main.computer);
   await has(back, ["Before", ...many], "the old main didn't catch up", 120_000);
   assert.ok(await same(back, many[7]));
+});
+
+// Until every computer reads it, a beta's list is in the document. Then it's moved in one change.
+test("a beta's list moves out of the setup document as it is, also where the box is killed over it", { timeout: 2 * LONG }, async t => {
+  const fixture = await bench(t);
+  let all = await joined(fixture);
+  const many = ["By hand", ...named("Shop", 60)];
+  await add(all[0], "By hand");
+  await brings(all[0], many.slice(1));
+  for (const each of all) await has(each, many, "not all of them");
+  const stopped = (await listed(all[0])).find(item => item.name === "Shop 007");
+  assert.equal((await all[0].ask("POST", `${VAULT}/pause`, { item: stopped.id, paused: true }, app)).status, 200);
+  const grants = async each => (await each.ask("GET", `${VAULT}/grants`, undefined, app)).json.grants
+    .map(({ item, who, how }) => JSON.stringify([item, who.bots, how])).sort();
+  const before = await grants(all[0]);
+  for (const each of all) await each.process.stop();
+  // As the betas had it.
+  const kept = file => readJSON(path.join(all[0].computer.home, "box/vault", file)).data;
+  const list = { items: kept("items.json").map(({ localOriginal, ...item }) => item), grants: kept("grants.json"), pausedItems: { [stopped.id]: "Paused by you." }, pauseVersions: { [`item:${stopped.id}`]: "p1" } };
+  for (const each of all) {
+    const link = readJSON(linkFile(each));
+    delete link.shared.vaultList; delete link.setupReplica;
+    link.shared.vaultCatalog = { sequence: 1, value: list };
+    fs.writeFileSync(linkFile(each), JSON.stringify(link));
+    fs.rmSync(path.join(each.computer.home, "box/vault/lists"), { recursive: true });
+  }
+  // The main dies again and again at any point of it.
+  for (let n = 0; n < 6; n++) {
+    const each = await starts(all[0].computer);
+    const other = await starts(all[1].computer);
+    await new Promise(done => setTimeout(done, n * 700));
+    each.process.child.kill("SIGKILL");
+    await each.process.exited;
+    await other.process.stop();
+    assert.equal(values(each).length, many.length);
+  }
+  all = await Promise.all(all.map(each => starts(each.computer)));
+  // (The list is there all along: nothing is unusable while it moves.)
+  await until(async () => (await Promise.all(all.map(listed))).every(items => items.length === many.length) && all.every(each => shared(each).vaultList && !shared(each).vaultCatalog), () => `the list never moved: ${all.map(each => Object.keys(shared(each)))}`, 90_000);
+  for (const each of all) {
+    await has(each, many, "not all of them after the move");
+    assert.deepEqual(await grants(each), before);
+    assert.deepEqual(await paused(each), ["Shop 007"]);
+    assert.equal(values(each).length, many.length);
+  }
+  assert.ok(await same(all[1], "Shop 059"));
+  await add(all[1], "After");
+  await has(all[0], [...many, "After"], "a login after the move");
 });
 
 test("an import that's killed halfway ends with every login whole or not there, on both", { timeout: 2 * LONG }, async t => {

@@ -48,6 +48,7 @@ const FIELD: &str = "vaultCopies";
 
 mod activity;
 mod batches;
+mod betas;
 mod current;
 mod list;
 mod pause;
@@ -1644,6 +1645,9 @@ impl Fleet {
         }
         if let Err(error) = self.catalogue_available(resident, &setup).await {
             return Ok(error.status == 503);
+        }
+        if self.move_list(resident, &setup).await? {
+            return Ok(true);
         }
         // (What the main won't have now is kept for later, and holds up nothing else.)
         let later = |done: Result<bool>| done.unwrap_or_else(|error| {

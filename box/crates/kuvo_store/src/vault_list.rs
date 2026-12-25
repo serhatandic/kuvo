@@ -430,6 +430,13 @@ impl VaultList {
         Ok(Some(Row { id: BRANCHES.into(), json }))
     }
 
+    /// The row a setup's first list has, of one that was elsewhere: where that's done twice, the
+    /// other list went on from the same.
+    pub fn first_branch(at: At) -> Row {
+        let first: Branch = (at, At::default(), None);
+        Row { id: BRANCHES.into(), json: serde_json::json!({ "from": [first] }).to_string() }
+    }
+
     /// Whether a login that was added when the list was at `at` may be in it: not once it was
     /// removed, nor where that was so long ago that it can't be told.
     pub fn takes(&self, id: &str, at: At) -> Result<bool, Error> {

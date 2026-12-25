@@ -389,6 +389,15 @@ impl View {
             .is_some_and(|features| features.iter().any(|name| name == feature))
     }
 
+    /// Whether this computer or another of the setup runs a release it may still go back from.
+    pub fn any_on_trial(&self) -> bool {
+        self.update.facts.switching.is_some()
+            || self.roster.members.iter().any(|member| {
+                self.announced.get(&encode(&member.key)).and_then(|entry| entry.computer.as_ref())
+                    .is_some_and(|computer| matches!(computer.release_state(), Some(crate::reach::ReleaseState::Updating)))
+            })
+    }
+
     /// Whether a computer is a rented one that wakes by itself when its work is opened or sent, so
     /// it's on standby while it's stopped, never away: it said it's rented, and where this box
     /// holds the account, its plan is live. One that never said so, or whose plan is paused or

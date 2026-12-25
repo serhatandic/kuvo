@@ -101,8 +101,12 @@ impl Fleet {
 
     fn follow(&self, signed: &Value) -> std::result::Result<Option<Arc<Catalogue>>, ()> {
         let signed = Signed::read(signed).ok_or(())?;
+        let old = self.inside.lock().map_err(|_| ())?.take().map(|(_, _, old)| old);
         self.beside(|list| {
-            let changed = !list.follows(&signed) && list.follow(signed)?;
+            let mut changed = !list.follows(&signed) && list.follow(signed)?;
+            if let Some(old) = old {
+                changed |= list.from_document(&old)?;
+            }
             Ok((list.catalogue()?, changed))
         }).map_err(|_| ())
     }
