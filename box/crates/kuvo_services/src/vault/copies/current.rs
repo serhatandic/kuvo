@@ -509,10 +509,11 @@ impl Fleet {
 
     /// The main won't take a kept change for good. What was typed for a new item stays on this
     /// computer unless the person removed the item: its kept change may be the only place that has it.
+    /// (One of an item that's in the list never takes the place of the copy here.)
     pub(super) async fn refused(&self, resident: &Arc<Resident>, proposal: Proposal, status: u16) -> Result<()> {
         let here = self.here()?;
         blocking(resident, move |vault| {
-            if refused_for_good(status) && status != 410 {
+            if proposal.before.is_none() && refused_for_good(status) && status != 410 {
                 vault.keep_unlisted(&proposal, &here)?;
             }
             vault.drop_fleet_pending(&proposal.id)
@@ -606,6 +607,11 @@ fn beside<T>(list: &Mutex<Option<(String, List)>>, setup: &str, home: &std::path
 /// Whether the main won't ever take a change, whatever it's asked later.
 pub(super) fn refused_for_good(status: u16) -> bool {
     matches!(status, 400 | 404 | 410 | 422)
+}
+
+/// Whether a change that waited goes on waiting after this answer.
+pub(super) fn waits_on(asked: &Result<()>) -> bool {
+    asked.as_ref().is_err_and(|error| !refused_for_good(error.status))
 }
 
 /// Whether the main took it. Only what it won't ever take is let go of; any other answer is one

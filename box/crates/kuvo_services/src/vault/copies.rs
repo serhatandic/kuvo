@@ -57,7 +57,7 @@ pub(super) use batches::{BYTES as BYTES_AT_ONCE, Batch, Copied, ITEMS as MOST_AT
 pub(super) use list::Closed;
 pub(super) use pause::{PauseChange, PauseTarget, PendingPause};
 use betas::TAKEN_THERE;
-use current::{Current, refused_for_good};
+use current::{Current, refused_for_good, waits_on};
 use list::{Ask, List, RowsPage, Signed};
 use rows::Late;
 pub(super) use rows::Returned;
@@ -409,6 +409,10 @@ fn offline() -> Error {
         503,
         "The main computer must be available to change this setup's vault.",
     )
+}
+/// (Nor would the next one be, then.)
+fn unanswered(asked: &Result<()>) -> bool {
+    asked.as_ref().is_err_and(|error| error.status == 503)
 }
 fn accepted_pending() -> Error {
     Error::refused(
@@ -1012,7 +1016,7 @@ impl Fleet {
         let (proposal, waits) = if stage {
             // (One that waited here already goes on waiting where it can't be signed now.)
             lend(resident, proposal.for_publication(), |vault, proposal| {
-                let waits = vault.fleet_pending()?.iter().any(|kept| kept.revision == proposal.revision);
+                let waits = vault.waits(&proposal.id);
                 vault.keep_fleet_pending(proposal).map(|()| waits)
             }).await?
         } else {
@@ -1689,8 +1693,7 @@ impl Fleet {
         }
         let catalogue = setup.catalogue()?;
         // (What's refused for now is kept and asked again later, and holds up no other.)
-        let may_ask = self.may_ask(&setup, batches::Kept::Change);
-        let refused_now = |asked: Result<()>| asked.is_err_and(|error| error.status != 503 && !refused_for_good(error.status));
+        let mut may_ask = self.may_ask(&setup, batches::Kept::Change);
         let mut vain = false;
         let names = Names::of(&catalogue);
         let pause_intents = blocking(resident, |vault| vault.pending_pauses()).await?;
@@ -1703,11 +1706,13 @@ impl Fleet {
             } else if pending.change.fits(&catalogue) && pending.change.target.valid(&catalogue) {
                 if !may_ask {
                     again = true;
-                } else if refused_now(self.submit_pause(resident, &setup, &pending, true).await) {
-                    (again, vain) = (true, true);
-                } else {
+                    continue;
+                }
+                let asked = self.submit_pause(resident, &setup, &pending, true).await;
+                if !waits_on(&asked) {
                     return Ok(true);
                 }
+                (again, vain, may_ask) = (true, true, !unanswered(&asked));
             } else {
                 blocking(resident, move |vault| vault.drop_pending_pause(&pending.change.revision)).await?;
             }
@@ -1727,11 +1732,13 @@ impl Fleet {
             {
                 if !may_ask {
                     again = true;
-                } else if refused_now(self.submit_grant(resident, &setup, &pending, true).await) {
-                    (again, vain) = (true, true);
-                } else {
+                    continue;
+                }
+                let asked = self.submit_grant(resident, &setup, &pending, true).await;
+                if !waits_on(&asked) {
                     return Ok(true);
                 }
+                (again, vain, may_ask) = (true, true, !unanswered(&asked));
             } else {
                 blocking(resident, move |vault| {
                     vault.drop_pending_grant(&pending.change.revision)
@@ -1762,11 +1769,16 @@ impl Fleet {
                 if let Some(item) = proposal.item.as_ref().filter(|item| proposal.migrated_name.is_none() && names.taken(&item.name, &item.id)) {
                     proposal.migrated_name = Some(item.name.clone());
                 }
+                // (Whose it is, is as the list says: another computer may have brought it back.)
+                if let (Some(item), Some(listed)) = (&mut proposal.item, catalogue.item(&proposal.id)) {
+                    item.origin.clone_from(&listed.origin);
+                }
                 let for_good = |status: u16| refused_for_good(status) && setup.list.is_some();
                 if setup.main_here {
                     let sender = proposal.sender.clone();
                     let id = proposal.id.clone();
-                    match self.decide(resident, &sender, proposal).await {
+                    let asked = self.decide(resident, &sender, proposal).await;
+                    match &asked {
                         Err(error) if for_good(error.status) => {
                             // (Kept again, for what it alone may have: `refused`.)
                             let kept = blocking(resident, move |vault| Ok(vault.fleet_pending()?.into_iter().find(|kept| kept.id == id))).await?;
@@ -1774,11 +1786,11 @@ impl Fleet {
                                 self.refused(resident, kept, error.status).await?;
                             }
                         }
-                        Err(error) if error.status != 503 => {
-                            (again, vain) = (true, true);
+                        Err(_) => {
+                            (again, vain, may_ask) = (true, true, !unanswered(&asked));
                             continue;
                         }
-                        _ => {}
+                        Ok(()) => {}
                     }
                 } else {
                     // The reply is serviced by a separate event task. Do not
@@ -1787,16 +1799,19 @@ impl Fleet {
                         continue;
                     }
                     // (An add that chose who may use it, kept from before the main changed to one
-                    // older than `vault.run`: that main would give its default, so it's dropped.)
+                    // older than `vault.run`: that main would give its default, so it waits.)
                     if proposal.chosen.is_some() && matches!(self.main_without_chosen(&setup), Ok(Some(_))) {
-                        blocking(resident, move |vault| vault.drop_fleet_pending(&proposal.id)).await?;
-                    } else if let Err(error) = self.ask(&setup, &proposal).await {
-                        if for_good(error.status) {
-                            self.refused(resident, proposal, error.status).await?;
-                        } else if error.status != 503 {
-                            (again, vain) = (true, true);
+                        again = true;
+                        continue;
+                    }
+                    let asked = self.ask(&setup, &proposal).await;
+                    match &asked {
+                        Err(error) if for_good(error.status) => self.refused(resident, proposal, error.status).await?,
+                        Err(_) => {
+                            (again, vain, may_ask) = (true, true, !unanswered(&asked));
                             continue;
                         }
+                        Ok(()) => {}
                     }
                 }
                 return Ok(true);
@@ -1808,6 +1823,9 @@ impl Fleet {
             self.asked(&setup, batches::Kept::Change, false);
         }
         let mut current = blocking(resident, |vault| vault.fleet_items()).await?;
+        // (One of this computer's own that's on its way by itself isn't sent once more.)
+        let waiting: BTreeSet<_> = blocking(resident, |vault| vault.fleet_pending()).await?.into_iter().filter_map(|proposal| proposal.migrated_from).collect();
+        current.retain(|item| !(waiting.contains(&item.id) && needs_import(item, &setup.id)));
         if setup.list.is_some() && current.iter().any(|item| needs_import(item, &setup.id)) {
             // (Those on their way already aren't sent once more.)
             let waiting = blocking(resident, |vault| vault.in_batches()).await?;

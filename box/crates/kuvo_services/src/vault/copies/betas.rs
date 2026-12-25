@@ -11,9 +11,9 @@ pub const BEFORE: &str = "box/vault/list-in-document-v1.json";
 pub(super) const TAKEN_THERE: &str = "It’s in your setup’s Vault. This computer shows it once Kuvo updates, which it does by itself.";
 
 impl Fleet {
-    /// Whether that computer can't read the list this setup has.
+    /// Whether that computer can't read the list this setup has, as far as is known.
     pub(super) fn reads_no_list(&self, setup: &Current, key: &ComputerKey) -> bool {
-        setup.list.is_some() && self.peers.view().lacks(key, LIST_FEATURE)
+        setup.list.is_some() && !self.peers.view().advertises(key, LIST_FEATURE)
     }
 
     /// What a computer that can't read the list sent. It never sees that its change was taken, so it
@@ -24,9 +24,27 @@ impl Fleet {
         let Some(item) = proposal.item.as_ref().filter(|item| new && item.only_on_computer.is_none()) else { return Err(offline()) };
         proposal.migrated_name = Some(item.name.clone());
         proposal.at = self.standing(setup)?;
-        // (Taken before, it may have changed since.)
-        if setup.catalogue()?.item(&proposal.id).is_none() {
+        let catalogue = setup.catalogue()?;
+        let Some(taken) = catalogue.item(&proposal.id).cloned() else {
             self.decide(resident, from, proposal).await?;
+            return Err(Error::refused(409, TAKEN_THERE));
+        };
+        if taken.origin.as_deref() != Some(from) {
+            return Err(offline());
+        }
+        // (Taken before, maybe by another main that went before anyone had its password.)
+        if taken.revision.as_deref() == Some(&proposal.revision) {
+            let (values, here) = (proposal.values.ok_or_else(invalid)?, self.here()?);
+            let grants = catalogue.grants.iter().filter(|grant| grant.item == taken.id).cloned().collect();
+            let installed = blocking(resident, move |vault| {
+                if vault.item(&taken.id)?.is_some_and(|kept| kept.revision == taken.revision && kept.fleet_setup == taken.fleet_setup) {
+                    return Ok(false);
+                }
+                vault.install_fleet_copy(taken, values, Some(grants), None, false, &here).map(|()| true)
+            }).await?;
+            if installed {
+                resident.vault_changed();
+            }
         }
         Err(Error::refused(409, TAKEN_THERE))
     }

@@ -216,7 +216,9 @@ impl Vault {
                 .and_then(|text| crypto::open(&key, text, &format!("{AAD}:{}", proposal.id)))
                 .and_then(|plain| serde_json::from_slice::<Proposal>(&plain).ok())
                 .ok_or_else(bad_intent)?;
-            if prior.revision != proposal.revision || prior.sender != proposal.sender {
+            // (Removing the item takes the place of an earlier change of it that still waits.)
+            let removes = proposal.item.is_none() && prior.before == proposal.before;
+            if prior.revision != proposal.revision && !removes || prior.sender != proposal.sender {
                 return Err(Error::refused(409, STILL_WAITING));
             }
         }
@@ -228,6 +230,11 @@ impl Vault {
             sealed.as_bytes(),
         )
         .map_err(|error| Error::disk("Couldn't keep the encrypted vault change.", error))
+    }
+
+    /// Whether a change of this item waits here.
+    pub(in crate::vault) fn waits(&self, id: &str) -> bool {
+        self.home.join(PENDING).join(id).exists()
     }
 
     pub(in crate::vault) fn fleet_pending(&mut self) -> Result<Vec<Proposal>> {
@@ -1438,6 +1445,18 @@ mod scenarios {
         replacing.before = Some("r1".into());
         assert_eq!(vault.keep_fleet_pending(&replacing).unwrap_err().status, 409);
         assert_eq!(vault.fleet_pending().unwrap().pop().unwrap().revision, waiting.revision);
+        vault.drop_fleet_pending(&waiting.id).unwrap();
+
+        // Removing the item does, also where another kept change can't be read.
+        let waiting = Proposal { before: Some("r1".into()), ..waiting };
+        vault.keep_fleet_pending(&waiting).unwrap();
+        std::fs::write(fixture.path().join(PENDING).join("v_damaged000"), "not sealed").unwrap();
+        assert!(vault.waits(&waiting.id) && !vault.waits(&proposal.id));
+        replacing.inline_key = false;
+        (replacing.item, replacing.values) = (None, None);
+        vault.keep_fleet_pending(&replacing).unwrap();
+        std::fs::remove_file(fixture.path().join(PENDING).join("v_damaged000")).unwrap();
+        assert_eq!(vault.fleet_pending().unwrap().pop().unwrap().revision, replacing.revision);
         vault.drop_fleet_pending(&waiting.id).unwrap();
 
         // Even the main's crash recovery can only finish an accepted copy.

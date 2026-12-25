@@ -504,10 +504,15 @@ test("a login that waited for the main stays while the main can't take it, and c
   const fixture = await bench(t);
   let [main, desk] = await joined(fixture);
   await add(main, "First");
-  await has(desk, ["First"], "it never came");
+  const gone = await add(main, "Gone");
+  await has(desk, ["First", "Gone"], "it never came");
   const held = await without(fixture, desk, main, /"kind":"propose"/, { silent: true });
   const answer = await desk.ask("POST", `${VAULT}/items`, { kind: "login", name: "Typed", sites: ["example.test"], values: { password: secret("Typed") } }, app, 60_000);
   assert.equal(answer.status, 503, answer.text);
+  assert.equal(pending(desk).length, 1);
+  // It holds up nothing else.
+  assert.equal((await main.ask("DELETE", `${VAULT}/items/${gone.id}`, undefined, app)).status, 200);
+  await until(() => !values(desk).includes(gone.id), "the removed one's password stayed", 90_000, 500);
   assert.equal(pending(desk).length, 1);
   // The main now knows of a computer that's older than the Vault's shared changes.
   const typed = await main.ask("POST", `${VAULT}/items`, { kind: "login", name: "Typed", sites: ["other.example.test"], values: { password: secret("Other") } }, app);
