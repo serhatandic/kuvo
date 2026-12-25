@@ -1,5 +1,8 @@
-//! Each conversation's line: the messages that wait in it and those that left it, one row each,
-//! and what holds for the whole of it. What a message or a line says is its owner's JSON.
+//! Each conversation's messages, one row each: those that wait in the box's queue, those in its
+//! agent's line and those that left; and what holds for the whole of the queue and of the line.
+//! What a message, a queue or a line says is its owner's JSON.
+//!
+//! A message is in one place. One that joins the line leaves the queue with the same change.
 //!
 //! Each of these is part of its caller's transaction (`Messages::change`).
 
@@ -10,6 +13,9 @@ use std::{collections::HashMap, io};
 /// Where a message is. One that left the line keeps only its ID here.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum State {
+    /// In the box's queue: its agent's line hasn't got it.
+    Kept,
+    /// In its agent's line.
     Waiting,
     /// Out of the line for the turn it begins, whose agent isn't known to have it yet.
     Starting,
@@ -21,7 +27,8 @@ pub enum State {
     Gone,
 }
 
-const STATES: [(State, &str); 5] = [
+const STATES: [(State, &str); 6] = [
+    (State::Kept, "kept"),
     (State::Waiting, "waiting"),
     (State::Starting, "starting"),
     (State::Unread, "unread"),
@@ -48,14 +55,35 @@ pub struct Message {
     pub input: String,
 }
 
-/// What's in the conversation's line, in its order.
-pub fn messages(db: &Connection, session: &str) -> Result<Vec<Message>, Error> {
-    Ok(placed(db, session)?.into_iter().map(|(_, message)| message).collect())
+/// Which of a conversation's messages.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Of {
+    /// The box's queue.
+    Queue,
+    /// Its agent's line.
+    Line,
 }
 
-fn placed(db: &Connection, session: &str) -> Result<Vec<(i64, Message)>, Error> {
-    let mut query = db.prepare_cached("SELECT place, id, state, input FROM message WHERE session = ?1 AND place IS NOT NULL ORDER BY place")?;
-    let mut rows = query.query([session])?;
+impl Of {
+    fn column(self) -> &'static str {
+        match self {
+            Self::Queue => "queue",
+            Self::Line => "line",
+        }
+    }
+}
+
+/// What's there, in its order.
+pub fn messages(db: &Connection, of: Of, session: &str) -> Result<Vec<Message>, Error> {
+    Ok(placed(db, of, session)?.into_iter().map(|(_, message)| message).collect())
+}
+
+fn placed(db: &Connection, of: Of, session: &str) -> Result<Vec<(i64, Message)>, Error> {
+    let mut query = db.prepare_cached(
+        "SELECT place, id, state, input FROM message
+         WHERE session = ?1 AND place IS NOT NULL AND (state = 'kept') = ?2 ORDER BY place",
+    )?;
+    let mut rows = query.query(params![session, of == Of::Queue])?;
     let mut messages = Vec::new();
     while let Some(row) = rows.next()? {
         let state = State::read(row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?)?;
@@ -64,12 +92,12 @@ fn placed(db: &Connection, session: &str) -> Result<Vec<(i64, Message)>, Error> 
     Ok(messages)
 }
 
-/// Makes `messages` what's in the conversation's line, in their order. Those no longer in it left
-/// it: as `sent` says, or taken out. Only rows that differ are written.
-pub fn set_messages(db: &Connection, session: &str, messages: &[Message], sent: &[String]) -> Result<(), Error> {
+/// Makes `messages` what's there, in their order. Those no longer there left: as `sent` says, or
+/// taken out. Only rows that differ are written.
+pub fn set_messages(db: &Connection, of: Of, session: &str, messages: &[Message], sent: &[String]) -> Result<(), Error> {
     let mut before: HashMap<String, (i64, Message)> =
-        placed(db, session)?.into_iter().map(|(place, message)| (message.id.clone(), (place, message))).collect();
-    // (Kept places stay, so a line that only moves up isn't written again.)
+        placed(db, of, session)?.into_iter().map(|(place, message)| (message.id.clone(), (place, message))).collect();
+    // (Places stay, so a line that only moves up isn't written again.)
     let first = messages.iter().find_map(|message| before.get(&message.id)).map_or(0, |(place, _)| *place);
     let fresh = messages.iter().take_while(|message| !before.contains_key(&message.id)).count();
     let mut next = first - i64::try_from(fresh).unwrap_or(0);
@@ -112,9 +140,19 @@ pub fn inputs(db: &Connection, wanted: impl Fn(&[u8]) -> bool) -> Result<Vec<Str
     Ok(inputs)
 }
 
-/// Whether the conversation's line has or ever had this message.
+/// Whether anything waits in any conversation, or left its line for a turn that may give it back.
+pub fn any(db: &Connection) -> Result<bool, Error> {
+    Ok(db.prepare("SELECT 1 FROM message WHERE place IS NOT NULL")?.exists([])?)
+}
+
+/// Whether the conversation has or ever had this message, in its queue or its line.
 pub fn known(db: &Connection, session: &str, id: &str) -> Result<bool, Error> {
     Ok(db.prepare_cached("SELECT 1 FROM message WHERE session = ?1 AND id = ?2")?.exists([session, id])?)
+}
+
+/// Whether the message waits in the agent's line, or left it for a turn that may give it back.
+pub fn in_line(db: &Connection, session: &str, id: &str) -> Result<bool, Error> {
+    Ok(db.prepare_cached("SELECT 1 FROM message WHERE session = ?1 AND id = ?2 AND place IS NOT NULL AND state != 'kept'")?.exists([session, id])?)
 }
 
 /// Notes a message that was in the line before this database had it.
@@ -124,18 +162,25 @@ pub fn note(db: &Connection, session: &str, id: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// What holds for the whole line.
-pub fn line(db: &Connection, session: &str) -> Result<Option<String>, Error> {
-    Ok(db.prepare_cached("SELECT json FROM line WHERE session = ?1")?.query_row([session], |row| row.get(0)).optional()?)
+/// What holds for the whole of it.
+pub fn whole(db: &Connection, of: Of, session: &str) -> Result<Option<String>, Error> {
+    let mut query = db.prepare_cached(&format!("SELECT {} FROM line WHERE session = ?1", of.column()))?;
+    Ok(query.query_row([session], |row| row.get(0)).optional()?.flatten())
 }
 
-pub fn lines(db: &Connection) -> Result<Vec<(String, String)>, Error> {
-    Ok(db.prepare_cached("SELECT session, json FROM line")?.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?)
+pub fn wholes(db: &Connection, of: Of) -> Result<Vec<(String, String)>, Error> {
+    let column = of.column();
+    let mut query = db.prepare_cached(&format!("SELECT session, {column} FROM line WHERE {column} IS NOT NULL ORDER BY session"))?;
+    Ok(query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?)
 }
 
-pub fn set_line(db: &Connection, session: &str, json: &str) -> Result<(), Error> {
-    db.prepare_cached("INSERT INTO line (session, json) VALUES (?1, ?2) ON CONFLICT (session) DO UPDATE SET json = excluded.json WHERE json != excluded.json")?
-        .execute([session, json])?;
+pub fn set_whole(db: &Connection, of: Of, session: &str, json: Option<&str>) -> Result<(), Error> {
+    let column = of.column();
+    db.prepare_cached(&format!(
+        "INSERT INTO line (session, {column}) VALUES (?1, ?2)
+         ON CONFLICT (session) DO UPDATE SET {column} = excluded.{column} WHERE {column} IS NOT excluded.{column}",
+    ))?.execute(params![session, json])?;
+    db.prepare_cached("DELETE FROM line WHERE session = ?1 AND queue IS NULL AND line IS NULL")?.execute([session])?;
     Ok(())
 }
 

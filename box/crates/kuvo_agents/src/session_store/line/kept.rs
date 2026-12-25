@@ -6,7 +6,7 @@
 //! COMPAT(2027-03-11): the files, but not `Line`'s JSON, which a move carries. They go when no
 //! supported upgrade or rollback has a Kuvo without the database.
 
-use super::Line;
+use super::{Admission, Line};
 use crate::{
     inbox::{Input, StartState},
     session_store::{SessionHeader, read_agent, slots, valid_id},
@@ -14,7 +14,7 @@ use crate::{
 use kuvo_store::{
     files,
     kuvo_updates::on_trial,
-    messages::{self, Messages, line::{self as rows, Message, State}},
+    messages::{self, Messages, line::{self as rows, Message, Of, State}},
     sqlite::Error,
 };
 use rusqlite::Connection;
@@ -28,7 +28,8 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-/// What `agent.json` can have of a line.
+/// What `agent.json` can have of a line. (0.7.2 has `inbox` alone. BETA ONLY: the rest, though
+/// `cancelledPromptHandoffs` and `unreadInputs` are also in what a move carries.)
 const FILED: [&str; 7] = [
     "inbox", "inboxHeld", "inboxInTurn", "cancelledPromptHandoffs", "unreadInputs", "starting", COMPLETIONS,
 ];
@@ -39,10 +40,6 @@ const FILES_READ: &str = "files-read";
 #[derive(Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Whole {
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    held: Vec<String>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    in_turn: bool,
     #[serde(skip_serializing_if = "Map::is_empty")]
     cancelled_handoffs: Map<String, Value>,
     /// The digest of what its file has of the line, where it's the same as here. A file with
@@ -78,7 +75,7 @@ fn digest(filed: &Map<String, Value>) -> String {
 
 impl Line {
     fn is_empty(&self) -> bool {
-        *self == Self { completions: self.completions.clone(), ..Self::default() }
+        *self == Self { completions: self.completions.clone(), queue: self.queue.clone(), ..Self::default() }
     }
 
     /// Takes the line out of what `agent.json` holds.
@@ -146,14 +143,16 @@ fn write(folder: &Path, agent: &Map<String, Value>) -> io::Result<()> {
 
 /// The line as it's kept, and what's kept beside it.
 fn load(db: &Connection, session: &str) -> Result<(Line, Whole), Error> {
-    let mut whole: Whole = rows::line(db, session)?.map(|json| serde_json::from_str(&json)).transpose().map_err(unreadable)?.unwrap_or_default();
+    let mut whole: Whole = rows::whole(db, Of::Line, session)?.map(|json| serde_json::from_str(&json)).transpose().map_err(unreadable)?.unwrap_or_default();
     let mut line = Line {
-        held: std::mem::take(&mut whole.held),
-        in_turn: whole.in_turn,
+        queue: Admission {
+            keeps: !rows::messages(db, Of::Queue, session)?.is_empty(),
+            ..rows::whole(db, Of::Queue, session)?.map(|json| serde_json::from_str(&json)).transpose().map_err(unreadable)?.unwrap_or_default()
+        },
         cancelled_handoffs: std::mem::take(&mut whole.cancelled_handoffs),
         ..Line::default()
     };
-    for message in rows::messages(db, session)? {
+    for message in rows::messages(db, Of::Line, session)? {
         let input: Input = serde_json::from_str(&message.input).map_err(unreadable)?;
         match message.state {
             State::Starting => line.starting = Some(input),
@@ -177,7 +176,7 @@ fn save(db: &Connection, session: &str, line: &Line, mut whole: Whole, on_trial:
             messages.push(Message { id: input.id.clone(), state, input: serde_json::to_string(input).map_err(unreadable)? });
         }
     }
-    rows::set_messages(db, session, &messages, &line.sent)?;
+    rows::set_messages(db, Of::Line, session, &messages, &line.sent)?;
     for completion in &line.completions {
         rows::note(db, session, completion)?;
     }
@@ -186,13 +185,13 @@ fn save(db: &Connection, session: &str, line: &Line, mut whole: Whole, on_trial:
         line.put_in(&mut filed)?;
         whole.filed = vec![digest(&filed)];
     }
-    whole.held.clone_from(&line.held);
-    whole.in_turn = line.in_turn;
     whole.cancelled_handoffs.clone_from(&line.cancelled_handoffs);
-    if whole != Whole::default() || rows::line(db, session)?.is_some() {
-        rows::set_line(db, session, &serde_json::to_string(&whole).map_err(unreadable)?)?;
-    }
-    Ok(())
+    set_whole(db, session, &whole)
+}
+
+fn set_whole(db: &Connection, session: &str, whole: &Whole) -> Result<(), Error> {
+    let json = (*whole != Whole::default()).then(|| serde_json::to_string(whole)).transpose().map_err(unreadable)?;
+    rows::set_whole(db, Of::Line, session, json.as_deref())
 }
 
 impl KeptLines {
@@ -323,7 +322,7 @@ impl KeptLines {
                 let (here, mut whole) = load(db, &id)?;
                 let Some((digest, mut line)) = read else {
                     if !read_before {
-                        rows::set_line(db, &id, &serde_json::to_string(&Whole { unread: true, ..Whole::default() }).map_err(unreadable)?)?;
+                        set_whole(db, &id, &Whole { unread: true, ..Whole::default() })?;
                     }
                     continue;
                 };
@@ -356,7 +355,7 @@ impl KeptLines {
 
     /// The conversations whose files have a line, once no update is on trial.
     pub(in crate::session_store) fn filed(&self) -> io::Result<Vec<String>> {
-        let lines = self.messages()?.read_blocking(rows::lines)?;
+        let lines = self.messages()?.read_blocking(|db| rows::wholes(db, Of::Line))?;
         Ok(lines.into_iter().filter(|(_, json)| serde_json::from_str::<Whole>(json).is_ok_and(|whole| !whole.filed.is_empty())).map(|(id, _)| id).collect())
     }
 

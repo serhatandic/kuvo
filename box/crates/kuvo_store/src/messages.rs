@@ -33,7 +33,7 @@ const STEPS: &[fn(&Connection) -> rusqlite::Result<()>] = &[|db| {
             input TEXT, digest TEXT, answer TEXT, at INTEGER NOT NULL, sent INTEGER,
             PRIMARY KEY (session, id));
          CREATE INDEX message_place ON message (session, place) WHERE place IS NOT NULL;
-         CREATE TABLE line (session TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID;
+         CREATE TABLE line (session TEXT PRIMARY KEY, queue TEXT, line TEXT) WITHOUT ROWID;
          CREATE TABLE done (
             kind TEXT NOT NULL, id TEXT NOT NULL, digest TEXT, progress TEXT, answer TEXT, at INTEGER,
             PRIMARY KEY (kind, id)) WITHOUT ROWID;
@@ -59,6 +59,18 @@ pub fn state(db: &Connection, name: &str) -> Result<Option<String>, Error> {
 pub fn set_state(db: &Connection, name: &str, json: &str) -> Result<(), Error> {
     db.execute("INSERT INTO state (name, json) VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET json = excluded.json", [name, json])?;
     Ok(())
+}
+
+/// Reads what a home's database last saved, whether or not Kuvo runs there. None: it has none.
+pub fn read_in<T>(home: &Path, read: impl FnOnce(&Connection) -> Result<T, Error>) -> Result<Option<T>, Error> {
+    let path = home.join(FOLDER).join(FILE);
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let db = sqlite::open_index(&path, BUSY)?;
+    let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    crate::format::check_version(FAMILY, Some(&version.into()), 1, u32::try_from(STEPS.len()).unwrap_or(u32::MAX))?;
+    read(&*db.unchecked_transaction()?).map(Some)
 }
 
 type Job = Box<dyn FnOnce(&mut Writer) + Send>;

@@ -21,7 +21,7 @@ The box retries a message; the app never decides when to send one again. A messa
 - **Duplicates.** The draft's id is its idempotency key. The operation is a hash of setup, conversation and id, so offering it again gets the same receipt (`202`, or `200` once delivered); a different body under the same id is refused. The owner takes each operation once.
 - **What a change waits for.** While a message is out to its conversation, Edit, Steer, Send Now or take-back waits for that try's answer and then goes to whoever has it. Until a maybe-there try is settled by the owner's next try, changing it answers `409 {busy}`, worded as waiting for that computer.
   - Edit or Remove of a draft still at this box waits for its try, up to 22 s (`OWNER_WAIT` plus two retries).
-  - Edit or Remove in this box's paused queue waits for the hand-off to the agent, up to 20 s (`HANDOFF_WAIT`).
+  - Edit or Remove in this box's paused queue waits for the hand-off to the agent, up to 20 s (`HANDOFF_WAIT`). Handing on is one change: the message leaves the queue as it joins its agent's line (`messages.db`), so whatever cuts it short leaves it in one of the two.
   - Remove of a message still on its way (`DELETE …/queue/<id>?arriving=1`) waits up to `HANDOFF_WAIT` for it to arrive and takes it out in the same request (`409`: ask again; `404 delivered`: it already went to the agent).
   - A message the agent's own line is handing over (`handing`) is answered busy at once.
   - A durable first prompt whose agent reports no start or work within three minutes is stopped and its turn ends failed. The same saved input waits for an explicit retry, not an automatic duplicate; another Send Now during the handoff confirms the existing intent. Once the native agent is actually working, this start deadline no longer applies.
@@ -58,7 +58,7 @@ Answered by whichever process took the request: the resident serve, or the relay
 
 ## Queue behaviour
 
-- A stop holds what waits as it's made, for whoever stopped it. Its turn's end is heard later and is the stop's own news: it holds nothing sent or resumed since, and lets what's next go. An interruption no stop here was for holds what waits for the person.
+- A stop holds what waits as it's made, for whoever stopped it. Its turn's end is heard later, however much, and is known as the stop's by its turn (`stoppedBy.turns`): it holds nothing sent or resumed since, and lets what's next go. An interruption no stop here was for holds what waits for the person.
 - Edit changes a waiting message in place (`queue.edit`), keeping its id and place. The edit names the revision it opened, and where the message waits decides it between deliveries, so it goes once. While the edit is open the message is held on a short lease renewed as its editor hears the box's line: it doesn't go at its turn's end or by the next step; saving lets it go with the changed words (now if the turn has ended), and cancelling lets the original go on as queued. A lease that stops being renewed (the app quit, crashed, slept or lost its connection), and a stored hold found at startup, releases the original as Esc would. A draft whose delivery answer was lost is never handed back from the outbox while its conversation's queue has it (that is how an edited message once went twice).
 - A message sent while the agent works stays in the conversation with one quiet line until the agent has it; the queue over the composer holds what waits for the run. A queued message still on its way keeps Steer, Send Now, Edit and Remove.
 

@@ -170,7 +170,7 @@ fn work_stamp(files: &Files, omit_usage: bool) -> io::Result<(String, Option<Str
 }
 
 fn pending_work(files: &Files) -> Result<bool, Error> {
-    if super::queue_work::queue_kept(files)? {
+    if super::queue_work::queue_kept(files)? || files.messages_wait()? {
         return Ok(true);
     }
     for folder in [
@@ -179,7 +179,7 @@ fn pending_work(files: &Files) -> Result<bool, Error> {
         "run/work-queue/forward",
         "run/outbox",
         "run/outbox/sending",
-        "run/waiting",
+        "run/waiting", // (BETA ONLY, as is `run/queues.json`: `Files::messages_wait` says it since.)
     ] {
         if files.names(folder)?.iter().any(|name| {
             (name.ends_with(".json") || name.ends_with(".failed"))
@@ -453,4 +453,25 @@ fn file_entry(path: &Path) -> io::Result<Option<(String, u64)>> {
         ])),
         file.size,
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kuvo_store::messages::{Messages, line::{self, Message, Of, State}};
+
+    #[test]
+    fn a_message_that_waits_in_a_conversation_is_pending_work() {
+        let home = tempfile::tempdir().unwrap();
+        let files = Files::new(home.path().to_owned());
+        assert!(!pending_work(&files).unwrap());
+        for (of, state) in [(Of::Queue, State::Kept), (Of::Line, State::Waiting)] {
+            let set = |waits: Vec<Message>| Messages::of(home.path())
+                .change_blocking(move |db| line::set_messages(db, of, "ses_a", &waits, &["msg_a".into()])).unwrap();
+            set(vec![Message { id: "msg_a".into(), state, input: "{}".into() }]);
+            assert!(pending_work(&files).unwrap(), "{of:?}");
+            set(Vec::new());
+            assert!(!pending_work(&files).unwrap(), "{of:?}");
+        }
+    }
 }

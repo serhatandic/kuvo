@@ -594,10 +594,7 @@ async fn a_file_queued_during_startup_survives_an_edit_of_the_source_branch() {
     let (status, queue) = answer(&record, "kuvo/sessions/ses_target/queue");
     assert_eq!(status, 200);
     assert_eq!(queue["waiting"][0]["id"], "msg_waiting");
-    let prompt: Value =
-        serde_json::from_slice(&fs::read(home.join("run/waiting/msg_waiting.json")).unwrap())
-            .unwrap();
-    assert_eq!(prompt["files"][0]["uri"], uri);
+    assert_eq!(kuvo_store::test_queue::saved(&home, "ses_target")["waiting"][0]["message"]["files"][0]["uri"], uri);
     assert_eq!(fs::read(&file).ok().as_deref(), Some(&b"kept"[..]));
 }
 
@@ -625,7 +622,7 @@ fn startup_keeps_attachments_in_pending_drafts_held_inputs_and_forwarded_message
         json!({"inbox":[{"id":"msg_held","files":[keep("held")]}],"inboxHeld":["msg_held"]}));
     put(&home, "run/owned-data/outbox/forward.json",
         json!({"queuedMessage":{"body":{"message":{"files":[keep("forwarded")]}}}}));
-    put(&home, "run/waiting/msg_revision.2.json", json!({"files":[keep("revision")]}));
+    kuvo_store::test_queue::save(&home, "ses_target", json!({"waiting":[{"id":"msg_kept","text":"","message":{"files":[keep("kept")]}}]}));
     put(&home, "run/prompt-receipts/answered.json",
         json!({"request":{"prompt":{"files":[keep("zdone")]}},"answer":{"delivered":true}}));
     drop(writer);
@@ -634,7 +631,7 @@ fn startup_keeps_attachments_in_pending_drafts_held_inputs_and_forwarded_message
         assert!(Instant::now() < deadline, "completed receipt prevented cleanup");
         std::thread::sleep(Duration::from_millis(20));
     }
-    for id in ["draft","held","forwarded","revision"] {
+    for id in ["draft","held","forwarded","kept"] {
         let path = home.join(format!("attachments/ses_{id}/copy/file.txt"));
         assert_eq!(fs::read_to_string(path).unwrap(), id);
     }
@@ -655,7 +652,7 @@ fn startup_keeps_a_queued_attachment_whose_uri_percent_encodes_a_path_letter() {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, "encoded").unwrap();
     let uri = format!("file://{}", path.display()).replace("/attachments/", "/%61ttachments/");
-    put(&home, "run/waiting/msg_encoded.json", json!({"files":[{"uri":uri,"name":"file.txt"}]}));
+    kuvo_store::test_queue::save(&home, "ses_encoded", json!({"waiting":[{"id":"msg_encoded","text":"","message":{"files":[{"uri":uri,"name":"file.txt"}]}}]}));
     let orphan = home.join("attachments/ses_zgone");
     fs::create_dir_all(&orphan).unwrap();
     drop(writer);
@@ -665,6 +662,5 @@ fn startup_keeps_a_queued_attachment_whose_uri_percent_encodes_a_path_letter() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(fs::read_to_string(&path).unwrap(), "encoded");
-    let prompt: Value = serde_json::from_slice(&fs::read(home.join("run/waiting/msg_encoded.json")).unwrap()).unwrap();
-    assert_eq!(prompt["files"][0]["uri"], uri);
+    assert_eq!(kuvo_store::test_queue::saved(&home, "ses_encoded")["waiting"][0]["message"]["files"][0]["uri"], uri);
 }

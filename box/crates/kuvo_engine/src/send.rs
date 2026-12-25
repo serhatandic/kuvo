@@ -4,7 +4,7 @@
 //! the queue, inbox and transcript before the prompt is offered again. Once answered, the record
 //! no longer has the message itself (`short_receipts`).
 
-use std::{io, path::PathBuf, sync::atomic::Ordering, time::Duration};
+use std::{io, path::PathBuf, sync::atomic::Ordering};
 
 use http::StatusCode;
 use kuvo_protocol::routes::{
@@ -424,7 +424,7 @@ pub(crate) async fn post(
     prompt: &Prompt,
 ) -> Result<Value, Refusal> {
     target
-        .prompt(engine, session, prompt, Duration::from_secs(120))
+        .prompt(engine, session, prompt)
         .await
         .map_err(|error| match error {
             api::Error::Status(status, message) => Refusal::json(status, json!({ "message": message })),
@@ -510,9 +510,6 @@ async fn take(
     let queue = engine.queues.get(session).await.map_err(disk_failure)?;
     let arriving = queue.arriving(id);
     let mut admitted = queue.contains(id);
-    if admitted {
-        engine.queues.seal_waiting(session, id).await.map_err(disk_failure)?;
-    }
     let mut delivered = false;
     let mut answer = json!({});
     if !admitted {
@@ -526,27 +523,21 @@ async fn take(
                 .map_err(|_| engine_busy())?;
         }
         if !delivered {
-            let inbox = if request.before.is_some() {
-                queue::inbox(engine, place.target(), session)
-                    .await
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
+            let before = match &request.before {
+                Some(anchor) => Some((anchor.clone(), queue::inbox(engine, place.target(), session).await.unwrap_or_default())),
+                None => None,
             };
             let force = engine.project_holds(session)
                 || engine.project_backlog(session).await
                 || !request.immediate && queue::limit::admit(engine, place.target(), session, request.prompt.delivery).await.map_err(disk_failure)?;
             admitted = engine
                 .queues
-                .keep_for_turn(
+                .keep(
                     session,
                     &request.prompt,
                     request.words.as_deref(),
                     request.from.clone(),
-                    request
-                        .before
-                        .as_deref()
-                        .map(|anchor| (anchor, inbox.as_slice())),
+                    before,
                     force,
                 )
                 .await

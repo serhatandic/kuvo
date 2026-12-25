@@ -25,7 +25,8 @@ the writer is the desktop, a provider, Chromium or the retired Mac app.
 | Work Queue | Captured item, in the current database | `machine/run/work-queue/queue.db` | Item kept, and detail answer |
 | Managed attachment files | `keptFiles` | `machine/attachments/ses_golden/*/golden.txt` | Preserved attachment bytes |
 | Engine database | OpenCode 2.2.6 SQL fixture loaded through SQLite | `machine/data/opencode/opencode.db` | Preserved database |
-| Conversation metadata and queue | `Store`, `changeQueue`, `keepWaiting` | `machine/run/waiting/msg_goldenqueued.json` | Preserved queued message and readable transcript |
+| Messages | `changeQueue`, `keepWaiting` | `machine/run/waiting/msg_goldenqueued.json` | Queued message taken into the database |
+| Conversation metadata and queue | `Store` | `machine/agents/sessions/ses_golden/messages-v1.sqlite` | Readable transcript |
 | Coding agent native storage | `Accounts.add` and synthetic Codex auth input | `machine/agents/codex/accounts/golden/auth.json` | Preserved provider bytes |
 | Letters, receipts and calls | `leaveLetter` | `machine/run/outbox/sending/ltr_golden.json` | Expired letter removed |
 | Pending work and work status | `noteStopped` | `machine/run/work/stopped.json` | Preserved stop marker |

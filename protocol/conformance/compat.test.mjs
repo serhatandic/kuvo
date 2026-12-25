@@ -14,6 +14,7 @@ import { providers, seedAcpSession } from "./acp.mjs";
 import { generateCurrent, generateRelease } from "./compat/generate.mjs";
 import { fixed, runSync, tags, withTag } from "./compat/tagged.mjs";
 import { saveItems, savedItems } from "./queue-store.mjs";
+import { savedQueue } from "./line.mjs";
 
 function command(binary, home, env, args, input) {
   return runSync(binary.file, args, { ...env, KUVO_HOME: home }, home, input);
@@ -486,7 +487,7 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     const sessionFile = path.join(home, "agents/sessions/ses_golden/session.json");
     const sessionBefore = readJSON(sessionFile);
     const queueFile = path.join(home, "run/queues.json");
-    const queueBefore = readJSON(queueFile);
+    const queueBefore = readJSON(queueFile).ses_golden;
     const transcriptBefore = new DatabaseSync(path.join(home, "agents/sessions/ses_golden/messages-v1.sqlite"), { readOnly: true });
     let originalMessage;
     try {
@@ -527,24 +528,25 @@ test("the current TypeScript beta's durable records survive opening at layout 23
       "the golden conversation did not settle its interrupted turn");
     // The expired letter reports its failure into the sender's waiting queue,
     // without replacing the prompt already kept there.
-    await until(() => readJSON(queueFile).ses_golden.waiting.length === 2,
+    await until(() => savedQueue(home, "ses_golden")?.waiting.length === 2,
       "the expired letter did not report its failure to the saved queue");
     await proc.stop();
-    const afterQueue = readJSON(queueFile);
-    const notice = afterQueue.ses_golden.waiting[1];
+    // (BETA ONLY: its files were taken in, and are gone.)
+    assert.equal(existsSync(queueFile), false);
+    const { waiting: [first, { message, ...notice }], ...afterQueue } = savedQueue(home, "ses_golden");
     assert.match(notice.id, /^msg_[A-Za-z0-9_-]+$/);
-    assert.notEqual(notice.id, queueBefore.ses_golden.waiting[0].id);
+    assert.notEqual(notice.id, queueBefore.waiting[0].id);
     assert.ok(Number.isSafeInteger(notice.at) && notice.at >= sessionBefore.time.activity && notice.at <= Date.now());
     // Rewriting the beta queue carries the person's pause into the current owner field.
-    const { userPaused, ...paused } = queueBefore.ses_golden;
-    assert.equal(userPaused, true);
-    assert.deepEqual(afterQueue, { ...queueBefore, ses_golden: {
-      ...paused, heldBy: "person", waiting: [...paused.waiting, {
-        id: notice.id,
-        text: "[Not delivered] Your message to that chat on another computer wasn't delivered. It couldn't get there in two days of trying.",
-        from: "Your other computers", at: notice.at,
-      }],
-    } });
+    const { userPaused, waiting: [kept], formatVersion, ...paused } = queueBefore;
+    assert.deepEqual([userPaused, formatVersion], [true, 1]);
+    assert.deepEqual(afterQueue, { ...paused, heldBy: "person" });
+    assert.deepEqual([{ ...first, message: undefined }, notice], [{ ...kept, message: undefined }, {
+      id: notice.id,
+      text: "[Not delivered] Your message to that chat on another computer wasn't delivered. It couldn't get there in two days of trying.",
+      from: "Your other computers", at: notice.at,
+    }]);
+    assert.ok(message.text.startsWith(notice.text), message.text);
     assert.deepEqual(readJSON(sessionFile), {
       ...sessionBefore, time: { ...sessionBefore.time, idle: sessionBefore.time.activity },
       outcome: "interrupted",

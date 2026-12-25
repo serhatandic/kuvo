@@ -1491,15 +1491,6 @@ fn validate_agent(agent: &Map<String, Value>) -> Result<(), String> {
                 .map_err(|error| format!("inbox[{index}]: {error}"))?;
         }
     }
-    if agent.get("inboxHeld").is_some_and(|value| !strings(value)) {
-        return Err("inboxHeld must be a list of IDs".into());
-    }
-    if agent
-        .get("inboxInTurn")
-        .is_some_and(|value| !value.is_boolean())
-    {
-        return Err("inboxInTurn must be a boolean".into());
-    }
     for field in ["cancelledPromptHandoffs", "kuvoInstructions"] {
         if agent.get(field).is_some_and(|value| {
             !value

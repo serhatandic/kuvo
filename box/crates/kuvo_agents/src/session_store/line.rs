@@ -4,7 +4,6 @@ pub(super) mod kept;
 
 use super::{SessionStore, read_header};
 use crate::inbox::{Delivery, Input, Left, Start, StartState};
-use kuvo_store::files;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::io::{self, ErrorKind};
@@ -16,13 +15,9 @@ use std::io::{self, ErrorKind};
 pub struct Line {
     #[serde(rename = "inbox")]
     pub inputs: Vec<Input>,
-    /// What the box holds (a Stop held it): it stays in line until it's steered or let go.
-    #[serde(rename = "inboxHeld", skip_serializing_if = "Vec::is_empty")]
-    pub held: Vec<String>,
-    /// The box hands what's queued over in its own order (it keeps a message or an
-    /// ordering of its own): after a turn only what's steered starts by itself.
-    #[serde(rename = "inboxInTurn", skip_serializing_if = "std::ops::Not::not")]
-    pub in_turn: bool,
+    /// What the box's queue says of it: the line only reads this.
+    #[serde(skip)]
+    queue: Admission,
     /// Handoff tokens whose late POST must not arrive.
     #[serde(rename = "cancelledPromptHandoffs", skip_serializing_if = "Map::is_empty")]
     pub cancelled_handoffs: Map<String, Value>,
@@ -48,6 +43,11 @@ pub struct Line {
 }
 
 impl Line {
+    /// Whether the box hands what's queued over itself.
+    pub(crate) fn in_turn(&self) -> bool {
+        self.queue.in_turn()
+    }
+
     pub fn find(&self, id: &str) -> Option<&Input> {
         self.inputs.iter().find(|input| input.id == id)
     }
@@ -128,92 +128,61 @@ impl Line {
     }
 }
 
-#[derive(Default, Deserialize)]
-struct QueueAdmission {
-    #[serde(default, rename = "formatVersion")]
-    version: Option<Value>,
-    #[serde(default)]
+/// The box's queue, as far as it decides which of the line's messages may start.
+#[derive(Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+struct Admission {
     paused: bool,
-    #[serde(default)]
     held: Vec<String>,
-    #[serde(default)]
-    waiting: Vec<Value>,
-    #[serde(default)]
     order: Vec<String>,
+    /// It keeps messages of its own.
+    #[serde(skip)]
+    keeps: bool,
+}
+
+impl Admission {
+    /// The box hands what's queued over in its own order: after a turn only what's steered starts
+    /// by itself. (A paused queue can consist entirely of ordinary inbox messages.)
+    fn in_turn(&self) -> bool {
+        self.paused || self.keeps || !self.held.is_empty() || !self.order.is_empty()
+    }
+
+    /// What the box holds of `line` (a Stop held it): it stays there until it's steered or let go.
+    /// (Stop may have caught a queued result before it was steered. Its timer also stays paused
+    /// across a restart.)
+    fn held(&self, line: &[Input]) -> Vec<String> {
+        let paused = line.iter().filter(|input| self.paused && input.is_routine());
+        self.held.iter().chain(paused.map(|input| &input.id)).cloned().collect()
+    }
 }
 
 impl SessionStore {
+    /// What waits in the conversation's line, which of it the box holds, and whether the box hands
+    /// what's queued over itself.
     pub(crate) async fn admitted_line(&self, session: &str) -> io::Result<Option<(Vec<Input>, Vec<String>, bool)>> {
-        self.edit_admitted_line(session, |line, held, in_turn, _| {
-            ((line.inputs.clone(), held, in_turn), false)
+        self.read_line(session, |line| {
+            let held = line.queue.held(&line.inputs);
+            (line.inputs, held, line.queue.in_turn())
         }).await
     }
 
     /// Earlier residents promoted the whole line to steers on handover. Only undo
     /// that for messages with a saved queue position and no start or handoff.
     pub(crate) async fn restore_admission(&self, session: &str) -> io::Result<Option<(Vec<Input>, Vec<String>)>> {
-        self.edit_admitted_line(session, |line, held, _, order| {
+        self.edit_line(session, |line| {
             let mut changed = false;
             for input in &mut line.inputs {
                 if input.held && input.delivery == Delivery::Steer
                     && !input.send_now && input.start_state.is_none() && input.starts.is_none()
-                    && input.steer_receipt.is_none() && order.contains(&input.id)
+                    && input.steer_receipt.is_none() && line.queue.order.contains(&input.id)
                 {
                     input.delivery = Delivery::Queue;
                     input.held = false;
                     changed = true;
                 }
             }
-            ((line.inputs.clone(), held), changed)
+            ((line.inputs.clone(), line.queue.held(&line.inputs)), changed)
         }).await
-    }
-
-    /// COMPAT(2027-03-11): The resident's committed queue index decides which messages may start.
-    /// The older per-agent fields remain only a projection for older readers.
-    /// Goes when all supported peers, clients and rollback releases use the replacement.
-    pub(crate) async fn edit_admitted_line<T: Send + 'static>(
-        &self,
-        session: &str,
-        edit: impl FnOnce(&mut Line, Vec<String>, bool, &[String]) -> (T, bool) + Send + 'static,
-    ) -> io::Result<Option<T>> {
-        let index = self.root.ends_with("agents/sessions")
-            .then(|| self.root.parent().unwrap().parent().unwrap().join("run/queues.json"));
-        let id = session.to_owned();
-        self.edit_line(session, move |line| {
-            let result = (|| {
-                let canonical = match &index {
-                    Some(index) => files::read(index)?.map(|bytes| {
-                        serde_json::from_slice::<std::collections::BTreeMap<String, QueueAdmission>>(&bytes)
-                    }).transpose()?,
-                    None => None,
-                };
-                let (held, in_turn, order) = match canonical {
-                    Some(mut queues) => {
-                        let state = queues.remove(&id).unwrap_or_default();
-                        kuvo_store::format::check_version("Conversation queue", state.version.as_ref(), 0, 1)
-                            .map_err(io::Error::other)?;
-                        // A paused queue can consist entirely of ordinary inbox messages.
-                        // Only a selected steer may start when the running turn ends.
-                        let in_turn = state.paused || !state.waiting.is_empty()
-                            || !state.held.is_empty() || !state.order.is_empty();
-                        // Stop may have caught a queued result before it was
-                        // steered. Its timer also stays paused across restart.
-                        let mut held = state.held;
-                        if state.paused {
-                            held.extend(line.inputs.iter().filter(|input| input.is_routine())
-                                .map(|input| input.id.clone()));
-                        }
-                        (held, in_turn, state.order)
-                    }
-                    None => (line.held.clone(), line.in_turn, Vec::new()),
-                };
-                Ok::<_, io::Error>(edit(line, held, in_turn, &order))
-            })();
-            match result {
-                Ok((value, changed)) => (Ok(value), changed),
-                Err(error) => (Err(error), false),
-            }
-        }).await?.transpose()
     }
 
     /// What waits in the conversation's line. None when it isn't here.
@@ -225,20 +194,6 @@ impl SessionStore {
             ));
         }
         self.read_line(id, |line| line.inputs).await
-    }
-
-    /// What the box holds in the conversation's line now, and whether it hands what's queued
-    /// over itself. False when it's not here, or nothing changed.
-    pub async fn hold_line(&self, id: &str, held: Vec<String>, in_turn: bool) -> io::Result<bool> {
-        Ok(self
-            .edit_line(id, move |line| {
-                let changed = line.held != held || line.in_turn != in_turn;
-                line.held = held;
-                line.in_turn = in_turn;
-                (changed, changed)
-            })
-            .await?
-            .unwrap_or(false))
     }
 
     /// A message leaves the line, its row in the conversation by now.

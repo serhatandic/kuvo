@@ -1,6 +1,6 @@
 // An update on trial, with Kuvo ending at every single save of what waits: as a message is sent to
-// a busy conversation, changed, taken back, and as its turn comes. Each time the version before
-// takes over, goes on from there, and is updated again. Every message reaches its agent once, in
+// a busy conversation or a stopped one, changed, taken back, and as its turn comes. Each time the
+// version before takes over, goes on from there, and is updated again. Every message reaches its agent once, in
 // its last words, and one that's taken back never does.
 // All boxes are real, and are really ended. The agent is the scripted Antigravity (`acp.mjs`), which
 // can't be asked whether it has a message.
@@ -26,10 +26,13 @@ const send = id => async box => {
   const sent = await box.ask("POST", "send", { id, words: words[id], delivery: "queue" });
   assert.equal(sent.status, 200, sent.text);
 };
-const goes = box => box.goes();
-const steps = [
-  send("msg_work"),
-  box => box.works(),
+const post = route => async box => {
+  const answer = await box.ask("POST", route, {});
+  assert.equal(answer.status, 200, answer.text);
+};
+const goes = async box => box.goes();
+const resume = post("queue/resume");
+const waiting = [
   send("msg_waits"),
   send("msg_changed"),
   async box => {
@@ -44,14 +47,22 @@ const steps = [
     const removed = await box.ask("DELETE", "queue/msg_back?receipt=msg_ticket");
     assert.equal(removed.status, 200, removed.text);
   },
-  goes,
-  send("msg_last"),
 ];
+/** What waits after each of those. */
+const waits = [["msg_waits"], ["msg_waits", "msg_changed"], ["msg_waits", "msg_changed"], ["msg_waits", "msg_changed", "msg_back"], ["msg_waits", "msg_changed"]];
+const plans = {
+  // In its agent's line.
+  busy: { first: [send("msg_work"), box => box.works()], goes },
+  // In the box's queue.
+  stopped: { first: [post("stop")], goes: resume },
+};
 
 /** The whole of it, with Kuvo ending the `time`th time it gets to `step`. Whether it got there. */
-async function run(t, step, time) {
+async function run(t, plan, step, time) {
+  const { first, goes } = plans[plan], works = plan === "busy";
+  const steps = [...first, ...waiting, goes, send("msg_last")];
   const { computer } = await bench(t, { agents: true });
-  const here = await computer(`update-back-${step}-${time}`);
+  const here = await computer(`update-back-${plan}-${step}-${time}`);
   here.agents.seed(session, { directory: here.home });
   here.agents.script(words.msg_work, [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working." } } }, { until: "worked" }]);
   const mark = path.join(here.home, "run/previous");
@@ -112,7 +123,10 @@ async function run(t, step, time) {
   const before = await started(boxBinary(previous));
   if (at < steps.length) await steps[at++](before);
   // (What an older Kuvo loses where it ends as a turn starts was its own to mend.)
-  if (at > 0) await before.works();
+  if (at > 0 && works) await before.works();
+  const waited = waits[at - first.length - 1];
+  if (waited) await until(async () => JSON.stringify((await before.items()).map(item => item.id)) === JSON.stringify(waited),
+    async () => `The version before hasn't got ${waited}: ${JSON.stringify(await before.items())}`, 15000);
   if (at > steps.findIndex(step => step === goes)) await before.rests();
   await before.child.stop();
 
@@ -121,19 +135,22 @@ async function run(t, step, time) {
   for (; at < steps.length; at++) await steps[at](again);
   await until(async () => { await again.rests(); return heard(words.msg_last) > 0; }, "The last one never went.", 40000, 200);
   await delay(500);
-  const told = `${step}#${time}: ${said()}`;
-  assert.deepEqual([words.msg_work, words.msg_waits, words.msg_changed, changed, words.msg_back, words.msg_last].map(heard), [1, 1, 0, 1, 0, 1], told);
+  const told = `${plan}, ${step}#${time}: ${said()}`;
+  assert.deepEqual([words.msg_work, words.msg_waits, words.msg_changed, changed, words.msg_back, words.msg_last].map(heard), [Number(works), 1, 0, 1, 0, 1], told);
   const users = await here.agents.users(again.record, session);
-  assert.deepEqual([...users].sort(), ["msg_changed", "msg_last", "msg_waits", "msg_work"], told);
+  assert.deepEqual([...users].sort(), ["msg_changed", "msg_last", "msg_waits", ...works ? ["msg_work"] : []], told);
   await again.child.stop();
   return reached;
 }
 
-for (const step of ["line-filed", "line-saved"]) {
-  test(`what waits outlasts an update that goes back, wherever Kuvo ended ("${step}")`, { skip, timeout: 1500000 }, async t => {
+for (const [plan, steps] of Object.entries({
+  busy: ["line-filed", "line-saved"],
+  stopped: ["queue-filed", "queue-saved", "queue-in-line", "line-filed"],
+})) for (const step of steps) {
+  test(`what waits in a ${plan} conversation outlasts an update that goes back, wherever Kuvo ended ("${step}")`, { skip, timeout: 1500000 }, async t => {
     for (let time = Number(process.env.FROM ?? 1), more = true; more; time++) {
       assert.ok(time < 60, "It never ends by itself.");
-      await t.test(`the ${time}. time`, { timeout: 120000 }, async t => { more = await run(t, step, time); });
+      await t.test(`the ${time}. time`, { timeout: 120000 }, async t => { more = await run(t, plan, step, time); });
     }
   });
 }

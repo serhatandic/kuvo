@@ -111,7 +111,7 @@ async fn what_waited_in_a_file_is_taken_in_once_and_the_file_loses_it() {
     let mut home = Home::new(before).await;
     assert_eq!(home.waits().await, ["msg_a", "msg_b"]);
     let kept = home.store.edit_line(CHAT, |line| (line.clone(), false)).await.unwrap().unwrap();
-    assert_eq!((kept.held.as_slice(), kept.in_turn, &kept.cancelled_handoffs["msg_c"]), (&["msg_a".to_owned()][..], true, &json!("handoff")));
+    assert_eq!(kept.cancelled_handoffs["msg_c"], json!("handoff"));
     assert_eq!(kept.unread.iter().map(|input| input.id.as_str()).collect::<Vec<_>>(), ["msg_unread"]);
     assert!(home.store.confirm_completion(CHAT, "msg_done").await.unwrap());
 

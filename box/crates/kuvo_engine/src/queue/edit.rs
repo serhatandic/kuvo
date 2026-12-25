@@ -3,7 +3,7 @@
 //! decides it between deliveries (the agents' line, or this box while its queue is paused), so it
 //! goes once: as edited, or as it was when the agent took it first.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use http::StatusCode;
 use kuvo_protocol::routes::{
@@ -16,8 +16,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    Place, Target, attached, command_target, file_names, inbox, queue_failed, queue_item,
-    save_failed, transcript_has,
+    Place, Prompt, Target, attached, command_target, file_names, inbox, queue_failed, queue_item,
+    save_failed, transcript_has, turn_for_change,
 };
 use crate::{AgentEdit, AgentLineEdit, Engine, send, sessions};
 
@@ -113,17 +113,13 @@ async fn release_waiting_edit(
     let Ok(_admitted) = crate::session_move::admit(engine, session, None).await else {
         return Ok(false);
     };
-    let mut released = false;
-    let queue = engine
+    let id = id.to_owned();
+    let (queue, released) = engine
         .queues
-        .put(session, |queue| {
-            if let Some(row) = queue.waiting.iter_mut().find(|row| row.id == id)
-                && only_lease.is_none_or(|until| row.edit_hold && row.edit_lease == until)
-            {
-                row.edit_hold = false;
-                row.edit_lease = 0;
-                released = true;
-            }
+        .change(session, false, move |queue, _| {
+            let row = queue.waiting.iter_mut()
+                .find(|row| row.id == id && only_lease.is_none_or(|until| row.edit_hold && row.edit_lease == until));
+            Ok(row.map(|row| (row.edit_hold, row.edit_lease) = (false, 0)).is_some())
         })
         .await?;
     if !released {
@@ -159,13 +155,13 @@ async fn open_reply(engine: &Engine, call: RouteCall<()>) -> Result<Value, Refus
         if waiting.from.is_some() {
             return Err(NotEdited::NotYours.into());
         }
-        let prompt = engine.queues.waiting_prompt(waiting).await.map_err(save_failed)?.ok_or(NotEdited::Gone)?;
-        let metadata = prompt.metadata.as_ref();
+        let prompt = &waiting.prompt;
+        let item = id.clone();
         // Open for editing: held here until saved, cancelled or its lease lapses.
         let updated = engine
             .queues
-            .put(&session, |queue| {
-                if let Some(row) = queue.waiting.iter_mut().find(|row| row.id == id) {
+            .put(&session, move |queue| {
+                if let Some(row) = queue.waiting.iter_mut().find(|row| row.id == item) {
                     let until = next_edit_lease(row.edit_lease);
                     row.edit_hold = true;
                     row.edit_lease = until;
@@ -176,7 +172,7 @@ async fn open_reply(engine: &Engine, call: RouteCall<()>) -> Result<Value, Refus
         if let Some(row) = updated.waiting.iter().find(|row| row.id == id && row.edit_hold) {
             arm_waiting_edit_lease(engine, &session, &id, row.edit_lease);
         }
-        return Ok(editing(engine, &id, &prompt.text, &waiting.text, &prompt.files, metadata, waiting.revision).await);
+        return Ok(editing(engine, &id, &prompt.text, &waiting.text, &prompt.files, prompt.metadata.as_ref(), waiting.revision).await);
     }
     let lease = command_target(engine, &session).await?;
     let items = inbox(engine, lease.target(), &session).await.map_err(queue_failed)?;
@@ -211,14 +207,7 @@ async fn save_reply(engine: &Engine, list: &crate::LocalSessions, call: RouteCal
     // (Made as a send makes it, before the turn: keeping its files can take a moment.)
     let person = crate::typed::from_persons_app(&call.request.caller);
     let made = send::recompose(engine, list, &session, &id, &given.words, given.files, person).await?;
-    // Being handed to the agent now: decided once that send is answered, not "busy, try again".
-    super::handoff::answered(engine, &session, &id, super::handoff::HANDOFF_WAIT).await?;
-    // Still out once the wait ran out: busy now, not once that send lets the turn go.
-    let prior = engine.queues.get(&session).await.map_err(save_failed)?;
-    if prior.waiting.iter().any(|row| row.id == id) && prior.handoffs.check(&id).is_err() {
-        return Err(NotEdited::Busy.into());
-    }
-    let _turn = engine.turn(&session).await;
+    let _turn = turn_for_change(engine, &session).await.ok_or(NotEdited::Busy)?;
     let _admitted = crate::session_move::admit(engine, &session, None).await?;
     let current = engine.queues.get(&session).await.map_err(save_failed)?;
     let revision = if let Some(waiting) = current.waiting.iter().find(|row| row.id == id) {
@@ -226,47 +215,29 @@ async fn save_reply(engine: &Engine, list: &crate::LocalSessions, call: RouteCal
         if waiting.from.is_some() {
             return Err(NotEdited::NotYours.into());
         }
-        if current.handoffs.check(&id).is_err() {
-            return Err(NotEdited::Busy.into());
-        }
         if waiting.revision != given.revision {
-            // A previous revision commit may have succeeded before its compatibility
-            // copy or reply. Repair the derived copy before reporting the new revision.
-            if waiting.payload_revision.is_some() {
-                engine.queues.seal_waiting(&session, &id).await.map_err(save_failed)?;
-            }
             return Err(NotEdited::Stale(waiting.revision).unsaved());
         }
-        let mut prompt = engine.queues.waiting_prompt(waiting).await.map_err(save_failed)?.ok_or_else(|| NotEdited::Gone.unsaved())?;
-        prompt.text = made.text;
-        prompt.files = made.files;
-        prompt.metadata = made.metadata;
+        let prompt = Prompt { text: made.text, files: made.files, metadata: made.metadata, ..Prompt::clone(&waiting.prompt) };
         let revision = waiting.revision.checked_add(1).ok_or_else(|| save_failed(std::io::Error::other("Message revision exhausted")))?;
-        let names = file_names(&prompt.files);
-        engine.queues.save_payload(&prompt, Some(revision)).await.map_err(save_failed)?;
-        #[cfg(debug_assertions)]
-        kuvo_store::test_stop::at("edit-payload");
-        engine
+        let item = id.clone();
+        let queue = engine
             .queues
-            .put(&session, |queue| {
-                if let Some(row) = queue.waiting.iter_mut().find(|row| row.id == id) {
+            .put(&session, move |queue| {
+                if let Some(row) = queue.waiting.iter_mut().find(|row| row.id == item) {
                     row.text = made.words;
-                    row.files = names;
+                    row.files = file_names(&prompt.files);
                     row.revision = revision;
-                    row.payload_revision = Some(revision);
                     row.edit_hold = false;
                     row.edit_lease = 0;
+                    row.prompt = Arc::new(prompt);
                 }
             })
             .await
             .map_err(save_failed)?;
         #[cfg(debug_assertions)]
         kuvo_store::test_stop::at("edit-saved");
-        // Old residents still read the unversioned file. Only replace that projection
-        // after the canonical revision points at the already durable payload.
-        engine.queues.project_waiting(&prompt).await.map_err(save_failed)?;
         // Saved: let it go on in its place if the turn has ended and the queue isn't paused.
-        let queue = engine.queues.get(&session).await.map_err(save_failed)?;
         if let Some(place) = Place::passive(engine, &session).await {
             let entries = inbox(engine, place.target(), &session).await.map_err(queue_failed)?;
             super::drain(engine, place.target(), &session, &queue, &entries)
@@ -330,14 +301,14 @@ async fn renew_reply(engine: &Engine, call: RouteCall<()>) -> Result<Value, Refu
     let _admitted = crate::session_move::admit(engine, &session, None).await?;
     let current = engine.queues.get(&session).await.map_err(save_failed)?;
     if current.waiting.iter().any(|row| row.id == id) {
-        let now = kuvo_store::now_ms_u64();
+        let (now, item) = (kuvo_store::now_ms_u64(), id.clone());
         let updated = engine
             .queues
-            .put(&session, |queue| {
+            .put(&session, move |queue| {
                 if let Some(row) = queue
                     .waiting
                     .iter_mut()
-                    .find(|row| row.id == id && row.edit_hold && row.edit_lease > now)
+                    .find(|row| row.id == item && row.edit_hold && row.edit_lease > now)
                 {
                     row.edit_lease = next_edit_lease(row.edit_lease);
                 }

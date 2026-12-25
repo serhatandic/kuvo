@@ -1370,11 +1370,9 @@ fn place_now(
         agent.insert("threads".into(), Value::Object(kept));
         // The move puts these waiting messages in the destination's durable box
         // queue. Keeping a second copy in the agent's line would make its next
-        // handoff look delivered already, with a stale in-turn flag.
+        // handoff look delivered already.
         if queued.contains(&session.id) {
             agent.remove("inbox");
-            agent.remove("inboxHeld");
-            agent.remove("inboxInTurn");
         }
         let destination = store.folder(&session.id).ok_or(ErrorKind::NotFound)?;
         // A directory is claimed before its contents are published. A concurrent
@@ -1684,7 +1682,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            files::write_new(&source.folder(id).unwrap().join("agent.json"), &serde_json::to_vec(&json!({"threads":{"codex-cli":{"state":{"codexThread":"old"},"seen":"msg_old"}},"earlierThreads":[{"provider":"codex-cli","id":"older"}],"inboxHeld":["msg_next"],"inboxInTurn":true})).unwrap()).unwrap();
+            files::write_new(&source.folder(id).unwrap().join("agent.json"), &serde_json::to_vec(&json!({"threads":{"codex-cli":{"state":{"codexThread":"old"},"seen":"msg_old"}},"earlierThreads":[{"provider":"codex-cli","id":"older"}],"inbox":[crate::inbox::Input::new("msg_next".into(), "Next".into(), Vec::new(), crate::inbox::Delivery::Queue)]})).unwrap()).unwrap();
         }
         let stage = temp.path().join("stage");
         files::private_folder(&stage).unwrap();
@@ -1725,8 +1723,8 @@ mod tests {
         let agent = read_agent(&target.folder(&ids[0]).unwrap()).unwrap();
         assert_eq!(agent["threads"]["codex-cli"]["state"], json!({}));
         assert!(!agent.contains_key("earlierThreads"));
-        assert!(!agent.contains_key("inboxHeld"), "its line is in the database");
-        assert_eq!(target.edit_line(&ids[0], |line| ((line.held.clone(), line.in_turn), false)).await.unwrap(), Some((vec!["msg_next".to_owned()], true)));
+        assert!(!agent.contains_key("inbox"), "its line is in the database");
+        assert_eq!(target.line(&ids[0]).await.unwrap().unwrap()[0].id, "msg_next");
         assert!(!target.folder(&ids[0]).unwrap().join("messages.json").exists(), "it's kept as its database only");
         let page = target.message_page(&ids[0], None, 10, MessageOrder::OldestFirst).await.unwrap().unwrap();
         assert_eq!(page.messages[0]["text"], "A request");

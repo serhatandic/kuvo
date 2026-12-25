@@ -61,7 +61,7 @@ pub fn if_unchanged<T>(before: u64, detach: impl FnOnce() -> T) -> Option<T> {
 // both the current queue payload and older readers' projection, and records
 // retained for retries, undo, agent inboxes and forwarding to another computer.
 const DIRECTORIES: &[&str] = &[
-    "run/waiting",
+    "run/waiting", // (BETA ONLY, as is `run/queues.json`: `messages::beta_queue`.)
     "run/queue-removals",
     "run/prompt-receipts",
     "run/draft-receipts",

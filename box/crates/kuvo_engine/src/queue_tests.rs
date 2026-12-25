@@ -217,31 +217,33 @@ async fn a_message_sent_while_paused_goes_ahead_of_session_news() {
     ]))
     .unwrap();
     // (Held, as a Stop holds what was to be steered.)
-    store.put("ses_bot", |queue| queue.keep_held(vec!["msg_newsInLine".into()], &inbox, super::HeldBy::Failure)).await.unwrap();
+    let line = inbox.clone();
+    store.put("ses_bot", move |queue| queue.keep_held(vec!["msg_newsInLine".into()], &line, super::HeldBy::Failure)).await.unwrap();
     let prompt = |id: &str, metadata: Option<Value>| super::Prompt {
         id: id.into(), text: id.into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata,
     };
     // (A bot named as the news is shown from is no news.)
     for (id, metadata) in [("msg_newsOnBox", Some(note)), ("msg_fromUser", None)] {
-        assert!(store.keep("ses_bot", &prompt(id, metadata), None, Some("Its sessions".into()), None).await.unwrap());
+        assert!(store.keep("ses_bot", &prompt(id, metadata), None, Some("Its sessions".into()), None, false).await.unwrap());
     }
     let queue = store.get("ses_bot").await.unwrap();
     assert_eq!(queue.order(&inbox), ["msg_fromUser", "msg_newsInLine", "msg_newsOnBox"]);
     let shown = queue.shown(home.path());
     assert!(shown["waiting"].as_array().unwrap().iter().all(|row| row.get("news").is_none()), "{shown}");
     // One taken out from just before the news goes back there, after your other message.
-    store.put("ses_bot", |queue| {
+    let line = inbox.clone();
+    store.put("ses_bot", move |queue| {
         let mut item = queue.waiting.iter().find(|row| row.id == "msg_fromUser").unwrap().clone();
         item.id = "msg_second".into();
-        queue.restore_before(item, Some("msg_newsOnBox"), &inbox);
+        queue.restore_before(item, Some("msg_newsOnBox"), &line);
     }).await.unwrap();
     let queue = store.get("ses_bot").await.unwrap();
     assert_eq!(queue.order(&inbox), ["msg_fromUser", "msg_second", "msg_newsInLine", "msg_newsOnBox"]);
     store.put("ses_bot", |queue| queue.waiting.retain(|row| row.id != "msg_second")).await.unwrap();
     // News you put first stays first; what comes after that still goes ahead of the rest of it.
     let placed = ["msg_newsInLine", "msg_fromUser", "msg_newsOnBox"].map(str::to_owned).to_vec();
-    store.put("ses_bot", |queue| queue.order = placed).await.unwrap();
-    assert!(store.keep("ses_bot", &prompt("msg_another", None), None, None, None).await.unwrap());
+    store.put("ses_bot", move |queue| queue.order = placed).await.unwrap();
+    assert!(store.keep("ses_bot", &prompt("msg_another", None), None, None, None, false).await.unwrap());
     let queue = store.get("ses_bot").await.unwrap();
     assert_eq!(queue.order(&inbox), ["msg_newsInLine", "msg_fromUser", "msg_another", "msg_newsOnBox"]);
 }
@@ -411,7 +413,7 @@ async fn a_conversation_that_ran_again_after_its_limit_is_never_held_by_that_old
     let stop = super::limit::classify(&limit(at), at).unwrap();
     react(&engine, SESSION, QueueEvent::Failed(Some(stop)), at).await.unwrap();
     let prompt = super::Prompt { id: "msg_waitsForIt".into(), text: "Next".into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata: None };
-    assert!(engine.queues.keep(SESSION, &prompt, None, None, None).await.unwrap());
+    assert!(engine.queues.keep(SESSION, &prompt, None, None, None, false).await.unwrap());
     assert!(engine.queues.get(SESSION).await.unwrap().has_limit_stop());
     went_through(&engine, SESSION, at + 5).await.unwrap();
     let queue = engine.queues.get(SESSION).await.unwrap();
@@ -454,7 +456,7 @@ async fn a_session_stopped_at_a_usage_limit_stays_stopped_past_its_reset() {
         }), at);
         if waits {
             let prompt = super::Prompt { id: "msg_waits".into(), text: "Next".into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata: None };
-            assert!(engine.queues.keep_for_turn(SESSION, &prompt, None, None, None, true).await.unwrap());
+            assert!(engine.queues.keep(SESSION, &prompt, None, None, None, true).await.unwrap());
         }
         if !late {
             react(&engine, SESSION, QueueEvent::Failed(limit()), at).await.unwrap();
@@ -552,7 +554,7 @@ async fn a_limit_is_the_models_its_turn_ran_on_not_the_one_picked_since() {
             let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
             if waits {
                 let prompt = super::Prompt { id: "msg_waits".into(), text: "Next".into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata: None };
-                assert!(engine.queues.keep_for_turn(SESSION, &prompt, None, None, None, true).await.unwrap());
+                assert!(engine.queues.keep(SESSION, &prompt, None, None, None, true).await.unwrap());
             }
             react(&engine, SESSION, QueueEvent::Failed(super::limit::classify(&error, at)), at).await.unwrap();
 
@@ -579,13 +581,13 @@ async fn a_limit_is_the_models_its_turn_ran_on_not_the_one_picked_since() {
 async fn an_agent_resumes_only_what_its_stop_or_a_failure_holds() {
     use super::{QueueEvent, react};
     use crate::{LedQueue, StoppedBy};
-    for (by, theirs) in [("lead", true), ("failure", true), ("hold", false), ("hold, then lead", false), ("stop", false), ("stop at rest", false), ("older version", false), ("lead, kept as nobody's", true)] {
+    for (by, theirs) in [("lead", true), ("failure", true), ("hold", false), ("hold, then lead", false), ("stop", false), ("stop at rest", false), ("older version", false)] {
         let home = tempfile::tempdir().unwrap();
         let agents = Arc::new(Ran::default());
         *agents.rows.lock().unwrap() = vec![json!({ "type": "idle", "outcome": "failed" })];
         let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
         let prompt = super::Prompt { id: "msg_waits".into(), text: "Next".into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata: None };
-        assert!(engine.queues.keep_for_turn(SESSION, &prompt, None, None, None, true).await.unwrap());
+        assert!(engine.queues.keep(SESSION, &prompt, None, None, None, true).await.unwrap());
         if by.starts_with("hold") {
             let (status, answer) = call(&routes(&engine), Method::POST, &format!("kuvo/sessions/{SESSION}/queue/hold"), json!({})).await;
             assert_eq!(status, StatusCode::OK, "{answer}");
@@ -593,10 +595,6 @@ async fn an_agent_resumes_only_what_its_stop_or_a_failure_holds() {
         match by {
             "failure" => react(&engine, SESSION, QueueEvent::Failed(None), crate::disk::now()).await.unwrap(),
             "older version" => drop(engine.queues.put(SESSION, |queue| queue.held_by = Some(super::HeldBy::Unknown)).await.unwrap()),
-            "lead, kept as nobody's" => drop(engine.queues.put(SESSION, |queue| {
-                queue.stop(super::Hold::LeadStop);
-                queue.held_by = Some(super::HeldBy::Unknown);
-            }).await.unwrap()),
             "hold" => {}
             by => {
                 let by = match by { "stop" => StoppedBy::User, "stop at rest" => StoppedBy::UserAtRest, _ => StoppedBy::Lead };
@@ -636,7 +634,7 @@ async fn starting_again_after_a_stop_leaves_nothing_of_it_whichever_way_its_done
             assert_eq!(status, StatusCode::OK, "{answer} ({way})");
         }
         agents.ended.store(true, std::sync::atomic::Ordering::SeqCst);
-        react(&engine, SESSION, QueueEvent::Stopped, crate::disk::now()).await.unwrap();
+        react(&engine, SESSION, QueueEvent::Interrupted { turn: Some("msg_work".into()), stopped: true }, crate::disk::now()).await.unwrap();
         // Each that's let go is taken in and its turn goes through, until none is.
         let mut went = Vec::new();
         loop {
@@ -691,18 +689,19 @@ async fn what_the_person_holds_at_a_limit_stays_held_past_its_reset_and_on_anoth
         *agents.rows.lock().unwrap() = vec![json!({ "type": "idle", "outcome": "failed" })];
         let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
         let prompt = super::Prompt { id: "msg_waits".into(), text: "Next".into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata: None };
-        assert!(engine.queues.keep_for_turn(SESSION, &prompt, None, None, None, true).await.unwrap());
+        assert!(engine.queues.keep(SESSION, &prompt, None, None, None, true).await.unwrap());
         let at = crate::disk::now();
         let resets = if model { at + HOUR } else { at + 1000 };
         let error = json!({ "type": "limit", "message": "Usage limit reached.", "limit": { "scope": "provider", "resetsAt": resets } });
         react(&engine, SESSION, QueueEvent::Failed(super::limit::classify(&error, at)), at).await.unwrap();
         assert!(engine.queues.get(SESSION).await.unwrap().has_limit_stop(), "{case}");
         if older {
-            let file = home.path().join("run/queues.json");
-            let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-            saved[SESSION].as_object_mut().unwrap().remove("heldBy");
-            saved[SESSION]["userPaused"] = true.into();
-            std::fs::write(&file, saved.to_string()).unwrap();
+            engine.queues.change(SESSION, false, |queue, db| {
+                let mut saved = serde_json::to_value(&*queue).unwrap();
+                saved.as_object_mut().unwrap().remove("heldBy");
+                saved["userPaused"] = true.into();
+                kuvo_store::messages::line::set_whole(db, kuvo_store::messages::line::Of::Queue, SESSION, Some(&saved.to_string()))
+            }).await.unwrap();
         } else {
             let (status, answer) = call(&routes(&engine), Method::POST, &format!("kuvo/sessions/{SESSION}/queue/hold"), json!({})).await;
             assert_eq!(status, StatusCode::OK, "{answer}");
@@ -738,9 +737,9 @@ async fn only_what_waited_at_a_limit_says_the_limit_reset_once_it_is_over_a_week
         engine.queues.put(SESSION, |queue| queue.held_by = Some(super::HeldBy::Unknown)).await.unwrap();
         for id in ["msg_oldFirst", "msg_oldSecond"] {
             let prompt = super::Prompt { id: id.into(), text: id.into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata: None };
-            assert!(engine.queues.keep(SESSION, &prompt, None, None, None).await.unwrap());
+            assert!(engine.queues.keep(SESSION, &prompt, None, None, None, false).await.unwrap());
         }
-        engine.queues.put(SESSION, |queue| {
+        engine.queues.put(SESSION, move |queue| {
             queue.held_by = None;
             queue.waiting.iter_mut().for_each(|row| row.at = now - 18 * DAY);
             queue.resumed_limit_at = at_limit.then_some(now - 5 * DAY);
@@ -1076,7 +1075,7 @@ async fn routine_wakes_do_not_offer_queue_controls_beside_a_persons_message() {
             "metadata":{"kuvo":{"routineAt":1,"wake":{"occurrence":"scheduled"}}}}},
         {"id":"msg_person","delivery":"queue","payload":{"text":"[Wake-up] my own message"}}
     ])).unwrap();
-    let shown = super::with_items(&engine, super::Target(agents.as_ref()), SESSION, saved, &inbox)
+    let shown = super::with_items(&engine, saved, &inbox)
         .await.ok().unwrap();
     // (Held, they wait as the rest do: listed, but for what's in the run already.)
     let listed = |shown: &Value| shown["items"].as_array().unwrap().iter().map(|item| item["words"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
@@ -1084,7 +1083,7 @@ async fn routine_wakes_do_not_offer_queue_controls_beside_a_persons_message() {
     assert_eq!((&shown["bar"]["idle"]["line"], &shown["bar"]["idle"]["go"]["id"]), (&json!("Queue paused"), &json!("resume")));
 
     let saved = engine.queues.put(SESSION, super::Queue::release).await.unwrap();
-    let shown = super::with_items(&engine, super::Target(agents.as_ref()), SESSION, saved, &inbox)
+    let shown = super::with_items(&engine, saved, &inbox)
         .await.ok().unwrap();
     assert_eq!(listed(&shown), ["my own message"]);
     assert!(shown["items"][0]["actions"]["running"]["go"].is_object());
@@ -1101,7 +1100,7 @@ async fn a_held_queue_lists_the_wake_up_that_waits_in_it() {
     engine.queues.put(SESSION, |queue| queue.held_by = Some(super::HeldBy::Unknown)).await.unwrap();
     engine.agents_wake_engine().unwrap().deliver_routine(SESSION, "background-command:done", "The build ended", None).await.unwrap();
     let letter = super::Prompt { id: "msg_letter".into(), text: "Go on".into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata: None };
-    assert!(engine.queues.keep_for_turn(SESSION, &letter, None, Some("Foreman".into()), None, true).await.unwrap());
+    assert!(engine.queues.keep(SESSION, &letter, None, Some("Foreman".into()), None, true).await.unwrap());
 
     let shown = super::snapshot(&engine, SESSION, true).await.ok().unwrap();
     assert_eq!(shown["held"], json!([]));
@@ -1114,13 +1113,12 @@ async fn a_held_queue_lists_the_wake_up_that_waits_in_it() {
 async fn preparing_a_queued_start_keeps_it_in_the_queue_until_confirmed() {
     let home = tempfile::tempdir().unwrap();
     let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
-    let agents = Accepts::default();
     for (delivery, preparing, unconfirmed) in [("queue", false, false), ("steer", true, false), ("steer", false, true)] {
         let inbox = serde_json::from_value(json!({
             "type": "user", "id": "msg_wake", "delivery": delivery,
             "preparing": preparing, "unconfirmed": unconfirmed, "payload": {"text": "Watch the merges"}
         })).unwrap();
-        let queue = super::with_items(&engine, super::Target(&agents), SESSION, super::Queue::default(), &[inbox]).await.ok().expect("queue with items");
+        let queue = super::with_items(&engine, super::Queue::default(), &[inbox]).await.ok().expect("queue with items");
         let item = &queue["items"][0];
         assert_eq!(item["shownIn"], "composer", "{queue}");
         assert_eq!(item["actions"]["running"]["go"]["id"], if delivery == "queue" { "steer" } else { "now" });
@@ -1212,7 +1210,7 @@ async fn as_read(dispatcher: &Dispatcher) -> Value {
 /// A message kept in the queue of `session`.
 async fn keep(engine: &Engine, session: &str, id: &str) {
     let prompt = super::Prompt { id: id.into(), text: "One more thing".into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata: None };
-    assert!(engine.queues.keep_for_turn(session, &prompt, None, None, None, true).await.unwrap());
+    assert!(engine.queues.keep(session, &prompt, None, None, None, true).await.unwrap());
 }
 
 /// A place in the queue of `session` for a message on its way, as Stop keeps one: without the
@@ -1238,7 +1236,7 @@ async fn what_reaches_the_queue_while_a_delete_is_decided_is_kept_or_refused_nev
         let was = as_read(&dispatcher).await;
         let meanwhile = async {
             tokio::time::timeout(Duration::from_secs(30), agents.reached.notified()).await.expect("the delete never reached the agents");
-            assert_eq!(engine.queues.edits.available_permits(), 0, "the queue could be written before it was decided");
+            assert!(engine.queues.shut(), "the queue could be written before it was decided");
             // (The side chat's and the conversation's own alike.)
             let late = [SIDE, SESSION].map(|session| reserves(&engine, session));
             for _ in 0..10 {
@@ -1257,9 +1255,9 @@ async fn what_reaches_the_queue_while_a_delete_is_decided_is_kept_or_refused_nev
             // (Out of the way of the next delete.)
             engine.queues.discard(session).await.unwrap();
         }
-        assert_eq!(engine.queues.edits.available_permits(), 1);
+        assert!(!engine.queues.shut());
     }
-    assert!(super::locked(&engine.queues.leaving).is_empty());
+    assert!(engine.queues.none_leave());
 }
 
 /// A caller that leaves once a delete is being decided doesn't cut it short: the conversation and
@@ -1335,7 +1333,7 @@ async fn automatic_resume_waits_for_a_limit_stop_queued_after_five_seconds() {
     let writer = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(6)).await;
         queues
-            .put(SESSION, |state| {
+            .put(SESSION, move |state| {
                 state.held_by = Some(super::HeldBy::Limit);
                 state.limit_stop = Some(super::LimitStop {
                     message: "Usage limit reached.".into(),
@@ -1603,8 +1601,8 @@ async fn a_message_is_marked_the_persons_only_by_their_own_apps() {
             assert!(agents.0.lock().unwrap().is_empty());
             let saved = engine.queues.get(SESSION).await.unwrap();
             for row in &saved.waiting {
-                let prompt = engine.queues.waiting_prompt(row).await.unwrap().unwrap();
-                agents.0.lock().unwrap().insert(row.id.clone(), prompt.metadata.unwrap());
+                let prompt = &row.prompt;
+                agents.0.lock().unwrap().insert(row.id.clone(), prompt.metadata.clone().unwrap());
                 assert_eq!(row.from.is_none(), wanted[&row.id], "{}: who it's from", row.id);
             }
         }
@@ -1613,31 +1611,6 @@ async fn a_message_is_marked_the_persons_only_by_their_own_apps() {
             .map(|(id, metadata)| (id.clone(), metadata["kuvo"]["person"] == true)).collect();
         // (Before the queue's own stop, one sent to wait goes on to the agent's line.)
         assert_eq!(marks, wanted, "paused: {paused}");
-    }
-}
-
-// One that waited here since before messages were marked is still the person's once it goes, and a
-// wake-up that did isn't.
-#[tokio::test]
-async fn a_message_that_waited_since_before_the_mark_keeps_whose_it_is() {
-    let home = tempfile::tempdir().unwrap();
-    let store = super::QueueStore::open(home.path());
-    for (id, from, text) in [("msg_yours", None, "Hello"), ("msg_wake", Some("Wake-up"), "Look at the build"), ("msg_reset", None, "[Limit reset] Go on.")] {
-        store.put(SESSION, |queue| queue.held_by = Some(super::HeldBy::Person)).await.unwrap();
-        let prompt = super::Prompt { id: id.into(), text: text.into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata: None };
-        assert!(store.keep(SESSION, &prompt, None, from.map(str::to_owned), None).await.unwrap());
-        // As the version before left it.
-        let file = store.payload_file(id, None).unwrap();
-        let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-        assert_eq!(saved["metadata"]["kuvo"]["person"], false);
-        saved.as_object_mut().unwrap().remove("metadata");
-        std::fs::write(&file, saved.to_string()).unwrap();
-    }
-    store.put(SESSION, |queue| queue.waiting.iter_mut().filter(|row| row.id != "msg_wake").for_each(|row| row.from = None)).await.unwrap();
-    let queue = store.get(SESSION).await.unwrap();
-    for row in &queue.waiting {
-        let prompt = store.waiting_prompt(row).await.unwrap().unwrap();
-        assert_eq!(prompt.metadata.unwrap()["kuvo"]["person"], row.id == "msg_yours", "{}", row.id);
     }
 }
 
@@ -1682,32 +1655,33 @@ async fn a_turns_end_has_open_queues_read_again() {
 }
 
 // The agent that started a session stops it with nothing waiting there, writes to it and resumes
-// it, and only then is the stopped turn's end heard: that end is the stop's, which is over. The
-// message goes, and nobody holds the queue. One heard more than a minute after the stop holds it as
-// nobody's, and its lead lifts that.
+// it, and only then, however much later, is the stopped turn's end heard: that end is the stop's,
+// which is over. The message goes, and nobody holds the queue. The end of another turn, cut short
+// just after, isn't the stop's: it holds what waits as nobody's, for the person to let go.
 #[tokio::test]
 async fn a_stop_heard_of_late_holds_nothing_sent_since() {
     use super::{QueueEvent, react};
-    for (name, late) in [("stopped", true), ("interrupted", true), ("after more than a minute", false)] {
-        let home = tempfile::tempdir().unwrap();
-        let agents = Arc::new(Ran { busy: true, ..Default::default() });
-        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
-        assert!(engine.stop_work(SESSION, crate::StoppedBy::Lead, Vec::new(), None).await.is_ok());
-        agents.waiting.lock().unwrap().push(json!({ "id": "msg_next", "delivery": "steer" }));
-        assert_eq!(super::led_queue(&engine, SESSION, true).await.unwrap_or_else(|_| panic!("{name}")), crate::LedQueue::Open);
+    for (name, turn, stopped) in [("stopped", "msg_work", true), ("interrupted", "msg_work", false), ("another turn", "msg_other", false)] {
+        for later in [0, 5 * 60_000] {
+            let its = turn == "msg_work";
+            let home = tempfile::tempdir().unwrap();
+            let agents = Arc::new(Ran { busy: true, ..Default::default() });
+            let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+            assert!(engine.stop_work(SESSION, crate::StoppedBy::Lead, Vec::new(), None).await.is_ok());
+            agents.waiting.lock().unwrap().push(json!({ "id": "msg_next", "delivery": "steer" }));
+            assert_eq!(super::led_queue(&engine, SESSION, true).await.unwrap_or_else(|_| panic!("{name}")), crate::LedQueue::Open);
 
-        agents.ended.store(true, std::sync::atomic::Ordering::SeqCst);
-        let at = crate::disk::now() + if late { 0 } else { 5 * 60_000 };
-        let event = if name == "stopped" { QueueEvent::Stopped } else { QueueEvent::Hold(None) };
-        react(&engine, SESSION, event, at).await.unwrap();
-        let queue = engine.queues.get(SESSION).await.unwrap();
-        assert_eq!(queue.is_paused(), !late, "{name}");
-        assert_eq!(agents.waiting.lock().unwrap()[0]["delivery"], if late { "steer" } else { "queue" }, "{name}");
-        if !late {
-            let was = super::led_queue(&engine, SESSION, true).await.unwrap_or_else(|_| panic!("{name}"));
-            assert_eq!(was, crate::LedQueue::Paused(1), "its lead can't lift it");
-            assert_eq!(agents.waiting.lock().unwrap()[0]["delivery"], "steer", "{name}");
-            assert!(!engine.queues.get(SESSION).await.unwrap().is_paused(), "{name}");
+            agents.ended.store(true, std::sync::atomic::Ordering::SeqCst);
+            // (Resumed before the end came, or it would be the resume's to say.)
+            engine.queues.put(SESSION, |queue| queue.resumed = None).await.unwrap();
+            react(&engine, SESSION, QueueEvent::Interrupted { turn: Some(turn.into()), stopped }, crate::disk::now() + later).await.unwrap();
+            let queue = engine.queues.get(SESSION).await.unwrap();
+            assert_eq!(queue.is_paused(), !its, "{name}, {later}");
+            assert_eq!(agents.waiting.lock().unwrap()[0]["delivery"], if its { "steer" } else { "queue" }, "{name}, {later}");
+            if !its {
+                let was = super::led_queue(&engine, SESSION, true).await.unwrap_or_else(|_| panic!("{name}"));
+                assert_eq!(was, crate::LedQueue::UsersPause, "{later}");
+            }
         }
     }
 }

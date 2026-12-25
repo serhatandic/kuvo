@@ -159,7 +159,7 @@ impl Facts<'_> {
         }
         if end["outcome"] == "interrupted" {
             let at = made(end).unwrap_or_default();
-            let by = self.stopped.filter(|stop| stop.at.abs_diff(at) <= NEAR).map(|stop| stop.by);
+            let by = self.stopped.as_ref().filter(|stop| stop.at.abs_diff(at) <= NEAR).map(|stop| stop.by);
             return match end["reason"].as_str() {
                 Some("restart") => ("Kuvo or this computer restarted while it ran. It didn't fail by itself.".into(), Some(AGAIN.into())),
                 Some("agent-exit") => ("its agent's program quit while it ran. Why isn't recorded.".into(), Some(format!("{AGAIN} If it quits again, look for an update of the agent in Settings › Updates."))),
@@ -298,10 +298,10 @@ mod tests {
         restart.rows = turn(interrupted(json!({})), AT - MINUTE);
         assert!(told(&restart).contains("Who stopped it isn't recorded"));
         for (by, words) in [(HeldBy::Person, "the user stopped it"), (HeldBy::Lead, "the agent that started this session stopped it"), (HeldBy::Unknown, "by the user or by the agent that started it")] {
-            restart.stopped = Some(LastStop { at: AT - 100, by });
+            restart.stopped = Some(LastStop { at: AT - 100, by, turns: Vec::new() });
             assert!(told(&restart).contains(words), "{}", told(&restart));
         }
-        restart.stopped = Some(LastStop { at: AT + 10 * MINUTE, by: HeldBy::Person });
+        restart.stopped = Some(LastStop { at: AT + 10 * MINUTE, by: HeldBy::Person, turns: Vec::new() });
         assert!(told(&restart).contains("Who stopped it isn't recorded"), "That was another stop.");
         // An error in the app's words, with what it was and what helps.
         let signed_out = told(&facts(turn(json!({ "outcome": "failed", "error": { "type": "signin", "message": "Codex isn’t signed in on Studio." } }), AT - MINUTE)));

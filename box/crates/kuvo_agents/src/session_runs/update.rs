@@ -695,8 +695,8 @@ impl Service {
     async fn keep_line(&self, session: &str, handing: BTreeSet<String>) {
         let kept = self
             .store
-            .edit_admitted_line(session, move |line, _, in_turn, _| {
-                let mut kept = false;
+            .edit_line(session, move |line| {
+                let (mut kept, in_turn) = (false, line.in_turn());
                 for input in &mut line.inputs {
                     if in_turn && input.delivery == crate::inbox::Delivery::Queue
                         || input.steer_receipt.is_some()

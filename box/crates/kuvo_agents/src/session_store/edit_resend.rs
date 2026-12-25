@@ -347,8 +347,6 @@ impl SessionStore {
                         waiting
                     });
                 line.inputs = std::iter::once(input).chain(others).collect();
-                line.held.clear();
-                line.in_turn = false;
                 for key in [LEFT].into_iter().chain(REVERT) { agent.remove(key); }
                 agent.insert("editResendReceipt".into(), receipt);
                 if !left.is_null() { agent.insert(LEFT.into(), left); }

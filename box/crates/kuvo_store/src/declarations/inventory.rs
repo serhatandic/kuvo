@@ -334,6 +334,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         owner: Authority::Fixed(Owner::SessionComputer),
         conflict: Conflict::OwnerOrder,
         backup: Backup::Storage(&[
+            // (BETA ONLY, the first two: `messages::beta_queue`.)
             Location::bytes("home/run/queues.json"),
             Location::bytes("home/run/waiting/"),
             Location {

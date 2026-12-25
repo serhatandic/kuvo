@@ -175,7 +175,6 @@ impl WakeEngine {
         let id = occurrence_id(session, occurrence);
         let queues = &self.engine.queues;
         if queues.get(session).await.map_err(|error| Unreachable(error.to_string()))?.contains(&id) {
-            queues.seal_waiting(session, &id).await.map_err(|error| Unreachable(error.to_string()))?;
             return Ok(true);
         }
         let Some(source) = self.theirs(session).await? else {
@@ -248,7 +247,7 @@ impl WakeEngine {
         }
         self.engine
             .queues
-            .clear(session, id)
+            .clear(session, id, false)
             .await
             .map_err(|error| Unreachable(error.to_string()))?;
         Ok(!self.waits(session, id).await)
@@ -421,7 +420,6 @@ impl WakeEngine {
         };
         let queues = &self.engine.queues;
         if queues.get(session).await.map_err(|error| Unreachable(error.to_string()))?.contains(&prompt.id) {
-            queues.seal_waiting(session, &prompt.id).await.map_err(|error| Unreachable(error.to_string()))?;
             return Ok(Delivered::Held);
         }
         let theirs = self.theirs(session).await?.ok_or_else(|| Unreachable("That conversation isn't here.".into()))?;
@@ -431,7 +429,7 @@ impl WakeEngine {
         }
         let force = queue::limit::admit(&self.engine, target, session, prompt.delivery).await.map_err(|error| Unreachable(error.to_string()))?;
         let held = queues
-            .keep_for_turn(
+            .keep(
                 session,
                 &prompt,
                 Some(words),
