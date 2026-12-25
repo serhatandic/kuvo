@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- **Remove Kuvo from this Mac** stands at the foot of each computer’s page in Settings, also on your only computer, and searching Settings for “uninstall” finds it. You choose to keep your sessions and bots or to delete everything; nothing of Kuvo runs or starts by itself after, and on a Mac the app goes to the Trash as the last step.
+- Move the Kuvo app to the Trash and Kuvo stops on that Mac too, and no longer starts at login. Your sessions and bots stay: install Kuvo again, open it, and they’re back.
 - When a bot changes its job, its chat says in one line what changed. Press it to read the whole job beside the chat with the changes marked, and **Undo** there or on the line puts it back. Bots now change just the words that need it and leave the rest of the job as you wrote it.
 - Kuvo no longer keeps a processor core busy on a computer with many old worktrees.
 - In Marketplace, turn a connected service off and on for one computer from its **⋯** menu. It stays signed in, and the list says it’s off and where. An agent asked to turn one off keeps it signed in too.

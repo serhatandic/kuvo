@@ -253,6 +253,7 @@ queue.stop.arriving
 queue.stop.turn
 queue.waits
 remove-kuvo
+remove-kuvo.page
 rental.export
 rental.export.file
 rental.guest

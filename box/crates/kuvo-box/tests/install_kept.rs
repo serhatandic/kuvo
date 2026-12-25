@@ -1,6 +1,6 @@
 //! Installing again after Remove Kuvo, Keep Data goes on with what was kept, and a Kuvo that stopped is
 //! started again: in a scratch account, where nothing starts by itself. (A Mac's own is Kuvo Helper's to
-//! start: what's here of it is that a start that fails changes nothing.)
+//! start: what's here of it is that it's asked to, and that a start that fails changes nothing.)
 
 mod support;
 
@@ -191,6 +191,45 @@ fn a_kuvo_that_cant_write_its_files_says_so_instead_of_starting() {
 }
 
 /// Everything in `folder`, by its path.
+/// A Mac's own Kuvo in `home`, with an app to open it from.
+#[cfg(unix)]
+fn a_macs_own(user: &Path, home: &Home) {
+    fs::create_dir_all(home.root().join("box")).unwrap();
+    fs::write(home.root().join("box/kind"), "mac\n").unwrap();
+    let program = home.bin().join("Kuvo Helper.app/Contents/MacOS/Kuvo Helper");
+    fs::create_dir_all(program.parent().unwrap()).unwrap();
+    fs::write(&program, "").unwrap();
+    fs::create_dir_all(user.join("Fixture.app/Contents")).unwrap();
+    fs::write(user.join("Fixture.app/Contents/Info.plist"), "<plist><dict><key>CFBundleIdentifier</key><string>run.kuvo.code.fixture</string></dict></plist>").unwrap();
+}
+
+/// Kept as Remove Kuvo keeps it, and as it's left where the app was deleted: a Mac's app, installed and
+/// opened again, has Kuvo Helper start at login once more and starts Kuvo with all it had.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_s_app_opened_again_starts_the_kuvo_that_was_kept() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for left in [&["run/off", "run/removed.json"][..], &["run/paused"]] {
+        let (_scratch, user, home) = set_up();
+        a_macs_own(&user, &home);
+        let tools = user.join("tools");
+        fs::create_dir_all(&tools).unwrap();
+        fs::create_dir_all(user.join("Library/LaunchAgents")).unwrap();
+        // (Nothing of Kuvo's is known to launchd, until it's told of it.)
+        fs::write(tools.join("launchctl"), format!("#!/bin/sh\necho \"$1\" >> '{0}/asked'\n[ \"$1\" = print ] && exit 1\n[ \"$1\" = bootstrap ] && [ -e '{1}/off' ] && exit 5\nexit 0\n", user.display(), home.run().display())).unwrap();
+        fs::set_permissions(tools.join("launchctl"), fs::Permissions::from_mode(0o700)).unwrap();
+        for mark in left {
+            fs::write(home.root().join(mark), if mark.ends_with("json") { r#"{"choice":"keep","removed":[],"signedOut":[],"kept":[],"problems":[]}"# } else { "" }).unwrap();
+        }
+        let answer = installed_with(&user, &[("KUVO_TEST_UNINSTALL_TOOLS", tools.as_os_str())]);
+        assert_eq!((&answer["verdict"], &answer["started"]), (&Value::from("ours"), &Value::from(true)), "{answer}");
+        assert!(fs::read_to_string(user.join("asked")).unwrap().contains("bootstrap"));
+        assert_eq!(fs::read_dir(user.join("Library/LaunchAgents")).unwrap().count(), 1, "it starts at login again");
+        assert!(!home.run().join("off").exists() && !home.root().join("run/removed.json").exists());
+        assert!(home.root().join("agents/sessions/ses_kept/session.json").exists());
+    }
+}
+
 fn files_in(folder: &Path, found: &mut BTreeMap<PathBuf, Vec<u8>>) {
     for entry in fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();
@@ -224,13 +263,7 @@ fn a_start_that_fails_leaves_the_kuvo_that_is_set_up_as_it_is() {
             fs::set_permissions(tools.join(name), fs::Permissions::from_mode(0o700)).unwrap();
         };
         if cfg!(target_os = "macos") {
-            fs::create_dir_all(home.root().join("box")).unwrap();
-            fs::write(home.root().join("box/kind"), "mac\n").unwrap();
-            let program = home.bin().join("Kuvo Helper.app/Contents/MacOS/Kuvo Helper");
-            fs::create_dir_all(program.parent().unwrap()).unwrap();
-            fs::write(&program, "").unwrap();
-            fs::create_dir_all(user.join("Fixture.app/Contents")).unwrap();
-            fs::write(user.join("Fixture.app/Contents/Info.plist"), "<plist><dict><key>CFBundleIdentifier</key><string>run.kuvo.code.fixture</string></dict></plist>").unwrap();
+            a_macs_own(&user, &home);
             tool("launchctl", "echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5");
             tool("open", "exit 1");
         } else {

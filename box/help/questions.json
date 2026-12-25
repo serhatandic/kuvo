@@ -818,7 +818,8 @@
       "Sidebar",
       "Settings",
       "{computer}",
-      "Remove…"
+      "Overview",
+      "Remove Kuvo"
     ],
     "platforms": [
       "mac",
@@ -830,13 +831,13 @@
     ]
   },
   {
-    "question": "Where is Wipe This Computer after selecting my last computer?",
+    "question": "How do I uninstall Kuvo from my only computer?",
     "path": [
       "Sidebar",
       "Settings",
       "{computer}",
-      "Remove…",
-      "Wipe This Computer"
+      "Overview",
+      "Remove Kuvo"
     ],
     "platforms": [
       "mac",

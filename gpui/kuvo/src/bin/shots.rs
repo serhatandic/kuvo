@@ -1637,7 +1637,13 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "computer-rename", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_rename) },
     Screen { slug: "computer-remove", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_remove) },
     Screen { slug: "computer-remove-away", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_remove_away) },
-    Screen { slug: "computer-remove-last", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_remove_last) },
+    Screen { slug: "remove-kuvo-page", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_page) },
+    Screen { slug: "remove-kuvo-search", width: 1280., height: 620., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_search) },
+    Screen { slug: "remove-kuvo-only-keep", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_only) },
+    Screen { slug: "remove-kuvo-only-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_only_all) },
+    Screen { slug: "remove-kuvo-stopped", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_only) },
+    Screen { slug: "remove-kuvo-app-stays", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_app_stays) },
+    Screen { slug: "remove-kuvo-done-keep", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_done_keep) },
     Screen { slug: "remove-kuvo-choose", width: 1280., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_choose) },
     Screen { slug: "remove-kuvo-keep", width: 1280., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_keep) },
     Screen { slug: "remove-kuvo-all", width: 1280., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_all) },
@@ -4027,13 +4033,7 @@ fn computer_remove_away(workspace: &mut Workspace, window: &mut Window, cx: &mut
         page.update(cx, |page, cx| page.show_removal("key_more_2", true, cx));
     }
 }
-fn computer_remove_last(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    computer_this(workspace, window, cx);
-    if let Some(page) = computers_page(workspace, cx) {
-        page.update(cx, |page, cx| page.show_removal("key_stand_in", true, cx));
-    }
-}
-/// Remove Kuvo (#5111) from devbox, its sheet as devbox's box describes it: neither choice picked.
+/// Remove Kuvo (#5111) from devbox, its sheet as devbox's box describes it: keeping picked first.
 fn remove_kuvo_choose(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     computers(workspace, window, cx);
     if let Some(page) = computers_page(workspace, cx) {
@@ -4053,7 +4053,7 @@ fn remove_kuvo_all(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
     remove_kuvo_choose(workspace, window, cx);
     remove_kuvo_pick(workspace, "all", false, cx);
 }
-/// devbox with uncommitted work in two worktrees: All Data picked, its box not ticked yet.
+/// devbox with uncommitted work in two worktrees: Delete everything picked, its box not ticked yet.
 fn remove_kuvo_dirty(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     remove_kuvo_all(workspace, window, cx);
 }
@@ -4078,21 +4078,46 @@ fn remove_kuvo_removing(workspace: &mut Workspace, window: &mut Window, cx: &mut
         page.update(cx, |page, cx| page.press_sheet(cx));
     }
 }
-/// This Mac done: Kuvo Code.app still to drag to the Trash.
+/// The only computer: its page, with Remove Kuvo at its foot, and what it asks.
+fn remove_kuvo_page(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    computer_this(workspace, window, cx);
+}
+fn remove_kuvo_only(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    remove_kuvo_main(workspace, window, cx);
+}
+fn remove_kuvo_only_all(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    remove_kuvo_only(workspace, window, cx);
+    remove_kuvo_pick(workspace, "all", false, cx);
+}
+fn remove_kuvo_done_keep(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    remove_kuvo_only(workspace, window, cx);
+    if let Some(page) = computers_page(workspace, cx) {
+        page.update(cx, |page, cx| page.removal_finished(kuvo::remove_kuvo::Ended::Whole, cx));
+    }
+}
+/// All done but the app, which couldn't be moved to the Trash.
+fn remove_kuvo_app_stays(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    remove_kuvo_only(workspace, window, cx);
+    if let Some(page) = computers_page(workspace, cx) {
+        let line = "Your sessions and bots stay in ~/.kuvo-code. The app couldn’t be moved to the Trash: drag it there from Applications to finish.";
+        page.update(cx, |page, cx| page.removal_finished(kuvo::remove_kuvo::Ended::Left(line.into()), cx));
+    }
+}
+/// This Mac done, with everything deleted.
 fn remove_kuvo_done(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     remove_kuvo_main(workspace, window, cx);
     remove_kuvo_pick(workspace, "all", false, cx);
     if let Some(page) = computers_page(workspace, cx) {
         page.update(cx, |page, cx| {
             page.press_sheet(cx);
-            page.removal_finished(cx);
+            page.removal_finished(kuvo::remove_kuvo::Ended::Whole, cx);
         });
     }
 }
 fn remove_kuvo_done_devbox(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     remove_kuvo_removing(workspace, window, cx);
     if let Some(page) = computers_page(workspace, cx) {
-        page.update(cx, |page, cx| page.removal_finished(cx));
+        page.update(cx, |page, cx| page.removal_finished(kuvo::remove_kuvo::Ended::Whole, cx));
     }
 }
 /// devbox removed and wiped: what the box said, over all your computers.
@@ -4200,6 +4225,7 @@ settings_shot!(settings1129_devbox_overview, "box/key_devbox/overview", "");
 settings_shot!(stale994_devbox, "box/key_devbox/permissions", "");
 settings_shot!(stale994_never, "box/key_studio/permissions", "");
 settings_shot!(settings1129_search_sleep, "box//overview", "sleep");
+settings_shot!(remove_kuvo_search, "box//overview", "uninstall");
 
 /// The bell over `w`'s box, hearing these rows, newest first, as that box words them.
 fn bell_listing(w: &mut Workspace, cx: &mut Context<Workspace>, rows: Vec<serde_json::Value>) -> gpui::Entity<kuvo::notifications::Notifier> {
@@ -7894,14 +7920,21 @@ fn main() -> anyhow::Result<()> {
             },
             // Computers: only this Mac, and a long list.
             "computers-alone" => stand_in.computers_alone(),
-            "computer-rename" | "computer-remove" | "computer-remove-away" | "computer-remove-last" | "computers-removed" => stand_in.setup_roles(),
-            "computer-remove-last" => stand_in.computers_alone(),
+            "computer-rename" | "computer-remove" | "computer-remove-away" | "computers-removed" => stand_in.setup_roles(),
             // Remove Kuvo (#5111): this Mac, the main computer, and devbox, as each one's box says.
             _ if screen.slug.starts_with("remove-kuvo") => {
                 use kuvo::stand_in::areas::removal_sheet;
                 stand_in.setup_roles();
                 let dirty = screen.slug.starts_with("remove-kuvo-dirty");
-                stand_in.removes_kuvo(removal_sheet("Stand-in Mac", Some("devbox"), false, true), removal_sheet("devbox", None, dirty, false));
+                let only = ["remove-kuvo-page", "remove-kuvo-search", "remove-kuvo-only-keep", "remove-kuvo-only-all", "remove-kuvo-stopped", "remove-kuvo-app-stays", "remove-kuvo-done-keep"].contains(&screen.slug);
+                let mut this = removal_sheet("Stand-in Mac", (!only).then_some("devbox"), false, true);
+                if screen.slug == "remove-kuvo-stopped" {
+                    this["problem"] = serde_json::json!("Removing Kuvo here didn’t finish: Kuvo is still running here (server), so nothing was removed. Choose again to go on with it.");
+                }
+                stand_in.removes_kuvo(this, removal_sheet("devbox", None, dirty, false));
+                if only {
+                    stand_in.computers_alone();
+                }
                 if screen.slug == "remove-kuvo-away" {
                     stand_in.more_computers(3);
                 }

@@ -6,6 +6,7 @@ use std::{
     io::{self, Write},
     path::Path,
     process::ExitCode,
+    time::Duration,
 };
 
 use kuvo_keeper::{
@@ -17,6 +18,9 @@ use kuvo_move::install::{self, Verb, Verdict};
 use kuvo_os::platform::{Account, Platform};
 use kuvo_store::{files, home::Home, locks};
 use serde_json::json;
+
+/// How long what changes Kuvo here has to end before this says it's in the way.
+const CHANGING: Duration = Duration::from_secs(90);
 
 pub fn run(source: &OsStr, root: &OsStr, bundle: &OsStr, restart: bool) -> ExitCode {
     match move_app(
@@ -66,6 +70,16 @@ fn move_app(
     let home = Home::new(target)?;
     if super::refused_install_attempt(&home) {
         return Ok(1);
+    }
+    // (A removal that's under way ends first, and so does Kuvo's stop where its app was deleted.)
+    let changing = kuvo_setup::leaving::changing_on_a_mac(home.root(), CHANGING)?;
+    if changing.is_none() {
+        println!(
+            "{}",
+            json!({"result":"waits", "verdict":"waits",
+            "message":"Kuvo is being installed or removed on this Mac already. Wait until that’s done, then try again."})
+        );
+        return Ok(4);
     }
     let wipe = kuvo_setup::wipe::installer_wipe(home.root(), false)?;
     if wipe.waiting() {
@@ -154,9 +168,18 @@ fn move_app(
             let (signed, envelope) = verified()?;
             staging::select_install(&home, &signed, source, &envelope)?;
         }
+        // (Remove Kuvo turned it off here and kept its data: it's on again.)
+        let off = home.run().join("off");
+        let was_off = off.exists();
+        files::remove_file_synced(&off)?;
         let launched = LaunchAgent::for_account(&profile, real)
             .map(|agent| agent.start(&home, &app_id))
-            .transpose()?;
+            .transpose();
+        if launched.is_err() && was_off {
+            files::write_secret(&off, b"")?;
+        }
+        let launched = launched?;
+        kuvo_setup::leaving::taken_up(home.root())?;
         if launched.is_some()
             && let Some(receipt) = wipe.receipt()
         {
