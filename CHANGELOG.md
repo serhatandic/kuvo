@@ -131,6 +131,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A group chat hears how work went that stopped at a usage limit, once Kuvo has gone on with it. It used to call it failed right away and drop the work after it.
 - Work you hand out in a group chat waits for a computer that’s away and starts once it’s back. It could be called off after 15 seconds, or be shown as declined and still get done.
 - Work a group chat’s leader may start itself now also starts when it waited hours for something else. It could be declined with “This assignment needs your go-ahead.”
+- In a group chat, bots and sessions can start sessions and write to each other as in any other chat, and hand on work from what you asked for, from their own job or from an open Work Queue item without asking you again. It used to be stopped with “Use the exact task from the user, your job or an assigned Work Queue item”.
 - After you stop a group chat, a message you sent before that and that was still on its way no longer starts it again. You’re told it wasn’t sent.
 - A group chat where nobody answers no longer goes on by itself: after five tries in a row it waits for you.
 - If a group chat’s leader writes the result while someone it asked is still joining, the chat says it went on without them.

@@ -105,12 +105,18 @@ pub struct GroupChatAssignment {
     pub asked: Vec<AskedFor>,
 }
 
-/// The person's own words, or the job they gave the leader (`job`).
+/// The person's own words, or the job they gave the leader (`job`), or where the leader said so and
+/// only to a computer with `FROM_FEATURE`: the job of whoever does the part (`own` too), or the
+/// Work Queue item it comes from (`item`), whoever wrote that.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskedFor {
     pub words: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub job: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub item: bool,
 }
 
 /// The bot that brings a new session into its group chat, for a computer that isn't its own:

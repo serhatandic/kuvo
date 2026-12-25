@@ -272,8 +272,8 @@ pub struct Recorded {
     pub answers: Vec<Answered>,
     /// The person doesn't want its work handed out now.
     pub aside: bool,
-    /// What gave the go-ahead for each of its assignments when the leader finished with `go`. It
-    /// covers those assignments as the result has them, however long one waits for another.
+    /// What gave the go-ahead for each of its assignments, in a result written before `wishes`
+    /// said it for all of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed: Vec<WorkSource>,
     /// What the person had asked for when this work was handed out. Each part goes with it.
@@ -298,9 +298,17 @@ pub struct Wish {
     /// how they want things, but new work needs something newer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub used: bool,
+    /// They said no to work for it, and asked for it no more since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refused: bool,
 }
 
 impl Wish {
+    /// The item the leader said a part comes from, whoever wrote it.
+    pub fn named_item(&self) -> bool {
+        matches!(self.from, WishFrom::Item(_)) && self.bot.is_none()
+    }
+
     pub fn same(&self, other: &Self) -> bool {
         (&self.from, &self.words, &self.bot) == (&other.from, &other.words, &other.bot)
     }

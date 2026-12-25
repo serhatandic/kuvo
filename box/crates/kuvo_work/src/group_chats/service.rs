@@ -267,6 +267,12 @@ impl GroupChats {
             return self.hosted_tool(&here, call).await;
         }
         self.require_owner(&call.member, &here)?;
+        let mut call = call;
+        if let GroupChatTool::GroupChatFinish(finish) = &mut call.tool
+            && !self.reads_from(&group_chat.host)
+        {
+            finish.assignments.iter_mut().for_each(|part| part.from = None);
+        }
         let reads = matches!(call.tool, GroupChatTool::GroupChatRead(_));
         let id = digest(&("action", &call.conversation, &call.operation))?;
         self.enqueue(group_chat.host.clone(), id.clone(), MailKind::Action { call })?;

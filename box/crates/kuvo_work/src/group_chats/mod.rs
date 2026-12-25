@@ -188,3 +188,4 @@ pub mod resident;
 pub mod routes;
 pub mod service;
 mod view;
+pub(crate) use view::bot_elsewhere;

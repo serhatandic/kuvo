@@ -67,6 +67,19 @@ pub fn owner(reader: &Reader, member: &MemberId) -> Reply<String> {
     }
 }
 
+/// The bot as the computer it's on tells of it. None: it's on this one.
+pub fn bot_elsewhere(reader: &Reader, bot: &str) -> Reply<Option<kuvo_peers::directory::AnnouncedAgent>> {
+    let there = owner(reader, &MemberId::Bot(bot.to_owned()))?;
+    let v = reader.view();
+    if there == v.roster.local().id {
+        return Ok(None);
+    }
+    let key = v.roster.members.iter().map(|m| m.key).find(|key| encode(key) == there);
+    let found = v.group_chat_candidates(key.as_ref()).into_iter()
+        .find(|a| a.kind == AgentKind::Bot && a.id.as_deref() == Some(bot));
+    found.map(Some).ok_or_else(|| GroupChatError::Unavailable("Checking where this conversation is…".into()))
+}
+
 pub fn computers(reader: &Reader) -> Vec<Computer> {
     let v = reader.view();
     let here = v.roster.local();
