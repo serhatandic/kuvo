@@ -90,6 +90,28 @@ impl Settings {
         }
     }
 
+    /// OpenCode is signed in to exactly these of its providers: each its id, its name, how ("key",
+    /// "oauth", or "ended" for one whose subscription ended) and the name of each key or sign-in.
+    pub fn providers_are(&mut self, providers: &[(&str, &str, &str, &[&str])]) {
+        self.engine.retain(|account| !providers.iter().any(|(id, ..)| account["id"] == *id));
+        for account in &mut self.engine {
+            account["connections"] = json!([]);
+        }
+        for (id, name, how, labels) in providers {
+            let ended = *how == "ended";
+            let method = if *how == "key" { "key" } else { "oauth" };
+            let connections: Vec<Value> = labels.iter().enumerate().map(|(at, label)| {
+                let mut connection = json!({ "type": "credential", "id": format!("cred_{id}_{at}"), "method": method, "label": label });
+                if ended {
+                    connection["status"] = json!({ "status": "needs_auth" });
+                }
+                connection
+            }).collect();
+            self.engine.push(json!({ "id": id, "name": name, "methods": [], "connections": connections, "metadata": { "subscriptionEnded": ended } }));
+            self.ways.entry((*id).to_owned()).or_insert_with(|| json!({ "methods": [{ "type": method, "id": "browser", "label": "Sign in" }], "environment": [], "hint": "Sign in" }));
+        }
+    }
+
     /// One of OpenCode's providers is signed in to with a key by this name.
     pub fn provider_key(&mut self, provider: &str, name: &str) {
         self.connect(false, provider, "key", name);
