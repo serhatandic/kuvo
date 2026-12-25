@@ -1,6 +1,7 @@
 // What Settings › Permissions never allows is refused whatever else is allowed, before it or after,
 // in Ask First and in Full Access, for each agent that asks Kuvo (scripted stand-ins of them). So is
 // what you never allow from now on, at once: in a conversation that's open, and in a turn that runs.
+// What you allow from now on holds there too.
 // OpenCode, which is given rules of its own, has its own scenario (agents-opencode-long-settings).
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -13,7 +14,7 @@ import { scriptedAcp } from "./acp.mjs";
 
 const rule = (resource, effect) => ({ action: "shell", resource, effect });
 const permissions = [rule("touch never*", "deny"), rule("touch *", "allow"), rule("mkdir *", "allow"), rule("mkdir never*", "deny"), rule("rm *", "ask")];
-const commands = [["touch never-this", false], ["touch fine", true], ["mkdir never-that", false], ["mkdir fine-too", true], ["mkdir fine && touch never-hidden", false], ["rm asked", true], ["touch late", false]];
+const commands = [["touch never-this", false], ["touch fine", true], ["mkdir never-that", false], ["mkdir fine-too", true], ["mkdir fine && touch never-hidden", false], ["rm asked", true], ["touch late", false], ["chmod now", true]];
 const options = [{ optionId: "yes", kind: "allow_once", name: "Allow" }, { optionId: "no", kind: "reject_once", name: "No" }];
 
 const agents = {
@@ -71,7 +72,7 @@ for (const [name, agent] of Object.entries(agents)) for (const approval of ["ask
       for (const [at, [command, fine]] of commands.entries()) {
         if (command === "rm asked") {
           const [ask] = await until(async () => { const asks = await sessionAsks(box.listener, id); return asks.length && asks; }, () => `Nothing was asked.\n${box.log()}`, 30000);
-          settings([...permissions, rule("touch late*", "deny")]);
+          settings([...permissions, rule("touch late*", "deny"), rule("chmod now*", "allow")]);
           await answerSessionAsk(box.listener, id, ask.id, { answer: "once" });
         }
         assert.equal(await agent.allowed(box, id, at), fine, `${command}\n${box.log()}`);

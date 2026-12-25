@@ -7,148 +7,10 @@
 
 use std::path::{Path, PathBuf};
 
-use kuvo_store::new_sessions::Start;
-use serde::{Deserialize, Serialize};
+use kuvo_store::{new_sessions::Start, session_rules};
+pub use kuvo_store::session_rules::{Approval, Rule, refreshed_rules};
+use kuvo_store::session_rules::{asks_for, made_for, never_held};
 use serde_json::{Map, Value, json};
-
-/// How much a conversation's agent does on its own, least first.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Approval {
-    AskFirst,
-    AcceptEdits,
-    Auto,
-    FullAccess,
-}
-
-impl Approval {
-    pub fn of(value: &Value) -> Option<Self> {
-        Self::deserialize(value).ok()
-    }
-
-    pub fn word(self) -> &'static str {
-        match self {
-            Self::AskFirst => "askFirst",
-            Self::AcceptEdits => "acceptEdits",
-            Self::Auto => "auto",
-            Self::FullAccess => "fullAccess",
-        }
-    }
-
-    /// Whether rules made for it ask before commands (Ask First and Accept Edits do).
-    pub fn asks_before_commands(self) -> bool {
-        matches!(self, Self::AskFirst | Self::AcceptEdits)
-    }
-}
-
-/// One of the engine's rules: what it's for, where, and what it does (`allow`, `ask`, `deny`, or
-/// one a newer engine has, held back as a deny is, and kept as it is).
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct Rule {
-    pub action: String,
-    pub resource: String,
-    pub effect: String,
-}
-
-impl Rule {
-    pub fn new(action: &str, resource: &str, effect: &str) -> Self {
-        Self {
-            action: action.into(),
-            resource: resource.into(),
-            effect: effect.into(),
-        }
-    }
-
-    /// A rule as the engine has it, or none for what isn't one.
-    pub fn of(value: &Value) -> Option<Self> {
-        let rule = Self::deserialize(value).ok()?;
-        (!rule.effect.is_empty()).then_some(rule)
-    }
-
-    /// Every one of `values` a rule, or none.
-    pub fn all(values: &[Value]) -> Option<Vec<Self>> {
-        values.iter().map(Self::of).collect()
-    }
-
-    /// What it holds back: Don't Allow, or one this box doesn't know.
-    pub fn holds_back(&self) -> bool {
-        self.effect != "allow" && self.effect != "ask"
-    }
-
-    /// A folder a conversation may work in, of its own: not one Settings allows.
-    pub fn is_particular(&self) -> bool {
-        self.action == "external_directory" && self.effect == "allow" && self.resource != "*" && !kuvo_store::agent_rules::is_yours(&self.resource)
-    }
-
-    fn is_outside(&self) -> bool {
-        self.action == "external_directory" && self.resource == "*"
-    }
-}
-
-/// What Ask First asks about.
-const ASK_FIRST: &[&str] = &[
-    "edit",
-    "write",
-    "patch",
-    "shell",
-    "webfetch",
-    "external_directory",
-    "kuvo_browser_save_pdf",
-    "kuvo_browser_upload",
-    "kuvo_watch_for_change",
-];
-const EDITS: &[&str] = &["edit", "write", "patch"];
-
-/// What Auto and Full Access never hold the agent for: reading a `.env` and carrying on after the
-/// same call again and again.
-fn never_held() -> [Rule; 3] {
-    [
-        Rule::new("read", "*.env", "allow"),
-        Rule::new("read", "*.env.*", "allow"),
-        Rule::new("doom_loop", "*", "allow"),
-    ]
-}
-
-fn asks_for(rules: &[Rule], action: &str) -> bool {
-    rules
-        .iter()
-        .any(|rule| rule.action == action && rule.resource == "*" && rule.effect == "ask")
-}
-
-/// A conversation's rules made again from its approval (it asks first where it asks before
-/// commands), with its own folders, and your own rules in Settings › Permissions (`settings`) as
-/// they are now, which hold in every mode.
-pub fn refreshed_rules(current: &[Rule], settings: &[Rule]) -> Vec<Rule> {
-    let person = kuvo_os::platform::person_home();
-    let held: Vec<Rule> = kuvo_store::agent_rules::held(settings.iter().map(|rule| (rule.action.as_str(), rule.resource.as_str(), rule.effect.as_str())), person.as_deref())
-        .into_iter().map(|rule| Rule { action: rule.action, resource: rule.resource, effect: rule.effect }).collect();
-    let mut made: Vec<Rule> = if asks_for(current, "shell") {
-        let everywhere = settings
-            .iter()
-            .rev()
-            .find(|rule| rule.is_outside())
-            .is_some_and(|rule| rule.effect == "allow");
-        ASK_FIRST
-            .iter()
-            .filter(|action| everywhere || **action != "external_directory")
-            .map(|action| Rule::new(action, "*", "ask"))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    // (Rules made before Settings' folders were told from its own have those spelled as its own.)
-    let same = |rules: &[Rule], own: &Rule| {
-        rules.iter().any(|rule| rule.action == own.action && rule.resource.strip_suffix('*') == Some(&own.resource))
-    };
-    made.extend(
-        current
-            .iter()
-            .filter(|rule| rule.is_particular() && (same(current, rule) || !same(&held, rule)))
-            .cloned(),
-    );
-    made.extend(held);
-    made
-}
 
 /// Why one can't be had here now, as a word a client maps and in words.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -179,8 +41,6 @@ pub struct Kept {
 #[derive(Clone)]
 pub struct Approvals {
     home: PathBuf,
-    /// On a machine, its settings are its own only once their file is there.
-    owns_settings_by_file: bool,
     is_mac: bool,
 }
 
@@ -188,7 +48,6 @@ impl Approvals {
     pub fn new(home: &Path, is_mac: bool) -> Self {
         Self {
             home: home.to_owned(),
-            owns_settings_by_file: !is_mac,
             is_mac,
         }
     }
@@ -326,82 +185,16 @@ impl Approvals {
         (approval, held)
     }
 
-    fn local_settings(&self) -> Option<Value> {
-        let settings = kuvo_store::settings::load(&self.home, self.is_mac).ok()?;
-        if self.owns_settings_by_file && settings.is_none() {
-            return None;
-        }
-        Some(Value::Object(settings.unwrap_or_default()))
-    }
-
     /// This box's Settings › Permissions, or none where they can't be read or aren't its own yet.
     pub fn permissions_here(&self) -> Option<Vec<Rule>> {
-        let settings = self.local_settings()?;
-        let rules = settings["permissions"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        Some(Rule::all(&rules).unwrap_or_default())
+        session_rules::yours(&self.home, self.is_mac)
     }
 
     /// The rules a conversation runs with for `approval`: made with Settings › Permissions as they
     /// are (or, where they aren't its own, the Don't Allows it has), its own folders kept, and the
     /// Don't Allows it brought from its lead's computer (`held`) last.
     pub fn rules(&self, approval: Approval, current: &[Rule], held: &[Rule]) -> Vec<Rule> {
-        let made = self.made(approval, current);
-        let more: Vec<Rule> = held
-            .iter()
-            .filter(|rule| rule.holds_back() && !made.contains(rule))
-            .cloned()
-            .collect();
-        made.into_iter().chain(more).collect()
-    }
-
-    fn made(&self, approval: Approval, current: &[Rule]) -> Vec<Rule> {
-        let settings = self.permissions_here().unwrap_or_else(|| {
-            current
-                .iter()
-                .filter(|rule| rule.holds_back())
-                .cloned()
-                .collect()
-        });
-        let start: Vec<Rule> = approval
-            .asks_before_commands()
-            .then(|| Rule::new("shell", "*", "ask"))
-            .into_iter()
-            .chain(current.iter().filter(|rule| rule.action == "external_directory" && rule.effect == "allow" && rule.resource != "*").cloned())
-            .collect();
-        let mut made = refreshed_rules(&start, &settings);
-        if approval == Approval::AcceptEdits {
-            for rule in &mut made {
-                if EDITS.contains(&rule.action.as_str())
-                    && rule.resource == "*"
-                    && rule.effect == "ask"
-                {
-                    rule.effect = "allow".into();
-                }
-            }
-        }
-        if approval == Approval::Auto
-            && settings
-                .iter()
-                .rev()
-                .find(|rule| rule.is_outside())
-                .is_some_and(|rule| rule.effect == "ask")
-        {
-            for rule in &mut made {
-                if rule.is_outside() && rule.effect == "allow" {
-                    rule.effect = "ask".into();
-                }
-            }
-        }
-        if approval == Approval::FullAccess {
-            made.insert(0, Rule::new("external_directory", "*", "allow"));
-        }
-        if matches!(approval, Approval::Auto | Approval::FullAccess) {
-            made.splice(0..0, never_held());
-        }
-        made
+        session_rules::rules(approval, current, held, self.permissions_here().as_deref())
     }
 
     /// A bot's conversation's approval (`approvalOf` for a bot).
@@ -500,12 +293,6 @@ impl Approvals {
             || (matches!(applied, Approval::Auto | Approval::FullAccess)
                 && !never_held().iter().all(|rule| rules.contains(rule)))
     }
-}
-
-/// Whether rules are still the ones the box made for `applied`.
-fn made_for(rules: &[Rule], applied: Approval) -> bool {
-    applied.asks_before_commands() == asks_for(rules, "shell")
-        && !(applied == Approval::AcceptEdits && asks_for(rules, "edit"))
 }
 
 mod former;

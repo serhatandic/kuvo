@@ -419,25 +419,6 @@ fn a_skill_denied_for_every_project_and_allowed_in_this_one_is_not_off() {
     assert_eq!(held, [is("notes", Effect::Ask), is("deploy", Effect::Deny), is("review", Effect::Ask), is("draft", Effect::Deny)]);
 }
 
-#[test]
-fn what_you_hold_back_from_now_on_holds_in_a_session_that_is_kept_without_it() {
-    let rule = |line: &str, effect| Rule::new("shell", line, effect);
-    let (all, git, status) = (rule("*", Effect::Ask), rule("git *", Effect::Allow), rule("git status *", Effect::Ask));
-    let (push, own) = (rule("git push *", Effect::Deny), rule("rm *", Effect::Deny));
-    let kept = vec![all.clone(), git.clone(), own.clone()];
-    // (What it's kept with already is as it was.)
-    assert_eq!(turn::holding(kept.clone(), vec![git.clone(), own.clone()]), kept);
-    // What's allowed from now on isn't there, and what was allowed beside is.
-    let now = vec![status.clone(), git.clone(), rule("rm *", Effect::Allow), push.clone()];
-    let mut policy = Policy::new("/work".into(), Some(Vec::new()));
-    policy.session_rules = turn::holding(kept, now);
-    let says = |line: &str| check(&policy, &ask("shell", line), false, |_| false);
-    assert_eq!(says("git push"), Some(Decision::Deny));
-    assert_eq!(says("rm a"), Some(Decision::Deny));
-    assert_eq!(says("git log"), None);
-    assert_eq!(says("touch a"), Some(Decision::Ask));
-}
-
 /// An agent told that it's never allowed would refuse what a later rule allows of it.
 #[test]
 fn what_a_later_block_allows_some_of_is_for_the_box_to_say() {

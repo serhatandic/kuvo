@@ -291,15 +291,15 @@ impl Reader {
     }
 
     /// The conversation's own mode as applied now (`fullAccess`, `askFirst`, `acceptEdits`,
-    /// `auto`) and its rules; none where it can't be read.
-    pub async fn conduct(&self, id: &str) -> Option<(Option<String>, Vec<Value>)> {
+    /// `auto`), and itself with its rules, as it's kept; none where it can't be read.
+    pub async fn conduct(&self, id: &str) -> Option<(Option<String>, Value)> {
         if !session_id(id) {
             return None;
         }
         let targets = self.targets().await;
         let session = self.session(&targets, id).await?;
-        let applied = session.metadata.as_ref().and_then(|notes| notes.kuvo.get("applied")?.as_str().map(str::to_owned));
-        Some((applied, session.permissions.unwrap_or_default()))
+        let kept = serde_json::json!({"permissions": session.permissions, "metadata": {"kuvo": session.metadata.map(|notes| notes.kuvo)}});
+        Some((kept["metadata"]["kuvo"]["applied"].as_str().map(str::to_owned), kept))
     }
 
     pub async fn calling(&self, id: &str, tools: &[&str], args: Option<&Value>) -> Option<String> {

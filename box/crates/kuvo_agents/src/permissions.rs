@@ -247,7 +247,7 @@ pub fn check(
 
 /// Where a command one of Kuvo's own tools runs for a conversation (the vault's `vault_run`)
 /// stands, by the check its agent's own shell commands go through: this computer's Blocks with
-/// the project's, the agent's rules and the conversation's own (`session_rules`, as kept with it).
+/// the project's, the agent's rules and the conversation's own (`session`, as it's kept, with yours as they are now).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Standing {
     /// A Block or rule refuses it, in every mode.
@@ -264,7 +264,7 @@ async fn loaded_policy(
     home: &Path,
     location: ConfigLocation,
     folder: &Path,
-    session_rules: &[serde_json::Value],
+    session: &serde_json::Value,
 ) -> std::io::Result<Policy> {
     let layers = {
         let folder = folder.to_owned();
@@ -272,10 +272,7 @@ async fn loaded_policy(
     };
     let blocks = read_blocks(home, location, layers).await?;
     let mut policy = Policy::new(folder.to_owned(), Some(blocks));
-    policy.session_rules = session_rules
-        .iter()
-        .filter_map(|rule| serde_json::from_value::<Rule>(rule.clone()).ok())
-        .collect();
+    policy.session_rules = settings::rules_now(home, location, session.clone()).await?;
     Ok(policy)
 }
 
@@ -304,13 +301,13 @@ pub async fn folder_standing(
     home: &Path,
     location: ConfigLocation,
     conversation_folder: &Path,
-    session_rules: &[serde_json::Value],
+    session: &serde_json::Value,
     folder: &Path,
 ) -> std::io::Result<Standing> {
     if !folder_outside(conversation_folder, folder) {
         return Ok(Standing::Allowed);
     }
-    let policy = loaded_policy(home, location, conversation_folder, session_rules).await?;
+    let policy = loaded_policy(home, location, conversation_folder, session).await?;
     let pattern = external_directory_pattern(folder);
     let names = [pattern.as_str()];
     let blocks = policy.blocks.as_deref().unwrap_or_default();
@@ -331,10 +328,10 @@ pub async fn command_standing(
     home: &Path,
     location: ConfigLocation,
     folder: &Path,
-    session_rules: &[serde_json::Value],
+    session: &serde_json::Value,
     command: &str,
 ) -> std::io::Result<Standing> {
-    let mut policy = loaded_policy(home, location, folder, session_rules).await?;
+    let mut policy = loaded_policy(home, location, folder, session).await?;
     let ask = PermissionAsk {
         id: String::new(),
         tool_call_id: None,

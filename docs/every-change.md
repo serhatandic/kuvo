@@ -7,7 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
-- What you never allow, or want to be asked about, in Settings › Permissions holds from an agent’s next command in the conversations you have open. A command sent within a few seconds of the change could still run without asking.
+- A rule you add or change in Settings › Permissions holds from an agent’s very next command, in the conversations you have open too. For a few seconds after the change, agents still went by the old rules.
 - OpenCode starts however many permission rules and subagents you have. On Linux, about 1,400 rules, or as much text in subagents, kept every OpenCode conversation there from starting, with “Argument list too long”.
 - What you never allow holds in OpenCode conversations too when another rule allows more. With `git push --force*` never allowed and `git push *` allowed after it, OpenCode ran a forced push without asking.
 - A project's own OpenCode settings can't allow what Kuvo asks you about or what you never allow. Rules a project gave to OpenCode's agent or to a subagent of its own used to let commands and changes through without asking.

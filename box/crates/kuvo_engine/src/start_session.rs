@@ -641,6 +641,12 @@ async fn create_as(
             notes["limits"] = limits.clone();
         }
     }
+    // (What's never allowed where its lead's lead is holds for it too, whenever its rules are made again.)
+    if notes["held"].is_null()
+        && let Some(held) = parent.as_ref().and_then(|parent| parent.notes()?.get("held"))
+    {
+        notes["held"] = held.clone();
+    }
     let mut body = json!({ "location": { "directory": folder }, "metadata": { "kuvo": notes },
         "permissions": permissions(applied, &settings, parent.as_ref(), &brought, project) });
     let agent = if parent.is_none() {
