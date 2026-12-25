@@ -522,6 +522,35 @@ fn its_line_in_a_members_own_chat_opens_it_even_on_a_narrow_screen(cx: &mut Test
     assert!(host.writes("kuvo/group_chats/group_chat_search/send").is_empty());
 }
 
+/// One made for the chat is in no list of sessions, so its face, its name and its row among the
+/// members each open its own conversation.
+#[gpui::test]
+fn a_members_own_conversation_opens_from_the_chat(cx: &mut TestAppContext) {
+    let host = Host::new();
+    {
+        let detail = &mut host.state.lock().unwrap().detail;
+        let mut neon = fixture()["members"][1].clone();
+        neon["person"]["member"] = json!({"session":"ses_dark"});
+        neon["person"]["name"] = "Neon".into();
+        neon["person"].as_object_mut().unwrap().remove("conversation");
+        detail["members"] = json!([detail["members"][0], neon]);
+        detail["page"] = page(&[("speech", json!({"session":"ses_dark"}), "Titles first.")]);
+    }
+    let (workspace, cx) = open(cx, host.clone(), Appearance::Light);
+    let at = |cx: &mut VisualTestContext| workspace.read_with(cx, |w, _| (w.area(), w.opened().map(str::to_owned)));
+    for steps in [&["face-group-chat-message-1"][..], &["name-group-chat-message-1"], &["group-chat-roster", "group-chat-choice-1"], &["group-chat-roster", "key:down enter"]] {
+        click(cx, "group-group_chat_search");
+        assert_eq!(at(cx).0, Area::Bots);
+        for step in steps {
+            match step.strip_prefix("key:") {
+                Some(keys) => { cx.simulate_keystrokes(keys); cx.run_until_parked(); }
+                None => click(cx, step),
+            }
+        }
+        assert_eq!(at(cx), (Area::Sessions, Some("ses_dark".into())), "{steps:?}");
+    }
+}
+
 #[gpui::test]
 fn old_computer_keeps_existing_group_chats_without_offering_creation(cx: &mut TestAppContext) {
     let host = StandIn::at(Replies::Never, NOW);

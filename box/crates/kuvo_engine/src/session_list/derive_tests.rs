@@ -573,6 +573,23 @@ async fn a_bots_own_conversation_and_its_delegated_work_are_distinct() {
     assert_eq!(said(&catalog)["chats"]["shown"], json!(["ses_work"]));
 }
 
+/// A session made to take part in a group chat is in none of the lists, but its row is there to
+/// open and to find. One that was there before and only joined one stays where it was.
+#[tokio::test]
+async fn a_session_made_for_a_group_chat_is_in_no_list() {
+    let home = tempfile::tempdir().unwrap();
+    let made = json!({"metadata":{"kuvo":{"groupChatAdmission":"receipt"}}});
+    std::fs::create_dir_all(home.path().join("agents")).unwrap();
+    let stand = Arc::new(Stand::new());
+    stand.write(header("ses_own", "Mine", "/work/app", json!({})));
+    stand.write(header("ses_made", "Neon", "/work/app", made.clone()));
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(stand);
+    let list = LocalSessions::start(engine);
+    let catalog = until(&list, "both rows", |list| list.row("ses_own").is_some() && list.row("ses_made").is_some()).await;
+    assert_eq!((catalog.row("ses_made").unwrap().flag("groupChat"), catalog.row("ses_own").unwrap().fact("groupChat")), (true, None));
+    assert_eq!((&said(&catalog)["chats"]["shown"], &said(&catalog)["chats"]["total"]), (&json!(["ses_own"]), &json!(1)));
+}
+
 #[tokio::test]
 async fn a_saved_bot_link_reclassifies_a_live_chat_and_prevents_moving_it_into_a_project() {
     let home = tempfile::tempdir().unwrap();

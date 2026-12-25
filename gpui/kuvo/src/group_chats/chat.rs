@@ -125,7 +125,12 @@ impl Chat {
                     v.highlighted = 0;
                     cx.notify();
                 }
-                TextFieldEvent::Submit(_) => v.dismiss(cx),
+                TextFieldEvent::Submit(_) => {
+                    let member = v.matches(cx).get(v.highlighted).map(|m| m.person.clone());
+                    if let Some(person) = member {
+                        v.open_member(&person, cx);
+                    }
+                }
             }),
         ];
         Self {
@@ -352,6 +357,13 @@ impl Chat {
             cx.notify();
         }
     }
+    /// Opens a member's own conversation, from the list of members.
+    fn open_member(&mut self, p: &Person, cx: &mut Context<Self>) {
+        self.dismiss(cx);
+        if let Some(session) = conversation_of(p) {
+            cx.emit(Event::Session(session.to_owned()));
+        }
+    }
     fn matches<'a>(&self, cx: &'a App) -> Vec<&'a Participant> {
         let query = self.search.read(cx).text().to_lowercase();
         self.data
@@ -560,7 +572,7 @@ impl Chat {
                     .leading(face(&p, S6, cx))
                     .detail(desc)
                     .label_selector(format!("group-chat-choice-{i}"))
-                    .on_click(cx.listener(|v, _, _, cx| v.dismiss(cx)))
+                    .on_click(cx.listener(move |v, _, _, cx| v.open_member(&p, cx)))
             })
             .collect::<Vec<_>>();
         PickerList::new("group-chat-picker")
@@ -579,7 +591,7 @@ impl Chat {
 
     pub(super) fn members(&self, faces: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         use gpui::MouseButton;
-        use kuvo_ui::menu::OwnTrigger;
+        use kuvo_ui::{menu::OwnTrigger, text_field::{Down, Up}};
         let trigger = OwnTrigger::new();
         let button = Button::new("group-chat-members", "")
             .leading(faces)
@@ -595,14 +607,13 @@ impl Chat {
                 .w(px(320.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down_out(trigger.outside(cx.listener(|v, _, _, cx| v.dismiss(cx))))
-                .capture_key_down(cx.listener(|v, e: &gpui::KeyDownEvent, _, cx| {
-                    let last = v.matches(cx).len().saturating_sub(1);
-                    match e.keystroke.key.as_str() {
-                        "up" => v.highlighted = v.highlighted.saturating_sub(1),
-                        "down" => v.highlighted = (v.highlighted + 1).min(last),
-                        "escape" => v.dismiss(cx),
-                        _ => return,
-                    }
+                .capture_action(cx.listener(|v, _: &Up, _, cx| {
+                    v.highlighted = v.highlighted.saturating_sub(1);
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
+                .capture_action(cx.listener(|v, _: &Down, _, cx| {
+                    v.highlighted = (v.highlighted + 1).min(v.matches(cx).len().saturating_sub(1));
                     cx.stop_propagation();
                     cx.notify();
                 }))

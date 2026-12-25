@@ -134,15 +134,25 @@ fn session_provider(view: &View, peer: Option<&ComputerKey>, session: &str) -> O
 /// finishes sending its session list after the chat first appears.
 pub(super) fn session_faces(summary: &mut GroupChatSummary, reader: &Reader) {
     let view = reader.view();
-    let providers: std::collections::BTreeMap<_, _> = summary.other_members.iter().flatten()
-        .filter_map(|member| {
-            let Pick::Session(s) = member else { return None };
-            let owner = view.owner_of(RecordScope::Session, &s.session, reader.now())?;
-            let peer = if owner.local { None } else { Some(owner.key.as_ref()?) };
-            Some((s.session.clone(), session_provider(&view, peer, &s.session)?))
-        })
-        .collect();
+    let mut providers = std::collections::BTreeMap::new();
+    let mut asking = 0;
+    for member in summary.other_members.iter().flatten() {
+        let Pick::Session(s) = member else { continue };
+        let Some(owner) = view.owner_of(RecordScope::Session, &s.session, reader.now()) else { continue };
+        let peer = if owner.local { None } else { owner.key.as_ref() };
+        if !owner.local && peer.is_none() {
+            continue;
+        }
+        if let Some(provider) = session_provider(&view, peer, &s.session) {
+            providers.insert(s.session.clone(), provider);
+        }
+        asking += u64::from(view.asks_in_group_chat(peer, &s.session));
+    }
     summary.session_providers = (!providers.is_empty()).then_some(providers);
+    if asking > 0 {
+        let own = summary.waits_for_you.as_ref().and_then(|own| own.as_u64()).unwrap_or(0);
+        summary.waits_for_you = Some((own + asking).into());
+    }
 }
 
 pub(super) fn detail_faces(detail: &mut GroupChatDetail, reader: &Reader) {

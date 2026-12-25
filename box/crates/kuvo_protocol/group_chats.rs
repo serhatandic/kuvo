@@ -47,7 +47,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     // end (of the latest result), activity, unread and attention. `resting` is not an end:
     // nothing is due, and a message takes it up again. `status` says what goes on, empty at rest. Host location stays fixed on moves.
     // `activity` is the last message in one plain line after who said it ("Mira: It passed."),
-    // or the chat's status before there is one. `waitsForYou` counts the `asks` of its detail.
+    // or the chat's status before there is one. `waitsForYou` counts the `asks` of its detail,
+    // and, for a client, the sessions made for the chat that ask you something: no list has those.
     // `waiting`: nobody works, it waits for a member who hasn't begun.
     // `createdAt`: when it was made, only in a list asked for with `created=1`, and from another
     // computer only where both have `group_chats.created`.
