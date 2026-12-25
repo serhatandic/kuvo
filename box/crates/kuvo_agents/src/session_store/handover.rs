@@ -449,10 +449,21 @@ impl SessionStore {
                 } else {
                     None
                 };
+                // (One whose start was cut short left its row, and still goes by itself.)
+                let waiting: Vec<_> = list(agent.get("inbox").unwrap_or(&Value::Null))
+                    .filter(|input| !input["starts"].is_null() || !input["startState"].is_null())
+                    .filter_map(|input| input["id"].as_str())
+                    .filter(|id| *id != prompt)
+                    .collect();
                 let start = prefix.as_ref().map(|(id, _)| id.as_str()).or(seen.as_deref());
+                let mut waits = false;
                 let rows = after(folder, start)?
                     .into_iter()
-                    .filter(|row| !steers.contains(&row["id"]))
+                    .filter(|row| {
+                        let its_end = std::mem::take(&mut waits) && row["type"] == "idle";
+                        waits = row["id"].as_str().is_some_and(|id| waiting.contains(&id));
+                        !its_end && !waits && !steers.contains(&row["id"])
+                    })
                     .collect::<Vec<_>>();
                 let at = rows.iter().position(|row| row["id"] == prompt);
                 if changed {

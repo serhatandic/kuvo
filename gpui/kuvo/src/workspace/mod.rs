@@ -438,21 +438,16 @@ pub struct Workspace {
     /// quiet offer.
     account: Entity<crate::plans::Account>,
     rings: Entity<Rings>,
-    /// What the Help menu and What's New show, as the box says (`kuvo/help`), once it's said;
-    /// whether that's being asked now; the Help menu, when it's open; What's New's sheet, when
-    /// it's up, and whether it takes the keyboard as it's next drawn.
+    /// What the Help menu and What's New show, as the box says (`kuvo/help`), once it's said, and
+    /// how it stands with this box.
     help: Option<kuvo_box::help::Help>,
-    help_asking: bool,
-    /// The release Help was read again for, once all your computers were on it.
-    help_asked_for: Option<String>,
+    help_read: help::HelpRead,
+    news: help::Telling,
     /// The column's menu of the other places.
     more_menu: PopoverMenuHandle,
     feedback: Option<Entity<feedback::Feedback>>,
-    whats_new: bool,
     /// Help › Keyboard Shortcuts, while it shows.
     shortcuts: Option<(Entity<crate::shortcuts_sheet::ShortcutsSheet>, Subscription)>,
-    whats_new_focus: FocusHandle,
-    focus_whats_new: bool,
     /// The bot's conversation last opened in Bots (kept while its page shows), and whether it's
     /// what Bots shows now.
     bot_chat: Option<BotChat>,
@@ -818,14 +813,11 @@ impl Workspace {
             marketplace,
             rings,
             help: None,
-            help_asking: false,
-            help_asked_for: None,
+            help_read: Default::default(),
+            news: Default::default(),
             more_menu: PopoverMenuHandle::default(),
             feedback: None,
-            whats_new: false,
             shortcuts: None,
-            whats_new_focus: cx.focus_handle(),
-            focus_whats_new: false,
             bot_chat: None,
             in_bot_chat: false,
             chief_dismissed: HashSet::new(),

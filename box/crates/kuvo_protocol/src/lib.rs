@@ -19,6 +19,7 @@ pub mod later;
 #[cfg(any(test, feature = "later-cases"))]
 pub mod later_cases;
 pub mod new_bot;
+pub mod news;
 pub mod notices;
 pub mod paid;
 pub mod shape;

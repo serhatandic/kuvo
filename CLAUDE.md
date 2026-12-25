@@ -31,7 +31,7 @@ Kuvo runs coding agents, with any model, on all of a user's computers. Every com
 - **Never push, tag, deploy or open a PR (strict),** and no GitHub polling. Commit tested work to your branch; the lead merges and pushes.
 - **Commits:** small, plain messages; no Co-Authored-By or AI lines; no personal paths or secrets. The repo is public: working notes, drafts and shots stay in `.claude/`, never force-added.
 - Heavy commands go through `scripts/heavy.sh`, which queues them: run once and wait, without polling. `KUVO_HEAVY_PRIORITY=high` is only for release builds.
-- **Changelog:** a line under Unreleased in `CHANGELOG.md` for anything people would notice.
+- **Every change:** a line under Unreleased in `docs/every-change.md` for anything people would notice. `CHANGELOG.md` is the short text the app and the release show, written at a release (`docs/releases.md`).
 - The website (`../kuvo-web`) changes only in tasks about it. Outside contributions: issues only, never PRs.
 
 ## Where to read more
