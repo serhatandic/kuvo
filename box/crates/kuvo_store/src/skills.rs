@@ -122,9 +122,7 @@ pub fn usable(home: &Path) -> Vec<Usable> {
         removed.contains(name)
             || rules
                 .iter()
-                .rev()
-                .find(|(action, resource, _)| matches_glob(action, "skill") && matches_glob(resource, name))
-                .is_some_and(|(_, _, effect)| effect == "deny")
+                .any(|(action, resource, effect)| crate::agent_rules::denies(effect) && matches_glob(action, "skill") && matches_glob(resource, name))
     };
     found
         .into_iter()

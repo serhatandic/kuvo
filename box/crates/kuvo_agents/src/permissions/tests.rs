@@ -372,3 +372,26 @@ fn a_skill_denied_for_every_project_and_allowed_in_this_one_is_not_off() {
     let is = |name: &str, effect| (name.to_owned(), effect);
     assert_eq!(held, [is("notes", Effect::Ask), is("deploy", Effect::Deny), is("review", Effect::Ask), is("draft", Effect::Deny)]);
 }
+
+#[test]
+fn what_you_said_to_ask_about_is_asked_wherever_it_stands_in_a_command() {
+    let own = [("shell", "git push *", "allow"), ("shell", "*--force*", "ask"), ("shell", "npm *", "ask"), ("shell", "npm test *", "allow")];
+    let mut policy = Policy::new("/work".into(), Some(vec![]));
+    policy.session_rules = vec![Rule::new("shell", "*", Effect::Ask)];
+    policy.session_rules.extend(kuvo_store::agent_rules::held(own, None).into_iter().map(|rule| {
+        let effect = match rule.effect.as_str() { "allow" => Effect::Allow, "ask" => Effect::Ask, _ => Effect::Deny };
+        Rule::new(rule.action, rule.resource, effect)
+    }));
+    let says = |policy: &Policy, line: &str| check(policy, &ask("shell", line), false, |_| false);
+    for line in ["git push origin main", "npm test -- --watch", "cd site && npm test && git push"] {
+        assert_eq!(says(&policy, line), None, "{line}");
+    }
+    for line in ["git push --force", "npm test && git push origin --force", "npm install", "npm test && npm install", "make"] {
+        assert_eq!(says(&policy, line), Some(Decision::Ask), "{line}");
+        // An agent that's told only what's held back asks about it itself, too.
+        assert!(turn::held(&policy).iter().any(|rule| rule.effect == Effect::Ask && super::matches_glob(&rule.resource, line)), "{line}");
+    }
+    // Always, on the card, is a yes to that very command.
+    policy.allowed.push(Allowance { action: "shell".into(), patterns: vec!["git push --force *".into()] });
+    assert_eq!(says(&policy, "git push --force"), None);
+}
