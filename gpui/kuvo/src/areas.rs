@@ -924,12 +924,8 @@ impl AreaView {
                 let list = self.group_chats.as_ref()?.read(cx).list.as_ref()?;
                 Some(kuvo_box::group_chats::GroupChatId::of_earlier(id).is_some_and(|id| list.group_chats.iter().any(|chat| chat.group_chat.id == id.as_str())))
             }
-            // (One whose computer hasn't said yet may still come.)
             (Area::Bots, "group_chat") if group_chats::reference(key).is_some() => {
-                let list = self.group_chats.as_ref()?.read(cx).list.as_ref()?;
-                let listed = list.group_chats.iter().any(|chat| group_chats::key(&chat.group_chat) == key);
-                let coming = list.computers.iter().any(|computer| computer.freshness == kuvo_box::group_chats::Freshness::Checking);
-                if !listed && coming { None } else { Some(listed) }
+                self.group_chats.as_ref()?.read(cx).there(key, cx)
             }
             (Area::Bots, "bot" | "elsewhere") => match &self.bots {
                 Reading::NotYet => None,

@@ -60,7 +60,8 @@ pub(crate) struct GroupChats {
     form: create::Form,
     chats: HashMap<String, Entity<Chat>>,
     active: Option<Entity<Chat>>,
-    gone: bool,
+    /// Those deleted here since Kuvo started.
+    deleted: HashSet<String>,
     links: Vec<Subscription>,
 }
 
@@ -86,7 +87,7 @@ impl GroupChats {
             form: Default::default(),
             chats: HashMap::new(),
             active: None,
-            gone: false,
+            deleted: HashSet::new(),
             links: vec![],
         }
     }
@@ -133,7 +134,6 @@ impl GroupChats {
             return;
         }
         self.selected = selected.map(str::to_owned);
-        self.gone = false;
         self.links.clear();
         if let Some(old) = self.active.take() {
             old.update(cx, |v, cx| v.show(false, cx));
@@ -204,6 +204,12 @@ impl GroupChats {
         }
         if !self.live {
             self.listed(self.client.group_chats(), cx);
+            // (Live, its own line says when it's gone.)
+            if let Some((chat, key)) = self.active.clone().zip(self.selected.clone())
+                && !self.list.as_ref().is_some_and(|list| list.group_chats.iter().any(|row| self::key(&row.group_chat) == key))
+            {
+                chat.read(cx).data.clone().update(cx, |data, cx| data.read(cx));
+            }
             return;
         }
         if self.listing.is_some() {
@@ -239,19 +245,31 @@ impl GroupChats {
             }
         }));
     }
-    /// Whether the one open left the list while it was open: deleted, here or on another computer.
-    fn watch_gone(&mut self, now: &GroupChatList) {
-        let Some(open) = self.selected.as_deref().and_then(reference) else { return };
-        let has = |list: &GroupChatList| list.group_chats.iter().any(|chat| chat.group_chat == open);
-        if has(now) {
-            self.gone = false;
-        } else if self.list.as_ref().is_some_and(has) && !now.computers.iter().any(|c| c.freshness == Freshness::Checking) {
-            self.gone = true;
+    /// Whether the open one's own computer says it isn't there: one that only left the list may be at a
+    /// computer that's away, or be too long ago to be in its first page.
+    fn open_gone(&self, cx: &App) -> bool {
+        self.active.as_ref().is_some_and(|chat| chat.read(cx).data.read(cx).gone)
+    }
+    /// Whether `key` is a group chat there is: none where that isn't known.
+    pub(crate) fn there(&self, key: &str, cx: &App) -> Option<bool> {
+        let list = self.list.as_ref()?;
+        if list.group_chats.iter().any(|chat| self::key(&chat.group_chat) == key) {
+            return Some(true);
         }
+        // (This computer lists all of its own.)
+        let here = reference(key).is_some_and(|chat| list.computers.first().is_some_and(|here| here.key == chat.host));
+        let gone = here || self.deleted.contains(key) || self.selected.as_deref() == Some(key) && self.open_gone(cx);
+        gone.then_some(false)
+    }
+    /// The open one as its page has it, where the list doesn't.
+    pub(crate) fn opened(&self, key: &str, cx: &App) -> Option<GroupChatSummary> {
+        let data = self.active.as_ref().filter(|_| self.selected.as_deref() == Some(key))?.read(cx).data.read(cx);
+        data.detail.as_ref().filter(|_| !data.gone).map(|detail| detail.summary.clone())
     }
     /// A deleted one's page and what was typed there.
     pub(crate) fn forget(&mut self, key: &str) {
         self.chats.remove(key);
+        self.deleted.insert(key.to_owned());
     }
     fn listed(&mut self, answer: kuvo_box::Result<GroupChatList>, cx: &mut Context<Self>) {
         match answer {
@@ -259,7 +277,6 @@ impl GroupChats {
                 if let Some(chat) = &self.active {
                     chat.update(cx, |v, _| v.computer = list.computers.first().map(|c| c.name.clone()));
                 }
-                self.watch_gone(&list);
                 self.list = Some(list);
                 self.problem = None;
             }
@@ -275,7 +292,7 @@ impl Render for GroupChats {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = if !self.client.advertises(FEATURE) {
             Notice::inline("group-chats-unavailable", Tone::Warning, "Update this computer to start a group chat.").into_any_element()
-        } else if self.active.is_some() && self.gone {
+        } else if self.open_gone(cx) {
             Empty::new("group-chat-gone", "This Group Chat Was Deleted").then("Its members keep their own conversations and files.").fill().into_any_element()
         } else if let Some(chat) = &self.active {
             chat.clone().into_any_element()

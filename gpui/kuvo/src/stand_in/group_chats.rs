@@ -56,6 +56,7 @@ pub(super) fn opened(row: &Value) -> Value {
     detail["status"] = "".into();
     detail["page"] = json!({ "after": 0, "through": 1, "more": false, "messages": [{ "sequence": 1, "at": 123, "timeWords": row["timeWords"], "kind": "speech", "author": { "bot": row["leader"] }, "text": row["activity"] }] });
     detail["summary"] = row.clone();
+    detail["summary"].as_object_mut().expect("a row").remove("unlisted");
     detail
 }
 

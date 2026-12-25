@@ -28,6 +28,9 @@ pub const HEIGHT: f32 = 44.;
 /// The room for macOS's traffic lights.
 pub const LIGHTS: f32 = 76.;
 
+/// The least room over the page that has a group chat's menu beside its title.
+const CROWDED: Pixels = px(375.);
+
 /// The room the window's own buttons take at the left of its top: none in full screen, where macOS
 /// hides them.
 pub fn lights(window: &gpui::Window) -> Pixels {
@@ -47,7 +50,11 @@ pub fn render(workspace: &mut Workspace, column: Option<Pixels>, narrow: bool, w
     let more_menu = if in_sessions {
         workspace.opened().map(|session| session_more_menu(workspace, session, cx))
     } else {
-        workspace.group_chat_with_menu(cx).map(|chat| session_more_menu(workspace, chat, cx))
+        // (Its members are up here too: with the least room, its menu is on its row alone.)
+        let taken = column.filter(|_| !narrow).unwrap_or_default() + if mac { px(0.) } else { crate::chrome::SLOT * 3. };
+        let open = workspace.session_menu().active_popover.as_ref().is_some_and(|popover| popover.is_at_title_bar()) || workspace.session_menu().title_menu.is_open();
+        workspace.session_menu_mut().title_crowded = viewport.width - taken < CROWDED && !open;
+        workspace.group_chat_with_menu(cx).filter(|_| !workspace.session_menu().title_crowded).map(|chat| session_more_menu(workspace, chat, cx))
     };
     // (Hidden, the column still says on its toggle that something in it waits on you.)
     let waits = column.is_none().then(|| workspace.waits_in_column(cx)).flatten();

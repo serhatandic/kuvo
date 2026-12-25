@@ -169,7 +169,8 @@ impl Workspace {
                     self.group_chat_here(cx) == Some(popover.session()) && self.lists_group_chat(popover.session(), cx)
                 }
                 PopoverAnchor::Row(key) if crate::group_chats::reference(key).is_some() => {
-                    self.sidebar_shown() && !self.settings_in_column() && self.lists_group_chat(key, cx)
+                    self.sidebar_shown() && !self.settings_in_column()
+                        && self.area_view(Area::Bots).is_some_and(|view| view.read(cx).listed_group_chat(key, cx).is_some())
                 }
                 PopoverAnchor::TitleBar => self.opened_here().is_some_and(|open| {
                     open == popover.session() && self.listing.facts(open).is_some()
@@ -666,9 +667,13 @@ impl Workspace {
         if self.column_focused(window, cx) {
             return None;
         }
-        self.opened_here()
-            .or_else(|| self.group_chat_here(cx).filter(|key| self.client.advertises(kuvo_box::group_chats::MANAGE_FEATURE) && self.lists_group_chat(key, cx)))
-            .map(|id| (id.to_owned(), PopoverAnchor::TitleBar))
+        if let Some(session) = self.opened_here() {
+            return Some((session.to_owned(), PopoverAnchor::TitleBar));
+        }
+        let chat = self.group_chat_here(cx).filter(|key| self.client.advertises(kuvo_box::group_chats::MANAGE_FEATURE) && self.lists_group_chat(key, cx))?.to_owned();
+        let listed = self.area_view(Area::Bots).is_some_and(|view| view.read(cx).listed_group_chat(&chat, cx).is_some());
+        let anchor = if self.session_menu.title_crowded && listed { PopoverAnchor::Row(chat.clone()) } else { PopoverAnchor::TitleBar };
+        Some((chat, anchor))
     }
 
     pub(super) fn run_shortcut(&mut self, kind: &'static str, window: &mut Window, cx: &mut Context<Self>) {

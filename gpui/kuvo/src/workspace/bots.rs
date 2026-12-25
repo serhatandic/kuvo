@@ -436,6 +436,7 @@ impl Workspace {
     /// The box's bots were read again: follow a bot's new session or newly reported owner.
     pub(super) fn bots_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.wire_open_workers(cx);
+        self.prune_session_popover(cx);
         self.show_chief_guide(cx);
         if self.chief_when_listed && self.bots_read(cx) {
             // (Read: Chief named or not, the wait is over.)

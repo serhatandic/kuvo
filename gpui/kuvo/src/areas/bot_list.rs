@@ -333,6 +333,10 @@ impl AreaView {
 
     /// A listed group chat, by its row's key.
     pub(crate) fn group_chat_row(&self, key: &str, cx: &App) -> Option<kuvo_box::group_chats::GroupChatSummary> {
+        self.listed_group_chat(key, cx).or_else(|| self.led_view(cx)?.opened(key, cx))
+    }
+
+    pub(crate) fn listed_group_chat(&self, key: &str, cx: &App) -> Option<kuvo_box::group_chats::GroupChatSummary> {
         let list = self.led_view(cx)?.list.as_ref()?;
         list.group_chats.iter().find(|chat| group_chats::key(&chat.group_chat) == key).cloned()
     }

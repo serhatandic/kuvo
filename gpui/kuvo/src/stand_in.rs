@@ -2415,6 +2415,16 @@ impl StandIn {
         change(self.state().group_chat_rows.iter_mut().find(|row| row["groupChat"]["id"] == id).expect("it's listed"));
     }
 
+    /// That group chat is `host`'s.
+    pub fn group_chat_on(&self, id: &str, host: &str) {
+        self.group_chat_row(id, |row| row["groupChat"]["host"] = host.into());
+    }
+
+    /// It's no longer in the list, though it's there.
+    pub fn group_chat_unlisted(&self, id: &str) {
+        self.group_chat_row(id, |row| row["unlisted"] = true.into());
+    }
+
     /// Why no group chat can be renamed or deleted now.
     pub fn group_chats_held(&self, why: &str) {
         self.state().group_chat_held = Some(why.to_owned());
@@ -5426,7 +5436,7 @@ impl StandIn {
             ("GET", ["kuvo", "group_chats"]) if state.search.chats_fail => answer(503, json!({ "message": "The group chats couldn’t be read." })),
             ("GET", ["kuvo", "group_chats"]) if state.search.chats_unreadable => answer(200, json!({ "chats": [] })),
             ("GET", ["kuvo", "group_chats"]) if state.has_group_chats() => {
-                let mut rows: Vec<Value> = state.live_group_chat.iter().map(|chat| chat["summary"].clone()).chain(state.group_chat_rows.iter().cloned()).collect();
+                let mut rows: Vec<Value> = state.live_group_chat.iter().map(|chat| chat["summary"].clone()).chain(state.group_chat_rows.iter().filter(|row| row["unlisted"].is_null()).cloned()).collect();
                 let now = state.made.unwrap_or_else(now_ms);
                 for row in rows.iter_mut().filter(|row| row["createdAt"].is_null()) {
                     row["createdAt"] = json!((now - 86_400_000.) as u64);
@@ -5435,6 +5445,7 @@ impl StandIn {
                 answer(200, json!({"sequence":1,"computers":[computer],"groupChats":rows}))
             }
             ("GET", ["kuvo", "group_chats", id]) if let Some(row) = state.group_chat_rows.iter().find(|row| row["groupChat"]["id"] == *id) => answer(200, group_chats::opened(row)),
+            ("GET", ["kuvo", "group_chats", id]) if state.has_group_chats() && *id != "candidates" && state.group_chat_summary(id).is_none() => answer(404, json!({ "message": "Group chat not found" })),
             ("POST", ["kuvo", "group_chats", id, "viewed"]) if let Some(row) = state.group_chat_rows.iter_mut().find(|row| row["groupChat"]["id"] == *id) => {
                 row["unread"] = false.into();
                 answer(200, json!({"operation":body["operation"],"groupChat":row["groupChat"],"status":"accepted"}))

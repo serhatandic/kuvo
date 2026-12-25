@@ -548,10 +548,7 @@ impl Workspace {
         let Some(view) = self.area_view(Area::Bots).map(|view| view.read(cx)) else { return true };
         match key.split_once(':') {
             Some(("bot" | "elsewhere", bot)) => self.bot_gone(bot, cx),
-            _ => {
-                let list = view.group_chats().and_then(|chats| chats.read(cx).list.as_ref());
-                list.is_some_and(|list| !list.group_chats.iter().any(|chat| group_chats::key(&chat.group_chat) == key))
-            }
+            _ => view.still_there(key, cx) == Some(false),
         }
     }
 

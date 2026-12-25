@@ -146,6 +146,8 @@ pub struct SessionMenu {
     pub row_actions: HashMap<String, RowActions>,
     pub actions_epoch: u64,
     pub title_menu: PopoverMenuHandle,
+    /// Whether the title bar has no room for a group chat's menu.
+    pub(crate) title_crowded: bool,
     pub active_popover: Option<ActivePopover>,
     pub action_error: Option<ActionError>,
     /// A newer shortcut supersedes the lookup, never an action already sent.

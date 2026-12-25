@@ -161,6 +161,41 @@ fn while_its_computer_is_away_the_menu_says_so(cx: &mut TestAppContext) {
     assert!(shown(cx, "pin-group_chat_grpdesign"), "its pin is this computer's to change");
 }
 
+/// With the least room its title has no menu, and the keys use its row.
+#[gpui::test]
+fn a_crowded_title_leaves_its_menu_to_the_row(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, &stand_in);
+    cx.update(|window, cx| {
+        cx.set_global(kuvo::chrome::Frame::Windows { maximized: false });
+        kuvo::yours::change(kuvo::yours::Change::SidebarWidth(440.), cx);
+        window.refresh();
+    });
+    click(cx, DESIGN);
+    assert!(shown(cx, "session-more"));
+    cx.simulate_resize(size(px(720.), px(900.)));
+    cx.run_until_parked();
+    assert!(!shown(cx, "session-more"));
+    workspace.update_in(cx, |workspace, window, cx| window.focus(&gpui::Focusable::focus_handle(workspace, cx), cx));
+    cx.simulate_keystrokes("cmd-r");
+    cx.run_until_parked();
+    assert!(shown(cx, "rename-popover") && !shown(cx, "session-more"));
+}
+
+/// It left the list: its computer is away, or it's too long ago for the first page. That's no word of it
+/// being deleted.
+#[gpui::test]
+fn an_open_one_that_only_left_the_list_stays_open(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.group_chat_on("group_chat_grpdesign", "keyLab");
+    let (workspace, cx) = open(cx, &stand_in);
+    click(cx, DESIGN);
+    stand_in.group_chat_unlisted("group_chat_grpdesign");
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(!shown(cx, DESIGN) && !shown(cx, "group-chat-gone") && shown(cx, "group-chat-page") && shown(cx, "session-more"));
+}
+
 #[gpui::test]
 fn one_deleted_elsewhere_while_open_says_so(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

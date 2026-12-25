@@ -281,7 +281,8 @@ fn nothing_typed_shows_what_waits_then_where_you_were(cx: &mut TestAppContext) {
     workspace.update_in(cx, |workspace, window, cx| workspace.open_session_now("ses_limits", window, cx));
     cx.run_until_parked();
     keys(cx, "cmd-k");
-    in_order(cx, &["search-waiting/ses_cms", "search-waiting/bot:bot_inbox", "search-waiting/item:wqi_232", "search-been/ses_dark", "search-been/group_chat:group_chat_grplaunch:keyA"]);
+    click(cx, "search-waiting/more");
+    in_order(cx, &["search-waiting/ses_cms", "search-waiting/bot:bot_inbox", "search-waiting/group_chat:group_chat_grpplanning:keyA", "search-waiting/item:wqi_232", "search-been/ses_dark", "search-been/group_chat:group_chat_grplaunch:keyA"]);
     assert!(!shown(cx, "search-been/ses_limits"), "not where you are");
     click(cx, "search-been/ses_dark");
     assert_eq!(opened(&workspace, cx).as_deref(), Some("ses_dark"));
