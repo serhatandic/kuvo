@@ -43,7 +43,7 @@ impl ownership::Custody for Current {
         Box::pin(async move { client.hold(peer, request).await })
     }
 
-    fn take(&self) -> ownership::CustodyFuture<'_, Option<(ComputerKey, Request)>> {
+    fn take(&self) -> ownership::CustodyFuture<'_, Result<Option<(ComputerKey, Request)>, ownership::Error>> {
         let client = self.0.borrow().clone();
         Box::pin(async move { client.take().await })
     }
@@ -191,10 +191,11 @@ impl ownership::Custody for Client {
             }
         })
     }
-    fn take(&self) -> ownership::CustodyFuture<'_, Option<(ComputerKey, Request)>> {
+    fn take(&self) -> ownership::CustodyFuture<'_, Result<Option<(ComputerKey, Request)>, ownership::Error>> {
         Box::pin(async move {
-            let answer = self.send(json!({"action":"take"})).await?;
-            for row in answer["messages"].as_array()? {
+            let answer = self.send(json!({"action":"take"})).await;
+            let rows = answer.as_ref().and_then(|answer| answer["messages"].as_array()).ok_or(ownership::Error::Offline)?;
+            for row in rows {
                 let (Some(peer), Some(id)) = (
                     row["sender"].as_str().and_then(decode_exact::<32>),
                     row["id"].as_str(),
@@ -222,12 +223,12 @@ impl ownership::Custody for Client {
                             ownership::Action::Deliver { .. } | ownership::Action::Submit { .. }
                         )
                 }) {
-                    return Some((peer, request));
+                    return Ok(Some((peer, request)));
                 }
                 // An authenticated sender gave a malformed envelope; it cannot be an owner request.
                 self.remove(peer, id).await;
             }
-            None
+            Ok(None)
         })
     }
     fn ack<'a>(

@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Usage from your other computers comes when you look at it, and Insights says **Updating…** until it’s all there. For a computer that’s offline it shows the last numbers and says from when they are.
 - The temporary files your coding agents leave in Kuvo's folder go once nothing in them has changed for two weeks. What a running agent uses, a session works in, or holds a Git repository stays.
 - Insights moves to its smaller file also on a computer that's never quiet, such as one at work all day or in touch with another. It can hand back hundreds of megabytes, and no usage is lost.
 - While you set Kuvo up, installs and sign-ins go on when you look at another step, continue or restart the app. An agent being installed says so everywhere, also in Settings, and only its **Cancel** stops it.
@@ -2254,6 +2255,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Kuvo Light is calmer: a soft off-white with a breath of warmth instead of white and blue-grey, a sidebar that sits closer to the page, a lighter selected row, and a clear amber for what waits on you.
 - In a narrow window the title at the top stays readable: what stands beside it, like “Group Chat”, a project’s name or some of a group chat’s faces, makes room before the title is cut. On Windows a group chat’s title could disappear altogether.
 - On a Work Queue item’s page, a note shows who wrote it: a bot’s face or a session’s agent logo stands before the name, and the sessions working on the item have theirs too. An item for a bot on another of your computers shows that bot’s face instead of a letter.
+- A computer that’s the only one in your setup no longer connects to Kuvo’s servers to reach other computers. It connects by itself once you add one.
 - A usage card at the sidebar’s foot stays open while you press something in it, also one opened through **+2**, and what you press does its work.
 - **Archived** has your chats under one **Chats** heading for each computer, newest first, instead of a heading over every chat.
 - On the pages of archived sessions and sessions started by bots, pointing at a row no longer opens a preview over the list and the sidebar.

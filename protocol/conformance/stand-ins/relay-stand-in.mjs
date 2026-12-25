@@ -72,6 +72,7 @@ export async function relayStandIn({ addressOf }, { changed: told = () => {}, re
   const answers = { push: null };
   // Each connection, and what it knows of its device.
   const sockets = new Map();
+  let dialed = 0;
   const offline = new Set();
   const paused = new Set();
   const route = (from, to) => `${from?.toString("hex") ?? "*"}:${to.toString("hex")}`;
@@ -128,6 +129,7 @@ export async function relayStandIn({ addressOf }, { changed: told = () => {}, re
   };
   const server = http.createServer(request ?? ((_request, response) => response.writeHead(426).end()));
   server.on("upgrade", (request, socket) => {
+    dialed += 1;
     const accept = crypto.createHash("sha1").update(request.headers["sec-websocket-key"] + GUID).digest("base64");
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     const state = { address: null };
@@ -172,6 +174,8 @@ export async function relayStandIn({ addressOf }, { changed: told = () => {}, re
     // What it gave a device on it, from another (in order).
     delivered,
     // Whether a device is on it at `address`.
+    // How many connections were ever made to it, and how many are open.
+    connections: () => ({ dialed, open: sockets.size }),
     has: address => devices.has(address.toString("hex")),
     pause(from, to) {
       const key = route(from, to);

@@ -21,7 +21,7 @@ use tokio::sync::broadcast;
 
 use crate::{
     devices::Devices,
-    directory::{ComputerKey, RecordScope},
+    directory::{ComputerKey, Member, RecordScope},
     parts::work_queue_mails,
     relay::{RelayEvent, RelayHandle},
     setup_lists::{Reader, View},
@@ -199,7 +199,8 @@ pub trait Custody: Send + Sync {
         peer: ComputerKey,
         request: &'a Request,
     ) -> CustodyFuture<'a, CustodyStatus>;
-    fn take(&self) -> CustodyFuture<'_, Option<(ComputerKey, Request)>>;
+    /// The first of what's held for this computer, or that nothing is.
+    fn take(&self) -> CustodyFuture<'_, Result<Option<(ComputerKey, Request)>, Error>>;
     fn ack<'a>(&'a self, peer: ComputerKey, operation: &'a str) -> CustodyFuture<'a, ()>;
     fn wake(&self, _peer: ComputerKey) -> CustodyFuture<'_, bool> {
         Box::pin(async { false })
@@ -310,8 +311,20 @@ impl Incoming {
 pub struct IncomingRequests {
     handle: Handle,
     events: broadcast::Receiver<Arc<RelayEvent>>,
-    custody_poll: tokio::time::Interval,
+    /// When to ask the relay for what it holds for this computer.
+    ask_held: tokio::time::Instant,
+    /// Whether there may be more of it than was taken.
+    held: bool,
 }
+
+/// Tells a rented computer that a message is held for it.
+pub(crate) const TELLS_HELD: &str = "line.custody-told";
+/// How often a rented computer asks while something may be held for it, or while one of the others
+/// wouldn't tell it so.
+const ASK_HELD: Duration = Duration::from_secs(5);
+/// And otherwise, for a word that was lost: it asks as it connects and as it's told.
+const ASK_HELD_ANYWAY: Duration = Duration::from_secs(60);
+const TELL_HELD_FOR: Duration = Duration::from_secs(120);
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -490,10 +503,44 @@ impl Handle {
                 if status == CustodyStatus::Held {
                     self.mark_wake(peer);
                 }
+                // (Not known: the relay may have it, and only its answer was lost.)
+                if status != CustodyStatus::Refused {
+                    self.tell_held(peer);
+                }
                 status
             }
             None => CustodyStatus::Refused,
         }
+    }
+
+    /// Tells it, once the relay has it: one connected already asks for it now, any other as it
+    /// connects. Again until the relay has passed it on, as this computer's own connection may be
+    /// what failed.
+    fn tell_held(&self, peer: ComputerKey) {
+        let handle = self.clone();
+        tokio::spawn(async move {
+            let until = Instant::now() + TELL_HELD_FOR;
+            while Instant::now() < until {
+                let (Some(relay), Some(host)) = (&handle.relay, handle.reader.view().roster.member(&peer).and_then(Member::host)) else { return };
+                let mail = json!({"at": handle.reader.now(), "custodyHeld": true});
+                let (away, passed_on) = tokio::sync::oneshot::channel();
+                // (An answer either way comes with the relay's word that it's done with this.)
+                if relay.sender.owner_mail(host, vec![Envelope(mail.as_object().cloned().unwrap_or_default())], away).await.is_ok()
+                    && tokio::time::timeout(ASK_HELD, passed_on).await.is_ok()
+                    && handle.reader.view().relay_connected
+                {
+                    return;
+                }
+                tokio::time::sleep(ASK_HELD).await;
+            }
+        });
+    }
+
+    /// Whether every other computer tells this one of what it leaves with the relay for it.
+    /// COMPAT(2027-06-25): One of 0.8.0-beta.103 or earlier doesn't. Goes when all supported peers and rollback releases name it.
+    fn all_tell_held(&self) -> bool {
+        let view = self.reader.view();
+        view.roster.members.iter().all(|member| view.advertises(&member.key, TELLS_HELD))
     }
 
     pub fn is_rental(&self, peer: &ComputerKey) -> bool {
@@ -1030,12 +1077,11 @@ impl Handle {
             .as_ref()
             .and_then(RelayHandle::subscribe)
             .ok_or(Error::Offline)?;
-        let mut custody_poll = tokio::time::interval(Duration::from_secs(5));
-        custody_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         Ok(IncomingRequests {
             handle: self.clone(),
             events,
-            custody_poll,
+            ask_held: tokio::time::Instant::now(),
+            held: true,
         })
     }
 
@@ -1134,9 +1180,21 @@ impl IncomingRequests {
     pub async fn recv(&mut self) -> Result<Incoming, Error> {
         loop {
             let event = tokio::select! {
-                event = next(&mut self.events) => event?,
-                _ = self.custody_poll.tick(), if self.handle.receive_custody && self.handle.custody.is_some() => {
-                    if let Some((peer, request)) = self.handle.custody.as_ref().expect("checked").take().await
+                event = self.events.recv() => match event {
+                    Ok(event) => event,
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        // (It may have been told among those.)
+                        self.ask_held = self.ask_held.min(tokio::time::Instant::now() + ASK_HELD);
+                        continue;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return Err(Error::Offline),
+                },
+                () = tokio::time::sleep_until(self.ask_held), if self.handle.receive_custody && self.handle.custody.is_some() => {
+                    let taken = self.handle.custody.as_ref().expect("checked").take().await;
+                    // (One stays held until it's taken in here: asked again for it, and for the next.)
+                    self.held = !matches!(taken, Ok(None));
+                    self.ask_held = tokio::time::Instant::now() + if self.held || !self.handle.all_tell_held() { ASK_HELD } else { ASK_HELD_ANYWAY };
+                    if let Ok(Some((peer, request))) = taken
                         && request.validate().is_ok() && matches!(&request.action, Action::Deliver { .. } | Action::Submit { .. })
                         && (self.handle.accepted)().id.as_deref() == Some(&request.setup)
                         && self.handle.reader.view().roster.member(&peer).is_some() {
@@ -1145,6 +1203,14 @@ impl IncomingRequests {
                     continue;
                 }
             };
+            let told = match event.as_ref() {
+                RelayEvent::Connected(_) => true,
+                RelayEvent::Mail { envelope, .. } => envelope.0.contains_key("custodyHeld"),
+                _ => false,
+            };
+            if told && !self.held {
+                self.ask_held = tokio::time::Instant::now();
+            }
             let RelayEvent::Mail { key, envelope, .. } = event.as_ref() else {
                 continue;
             };
