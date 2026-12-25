@@ -257,9 +257,7 @@ impl Engine {
     /// Where `session` says `words`. None: it isn't here. An `Interrupted` error: whoever asked
     /// asks for something else by now.
     pub async fn find_in(&self, session: &str, words: Words, finding: Finding) -> io::Result<Option<Found>> {
-        let Some((_, header)) = self.agent_session(session).await.map_err(|_| io::Error::from(io::ErrorKind::WouldBlock))? else { return Ok(None) };
-        let Some(source) = self.agent_source() else { return Ok(None) };
-        let bot = kuvo_store::bot_note::is_bot(&Value::Object(header));
+        // (Before anything's waited for, so the one asked last is the one that goes on.)
         let stop = CancellationToken::new();
         // (Dropped as whoever asked goes away.)
         let _gone: DropGuard = stop.clone().drop_guard();
@@ -270,6 +268,9 @@ impl Engine {
                 before.cancel();
             }
         }
+        let Some((_, header)) = self.agent_session(session).await.map_err(|_| io::Error::from(io::ErrorKind::WouldBlock))? else { return Ok(None) };
+        let Some(source) = self.agent_source() else { return Ok(None) };
+        let bot = kuvo_store::bot_note::is_bot(&Value::Object(header));
         let Some(kept) = self.look(&source, session, words, bot, &stop).await? else { return Ok(None) };
         let places = &kept.places;
         let from = finding.from.min(places.len());
