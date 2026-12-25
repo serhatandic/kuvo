@@ -1950,12 +1950,6 @@ What a client must know that the routes don't say.
   has the template's, any other is called after the start of its `job`, with a number where one of your
   bots is called that already, and is asked to name itself. An empty `name` is still refused (`400`).
   Without `startJob`, a bot with a job is told nothing yet: send it its first message yourself.
-- **A bot described in a sentence** (`bots.describe`), as clients up to 0.8.0-beta.103 have it. `GET kuvo/bots/describe` says who New Bot's one
-  sentence goes `to` now, with the line under the field (`words`) and its `button`. `chief`: send it in
-  Chief's `session`, `asks` in front of it. `session`: start one on this computer (on `model`, where one
-  is named) and send it there the same way. `accounts`: open Accounts. The bot then comes as a proposal
-  card in that conversation. While `looking` it isn't known: nothing can be pressed, and it's asked again.
-  `bot` is Chief, for its face, also where a session takes over. Ask again as bots or computers change.
 - **Pinned** (`bots.pins`). `kuvo/bots` and its events say `pins`: the bots and group chats pinned on
   top of the sidebar, in `order`, by id, the same on every computer, and how many can be (`most`). Without it
   they couldn't be read: say that, not that nothing is pinned. An id a client doesn't know yet is of a
