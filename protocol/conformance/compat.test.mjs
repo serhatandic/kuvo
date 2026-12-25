@@ -13,6 +13,7 @@ import { standInEngine } from "./engine.mjs";
 import { providers, seedAcpSession } from "./acp.mjs";
 import { generateCurrent, generateRelease } from "./compat/generate.mjs";
 import { fixed, runSync, tags, withTag } from "./compat/tagged.mjs";
+import { publicKey } from "./peer-fixture.mjs";
 import { saveItems, savedItems } from "./queue-store.mjs";
 
 function command(binary, home, env, args, input) {
@@ -457,8 +458,9 @@ test("the current TypeScript beta's durable records survive opening at layout 23
       write(path.join(home, "run/proposals", file), JSON.stringify(record, null, 2), { mode: 0o600 });
       return record;
     });
-    write(path.join(home, "group_chats/group_chat_wait/group_chat.json"),
-      readFileSync(new URL("../../box/crates/kuvo_work/tests/group_chats/waiting.json", import.meta.url)));
+    const waiting = readJSON(new URL("../../box/crates/kuvo_work/tests/group_chats/waiting.json", import.meta.url));
+    waiting.groupChat.host = publicKey(readJSON(path.join(home, "run/link.json")).key);
+    write(path.join(home, "group_chats/group_chat_wait/group_chat.json"), JSON.stringify(waiting));
     write(path.join(home, "group_chats/peer/future.json"), JSON.stringify({ kuvo: 2, future: "delivery" }));
     write(path.join(home, "run/pages.json"), JSON.stringify([{ url: "https://example.invalid/", verifiedAddress: true }]));
     write(path.join(home, "run/deleted-downloads-v1.json"), JSON.stringify([{
@@ -512,6 +514,7 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     assert.equal(item.title, "Keep this item");
     assert.equal(item.number, 1);
     assert.deepEqual((await get("kuvo/bots")).bots.map(bot => bot.name), ["Golden Bot"]);
+    assert.deepEqual((await get("kuvo/group_chats")).groupChats.map(chat => chat.name).sort(), ["Golden Group", "New Group Chat"]);
     const { asks, undos } = await get("kuvo/sessions/ses_golden/asks");
     const card = asks.find(ask => ask.id === pending.id);
     assert.equal(card?.proposal?.kind, pending.kind);

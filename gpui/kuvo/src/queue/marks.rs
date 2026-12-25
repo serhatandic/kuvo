@@ -122,7 +122,7 @@ pub(crate) fn session_of_mark(at: &str, of: Option<&SessionOf>, name: &str, size
     let (whose, mark) = match of {
         Some(SessionOf::Bot { id, look: Some(look) }) => (id.clone(), crate::bot_face::still_bot_face(id, look, size)),
         Some(SessionOf::Agent(agent)) => match agent.as_deref().filter(|agent| crate::work_bars::session_mark(agent).is_some()) {
-            Some(agent) => (agent.to_owned(), crate::groups::avatars::session_face(at, Some(agent), size, "session", cx)),
+            Some(agent) => (agent.to_owned(), crate::group_chats::avatars::session_face(at, Some(agent), size, "session", cx)),
             None => ("session".to_owned(), Icon::new(IconName::Message).size(IconSize::Medium).color(cx.theme().colors.icon).into_any_element()),
         },
         Some(SessionOf::Bot { look: None, .. }) | None => ("name".to_owned(), kuvo_ui::Avatar::new(name.to_owned()).size(size).edge().into_any_element()),

@@ -16,7 +16,7 @@ mod ended_sign_ins;
 mod legacy_sign_ins;
 mod external_asks;
 mod how_it_ended;
-pub mod group_turn;
+pub mod turn_origin;
 mod launch;
 mod led_session;
 pub mod logs;

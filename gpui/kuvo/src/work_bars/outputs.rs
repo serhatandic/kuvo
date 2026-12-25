@@ -104,6 +104,8 @@ pub(super) fn read_preview(client: &BoxClient, artifact: &Artifact) -> Preview {
     }
     let bytes = match client.artifact_bytes(artifact) {
         Ok(bytes) => bytes,
+        // (No copy is kept, and its computer says why.)
+        Err(kuvo_box::Error::Refused(refusal)) if refusal.status == 410 => return Preview::Message(refusal.message),
         Err(error) => return Preview::Failed(error.to_string()),
     };
     let media_type = artifact.media_type.split(';').next().unwrap_or_default();

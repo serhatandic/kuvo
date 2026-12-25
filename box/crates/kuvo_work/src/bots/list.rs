@@ -204,10 +204,7 @@ pub fn listed(place: &Place<'_>, here: BotHere) -> Listed {
     if let Some(machine) = place.machine {
         value.insert("machine".into(), json!(machine));
     }
-    let line = if super::primary::is_primary(&here.id) {
-        super::primary::job_line(job.line, here.field("primarySetup").is_some(), super::primary::onboarding_active(&here))
-    } else { job.line };
-    value.insert("job".into(), json!(line));
+    value.insert("job".into(), json!(super::primary::shown(&here.id, &job.line)));
     value.insert("jobDetails".into(), json!(job.details));
     value.insert("paused".into(), json!(listing.paused));
     if let Some(wakes) = wakes {

@@ -320,7 +320,7 @@ impl SidePanel {
     }
 
     fn session(&self) -> Option<&str> {
-        self.key.as_deref().filter(|key| !crate::areas::is_group_key(key))
+        self.key.as_deref()
     }
 
     /// The conversation in view's side chats, as its box lists them: each one's tab comes back

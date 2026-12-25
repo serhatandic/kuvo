@@ -160,6 +160,17 @@ fn read(folder: &Path) -> BTreeMap<String, Kept> {
     }).collect()
 }
 
+/// The files that what's kept in `folder` goes with. None where that can't be told.
+pub fn files(folder: &Path) -> Option<Vec<PathBuf>> {
+    let text = match fs::read(folder.join(FILE)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
+    };
+    let kept: BTreeMap<String, Kept> = serde_json::from_slice(&text).ok()?;
+    Some(kept.into_values().flat_map(|kept| kept.written.files).collect())
+}
+
 impl Unsent {
     fn text(&self) -> (u64, Vec<u8>) {
         let mut all = self.waits.clone();

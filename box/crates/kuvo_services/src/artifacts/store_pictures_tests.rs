@@ -14,10 +14,7 @@ const ROUTE: &str = "kuvo/setup/outputs?session=ses_pasted";
 
 async fn open(home: &Path) -> (ArtifactStore, Dispatcher) {
     let disk: DiskProbe = Arc::new(|| DiskSpace { free: 1 << 40, total: 1 << 40 });
-    // Keep interrupted writes and their retries in the same monthly journal.
-    let clock: Clock = Arc::new(|| Timestamp::from_second(1_780_000_000).unwrap());
-    let store = ArtifactStore::open(home.join("artifacts"), StoreOptions { disk: Some(disk), clock: Some(clock), ..Default::default() }).unwrap();
-    store.tidied().await;
+    let store = ArtifactStore::open(home.join("artifacts"), StoreOptions { disk: Some(disk), ..Default::default() }).unwrap();
     let mut routes = Registry::new();
     crate::artifacts::register(&mut routes, ArtifactHandle::Ready(store.clone()), None);
     (store, routes.build(LineTiming::default()))
@@ -67,9 +64,8 @@ async fn bytes_of(routes: &Dispatcher, id: &str) -> (StatusCode, Vec<u8>) {
     ask(routes, Method::GET, &format!("kuvo/artifacts/{id}/versions/1?preview=1"), None).await
 }
 
-fn journal_lines(home: &Path) -> usize {
-    fs::read_dir(home.join("artifacts/log")).unwrap()
-        .map(|file| fs::read_to_string(file.unwrap().path()).unwrap().lines().count()).sum()
+fn versions_saved(store: &ArtifactStore) -> i64 {
+    store.inner().unwrap().lock().unwrap().artifacts.0.query_row("SELECT count(*) FROM version", [], |row| row.get(0)).unwrap()
 }
 
 #[tokio::test]
@@ -82,7 +78,7 @@ async fn the_first_list_has_every_pasted_picture_before_any_is_recorded() {
     let by_agent = Made { where_: MadeWhere { session: Some("ses_pasted".into()), ..Default::default() }, ..Made::outside("write") };
     store.change(&made.to_string_lossy(), by_agent).await.unwrap();
     let pasted: Vec<String> = (0..305).map(|n| paste(home, n)).collect();
-    let lines = journal_lines(home);
+    let lines = versions_saved(&store);
     let mut told = store.subscribe();
 
     // Two views open at once, and nothing can be written.
@@ -97,12 +93,12 @@ async fn the_first_list_has_every_pasted_picture_before_any_is_recorded() {
     for (n, path) in pasted.iter().enumerate() {
         assert_eq!(bytes_of(&routes, &ArtifactStore::id_of(path)).await, (StatusCode::OK, format!("picture {n}").into_bytes()));
     }
-    assert_eq!(journal_lines(home), lines);
+    assert_eq!(versions_saved(&store), lines);
 
     // Then each is recorded once, in its place in the list, and what follows hears of it once.
     drop(writes);
     store.pictures_recorded().await;
-    assert_eq!(journal_lines(home), lines + 305);
+    assert_eq!(versions_saved(&store), lines + 305);
     for (n, path) in pasted.iter().enumerate() {
         let versions = store.at(path).unwrap().versions;
         assert_eq!(versions.len(), 1);
@@ -111,7 +107,7 @@ async fn the_first_list_has_every_pasted_picture_before_any_is_recorded() {
     assert!(told.try_recv().is_ok());
     assert!(told.try_recv().is_err(), "told of each picture");
     assert_eq!(ids(&outputs(&routes, 306).await), ids(&first));
-    assert_eq!(journal_lines(home), lines + 305);
+    assert_eq!(versions_saved(&store), lines + 305);
 }
 
 #[tokio::test]
@@ -204,7 +200,7 @@ async fn pinning_a_waiting_picture_reports_a_failed_copy_and_can_be_retried() {
     let pin = format!("kuvo/artifacts/{id}/pin");
     let writes = store.write_lock.clone().lock_owned().await;
     outputs(&routes, 1).await;
-    // Block creation of the copy's directory, leaving the journal writable.
+    // Block creation of the copy's directory, leaving the database writable.
     let blocked = home.join("artifacts/copies").join(&hex::encode(Sha256::digest(b"picture 1"))[..2]);
     fs::write(&blocked, b"blocked").unwrap();
     let ((status, _), ()) = tokio::join!(
@@ -224,37 +220,27 @@ async fn pinning_a_waiting_picture_reports_a_failed_copy_and_can_be_retried() {
 }
 
 #[tokio::test]
-async fn a_failed_picture_append_is_retried_after_reopening_a_torn_journal() {
+async fn a_picture_that_couldnt_be_saved_stays_listed_and_is_recorded_later() {
     let home = tempfile::tempdir().unwrap();
     let home = home.path();
     let (store, routes) = open(home).await;
     let first = paste(home, 1);
     outputs(&routes, 1).await;
     store.pictures_recorded().await;
-    let log = home.join("artifacts/log");
-    let file = fs::read_dir(&log).unwrap().next().unwrap().unwrap().path();
-    let prior = fs::read(&file).unwrap();
-    // Make the journal unwritable, even when tests run as root.
-    fs::rename(&log, home.join("saved")).unwrap();
-    fs::write(&log, b"blocked").unwrap();
+    let query = |sql: &str| store.inner().unwrap().lock().unwrap().artifacts.0.execute_batch(sql).unwrap();
+    query("PRAGMA query_only = 1");
     let second = paste(home, 2);
     let before = outputs(&routes, 2).await;
     store.pictures_recorded().await;
     assert!(store.at(&second).is_none());
     assert_eq!(bytes_of(&routes, &ArtifactStore::id_of(&second)).await, (StatusCode::OK, b"picture 2".to_vec()));
-    drop((store, routes));
-
-    fs::remove_file(&log).unwrap();
-    fs::rename(home.join("saved"), &log).unwrap();
-    // A crash can leave an incomplete last line after the last durable record.
-    fs::OpenOptions::new().append(true).open(&file).unwrap().write_all(b"{\"a\":").unwrap();
-    let (store, routes) = open(home).await;
+    query("PRAGMA query_only = 0");
     assert_eq!(ids(&outputs(&routes, 2).await), ids(&before));
     store.pictures_recorded().await;
-    assert!(fs::read(file).unwrap().starts_with(&prior));
-    assert_eq!(journal_lines(home), 2);
     drop((store, routes));
-    let (store, _) = open(home).await;
+
+    let (store, routes) = open(home).await;
+    assert_eq!(ids(&outputs(&routes, 2).await), ids(&before));
     for path in [first, second] { assert_eq!(store.at(&path).unwrap().versions.len(), 1); }
 }
 

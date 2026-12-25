@@ -45,7 +45,6 @@ pub use kuvo_protocol::section_lines::{self, SectionLine};
 pub use kuvo_protocol::bot_words;
 pub mod git;
 pub mod help;
-pub mod groups;
 pub mod group_chats;
 pub mod ids;
 pub mod library;
