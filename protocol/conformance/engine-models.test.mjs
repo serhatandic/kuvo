@@ -403,7 +403,8 @@ test("only known folders use a project’s models, and session readiness uses it
   const worktree = path.join(here.home, "tree");
   const chat = path.join(here.home, "chat");
   const stranger = path.join(here.home, "stranger");
-  for (const folder of [project, worktree, chat, stranger]) fs.mkdirSync(folder, { recursive: true });
+  // (Models of a folder's own come from the OpenCode settings in it.)
+  for (const folder of [project, worktree, chat, stranger]) write(path.join(folder, "opencode.json"), "{}");
   const plain = reference("anthropic", "base");
   here.engine.providers.push({ id: plain.providerID });
   here.engine.models.push({ ...plain, name: "Base" });

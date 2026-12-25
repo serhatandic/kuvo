@@ -2,6 +2,7 @@
 
 mod cache;
 mod early;
+mod place;
 mod plan;
 mod sign_in_files;
 pub(crate) mod order;
@@ -9,6 +10,7 @@ pub(crate) mod order;
 mod picker_catalog;
 pub(crate) mod kept;
 pub(crate) use cache::CatalogCache;
+pub(crate) use place::list_headers;
 pub use sign_in_files::SignInFiles;
 
 use std::{
@@ -693,6 +695,7 @@ pub struct SettingsModel {
 
 /// A passive read can cross the server's idle deadline. Use its saved list if that
 /// run ended, but do not disguise a failed read from a server that is still running.
+/// `directory` is only opened for it where its list can differ (`place`).
 async fn catalog_for(
     engine: &Engine,
     lease: Option<&Lease>,
@@ -700,6 +703,7 @@ async fn catalog_for(
     refresh: bool,
 ) -> Option<std::sync::Arc<Catalog>> {
     if let Some(lease) = lease {
+        let directory = place::asked_in(engine, lease, directory).await;
         if let Some(catalog) = engine.catalogs.get(engine, lease, directory, refresh).await {
             return Some(catalog);
         }

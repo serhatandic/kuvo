@@ -1,4 +1,4 @@
-//! A single tool-free answer, in a temporary folder and without a native conversation.
+//! A single tool-free answer, in an empty folder and without a native conversation.
 
 use super::{diagnostic::redact, program::Program};
 use crate::{
@@ -36,13 +36,11 @@ fn run(
     let executable = program
         .executable(&env)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Claude Code isn't installed."))?;
-    let scratch = program.scratch();
-    kuvo_store::files::private_folder(&scratch)?;
-    let folder = tempfile::tempdir_in(scratch)?;
+    let folder = crate::generate::folder(&program.home)?;
     let mut spawn = Spawn::new(executable.path(), env);
     spawn.executable = executable;
     spawn.priority = Priority::Background;
-    spawn.cwd = Some(folder.path().to_owned());
+    spawn.cwd = Some(folder);
     spawn.stdin = Stdio::Pipe;
     spawn.stdout = Stdio::Pipe;
     spawn.args = [

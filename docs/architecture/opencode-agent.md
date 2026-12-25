@@ -26,6 +26,14 @@ models and sign-ins are read.
   conversation releases its hold after three minutes, then the server parks after the shared
   five-second release grace. Active turns and their operations keep their holds
   (`opencode/server.rs`, `session_runs.rs`).
+- **The folders it has open.** OpenCode opens a project for each folder it's asked something in: about
+  13 MB, and a process for each tool server, Kuvo's own (`kuvo-box mcp`) too. Kuvo has it let go of
+  one after five minutes in which nothing happens (`experimental.location_idle_timeout`, an hour by
+  default), unless your settings for every project say how long. OpenCode keeps a folder where a turn, a subagent, a command or an approval is under way,
+  and opens one again with its next message. So Kuvo opens none only to read: models are asked for
+  in a folder only where other OpenCode settings hold than in its own folder, or with GitLab, which
+  lists by project (`kuvo_engine/src/models/place.rs`),
+  and every one-off answer, of any agent, runs in one empty folder (`kuvo_agents/src/generate.rs`).
 - **A conversation is one of its sessions** with the conversation's own ID, so Kuvo's tools (one
   of its MCP servers, from the tools relay) know which conversation called them.
 - **Kuvo's instructions** go in its session's instructions entry, not in the prompt.
