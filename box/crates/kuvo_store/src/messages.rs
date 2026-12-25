@@ -16,6 +16,7 @@ use std::{
 };
 use tokio::sync::oneshot;
 
+mod beta_queue;
 pub mod done;
 pub mod line;
 
@@ -117,7 +118,7 @@ impl Messages {
         if let Err(error) = trial.of() {
             eprintln!("Whether this Kuvo is on trial can't be read yet: {error}");
         }
-        let writer = Writer { folder: folder.clone(), connection: None, damaged: false, trial: trial.clone() };
+        let writer = Writer { folder: folder.clone(), connection: None, damaged: false, filing: false, trial: trial.clone() };
         // (Without its thread, each request is answered that it can't be done.)
         if let Err(error) = std::thread::Builder::new().name("messages".into()).spawn(move || writer.work(&asked)) {
             eprintln!("Kuvo's messages can't be opened: {error}");
@@ -193,6 +194,8 @@ struct Writer {
     connection: Option<Connection>,
     /// SQLite said so: it's put right before it's used again.
     damaged: bool,
+    /// Its changes are in the betas' files too (`beta_queue`).
+    filing: bool,
     trial: Arc<Trial>,
 }
 
@@ -232,27 +235,53 @@ impl Writer {
 
     fn transact<T>(&mut self, saves: bool, work: impl FnOnce(&Connection) -> Result<T, Error>) -> Result<T, Error> {
         if self.connection.is_none() {
-            self.connection = Some(self.open()?);
+            let mut connection = self.open()?;
+            self.filing = true;
+            let trial = self.trial.of()?.map(str::to_owned);
+            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            beta_queue::take_in(&transaction, self.within(), trial.as_deref())?;
+            crate::fence::check()?;
+            transaction.commit()?;
+            self.connection = Some(connection);
         }
+        let run = self.within().to_owned();
+        let trial = self.filing && self.trial.goes_on()?;
         let connection = self.connection.as_mut().expect("just opened");
+        if self.filing && !trial {
+            if let Err(error) = beta_queue::take_out(connection, &run) {
+                eprintln!("The files Kuvo's queue was in can't be removed: {error}");
+            }
+            self.filing = false;
+        }
         if !saves {
             return work(&*connection.transaction()?);
         }
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let done = work(&transaction)?;
+        if trial {
+            beta_queue::note(&transaction)?;
+        }
         // (Another Kuvo reads this after it claims the home: none of it comes after that.)
         crate::fence::check()?;
         transaction.commit()?;
         Ok(done)
     }
 
-    /// What's saved is written to the files of an earlier Kuvo too.
+    /// What's saved is written to the files of an earlier Kuvo too: a message is in its agent's
+    /// (`then`) before it's gone from the queue's.
     fn follow(&mut self, then: Option<impl FnOnce(&Connection) -> Result<(), Error>>) -> Result<(), Error> {
+        let run = self.within().to_owned();
         let Some(connection) = self.connection.as_mut() else { return Ok(()) };
         if let Some(then) = then {
             crate::fence::check()?;
             let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             then(&transaction)?;
+            transaction.commit()?;
+        }
+        if self.filing {
+            crate::fence::check()?;
+            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            beta_queue::file(&transaction, &run)?;
             transaction.commit()?;
         }
         Ok(())
@@ -284,6 +313,11 @@ impl Writer {
             return Err(rusqlite::Error::SqliteFailure(damage, Some(said)).into());
         }
         Ok(db)
+    }
+
+    /// The home's `run`.
+    fn within(&self) -> &Path {
+        self.folder.parent().unwrap_or(&self.folder)
     }
 
     fn mended(&self) -> PathBuf {
