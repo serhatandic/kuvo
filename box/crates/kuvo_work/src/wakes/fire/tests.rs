@@ -16,6 +16,8 @@ struct Stand {
     inbox: Vec<(String, String)>,
     sent: Mutex<Vec<Told>>,
     down: bool,
+    /// Those whose agent is still to be asked about them.
+    asking: Mutex<Vec<String>>,
     /// Done as it's first asked something.
     meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
@@ -39,9 +41,12 @@ impl Reach for Stand {
     async fn stopped(&self, session: &str) -> bool {
         self.stopped.iter().any(|each| each == session)
     }
-    async fn takes_next_round(&self, session: &str, occurrence: &str) -> Result<bool, Unreachable> {
+    async fn takes_next_round(&self, session: &str, occurrence: &str) -> Result<Option<bool>, Unreachable> {
         self.asked();
-        Ok(self.inbox.iter().any(|(id, key)| id == session && key == occurrence))
+        if self.asking.lock().unwrap().iter().any(|key| key == occurrence) {
+            return Ok(None);
+        }
+        Ok(Some(self.inbox.iter().any(|(id, key)| id == session && key == occurrence)))
     }
     async fn deliver(
         &self,
@@ -308,6 +313,26 @@ async fn a_repeating_one_still_waiting_from_last_time_isnt_sent_again() {
     home.round(&engine, NOW).wakes().await;
     assert!(engine.sent.lock().unwrap().is_empty());
     assert_eq!(home.left("bot_ada"), [format!("{}-Ab1-30m", NOW - 5 + 1_800)]);
+}
+
+/// The last of a repeating one was cut off, and its agent is still to be asked about it: the next round
+/// waits for that, and nothing else of the same bot does.
+#[tokio::test]
+async fn one_whose_last_is_still_asked_about_holds_up_no_other() {
+    let home = home();
+    let (often, last) = (format!("{}-Ab1-30m", NOW - 5), format!("{}-Ab1-30m", NOW - 5 - 1800));
+    home.bot("bot_ada", "ses_ada", &[wake(&often, "Check"), wake(&format!("{}-Cd2", NOW - 4), "Once")]);
+    home.places.database.write(|tables| tables.put_sent("bot_ada", &Sent {
+        letters: "Ab1".into(), name: last.clone(), delivery: last.clone(), session: "ses_ada".into(), made: 1, at: 2,
+    })).unwrap();
+    let engine = Stand { asking: Mutex::new(vec![last]), ..Stand::default() };
+    let said = || engine.sent.lock().unwrap().iter().map(|told| told.1.clone()).collect::<Vec<_>>();
+    assert!(home.round(&engine, NOW).wakes().await);
+    assert_eq!((said(), home.left("bot_ada")), (vec!["Once".to_owned()], vec![often]));
+    assert_eq!(home.place("bot_ada").unwrap().retry, None);
+    engine.asking.lock().unwrap().clear();
+    home.round(&engine, NOW + 60).wakes().await;
+    assert_eq!(said(), ["Once", "Check"]);
 }
 
 /// Stop ends a conversation's wake-ups without waiting: one just being looked at doesn't come back.

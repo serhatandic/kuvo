@@ -1265,7 +1265,7 @@ impl SessionRuns {
         loop {
             let Some(line) = self.store.line(session).await? else { return Ok(None) };
             let known = turn.as_ref().and_then(Option::as_deref);
-            if line.iter().any(|input| input.begins_unanswered() && known != Some(input.id.as_str())) {
+            if line.iter().any(|input| (input.begins_unanswered() || input.turned_away(None)) && known != Some(input.id.as_str())) {
                 // (Read again after: the turn could have ended, or the next begun, in between.)
                 let now = self.current_turn(session.to_owned()).await?;
                 if turn.as_ref() != Some(&now) {
@@ -3603,10 +3603,12 @@ impl Service {
         if immediate_start {
             let wanted = id.clone();
             let starts = crate::inbox::Start { agent: attempt.input.model.provider.clone(), ..Default::default() };
+            let stopped = attempt.input.start_cancel.clone();
             let marked = self.store.edit_line(session, move |line| {
                 if let Some(waiting) = line.find_mut(&wanted) {
                     waiting.start_state = Some(crate::inbox::StartState::Handing);
-                    waiting.starts = Some(starts);
+                    // (Stopped by now, no restart begins it again.)
+                    waiting.starts = (!stopped.is_cancelled()).then_some(starts);
                     (true, true)
                 } else {
                     (false, false)

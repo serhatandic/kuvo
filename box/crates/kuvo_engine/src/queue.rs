@@ -245,6 +245,9 @@ pub(crate) struct Inbox {
     /// Its agent is still to be asked whether it has it: `unconfirmed` may be over soon.
     #[serde(default)]
     pub(crate) settling: bool,
+    /// The turn it was to begin was turned away before its agent was asked: it stays until sent again.
+    #[serde(default, rename = "turnedAway")]
+    pub(crate) turned_away: bool,
     /// Given to the turn under way: it can't be taken back or changed any more.
     #[serde(default, rename = "handedOver")]
     pub(crate) handed_over: bool,

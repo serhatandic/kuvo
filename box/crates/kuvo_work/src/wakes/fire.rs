@@ -23,7 +23,7 @@ use super::{
 pub(crate) trait Reach: Sync {
     async fn session(&self, id: &str) -> Result<Option<Value>, Unreachable>;
     async fn stopped(&self, session: &str) -> bool;
-    async fn takes_next_round(&self, session: &str, occurrence: &str) -> Result<bool, Unreachable>;
+    async fn takes_next_round(&self, session: &str, occurrence: &str) -> Result<Option<bool>, Unreachable>;
     async fn deliver_watch(&self, session: &str, occurrence: &str, note: &str, summary: Option<&str>, observation: Option<&Observation>) -> Result<WakeDelivered, Unreachable> {
         let _ = observation;
         self.deliver(session, occurrence, note, summary).await
@@ -51,7 +51,7 @@ impl Reach for WakeEngine {
     async fn stopped(&self, session: &str) -> bool {
         WakeEngine::stopped(self, session).await
     }
-    async fn takes_next_round(&self, session: &str, occurrence: &str) -> Result<bool, Unreachable> {
+    async fn takes_next_round(&self, session: &str, occurrence: &str) -> Result<Option<bool>, Unreachable> {
         WakeEngine::takes_next_round(self, session, occurrence).await
     }
     async fn deliver(
@@ -257,8 +257,11 @@ impl<R: Reach> Round<'_, R> {
         let mut waits = None;
         if wake.repeat.is_some() && let Some(last) = last {
             match self.reach.takes_next_round(&last.session, &last.delivery).await {
-                Ok(true) => waits = Some(last),
-                Ok(false) => {}
+                Ok(Some(true)) => waits = Some(last),
+                Ok(Some(false)) => {}
+                // (Its last was cut off, and its agent is being asked whether it had it: it stays
+                // due, and holds up none of the others.)
+                Ok(None) => return Ok(true),
                 Err(error) => return Ok(undelivered(place, &error)),
             }
         }

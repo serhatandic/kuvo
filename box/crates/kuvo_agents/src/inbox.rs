@@ -372,6 +372,12 @@ impl Input {
         self.start_state == Some(StartState::Handing)
     }
 
+    /// Whether the turn it was to begin ended before its agent was even asked (its folder gone, its
+    /// account signed out of), and it stays here, where `turn` is the turn under way.
+    pub(crate) fn turned_away(&self, turn: Option<&str>) -> bool {
+        self.held && self.start_state == Some(StartState::Preparing) && self.starts.is_none() && turn != Some(self.id.as_str())
+    }
+
     /// As the inbox lists it to clients.
     pub fn listed(&self, session: &str) -> Value {
         self.listed_in(session, None)
@@ -405,6 +411,9 @@ impl Input {
             || self.steer_receipt.as_ref().is_some_and(SavedReceipt::left_unconfirmed)
         {
             listed["unconfirmed"] = true.into();
+        }
+        if self.turned_away(turn) {
+            listed["turnedAway"] = true.into();
         }
         if self.steer_receipt.as_ref().is_some_and(|receipt| receipt.under_way) {
             listed["handedOver"] = true.into();
