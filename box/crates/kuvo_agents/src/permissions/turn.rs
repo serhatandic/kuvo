@@ -67,6 +67,10 @@ impl TurnRules {
             .flatten()
             .filter_map(|rule| serde_json::from_value::<Rule>(rule.clone()).ok())
             .collect();
+        // (A rule you've just made is kept with the session a little later. Until then it holds here.)
+        if let Ok(now) = super::settings::read_own(&self.settings.home, self.settings.location, policy.person_home.clone()).await {
+            policy.session_rules = holding(policy.session_rules, now);
+        }
         policy
             .allowed
             .extend(self.remembered.borrow().iter().cloned());
@@ -162,6 +166,18 @@ impl TurnRules {
         .await
         .map_err(Into::into)
     }
+}
+
+/// A session's `kept` rules, with what your own (`now`) hold back that it doesn't yet: what they
+/// allow besides is none of its own until it's kept so. What's never allowed stays last.
+pub(super) fn holding(mut kept: Vec<Rule>, now: Vec<Rule>) -> Vec<Rule> {
+    if now.iter().all(|rule| rule.effect == Effect::Allow || kept.contains(rule)) {
+        return kept;
+    }
+    let more: Vec<Rule> = now.into_iter().filter(|rule| rule.effect != Effect::Allow || kept.contains(rule)).collect();
+    let never: Vec<Rule> = kept.iter().filter(|rule| rule.effect == Effect::Deny).cloned().collect();
+    kept.extend(more.into_iter().chain(never));
+    kept
 }
 
 /// The rules that aren't "allow". One that never allows what a later rule does allow some of isn't

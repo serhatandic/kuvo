@@ -17,6 +17,7 @@ use std::{
 use base64::Engine as _;
 use reqwest::Method;
 use serde_json::{Map, Value, json};
+use kuvo_os::watch::{FileSet, WatchHub};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 
 use crate::{
@@ -1210,6 +1211,19 @@ pub(super) fn active_id(active: &Value, session: &str) -> Option<bool> {
 }
 
 impl Listener {
+    /// Its session's rules, as yours are now.
+    async fn hold_now(&self) -> io::Result<()> {
+        let held = self.sink.held().await?;
+        let at = format!("api/session/{}", self.native);
+        let info = self.turn.caller.call(Method::GET, &at, None, Some(&self.turn.directory)).await?;
+        let now = info["data"]["permissions"].as_array().map_or(&[][..], Vec::as_slice);
+        let rules = asks_too(now, None, &held);
+        if now != rules.as_slice() {
+            self.turn.caller.call(Method::PATCH, &at, Some(&json!({"permissions": rules})), Some(&self.turn.directory)).await?;
+        }
+        Ok(())
+    }
+
     fn note_sent(&mut self, id: &str) {
         self.sent.insert(id.to_owned());
     }
@@ -1222,6 +1236,8 @@ impl Listener {
         let mut recheck = tokio::time::interval(Duration::from_secs(1));
         recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut printed = self.shells.take_receiver();
+        let mut settings = FileSet::new(WatchHub::default());
+        settings.set_files(vec![self.turn.caller.settings()]);
         // (Commands of a turn taken up are followed from here.)
         let sessions: Vec<String> = std::iter::once(self.native.clone())
             .chain(self.children.keys().cloned())
@@ -1266,6 +1282,12 @@ impl Listener {
                         }
                     }
                     Err(broadcast::error::RecvError::Closed) => break Outcome::AgentExited(None),
+                },
+                // (What you never allow from now on holds in this turn too.)
+                _ = settings.changed() => {
+                    if let Err(error) = self.hold_now().await {
+                        eprintln!("OpenCode wasn't told of your changed permissions in its turn: {error}");
+                    }
                 },
                 // Only while a success may have been followed by another
                 // native run: a delayed response or transient read can clear it.

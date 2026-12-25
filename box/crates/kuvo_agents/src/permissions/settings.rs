@@ -34,6 +34,15 @@ pub(crate) async fn read_mcp_rules(
     read_rules(home, location, project_layers, "mcp.use").await
 }
 
+/// Your own rules (Settings › Permissions) as they are now, as a session keeps them.
+pub(crate) async fn read_own(home: &Path, location: ConfigLocation, person: Option<PathBuf>) -> io::Result<Vec<Rule>> {
+    let settings = kuvo_store::settings::value_async(home, matches!(location, ConfigLocation::Desktop)).await?;
+    let said = |rule: &Value| Some((rule["action"].as_str()?.to_owned(), rule["resource"].as_str()?.to_owned(), rule["effect"].as_str()?.to_owned()));
+    let rules: Vec<_> = settings["permissions"].as_array().into_iter().flatten().filter_map(said).collect();
+    let held = kuvo_store::agent_rules::held(rules.iter().map(|(action, resource, effect)| (action.as_str(), resource.as_str(), effect.as_str())), person.as_deref());
+    Ok(held.into_iter().filter_map(|rule| serde_json::from_value(serde_json::json!({"action": rule.action, "resource": rule.resource, "effect": rule.effect})).ok()).collect())
+}
+
 async fn read_rules(
     home: &Path,
     location: ConfigLocation,

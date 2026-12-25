@@ -159,9 +159,9 @@ for (const [version, executable] of releases) for (const many of [false, true]) 
 
     // A subagent is allowed no more than Settings does, by its own rules or by the project's.
     let jobs = 0;
-    const helped = async (agent, command, answer, more) => {
+    const helped = async (agent, command, answer, more, wait) => {
       const job = `Do job ${++jobs}.`, at = messages => messages.findIndex(message => message.role === "user" && JSON.stringify(message.content).includes(job));
-      script.push({ when: messages => at(messages) >= 0, tools: [shell(command)] });
+      script.push({ when: messages => at(messages) >= 0, wait, tools: [shell(command)] });
       return runs({ name: "subagent", args: { agent, description: "A job", prompt: job, ...more } }, answer,
         () => model.requests.some(({ messages }) => at(messages) >= 0 && messages.slice(at(messages)).some(message => message.role === "tool")));
     };
@@ -179,10 +179,23 @@ for (const [version, executable] of releases) for (const many of [false, true]) 
     // What you block counts from the next message, for a subagent that's told to go on too.
     await helped(helpers[1], "touch fine-again");
     const sessionID = (await native("api/session")).filter(each => each.parentID && each.agent === helpers[1]).sort((one, other) => one.time.created - other.time.created).at(-1).id;
-    write(path.join(home, "box/kuvo-settings-v1.json"), JSON.stringify({ permissions, agents, policies: [{ action: "tool.use", resource: "shell:touch late*", effect: "deny" }] }));
+    const settings = more => write(path.join(home, "box/kuvo-settings-v1.json"), JSON.stringify({ permissions: [...permissions, ...more], agents, policies: [{ action: "tool.use", resource: "shell:touch late*", effect: "deny" }] }));
+    settings([]);
     await helped(helpers[1], "touch late-by-new", undefined, { sessionID });
     assert.ok(model.requests.some(each => /touch fine-again/.test(JSON.stringify(each.messages)) && /touch late-by-new/.test(JSON.stringify(each.messages))), "another subagent was started");
     assert.ok(!made("late-by-new"), "what was blocked meanwhile ran in a subagent");
+    // So does a rule you add, and in a turn that runs.
+    const soon = { action: "shell", resource: "touch soon*", effect: "deny" }, now = { action: "shell", resource: "touch now*", effect: "deny" };
+    settings([soon]);
+    await helped(helpers[1], "touch soon-by-new", undefined, { sessionID });
+    assert.ok(!made("soon-by-new"), "what's never allowed from now on ran in a subagent");
+    const before = model.requests.length, running = helped(helpers[1], "touch now-by-new", undefined, { sessionID }, "told");
+    await until(() => model.requests.length > before + 1, said, 30000);
+    settings([soon, now]);
+    await until(async () => (await native("api/session")).some(each => !each.parentID && each.permissions?.some(rule => rule.resource === now.resource)), said, 30000);
+    model.open("told");
+    await running;
+    assert.ok(!made("now-by-new"), "what's never allowed from now on ran in a subagent of a turn that ran");
 
     // What it made of all its settings, as it says itself.
     const listed = await native("api/agent");

@@ -420,6 +420,11 @@ pub struct Caller {
 }
 
 impl Caller {
+    /// The file your settings are in.
+    pub fn settings(&self) -> PathBuf {
+        self.inner.root.join(kuvo_store::settings::FILE)
+    }
+
     /// COMPAT(2027-03-11): A request of its own to one of its routes (an older Mac's, passed through as it sent it).
     /// Goes when all supported peers, clients and rollback releases use the replacement.
     pub fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
