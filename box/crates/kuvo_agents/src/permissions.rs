@@ -22,6 +22,14 @@ use std::{
 /// What an agent hears of what a rule doesn't allow it.
 pub(crate) const NOT_ALLOWED: &str = "Kuvo Code's settings don't allow this (Settings › Permissions, or this session's rules).";
 
+/// A rule for nothing that says some of what its resource names, an action, is never allowed.
+pub(crate) const SOME_NEVER: &str = "kuvo_some_never";
+
+/// Whether Kuvo can tell all that `ask` would run.
+pub(crate) fn understood(ask: &PermissionAsk) -> bool {
+    !is_shell(&ask.action) || ask.resources.iter().all(|line| shell::split(line).known)
+}
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Effect {

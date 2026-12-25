@@ -40,9 +40,11 @@ models and sign-ins are read.
   rules count after Kuvo's, and a project can give them (`agents.build.permissions`, a subagent of
   its own). What was once always allowed is OpenCode's to remember for the whole project. So Kuvo's
   plugin looks at each thing OpenCode is about to do. It refuses what the conversation never allows,
-  by its rules as they are now, for its subagents too. It has the box asked about what such a rule
-  let through, and about everything of a kind some of which is never allowed. A subagent of yours
-  keeps the rules you gave it, but is asked about what a rule of yours never allows some of.
+  by its rules as they are now, for its subagents too. It has you asked about what a project let
+  through. Whatever else is allowed of a kind some of which is never allowed goes to the box alone,
+  which knows all a command runs: it refuses what's never allowed and lets the rest go on, and nothing
+  is shown of it. Only a command Kuvo can't read whole is asked of you. Where the plugin couldn't run,
+  the log says so, and OpenCode's own reading of the rules is all that holds.
 - **The folders it has open.** OpenCode opens a project for each folder it's asked something in: about
   13 MB, and a process for each tool server, Kuvo's own (`kuvo-box mcp`) too. Kuvo has it let go of
   one after five minutes in which nothing happens (`experimental.location_idle_timeout`, an hour by

@@ -65,8 +65,28 @@ async function conversation(executable, { settings, project = {}, person = {}, k
       assert.equal((await rows()).filter(row => row.type === "idle").at(-1).outcome, outcome ?? (asked.length && !answer ? "interrupted" : "succeeded"), await said());
       return asked.length;
     };
+    // OpenCode asked itself, as in a terminal.
+    const native = async (route, body) => {
+      const { port, password } = readJSON(path.join(home, "run/agents/opencode/server.json"));
+      const answer = await fetch(`http://127.0.0.1:${port}/${route}`, { method: body ? "POST" : "GET", body: body && JSON.stringify(body), headers: { authorization: `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`, "content-type": "application/json", "x-opencode-directory": encodeURIComponent(work) } });
+      const text = await answer.text();
+      assert.ok(answer.ok, `${route}: ${answer.status} ${text}`);
+      return text && JSON.parse(text).data;
+    };
     await check({
-      home, work, script, model, rows, asks, said, send, ends, log: () => box.log(),
+      native,
+      /** Runs `command`, which OpenCode is told there to always allow (and all like it). */
+      always: async command => {
+        script.push({ tools: [shell(command)] });
+        await send();
+        await until(async () => (await asks()).length, said, 30000);
+        const open = await Promise.all((await native("api/session")).map(async each => (await native(`api/session/${each.id}/permission`)).map(ask => [each.id, ask.id])));
+        const [asked] = open.flat();
+        await native(`api/session/${asked[0]}/permission/${asked[1]}/reply`, { decision: "always" });
+        await until(async () => !(await asks()).length, said, 30000);
+        await ends("once");
+      },
+      home, work, script, model, rows, said, send, ends, log: () => box.log(),
       get listener() { return listener; },
       made: name => fs.existsSync(path.join(work, name)),
       /** Sends a message whose answer uses `tool`. */
@@ -111,7 +131,7 @@ for (const [version, executable] of releases) for (const many of [false, true]) 
   // (One that may use everything, as its own rules say.)
   agents[helpers[1]].permissions = everything;
   agents[helpers[0]].permissions = [{ action: "shell", resource: "ls *", effect: "allow" }];
-  await conversation(executable, { settings: { permissions, agents }, project, person: other("person") }, async ({ home, work, script, model, asks, said, send, ends, runs, made, log, stop, die, start }) => {
+  await conversation(executable, { settings: { permissions, agents }, project, person: other("person") }, async ({ home, work, script, model, native, always, said, runs, made, log, stop, die, start }) => {
     const folder = path.join(home, "run/agents/opencode"), texts = path.join(folder, "texts");
     assert.equal(await runs(shell("touch fine")), 0, "a command that's never asked about was");
     assert.ok(made("fine"), await said());
@@ -132,24 +152,8 @@ for (const [version, executable] of releases) for (const many of [false, true]) 
     assert.equal(await runs({ name: "read", args: { path: path.join(work, "key.pem") } }), 0);
     assert.ok(!JSON.stringify(model.requests).includes("THE KEY"), "a file that's never read was read");
 
-    // OpenCode asked itself, as in a terminal.
-    const native = async (route, body) => {
-      const { port, password } = readJSON(path.join(folder, "server.json"));
-      const answer = await fetch(`http://127.0.0.1:${port}/${route}`, { method: body ? "POST" : "GET", body: body && JSON.stringify(body), headers: { authorization: `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`, "content-type": "application/json", "x-opencode-directory": encodeURIComponent(work) } });
-      const text = await answer.text();
-      assert.ok(answer.ok, `${route}: ${answer.status} ${text}`);
-      return text && JSON.parse(text).data;
-    };
     // What OpenCode was told there to always allow isn't more than Settings allows.
-    script.push({ tools: [shell("sh -c 'cp opencode.json always'")] });
-    await send();
-    const [asked] = await until(async () => {
-      const all = await Promise.all((await native("api/session")).map(async each => (await native(`api/session/${each.id}/permission`)).map(ask => [each.id, ask.id])));
-      return all.flat().length && all.flat();
-    }, said, 30000);
-    await native(`api/session/${asked[0]}/permission/${asked[1]}/reply`, { decision: "always" });
-    await until(async () => !(await asks()).length, said, 30000);
-    await ends("once");
+    await always("sh -c 'cp opencode.json always'");
     assert.ok(made("always"), await said());
     assert.equal(await runs(shell("sh -c 'touch never-after-always'")), 0);
     assert.ok(!made("never-after-always"), "a command that's never allowed ran after another like it was always allowed");
@@ -161,7 +165,7 @@ for (const [version, executable] of releases) for (const many of [false, true]) 
     let jobs = 0;
     const helped = async (agent, command, answer, more) => {
       const job = `Do job ${++jobs}.`, at = messages => messages.findIndex(message => message.role === "user" && JSON.stringify(message.content).includes(job));
-      script.push({ when: messages => at(messages) >= 0, tools: [shell(command)] });
+      script.push({ when: messages => at(messages) >= 0, tools: [command.name ? command : shell(command)] });
       return runs({ name: "subagent", args: { agent, description: "A job", prompt: job, ...more } }, answer,
         () => model.requests.some(({ messages }) => at(messages) >= 0 && messages.slice(at(messages)).some(message => message.role === "tool")));
     };
@@ -171,6 +175,11 @@ for (const [version, executable] of releases) for (const many of [false, true]) 
       await helped(agent, `touch fine-by-${at}`);
       assert.ok(made(`fine-by-${at}`), await said());
     }
+    // (One of yours that may use everything is asked about nothing, and Kuvo sees what's hidden in it.)
+    assert.equal(await helped(helpers[1], "cp opencode.json own"), 0);
+    assert.ok(made("own"), await said());
+    assert.equal(await helped(helpers[1], "sh -c 'touch never-in-own'"), 0);
+    assert.ok(!made("never-in-own"), "a subagent of yours ran a command that's never allowed");
     for (const [at, agent] of ["project", helpers[0]].entries()) {
       assert.equal(await helped(agent, `cp opencode.json asked-by-${at}`, "once"), 1, `the project allowed ${agent} what Kuvo asks about`);
       assert.ok(made(`asked-by-${at}`), await said());
@@ -179,10 +188,13 @@ for (const [version, executable] of releases) for (const many of [false, true]) 
     // What you block counts from the next message, for a subagent that's told to go on too.
     await helped(helpers[1], "touch fine-again");
     const sessionID = (await native("api/session")).filter(each => each.parentID && each.agent === helpers[1]).sort((one, other) => one.time.created - other.time.created).at(-1).id;
-    write(path.join(home, "box/kuvo-settings-v1.json"), JSON.stringify({ permissions, agents, policies: [{ action: "tool.use", resource: "shell:touch late*", effect: "deny" }] }));
+    write(path.join(home, "box/kuvo-settings-v1.json"), JSON.stringify({ permissions, agents, policies: ["shell:touch late*", "read:*.late"].map(resource => ({ action: "tool.use", resource, effect: "deny" })) }));
     await helped(helpers[1], "touch late-by-new", undefined, { sessionID });
     assert.ok(model.requests.some(each => /touch fine-again/.test(JSON.stringify(each.messages)) && /touch late-by-new/.test(JSON.stringify(each.messages))), "another subagent was started");
     assert.ok(!made("late-by-new"), "what was blocked meanwhile ran in a subagent");
+    write(path.join(work, "key.late"), "THE LATE KEY");
+    await helped(helpers[1], { name: "read", args: { path: path.join(work, "key.late") } }, undefined, { sessionID });
+    assert.ok(!JSON.stringify(model.requests).includes("THE LATE KEY"), "a file that's never read from now on was read in a subagent");
 
     // What it made of all its settings, as it says itself.
     const listed = await native("api/agent");
@@ -223,13 +235,18 @@ for (const [version, executable] of releases) test(`OpenCode ${version} leaves e
     policies: [{ action: "tool.use", resource: "shell:mkdir *", effect: "deny" }, { action: "tool.use", resource: "shell:mkdir fine*", effect: "allow" }],
   };
   const person = { permissions: [{ action: "edit", resource: "*", effect: "ask" }, { action: "shell", resource: "*", effect: "allow" }] };
-  await conversation(executable, { settings, person, project: { permissions: everything, agents: { build: { permissions: everything } } } }, async ({ said, runs, made }) => {
+  await conversation(executable, { settings, person, project: { permissions: everything, agents: { build: { permissions: everything } } } }, async ({ always, said, runs, made }) => {
     assert.equal(await runs(shell("mkdir fine-one")), 0);
     assert.ok(made("fine-one"), await said());
     assert.equal(await runs(shell("mkdir other")), 0);
     assert.ok(!made("other"), "a command that's never allowed ran");
     assert.equal(await runs(shell("cp opencode.json asked"), "once"), 1, "a command no rule is for wasn't asked about");
     assert.ok(made("asked"), await said());
+    await always("sh -c 'cp opencode.json always'");
+    assert.equal(await runs(shell("sh -c 'mkdir other'")), 0);
+    assert.ok(!made("other"), "a command that's never allowed ran after another like it was always allowed");
+    assert.equal(await runs(shell("sh -c 'mkdir fine-two'")), 0);
+    assert.ok(made("fine-two"), await said());
     assert.equal(await runs({ name: "glob", args: { pattern: "*.json" } }, "once"), 1, "the project allowed what you're to be asked about");
   });
 });

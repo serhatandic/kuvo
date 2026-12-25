@@ -260,6 +260,10 @@ impl From<Failure> for io::Error {
     }
 }
 
+fn mark(password: &str) -> String {
+    format!("kuvo_{}", &hex::encode(Sha256::digest(password))[..16])
+}
+
 /// How long it keeps a folder open in which nothing happens (its own default is an hour).
 fn folder_idle() -> String {
     if std::env::var_os("KUVO_TEST_PATH_ONLY").as_deref() == Some(std::ffi::OsStr::new("1"))
@@ -420,6 +424,11 @@ pub struct Caller {
 }
 
 impl Caller {
+    /// The word its plugin puts to an ask only the box is to answer (`withheld`).
+    pub(super) fn mark(&self) -> String {
+        mark(&self.record.password)
+    }
+
     /// COMPAT(2027-03-11): A request of its own to one of its routes (an older Mac's, passed through as it sent it).
     /// Goes when all supported peers, clients and rollback releases use the replacement.
     pub fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
@@ -1120,7 +1129,7 @@ impl Inner {
         super::told::forget(&self.folder);
         let _texts = PendingTexts(self.folder.clone());
         // (No project can know it: it would say where Kuvo's rules end.)
-        let mark = format!("kuvo_{}", &hex::encode(Sha256::digest(token))[..16]);
+        let mark = mark(&password);
         let rules = if self.native_sign_ins.is_some() { None } else { self.rules().await.unwrap_or_default() };
         let config = if self.native_sign_ins.is_some() {
             // No conversations, Kuvo tools or skills on the sign-in service.
@@ -1265,10 +1274,10 @@ impl Inner {
         eprintln!("OpenCode's programs can see Kuvo's settings for its server, and a project's settings can allow what Kuvo asks about: {why}");
     }
 
-    /// What tells the rules it's told now from those it was started with.
+    /// What tells the rules, and Blocks, it's told now from those it was started with.
     async fn rules(&self) -> io::Result<Option<String>> {
         let settings = kuvo_store::settings::value_async(&self.root, kuvo_os::mac_box::mac_home(&self.root)).await?;
-        Ok(super::told::fingerprint(&settings["permissions"]))
+        Ok(super::told::fingerprint([&settings["permissions"], &settings["policies"]]))
     }
 
     /// Its settings for the box's conversations: it asks before the tools Ask First is about (the
