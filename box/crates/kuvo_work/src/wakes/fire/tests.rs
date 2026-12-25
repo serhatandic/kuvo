@@ -39,7 +39,7 @@ impl Reach for Stand {
     async fn stopped(&self, session: &str) -> bool {
         self.stopped.iter().any(|each| each == session)
     }
-    async fn waits_occurrence(&self, session: &str, occurrence: &str) -> Result<bool, Unreachable> {
+    async fn takes_next_round(&self, session: &str, occurrence: &str) -> Result<bool, Unreachable> {
         self.asked();
         Ok(self.inbox.iter().any(|(id, key)| id == session && key == occurrence))
     }

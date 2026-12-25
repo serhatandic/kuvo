@@ -242,6 +242,9 @@ pub(crate) struct Inbox {
     pub(crate) preparing: bool,
     #[serde(default)]
     pub(crate) unconfirmed: bool,
+    /// Its agent is still to be asked whether it has it: `unconfirmed` may be over soon.
+    #[serde(default)]
+    pub(crate) settling: bool,
     /// Given to the turn under way: it can't be taken back or changed any more.
     #[serde(default, rename = "handedOver")]
     pub(crate) handed_over: bool,

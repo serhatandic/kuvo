@@ -23,7 +23,7 @@ use super::{
 pub(crate) trait Reach: Sync {
     async fn session(&self, id: &str) -> Result<Option<Value>, Unreachable>;
     async fn stopped(&self, session: &str) -> bool;
-    async fn waits_occurrence(&self, session: &str, occurrence: &str) -> Result<bool, Unreachable>;
+    async fn takes_next_round(&self, session: &str, occurrence: &str) -> Result<bool, Unreachable>;
     async fn deliver_watch(&self, session: &str, occurrence: &str, note: &str, summary: Option<&str>, observation: Option<&Observation>) -> Result<WakeDelivered, Unreachable> {
         let _ = observation;
         self.deliver(session, occurrence, note, summary).await
@@ -51,8 +51,8 @@ impl Reach for WakeEngine {
     async fn stopped(&self, session: &str) -> bool {
         WakeEngine::stopped(self, session).await
     }
-    async fn waits_occurrence(&self, session: &str, occurrence: &str) -> Result<bool, Unreachable> {
-        WakeEngine::waits_occurrence(self, session, occurrence).await
+    async fn takes_next_round(&self, session: &str, occurrence: &str) -> Result<bool, Unreachable> {
+        WakeEngine::takes_next_round(self, session, occurrence).await
     }
     async fn deliver(
         &self,
@@ -256,7 +256,7 @@ impl<R: Reach> Round<'_, R> {
         // (A repeating one whose last still waits there goes with that one.)
         let mut waits = None;
         if wake.repeat.is_some() && let Some(last) = last {
-            match self.reach.waits_occurrence(&last.session, &last.delivery).await {
+            match self.reach.takes_next_round(&last.session, &last.delivery).await {
                 Ok(true) => waits = Some(last),
                 Ok(false) => {}
                 Err(error) => return Ok(undelivered(place, &error)),
