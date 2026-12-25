@@ -15,6 +15,7 @@ mod leftovers;
 mod library_artifacts;
 mod marketplace;
 mod models_told;
+mod news;
 mod usage;
 mod usage_history_peers;
 mod usage_peers;
@@ -152,6 +153,7 @@ pub async fn run(
     }).map(|config| config.key);
     let relay = relay_config.map(Relay::start_resident).or_else(|| bootstrap.relay.map(Relay::start));
     prepared.record_build(VERSION)?;
+    kuvo_setup::set_up_on::note(home);
     let (tools, browser_tools, tool_engine) =
         agents::tools::relay(home, engine.clone(), kind == ComputerKind::Mac).await?;
     kuvo_agents::login_path::refresh(home).await;
@@ -731,7 +733,7 @@ pub async fn run(
         analytics::follow(analytics.clone(), setup_routes.clone())
     });
     setup_routes.register_management(&mut routes, Some(work_queue.record_edits()));
-    setup.handle().register_ssh(&mut routes, home);
+    setup.handle().register_add_page(&mut routes);
     let worktrees = kuvo_services::git::Worktrees::new(engine.clone(), home.to_owned());
     let archives = kuvo_services::settings::register(
         &mut routes,
@@ -1181,6 +1183,7 @@ pub async fn run(
     };
     let bots_settled = bots.settle_at_start();
     let primary_checklist = bots.follow_primary_checklist();
+    let models_followed = bots.follow_models();
     // Bots are told again what their personality is when you change one, here or elsewhere.
     let bots_retold = {
         let (bots, mut changes) = (bots.clone(), setup.handle().personality_changes());
@@ -1483,7 +1486,7 @@ pub async fn run(
     );
     peers.register_bell(&mut routes);
     peers.register_moves(&mut routes, engine.clone());
-    help::register(home, peers.reader(), setup_routes.clone(), &mut routes)?;
+    help::register(home, peers.reader(), &mut routes)?;
     let info_updates = peers.reader();
     let looks_for_updates = updates.is_some();
     let info_home = kuvo_store::home::Home::new(home.to_path_buf())?;
@@ -1720,7 +1723,7 @@ pub async fn run(
     ));
     let (models_told, models) = tokio::sync::watch::channel(None);
     let models_source = tokio::spawn(models_told::follow(
-        home.to_owned(), bots.engine().clone(), sessions.clone(), peers.reader(), agent_shutdown.clone(), models_told,
+        home.to_owned(), bots.engine().clone(), sessions.clone(), agent_shutdown.clone(), models_told,
     ));
     let (asked, asks) = tokio::sync::watch::channel(read_asked(home).await);
     let asked_source = tokio::spawn(follow_asked(home.to_owned(), asked));
@@ -1839,6 +1842,7 @@ pub async fn run(
     bots_settled.abort();
     primary_bot_made.abort();
     primary_checklist.abort();
+    models_followed.abort();
     bots_retold.abort();
     bots_held.inspect(tokio::task::JoinHandle::abort);
     approvals_kept.abort();

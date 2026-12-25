@@ -47,6 +47,8 @@ mod pins;
 /// The one column at the window's left, in every state (`column-*`).
 #[path = "shots/column.rs"]
 mod column;
+#[path = "shots/whats_new.rs"]
+mod whats_new;
 
 /// The line under a conversation while its agent works, in every state (`line-*`).
 #[path = "shots/bot_chat.rs"]
@@ -737,7 +739,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "pull-card-approved", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pull_card_approved) },
     Screen { slug: "pull-card-merged", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pull_card_merged) },
     Screen { slug: "help-menu", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "whats-new", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new) },
     Screen { slug: "bot-wake-row-waking", width: 1200., height: 800., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_none) },
     Screen { slug: "bot-wake-row-scheduled", width: 1200., height: 800., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_none) },
     Screen { slug: "bot-wake-badge-hover", width: 1200., height: 800., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_none) },
@@ -1106,6 +1107,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "landed-changing", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "landed-lines", width: 1280., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "landed-lines-narrow", width: 760., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    // Asked a long question, and an answer it gave to a session's two.
+    Screen { slug: "landed-long", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "landed-long-narrow", width: 760., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "landed-steps", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[("m2", 1)], walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-elsewhere", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-setting-gone", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -2389,6 +2393,19 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "calm-bots-compact", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "calm-reply", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     // What's pinned on top of the bots, in every state.
+    Screen { slug: "whats-new-big", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new::open) },
+    Screen { slug: "whats-new-whole", width: 1280., height: 1420., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new::open) },
+    Screen { slug: "whats-new-smallest", width: 720., height: 480., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new::open) },
+    Screen { slug: "whats-new-strip", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new::open) },
+    Screen { slug: "whats-new-several", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new::open) },
+    Screen { slug: "whats-new-behind", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new::open) },
+    Screen { slug: "whats-new-fixes", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new::open) },
+    Screen { slug: "whats-new-nothing", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new::open) },
+    Screen { slug: "whats-new-note", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new::note) },
+    Screen { slug: "whats-new-note-several", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new::note) },
+    Screen { slug: "whats-new-note-hidden", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new::note_hidden) },
+    Screen { slug: "whats-new-note-strip", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new::note) },
+    Screen { slug: "whats-new-note-smallest", width: 720., height: 480., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new::note) },
     Screen { slug: "column", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::read) },
     Screen { slug: "column-tall", width: 1280., height: 1200., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::read) },
     Screen { slug: "column-nine", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::open) },
@@ -2535,6 +2552,17 @@ fn landed(stand_in: &StandIn, slug: &str) {
     };
     if matches!(slug, "asking-save-saved" | "asking-save-declined") {
         record("key", "vault", "STAGING_API_KEY", if slug == "asking-save-saved" { "You saved it in your Vault." } else { "Not saved." }, None);
+        return;
+    }
+    if slug.starts_with("landed-long") {
+        const LONG: &str = "Should a request over the limit wait its turn or be refused at once? Waiting keeps older apps working, and refusing at once says plainly what happened and lets the caller decide when to try again.";
+        stand_in.add_message("ses_dark", step("m1", 60_000., says("One thing first: where the limits are counted decides the rest."), json!([{ "line": format!("Asked: {LONG}"), "answer": "msg_ask_a" }])));
+        stand_in.add_message("ses_dark", step("m2", 50_000., json!([{ "type": "tool", "id": "t1", "name": "kuvo-browser_answer_ask", "title": "Answered a session", "doing": "Answering a session",
+            "answeredSession": { "session": "ses_copy", "title": "Pricing page copy", "computer": { "id": "here", "name": "Studio" },
+                "answer": { "line": "Price: Yearly first; Trial: Two weeks", "words": "**Which price comes first?**\n\nYearly first\n\n**How long is the trial?**\n\nTwo weeks" } },
+            "state": { "status": "completed", "input": { "session": "ses_copy", "answer": "{\"1\": \"Yearly first\", \"2\": \"Two weeks\"}", "reason": "The brief says so." }, "content": [{ "type": "text", "text": "Answered." }] } }]), json!([])));
+        stand_in.add_message("ses_dark", step("m3", 45_000., says("Meanwhile I moved the counter out of the request handler."), json!([])));
+        stand_in.add_message("ses_dark", answer("msg_ask_a", 40_000., LONG.into(), "Refuse it at once", false));
         return;
     }
     let asked = json!([{ "line": format!("Asked: {ASKED}"), "answer": "msg_ask_a" }]);
@@ -7153,7 +7181,7 @@ fn main() -> anyhow::Result<()> {
                     // (Dragged as wide as it goes there.)
                     "insights-large-narrowest" => 440.,
                     slug if slug.starts_with("column-title-") && slug.contains("-smallest") => 440.,
-                    "sidebar-narrow-bots" | "column-narrow" | "column-full-screen-narrow" | "pins-narrow" | "bots-compact-states" | "bots-resting-sessions-work-compact" | "calm-bots-compact" => kuvo::sidebar::COMPACT_WIDTH,
+                    "sidebar-narrow-bots" | "whats-new-strip" | "whats-new-note-strip" | "column-narrow" | "column-full-screen-narrow" | "pins-narrow" | "bots-compact-states" | "bots-resting-sessions-work-compact" | "calm-bots-compact" => kuvo::sidebar::COMPACT_WIDTH,
                     _ => kuvo::sidebar::WIDTH,
                 };
                 change(Change::SidebarWidth(width), cx);
@@ -7173,6 +7201,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_computer_name("WWWWW Engineering Workstation East Coast");
             },
             _ if screen.slug.starts_with("archived-") => archived_setup(&stand_in, screen.slug),
+            _ if screen.slug.starts_with("whats-new") => whats_new::stand_in(&stand_in, screen.slug, NOW),
             _ if screen.slug == "column" || screen.slug.starts_with("column-") => column::stand_in(&stand_in, screen.slug, NOW),
             _ if screen.slug.starts_with("pins-") => pins::stand_in(&stand_in, screen.slug, NOW),
             _ if screen.slug.starts_with("caps-") => plan_caps::stand_in(&stand_in, screen.slug, NOW),
@@ -10232,16 +10261,12 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
 }
 
 /// The window over your boxes: a session open on another of them (`elsewhere`), the first Quit's note (`quit-note`), the first-launch usage note at the window's corner (`usage-note`, and with the pointer over it: `usage-note-hover`), and another computer
-/// whose Kuvo is older than this app, its update chip's card open: waiting a long while, with
-/// Update Now (`update-waiting`), and being updated (`update-running`); one the box that lists it
-/// sets up again (`update-setup`), and one nothing here reaches over SSH (`update-ssh`). And this
+/// whose Kuvo is older than this app, its update chip's card open (`update-older`). And this
 /// Mac's own Kuvo waiting for the release this app carries (`update-own-waiting`), and taking it
 /// (`update-own-running`).
 fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
-    // (And #772's: an older machine's page with its one card, waiting with Update Now, failing with
-    // Try Again, under way, and offered by the box that lists it; a computer that can't be used,
-    // older or out of reach, as the window shows it.)
-    for slug in ["elsewhere", "quit-note", "usage-note", "usage-note-hover", "update-waiting", "update-running", "update-setup", "update-ssh", "update-own-waiting", "update-own-running", "page-update-waiting", "page-update-failed", "page-update-running", "page-older-offer", "blocked-held", "blocked-unreached", "computer-pairing-waiting", "computer-pairing-readd", "bots-background-offline", "insights-needs-update", "bots-remote-wake", "settings-mac-machine", "fleet-header-updating", "fleet-header-failed", "fleet-header-done", "fleet-overview", "fleet-overview-failed", "fleet-detail-behind", "fleet-detail-failed", "fleet-phase-1", "fleet-phase-2", "fleet-phase-3", "fleet-phase-4", "fleet-phase-5", "fleet-phase-6", "fleet-phase-7", "fleet-header-spinner",
+    // (And #772's: a computer that can't be used, older or out of reach, as the window shows it.)
+    for slug in ["elsewhere", "quit-note", "usage-note", "usage-note-hover", "update-older", "update-own-waiting", "update-own-running", "blocked-held", "blocked-unreached", "computer-pairing-waiting", "computer-pairing-readd", "bots-background-offline", "insights-needs-update", "bots-remote-wake", "settings-mac-machine", "fleet-header-updating", "fleet-header-failed", "fleet-header-done", "fleet-overview", "fleet-overview-failed", "fleet-detail-behind", "fleet-detail-failed", "fleet-phase-1", "fleet-phase-2", "fleet-phase-3", "fleet-phase-4", "fleet-phase-5", "fleet-phase-6", "fleet-phase-7", "fleet-header-spinner",
         "state-downloading", "state-getting-ready", "state-installing", "state-ready", "state-nothing-newer", "state-checking", "state-not-checked", "state-found", "state-check-failed", "state-blocked", "state-older", "state-offline", "state-asleep", "state-long-name", "state-settings-behind", "state-settings-updating", "state-settings-prepared", "state-settings-older", "state-settings-page",
         "state-stopped", "state-starting", "state-couldnt-start", "state-silent", "state-moving", "state-no-answer", "state-settings-stopped", "state-settings-starting", "state-settings-couldnt-start", "restart-to-update", "restart-question", "went-back", "went-back-panel", "went-back-group", "went-back-queue"] {
         if !only.is_empty() && !only.iter().any(|only| only == slug) {
@@ -10253,18 +10278,10 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
             let own = slug.starts_with("update-own-");
             if own {
                 stand_in.own_update_waits(if slug == "update-own-running" { "updating" } else { "waiting" }, 2);
-            } else if let Some(state) = slug.strip_prefix("page-update-") {
-                stand_in.bring_up_to_date("key_devbox", if state == "running" { "updating" } else { state }, false, 2);
-            } else if slug == "page-older-offer" {
-                // (Shown from devbox's window, whose box can't bring old-mini up: the list's can.)
-                stand_in.peer_box("key_devbox").expect("devbox").cant_bring_up("key_old", "Add computers from a Mac for now: on Linux, Kuvo Code can’t yet keep the list of your computers.");
-                stand_in.bring_up_to_date("key_old", "waiting", false, 0);
             } else if slug == "blocked-held" {
                 stand_in.peer_box("key_devbox").expect("devbox").set_older(true);
-                stand_in.bring_up_to_date("key_devbox", "waiting", false, 0);
             } else if slug == "insights-needs-update" {
                 stand_in.peer_box("key_devbox").expect("devbox").set_lacks(&["usage.insights"]);
-                stand_in.bring_up_to_date("key_devbox", "waiting", false, 0);
             } else if slug == "settings-mac-machine" {
                 stand_in.set_computer_system("key_devbox", Some("macOS 15.1"));
             } else if slug.starts_with("usage-note") {
@@ -10272,18 +10289,12 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                 stand_in.analytics_unnoted();
             } else if slug.starts_with("update-") {
                 stand_in.peer_box("key_devbox").expect("devbox").set_older(true);
-                if slug == "update-setup" {
-                    stand_in.sets_up_again("key_devbox");
-                } else if slug != "update-ssh" {
-                    stand_in.bring_up_to_date("key_devbox", if slug == "update-running" { "updating" } else { "waiting" }, slug == "update-waiting", 2);
-                }
             }
             // The setup updating to beta.38 (#848's notifier and Computers' update states).
             if let Some(phase) = slug.strip_prefix("fleet-phase-") {
                 // (2026-11-23, option A: each of an update's phases, its card open.)
                 stand_in.fleet_release(phase.parse::<usize>().unwrap_or(1) - 1, "0.8.0-beta.65", "0.8.0-beta.64");
                 let current = if matches!(phase,"4"|"5"|"6"|"7") { "0.8.0-beta.65" } else { "0.8.0-beta.64" };
-                stand_in.news_for(current);
                 let updater = kuvo::updates::stand_in::StandIn::installed(current, Some(NOW));
                 if phase == "3" {
                     updater.facts.borrow_mut().ready = Some("0.8.0-beta.65".into());
@@ -10306,7 +10317,6 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                     serde_json::json!({ "target": app, "stage": "finished", "phase": "done", "done": 3, "updating": 0, "behind": 1, "failed": 0, "dismissed": false, "failures": [], "shown": false }),
                     vec![("key_stand_in", at(app)), ("key_devbox", at(app)), ("key_studio", at(theirs)), ("key_old", at(app))],
                 );
-                stand_in.news_for(app);
                 stand_in.share_setup_lists();
                 let studio = stand_in.peer_box("key_studio").expect("studio");
                 let says = |name: &str, value: serde_json::Value| studio.info_says(name, value);
@@ -10443,12 +10453,6 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                     if slug == "elsewhere" {
                         assert!(home.switch_to("key_devbox", window, cx));
                         home.workspace().clone().update(cx, |workspace, cx| workspace.open_read_at_once("ses_releases", window, cx));
-                    }
-                    if slug == "page-older-offer" {
-                        assert!(home.switch_to("key_devbox", window, cx));
-                        home.workspace().clone().update(cx, |workspace, cx| workspace.show_computer(Some("key_old"), window, cx));
-                    } else if slug.starts_with("page-") {
-                        home.workspace().clone().update(cx, |workspace, cx| workspace.show_computer(Some("key_devbox"), window, cx));
                     }
                     if slug.starts_with("blocked-") {
                         assert!(home.switch_to("key_devbox", window, cx));
@@ -10777,4 +10781,3 @@ fn feedback(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>)
 fn feedback_unread(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     w.show_feedback(window, cx);
 }
-fn whats_new(w: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { w.show_whats_new(cx); }

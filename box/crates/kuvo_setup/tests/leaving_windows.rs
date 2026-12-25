@@ -96,7 +96,7 @@ fn a_removal_cut_short_is_finished_by_the_next() {
     drop(held);
     leaving::remove_app_alone(&places).unwrap();
     places.wait_ended(Choice::All, Duration::ZERO).unwrap();
-    assert_eq!(fs::read_dir(&receipts).unwrap().count(), 0);
+    assert!(!receipts.exists());
 }
 
 /// A Kuvo set up here in the meantime isn't the app's to take away.

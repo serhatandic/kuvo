@@ -25,6 +25,7 @@ use std::{
 pub mod links;
 pub mod openings;
 pub mod registry;
+pub mod releases;
 pub mod version;
 pub mod versions;
 

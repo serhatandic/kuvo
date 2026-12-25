@@ -233,6 +233,10 @@ digest. Nothing different: `base` is the acknowledged revision. Otherwise a `set
 `base` follows. A box that kept nothing, or too much of whose copy differs, answers
 `setupListsAck: 0` and gets a full copy, as does one that doesn't answer within a minute.
 
+What doesn't fit one mail goes in parts of 40,000 characters, and counts only once all of them are
+there. A box with `line.long-lists` takes up to 1,500 parts, about 45 MB. Any other takes 200, about
+6 MB: its `setupLists` has only the conversations used last, as many as fit.
+
 `agents` is what a box announces of itself. With `line.agents-delta`, a change to it goes as
 `agentsDelta`: `base`, `at`, and `delta` in the form of `line.copy-deltas`, over the announcement's
 compact JSON without its `at`. The minute's heartbeat has its revision in `agentsAt`. A box without
@@ -404,7 +408,9 @@ copy on, and no clock decides anything.
   the origin wrote it. `s` signs `"kuvo-link doc v1\0"` followed by those bytes. Boxes keep and
   forward the bytes unchanged. `n` goes up by one with each change (from 1 to 2^53−1). A document is
   at most 512 KiB plus up to 4.25 MiB for the Marketplace installation value alone in a
-  `setup-shared` replica or snapshot, or a `setup-checkpoint` manifest. A checkpoint never omits the
+  `setup-shared` replica or snapshot, or a `setup-checkpoint` manifest. Boxes read up to 2 MiB in
+  place of the 512 KiB (released betas don't), so a later version can write larger ones; one that
+  takes over a setup larger than it would make goes on writing it. A checkpoint never omits the
   library: released versions take that as an empty one. Where skills are over the previous limits
   (100 files and 64 KiB each), it has the same revision without them, named in `skillsLeftOut`. See
   [Marketplace sharing](../docs/architecture/skills.md#sharing-installed-skills). Vectors: `vectors/docs.json`.
@@ -417,9 +423,9 @@ copy on, and no clock decides anything.
   `leadership`. A member takes `peers` only from its setup's main, and never at a lower
   epoch.
 - **Exchange** (`docs` mail): a box sends `{give}`, or a big document in parts (40,000 characters
-  each). It also sends a digest, `{have: [[origin, kind, n, h]]}`, when it connects to the relay and
-  every ten minutes. A box that gets a digest answers with what the sender lacks, and with its own
-  digest when the sender has something newer. A document a box takes goes on to the other peers
+  each; unfinished ones take at most 32 MB per sender). It also sends a digest, `{have: [[origin,
+  kind, n, h]]}`, when it connects to the relay and every ten minutes. A box that gets a digest
+  answers with what the sender lacks, and with its own digest when the sender has something newer. A document a box takes goes on to the other peers
   that would take it, never back to where it came from.
 - **After reconnecting**, a member asks the main (`phoneSync`) for its signed `peers`, `phones` and
   shared values, and closes revoked devices' sessions as removals arrive.
@@ -475,10 +481,14 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   be joining already.) Show joined once the returned key appears in the roster.
   Only selected sign-ins and keys travel. Those already at the destination stay.
 - **Only an approved computer enrolls.** The main keeps with each invitation whom it lets in: the
-  key approved for a setup code, the key a rented sandbox claimed with, or the SSH connection it was
-  made for. It refuses every other enrollment. A member asks the main for the invitation (`act`,
-  area `addComputer`, `POST` `code`) and asks the same again with `approved`, the key, once it's
-  approved. Repeating it is safe. Another key is refused.
+  key approved for a setup code, or the key a rented sandbox claimed with. It refuses every other
+  enrollment. A member asks the main for the invitation (`act`, area `addComputer`, `POST` `code`)
+  and asks the same again with `approved`, the key, once it's approved. Repeating it is safe. Another
+  key is refused.
+- **Whether a computer can add others:** `GET kuvo/computers/add` (`can`, else `why`; `/events`
+  follows it). Its `hosts` and `tries` are always empty, for clients from before 0.8.0. The routes
+  that added a computer, set it up again, updated it or uninstalled Kuvo there over SSH are gone
+  (404); a member's request for one gets a 404 from the main, whose message names the code.
 - **Join this computer** (`computers.join`). Only the local app calls
   `POST kuvo/computers/join`. Ask with `{action:"status"}` on open and while waiting.
   Only `ready` enables entry. Send `{action:"request",code}` on explicit submit. An
@@ -710,6 +720,13 @@ agent's `settings_read` and `settings_change` of the page `app`.
   says it, so the box says it only where it’s asked; to another computer, only where that one has
   `group_chats.created` too. The detail route still accepts
   any saved group chat link. Use the detail revision for actions.
+  With `group_chats.newest`, `&newest=1` (on the detail and its events) begins at the last page, up to
+  50 messages or 64 KB, where more than that came after `after`; `page.after` says where it begins.
+  `&before=<n>` (on the detail) is the page that ends before message `n`, with only its own `results`.
+  With `newest`, `results` has only the latest one and those `asks` is about.
+  A chat’s computer from before answers both with the first page after `after`.
+  Between computers, a `read` with `changes: true` is answered with `changed`: the detail `whole`
+  first, then only what differs from the frame before (`delta`, as in `line.copy-deltas`).
   Every group chat takes messages, also at rest. `results` lists each result, oldest first, and
   `result` is the latest one. In `page`, a result is its leader's message (`kind` `result`): its
   `text` holds the conclusion, what happens now, what's still open and what's the person's call. `rest` says why nothing goes on.
@@ -1115,6 +1132,9 @@ A successful `answer_ask` step similarly carries optional `answeredSession: {ses
 resolved on the computer that answered the ask (even when the tool was given a name), and kept on
 the calling step across completion and receipt replays. Where the native step arrives late, the box
 recovers the saved identity from the exact successful call rather than looking up its current title.
+Where the answer was given as JSON (to several questions, or several choices), `answeredSession.answer:
+{line, words}` says it in words: in one line, and whole in Markdown, each question with its answer in the
+questions' order. Without it a client shows the call's own `answer` as it was written.
 
 A Kuvo `send_message` call has a `sendResult: {outcome, target, words}` on its tool step in
 conversation pages (a `session.message.updated` event tells clients to read that row again) and,
@@ -1648,9 +1668,6 @@ remain for updates from older Rust releases and the TypeScript bridge (which sti
 historical runtime). New Rust releases probe `selftest` alone and never fetch the engine
 catalogue. Remove these fields and the obsolete invocation when updates from those readers are
 no longer supported. Historical Mac import reads the 2.2.6 schema as data.
-The SSH copy settings phase may say `openCodeSignIns: false`: the receiving box needs no
-OpenCode installation for that copy. Older senders omit it and retain the original ready
-handshake; older receivers ignore it.
 
 ## The usage note
 
@@ -1773,7 +1790,7 @@ and removals to it by peer mail, and the main checks the asker again before it s
 - **WSL.** A WSL 2 box is a Linux box (Linux paths, process records, Unix sockets), which knows
   it's in WSL by the kernel release (`microsoft-standard`, `WSL2`). `kuvo/info`, `kuvo/computers`
   and peer announcements may carry `wsl: {version: 2, distro?, host?}` (`host`: the Windows
-  hostname). Over Windows SSH, Add picks a WSL 2 distro (Ubuntu first) and installs there.
+  hostname).
   `sshDistro` in `kuvo/computers` means: reach the box with
   `wsl.exe -d <distro> --cd ~ --exec /bin/sh .kuvo-code/bin/kuvo-start route-to` (or `route`); a
   distro name is ASCII letters, digits, `_`, `.` and `-`, starting with a letter or digit, at most

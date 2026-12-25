@@ -168,10 +168,6 @@ def main(kind, worktree, item, *args):
         pattern = args.pop(0) if args and args[0].startswith("--test-name-pattern=") else None
         if any(not re.fullmatch(r"[a-z0-9-]+", area) for area in args):
             raise ValueError("Invalid conformance area")
-        if wsl and (not args or "ssh-adding" in args) and binary.stat().st_size > 128 * 1024 * 1024:
-            print("The SSH installer refuses binaries over 128 MiB. Build with "
-                  "CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=symbols "
-                  "CARGO_PROFILE_DEV_OPT_LEVEL=1 for its conformance cases.", file=sys.stderr)
         config = {"kind": kind, "files": args, "pattern": pattern}
     subprocess.run(["sh", "scripts/build-built.sh"], cwd=root, check=True)
     runner = Path(__file__).resolve().parent

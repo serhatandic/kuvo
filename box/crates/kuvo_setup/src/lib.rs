@@ -20,7 +20,8 @@ pub mod installer;
 mod preferences;
 mod routes;
 pub mod seed;
-mod ssh;
+pub mod set_up_on;
+mod saved_over_ssh;
 
 mod lease;
 mod mac_host;
@@ -138,7 +139,6 @@ pub use actor::{
     AcceptedQueueLabels, LabelsNotSaved, ManagedDeviceChange, ManagedDeviceGrant, ManagedDeviceSave,
     MarketplaceSetup, ModelStar, PersonalityChanges, PreparedSetup, QueueLabel, QueueLabelLibrary,
     PrimaryBot, QueueNumberAllocation, QueueNumberLease, QueueSetup, SetupHandle, SetupRuntime, UsageSetup, VaultCatalogChanges, VaultSetup,
-    transient_ssh_pairings,
 };
 pub use actor::analytics::{AnalyticsChanged, Here as AnalyticsHere, SetupAnalytics, Shared as SharedAnalytics};
 pub use discovery::locate;
@@ -165,17 +165,11 @@ pub fn migrate_relay(relay: &str) -> &str {
 pub const ANALYTICS_FEATURE: &str = kuvo_peers::setup_lists::SETUP_ANALYTICS;
 /// What a computer whose release reads the setup's instructions for every session says it answers.
 pub const INSTRUCTIONS_FEATURE: &str = actor::instructions::FEATURE;
-/// What a computer that shares its What’s New record says it answers.
-pub const WHATS_NEW_FEATURE: &str = kuvo_peers::setup_lists::SETUP_WHATS_NEW;
 pub use routes::{Settled, PERSONALITY_EXCHANGE, RecordEditAnswer, RecordEditCall, RecordEditFuture, RecordEdits};
 
 pub use preferences::{project_app_personalities, project_kit_personalities};
 pub use installer::brought::BroughtComputer;
-pub use ssh::{SavedMachine, SavedOutput, with_saved_machine};
-/// An add over SSH's record of its fresh installation, which that installation leaves in place.
-pub const SSH_ADD_RECORD: &str = ssh::fresh::FILE;
-/// The account an add over SSH holds while it lasts, beside `~/.kuvo-code`.
-pub const SSH_ADD_RESERVATION: &str = ssh::account_scripts::RESERVATION;
+pub use saved_over_ssh::{SavedMachine, SavedOutput, account_held, with_saved_machine};
 
 pub mod leaving;
 pub mod uninstall;

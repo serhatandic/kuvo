@@ -74,7 +74,7 @@ impl Attempt {
                                 && name != "install"
                                 && name != "rehome"
                                 && name != ".install-media.lock"
-                                || folder == "run" && !add_record(Path::new(folder).join(name))
+                                || folder == "run"
                         }
                         _ => false,
                     }
@@ -147,6 +147,9 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     let pending = Attempt::read(&marker)?.is_some() && judgement.verdict != Verdict::Waits;
     if verb != InstallVerb::Status && being_removed(&home)? {
         return Ok(answer("waits", Verdict::Waits, "Kuvo is being removed from this computer. Wait until that’s done, then try again.", 4));
+    }
+    if !matches!(verb, InstallVerb::Status | InstallVerb::Move) {
+        super::finish_earlier_removal(kuvo_setup::leaving::finish_left(home.root()));
     }
     // (Its data was kept for this, and it doesn't run yet, also where taking it up was cut short.)
     let resumes = !pending
@@ -228,7 +231,7 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     if !pending && let Some(code) = running_refusal(&home)? {
         return Ok(code);
     }
-    // (An add over SSH begins a new Kuvo here; anything else goes on with the one whose data was kept.)
+    // (Goes on with the Kuvo whose data was kept.)
     if !pending && kuvo_setup::leaving::resumes(home.root()) {
         if verb == InstallVerb::New {
             return take_up_again(&home, &profile, scratch);
@@ -300,10 +303,6 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
         return Ok(answer("refused", Verdict::Fresh, &error.to_string(), 1));
     }
     let mut attempt = prepare(&home, &staged, &marker, &signed, source, &envelope, saved, &selected)?;
-    if verb == InstallVerb::Hold {
-        println!("{}", json!({"result":"held","verdict":"fresh"}));
-        return Ok(0);
-    }
     // (A try that joined before its keeper couldn't start goes on to the start.)
     if let Some(code) = code
         && !home.run().join("setup-card.json").exists()
@@ -652,9 +651,8 @@ fn start_keeper(home: &Home, profile: &Path, scratch: bool, _set_up: bool) -> io
                     "Windows sign-in startup couldn't be set up ({error}). Sign in to Windows, check that WSL interop is enabled, then try again"
                 )));
             }
-            // The task's keeper waits while an add over SSH holds this account, and starts when
-            // the add ends.
-            if fs::symlink_metadata(profile.join(kuvo_setup::SSH_ADD_RESERVATION)).is_ok() {
+            // The task's keeper waits while another computer changes Kuvo here, and starts then.
+            if kuvo_setup::account_held(profile) {
                 return Ok(());
             }
             wait_for_resident(home).await
@@ -716,14 +714,10 @@ fn prepare(
                 entries.push(Path::new("updates").join(name));
             }
         }
-        // An add over SSH that this installation is part of keeps its record where it is.
         regular(&home.run(), true)?;
         if has_entry(&home.run())? {
             for entry in fs::read_dir(home.run())? {
-                let entry = Path::new("run").join(entry?.file_name());
-                if !add_record(entry.clone()) {
-                    entries.push(entry);
-                }
+                entries.push(Path::new("run").join(entry?.file_name()));
             }
         }
         entries.sort();
@@ -817,10 +811,6 @@ fn bring_release(
     }
     attempt.write(marker)?;
     Ok(attempt)
-}
-
-fn add_record(entry: PathBuf) -> bool {
-    entry == Path::new(kuvo_setup::SSH_ADD_RECORD)
 }
 
 fn has_entry(path: &Path) -> io::Result<bool> {

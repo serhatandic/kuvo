@@ -1,4 +1,4 @@
-//! A released 0.7 machine has no release mail reader. Its main sends the signed
+//! COMPAT(2027-03-11): A released 0.7 machine has no release mail reader. Its main sends the signed
 //! installer over the address it saved while setting up that account.
 
 use std::{collections::BTreeMap, io, time::Duration};

@@ -14,6 +14,8 @@ use kuvo_ui::{
 use std::rc::Rc;
 
 const STATUS: &str = "group-chat-status";
+/// The way back to earlier messages, while there are some.
+const EARLIER: &str = "group-chat-earlier";
 
 #[derive(PartialEq)]
 pub(super) struct Row {
@@ -99,21 +101,33 @@ impl Chat {
             })
             .collect();
         self.selection.set_rows(rows.iter().map(|r| r.key.as_str()));
+        if data.has_earlier() {
+            rows.insert(0, Row { key: EARLIER.into(), message: None, drawn: None });
+        }
         // Keep one stable final row outside the selectable message history.
         if data.says_status(d) {
             rows.push(Row { key: STATUS.into(), message: None, drawn: None });
         }
+        // (As a conversation's: the reader stays on the first message under it as the page before comes.)
+        let is_earlier = |rows: &[Row]| rows.first().is_some_and(|row| row.key == EARLIER);
+        let start = usize::from(is_earlier(&self.rows) && (!is_earlier(&rows) || self.rows.get(1).map(|row| &row.key) != rows.get(1).map(|row| &row.key)));
+        if start > 0 {
+            self.list.list_state().splice(0..1, 0);
+        }
         self.list.sync_rows(
-            &self.rows,
+            &self.rows[start..],
             &rows,
             |r| r.key.as_str(),
-            |a, b| self.rows[a] != rows[b] || rows[b].message.is_none(),
+            |a, b| self.rows[start + a] != rows[b] || rows[b].message.is_none(),
         );
         self.rows = rows;
     }
     fn row(&self, i: usize, view: &Entity<Self>, cx: &App) -> AnyElement {
         let Some(row) = self.rows.get(i) else { return div().into_any_element() };
         let data = self.data.read(cx);
+        if row.key == EARLIER {
+            return entries::frame(i, &row.key, self.earlier(cx), false);
+        }
         let Some(d) = &data.detail else { return div().into_any_element() };
         let starts = |what| {
             let selector = format!("starts-{}", row.key);
@@ -173,6 +187,18 @@ impl Chat {
         };
         let selector = row.key.clone();
         entries::frame(i, &row.key, div().debug_selector(move || selector).child(body).into_any_element(), row.key == STATUS)
+    }
+
+    /// The top row, while there are earlier messages: they're read as it comes into view.
+    fn earlier(&self, cx: &App) -> AnyElement {
+        let data = self.data.clone();
+        if let Some(why) = &data.read(cx).earlier_failed {
+            return kuvo_ui::CouldntLoad::new("earlier-failed", "Earlier messages couldn’t be read.")
+                .then(why.clone())
+                .on_retry(move |_, _, cx| data.update(cx, |data, cx| data.try_earlier_again(cx)))
+                .into_any_element();
+        }
+        kuvo_ui::LoadingLabel::new("earlier", "Loading earlier messages…").compact().into_any_element()
     }
 
     /// What the chat does, with the way on without whoever it waits for. While their turn shows what
@@ -236,7 +262,13 @@ impl Chat {
 
     pub(super) fn transcript(&self, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity();
-        let list = chat_list(&self.list, move |i, _, cx| view.read(cx).row(i, &view, cx));
+        let list = chat_list(&self.list, move |i, _, cx| {
+            if view.read(cx).rows.get(i).is_some_and(|row| row.key == EARLIER) {
+                let data = view.read(cx).data.clone();
+                cx.defer(move |cx| data.update(cx, |data, cx| data.read_earlier(cx)));
+            }
+            view.read(cx).row(i, &view, cx)
+        });
         let list = if self.rows.last().is_some_and(|row| row.key == STATUS) { list } else { list.bottom_space(S3) };
         let scroll = self.list.clone();
         dock::transcript(
@@ -281,7 +313,7 @@ impl Transcript for Chat {
         selection::copy_to_clipboard(self.clipboard_text(), cx);
     }
     fn select_all(&mut self, _: &selection::SelectAll, _: &mut Window, cx: &mut Context<Self>) {
-        if let (Some(a), Some(b)) = (self.rows.first(), self.rows.iter().rfind(|r| r.key != STATUS)) {
+        if let (Some(a), Some(b)) = (self.rows.iter().find(|r| r.key != EARLIER), self.rows.iter().rfind(|r| r.key != STATUS)) {
             self.selection.select_all(&a.key, &b.key);
             cx.notify();
         }

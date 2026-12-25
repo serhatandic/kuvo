@@ -28,7 +28,7 @@ impl RecordEdits for Routes {
             let outbox = OwnedOutbox::new(&writer.store);
             let answer = match call {
                 Read(query) if query["kind"] == "queueItems" => {
-                    writer.store.check_ready().map_err(storage_refusal)?;
+                    writer.store.opened().await.map_err(storage_refusal)?;
                     let target = serde_json::from_value::<Target>(query)
                         .ok()
                         .filter(Target::valid)
@@ -36,7 +36,7 @@ impl RecordEdits for Routes {
                     writer.read_edit(target).await?
                 }
                 Submit(body) if body["ref"]["kind"] == "queueItems" => {
-                    writer.store.check_ready().map_err(storage_refusal)?;
+                    writer.store.opened().await.map_err(storage_refusal)?;
                     let edit = Edit::parse(body).ok_or_else(|| bad("Send a supported edit with its operation id, record address and base revision (inline attachments only)."))?;
                     writer
                         .submit_edit(edit, Submitter::of(&caller), outbox)
@@ -173,10 +173,7 @@ impl Writer {
     }
 
     async fn edit_view(&self, target: Target, id: Identity) -> Result<Reply, Refusal> {
-        let _guard = self.lock().await?;
-        let writer = self.clone();
-        tokio::task::spawn_blocking(move || {
-            let _guard = _guard;
+        self.in_turn(move |writer| {
             let (all, compaction) = writer.changes()?;
             let item = all.iter().find(|item| item.id == target.id);
             let deletion = if item.is_none() {
@@ -210,7 +207,6 @@ impl Writer {
             Ok(Reply { status: 200, value })
         })
         .await
-        .map_err(internal)?
     }
 
     async fn submit_edit(

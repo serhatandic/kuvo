@@ -14,11 +14,11 @@ const areas = new Map([
   ["remove-kuvo", "./remove-kuvo.test.mjs"],
   ["deleted-by-hand", "./deleted-by-hand.test.mjs"],
   ["setup-judge", "./setup-judge.test.mjs"],
-  ["ssh-adding", "./ssh-adding.test.mjs"],
   ["adding", "./adding.test.mjs"],
   ["adding-work", "./adding-work.test.mjs"],
   ["joining-approved", "./joining-approved.test.mjs"],
   ["two-boxes", "./two-boxes.test.mjs"],
+  ["long-lists", "./long-lists.test.mjs"],
   ["moves", "./moves.test.mjs"],
   ["moves-side-chats", "./moves-side-chats.test.mjs"],
   ["rehome", "./rehome.test.mjs"],
@@ -128,6 +128,7 @@ const areas = new Map([
   ["groups", "./groups.test.mjs"],
   ["groups-live", "./groups-live.test.mjs"],
   ["group-chat-files", "./group-chat-files.test.mjs"],
+  ["group-chats-traffic", "./group-chats-traffic.test.mjs"],
 ]);
 const area = process.env.KUVO_CONFORMANCE_AREA;
 if (!area) {

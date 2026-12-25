@@ -648,10 +648,6 @@ fn peer_page(client: &BoxClient, session: &str, computer: Option<&str>) -> Optio
     Some((location, page))
 }
 
-fn unavailable(error: &Error) -> bool {
-    matches!(error, Error::Unreachable(_) | Error::NotRunning(_)) || error.status() == Some(503)
-}
-
 /// What `page`, the last copy kept of another computer's conversation while it's away, shows.
 fn away_copy(session: &str, page: Page) -> Conversation {
     let mut conversation = Conversation::new(session, Where::Engine);
@@ -738,7 +734,7 @@ fn read_with(client: &BoxClient, location: &messages::Location, shown: &Mutex<Sh
                 shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).moved = true;
                 None
             }
-            Err(error) if computer.is_some() && unavailable(&error) => None,
+            Err(error) if computer.is_some() && error.not_now() => None,
             opened => Some(opened.map(Opening::Together)),
         },
         None => None,
@@ -1045,7 +1041,7 @@ fn follow_conversation(client: BoxClient, session: String, computer: Option<&str
                 if kept.is_some() || patience.says(&error) {
                     latest.put(ConversationUpdate::Failed(error.clone()));
                 }
-                if unavailable(&error) && let Some((location, page)) = peer_page(&client, &session, computer) {
+                if error.not_now() && let Some((location, page)) = peer_page(&client, &session, computer) {
                     if page.away.is_some() {
                         latest.put(ConversationUpdate::Conversation(away_copy(&session, page)));
                     } else if let Ok(runtime) = client.conversation_runtime(&session, &location) {
