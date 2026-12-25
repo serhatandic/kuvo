@@ -635,16 +635,18 @@ pub(super) fn erase(home: &Path, id: &GroupChatId) -> Reply<()> {
 pub(super) fn call_off_meeting(home: &Path, id: &GroupChatId) -> Reply<()> {
     let Some(old) = old_id(id) else { return Ok(()) };
     let Some(planned) = saved_note(home, &old)?.and_then(|note| note.meeting) else { return Ok(()) };
+    // (One that can't be asked now keeps none of the others waiting: all of it is tried again.)
+    let mut asked = Ok(());
     // (Also those it was planned for before.)
     for planned in std::iter::successors(Some(&planned), |planned| planned.instead_of.as_deref()) {
         let letters = planned.letters(id)?;
         for name in kuvo_store::files::list_checked(&home.join("bots"))? {
             if let Some(bot) = name.to_str().and_then(|name| BotHere::read(&home.join("bots"), name)) {
-                changes::call_off(&Places::of(home), &bot.id, &letters).map_err(io::Error::from)?;
+                asked = asked.and(changes::call_off(&Places::of(home), &bot.id, &letters).map_err(io::Error::from));
             }
         }
     }
-    Ok(())
+    Ok(asked?)
 }
 
 /// After the update can't be gone back from.
@@ -986,6 +988,22 @@ mod tests {
         computer.old_groups().plan_meetings();
         assert_eq!(computer.wakes(), Vec::<String>::new());
         assert_eq!(texts(&computer.chat()).last(), Some(&"The meeting “Where things stand” isn’t planned any more. Ask a bot here to plan it."));
+    }
+
+    #[test]
+    fn a_deleted_chats_meeting_goes_though_another_bots_wake_ups_cant_be_read() {
+        let computer = Computer::new();
+        computer.bot("bot_a", "Ada");
+        computer.bot("bot_z", "Zoe");
+        computer.start();
+        computer.old_groups().plan_meetings();
+        assert_eq!(computer.wakes().len(), 1);
+        let unread = |ids: &str| Database::of(computer.home.path()).write(|tables| tables.put_state("unread", ids)).unwrap();
+        unread(r#"["bot_a","bot_z"]"#);
+        assert!(call_off_meeting(computer.home.path(), &computer.id()).is_err(), "it's tried again");
+        assert_eq!(computer.wakes(), Vec::<String>::new());
+        unread("[]");
+        call_off_meeting(computer.home.path(), &computer.id()).unwrap();
     }
 
     #[test]

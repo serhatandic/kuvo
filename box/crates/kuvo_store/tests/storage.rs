@@ -888,3 +888,26 @@ fn a_link_owner_merges_an_independent_change_and_refuses_a_stale_or_unreadable_r
         assert_eq!(fs::read(&path).unwrap(), bytes);
     }
 }
+
+/// What Kuvo keeps in a database is only this account's to read, as its files are: a new one's, and
+/// one an older version left open.
+#[cfg(unix)]
+#[test]
+fn a_database_is_only_this_accounts() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("kept.db");
+    let files = ["kept.db", "kept.db-wal", "kept.db-shm"].map(|name| home.path().join(name));
+    let access = || files.each_ref().map(|file| std::fs::metadata(file).unwrap().permissions().mode() & 0o777);
+    let open = || kuvo_store::sqlite::open_wal(&path, std::time::Duration::from_secs(1), "Test", &[|db| db.execute_batch("CREATE TABLE kept (id TEXT)")]).unwrap();
+    let first = open();
+    first.execute("INSERT INTO kept VALUES ('a')", []).unwrap();
+    assert_eq!(access(), [0o600; 3]);
+    for file in &files {
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let second = open();
+    second.execute("INSERT INTO kept VALUES ('b')", []).unwrap();
+    assert_eq!(access(), [0o600; 3]);
+    drop((first, second));
+}

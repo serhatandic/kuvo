@@ -403,6 +403,11 @@ pub(super) fn register(wakes: Wakes, routes: &mut Registry) {
         let wakes = here.clone();
         async move {
             let session = session_of(&call)?;
+            // (Where they can't be read, that's what's said, and it's asked again.)
+            let (looked, of) = (wakes.clone(), session.clone());
+            tokio::task::spawn_blocking(move || looked.listed(&of)).await
+                .map_err(|error| refused(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+                .map_err(|error| refusal(error.into()))?;
             Ok(RouteReply::ndjson::<200>(followed(
                 wakes.clone(),
                 call,

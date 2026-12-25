@@ -3,12 +3,12 @@
 //!
 //! COMPAT(0.8.1): Goes with 0.8.1, when every computer on a beta has 0.8.0.
 
-use std::{fs, io, path::{Path, PathBuf}, time::{Duration, UNIX_EPOCH}};
+use std::{fs, io::{self, Read}, path::{Path, PathBuf}, time::{Duration, UNIX_EPOCH}};
 
 use serde::{Deserialize, Serialize};
 
 use crate::files;
-use super::{Alert, Contents, Sent, from_files::{letters, names, parsed, text, written}};
+use super::{Alert, Contents, Reading, Sent, Watch, from_files::{letters, names, parsed, present, text, written}};
 
 /// The last delivery of a wake-up, by its letters (`.occurrences`).
 #[derive(Deserialize, Serialize)]
@@ -27,29 +27,84 @@ fn completion(folder: &Path, key: &str) -> io::Result<Option<Completion>> {
 
 /// Where a folder's wake-ups and watches may be, those in use first. (A sandbox wrote the others:
 /// one that's a link is no place of theirs.)
-pub(super) fn roots(folder: &Path) -> Vec<PathBuf> {
-    let stages = [".took", ".taking", "inbox"].iter().map(|name| folder.join(name))
-        .filter(|stage| fs::symlink_metadata(stage).is_ok_and(|stage| stage.is_dir()));
-    std::iter::once(folder.to_owned()).chain(stages).collect()
-}
-
-/// Whether a sandbox's file is one: no link to another's, and not too large for a note.
-pub(super) fn plain(file: &Path) -> bool {
-    let Ok(found) = fs::symlink_metadata(file) else { return false };
-    #[cfg(unix)]
-    let one = std::os::unix::fs::MetadataExt::nlink(&found) == 1;
-    #[cfg(not(unix))]
-    let one = true;
-    found.is_file() && found.len() <= 65_536 && one
-}
-
-pub(super) fn cancelled(folder: &Path, key: &str) -> bool {
-    for place in [".cancelled", "inbox/cancel", ".took/cancel", ".taking/cancel"] {
-        if fs::symlink_metadata(folder.join(place).join(key)).is_ok() {
-            return true;
+pub(super) fn roots(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut roots = vec![folder.to_owned()];
+    for stage in [".took", ".taking", "inbox"].map(|name| folder.join(name)) {
+        if real_folder(&stage)? {
+            roots.push(stage);
         }
     }
-    false
+    Ok(roots)
+}
+
+/// Whether a sandbox's folder is one, no link to another's.
+pub(super) fn real_folder(folder: &Path) -> io::Result<bool> {
+    Ok(present(fs::symlink_metadata(folder))?.is_some_and(|folder| folder.is_dir()))
+}
+
+/// The most a sandbox's file has.
+const LARGEST: u64 = 65_536;
+
+/// Whether a sandbox's file is one: no link to another's, and not too large for a note.
+pub(super) fn plain(file: &Path) -> io::Result<bool> {
+    Ok(present(fs::symlink_metadata(file))?.is_some_and(|found| is_plain(&found)))
+}
+
+fn is_plain(found: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    let one = std::os::unix::fs::MetadataExt::nlink(found) == 1;
+    #[cfg(not(unix))]
+    let one = true;
+    found.is_file() && found.len() <= LARGEST && one
+}
+
+/// Whether a wake-up's name is one a sandbox may give: nothing else of it goes further.
+pub(super) fn plain_name(name: &str) -> bool {
+    name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'@' | b'-'))
+}
+
+/// What a sandbox's file says, as `text`; none for what isn't `plain`. An error for one that is, and
+/// can't be read now.
+pub(super) fn plain_text(file: &Path) -> io::Result<Option<String>> {
+    if !plain(file)? {
+        return Ok(None);
+    }
+    let opened = kuvo_os::files::open_plain(file)?;
+    // (Its sandbox can still be at work there.)
+    if !is_plain(&opened.metadata()?) {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    opened.take(LARGEST).read_to_end(&mut bytes)?;
+    Ok(Some(String::from_utf8_lossy(&bytes).trim_end_matches(['\n', '\r']).to_owned()).filter(|text| !text.is_empty()))
+}
+
+/// How one is shown, as a sandbox says it: a short line, or it isn't one.
+pub(super) fn staged_summary(file: &Path) -> io::Result<Option<String>> {
+    Ok(plain_text(file)?.filter(|summary| summary.len() <= 300).map(|summary| summary.replace(['\t', '\r', '\n'], " ")))
+}
+
+/// A watch as a sandbox asks for one: how often, its check, what for, and how it's shown. Nothing
+/// else there is its to say.
+pub(super) fn staged_watch(folder: &Path, key: &str) -> io::Result<Option<Watch>> {
+    if !real_folder(folder)? {
+        return Ok(None);
+    }
+    let field = |name: &str| plain_text(&folder.join(name));
+    let (Some(every), Some(check), Some(note)) = (field("every")?, field("check")?, field("note")?) else { return Ok(None) };
+    Ok(Some(Watch {
+        letters: key.to_owned(), every: every.trim().to_owned(), check, note,
+        summary: staged_summary(&folder.join("summary"))?, next: 0, reading: Reading::default(),
+    }))
+}
+
+pub(super) fn cancelled(folder: &Path, key: &str) -> io::Result<bool> {
+    for place in [".cancelled", "inbox/cancel", ".took/cancel", ".taking/cancel"] {
+        if present(fs::symlink_metadata(folder.join(place).join(key)))?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The name a wake-up's file should have: its next one where the file is still of a time that went,
