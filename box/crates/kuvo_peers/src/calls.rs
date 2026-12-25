@@ -1338,6 +1338,12 @@ fn answer_letter(id: &Id, done: &Completed, here: &str, now: Millis) -> Option<E
         && packet(json!({"letter":letter, "at":now})).encode().len() > MAX_PLAINTEXT
     {
         // An exceptionally long title must not stop the existing tool answer reaching its lead.
+        // (Long answers leave its name.)
+        if let Some(answered) = letter.get_mut("answeredSession").and_then(Value::as_object_mut) { answered.remove("answer"); }
+    }
+    if (letter.get("startedSession").is_some() || letter.get("answeredSession").is_some())
+        && packet(json!({"letter":letter, "at":now})).encode().len() > MAX_PLAINTEXT
+    {
         if let Some(fields) = letter.as_object_mut() { fields.remove("startedSession"); fields.remove("answeredSession"); }
     }
     Some(packet(json!({"letter":letter, "at":now})))
@@ -1389,5 +1395,31 @@ fn remove(path: &Path) -> io::Result<()> {
     match std::fs::remove_file(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An answer's words go along to its lead's computer; too long for a letter, they stay behind
+    /// and the session it answered is still named.
+    #[test]
+    fn a_long_answers_words_never_cost_the_name_of_the_session_it_answered() {
+        let id = Id::try_from("call_answer1".to_owned()).unwrap();
+        let sent = |words: String| {
+            let done = Completed {
+                at: 1, acknowledged: false, sender: [3; 32], lead: "ses_lead".into(), tool: Tool::AnswerAsk, session: Some("ses_child".into()),
+                answer: Some(Answer { text: "Answered \"Child\".".into(), refused: false, started_session: None, answered_session: Some(kuvo_engine::StartedSession {
+                    session: "ses_child".into(), title: "Child".into(),
+                    computer: kuvo_engine::StartedComputer { id: "here".into(), name: "Lab".into() },
+                    answer: Some(kuvo_engine::AnswerWords { line: "Yes; No".into(), words }),
+                }) }),
+            };
+            answer_letter(&id, &done, "Lab", 2).unwrap().0["letter"]["answeredSession"].clone()
+        };
+        assert_eq!(sent("short".into())["answer"], json!({ "line": "Yes; No", "words": "short" }));
+        let long = sent("x".repeat(MAX_PLAINTEXT));
+        assert_eq!((&long["session"], &long["title"], long.get("answer")), (&json!("ses_child"), &json!("Child"), None));
     }
 }

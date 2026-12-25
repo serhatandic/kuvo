@@ -174,9 +174,10 @@ impl Publisher {
                             }).collect::<Vec<_>>();
                             let compared = std::mem::take(&mut *answers.lock().unwrap());
                             for (key, has) in compared {
+                                let long = view.announced.get(&encode(&key)).is_some_and(|known| known.supports(parts::LONG_FEATURE));
                                 if let Some(state) = deltas.get_mut(&key)
                                     && let Some(host) = view.roster.member(&key).and_then(|peer| peer.host())
-                                    && state.answer(&relay, &host, &has, now).await
+                                    && state.answer(&relay, &host, &has, now, long).await
                                 {
                                     acknowledged.push(key);
                                 }
@@ -296,10 +297,11 @@ impl Publisher {
 // must compare the same projection against the recipient's baseline.
 pub(super) fn lists_for(known: &Announcement, lists: &Arc<Lists>, older: &mut OlderLists) -> Arc<Lists> {
     let (primary, accounts, asked) = (known.supports("bots.primary"), known.supports(lists::accounts::FEATURE), known.supports(lists::asked::FEATURE));
-    if primary && accounts && asked {
+    let long = known.supports(parts::LONG_FEATURE);
+    if primary && accounts && asked && (long || lists.sessions.len() <= SURELY_SHORT) {
         return lists.clone();
     }
-    older.entry((primary, accounts, asked)).or_insert_with(|| {
+    older.entry((primary, accounts, asked, long)).or_insert_with(|| {
         let mut copy = lists.as_ref().clone();
         if !accounts {
             copy.accounts = None;
@@ -315,13 +317,42 @@ pub(super) fn lists_for(known: &Announcement, lists: &Arc<Lists>, older: &mut Ol
                 row.agent = None;
             }
         }
+        if !long {
+            shorten(&mut copy, parts::SHORT_BYTES);
+        }
         Arc::new(copy)
     }).clone()
 }
 
+/// Lists of no more sessions than this always reach a computer without `parts::LONG_FEATURE`.
+const SURELY_SHORT: usize = 2_000;
+
+fn size(value: &impl Serialize) -> usize {
+    serde_json::to_vec(value).expect("lists serialize").len()
+}
+
+/// Only the sessions used last, as many as fit in `most` bytes with all else.
+fn shorten(lists: &mut Lists, most: usize) {
+    if lists.sessions.len() <= SURELY_SHORT {
+        return;
+    }
+    let all = std::mem::take(&mut lists.sessions);
+    // (The revision and the names around the rows go with them.)
+    let mut left = most.saturating_sub(size(lists) + 1_000);
+    let mut newest: Vec<_> = all.iter().enumerate().collect();
+    newest.sort_by_key(|(_, row)| std::cmp::Reverse(row.facts.updated.as_f64().unwrap_or(0.) as i64));
+    let mut kept = BTreeSet::new();
+    for (index, row) in newest {
+        let Some(rest) = left.checked_sub(size(row.as_ref()) + 1) else { break };
+        left = rest;
+        kept.insert(index);
+    }
+    lists.sessions = kept.into_iter().map(|index| Arc::clone(&all[index])).collect();
+}
+
 /// The lists as computers from before some of what they say get them, made once a round: by whether
-/// they read a primary bot's facts, accounts, and what was asked.
-pub(super) type OlderLists = BTreeMap<(bool, bool, bool), Arc<Lists>>;
+/// they read a primary bot's facts, accounts, what was asked, and long lists.
+pub(super) type OlderLists = BTreeMap<(bool, bool, bool, bool), Arc<Lists>>;
 
 fn say_usage(fields: &mut Value, heartbeat: &Mutex<Heartbeat>) {
     if let Some(usage) = heartbeat.lock().unwrap().usage {
@@ -684,11 +715,12 @@ async fn publish_round(
         }
         let Some(known) = known else { continue };
         let deltas = known.supports(crate::copy_delta::FEATURE);
+        let long = known.supports(parts::LONG_FEATURE);
         let archives_checked = revisions || known.supports(ARCHIVE_REVISION);
         if known.supports(ARCHIVE_FEATURE)
             && let Some(archives) = &archives
             && let Some(at) = publish_copy(relay, &host, "archiveCopy", archives,
-                now, needs("archiveCopy") || forced && !archives_checked, archives_checked, deltas, previous).await
+                now, needs("archiveCopy") || forced && !archives_checked, archives_checked, deltas, long, previous).await
         {
             if revisions {
                 fields["archiveAt"] = json!(at);
@@ -699,20 +731,20 @@ async fn publish_round(
         // Never confirm a history from before live requests have been restored.
         if known.supports(notices::FEATURE) && !view.awaiting_live_requests
             && let Some(at) = publish_copy(relay, &host, "noticeCopy", &notice,
-                now, needs("noticeCopy") || forced && !revisions, revisions, deltas, previous).await
+                now, needs("noticeCopy") || forced && !revisions, revisions, deltas, long, previous).await
         {
             fields["noticeAt"] = json!(at);
         }
         if known.supports("notices.retained")
             && let Some(at) = publish_copy(relay, &host, "noticeMarks", &bell,
-                now, needs("noticeMarks") || forced && !revisions, revisions, deltas, previous).await
+                now, needs("noticeMarks") || forced && !revisions, revisions, deltas, long, previous).await
         {
             fields["noticeMarksAt"] = json!(at);
         }
         if let Some(models) = list {
             let mut content = serde_json::to_value(models.as_ref()).expect("models serialize");
             content["at"] = json!(now);
-            if send_content(relay, &host, "models", &content, now).await {
+            if send_content(relay, &host, "models", &content, now, long).await {
                 previous.models.insert(peer.key, (models.fingerprint.clone(), now));
             }
         }
@@ -873,7 +905,7 @@ async fn send_activity(
 /// requests a full copy when a revision or delta doesn't match.
 async fn publish_copy(
     relay: &relay::Sender, host: &Host, field: &'static str, copy: &Publication,
-    now: Millis, full: bool, revisions: bool, deltas: bool, previous: &mut Sent,
+    now: Millis, full: bool, revisions: bool, deltas: bool, long: bool, previous: &mut Sent,
 ) -> Option<Millis> {
     let key = (host.key, field);
     let before = previous.copies.get(&key);
@@ -915,18 +947,25 @@ async fn publish_copy(
     let mut content = content.unwrap_or_else(whole);
     let at = before.map_or(now, |(_, at)| now.max(at.saturating_add(1)));
     content["at"] = json!(at);
-    if send_content(relay, host, field, &content, now).await {
+    if send_content(relay, host, field, &content, now, long).await {
         previous.copies.insert(key, (copy.bytes.clone(), at));
     }
     None
 }
 
-pub(super) async fn send_content(relay: &relay::Sender, host: &Host, field: &str, content: &Value, now: Millis) -> bool {
+/// `long`: the computer it goes to takes `parts::LONG_FEATURE`.
+pub(super) async fn send_content(relay: &relay::Sender, host: &Host, field: &'static str, content: &Value, now: Millis, long: bool) -> bool {
     let single = envelope(json!({"at":now,field:content}));
     if single.encode().len() <= MAX_PLAINTEXT {
         relay.mail(host.clone(), single).await.is_ok()
     } else {
-        let Some(parts) = parts::split(content.to_string().as_bytes()) else {
+        let bytes = content.to_string();
+        let Some(parts) = (if long { parts::split_long(bytes.as_bytes()) } else { parts::split(bytes.as_bytes()) }) else {
+            // (It's tried at every round, and said once.)
+            static SAID: Mutex<BTreeSet<(ComputerKey, &str)>> = Mutex::new(BTreeSet::new());
+            if SAID.lock().unwrap().insert((host.key, field)) {
+                eprintln!("{field} for another computer is {} bytes, too much to send{}.", bytes.len(), if long { "" } else { " until it’s updated" });
+            }
             return false;
         };
         for part in parts.iter() {
@@ -960,4 +999,46 @@ pub(super) fn project_name(lists: &lists::Lists, facts: &lists::Facts) -> Option
     std::path::Path::new(directory)
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod long_tests {
+    use super::*;
+
+    /// 22,000 conversations are 7 MB: whole for a computer that takes it, the newest for one that doesn't.
+    #[test]
+    fn a_long_list_goes_whole_or_as_its_newest_conversations() {
+        let list = json!({
+            "epoch": "fixture", "seq": 1, "gone": {}, "projects": {},
+            "sessions": (0..22_000).map(|n| (format!("ses_{:05}", (n * 7_919) % 22_000), json!({
+                "facts": {"kind": "chat", "directory": "/scratch/customer-portal", "created": 1, "updated": n, "title": format!("Fix the sign-in page and its tests for customers, {}", "part ".repeat(35))},
+                "place": "bridge",
+            }))).collect::<BTreeMap<_, _>>()
+        });
+        let lists = Arc::new(lists::Local {
+            list: Some(serde_json::from_value(list).unwrap()),
+            bots: Some(BTreeMap::new()),
+            ..Default::default()
+        }.publication().unwrap());
+        let with = |features: &[&str]| Announcement {
+            features: Some(["bots.primary", lists::accounts::FEATURE, lists::asked::FEATURE].iter().chain(features).map(|name| (*name).to_owned()).collect()),
+            ..Announcement::default()
+        };
+        let bytes = |lists: &Lists| serde_json::to_vec(lists).unwrap();
+        let whole = lists_for(&with(&[parts::LONG_FEATURE]), &lists, &mut OlderLists::new());
+        assert!(Arc::ptr_eq(&whole, &lists));
+        assert!(parts::split(&bytes(&whole)).is_none());
+        let mut arriving = Parts::default();
+        let sent = parts::split_long(&bytes(&whole)).unwrap();
+        let taken: Vec<_> = sent.iter().filter_map(|part| arriving.add(serde_json::from_value(json!(part)).unwrap())).collect();
+        assert_eq!(taken, [bytes(&whole)], "once, when all of it is there");
+
+        let some = lists_for(&with(&[]), &lists, &mut OlderLists::new());
+        assert!(parts::split(&bytes(&some)).is_some());
+        let updated = |lists: &Lists| lists.sessions.iter().map(|row| row.facts.updated.as_i64().unwrap()).collect::<BTreeSet<_>>();
+        let count = some.sessions.len() as i64;
+        assert!(count > 10_000 && count < 22_000, "{count}");
+        assert_eq!(updated(&some), (22_000 - count..22_000).collect());
+        assert!(some.sessions.is_sorted_by(|a, b| a.id < b.id));
+    }
 }

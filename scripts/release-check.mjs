@@ -7,10 +7,10 @@
 //       installers carry in signed/carried/boxes.json. Every file there, and only those; the manifest
 //       signed by the release's key, naming each pack and app by its address, size and SHA-256; every
 //       box program, and the app on every system, built from the commit; each setup and Linux archive
-//       carrying that very app and that release; install.sh and the Mac's feed naming their files.
+//       carrying that very app and that release; install.sh, install.ps1 and the Mac's feed naming their files.
 //   node scripts/release-check.mjs served <address> <version> [<release folder>]
-//       the same, from its links, as a computer sees it: the channel's boxes.json, install.sh and
-//       appcast.xml, each pack, app and download they name, and every file files.txt lists. Signed with
+//       the same, from its links, as a computer sees it: the channel's boxes.json, install.sh,
+//       install.ps1 and appcast.xml, each pack, app and download they name, and every file files.txt lists. Signed with
 //       Kuvo's own keys, or the keys a test release folder's meta.json names.
 //   node scripts/release-check.mjs publishable <release folder>
 //       only a real release: Kuvo's own release key and the Mac feed's, GitHub's addresses, no test.
@@ -44,6 +44,8 @@ function zipped(bytes) {
   return total;
 }
 const SETUPS = { "KuvoSetup-x64.exe": "x86_64-pc-windows-gnullvm", "KuvoSetup-arm64.exe": "aarch64-pc-windows-gnullvm" };
+/** Kuvo's Developer ID, as scripts/helper-requirement.sh has it. */
+const TEAM = "C8Y523R7T5";
 const ARCHIVES = { "Kuvo-linux-x86_64.tar.gz": "x86_64-unknown-linux-musl", "Kuvo-linux-aarch64.tar.gz": "aarch64-unknown-linux-musl" };
 /** Kuvo's own keys, as the box pins them: the online release key signs; the offline one is for recovery. */
 export function realKeys() {
@@ -56,7 +58,7 @@ export function realKeys() {
 /** The files a release publishes on its own tag, by name (with the TypeScript bridge's pack, of `bridge`'s version). */
 export function expected(version, bridge) {
   const names = stagedNames(version);
-  return ["KuvoCode.dmg", names.appcast, ...Object.keys(SETUPS), ...Object.keys(ARCHIVES), "install.sh", names.boxes, "files.txt",
+  return ["KuvoCode.dmg", names.appcast, ...Object.keys(SETUPS), ...Object.keys(ARCHIVES), "install.sh", "install.ps1", names.boxes, "files.txt",
     ...stagedCopies(version).map(([copy]) => copy),
     `box-${version}.tar.gz`, ...TARGETS.map(target => `box-${version}-${target}.tar.gz`), ...APP_TARGETS.map(target => `app-${version}-${target}.tar.gz`), macApp(version),
     ...(bridge ? [`box-${bridge}.tar.gz`] : [])];
@@ -182,12 +184,32 @@ export function carriedBySetup(setup) {
 const holds = (program, text) => program.includes(Buffer.from(text, "latin1")) || program.includes(Buffer.from(text, "utf16le"));
 const sameBytes = (a, b) => a && b && a.length === b.length && a.equals(b);
 
-/** The values install.sh was written with. */
-function installScript(text) {
-  const value = name => new RegExp(`${name}='([^']*)'`).exec(text)?.[1];
-  const line = processor => new RegExp(` processor=${processor} sum='([0-9a-f]*)' bytes='(\\d+)'`).exec(text);
-  return { version: value("version"), from: value("from"),
-    x86_64: line("x86_64")?.slice(1), aarch64: line("aarch64")?.slice(1) };
+/** The files install.sh and install.ps1 name, as each was written, and what they say of themselves. */
+function installScript(name, text) {
+  const value = key => new RegExp(`\\b${key} ?= ?'([^']*)'`).exec(text)?.[1];
+  const named = {};
+  const take = (file, pattern) => { const [, sum, bytes] = pattern.exec(text) ?? []; named[file] = { sum, bytes: Number(bytes) }; };
+  const version = value("version");
+  if (name === "install.ps1") {
+    for (const file of Object.keys(SETUPS)) take(file, new RegExp(`\\b${/-(.*)\.exe$/.exec(file)[1]} = @\\{ sum = '([0-9a-f]*)'; bytes = \\[long\\]'(\\d+)' \\}`));
+  } else {
+    for (const file of Object.keys(ARCHIVES)) take(file, new RegExp(` processor=${/linux-(.*)\.tar/.exec(file)[1]} sum='([0-9a-f]*)' bytes='(\\d+)' unpacked='\\d+' server=`));
+    take(macApp(version), / processor=aarch64 sum='([0-9a-f]*)' bytes='(\d+)' unpacked='\d+' needs=/);
+  }
+  return { version, from: value("from"), team: value("team"), named };
+}
+
+/** Checks a script people install with: it's this release's, from its own tag, and names each file as it is. */
+function checkScript(name, data, version, address, test, files, where = name) {
+  const script = installScript(name, data.toString());
+  if (script.version !== version || script.from !== `${address}/download/v${version}`) fault(`${where} installs ${script.version} from ${script.from}.`);
+  // (A test's Mac app has no Developer ID; a release's is never installed without that check.)
+  if (name === "install.sh" && !test && script.team !== TEAM) fault(`${where} doesn't check the Mac app's Developer ID.`);
+  if (name === "install.ps1" && /[^\x00-\x7f]/.test(data.toString())) fault(`${where} isn't all ASCII, which Windows PowerShell 5.1 needs.`);
+  for (const [one, { sum, bytes }] of Object.entries(script.named)) {
+    const there = files.get(one);
+    if (there && (sum !== sha256(there) || bytes !== there.length)) fault(`${where} doesn't name ${one} as it is.`);
+  }
 }
 
 /** The newest item of a Sparkle feed. */
@@ -276,7 +298,7 @@ function staged(folder) {
   const carriedText = fs.readFileSync(path.join(folder, "signed/carried/boxes.json"));
   const carried = signed(carriedText, [key], "the carried boxes.json");
   // (No file people download names an address only some computers reach: the release's own is a test's.)
-  for (const name of [own.boxes, "install.sh", own.appcast]) if (files.has(name)) publicOnly(files.get(name), address, name);
+  for (const name of [own.boxes, "install.sh", "install.ps1", own.appcast]) if (files.has(name)) publicOnly(files.get(name), address, name);
   publicOnly(carriedText, address, "the carried boxes.json");
   checkManifest(carried, version, address, [key], "the carried boxes.json");
   if (manifest && carried) {
@@ -353,16 +375,8 @@ function staged(folder) {
     if (!sameBytes(inside.get("kuvo/box-release/kuvo-install-bin"), packs.get(target)?.get("bin/kuvo-box"))) fault(`${name}'s kuvo-install-bin isn't its pack's program.`);
   }
 
-  // What people download it with: install.sh, and the Mac's feed.
-  if (files.has("install.sh")) {
-    const script = installScript(files.get("install.sh").toString());
-    if (script.version !== version || script.from !== `${address}/download/v${version}`) fault(`install.sh installs ${script.version} from ${script.from}.`);
-    for (const [name] of Object.entries(ARCHIVES)) {
-      const processor = name.includes("x86_64") ? "x86_64" : "aarch64";
-      const archive = files.get(name);
-      if (archive && (script[processor]?.[0] !== sha256(archive) || Number(script[processor]?.[1]) !== archive.length)) fault(`install.sh doesn't name ${name} as it is.`);
-    }
-  }
+  // What people download it with: the scripts, and the Mac's feed.
+  for (const name of ["install.sh", "install.ps1"]) if (files.has(name)) checkScript(name, files.get(name), version, address, meta.test, files);
   if (files.has(own.appcast)) checkFeed(files.get(own.appcast).toString(), version, files.get("KuvoCode.dmg"), address, sparkle, own.appcast);
 
   said.push(`${files.size} files of ${version}, built from ${short}, signed with ${meta.test ? `the test key ${key}` : "Kuvo's release key"}.`);
@@ -467,16 +481,11 @@ async function served(address, version, folder) {
     if (mac && appcast && !sameBytes(mac, appcast)) fault(`${latest(live.appcast)} isn't ${channel(live.appcast)}.`);
     await frozen(latest, lanes, live, version, keys);
   }
-  const script = await fetched(channel("install.sh"));
-  if (script) publicOnly(script, meta?.test ? address : GITHUB, channel("install.sh"));
-  if (script) {
-    const values = installScript(script.toString());
-    if (values.version !== version || values.from !== `${address}/download/v${version}`) fault(`${channel("install.sh")} installs ${values.version} from ${values.from}.`);
-    for (const [name] of Object.entries(ARCHIVES)) {
-      const processor = name.includes("x86_64") ? "x86_64" : "aarch64";
-      const data = files.get(name) ?? await fetched(own(name));
-      if (data && (values[processor]?.[0] !== sha256(data) || Number(values[processor]?.[1]) !== data.length)) fault(`${channel("install.sh")} doesn't name ${name} as it's served.`);
-    }
+  for (const name of ["install.sh", "install.ps1"]) {
+    const script = await fetched(channel(name));
+    if (!script) continue;
+    publicOnly(script, meta?.test ? address : GITHUB, channel(name));
+    checkScript(name, script, version, address, meta?.test, files, channel(name));
   }
   if (appcast) publicOnly(appcast, meta?.test ? address : GITHUB, channel(live.appcast));
   if (appcast) checkFeed(appcast.toString(), version, files.get("KuvoCode.dmg") ?? await fetched(own("KuvoCode.dmg")), address, sparkle, channel(live.appcast));

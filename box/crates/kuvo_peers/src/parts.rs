@@ -15,7 +15,17 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 const PART_BYTES: usize = 40_000;
+/// The most parts one whole goes in to a computer that doesn't say `LONG_FEATURE`.
 const MAX_PARTS: usize = 200;
+/// Takes a whole of more parts than a release before did (`MAX_PARTS`): about 45 MB, where a list of
+/// 20,000 conversations is 7.
+pub const LONG_FEATURE: &str = "line.long-lists";
+const LONG_PARTS: usize = 1_500;
+/// The parts of all unfinished wholes of one sender together (84 MB): a long one, and three that any
+/// computer takes beside it.
+const MAX_PENDING_PARTS: usize = LONG_PARTS + 3 * MAX_PARTS;
+/// The most bytes that go in parts to a computer without `LONG_FEATURE`.
+pub const SHORT_BYTES: usize = MAX_PARTS * PART_BYTES / 4 * 3;
 
 #[derive(Deserialize, Serialize)]
 pub struct Part {
@@ -38,7 +48,7 @@ struct Assembly {
 
 impl Parts {
     pub fn add(&mut self, part: Part) -> Option<Vec<u8>> {
-        if !(2..=MAX_PARTS).contains(&part.of)
+        if !(2..=LONG_PARTS).contains(&part.of)
             || part.i >= part.of
             || part.d.len() > PART_BYTES
             || decode(&part.whole)?.len() != 32
@@ -55,7 +65,10 @@ impl Parts {
                 if let Some(index) = before {
                     self.0.remove(index);
                 }
-                if self.0.len() == 4 {
+                while self.0.len() == 4
+                    || self.0.iter().map(|whole| whole.pieces.len()).sum::<usize>() + part.of
+                        > MAX_PENDING_PARTS
+                {
                     self.0.pop_front();
                 }
                 self.0.push_back(Assembly {
@@ -82,15 +95,24 @@ impl Parts {
     }
 }
 
-/// Whether `len` bytes go in parts: more than one, and no more than a whole may come in.
+/// Whether `len` bytes go in parts: more than one, and no more than one whole goes in.
 pub fn fits(len: usize) -> bool {
     (2..=MAX_PARTS).contains(&(len * 4).div_ceil(3).div_ceil(PART_BYTES))
 }
 
 pub fn split(bytes: &[u8]) -> Option<Arc<[Part]>> {
+    split_up_to(bytes, MAX_PARTS)
+}
+
+/// For a computer with `LONG_FEATURE`.
+pub fn split_long(bytes: &[u8]) -> Option<Arc<[Part]>> {
+    split_up_to(bytes, LONG_PARTS)
+}
+
+fn split_up_to(bytes: &[u8], most: usize) -> Option<Arc<[Part]>> {
     let encoded = encode(bytes);
     let of = encoded.len().div_ceil(PART_BYTES);
-    if !(2..=MAX_PARTS).contains(&of) {
+    if !(2..=most).contains(&of) {
         return None;
     }
     let whole = encode(&Sha256::digest(&encoded));
@@ -154,6 +176,52 @@ fn queue_mails(payload: Value, at: i64, memory: bool) -> Option<Vec<Envelope>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `bytes` in as many parts as it takes, as a later release may send them.
+    fn pieces(bytes: &[u8]) -> Vec<Part> {
+        let encoded = encode(bytes);
+        let whole = encode(&Sha256::digest(&encoded));
+        let of = encoded.len().div_ceil(PART_BYTES);
+        let part = |(i, d): (usize, &[u8])| Part {
+            whole: whole.clone(),
+            i,
+            of,
+            d: String::from_utf8(d.to_vec()).unwrap(),
+            s: String::new(),
+        };
+        encoded.as_bytes().chunks(PART_BYTES).enumerate().map(part).collect()
+    }
+
+    #[test]
+    fn a_long_whole_is_read_and_unfinished_ones_together_stay_under_84_mb() {
+        let of = |parts: usize, byte: u8| vec![byte; parts * PART_BYTES / 4 * 3];
+        assert!(split(&of(MAX_PARTS, 1)).is_some());
+        assert!(split(&of(MAX_PARTS + 1, 1)).is_none());
+
+        let mut parts = Parts::default();
+        let large = pieces(&of(LONG_PARTS, 1));
+        assert_eq!(large.len(), 1_500, "computers in use read this many for good");
+        let (last, first) = large.split_last().unwrap();
+        let again = |part: &Part| serde_json::from_value(json!(part)).unwrap();
+        for part in first {
+            assert!(parts.add(again(part)).is_none());
+        }
+        assert_eq!(parts.add(again(last)), Some(of(LONG_PARTS, 1)));
+        assert!(parts.add(pieces(&of(LONG_PARTS + 1, 1)).remove(0)).is_none());
+        assert!(parts.0.is_empty(), "more than it reads is never kept");
+
+        // Three that any computer takes come in beside a long one; past that, the oldest makes room.
+        let held = |parts: &Parts| parts.0.iter().map(|whole| whole.pieces.len()).sum::<usize>();
+        parts.add(again(&large[0]));
+        for byte in 2..5 {
+            parts.add(pieces(&of(MAX_PARTS, byte)).remove(0));
+        }
+        assert_eq!((parts.0.len(), held(&parts)), (4, MAX_PENDING_PARTS));
+        parts.add(pieces(&of(LONG_PARTS, 5)).remove(0));
+        assert_eq!((parts.0.len(), held(&parts)), (4, MAX_PENDING_PARTS), "only the long one went");
+        parts.add(pieces(&of(LONG_PARTS, 6)).remove(0));
+        assert_eq!(parts.0.len(), 1, "two long ones never wait side by side");
+    }
 
     #[test]
     fn durable_peer_mail_keeps_its_sender_and_letter_on_every_part() {

@@ -14,8 +14,9 @@ use crate::{
     update_status::{self, Outcome, Step},
 };
 
-/// Kuvo's releases on GitHub, where every public channel's signed feed is.
-pub const RELEASES: &str = "https://github.com/serhatandic/kuvo/releases";
+/// Where every public channel's signed feed is, and the second address it's asked for at only where the
+/// first can't be reached or has no such file (`crate::fetch`).
+pub use kuvo_installed_app::releases::{RELEASES, SECOND_RELEASES};
 
 /// The folder a public channel's feed is in, under [`RELEASES`]. A computer gets betas or only full
 /// releases as a person chose (`kuvo_store::kuvo_updates`); where nobody did, by the version it runs.
@@ -55,6 +56,16 @@ pub(crate) fn releases(home: &Home) -> Option<String> {
         std::env::var("KUVO_TEST_RELEASES").ok()
     } else {
         Some(RELEASES.to_owned())
+    }
+}
+
+/// Their second address for this home: a test's own (`KUVO_TEST_SECOND_RELEASES`) in a scratch home,
+/// which never asks the real one.
+pub(crate) fn second_releases(home: &Home) -> Option<String> {
+    if crate::prepare_command::is_scratch(home).ok()? {
+        std::env::var("KUVO_TEST_SECOND_RELEASES").ok()
+    } else {
+        Some(SECOND_RELEASES.to_owned())
     }
 }
 
@@ -141,8 +152,7 @@ pub(crate) fn due(home: &Home) -> bool {
                 update_status::trial_failure(home, &local.version, &local.sha256).is_none()
             })
         })
-        .and_then(|candidate| candidate.switch_at())
-        .is_some_and(|at| at <= clock_now(home))
+        .is_some_and(|candidate| candidate.switch_at() <= clock_now(home))
 }
 pub(crate) fn recover_due_locks(home: &Home) {
     if due(home) && crate::rescue::allowed(home) {
@@ -509,7 +519,7 @@ impl Updater {
         Some(Self {
             home: home.clone(),
             keys: fleet::trusted_keys(home),
-            fetcher: Fetcher::default(),
+            fetcher: Fetcher::of(home),
             adopted: std::sync::Mutex::new(None),
             checks: tokio::sync::Notify::new(),
             verified: std::sync::atomic::AtomicBool::new(false),
@@ -523,12 +533,19 @@ impl Updater {
     /// Whether the release feed can be read and verified here now.
     pub async fn reads_feed(&self) -> bool {
         match channel(&self.home, &self.keys) {
-            Some(channel) => matches!(
-                self.fetcher.check(&channel.url, &self.keys).await,
-                Ok(Some(_))
-            ),
+            Some(channel) => matches!(self.newest(&channel).await, Ok(Some(_))),
             None => false,
         }
+    }
+
+    /// The channel's newest release, as its feed has it.
+    async fn newest(&self, channel: &Channel) -> io::Result<Option<fleet::FeedRelease>> {
+        let home = &self.home;
+        let installed = fleet::installed(home)?.0;
+        let offered = read_feed(home, &self.keys)
+            .filter(|offered| offered.newer_than(installed.as_deref()))
+            .map(|offered| offered.version().to_owned());
+        self.fetcher.check_newest(&channel.url, &self.keys, offered.or(installed).as_deref()).await
     }
 
     /// The feed was read and verified by this very process: it's a working updater.
@@ -649,9 +666,7 @@ impl Updater {
         else {
             return Ok(());
         };
-        let Some(switch_at) = candidate.switch_at() else {
-            return Ok(());
-        };
+        let switch_at = candidate.switch_at();
         let local = candidate.local()?;
         let staged = files::read_state::<ReleaseRef>(&home.run().join("fleet-ready.json"))?;
         if staged.is_some_and(|pin| pin.version == local.version && pin.sha256 != local.sha256) {
@@ -845,7 +860,7 @@ impl Updater {
         let Some(checked_channel) = channel(home, &self.keys) else {
             return Ok(());
         };
-        let result = self.fetcher.check(&checked_channel.url, &self.keys).await;
+        let result = self.newest(&checked_channel).await;
         if channel(home, &self.keys).is_none_or(|channel| channel.url != checked_channel.url) {
             return Ok(());
         }
@@ -916,9 +931,6 @@ impl Updater {
                             candidate = old;
                         }
                         candidate.version().clone_into(&mut version);
-                    }
-                    if candidate.switch_at().is_none() {
-                        return Err(io::Error::other("The signed release has no switch time."));
                     }
                     let local = candidate.local()?;
                     let old = read_feed(home, &self.keys);
@@ -1327,15 +1339,11 @@ impl Updater {
             if let Some(candidate) = pending {
                 // A failed stage or selection retries independently of the feed.
                 wake = Some(tokio::time::Instant::now() + Duration::from_secs(30));
-                if let Some(at) = candidate.switch_at() {
-                    let left = at.saturating_sub(clock_now(home));
-                    if left > 0 {
-                        wake = wake.map(|wake| {
-                            wake.min(
-                                tokio::time::Instant::now() + Duration::from_millis(left as u64),
-                            )
-                        });
-                    }
+                let left = candidate.switch_at().saturating_sub(clock_now(home));
+                if left > 0 {
+                    wake = wake.map(|wake| {
+                        wake.min(tokio::time::Instant::now() + Duration::from_millis(left as u64))
+                    });
                 }
             }
             let again = self

@@ -152,6 +152,7 @@ pub async fn run(
     }).map(|config| config.key);
     let relay = relay_config.map(Relay::start_resident).or_else(|| bootstrap.relay.map(Relay::start));
     prepared.record_build(VERSION)?;
+    kuvo_setup::set_up_on::note(home);
     let (tools, browser_tools, tool_engine) =
         agents::tools::relay(home, engine.clone(), kind == ComputerKind::Mac).await?;
     kuvo_agents::login_path::refresh(home).await;
@@ -1182,6 +1183,7 @@ pub async fn run(
     };
     let bots_settled = bots.settle_at_start();
     let primary_checklist = bots.follow_primary_checklist();
+    let models_followed = bots.follow_models();
     // Bots are told again what their personality is when you change one, here or elsewhere.
     let bots_retold = {
         let (bots, mut changes) = (bots.clone(), setup.handle().personality_changes());
@@ -1840,6 +1842,7 @@ pub async fn run(
     bots_settled.abort();
     primary_bot_made.abort();
     primary_checklist.abort();
+    models_followed.abort();
     bots_retold.abort();
     bots_held.inspect(tokio::task::JoinHandle::abort);
     approvals_kept.abort();
