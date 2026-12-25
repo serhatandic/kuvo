@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { request, until, write } from "./adapter.mjs";
-import { answerSessionAsk, headers, hook, result, scriptedClaude, sessionAsks } from "./claude.mjs";
+import { answerSessionAsk, canUse, headers, hook, result, scriptedClaude, sessionAsks } from "./claude.mjs";
 import { scriptedCodex } from "./codex.mjs";
 import { scriptedAcp } from "./acp.mjs";
 
@@ -21,9 +21,16 @@ const agents = {
   "Claude Code": {
     // (The stand-in's answers are found by their conversation's "go".)
     words: id => `go ${id}`, next: id => `next ${id}`, ends: [result(["$UUID"])], make: scriptedClaude, model: { providerID: "claude-code", id: "default" },
-    steps: [...commands.flatMap(([command], at) => [hook(`h${at}`, "Bash", { command }, `toolu_${at}`), { reply: `h${at}` }]), result(["$UUID"])],
+    // (Told to ask by its hook, it asks with a request of its own.)
+    steps: [...commands.flatMap(([command], at) => [
+      hook(`h${at}`, "Bash", { command }, `toolu_${at}`), { reply: `h${at}` },
+      ...command === "rm asked" ? [canUse(`c${at}`, "Bash", { command }, `toolu_${at}`), { reply: `c${at}` }] : [],
+    ]), result(["$UUID"])],
     // (Where nothing is refused, its hook says nothing or "allow".)
-    allowed: async (box, id, at) => ((await box.answered(id, `h${at}`)).response.hookSpecificOutput?.permissionDecision ?? "allow") === "allow",
+    allowed: async (box, id, at) => {
+      const decision = (await box.answered(id, `h${at}`)).response.hookSpecificOutput?.permissionDecision ?? "allow";
+      return decision === "ask" ? (await box.answered(id, `c${at}`)).response.behavior === "allow" : decision === "allow";
+    },
   },
   Codex: {
     make: scriptedCodex, model: { providerID: "codex-cli", id: "gpt-test" },
