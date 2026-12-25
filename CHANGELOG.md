@@ -10,6 +10,10 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Only a computer you approved can join your computers. Your main computer now checks that itself, also when a computer that hasn’t updated yet made the code. If it refuses one, update Kuvo on the computer that showed the code and get a new code there.
 - A Linux computer you had already worked on joins with the number you compared in **Add a Computer**. It used to join with another key than the one you approved.
 - The Work Queue is saved more safely and with less work for your disk. A change to an item, with its links and history, is saved whole or not at all, even if your computer goes off in the middle of it, and it’s never made twice.
+- What a session asks the bot or session that started it no longer asks you too. You see it, and hear of it once, when its starter gives it to you, ends its turn without an answer, or can’t run. In the session itself you can always see and answer it.
+- A bot’s work can be read again while the bot itself is at work.
+- What waits over the message box is one block now: a folded question is its first line, and your waiting messages follow, all with the same height and edges.
+- A question never takes more than about half the chat. A long one scrolls inside its card, and its choices and buttons stay in sight.
 - The temporary files your coding agents leave in Kuvo's folder go once nothing in them has changed for two weeks. What a running agent uses, a session works in, or holds a Git repository stays.
 - Insights moves to its smaller file also on a computer that's never quiet, such as one at work all day or in touch with another. It can hand back hundreds of megabytes, and no usage is lost.
 - While you set Kuvo up, installs and sign-ins go on when you look at another step, continue or restart the app. An agent being installed says so everywhere, also in Settings, and only its **Cancel** stops it.

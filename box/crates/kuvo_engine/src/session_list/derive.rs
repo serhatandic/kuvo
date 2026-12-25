@@ -665,6 +665,12 @@ fn decorate(
     let news_starter = |id: &str| -> Option<&str> {
         crate::start_session::ask_starter(base.get(id)?.row.session.notes())
     };
+    // What the work watcher noted of asks and of the news of them.
+    let whose = if asks.keys().any(|key| key.starts_with("agents:")) {
+        crate::asks::whose::Whose::read_now(home)
+    } else {
+        crate::asks::whose::Whose::default()
+    };
     for (key, ask) in asks {
         // An offer shows in its chat and in the bell alone.
         if ask.offer {
@@ -685,8 +691,14 @@ fn decorate(
         }
         // The watcher forwards native asks under the root conversation. Keep
         // them on their cards, out of both the user's direct and rolled-up
-        // asks. A simultaneous Vault, sign-in or reset request still counts.
-        if key.starts_with("agents:") && news_starter(root).is_some_and(bot_starter) {
+        // asks, while they're the starter's. A simultaneous Vault, sign-in or
+        // reset request still counts.
+        let here = |starter: &str| {
+            let facts = &base.get(starter)?.facts;
+            (!facts.flag("away")).then(|| facts.flag("archived"))
+        };
+        let notes = || base.get(root)?.row.session.notes();
+        if key.strip_prefix("agents:").is_some_and(|ask| whose.is_starters(root, ask, notes(), here, bot_starter)) {
             decor.entry(ask.session.clone()).or_default().ask_for_bot = true;
             continue;
         }
@@ -701,13 +713,6 @@ fn decorate(
     }
     // The work watcher records the message ID against the ask ID, never against
     // the last news of the session. A new ask has no news ID until it is assigned.
-    let told: Value = if direct.is_empty() {
-        Value::Null
-    } else {
-        kuvo_store::files::text_of(&home.join("run/work/told.json"))
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
-    };
     let stopped: Value = if direct.is_empty() {
         Value::Null
     } else {
@@ -726,7 +731,7 @@ fn decorate(
             let Some(up) = parent(root) else { break };
             root = up;
         }
-        let record = &told["sessions"][root];
+        let record = whose.of(root);
         let message = record["askNews"][ask].as_str().map(str::to_owned);
         let has = |field: &str| record[field].as_array()
             .is_some_and(|asks| asks.iter().any(|each| each == ask));

@@ -303,9 +303,10 @@ export async function scriptedClaude(fixture = {}) {
     stopsAsItStarts(stderr, more = {}) {
       write(path.join(env.HOME, "claude-start.json"), JSON.stringify({ stderr, exit: 1, ...more }));
     },
-    /** What the stand-in read: its arguments and every line, from each Claude Code it ran. */
+    /** What the stand-in read: its arguments and every line, from each Claude Code it ran. (What
+     * follows the last line's end is still being written.) */
     heard: () => fs.existsSync(heardFile)
-      ? fs.readFileSync(heardFile, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [],
+      ? fs.readFileSync(heardFile, "utf8").split("\n").slice(0, -1).filter(Boolean).map(line => JSON.parse(line)) : [],
     seed: (id, options) => seedSession(home, id, options),
     /** What a command Claude Code left running (its task `task`) has printed so far. */
     printed(task, text) {
