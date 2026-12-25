@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { request, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
@@ -10,6 +11,14 @@ import { savedChanges } from "./queue-store.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const ids = rows => rows.map(row => row.session);
+const indexed = here => path.join(here.home, "search-index", "conversations.sqlite");
+/** What the computer keeps for its search: each conversation's text, by ID. */
+function kept(here) {
+  const db = new DatabaseSync(indexed(here), { readOnly: true });
+  try {
+    return Object.fromEntries(db.prepare("SELECT session, text FROM conversation JOIN words USING (n)").all().map(row => [row.session, row.text]));
+  } finally { db.close(); }
+}
 /** A finished step, as an agent's reply keeps it. */
 const tool = (id, name, input) => ({ type: "tool", id, name, state: { status: "completed", input, content: [] } });
 
@@ -27,11 +36,9 @@ test("search finds a subagent transcript under its conversation, reuses what it 
   assert.deepEqual(result.json.results.map(row => [row.session, row.info.id, row.info.title, row.subagent?.id, row.snippet]), [
     [top, top, "Main", child, "The Résumé was refreshed."],
   ]);
-  const cached = path.join(here.home, "search", `agents.${child}.json`);
-  const kept = fs.readFileSync(cached, "utf8");
+  assert.deepEqual(kept(here), { [top]: "", [child]: "The **Résumé** was refreshed." });
   const repeated = await request(record, "GET", route, undefined, headers);
   assert.deepEqual(repeated.json.results.map(row => [row.session, row.subagent?.id, row.snippet]), [[top, child, "The Résumé was refreshed."]]);
-  assert.equal(fs.readFileSync(cached, "utf8"), kept);
   // A turn on the conversation since: what it said is read, and found.
   here.agents.script("Look again", [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Found the Zircon notes." } } }]);
   const sent = await request(record, "POST", `kuvo/sessions/${top}/send`, { id: "msg_lookAgain", words: "Look again", delivery: "steer" }, headers);
@@ -41,7 +48,7 @@ test("search finds a subagent transcript under its conversation, reuses what it 
     return found.json?.results?.length && found.json.results;
   }, "The conversation's new turn was never found.", 20000, 100);
   assert.deepEqual(zircon.map(row => [row.session, row.subagent?.id, row.snippet]), [[top, undefined, "Found the Zircon notes."]]);
-  assert.equal(fs.readFileSync(cached, "utf8"), kept);
+  assert.equal(kept(here)[child], "The **Résumé** was refreshed.");
 });
 
 test("search prefers conversation words and forgets a deleted conversation's kept text", { timeout: 45000 }, async t => {
@@ -84,12 +91,13 @@ test("search prefers conversation words and forgets a deleted conversation's kep
   assert.equal((await search("")).status, 400);
   for (const label of ["You", "Agent", "Asked", "Read"]) assert.deepEqual((await search(label)).json.results, [], label);
   assert.deepEqual(ids((await search("relevant.swift")).json.results), ["ses_older"]);
-  const cached = path.join(here.home, "search", "agents.ses_newest.json");
-  assert.ok(fs.existsSync(cached));
+  const raw = () => ["", "-wal"].map(end => indexed(here) + end).filter(file => fs.existsSync(file)).map(file => fs.readFileSync(file, "latin1")).join("");
+  assert.ok(kept(here).ses_newest && raw().includes("Our Quartz result"));
   const deleted = await request(record, "DELETE", "kuvo/sessions/ses_newest", undefined, headers);
   assert.ok(deleted.status < 300, deleted.text);
   assert.deepEqual(ids((await search("quartz")).json.results), ["ses_older"]);
-  assert.equal(fs.existsSync(cached), false);
+  await until(() => !raw().includes("Our Quartz result"), "The deleted conversation's words stayed in what the search keeps.", 5000, 50);
+  assert.ok(!("ses_newest" in kept(here)) && kept(here).ses_older);
 });
 
 test("search reaches the oldest conversation and keeps conversation words ahead of tool history", { timeout: 60000 }, async t => {
@@ -106,7 +114,11 @@ test("search reaches the oldest conversation and keeps conversation words ahead 
     { type: "user", text: sentence },
   ] });
   const record = await here.start().ready();
-  const search = q => request(record, "GET", "kuvo/search?" + new URLSearchParams({ q }), undefined, headers);
+  // (Asked again until it's complete, as the app does: reading them all may take longer than one ask has.)
+  const search = q => until(async () => {
+    const answer = await request(record, "GET", "kuvo/search?" + new URLSearchParams({ q }), undefined, headers);
+    return !answer.json?.incomplete && answer;
+  }, `The search for ${q} never was complete.`);
   const found = await search("timer");
   assert.equal(found.status, 200, found.text);
   assert.equal(found.json.results[0].session, id);
@@ -119,7 +131,7 @@ test("search reaches the oldest conversation and keeps conversation words ahead 
     const result = await search(word);
     assert.deepEqual(ids(result.json.results), [id], word);
   }
-  const retained = JSON.parse(fs.readFileSync(path.join(here.home, "search", `agents.${id}.json`), "utf8"));
+  const retained = { text: kept(here)[id] };
   assert.ok(retained.text.length <= 400_000);
   // (What was said, oldest first and the latest last, then the steps, in the room it leaves.)
   const said = retained.text.indexOf(sentence);

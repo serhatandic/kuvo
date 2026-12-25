@@ -59,6 +59,8 @@ timers! {
     MarketplaceRecovery => "marketplace.recovery",
     MarketplaceWaits => "marketplace.waits",
     SessionInventoryRecovery => "sessions.inventory-recovery",
+    SearchWords => "search.words",
+    SearchWordsRest => "search.words-rest",
     EngineReconnect => "engine.reconnect",
     EngineLifetime => "engine.lifetime",
     SettingsFollow => "settings.follow",

@@ -1157,7 +1157,7 @@
     },
     "GET kuvo/setup/search": {
       "area": "misc",
-      "description": "Searches reachable computers when asked and names computers whose search could not run."
+      "description": "Searches reachable computers when asked and names computers whose search could not run, and those that haven't read all their conversations yet (`incompleteComputers`): asked again in a moment, they may find more."
     },
     "GET kuvo/setup/find": {
       "area": "misc",
@@ -1165,7 +1165,7 @@
     },
     "GET kuvo/search": {
       "area": "misc",
-      "description": "Sessions whose conversation has the words searched for, the latest first."
+      "description": "Sessions whose conversation has the words searched for, the latest first. `incomplete`: not all conversations were read yet, so a search in a moment may find more."
     },
     "GET kuvo/moves": {
       "area": "moves",
