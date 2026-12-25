@@ -10,8 +10,6 @@ use std::{
     time::Duration,
 };
 
-pub(crate) fn is_rental(home: &Path) -> bool { super::account_plans::is_rental(home) }
-
 /// The rented computers' plans, by key, from the account's rows.
 pub(crate) fn plans(rows: &[kuvo_protocol::routes::types::GetKuvoComputersStatus200ComputersItemSandbox]) -> kuvo_peers::setup_lists::RentalPlans {
     rows.iter()

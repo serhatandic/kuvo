@@ -25,7 +25,6 @@ use crate::{
     model::{Position, Role, safe_token},
     random,
     seed::source::{Consent, Inventory, Prepared, Selection},
-    ssh::Action,
     storage::Files,
 };
 
@@ -33,6 +32,7 @@ const AREA: &str = "addComputer";
 const CHANGED: &str = "The setup changed. Refresh it and try again.";
 const NO_MAIN: &str = "This computer can't reach your main computer.";
 const UNPAIRED: &str = "Pair this device before adding a computer.";
+pub(crate) const OVER_SSH: &str = "Computers are no longer added over SSH. Use the code in Add a Computer.";
 const RETRY: Duration = Duration::from_secs(5);
 /// How old and how far ahead a paired device's forwarded operation may be when it's decided.
 const ACT_MEMORY: u64 = 600_000;
@@ -49,7 +49,8 @@ pub(crate) enum ComputerRequest {
         /// adds it to the invitation it made.
         approved: Option<String>,
     },
-    Ssh(Action),
+    /// Whether the main computer can add another.
+    AddPage,
     Unlink {
         key: String,
         request: Unlink,
@@ -75,8 +76,8 @@ impl ComputerRequest {
         Duration::from_secs(match self {
             Self::Checklist => 20,
             Self::Offer { .. } => 45,
-            Self::Ssh(Action::Page) => 20,
-            Self::Ssh(_) | Self::Unlink { .. } | Self::Rename { .. } => 45,
+            Self::AddPage => 20,
+            Self::Unlink { .. } | Self::Rename { .. } => 45,
             Self::Analytics { .. } | Self::Instructions { .. } | Self::Subagents { .. } | Self::ImportSubagents { .. } | Self::QueueUse { .. } | Self::WhatsNewSeen { .. } => 20,
         })
     }
@@ -145,7 +146,7 @@ impl ComputerRequest {
                 }
                 ("POST", "code".into(), Some(input))
             }
-            Self::Ssh(action) => action.wire(),
+            Self::AddPage => ("GET", "add".into(), None),
             Self::Unlink { .. } | Self::Rename { .. } | Self::Analytics { .. } | Self::Instructions { .. } | Self::Subagents { .. } | Self::ImportSubagents { .. } | Self::QueueUse { .. } | Self::WhatsNewSeen { .. } => unreachable!(),
         };
         let actor = match by {
@@ -172,10 +173,9 @@ impl ComputerRequest {
 
     fn mutates(&self) -> bool {
         match self {
-            Self::Checklist => false,
+            Self::Checklist | Self::AddPage => false,
             Self::Offer { .. } | Self::Unlink { .. } | Self::Rename { .. } => true,
             Self::Analytics { .. } | Self::Instructions { .. } | Self::Subagents { .. } | Self::ImportSubagents { .. } | Self::QueueUse { .. } | Self::WhatsNewSeen { .. } => false,
-            Self::Ssh(action) => action.changes(),
         }
     }
 }
@@ -215,8 +215,8 @@ impl Act {
                     },
                 })
             }
-            _ => Action::read(&self.method, &self.item, scope.input.clone())
-                .map(ComputerRequest::Ssh),
+            ("GET", "add") => Some(ComputerRequest::AddPage),
+            _ => None,
         }
     }
 }
@@ -323,7 +323,6 @@ pub(super) struct Forwarding {
     pub(super) jobs: JoinSet<Finished>,
     active: HashSet<(String, String)>,
     pending: HashMap<String, Pending>,
-    completed: HashMap<(String, String), Cached>,
 }
 
 impl Forwarding {
@@ -335,18 +334,11 @@ impl Forwarding {
     }
 }
 
-struct Cached {
-    digest: String,
-    expires: Instant,
-    answer: Response,
-}
-
 enum Where {
     Local(Reply),
     Peer {
         from: String,
         request: String,
-        cache: Option<String>,
     },
 }
 
@@ -359,7 +351,6 @@ pub(super) struct Finished {
 
 enum PreparedRequest {
     Checklist(Value),
-    Ssh(Response),
     Offer {
         invite: String,
         seed: Option<Prepared>,
@@ -437,6 +428,12 @@ impl Owner {
         by: Submitter,
         reply: Reply,
     ) -> Result<(), Error> {
+        if matches!(request, ComputerRequest::AddPage)
+            && !self.link.setup().is_ok_and(|setup| setup.role == Role::Member)
+        {
+            let _ = reply.send(Ok(self.add_page()));
+            return Ok(());
+        }
         let Ok(setup) = self.link.setup() else {
             let _ = reply.send(Ok(refused(409, CHANGED)));
             return Ok(());
@@ -506,15 +503,6 @@ impl Owner {
                 ComputerRequest::Offer { approved: Some(_), .. } => Some((
                     "approveMainAway", "the computer wasn't added".to_owned(),
                 )),
-                ComputerRequest::Ssh(Action::Start(_)) => Some((
-                    "addMainAway", "the computer wasn't added".to_owned(),
-                )),
-                ComputerRequest::Ssh(Action::Answer { .. }) => Some((
-                    "answerMainAway", "your answer wasn't sent".to_owned(),
-                )),
-                ComputerRequest::Ssh(Action::Cancel(_)) => Some((
-                    "cancelMainAway", "the request to add a computer wasn't canceled".to_owned(),
-                )),
                 _ => None,
             };
             if let Some((kind, outcome)) = change {
@@ -575,23 +563,11 @@ impl Owner {
         destination: Where,
     ) {
         let files = self.files.clone();
-        let ssh = self
-            .ssh
-            .borrow()
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade);
         self.forwarding.jobs.spawn(async move {
             let result = match request {
                 ComputerRequest::Checklist => {
                     PreparedRequest::Checklist(Inventory::read(&files).await.checklist())
                 }
-                ComputerRequest::Ssh(action) => match ssh {
-                    Some(ssh) => PreparedRequest::Ssh(ssh.execute(action, by.clone()).await),
-                    None => PreparedRequest::Failed(refused(
-                        503,
-                        "Kuvo’s local server hasn’t started yet. Try again in a moment.",
-                    )),
-                },
                 ComputerRequest::Offer { invite, selection, approved } if selection.empty() => {
                     PreparedRequest::Offer { invite, seed: None, approval: approved.map(Approval::Key) }
                 }
@@ -609,7 +585,8 @@ impl Owner {
                         Err((status, message)) => PreparedRequest::Failed(refused(status, message)),
                     }
                 }
-                ComputerRequest::Unlink { .. }
+                ComputerRequest::AddPage
+                | ComputerRequest::Unlink { .. }
                 | ComputerRequest::Rename { .. }
                 | ComputerRequest::Analytics { .. }
                 | ComputerRequest::Instructions { .. }
@@ -617,7 +594,7 @@ impl Owner {
                 | ComputerRequest::ImportSubagents { .. }
                 | ComputerRequest::QueueUse { .. }
                 | ComputerRequest::WhatsNewSeen { .. } => {
-                    unreachable!("the setup owner commits computer changes")
+                    unreachable!("the setup owner answers these itself")
                 }
             };
             Finished {
@@ -653,6 +630,11 @@ impl Owner {
             return Ok(());
         };
         let Some(request) = act.addition(&scope) else {
+            // COMPAT(2027-03-11): An older member still passes on an add over SSH, an answer to
+            // one and a stop. Goes when no supported release sends them.
+            if act.method == "DELETE" || act.method == "POST" && act.item != "code" {
+                self.add_answer(from, &act.id, refused(404, OVER_SSH)).await;
+            }
             return Ok(());
         };
         let now = lease::wall();
@@ -684,29 +666,10 @@ impl Owner {
             self.add_answer(from, &act.id, answer).await;
             return Ok(());
         }
-        let cache = if matches!(&request, ComputerRequest::Ssh(action) if action.changes()) {
-            let wire = serde_json::to_string(&act).expect("forwarded SSH request serializes");
-            let digest = installer::hash(&wire);
-            if let Some(old) = self
-                .forwarding
-                .completed
-                .get(&(from.into(), act.id.clone()))
-            {
-                let answer = if old.digest == digest {
-                    old.answer.clone()
-                } else {
-                    refused(
-                        409,
-                        "That operation id is already bound to another change or owner.",
-                    )
-                };
-                self.add_answer(from, &act.id, answer).await;
-                return Ok(());
-            }
-            Some(digest)
-        } else {
-            None
-        };
+        if matches!(request, ComputerRequest::AddPage) {
+            self.add_answer(from, &act.id, self.add_page()).await;
+            return Ok(());
+        }
         if self.forwarding.active.insert((from.into(), act.id.clone())) {
             self.prepare_add(
                 request,
@@ -715,7 +678,6 @@ impl Owner {
                 Where::Peer {
                     from: from.into(),
                     request: act.id,
-                    cache,
                 },
             );
         }
@@ -1042,7 +1004,6 @@ impl Owner {
         } else {
             match result {
                 PreparedRequest::Checklist(value) => Ok(Response::ok(value)),
-                PreparedRequest::Ssh(answer) => Ok(answer),
                 PreparedRequest::Offer { invite, seed, approval } => {
                     let consent = seed.map_or(Consent::None, Consent::Selected);
                     self.issue_installer_offer(invite, consent, approval, by).await
@@ -1054,27 +1015,11 @@ impl Owner {
             Where::Local(reply) => {
                 let _ = reply.send(response);
             }
-            Where::Peer {
-                from,
-                request,
-                cache,
-            } => {
+            Where::Peer { from, request } => {
                 self.forwarding
                     .active
                     .remove(&(from.clone(), request.clone()));
                 let response = response.unwrap_or_else(|error| refused(503, &error.to_string()));
-                if let Some(digest) = cache
-                    && self.forwarding.completed.len() < 64
-                {
-                    self.forwarding.completed.insert(
-                        (from.clone(), request.clone()),
-                        Cached {
-                            digest,
-                            expires: Instant::now() + Duration::from_secs(50),
-                            answer: response.clone(),
-                        },
-                    );
-                }
                 self.add_answer(&from, &request, response).await;
             }
         }
@@ -1088,9 +1033,6 @@ impl Owner {
 
     pub(super) async fn retry_computer_requests(&mut self) {
         let now = Instant::now();
-        self.forwarding
-            .completed
-            .retain(|_, entry| entry.expires > now);
         let due: Vec<_> = self
             .forwarding
             .pending
