@@ -132,7 +132,12 @@ async function run(t, plan, step, time, stays = false) {
   const waited = waits[at - first.length - 1];
   if (waited) await until(async () => JSON.stringify((await before.items()).map(item => item.id)) === JSON.stringify(waited),
     async () => `The version before hasn't got ${waited}: ${JSON.stringify(await before.items())}`, 15000);
-  if (at > steps.findIndex(step => step === goes)) await before.rests();
+  // (Its queue can read as empty for a moment after it starts, with a message about to begin there.)
+  if (at > steps.findIndex(step => step === goes)) for (let rested = 0; rested < 6; rested++) {
+    await before.rests();
+    await delay(200);
+    if ((await before.items()).length) rested = -1;
+  }
   await before.child.stop();
 
   // (Its next start is the next update's trial, or the first one after this one's.)
