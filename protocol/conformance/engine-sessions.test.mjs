@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { assertPrompts, firstTold, isolatedEnv, openLine, readJSON, request, until, withoutPersonLine, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { allowFixtureGit, git } from "./engine.mjs";
-import { setWakes, wakesOf } from "./wakes.mjs";
+import { hasWakes, setWakes, wakesOf } from "./wakes.mjs";
 
 const vectors = JSON.parse(fs.readFileSync(new URL("../vectors/message-parts.json", import.meta.url)));
 
@@ -260,6 +260,7 @@ test("writing in an archived conversation brings it back, whoever archived it, a
     ["ses_toldByAgent", { title: "Told", metadata: archived }],
   ]);
   // (Its wake-ups are held while it's archived.)
+  await until(() => hasWakes(here.home), "It never got to its wake-ups.");
   setWakes(here.home, "ses_byHand", { hold: "archived" });
   const list = async () => (await request(record, "GET", "kuvo/sessions/list", undefined, desktop)).json;
   const isArchived = async id => (await list()).sessions[id]?.archived === true;

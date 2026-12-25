@@ -2564,6 +2564,7 @@ test("a destination resumes a partial move after restarting", {
   const said = Buffer.concat(Array.from({ length: 1300 }, (_, index) =>
     createHash("sha256").update(String(index)).digest())).toString("base64");
   here.agents.seed(session, { directory, messages: [{ type: "user", text: said }] });
+  write(path.join(here.home, "wakes", session, "session"), session);
   write(path.join(here.home, "wakes", session, "wakes", "4102444800-Part01"), "Later");
   const { openOneWay, Frame } = await testMail(t);
   const [from, to] = [main, member].map(peer => Buffer.from(peer.address, "base64url"));

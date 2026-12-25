@@ -48,11 +48,12 @@ test("Kuvo ending at any step of taking the older files in loses none and sends 
       const child = here.start(undefined, {KUVO_TEST_DATABASE_STOP: `wakes.db:${point}:${saves}`});
       const sent = until(() => heard("Wake once") && heard("Every day") && wakesOf(here.home, session).wakes.length === 2, "They did not go.", 20000);
       const ended = await Promise.race([child.exited.then(() => true), sent.then(() => false, () => false)]);
+      let last = child;
       if (ended) {
         sent.catch(() => {});
-        await here.start().ready();
+        await (last = here.start()).ready();
       }
-      await until(() => heard("Wake once") && heard("Every day") && wakesOf(here.home, session).wakes.length === 2, `One was lost (${point} ${saves}).`, 20000);
+      await until(() => heard("Wake once") && heard("Every day") && wakesOf(here.home, session).wakes.length === 2, () => `One was lost (${point} ${saves}).\n${last.log()}`, 20000);
       assert.deepEqual([heard("Wake once"), heard("Every day"), heard("Later")], [1, 1, 0], `${point} ${saves}`);
       assert.deepEqual(wakesOf(here.home, session).wakes.map(wake => wake.letters), ["Later1", "Often1"]);
       if (!ended) break;

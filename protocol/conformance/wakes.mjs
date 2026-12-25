@@ -12,10 +12,13 @@ function opened(home, options, use) {
   try { return use(db); } finally { db.close(); }
 }
 
+/** Whether a box ran in `home`: from then on the database has them. */
+export const hasWakes = home => fs.existsSync(file(home));
+
 /** What the bot or conversation `id` has: its hold, where it works, and its wake-ups, watches and what was last sent. */
 export function wakesOf(home, id) {
   const none = { there: false, hold: null, directory: "", wakes: [], watches: [], sent: [] };
-  if (!fs.existsSync(file(home))) return none;
+  if (!hasWakes(home)) return none;
   return opened(home, { readOnly: true }, db => {
     const rows = table => db.prepare(`SELECT * FROM ${table} WHERE place = ? ORDER BY letters`).all(id);
     const place = db.prepare("SELECT * FROM place WHERE id = ?").get(id);

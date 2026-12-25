@@ -7,6 +7,7 @@ import { launch, request, until, write } from "./adapter.mjs";
 import { askFirst, headers } from "./claude.mjs";
 import { git, sessionOf } from "./engine.mjs";
 import { seedCatalog } from "./marketplace-fixture.mjs";
+import { hasWakes, setWakes } from "./wakes.mjs";
 
 const files = new URL("../../box/test/fixtures/routes/box/", import.meta.url);
 const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
@@ -130,16 +131,21 @@ export function routeFixtures({ home, root, env, engine, children, agents, live,
     },
     wake(given) {
       const due = Math.floor(Date.now() / 1000) + given.in;
-      write(path.join(ownerFolder(given.session), "wakes", `${due}-${given.letters}${given.every ? `-${given.every}` : ""}`), given.note);
+      const name = `${due}-${given.letters}${given.every ? `-${given.every}` : ""}`, folder = ownerFolder(given.session);
+      if (hasWakes(home)) return setWakes(home, path.basename(folder), { wakes: { [name]: given.note } });
+      write(path.join(folder, "wakes", name), given.note);
     },
     watch(given) {
-      const folder = path.join(ownerFolder(given.session), "watches", given.letters);
+      const owner = ownerFolder(given.session), folder = path.join(owner, "watches", given.letters);
+      if (hasWakes(home)) return setWakes(home, path.basename(owner), { watches: { [given.letters]: given } });
       write(path.join(folder, "check"), given.check);
       write(path.join(folder, "every"), given.every);
       write(path.join(folder, "note"), given.note ?? "");
     },
     pause(given) {
-      write(path.join(ownerFolder(given.session), "paused"), "paused");
+      const folder = ownerFolder(given.session);
+      if (hasWakes(home)) return setWakes(home, path.basename(folder), { hold: "paused" });
+      write(path.join(folder, "paused"), "paused");
     },
     skill(given) {
       const folder = path.join(vars.skills, given.name);

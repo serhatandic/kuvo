@@ -229,7 +229,7 @@ test("deleting a bot retires an existing session schedule with it", opts, async 
   write(path.join(here.home, "bots", "deleted.json"), "{");
   assert.equal((await request(record,"DELETE",`kuvo/bots/${id}`,undefined,headers)).status,503);
   assert.equal(wakesOf(here.home,session).there,false);
-  assert.deepEqual(wakesOf(here.home,session+"2").watches.map(watch=>watch.check),["echo 1"]);
+  assert.deepEqual(wakesOf(here.home,session+"2").watches.map(watch=>watch.checks),["echo 1"]);
 });
 
 test("bot page memory lists files, opens one at a time and saves only that revision",opts,async t=>{
