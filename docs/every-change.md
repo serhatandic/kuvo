@@ -35,6 +35,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - In a bot’s chat each thing it writes is a message of its own, with its face and its time above it, also while it works. A picture stands with the words it came with, and **Copy** and **Quote** take just that message. Everything a bot says in a turn you began stays: short remarks along the way used to go once the answer came.
 - “Conversation summarized” shows in a bot’s chat only when you asked for the summary.
 - Nothing of a chat shows through at the round corners of the message box, or of what waits over it.
+- A picture you sent shows sharp on its small tile, and a chat with many of them opens faster: the whole picture is only read when you open it.
 - What’s New is a page beside your sidebar now, with every version since 0.8.0, newest first. After an update that moves things it opens once, when you start Kuvo, and each thing that moved opens its new place. After a smaller one a note says what’s new for a few seconds, and after fixes alone nothing shows. It works offline, marks the version you had when you skipped a few, and says which of your computers hasn’t updated yet. It’s in **⋯** › Help, and the update card and Help no longer list changes of their own.
 - If Kuvo can’t get an update from GitHub, it looks for it at a second address of Kuvo’s own. Every update is checked as before, wherever it comes from.
 - Kuvo gets its updates also on a network that uses its own certificates, such as a company’s, if your computer trusts them.

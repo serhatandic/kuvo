@@ -2274,8 +2274,29 @@ impl ConversationView {
     /// message, or from the computer the conversation runs on. Their rows are drawn again as they come.
     fn read_pictures(&mut self, cx: &mut Context<Self>) {
         self.read_sent_files(cx);
+        self.read_whole_pictures(cx);
+    }
+
+    /// The pictures of messages of yours that sit on this conversation's computer.
+    fn sent_pictures_there(&self) -> impl Iterator<Item = (String, PathBuf)> {
+        self.entries.iter()
+            .filter(|entry| matches!(entry, Entry::Outgoing { .. }) || matches!(entry, Entry::Message(message) if matches!(&**message, Message::User(_))))
+            .filter_map(|entry| self.row_pictures.get(entry.key()))
+            .flat_map(|(_, _, pictures)| pictures.iter())
+            .filter_map(|picture| Some((picture.id.clone(), crate::composer::tiles::sent_path(picture)?)))
+    }
+
+    /// (Not those whose tiles are drawn from their box's small pictures.)
+    fn read_whole_pictures(&mut self, cx: &mut Context<Self>) {
+        let small: HashSet<String> = {
+            let previews = self.composer.read(cx).previews().read(cx);
+            self.sent_pictures_there().filter(|(_, path)| previews.has_small(&self.client, path)).map(|(id, _)| id).collect()
+        };
         for picture in self.all_pictures() {
             let key = picture.id.clone();
+            if small.contains(&key) {
+                continue;
+            }
             let moved = self.read_from.get(&key).is_some_and(|was| !pictures::same_place(was, &picture.source));
             if self.pictures.contains_key(&key) && !moved {
                 continue;
@@ -2307,10 +2328,11 @@ impl ConversationView {
 
     /// Their rows drawn again with the tiles their boxes said.
     fn sent_tiles_changed(&mut self, cx: &mut Context<Self>) {
+        self.read_whole_pictures(cx);
         for (ix, entry) in self.entries.iter().enumerate() {
             let carries = match entry {
-                Entry::Message(message) => matches!(&**message, Message::User(user) if kuvo_box::attachments::of_message(user).carried.iter().any(|each| matches!(each.how, kuvo_box::attachments::How::Path(_)))),
-                Entry::Outgoing { files, .. } => files.iter().any(|each| matches!(each.how, kuvo_box::attachments::How::Here(_))),
+                Entry::Message(message) => matches!(&**message, Message::User(user) if kuvo_box::attachments::of_message(user).carried.iter().any(|each| matches!(each.how, kuvo_box::attachments::How::Path(_) | kuvo_box::attachments::How::Picture(_)))),
+                Entry::Outgoing { files, .. } => files.iter().any(|each| matches!(each.how, kuvo_box::attachments::How::Here(_) | kuvo_box::attachments::How::Picture(_))),
                 _ => false,
             };
             if carries {
@@ -2320,8 +2342,8 @@ impl ConversationView {
         cx.notify();
     }
 
-    /// The tiles of the files your messages carry that sit on this conversation's computer (not
-    /// pictures: those are read as pictures), asked of its box once each.
+    /// The tiles of the files your messages carry that sit on this conversation's computer, asked of
+    /// its box once each.
     fn read_sent_files(&mut self, cx: &mut Context<Self>) {
         let paths: Vec<PathBuf> = self
             .entries
@@ -2337,6 +2359,10 @@ impl ConversationView {
             .filter_map(|each| match each.how {
                 kuvo_box::attachments::How::Path(path) => Some(PathBuf::from(path)),
                 _ => None,
+            })
+            .chain({
+                let previews = self.composer.read(cx).previews().read(cx);
+                self.sent_pictures_there().map(|(_, path)| path).filter(|path| previews.has_small(&self.client, path)).collect::<Vec<_>>()
             })
             .collect();
         if paths.is_empty() {
