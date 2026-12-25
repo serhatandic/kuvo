@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { boxBinary, readJSON, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { chosen } from "./settings-store.mjs";
+import { choose as chooseBeside, chosen, saveSettings } from "./settings-store.mjs";
 
 const app = { "x-kuvo-from": "app" };
 const slow = 60000;
@@ -60,7 +60,6 @@ async function joins(leases, main, computer, binary) {
   return { process, ask, key: (await ask("GET", "kuvo/setup")).json.you.key };
 }
 
-const file = computer => path.join(computer.home, "box", "kuvo-settings-v1.json");
 
 test("a computer that joins takes the setup's choices, and what it had is kept and said once", { timeout: 240000 }, async t => {
   const { computer, leases } = await bench(t);
@@ -110,10 +109,9 @@ test("a computer that joins takes the setup's choices, and what it had is kept a
   await choose(studio, "new-sessions", "branch-prefix", changed.said.undo.value);
   await has(lab.ask, "new-sessions", "branch-prefix", "sam/", "Undo never came to Lab.");
 
-  // Changed by hand in a computer's own file, it's a choice made there.
-  const own = file(b);
-  fs.writeFileSync(own, fs.readFileSync(own, "utf8").replace('"sam/"', '"by-hand/"'));
-  await has(studio, "new-sessions", "branch-prefix", "by-hand/", "What was written by hand never came to Studio.");
+  // Changed beside the running Kuvo, it's a choice made there.
+  chooseBeside(b.home, "settings", { branch_prefix: "beside/" });
+  await has(studio, "new-sessions", "branch-prefix", "beside/", "What a command changed never came to Studio.");
 });
 
 test("a model only one computer has says where it is on both, before and after it's picked", { timeout: 240000 }, async t => {
@@ -163,11 +161,10 @@ test("with more rules than every computer can have, one that never allows someth
   const { computer, leases } = await bench(t);
   const [a, b] = [await computer("Studio"), await computer("Lab")];
   const tool = n => "rule-" + Buffer.from(`shell tool-${n} *`).toString("base64url");
-  fs.mkdirSync(path.dirname(file(a)), { recursive: true });
-  fs.writeFileSync(file(a), JSON.stringify({ permissions: [
+  saveSettings(a.home, { permissions: [
     ...Array.from({ length: 502 }, (_, n) => ({ action: "shell", resource: `tool-${n} *`, effect: "allow" })),
     { action: "webfetch", resource: "old.example.com", effect: "deny" },
-  ] }));
+  ] });
   const studio = a.connect(await a.start().ready());
   const lab = await joins(leases, studio, b);
   await has(lab.ask, "permissions", site("old.example.com"), "deny", "What Studio never allows didn't come to Lab.");

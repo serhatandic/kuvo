@@ -109,13 +109,14 @@ impl Section {
 
     /// Which of this computer's settings its page shows.
     fn chosen(self) -> &'static [&'static str] {
-        use kuvo_store::settings_store::{AGENT_UPDATES, APPROVAL, NEW_SESSIONS, WORK};
+        use kuvo_store::settings_store::{AGENT_UPDATES, APPROVAL, NEW_SESSIONS, SETTINGS, WORK};
         match self {
-            Self::NewSessions => &[NEW_SESSIONS],
-            Self::Permissions => &[APPROVAL],
+            Self::NewSessions => &[SETTINGS, NEW_SESSIONS],
+            Self::Permissions => &[SETTINGS, APPROVAL],
             Self::Worktrees => &[WORK],
             Self::Computer => &[WORK, APPROVAL],
             Self::Updates => &[AGENT_UPDATES],
+            Self::Models | Self::Agents | Self::Storage | Self::Mcp | Self::Skills => &[SETTINGS],
             _ => &[],
         }
     }
@@ -161,7 +162,6 @@ struct Settings {
     tabs: tabs::Reads,
     home: PathBuf,
     account: PathBuf,
-    config_file: PathBuf,
     setup: SetupHandle,
     /// The display settings the activity card's switches are kept with.
     usage: crate::usage::settings::Service,
@@ -242,18 +242,6 @@ impl Settings {
             files.push(self.home.join(crate::setup_choices::FILE));
         }
         let mut folders = Vec::new();
-        if matches!(
-            section,
-            Section::Permissions
-                | Section::NewSessions
-                | Section::Models
-                | Section::Agents
-                | Section::Storage
-                | Section::Mcp
-                | Section::Skills
-        ) {
-            files.push(self.config_file.clone());
-        }
         if matches!(section, Section::Activity | Section::Usage | Section::Models) {
             // (What's kept with them here, where this computer has no setup.)
             files.push(self.usage.file().to_owned());
@@ -792,12 +780,10 @@ pub fn register(
     artifacts: crate::artifacts::ArtifactStore,
 ) -> ArchiveHandle {
     claude::register(routes, home.clone(), account.clone(), is_mac);
-    let config_file = crate::config::ConfigPaths::for_home(&home, is_mac).config_file;
     let settings = Arc::new(Settings {
         tabs: Default::default(),
         home,
         account,
-        config_file,
         setup,
         usage,
         vault,

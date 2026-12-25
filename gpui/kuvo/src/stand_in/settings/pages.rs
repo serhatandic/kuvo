@@ -521,9 +521,9 @@ fn changed_since(name: &str, here: bool) -> String {
     if here { "It changed since you read it.".into() } else { format!("Updated from {name} — check and try again") }
 }
 
-/// A page read from the settings file while that can't be read (`kuvo_protocol::settings_pages::damaged`).
+/// A page read from the settings while that can't be read (`kuvo_protocol::settings_pages::damaged`).
 pub(super) fn damaged_page(id: &str, title: &str) -> Value {
-    let file = "/Users/sam/.kuvo-code/box/kuvo-settings-v1.json";
+    let file = "/Users/sam/.kuvo-code/box/settings.db";
     let card = kuvo_protocol::settings_pages::damaged::settings("this Mac", file, Some(format!("file://{file}")));
     stamped(kuvo_protocol::settings_pages::page(id, title, vec![kuvo_protocol::settings_pages::damaged::card(&card)]))
 }

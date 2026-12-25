@@ -1387,12 +1387,8 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         owner: Authority::Fixed(Owner::LocalComputer),
         conflict: Conflict::Fields,
         backup: Backup::Storage(&[
-            Location {
-                // (Its pins are among the setup's choices: an old copy would send old places.)
-                restore: Some(Restore::MachineLocal),
-                snapshot: Snapshot::Sqlite,
-                ..Location::bytes("home/box/settings.db")
-            },
+            // (`box/settings.db` is left out: its MCP servers can embed credentials, and its pins are
+            // among the setup's choices, where an old copy would send old places.)
             // These defaults belong to this computer, not a moved conversation.
             Location::bytes("home/box/conversation-compaction.json"),
             Location::bytes("home/box/conversation-compaction-bots.json"),

@@ -6407,7 +6407,7 @@ async fn storage_lists_every_worktree_before_it_knows_their_sizes() {
     let _turn = measures().await;
     let home = tempfile::tempdir().unwrap();
     fixture(home.path(), "", 1, None);
-    write(home.path(), "box/kuvo-settings-v1.json", json!({}));
+    kuvo_store::settings::save(home.path(), &Default::default()).unwrap();
     let trees = (0..270).map(|n| {
         let root = home.path().join(format!("trees/tree-{n}"));
         fs::create_dir_all(root.join("target")).unwrap();

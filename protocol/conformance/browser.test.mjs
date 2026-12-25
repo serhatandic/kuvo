@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { bench as benchOf } from "./bench.mjs";
+import { saveSettings } from "./settings-store.mjs";
 
 // A conversation here as the box keeps one: a coding agent's.
 const stableList = "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json";
@@ -724,7 +725,7 @@ test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and stre
     assert.ok(!view.has(m=>m.method==="Kuvo.viewport"&&m.params.targetId===target&&m.params.by==="agent"));
     const history=await ask("GET","kuvo/browser/history");assert.equal(history.status,200);assert.ok(history.json.sites.some(s=>s.host===new URL(url).host));
     await view.close();view=null;
-    write(path.join(box.home,"box/kuvo-settings-v1.json"),"{}");
+    saveSettings(box.home, {});
     write(path.join(box.home,"bin","integrations.json"),JSON.stringify({integrations:[{id:"fixture",title:"Fixture",summary:"Local fixture",kind:"Social",symbol:"at",site:url,how:"In the browser",way:"browser",signInCookie:{domain:"localhost",name:"fixture_login"}}]}));
     const signedIn=async()=>{const result=await ask("GET","kuvo/integrations");assert.equal(result.status,200,result.text);return result.json.integrations.find(i=>i.id==="fixture")?.siteSignedIn;};
     await mcp.call("browser_navigate",{url:url+"/cookie"});

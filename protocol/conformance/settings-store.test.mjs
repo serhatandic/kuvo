@@ -6,11 +6,14 @@ import path from "node:path";
 import { test } from "node:test";
 import { bench } from "./bench.mjs";
 import { write } from "./adapter.mjs";
-import { chosen } from "./settings-store.mjs";
+import { chosen, settingsOf } from "./settings-store.mjs";
 
 const approvals = "box/approval.json";
+const settings = "box/kuvo-settings-v1.json";
 const older = {
   "0.8.0-beta.102": {
+    [settings]: { branch_prefix: "sam/", permissions: [{ action: "webfetch", resource: "*", effect: "deny" }], unknown: { later: 1 } },
+    "box/kuvo-settings-v1-migrated": "",
     [approvals]: { fullAccess: true, last: "acceptEdits", since: 10 },
     "box/new-sessions.json": { thinking: "high" },
     "box/work.json": { keepsAwake: false },
@@ -18,6 +21,8 @@ const older = {
     "agents/early-versions.json": { all: true },
   },
   "0.8.0-beta.103": {
+    [settings]: { branch_prefix: "sam/", permissions: [{ action: "webfetch", resource: "*", effect: "deny" }], unknown: { later: 1 } },
+    "box/kuvo-settings-v1-migrated": "",
     [approvals]: { fullAccess: true, otherComputers: true, everywhere: "askFirst", own: "acceptEdits", last: "acceptEdits", since: 10 },
     "box/new-sessions.json": { agent: "codex-cli", thinking: "high", last: { providerID: "codex-cli", id: "gpt-test" } },
     "box/work.json": { keepsAwake: false },
@@ -59,18 +64,27 @@ for (const [version, files] of Object.entries(older)) {
       const updates = (await ask("GET", "kuvo/settings/updates")).json;
       assert.equal(updates.groups.flatMap(group => group.rows).find(row => row.id === "agent-versions").value, "early");
       assert.equal(chosen(box.home, "new-sessions").thinking, "high");
+      assert.deepEqual(settingsOf(box.home), files[settings]);
+      assert.deepEqual((await ask("GET", "kuvo/config")).json.permissions, files[settings].permissions);
       if (files["box/pins.json"]) assert.deepEqual(chosen(box.home, "pins"), files["box/pins.json"].pins);
       // The version it can go back to wouldn't know Full Access was taken away: said, not lost.
       const refused = await ask("PATCH", "kuvo/approval", { fullAccess: false });
       assert.equal(refused.status, 503, refused.text);
       assert.match(refused.json.message, /still checking its update on this computer\. Try again in a few minutes\./);
       await confirmed(ask, true);
+      const allowed = await ask("PATCH", "kuvo/config", { changes: [{ path: ["permissions"], value: [] }] });
+      assert.equal(allowed.status, 409, allowed.text);
+      assert.deepEqual(settingsOf(box.home), files[settings]);
     });
     assert.deepEqual(asThey(), before);
 
     // It went back, Full Access was taken away there, and it updates again.
     write(file(approvals), JSON.stringify({ ...files[approvals], fullAccess: false }));
-    await running(ask => confirmed(ask, false));
+    write(file(settings), JSON.stringify({ ...files[settings], branch_prefix: "back/" }));
+    await running(async ask => {
+      await confirmed(ask, false);
+      assert.equal(settingsOf(box.home).branch_prefix, "back/");
+    });
     rmSync(file("run/previous"));
 
     // Then each save is whole, or not there.
@@ -86,5 +100,9 @@ for (const [version, files] of Object.entries(older)) {
         }
       }
     }
+    await stopsAt("before-commit:settings", ask => ask("PATCH", "kuvo/config", { changes: [{ path: ["branch_prefix"], value: "new/" }] }));
+    assert.equal(settingsOf(box.home).branch_prefix, "back/");
+    await stopsAt("after-commit:settings", ask => ask("PATCH", "kuvo/config", { changes: [{ path: ["branch_prefix"], value: "new/" }] }));
+    await running(async () => assert.deepEqual(settingsOf(box.home), { ...files[settings], branch_prefix: "new/" }));
   });
 }

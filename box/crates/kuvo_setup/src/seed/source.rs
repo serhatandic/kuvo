@@ -11,7 +11,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{SETTINGS, host_keys, no_redirected_path, portable_key, renews_itself};
+use super::{host_keys, no_redirected_path, portable_key, renews_itself};
 use crate::{model::safe_token, storage::Files};
 
 pub(crate) const MISSING: &str =
@@ -349,11 +349,8 @@ fn configured_servers(settings: &Value) -> &Value {
 }
 
 fn configured_integrations(files: &Files, keys: &Map<String, Value>) -> Vec<Value> {
-    let settings = files
-        .read::<Value>(SETTINGS)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    let mac = kuvo_os::mac_box::mac_home(files.root());
+    let settings = kuvo_store::settings::value(files.root(), mac).unwrap_or_default();
     let configured = configured_servers(&settings);
     selected_integrations(files, keys)
         .into_iter()

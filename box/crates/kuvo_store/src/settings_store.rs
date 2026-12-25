@@ -12,6 +12,7 @@ use std::{
     time::Duration,
 };
 
+use kuvo_os::watch::{FileSet, WatchHub};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::{Map, Value};
 use tokio::sync::watch;
@@ -24,6 +25,8 @@ pub const FILE: &str = "box/settings.db";
 const FAMILY: &str = "Settings";
 const BUSY: Duration = Duration::from_secs(10);
 
+/// The computer's own settings (`settings`): permissions, MCP servers, models, Git and more.
+pub const SETTINGS: &str = "settings";
 /// What a new session starts with (`new_sessions::NewSessions`).
 pub const NEW_SESSIONS: &str = "new-sessions";
 /// What was confirmed on this computer, and how its sessions start (`new_sessions::Start`).
@@ -34,7 +37,7 @@ pub const WORK: &str = "work";
 pub const PINS: &str = "pins";
 /// How the coding agents get new versions.
 pub const AGENT_UPDATES: &str = "agent-updates";
-pub const AREAS: &[&str] = &[NEW_SESSIONS, APPROVAL, WORK, PINS, AGENT_UPDATES];
+pub const AREAS: &[&str] = &[SETTINGS, NEW_SESSIONS, APPROVAL, WORK, PINS, AGENT_UPDATES];
 
 const STEPS: &[fn(&Connection) -> rusqlite::Result<()>] = &[|db| {
     db.execute_batch(
@@ -107,17 +110,48 @@ pub fn change<T>(home: &Path, area: &str, change: impl FnOnce(&mut Map<String, V
         replace(&transaction, area, &before, &now)?;
         // (Another Kuvo that took this home over has the say now.)
         crate::fence::check()?;
+        let changed = now != before;
         #[cfg(debug_assertions)]
-        stop_for_test("before-commit", area);
+        if changed {
+            stop_for_test("before-commit", area);
+        }
         transaction.commit()?;
         #[cfg(debug_assertions)]
-        stop_for_test("after-commit", area);
-        Ok((made, now != before))
+        if changed {
+            stop_for_test("after-commit", area);
+        }
+        Ok((made, changed))
     })?;
     if changed {
-        CHANGED.send_modify(|counts| *counts.entry(area.to_owned()).or_default() += 1);
+        tell(&[area]);
     }
     Ok(made)
+}
+
+/// How often `area` changed here since this program started.
+pub fn times_changed(area: &str) -> u64 {
+    CHANGED.borrow().get(area).copied().unwrap_or_default()
+}
+
+fn tell(areas: &[&str]) {
+    CHANGED.send_modify(|counts| areas.iter().for_each(|area| *counts.entry((*area).to_owned()).or_default() += 1));
+}
+
+/// Tells this program's readers of what another one changes here, such as a command beside it.
+pub async fn follow_others(home: PathBuf) {
+    let mut files = FileSet::new(WatchHub::default());
+    files.set_files(["", "-wal"].map(|end| home.join(format!("{FILE}{end}"))).into());
+    let mut seen = None;
+    loop {
+        let home = home.clone();
+        // (SQLite counts what others committed since this connection looked, not its own.)
+        let now = tokio::task::spawn_blocking(move || Settings::of(&home).with(|db| Ok(db.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))?)).ok()).await.ok().flatten();
+        if now.is_some() && seen.is_some_and(|seen| Some(seen) != now) {
+            tell(AREAS);
+        }
+        seen = now.or(seen);
+        files.changed().await;
+    }
 }
 
 /// The file to put right where an area can't be read.
@@ -239,6 +273,7 @@ fn stop_for_test(point: &str, area: &str) {
 mod tests {
     use super::*;
     use crate::new_sessions::{approvals, change_approvals, change_start, start};
+    use crate::settings;
     use serde_json::json;
 
     fn put(home: &Path, file: &str, text: &str) {
@@ -254,6 +289,8 @@ mod tests {
     /// A home an earlier Kuvo left.
     fn earlier() -> tempfile::TempDir {
         let home = tempfile::tempdir().unwrap();
+        put(home.path(), "box/kuvo-settings-v1-migrated", "");
+        put(home.path(), "box/kuvo-settings-v1.json", r#"{"branch_prefix":"sam/","permissions":[{"action":"shell","resource":"*","effect":"deny"}],"provider":{"later":1}}"#);
         put(home.path(), "box/new-sessions.json", r#"{"agent":"codex-cli","thinking":"high"}"#);
         put(home.path(), "box/approval.json", r#"{"fullAccess":true,"last":"askFirst","since":10,"later":[1]}"#);
         put(home.path(), "box/work.json", r#"{"keepsAwake":false}"#);
@@ -307,6 +344,7 @@ mod tests {
         let home = earlier();
         let before = files(home.path());
         let said = json!([
+            { "branch_prefix": "sam/", "permissions": [{ "action": "shell", "resource": "*", "effect": "deny" }], "provider": { "later": 1 }, "kuvo:own": true },
             { "agent": "codex-cli", "thinking": "high" },
             { "fullAccess": true, "last": "askFirst", "since": 10, "later": [1] },
             { "keepsAwake": false },
@@ -361,11 +399,17 @@ mod tests {
         assert!(change_approvals(home.path(), |kept| kept.insert("fullAccess".into(), json!(false))).unwrap_err().to_string().contains("checking its update"));
         assert!(change_start(home.path(), |start| start.own = Some("acceptEdits".into())).is_err());
         assert_eq!(approvals(home.path()), before);
+        let block = json!([{ "action": "tool.use", "resource": "shell:rm *", "effect": "deny" }]);
+        let set_here = |name: &str, value: &Value| settings::change(home.path(), false, |kept| { kept.insert(name.into(), value.clone()); Ok(()) });
+        assert!(set_here("policies", &block).unwrap_err().to_string().contains("checking its update"));
+        assert!(!settings::load(home.path(), false).unwrap().unwrap().contains_key("policies"));
+        set_here("branch_prefix", &json!("kim/")).unwrap();
         // What isn't somebody's choice is kept, and so is one that's so already.
         change_approvals(home.path(), |kept| kept.insert("since".into(), json!(11))).unwrap();
         change_start(home.path(), |_| ()).unwrap();
         std::fs::remove_file(home.path().join("run/previous")).unwrap();
         change_start(home.path(), |start| start.own = Some("acceptEdits".into())).unwrap();
+        set_here("policies", &block).unwrap();
         assert_eq!(start(home.path()).unwrap().here(), "acceptEdits");
         // The next update goes back to a version that reads the settings here: nothing is lost then.
         Settings::of(home.path()).start().unwrap();
@@ -460,5 +504,23 @@ mod tests {
             }
         });
         assert_eq!(read(home.path(), PINS).unwrap().len(), 40);
+    }
+
+    #[tokio::test]
+    async fn what_another_program_changes_is_told_here() {
+        let home = tempfile::tempdir().unwrap();
+        let kept = Settings::of(home.path());
+        kept.start().unwrap();
+        let following = tokio::spawn(follow_others(home.path().to_owned()));
+        let mut told = changes(&[SETTINGS]);
+        let other = Connection::open(home.path().join(FILE)).unwrap();
+        // (Again and again: when the other one starts to look can't be seen from here.)
+        let mut nth = 0;
+        while tokio::time::timeout(Duration::from_millis(200), told.changed()).await.is_err() {
+            nth += 1;
+            assert!(nth < 100, "never told");
+            other.execute("INSERT OR REPLACE INTO setting VALUES ('settings', 'model', ?1)", [nth]).unwrap();
+        }
+        following.abort();
     }
 }

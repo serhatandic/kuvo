@@ -9,8 +9,8 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{AGENT_UPDATES, APPROVAL, NEW_SESSIONS, PINS, WORK, replace, rows};
-use crate::{new_sessions, pins, sqlite};
+use super::{AGENT_UPDATES, APPROVAL, NEW_SESSIONS, PINS, SETTINGS, WORK, replace, rows};
+use crate::{new_sessions, pins, settings, sqlite};
 
 /// What each area's files said when they were brought in, by the area's name.
 const BROUGHT: &str = "brought";
@@ -25,6 +25,14 @@ struct Area {
 }
 
 const FILES: &[Area] = &[
+    // (The first says that this computer has its own, also where nothing is chosen.)
+    Area {
+        name: SETTINGS,
+        files: &[
+            ("box/kuvo-settings-v1-migrated", |_| Ok(settings::own(Map::new(), false))),
+            ("box/kuvo-settings-v1.json", |bytes| Ok(settings::own(settings::checked(object(bytes)?)?, true))),
+        ],
+    },
     Area { name: NEW_SESSIONS, files: &[("box/new-sessions.json", |bytes| new_sessions::checked(object(bytes)?))] },
     Area { name: APPROVAL, files: &[("box/approval.json", |bytes| new_sessions::checked_approvals(object(bytes)?))] },
     Area { name: WORK, files: &[("box/work.json", object)] },

@@ -573,7 +573,7 @@ impl Kept {
 
     fn files(&self) -> Vec<PathBuf> {
         let home = &self.paths.home;
-        vec![self.paths.config_file.clone(), home.join("browser/settings.json"), home.join(FILE), home.join(kuvo_updates::FILE)]
+        vec![home.join("browser/settings.json"), home.join(FILE), home.join(kuvo_updates::FILE)]
     }
 }
 

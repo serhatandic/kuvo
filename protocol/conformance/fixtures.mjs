@@ -7,6 +7,7 @@ import { launch, request, until, write } from "./adapter.mjs";
 import { askFirst, headers } from "./claude.mjs";
 import { git, sessionOf } from "./engine.mjs";
 import { seedCatalog } from "./marketplace-fixture.mjs";
+import { saveSettings } from "./settings-store.mjs";
 
 const files = new URL("../../box/test/fixtures/routes/box/", import.meta.url);
 const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
@@ -154,7 +155,7 @@ export function routeFixtures({ home, root, env, engine, children, agents, live,
       write(path.join(folder, "SKILL.md"), given.text);
     },
     settings(given) {
-      write(path.join(home, "box/kuvo-settings-v1.json"), given.text ?? JSON.stringify(given.value));
+      saveSettings(home, given.value ?? JSON.parse(given.text));
     },
     key(given) {
       write(path.join(home, "box", "keys", given.name), given.value);

@@ -58,7 +58,6 @@ impl ResidentMarketplace {
         tell_looked: LookedTeller,
     ) -> Self {
         let config = ConfigPaths::for_home(home, is_mac);
-        let config_path = config.config_file.clone();
         let setup_for_checks = setup.clone();
         let mut setup_changes = setup.clone();
         let mut vault_changes = vault.changes();
@@ -113,10 +112,10 @@ impl ResidentMarketplace {
             })
         }));
         let bg = service.clone();
+        let mut settings = kuvo_store::settings_store::changes(&[kuvo_store::settings_store::SETTINGS]);
         let mut watches = FileSet::new(WatchHub::default());
         watches.set_files(vec![
             home.join("box/marketplace/standalone-v1.json"),
-            config_path,
             home.join("box/vault/items.json"),
             home.join("box/vault/key.json"),
         ]);
@@ -134,6 +133,7 @@ impl ResidentMarketplace {
                         continue;
                     }
                     _ = watches.changed() => true,
+                    () = settings.changed() => true,
                     result = vault_changes.changed() => if result.is_err() { break } else { true },
                     result = async {
                         match &mut setup_changes { Some(setup) => setup.changed().await, None => std::future::pending().await }

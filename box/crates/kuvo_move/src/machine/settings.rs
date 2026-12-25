@@ -9,7 +9,7 @@ use std::{io, path::Path};
 const GIT: ObjectFormat = ObjectFormat::additive("Git preferences migration record");
 
 pub(super) fn take(disk: &Disk, account_home: Option<&Path>) -> Result<(), Error> {
-    if metadata(&disk.path(kuvo_store::settings::FILE)?)?.is_some() {
+    if kuvo_store::settings::are_its_own(&disk.0) {
         kuvo_store::settings::load(&disk.0, false)?;
         return Ok(());
     }
@@ -27,6 +27,7 @@ pub(super) fn take(disk: &Disk, account_home: Option<&Path>) -> Result<(), Error
     let eligible = metadata(&global)?.is_some()
         || metadata(&keys)?.is_some()
         || files::read_text(&launch)?.is_some_and(|launch| launch.lines().any(settings_line));
+    let save = |settings: &Fields| save_settings(&saved, settings);
     let mut current = settings_at(&saved)?;
     if matches!(current, Settings::Unreadable) {
         return Err(io::Error::new(
@@ -36,10 +37,10 @@ pub(super) fn take(disk: &Disk, account_home: Option<&Path>) -> Result<(), Error
         .into());
     }
     if matches!(current, Settings::Missing) && eligible {
-        current = Settings::Plain(adopt(disk, &saved, &global, &legacy, &shown, None)?.0);
+        current = Settings::Plain(adopt(disk, &save, &global, &legacy, &shown, None)?.0);
     }
     if eligible && let Settings::Plain(settings) = &mut current {
-        default_permissions(disk, &saved, settings)?;
+        default_permissions(disk, &save, settings)?;
         clear_launch_settings(&launch)?;
     }
     if let Some(mut git) = git
@@ -54,9 +55,11 @@ pub(super) fn take(disk: &Disk, account_home: Option<&Path>) -> Result<(), Error
         }
         save_json(&git_path, &GIT.encode(git.fields))?;
     }
-    kuvo_store::settings::load(&disk.0, false)?;
-    Ok(())
+    Ok(kuvo_store::settings::bring(&disk.0, false)?)
 }
+
+/// Where adopted settings are saved: the file a machine kept them in, or its own.
+type Save<'a> = &'a dyn Fn(&Fields) -> Result<(), Error>;
 
 enum Settings {
     Missing,
@@ -94,7 +97,7 @@ fn settings_at(file: &Path) -> Result<Settings, Error> {
 
 fn adopt(
     disk: &Disk,
-    saved: &Path,
+    save: Save,
     global: &Path,
     legacy: &Path,
     shown: &str,
@@ -124,7 +127,7 @@ fn adopt(
             .unwrap_or_default();
     }
     kuvo_store::settings::validate(&merged).map_err(|error| Error::Input {
-        path: saved.to_owned(),
+        path: global.to_owned(),
         source: error,
     })?;
     let root = disk.0.to_string_lossy();
@@ -171,7 +174,7 @@ fn adopt(
     files::write_atomic(&disk.path("box/global-adopted")?, b"")?;
     // Publish the settings before retiring the old launch overrides. The
     // caller also retires them on replay once the settings exist.
-    save_settings(saved, &merged)?;
+    save(&merged)?;
     Ok((merged, seeded))
 }
 
@@ -196,44 +199,28 @@ pub fn adopt_legacy_settings(home: &Path, shown: &str, seed: &Value) -> Result<V
         &disk.path("run/.config.lock")?,
         std::time::Duration::from_secs(15),
     )?;
-    if home
-        .join(kuvo_store::settings::FILE)
-        .symlink_metadata()
-        .is_ok()
-        && let Some(settings) = kuvo_store::settings::load(home, false)?
-    {
-        return Ok(json!({"status":"own","settings":settings}));
-    }
-    let saved = disk.path(kuvo_store::settings::FILE)?;
-    if metadata(&saved)?.is_some() {
-        let settings = kuvo_store::settings::load(home, false)?.ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "The computer's settings could not be read",
-            )
-        })?;
-        return Ok(json!({"status":"own","settings":settings}));
-    }
     // COMPAT(2027-03-11): A legacy sender may adopt before the first resident start. Preserve
     // its own existing settings rather than asking it to seed again.
     // Goes when supported upgrades, restores and rollbacks no longer need the old records.
-    if home.join("box/opencode.json").is_file()
-        && !home.join(kuvo_store::settings::MIGRATED).is_file()
+    if !kuvo_store::settings::are_its_own(home) && home.join("box/opencode.json").is_file() {
+        kuvo_store::settings::bring(home, false)?;
+    }
+    if kuvo_store::settings::are_its_own(home)
         && let Some(settings) = kuvo_store::settings::load(home, false)?
     {
         return Ok(json!({"status":"own","settings":settings}));
     }
+    let save = |settings: &Fields| Ok(kuvo_store::settings::save(home, settings)?);
     let (mut settings, seeded) = adopt(
         &disk,
-        &saved,
+        &save,
         &disk.path("config/opencode/opencode.json")?,
         &disk.path("keys/settings.json")?,
         shown,
         Some(seed),
     )?;
-    default_permissions(&disk, &saved, &mut settings)?;
+    default_permissions(&disk, &save, &mut settings)?;
     clear_launch_settings(&disk.path("run/launch.env")?)?;
-    kuvo_store::settings::initialize(home, false)?;
     Ok(json!({"status":"adopted","seeded":seeded,"settings":settings}))
 }
 
@@ -284,7 +271,7 @@ fn key_paths(value: &mut Value, root: &str, shown: &str) {
     }
 }
 
-fn default_permissions(disk: &Disk, saved: &Path, settings: &mut Fields) -> Result<(), Error> {
+fn default_permissions(disk: &Disk, save: Save, settings: &mut Fields) -> Result<(), Error> {
     let mark = disk.path("box/defaults-added")?;
     let before = files::read(&mark)?.unwrap_or_default();
     if before
@@ -302,7 +289,7 @@ fn default_permissions(disk: &Disk, saved: &Path, settings: &mut Fields) -> Resu
     if !rules.contains(&rule) {
         rules.push(rule);
         settings.insert("permissions".into(), Value::Array(rules));
-        save_settings(saved, settings)?;
+        save(settings)?;
     }
     let mut after = before;
     if !after.is_empty() && !after.ends_with(b"\n") {
