@@ -459,13 +459,20 @@ impl Copies {
             .unwrap_or_default()
     }
 
+    /// Does `work` in the queue's turn, all of it on one thread (see `QueueLock`).
     #[track_caller]
-    fn lock(&self) -> impl std::future::Future<Output = Result<super::store::QueueLock, Error>> + Send + 'static {
+    fn in_turn<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Self) -> Result<T, Error> + Send + 'static,
+    ) -> impl std::future::Future<Output = Result<T, Error>> + Send + 'static {
         let (copies, by) = (self.clone(), std::panic::Location::caller());
         async move {
-            tokio::task::spawn_blocking(move || (copies.0.lock)(by))
-                .await
-                .map_err(io::Error::other)?
+            tokio::task::spawn_blocking(move || {
+                let _turn = (copies.0.lock)(by)?;
+                work(&copies)
+            })
+            .await
+            .map_err(io::Error::other)?
         }
     }
 
@@ -544,22 +551,33 @@ impl Copies {
                 self.0.main.lock().await.catching = None;
                 let (was_main, mark) = self.blocking(|store| Ok((files::checked_main(store)?, files::checked_mark(store)?))).await?;
                 let sender = kuvo_wire::keys::encode(&main);
-                let drops = |mark: &Mark| mark.setup != setup ||
-                    (mark.main != sender && self.0.peers.view().lacks(&main, FEATURE));
-                let stepping_down = |mark: &MainMark| mark.setup == setup &&
-                    self.0.peers.view().advertises(&main, FEATURE);
+                let drops = {
+                    let (copies, setup) = (self.clone(), setup.clone());
+                    move |mark: &Mark| mark.setup != setup ||
+                        (mark.main != sender && copies.0.peers.view().lacks(&main, FEATURE))
+                };
+                let stepping_down = {
+                    let (copies, setup) = (self.clone(), setup.clone());
+                    move |mark: &MainMark| mark.setup == setup && copies.0.peers.view().advertises(&main, FEATURE)
+                };
                 if mark.as_ref().is_some_and(&drops) || was_main.as_ref().is_some_and(&stepping_down) {
                     let mut counting = self.0.main.lock().await;
-                    let _guard = self.lock().await?;
-                    if self.role() != (Role::Member { setup: setup.clone(), main }) { return Ok(None); }
-                    let (was_main, mark) = self.blocking(|store| Ok((files::checked_main(store)?, files::checked_mark(store)?))).await?;
-                    if mark.as_ref().is_some_and(drops) {
-                        self.blocking(files::remove_copy).await?;
-                    }
-                    if let Some(was) = was_main.filter(stepping_down) {
-                        let mark = Mark { setup: setup.clone(), main: sender.clone(), term: was.term, seq: was.seq };
-                        self.blocking(move |store| files::step_down(store, mark)).await?;
-                        *counting = MainSide::default();
+                    let held = setup.clone();
+                    let stepped_down = self.in_turn(move |copies| {
+                        if copies.role() != (Role::Member { setup: held.clone(), main }) { return Ok(None); }
+                        let store = &copies.0.store;
+                        let (was_main, mark) = (files::checked_main(store)?, files::checked_mark(store)?);
+                        if mark.as_ref().is_some_and(drops) {
+                            files::remove_copy(store)?;
+                        }
+                        let Some(was) = was_main.filter(stepping_down) else { return Ok(Some(false)) };
+                        files::step_down(store, Mark { setup: held, main: kuvo_wire::keys::encode(&main), term: was.term, seq: was.seq })?;
+                        Ok(Some(true))
+                    }).await?;
+                    match stepped_down {
+                        None => return Ok(None),
+                        Some(true) => *counting = MainSide::default(),
+                        Some(false) => {}
                     }
                 }
                 // A quick restart can go unnoticed by the main. Check even a saved copy
@@ -685,13 +703,13 @@ impl Copies {
 
     /// Changes the main's saved count, in its turn. The count and the items at it.
     async fn count(&self, setup: &str, term: u64, change: impl FnOnce(&mut MainMark) + Send + 'static) -> Result<(MainMark, Items), Error> {
-        let _guard = self.lock().await?;
-        let still = |mark: &MainMark| mark.setup == setup && mark.term == term && mark.ready;
-        let (mut mark, items) = self.blocking(files::main_items).await?
-            .filter(|(mark, _)| still(mark))
-            .filter(|_| self.role() == (Role::Main { setup: setup.into(), term }))
-            .ok_or_else(|| io::Error::from(io::ErrorKind::WouldBlock))?;
-        self.blocking(move |store| {
+        let setup = setup.to_owned();
+        self.in_turn(move |copies| {
+            let store = &copies.0.store;
+            let (mut mark, items) = files::main_items(store)?
+                .filter(|(mark, _)| mark.setup == setup && mark.term == term && mark.ready)
+                .filter(|_| copies.role() == (Role::Main { setup, term }))
+                .ok_or_else(|| io::Error::from(io::ErrorKind::WouldBlock))?;
             change(&mut mark);
             files::write_main(store, &mark)?;
             Ok((mark, items))
@@ -908,30 +926,36 @@ impl Copies {
             Ok(copy) => copy,
             Err(wait) => return Ok(Some(kuvo_store::now_ms() + wait.as_millis() as i64 + 1)),
         };
-        let guard = self.lock().await?;
-        if self.role() != (Role::Main { setup: setup.into(), term }) { return Ok(None); }
-        // (One that took the queue over in this term already doesn't take it over again.)
-        if self.ready(setup, term) {
-            main.catching = None;
-            return Ok(Some(kuvo_store::now_ms() + 1_000));
-        }
         // In a term that had a count, it counts on from the furthest of it anyone holds: its own
         // (as the main, or kept as it stepped down) and what the others said. From 0, a computer
         // further on in the count would take none of its changes.
         let heard = catching.answers.values().filter(|at| at.0 == term).map(|at| at.1).max().unwrap_or(0);
+        enum Took { Over, Already, NotMain }
         let held = setup.to_owned();
-        let seq = self.blocking(move |store| {
+        let took = self.in_turn(move |copies| {
+            if copies.role() != (Role::Main { setup: held.clone(), term }) { return Ok(Took::NotMain); }
+            // (One that took the queue over in this term already doesn't take it over again.)
+            if copies.ready(&held, term) { return Ok(Took::Already); }
+            let store = &copies.0.store;
             let main = files::checked_main(store)?.filter(|mark| mark.setup == held && mark.term == term).map(|mark| mark.seq);
             let copy = files::checked_mark(store)?.filter(|mark| mark.setup == held && mark.term == term).map(|mark| mark.seq);
-            Ok(main.max(copy).unwrap_or(0))
-        }).await?.max(heard);
-        let mark = MainMark { setup: setup.into(), term, seq, ready: true, known: None };
-        self.blocking(move |store| files::take_over(store, &mark, caught_up.as_deref().cloned())).await?;
+            let seq = main.max(copy).unwrap_or(0).max(heard);
+            let mark = MainMark { setup: held, term, seq, ready: true, known: None };
+            files::take_over(store, &mark, caught_up.as_deref().cloned())?;
+            Ok(Took::Over)
+        }).await?;
+        match took {
+            Took::NotMain => return Ok(None),
+            Took::Already => {
+                main.catching = None;
+                return Ok(Some(kuvo_store::now_ms() + 1_000));
+            }
+            Took::Over => {}
+        }
         main.catching = None;
         // (Primed afresh: every member is told the new term, and asks for the whole queue.)
         main.term = 0;
         drop(main);
-        drop(guard);
         self.publish(setup, term).await?;
         Ok(Some(kuvo_store::now_ms() + 1_000))
     }
@@ -1031,11 +1055,15 @@ impl Copies {
             {
                 let rows = rows_of(&merge["rows"])?;
                 let retired = if !rows.is_empty() {
-                    let _guard = self.lock().await?;
-                    if self.role() != (Role::Main { setup: setup.clone(), term }) || !self.ready(&setup, term) {
-                        return Ok(true);
-                    }
-                    self.blocking(move |store| files::merge_own(store, rows)).await?
+                    let held = setup.clone();
+                    let merged = self.in_turn(move |copies| {
+                        if copies.role() != (Role::Main { setup: held.clone(), term }) || !copies.ready(&held, term) {
+                            return Ok(None);
+                        }
+                        files::merge_own(&copies.0.store, rows).map(Some)
+                    }).await?;
+                    let Some(retired) = merged else { return Ok(true) };
+                    retired
                 } else { Vec::new() };
                 self.publish(&setup, term).await?;
                 if !retired.is_empty() {
@@ -1044,10 +1072,10 @@ impl Copies {
             }
         } else if let Some(merged) = field("copyMerged").filter(|_| from_main) {
             let retired: Vec<files::RetiredMerge> = serde_json::from_value(merged["retired"].clone()).map_err(io::Error::other)?;
-            let _guard = self.lock().await?;
-            if self.role() == (Role::Member { setup: setup.clone(), main: from }) {
-                self.blocking(move |store| files::retire_merges(store, &setup, &retired)).await?;
-            }
+            self.in_turn(move |copies| {
+                if copies.role() != (Role::Member { setup: setup.clone(), main: from }) { return Ok(()); }
+                files::retire_merges(&copies.0.store, &setup, &retired)
+            }).await?;
         } else if let Some(asked) = field("copyGive") {
             self.give(&setup, &from, &asked["term"]).await?;
         } else if let Some(given) = field("copyGiven") {
@@ -1143,14 +1171,13 @@ impl Copies {
             term: at.0,
             seq: at.1,
         };
-        let copies = self.clone();
         let role = Role::Member {
             setup: setup.into(),
             main,
         };
         let held = self
-            .blocking(move |store| {
-                let _guard = (copies.0.lock)(std::panic::Location::caller())?;
+            .in_turn(move |copies| {
+                let store = &copies.0.store;
                 if copies.role() != role {
                     return Ok(None);
                 }

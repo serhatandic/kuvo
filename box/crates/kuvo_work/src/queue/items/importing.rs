@@ -76,12 +76,11 @@ impl Writer {
     }
 
     async fn import(&self, owner: String, backlog: Backlog, who: Value) -> Result<Value, Refusal> {
-        let guard = self.lock().await?;
-        let now = kuvo_store::now_ms();
-        let used = self.numbers.used().await.map_err(storage_refusal)?;
-        let writer = self.clone();
-        let (mut book, plan, compaction, numberable) = tokio::task::spawn_blocking(move || {
+        let mut numbers = self.numbers.turn().await.map_err(storage_refusal)?;
+        self.in_turn(move |writer| {
             writer.admit(&owner)?;
+            let now = kuvo_store::now_ms();
+            let used = numbers.used().map_err(storage_refusal)?;
             let (items, mut compaction) = writer.changes()?;
             // An import gives out numbers: mentions of them bind (to the queue as it was).
             compaction.numbered(&items);
@@ -97,47 +96,33 @@ impl Writer {
                 &who,
             )?;
             let numberable = writer.numberable(&book.items);
-            Ok::<_, Refusal>((book, plan, compaction, numberable))
+            let high = highest(&book.items);
+            let has_claims = plan
+                .new
+                .iter()
+                .chain(&plan.back)
+                .filter_map(|imported| wanted(&book.items[imported.index]))
+                .collect();
+            let restores = plan
+                .back
+                .iter()
+                .filter_map(|imported| wanted(&book.items[imported.index]))
+                .collect();
+            let grant = numbers.claim(has_claims, restores, high, now).map_err(storage_refusal)?;
+            let (waiting, freshly_used) =
+                book.settle(grant, |item| Self::may_number(item, &numberable), now);
+            let allocated = numbers
+                .allocate_with_used(waiting.len(), freshly_used, highest(&book.items), now)
+                .map_err(storage_refusal)?;
+            for (index, number) in waiting.into_iter().zip(allocated) {
+                assign(book.mark(index), number);
+            }
+            let answer = plan.answer(&book, backlog.skipped);
+            book.save(writer)?;
+            compaction.finish(writer)?;
+            Ok(answer)
         })
         .await
-        .map_err(internal)??;
-        let high = highest(&book.items);
-        let has_claims = plan
-            .new
-            .iter()
-            .chain(&plan.back)
-            .filter_map(|imported| wanted(&book.items[imported.index]))
-            .collect();
-        let restores = plan
-            .back
-            .iter()
-            .filter_map(|imported| wanted(&book.items[imported.index]))
-            .collect();
-        let grant = self
-            .numbers
-            .claim(has_claims, restores, high, now)
-            .await
-            .map_err(storage_refusal)?;
-        let (waiting, freshly_used) =
-            book.settle(grant, |item| Self::may_number(item, &numberable), now);
-        let allocated = self
-            .numbers
-            .allocate_with_used(waiting.len(), freshly_used, highest(&book.items), now)
-            .await
-            .map_err(storage_refusal)?;
-        for (index, number) in waiting.into_iter().zip(allocated) {
-            assign(book.mark(index), number);
-        }
-        let answer = plan.answer(&book, backlog.skipped);
-        let writer = self.clone();
-        tokio::task::spawn_blocking(move || {
-            let _guard = guard;
-            book.save(&writer)?;
-            compaction.finish(&writer)
-        })
-        .await
-        .map_err(internal)??;
-        Ok(answer)
     }
 }
 
