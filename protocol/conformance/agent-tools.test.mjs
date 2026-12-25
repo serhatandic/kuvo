@@ -9,6 +9,7 @@ import { bench } from "./bench.mjs";
 import { openLine, queueReady, readJSON, until, write } from "./adapter.mjs";
 import { sessionOf } from "./engine.mjs";
 import { holdQueue } from "./queue-store.mjs";
+import { wakesOf } from "./wakes.mjs";
 
 const operationKey = nonce => crypto.createHash("sha256").update(JSON.stringify([JSON.stringify(["tool", "kuvo/agent-tools", "ses_lead"]), nonce])).digest("base64url");
 const progress = (lab, id) => path.join(lab.home, "run", "tool-calls", operationKey(id) + ".json");
@@ -421,7 +422,7 @@ test("wake and queue steps keep operation results across rewritten replies", { t
   };
   const summary = "CI";
   const scheduled = await call("schedule_wake_up", { when: "+2h", summary, note: "CI" });
-  const [id] = fs.readdirSync(path.join(lab.home, "wakes", session, "wakes")).filter(id => /^\d+-/.test(id));
+  const id = wakesOf(lab.home, session).wakes[0].name;
   assert.equal(scheduled.wakeAt, Number(id.split("-")[0]) * 1000);
   assert.equal((await call("cancel_wake_up", { id })).cancelSummary, summary);
   assert.equal((await call("cancel_wake_up", { id }, true)).cancelSummary, undefined);

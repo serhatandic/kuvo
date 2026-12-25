@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - On Windows, an agent can set its wake-ups and watches from its shell too, with `kuvo-wake`. On every computer that command now asks Kuvo itself. While Kuvo restarts it waits, and it says so when Kuvo isn't running or when it isn't known whether a change went through.
+- Wake-ups and watches are kept safely in one place on each computer, and yours come along with the update. One that’s due while Kuvo updates or restarts goes once: it isn’t lost and doesn’t come twice. For the first minutes after this update, until Kuvo is sure that the new version works, they wait and can’t be changed.
 - What a bot is due to do starts on time also when another bot is being deleted at that moment. It could start up to a minute late.
 - A bot you deleted from another computer while its own was asleep or off no longer does what came due there in the moment before the two are connected again. And what came due while a computer slept starts as soon as it wakes.
 - Usage from your other computers comes when you look at it, and Insights says **Updating…** until it’s all there. For a computer that’s offline it shows the last numbers and says from when they are.

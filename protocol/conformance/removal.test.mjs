@@ -429,13 +429,13 @@ test("uninstalling a stopped machine clears its desktop identity and sign-ins bu
   write(path.join(home, "data", "retained.txt"), "saved work");
   write(path.join(home, "bots", "bot_test", "bot.json"), '{"kuvo":1,"id":"bot_test","name":"Test"}');
   write(path.join(home, "bots", "bot_test", "session"), "ses_bot");
-  write(path.join(home, "bots", "bot_test", "watches", "watch", "check"), "a check");
   write(path.join(home, "bots", "bot_old", "session"), "ses_old");
-  write(path.join(home, "wakes", "ses_local", "session"), "ses_local");
-  write(path.join(home, "wakes", "ses_local", "wakes", "1700000000.2-test"), "a wake");
+  for (const [part, value] of [["every", "1h"], ["check", "a check"], ["note", "a watch"], ["next", "4102444800"]]) write(path.join(home, "bots/bot_test/watches/Watch1", part), value);
+  for (const [session, wake] of [["ses_local", "a wake"], ["ses_away", "a moved wake"]]) {
+    write(path.join(home, "wakes", session, "session"), session);
+    write(path.join(home, "wakes", session, "wakes", "4102444800-Wake1"), wake);
+  }
   write(path.join(home, "wakes", "ses_local", "wakes", "unrecognized"), "ignore");
-  write(path.join(home, "wakes", "ses_away", "session"), "ses_away");
-  write(path.join(home, "wakes", "ses_away", "wakes", "1700000001-test"), "a moved wake");
   write(path.join(home, "run", "moves", "mov_test.json"),
     '{"formatVersion":1,"id":"mov_test","thing":"ses_away","peer":"peer","role":"from","stage":"switching","sessions":["ses_away"]}');
   const run = async (...argv) => {

@@ -16,6 +16,7 @@ import { sessionOf } from "./engine.mjs";
 import { scriptedCodex, seedCodexSession, standInCodex } from "./codex.mjs";
 import { headers as agentHeaders, claudeEnvironment, seedSession as seedClaudeSession, askFirst, sessionAsks } from "./claude.mjs";
 import { parkedTimers } from "./idle-counter.mjs";
+import { setWakes, wakesOf } from "./wakes.mjs";
 
 test("the move driver parks when there are no transfer journals", { timeout: 30000 }, async t => {
   await parkedTimers(t, ["moves.round"], 3500);
@@ -1030,13 +1031,13 @@ test("a native conversation keeps its paused path-only queued attachment on the 
   assert.deepEqual(opened.bytes, data);
 });
 
-test("a bot moves its workspace, memory and native conversation as one held family", {
+for (const older of [undefined, process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN]) test(`a bot moves its workspace, memory and native conversation as one held family${older ? ", there and back from a computer on a released Kuvo" : ""}`, {
   timeout: 180000,
 }, async t => {
   const { computer, relay } = await conformanceBench(t, { agents: true });
   const binary = boxBinary();
   const configure = folder => claudeEnvironment(binary, path.join(folder, "box"), isolatedEnv(folder), { turns: true, stands: folder.endsWith("source") ? "opus" : "sonnet" });
-  const source = await computer("bot-source", binary, configure), target = await computer("bot-target", binary, configure);
+  const source = await computer("bot-source", binary, configure), target = await computer("bot-target", older ? boxBinary(older) : binary, configure);
   const { main, member } = seedPeerSetup(source.home, relay.url);
   seedPeerSetup(target.home, relay.url, 2);
   const bot = "bot_portable", id = "ses_botMove", child = "ses_botChild", native = "0198a3c2-1111-4abc-8def-000000000005";
@@ -1050,6 +1051,7 @@ test("a bot moves its workspace, memory and native conversation as one held fami
   write(path.join(workspace, "note.txt"), "A bot's workspace.");
   if (process.platform !== "win32") fs.symlinkSync("note.txt", path.join(workspace,"alias.txt"));
   write(path.join(folder, "memory", "MEMORY.md"), "What it knows.");
+  write(path.join(folder, "wakes", "4102444800-Port01-1d"), "Look at the plants.");
   seedClaudeSession(source.home, id, { directory: workspace, model: "default" });
   seedClaudeSession(source.home, child, { directory: workspace, model: "opus" });
   for (const [session,parent] of [[id,null],[child,id]]) {
@@ -1093,7 +1095,7 @@ test("a bot moves its workspace, memory and native conversation as one held fami
   const refused=await request(src,"POST","kuvo/moves",{kind:"bot",id:projectBot,to:member.key,receipt:true});
   assert.equal(refused.status,409,refused.text);
   assert.equal(refused.json.message, projectPlace.why);
-  assert.ok(!fs.existsSync(path.join(projectFolder,"paused")));
+  assert.equal(wakesOf(source.home, projectBot).hold, null);
   if (process.platform !== "win32") {
     const outside=path.join(source.home,"external-fixture.txt");write(outside,"outside the bot");
     const link=path.join(workspace,"external-tool");fs.symlinkSync(outside,link);
@@ -1103,7 +1105,7 @@ test("a bot moves its workspace, memory and native conversation as one held fami
     assert.equal(here.ok,false,places.text);assert.equal(here.why,expected);assert.equal(here.note,"Has a link that can’t move");
     const denied=await request(src,"POST","kuvo/moves",{kind:"bot",id:bot,to:member.key,receipt:true});
     assert.equal(denied.status,409,denied.text);assert.equal(denied.json.message,expected);
-    assert.ok(!fs.existsSync(path.join(folder,"paused")));assert.ok(!fs.existsSync(placed));
+    assert.equal(wakesOf(source.home, bot).hold, null);assert.ok(!fs.existsSync(placed));
     assert.equal(fs.readFileSync(outside,"utf8"),"outside the bot");fs.unlinkSync(link);
   }
   const move = async (from, to) => {
@@ -1122,6 +1124,11 @@ test("a bot moves its workspace, memory and native conversation as one held fami
   const gone=await move(src,member);
   await moveRetired(source,gone,()=>srcProcess.log()+"\n"+targetProcess.log());
   assert.ok(!fs.existsSync(folder));
+  // Its wake-ups went along, and run there.
+  const wakes=async computer=>{const {paused,wakes}=(await request(computer,"GET",`kuvo/wakes/${id}`,undefined,{"x-kuvo-from":"app"})).json;return [paused,...wakes.map(wake=>[wake.id,wake.note])];};
+  assert.equal(wakesOf(source.home,bot).there,false);
+  assert.deepEqual(await wakes(dest),[false,["4102444800-Port01-1d","Look at the plants."]]);
+  assert.ok(!fs.existsSync(path.join(placed,"wakes.json")));
   assert.equal(fs.readFileSync(path.join(destination,"note.txt"),"utf8"),"A bot's workspace.");
   if(process.platform!=="win32") assert.equal(fs.readlinkSync(path.join(destination,"alias.txt")),"note.txt");
   const departed=await request(src,"GET","kuvo/moves");
@@ -1137,10 +1144,17 @@ test("a bot moves its workspace, memory and native conversation as one held fami
   assert.equal(readJSON(path.join(placed,"bot.json")).model.id,"opus");
   assert.equal((session.json.data??session.json).model.id,"opus");
   write(path.join(placed,"memory","there.md"),"Learned there.");
+  for(const [to,body] of [["/cancel",{wake:"4102444800-Port01-1d"}],["",{due:4102444900,note:"Set there."}]]){
+    const changed=await request(dest,"POST",`kuvo/wakes/${id}${to}`,body,{"x-kuvo-from":"app"});
+    assert.equal(changed.status,200,changed.text);
+  }
+  const there=await wakes(dest);
   const back=await move(dest,main);
   await moveRetired(target,back,()=>srcProcess.log()+"\n"+targetProcess.log());
   assert.equal(fs.readFileSync(path.join(folder,"memory","there.md"),"utf8"),"Learned there.");
   assert.ok(!fs.existsSync(placed));
+  assert.equal(there.length,2);
+  assert.deepEqual(await wakes(src),there);
 });
 
 test("a resident keeps the saved draft pending while a recovered move holds its session", {
@@ -1186,8 +1200,7 @@ test("a source resumes the original only after the destination proves it dropped
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const session = "ses_dropProof", directory = path.join(here.home, "chats");
-  const pause = path.join(here.home, "wakes", session, "paused");
-  write(pause, "user-paused");
+  write(path.join(here.home, "wakes", session, "paused"), "user-paused");
   fs.mkdirSync(directory, { recursive: true });
   here.agents.seed(session, { title: "Trip plans", directory });
   const from = Buffer.from(main.address, "base64url"), to = Buffer.from(member.address, "base64url");
@@ -1253,14 +1266,14 @@ test("a source resumes the original only after the destination proves it dropped
   await until(() => dropProof, "The destination did not prove its copy was dropped");
   const route = "kuvo/moves/receipt?id=" + id;
   assert.equal((await request(source, "GET", route)).json.state, "moving");
-  assert.equal(fs.readFileSync(pause, "utf8"), "moving:" + id);
+  assert.equal(wakesOf(here.home, session).hold, "moving:" + id);
 
   releaseProof();
   relay.replay(dropProof);
   await moveRetired(here, id, () => sourceProcess.log() + "\n" + destinationProcess.log());
   const result = await request(source, "GET", route);
   assert.deepEqual(result.json, { state: "failed", message: "“Trip plans” couldn’t be set up there, so it stayed here. Try again." });
-  assert.equal(fs.readFileSync(pause, "utf8"), "user-paused");
+  assert.equal(wakesOf(here.home, session).hold, "user-paused");
   assert.ok(hasAgentSession(here, session));
   await until(() => !hasAgentSession(there, session), "The destination did not remove the dropped copy");
   const restored = await request(source, "GET", queue);
@@ -1700,8 +1713,7 @@ test("a drop receipt cannot release an older switch in a managed setup", {
   const { main, member, save } = seedPeerSetup(here.home, relay.url);
   const ask = await moveMail(t, relay, main);
   const session = "ses_oldSwitch", id = "mov_oldSwitch";
-  const pause = path.join(here.home, "wakes", session, "paused");
-  write(pause, "moving:" + id);
+  write(path.join(here.home, "wakes", session, "paused"), "moving:" + id);
   here.engine.sessions.push(sessionOf({ id: session, directory: path.join(here.home, "chats") }));
   const now = Date.now();
   save("run/moves/" + id + ".json", {
@@ -1715,7 +1727,7 @@ test("a drop receipt cannot release an older switch in a managed setup", {
   assert.equal(ready.op, "checked");
   const receipt = await request(resident, "GET", "kuvo/moves/receipt?id=" + id);
   assert.equal(receipt.json?.state, "moving", receipt.text);
-  assert.equal(fs.readFileSync(pause, "utf8"), "moving:" + id);
+  assert.equal(wakesOf(here.home, session).hold, "moving:" + id);
 });
 
 test("a dropped copy stays held through a storage failure and a late switch", {
@@ -1728,8 +1740,7 @@ test("a dropped copy stays held through a storage failure and a late switch", {
   const id = "mov_droppedCopy", session = "ses_droppedCopy", hash = "A".repeat(43), generation = 1;
   const journal = "run/moves/" + id + ".json";
   const folder = path.join(here.home, "wakes", session);
-  const paused = path.join(folder, "paused");
-  write(paused, "moving:" + id);
+  write(path.join(folder, "paused"), "moving:" + id);
   here.agents.seed(session, { directory: path.join(here.home, "chats") });
   const placed = path.join(here.home, "run/moves", id, "placed-carry", "placed.json");
   write(placed, JSON.stringify({ sessions: [session], files: [] }));
@@ -1753,7 +1764,7 @@ test("a dropped copy stays held through a storage failure and a late switch", {
   assert.equal(list.status, 200, list.text);
   assert.deepEqual(list.json.moves, []);
   assert.ok(list.json.away.includes(session));
-  assert.equal(fs.readFileSync(paused, "utf8"), "moving:" + id);
+  assert.equal(wakesOf(here.home, session).hold, "moving:" + id);
   assert.deepEqual(await ask({ ...drop, op: "switch", safeSwitch: true }), proof);
   const offer = { ...drop, op: "offer", kind: "chat", thing: session, name: "Held copy",
     size: 30000, safeSwitch: true, twoComputers: true, lane: true };
@@ -1770,7 +1781,7 @@ test("a dropped copy stays held through a storage failure and a late switch", {
   fs.rmdirSync(blockedLease);
   const admitted = await ask({ ...offer, id: retry });
   assert.equal(admitted.op, "ready", JSON.stringify(admitted));
-  await until(() => !fs.existsSync(path.join(here.home, journal)) && !fs.existsSync(folder),
+  await until(() => !fs.existsSync(path.join(here.home, journal)) && !wakesOf(here.home, session).there,
     () => "The destination did not clean up the rejected copy\n" + process.log());
   assert.equal(hasAgentSession(here, session), false);
   assert.deepEqual(await ask(drop), proof);
@@ -1910,7 +1921,7 @@ function portableMoveBundle(folder, thing, tree, { name = "Notes", wake = false,
     ...(wake ? { folder: thing } : {}), ...(queues ? { queues } : {}),
   }));
   if (wake) {
-    write(path.join(folder, thing, "wakes.json"), "[]");
+    write(path.join(folder, thing, "wakes", "4102444800-Later1"), "Later");
     entries.push(thing);
   }
   const archive = path.join(folder, "copy.tgz");
@@ -1962,7 +1973,6 @@ test("incoming bundles keep independent conversations and import a repeated part
   }
   for (const fault of ["lookup", "conflict", "lateQueue"]) {
     const root = "ses_root" + fault, child = "ses_child" + fault;
-    const folder = path.join(here.home, "wakes", root);
     const childFolder = path.join(agentFolder(here), child);
     const childHeader = path.join(childFolder, "session.json");
     let originalChild;
@@ -1978,34 +1988,26 @@ test("incoming bundles keep independent conversations and import a repeated part
     // both newly installed records rather than a retired HTTP import reply.
     const queues = fault === "lateQueue" ? { [child]: { paused: true, held: ["msg_missing"], waiting: [] } } : undefined;
     const { identity, part } = await offer("mov_import" + fault, root, [{ id: root }, { id: child, parentID: root }], true, queues);
-    const wakeRoot = path.dirname(folder);
-    fs.mkdirSync(wakeRoot, { recursive: true });
-    let placed = false;
-    const watcher = fs.watch(wakeRoot, (_, file) => { if (file === root) placed = true; });
-    try {
-      assert.equal((await ask(part, "got")).op, "got");
-      const failed = await ask({ ...identity, op: "arrive" }, "failed");
-      assert.equal(failed.op, "failed", fault);
-      await until(() => !fs.existsSync(path.join(here.home, "run/moves", identity.id + ".json")),
-        "The destination did not clean up after " + fault);
-      if (fault !== "lookup") await until(() => placed, "The import never installed its held wake folder");
-      assert.equal(placed, fault !== "lookup");
-      assert.ok(!fs.existsSync(folder));
-      assert.ok(!fs.existsSync(path.join(agentFolder(here), root)));
-      if (fault !== "lateQueue") {
-        assert.equal(fs.readFileSync(path.join(childFolder, "independent.txt"), "utf8"), "Keep these independent files.");
-        if (fault === "lookup") assert.equal(fs.readFileSync(childHeader, "utf8"), "not a readable header");
-        else assert.ok(!fs.existsSync(childHeader));
-        write(childHeader, originalChild);
-        assert.deepEqual(fs.readFileSync(childHeader), originalChild);
-        assert.deepEqual(agentSessionIds(here).sort(), [local, child].sort());
-        fs.rmSync(childFolder, { recursive: true });
-      } else {
-        assert.ok(!fs.existsSync(childFolder));
-      }
-      assert.deepEqual(agentSessionIds(here), [local]);
-      assertOriginal();
-    } finally { watcher.close(); }
+    assert.equal((await ask(part, "got")).op, "got");
+    const failed = await ask({ ...identity, op: "arrive" }, "failed");
+    assert.equal(failed.op, "failed", fault);
+    await until(() => !fs.existsSync(path.join(here.home, "run/moves", identity.id + ".json")),
+      "The destination did not clean up after " + fault);
+    assert.equal(wakesOf(here.home, root).there, false);
+    assert.ok(!fs.existsSync(path.join(agentFolder(here), root)));
+    if (fault !== "lateQueue") {
+      assert.equal(fs.readFileSync(path.join(childFolder, "independent.txt"), "utf8"), "Keep these independent files.");
+      if (fault === "lookup") assert.equal(fs.readFileSync(childHeader, "utf8"), "not a readable header");
+      else assert.ok(!fs.existsSync(childHeader));
+      write(childHeader, originalChild);
+      assert.deepEqual(fs.readFileSync(childHeader), originalChild);
+      assert.deepEqual(agentSessionIds(here).sort(), [local, child].sort());
+      fs.rmSync(childFolder, { recursive: true });
+    } else {
+      assert.ok(!fs.existsSync(childFolder));
+    }
+    assert.deepEqual(agentSessionIds(here), [local]);
+    assertOriginal();
   }
   const moved = "ses_duplicatePart";
   const { identity, part } = await offer("mov_duplicatePart", moved, [{ id: moved }]);
@@ -2124,7 +2126,7 @@ test("incoming archive links cannot touch files outside the move", {
     assert.doesNotMatch(failed.message, /PRIVATE-ef3e/);
     assert.equal(fs.readFileSync(retained, "utf8"), "PRIVATE-ef3e retained here");
     assert.ok(!hasAgentSession(here, session));
-    assert.ok(!fs.existsSync(path.join(here.home, "wakes", session)));
+    assert.ok(!wakesOf(here.home, session).there);
   }
 });
 
@@ -2355,36 +2357,40 @@ test("a destination refuses an oversized offer before creating a copy", {
   assert.equal(here.engine.sessions.length, 0);
 });
 
-test("the source keeps a conversation whose wake-up folder is too large to move", {
+test("the source keeps a bot whose folder is too large to move", {
   timeout: 45000, skip: process.platform === "win32" && "The fixture uses a Unix sparse file",
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("large-source"), there = await computer("large-target");
   const { member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
-  const session = "ses_largeWake", directory = path.join(here.home, "chats");
-  fs.mkdirSync(directory, { recursive: true });
-  here.agents.seed(session, { title: "Trip plans", directory });
-  const wake = path.join(here.home, "wakes", session);
-  const recording = path.join(wake, "recording.mov");
+  const session = "ses_largeBot", bot = "bot_large", folder = path.join(here.home, "bots", bot);
+  const directory = path.join(folder, "workspace"), at = "2026-10-01T09:00:00Z";
+  write(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id: bot, name: "Trip plans", job: "", look: { color: "sky", shape: "gem", face: "wink" }, created: at, updated: at }));
+  write(path.join(folder, "session"), session);
+  write(path.join(folder, "directory"), directory);
+  write(path.join(folder, "wakes", "4102444800-Stay01"), "Stay.");
+  const recording = path.join(directory, "recording.mov");
   write(recording, "");
   fs.truncateSync(recording, 1_100_000_000);
+  here.agents.seed(session, { title: "Trip plans", directory, metadata: { kuvo: { bot } } });
   const sourceProcess = here.start(), destinationProcess = there.start();
   const [source] = await Promise.all([sourceProcess.ready(), destinationProcess.ready()]);
-  await readyToMove(source, session, member);
-  const begun = await request(source, "POST", "kuvo/moves", { kind: "chat", id: session, to: member.key, receipt: true });
+  await until(async () => (await request(source, "GET", `kuvo/moves/places?kind=bot&id=${bot}`)).json?.places?.some(place => place.key === member.key && place.ok),
+    "The bot's move did not become available", 15000);
+  const begun = await request(source, "POST", "kuvo/moves", { kind: "bot", id: bot, to: member.key, receipt: true });
   assert.equal(begun.status, 202, begun.text);
   const id = begun.json.move.id;
   await moveRetired(here, id, () => sourceProcess.log() + "\n" + destinationProcess.log());
   const receipt = await request(source, "GET", "kuvo/moves/receipt?id=" + id);
   assert.deepEqual(receipt.json, {
     state: "failed",
-    message: "“Trip plans” is more than 1 GB, too big to move to another computer, so it stays where it is.",
+    message: "Trip plans is more than 1 GB, too big to move to another computer, so it stays where it is.",
   });
   assert.ok(hasAgentSession(here, session));
   assert.equal(agentSessionIds(there).length, 0);
   assert.equal(fs.statSync(recording).size, 1_100_000_000);
-  assert.equal(fs.existsSync(path.join(wake, "paused")), false);
+  assert.deepEqual([wakesOf(here.home, bot).hold, wakesOf(here.home, bot).wakes.map(wake => wake.note)], [null, ["Stay."]]);
   assert.equal(fs.existsSync(path.join(there.home, "run/moves", id + ".json")), false);
 });
 
@@ -2568,11 +2574,10 @@ test("a destination resumes a partial move after restarting", {
   seedPeerSetup(there.home, relay.url, 2);
   const session = "ses_partialCopy", directory = path.join(here.home, "chats");
   fs.mkdirSync(directory, { recursive: true });
-  here.agents.seed(session, { directory });
-  const bytes = Buffer.concat(Array.from({ length: 1300 }, (_, index) =>
-    createHash("sha256").update(String(index)).digest()));
-  const folder = path.join("wakes", session);
-  write(path.join(here.home, folder, "wake.txt"), bytes);
+  const said = Buffer.concat(Array.from({ length: 1300 }, (_, index) =>
+    createHash("sha256").update(String(index)).digest())).toString("base64");
+  here.agents.seed(session, { directory, messages: [{ type: "user", text: said }] });
+  write(path.join(here.home, "wakes", session, "wakes", "4102444800-Part01"), "Later");
   const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
   const [from, to] = [main, member].map(peer => Buffer.from(peer.address, "base64url"));
   const [sourceKey, targetKey] = [main, member].map(peer => Buffer.from(peer.key, "base64url"));
@@ -2627,7 +2632,8 @@ test("a destination resumes a partial move after restarting", {
   const receipt = await request(source, "GET", "kuvo/moves/receipt?id=" + id);
   assert.equal(receipt.json.state, "done", receipt.text);
   assert.equal(agentSessionIds(there).filter(id => id === session).length, 1);
-  assert.deepEqual(fs.readFileSync(path.join(there.home, folder, "wake.txt")), bytes);
+  assert.equal((await agentUsers(there, session))[0].text, said);
+  assert.deepEqual(wakesOf(there.home, session).wakes.map(wake => wake.note), ["Later"]);
 });
 
 test("a move carries replay evidence saved after the first offer", {
@@ -3234,8 +3240,7 @@ test("a waiting move reports an unanswered destination as unavailable", {
   const session = "ses_unansweredMove", chats = path.join(here.home, "chats");
   fs.mkdirSync(chats, { recursive: true });
   here.agents.seed(session, { directory: chats });
-  const pause = path.join(here.home, "wakes", session, "paused");
-  write(pause, "user-paused");
+  write(path.join(here.home, "wakes", session, "paused"), "user-paused");
   const [source] = await Promise.all([here.start().ready(), there.start().ready()]);
   await readyToMove(source, session, member);
   const { openOneWay } = await testMail(t, boxBinary(wireFixture));
@@ -3256,7 +3261,7 @@ test("a waiting move reports an unanswered destination as unavailable", {
   assert.deepEqual(refused.json, { message: `${member.name} isn’t connected. Connect to it, then try again.` });
   assert.equal(agentSessionIds(here)[0], session);
   assert.equal(agentSessionIds(there).length, 0);
-  assert.equal(fs.readFileSync(pause, "utf8"), "user-paused");
+  assert.equal(wakesOf(here.home, session).hold, "user-paused");
 });
 
 test("a conversation stays home while its background work is running", { timeout: 55000 }, async t => {
@@ -3343,7 +3348,7 @@ test("an unavailable destination or missing sign-in refuses before work is held"
     assert.ok(failed.message.includes(member.name));
     assert.ok(hasAgentSession(here, id));
     assert.equal(agentSessionIds(there).length, 0);
-    assert.ok(!fs.existsSync(path.join(here.home, "wakes", id, "paused")));
+    assert.equal(wakesOf(here.home, id).hold, null);
     await until(() => !fs.existsSync(path.join(here.home, "run/moves", moveId + ".json")),
       "The refused move did not release its reservation");
   }
@@ -3409,14 +3414,11 @@ test("a restart restores legacy wake-up holds without releasing another move", {
   });
   const source = here.start();
   await source.ready();
-  await until(() => {
-    try { return fs.readFileSync(paused(held), "utf8") === "user-paused" && !fs.existsSync(paused(orphan)); }
-    catch { return false; }
-  }, () => "The resident left old wake-ups held\n" + source.log(), 8000);
-  assert.equal(fs.readFileSync(paused(owned), "utf8"), "moving:mov_otherMove");
+  await until(() => wakesOf(here.home, held).hold === "user-paused" && wakesOf(here.home, orphan).hold === null, () => "The resident left old wake-ups held\n" + source.log(), 8000);
+  assert.equal(wakesOf(here.home, owned).hold, "moving:mov_otherMove");
 });
 
-test("a chat's wake-up folder stays held until its new computer owns it", {
+test("a chat's wake-ups stay held until its new computer owns it", {
   timeout: 90000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture",
 }, async t => {
   const { computer, relay } = await agentBench(t);
@@ -3424,19 +3426,22 @@ test("a chat's wake-up folder stays held until its new computer owns it", {
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const session = "ses_wakeMove", caller = "ses_returningLetterSender";
-  const sourceWakes = path.join(path.dirname(here.home), "My wake-ups");
-  const folder = path.join(sourceWakes, session);
-  const target = path.join(there.home, "wakes", session);
+  const folder = path.join(here.home, "wakes", session);
   const sourceChats = path.join(path.dirname(here.home), "My chats");
   fs.mkdirSync(sourceChats, { recursive: true });
   here.agents.seed(session, { title: "Wake-up chat", directory: sourceChats, metadata: { kuvo: { chat: sourceChats } } });
   here.agents.seed(caller, { title: "Reader", directory: sourceChats });
   here.agents.script("Are the wake-ups here?", [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "They’re here." } } }]);
-  const savedPause = "user-paused\n", wake = "Keep the existing wake-up.\n";
-  write(path.join(folder, "paused"), savedPause);
+  const wake = "Keep the existing wake-up.", watch = { every: "1h", check: "cat plan.txt", note: "Say what changed.", next: "4102444800", last: "2/1 1" };
+  write(path.join(folder, "paused"), "user-paused\n");
   write(path.join(folder, "directory"), sourceChats);
-  write(path.join(folder, "wake.txt"), wake);
-  if (process.platform !== "win32") fs.symlinkSync("wake.txt", path.join(folder, "current"));
+  write(path.join(folder, "wakes", "4102444800-Keep01-1w"), wake);
+  write(path.join(folder, "summaries", "Keep01"), "The plan");
+  for (const [part, value] of Object.entries(watch)) write(path.join(folder, "watches", "Plan01", part), value);
+  const as = ({ hold, wakes, watches, directory }) => ({ hold, directory,
+    wakes: wakes.map(wake => [wake.name, wake.summary, wake.note]), watches: watches.map(watch => [watch.letters, watch.every, watch.note, watch.reading.last]) });
+  const kept = (directory, hold = "user-paused") => ({ hold, directory, wakes: [["4102444800-Keep01-1w", "The plan", wake]],
+    watches: [["Plan01", "1h", "Say what changed.", "2/1 1"]] });
   const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
   const from = Buffer.from(main.address, "base64url"), to = Buffer.from(member.address, "base64url");
   const remote = Buffer.from(main.key, "base64url");
@@ -3451,7 +3456,7 @@ test("a chat's wake-up folder stays held until its new computer owns it", {
     } catch { return false; }
   });
   t.after(release);
-  const srcProcess = here.start(binary, { KUVO_WAKES: sourceWakes, KUVO_CHATS: sourceChats });
+  const srcProcess = here.start(binary, { KUVO_CHATS: sourceChats });
   const dstProcess = there.start();
   const [source, destination] = await Promise.all([srcProcess.ready(), dstProcess.ready()]);
   await until(() => {
@@ -3462,9 +3467,9 @@ test("a chat's wake-up folder stays held until its new computer owns it", {
   const begun = await request(source, "POST", "kuvo/moves", { kind: "chat", id: session, to: member.key, receipt: true });
   assert.equal(begun.status, 202, begun.text);
   const id = begun.json.move.id;
-  await until(() => switchPacket, "The held wake-up folder did not reach its destination", 15000);
-  assert.equal(fs.readFileSync(path.join(folder, "paused"), "utf8"), "moving:" + id);
-  assert.equal(fs.readFileSync(path.join(target, "paused"), "utf8"), "moving:" + id);
+  await until(() => switchPacket, "The held wake-ups did not reach their destination", 15000);
+  assert.deepEqual(as(wakesOf(here.home, session)), kept(sourceChats, "moving:" + id));
+  assert.deepEqual(as(wakesOf(there.home, session)), kept(path.join(there.home, "chats"), "moving:" + id));
   release();
   relay.replay(switchPacket);
   const logs = () => srcProcess.log() + "\n" + dstProcess.log();
@@ -3473,13 +3478,11 @@ test("a chat's wake-up folder stays held until its new computer owns it", {
   assert.equal(first.status, 200, first.text);
   assert.equal(first.json.state, "done", first.text);
   const left = readJSON(path.join(here.home, "run/moves/left.json")).find(row => row.id === id);
-  assert.ok(!fs.existsSync(folder));
-  assert.equal(fs.readFileSync(path.join(left.trash, "wake.txt"), "utf8"), wake);
+  assert.equal(wakesOf(here.home, session).there, false);
+  const leftNote = () => fs.readFileSync(path.join(left.trash, "wakes/4102444800-Keep01-1w"), "utf8");
+  assert.equal(leftNote(), wake);
   assert.equal(readJSON(path.join(left.trash, "conversation", session, "session.json")).id, session);
-  assert.equal(fs.readFileSync(path.join(target, "wake.txt"), "utf8"), wake);
-  assert.equal(fs.readFileSync(path.join(target, "directory"), "utf8"), path.join(there.home, "chats"));
-  assert.equal(fs.readFileSync(path.join(target, "paused"), "utf8"), savedPause);
-  if (process.platform !== "win32") assert.equal(fs.readlinkSync(path.join(target, "current")), "wake.txt");
+  assert.deepEqual(as(wakesOf(there.home, session)), kept(path.join(there.home, "chats")));
 
   const noteId = "ltr_noteAtNewOwner", words = "😀".repeat(30000);
   const asked = "[The user answered] " + words, line = "You answered: " + words;
@@ -3506,13 +3509,13 @@ test("a chat's wake-up folder stays held until its new computer owns it", {
     return true;
   });
   t.after(releaseReturn);
-  fs.unlinkSync(path.join(target, "paused"));
+  setWakes(there.home, session, { hold: null });
   await readyToMove(destination, session, main);
   const back = await request(destination, "POST", "kuvo/moves", { kind: "chat", id: session, to: main.key, receipt: true })
     .catch(error => { throw new Error("Starting the return move\n" + dstProcess.log(), { cause: error }); });
   assert.equal(back.status, 202, back.text);
   await until(() => returnSwitch, "The returning copy did not reach its activation");
-  assert.equal(fs.readFileSync(path.join(left.trash, "wake.txt"), "utf8"), wake);
+  assert.equal(leftNote(), wake);
   releaseReturn();
   relay.replay(returnSwitch);
   await moveRetired(there, back.json.move.id, logs);
@@ -3520,10 +3523,8 @@ test("a chat's wake-up folder stays held until its new computer owns it", {
   assert.equal(returned.status, 200, returned.text);
   assert.equal(returned.json.state, "done", returned.text);
   await until(() => !fs.existsSync(left.trash), "The old backup survived the conversation's return");
-  assert.ok(!fs.existsSync(target));
-  assert.ok(!fs.existsSync(path.join(folder, "paused")));
-  assert.equal(fs.readFileSync(path.join(folder, "wake.txt"), "utf8"), wake);
-  assert.equal(fs.readFileSync(path.join(folder, "directory"), "utf8"), sourceChats);
+  assert.equal(wakesOf(there.home, session).there, false);
+  assert.deepEqual(as(wakesOf(here.home, session)), kept(sourceChats, null));
 
   const letter = "ltr_returnedOwner", tool = path.join(here.home, "run/replies", letter);
   let mailed = 0;

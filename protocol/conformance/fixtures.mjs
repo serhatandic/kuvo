@@ -123,7 +123,6 @@ export function routeFixtures({ home, root, env, engine, children, agents, live,
       }));
       write(path.join(folder, "session"), given.session);
       write(path.join(folder, "MEMORY.md"), `# ${given.name}'s memory\n`);
-      fs.mkdirSync(path.join(folder, "wakes"), { recursive: true });
       const directory = given.project ?? path.join(folder, "workspace");
       fs.mkdirSync(path.join(folder, "workspace"), { recursive: true });
       write(path.join(folder, "directory"), directory);

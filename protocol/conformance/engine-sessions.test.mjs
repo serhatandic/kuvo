@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { assertPrompts, firstTold, isolatedEnv, openLine, readJSON, request, until, withoutPersonLine, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { allowFixtureGit, git } from "./engine.mjs";
+import { setWakes, wakesOf } from "./wakes.mjs";
 
 const vectors = JSON.parse(fs.readFileSync(new URL("../vectors/message-parts.json", import.meta.url)));
 
@@ -259,8 +260,7 @@ test("writing in an archived conversation brings it back, whoever archived it, a
     ["ses_toldByAgent", { title: "Told", metadata: archived }],
   ]);
   // (Its wake-ups are held while it's archived.)
-  const held = path.join(here.home, "wakes/ses_byHand/paused");
-  write(held, "archived");
+  setWakes(here.home, "ses_byHand", { hold: "archived" });
   const list = async () => (await request(record, "GET", "kuvo/sessions/list", undefined, desktop)).json;
   const isArchived = async id => (await list()).sessions[id]?.archived === true;
   const grouped = async () => (await list()).archivedGroups.flatMap(group => group.sessions).sort();
@@ -271,7 +271,7 @@ test("writing in an archived conversation brings it back, whoever archived it, a
     assert.equal(sent.status, 200, sent.text);
     await until(async () => !await isArchived(id), `${id} stayed archived after a message.`);
   }
-  assert.equal(fs.existsSync(held), false, "its wake-ups run again");
+  assert.equal(wakesOf(here.home, "ses_byHand").hold, null, "its wake-ups run again");
   const edited = await request(record, "POST", "kuvo/agents/api/session/ses_edited/edit-resend", { messageID: "msg_first", id: "msg_again", text: "Say it again." }, desktop);
   assert.equal(edited.status, 200, edited.text);
   await until(async () => !await isArchived("ses_edited"), "An edited message left it archived.");

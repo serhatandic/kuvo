@@ -2647,6 +2647,70 @@ test("a scheduled release that never answers rolls back and its repeated offer s
   }
 });
 
+// The released version sends wake-ups from its files; the new one takes those in, and holds them until
+// it's sure to stay. One is due every few seconds from before the switch until after it's settled: each
+// is heard once, whether the new version stays or goes back after it took the files in.
+for (const stays of [true, false]) test(`wake-ups due while a computer updates ${stays ? "are" : "and goes back are"} each heard once`, { timeout: 480000 }, async t => {
+  const binary = boxBinary(), older = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+  if (process.platform === "win32" || !older) return t.skip("Requires the earlier released Unix Rust executable");
+  const { computer } = await bench(t, { agents: true });
+  const here = await computer("Studio"), run = path.join(here.home, "run");
+  const session = "ses_updateWakes", previous = "0.8.0-beta.103", initial = `versions/${previous}-000000000000/bin`;
+  here.agents.seed(session, { directory: here.home });
+  for (const [name, bytes] of [["kuvo-box", fs.readFileSync(older)], ["box-version", previous + "\n"]]) write(path.join(here.home, initial, name), bytes, { mode: 0o700 });
+  write(path.join(here.home, initial, "../box.json"), encode({ kuvo: "box/1", version: previous, launch: "rust", engine: "2.2.6" }));
+  write(path.join(here.home, "active-release"), initial);
+  // (The one that goes back ends right after it took the files in, each time it's started.)
+  const native = stays ? fs.readFileSync(releaseProgram(binary))
+    : `#!/bin/sh\nif [ "$1" = selftest ]; then echo ok; exit 0; fi\nKUVO_TEST_DATABASE_STOP=wakes.db:after-commit:0 exec '${binary.file}' "$@"\n`;
+  const source = path.join(here.env.HOME, "wakes-pack"), files = { "bin/kuvo-box": native, "bin/box-version": "0.8.0\n" };
+  for (const [name, bytes] of Object.entries(files)) write(path.join(source, name), bytes, { mode: 0o700 });
+  write(path.join(source, "box.json"), encode({ kuvo: "box/1", version: "0.8.0", launch: "rust", engine: "2.2.6",
+    files: Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, digest(bytes)])) }));
+  const tar = path.join(here.env.HOME, "wakes-pack.tar");
+  assert.equal(spawnSync("tar", ["cf", tar, "-C", source, "box.json", "bin"], { timeout: 90000 }).status, 0);
+  const offer = await fixtureReleaseFeed(t, gzipSync(fs.readFileSync(tar), { level: 1 }), { holdPack: true });
+  const env = { ...here.env, KUVO_HOME: here.home, ...offer.updateEnv, KUVO_TEST_ROUTINE_GATHER_MS: "500" };
+  const active = () => fs.readFileSync(path.join(here.home, "active-release"), "utf8").trim();
+  const started = Math.floor(Date.now() / 1000), notes = [];
+  const folder = path.join(here.home, "wakes", session);
+  write(path.join(folder, "session"), session);
+  write(path.join(folder, "directory"), here.home);
+  for (let at = 10; at <= (stays ? 130 : 230); at += 8) {
+    notes.push(`Due after ${at} seconds.`);
+    write(path.join(folder, "wakes", `${started + at}-Due${at}${at % 3 ? "" : "-30m"}`), notes.at(-1));
+  }
+  const heard = () => notes.map(note => here.agents.prompts().join("\n").split(note).length - 1);
+  const keeper = launch(older, ["keep"], env, here.home);
+  const logs = () => `${JSON.stringify(heard())}\n${keeper.log().slice(-3000)}\n${fs.existsSync(path.join(run, "serve.log")) ? fs.readFileSync(path.join(run, "serve.log"), "utf8").slice(-3000) : ""}`;
+  try {
+    await until(() => heard()[1] === 1, () => "the released version never sent one: " + logs(), 60000);
+    offer.releasePack();
+    const selected = `versions/0.8.0-${offer.hash.slice(0, 12)}/bin`;
+    await until(() => active() === selected, logs, 60000);
+    const settled = stays ? selected : initial;
+    await until(() => active() === settled && !fs.existsSync(path.join(run, "previous")) && !fs.existsSync(path.join(run, "keeper-rollback")), logs, 200000);
+    t.diagnostic(`${stays ? "confirmed" : "gone back"} ${Math.floor(Date.now() / 1000) - started} s after the start, ${notes.length} wake-ups`);
+    assert.ok(fs.existsSync(path.join(here.home, "wakes/wakes.db")), "the new version took them in");
+    await until(() => heard().every(Boolean), () => "one was lost: " + logs(), 240000, 500);
+    if (stays) await until(() => !fs.existsSync(folder), "the older files stayed", 15000);
+  } finally {
+    try {
+      const off = spawnSync(older, ["keep", "off"], { env, cwd: here.home, encoding: "utf8", timeout: 30000 });
+      assert.equal(off.status, 0, off.stderr);
+      await until(() => keeper.child.exitCode !== null || keeper.child.signalCode !== null, () => keeper.log(), 15000);
+    } finally { await keeper.stop(); }
+  }
+  // Another start, of the new version for good: nothing goes again.
+  fs.rmSync(path.join(run, "off"), { force: true });
+  const again = here.start(binary, { KUVO_TEST_ROUTINE_GATHER_MS: "500" });
+  const record = await again.ready();
+  await until(async () => (await request(record, "GET", `kuvo/wakes/${session}`, undefined, { "x-kuvo-from": "app" })).json?.wakes?.length === notes.filter((_, index) => (10 + 8 * index) % 3 === 0).length,
+    () => "the repeating ones didn't come along: " + again.log(), 20000);
+  await new Promise(resolve => setTimeout(resolve, 5000));
+  assert.deepEqual(heard(), notes.map(() => 1));
+});
+
 // Two real computers can update independently, including an earlier released
 // resident which still speaks the old peer protocol. The only release source
 // is the signed feed; the delayed pack models readiness after switchAt.

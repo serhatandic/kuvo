@@ -10,6 +10,7 @@ import { request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { offShape } from "./match.mjs";
 import { fixtureAgent, fixtureCatalog, fixtureRevision, seedCatalog } from "./marketplace-fixture.mjs";
+import { wakesOf } from "./wakes.mjs";
 
 const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
 
@@ -345,10 +346,9 @@ test("Add Agent offers the models that run here and makes its bot once, with its
   assert.equal(bot.job, fixtureAgent.summary);
   assert.equal(bot.paused, true, "its routine waits until you turn it on");
   const folder = path.join(home, "bots", bot.id);
-  const wakes = fs.readdirSync(path.join(folder, "wakes"));
-  assert.equal(wakes.length, 1);
-  assert.match(wakes[0], /^\d+-[0-9a-f]{16}-1w$/);
-  assert.equal(fs.readFileSync(path.join(folder, "summaries", wakes[0].split("-")[1]), "utf8"), fixtureAgent.routines[0].title);
+  const wakes = await until(() => { const { wakes } = wakesOf(home, bot.id); return wakes.length && wakes; }, "It has no wake-up.");
+  assert.deepEqual(wakes.map(wake => wake.summary), [fixtureAgent.routines[0].title]);
+  assert.match(wakes[0].name, /^\d+-[0-9a-f]{16}-1w$/);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(folder, "workspace", ".kuvo-marketplace.json"), "utf8")),
     { agent: fixtureAgent.id, version: fixtureAgent.version, request: body.request, apps: [], skills: fixtureAgent.skills });
   // Told who it is and what it does, in Kuvo Code's instructions for its conversation.

@@ -13,6 +13,7 @@ import { openLine, request, until, withoutPersonLine, write } from "./adapter.mj
 import { offShape } from "./match.mjs";
 import { asksWhich } from "./acp.mjs";
 import { askFirst, canUse, provider, result, scriptedClaude, streams, toolResult } from "./claude.mjs";
+import { setWakes } from "./wakes.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
@@ -1668,22 +1669,15 @@ test("a late answer step recovers its exact identity without guessing the title"
 // receipt IDs even when two finished sessions were folded into a single report.
 function idleLead(verdict, window = 45000) {
   const h = botHarness({ KUVO_TEST_ROUTINE_GATHER_MS: String(window) }, verdict);
-  let folder;
-  before(() => {
-    folder = fs.readdirSync(path.join(h.claude.home, "bots")).map(name => path.join(h.claude.home, "bots", name))
-      .find(dir => fs.existsSync(path.join(dir, "session")) && fs.readFileSync(path.join(dir, "session"), "utf8").trim() === h.bot.session);
-    assert.ok(folder);
-  });
   const now = () => Math.floor(Date.now() / 1000);
   h.schedule = (seconds = 0) => {
     const wake = (now() + seconds) + (seconds ? "-Later1" : "-Sched1");
-    write(path.join(folder, "wakes", wake), wake);
+    setWakes(h.claude.home, h.bot.id, { wakes: { [wake]: wake } });
     return wake;
   };
   h.watch = (id, check) => {
     // The prior check saw a change. This round confirms it.
-    const fields = { every: "5m", check, note: id, last: "2/before", seen: now() - 125, next: now() - 1 };
-    for (const [key, value] of Object.entries(fields)) write(path.join(folder, "watches", id, key), String(value));
+    setWakes(h.claude.home, h.bot.id, { watches: { [id]: { check, note: id, next: now() - 1, reading: { last: "2/before", seen: now() - 125 } } } });
   };
   h.editAndWatch = async () => {
     const file = path.join(h.claude.home, "result.txt"), check = `cat '${file}'`;

@@ -9,6 +9,7 @@ import path from "node:path";
 import test from "node:test";
 import { boxBinary, readJSON, relayAddress, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { wakesOf } from "./wakes.mjs";
 
 const app = { "x-kuvo-from": "app" };
 const SESSION = "ses_chief";
@@ -185,7 +186,7 @@ test("an agent on full access can't make or delete a bot: only the person's Crea
   assert.deepEqual([record.open, record.line, record.changes], [`bot:${id}`, "Weekdays at 09:00", []], "a line of what it is, not the whole card again");
   const bot = await d.bot(id);
   assert.deepEqual([bot.name, bot.jobDetails, bot.look], ["Ranger", JOB, card.proposal.look]);
-  assert.equal(fs.readdirSync(path.join(d.box.home, "bots", id, "wakes")).filter(name => name.endsWith("-weekdays@0900")).length, 1);
+  await until(() => wakesOf(d.box.home, id).wakes.filter(wake => wake.repeat === "weekdays@0900").length === 1, "It has no wake-up.");
   const [first, ...more] = await d.begun(bot);
   assert.ok(first.text.startsWith(JOB) && /Start now/.test(first.text) && /set already[^]*Weekdays at 09:00/.test(first.text), first.text);
   assert.equal(more.length, 0);
