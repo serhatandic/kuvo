@@ -377,7 +377,6 @@ fn no_redirected_path(path: &Path) -> io::Result<()> {
     }
 }
 
-/// `bin` is the installation's own folder, or its link to the release it selected.
 fn take_integrations(
     files: &Files,
     selected: &Map<String, Value>,

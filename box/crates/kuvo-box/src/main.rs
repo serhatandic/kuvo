@@ -27,7 +27,6 @@ mod session_ownership;
 mod setup_search;
 #[cfg(target_os = "macos")]
 mod sign_ins;
-#[cfg(unix)]
 mod updates;
 #[cfg(windows)]
 mod uninstall_windows;

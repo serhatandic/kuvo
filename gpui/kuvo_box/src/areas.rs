@@ -564,9 +564,7 @@ impl ComputerUpdate {
 /** What can be done with a computer from the box that lists it, in the box's words. */
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ComputerAction {
-    /// `rename`, `connect`, `remove`, `setup`, `uninstall`, `update` (brings
-    /// its Kuvo up to this box's now: `POST kuvo/computers/<key>/update`) or, on the box's own
-    /// row, `update-here` (it takes the release waiting for it now: `POST kuvo/update {now}`).
+    /// `rename`, `connect`, `remove` or, on the box's own row, `update-here` (it takes the release waiting for it now: `POST kuvo/update {now}`).
     pub id: String,
     pub label: String,
     /// Where it asks first, the box's question.

@@ -269,7 +269,7 @@ mod tests {
     use crate::saved_over_ssh::account_held;
 
     const ID: &str = "6a447d2973b4732897b2298f4b3b11a3";
-    const CHILD: &str = "ssh::saved_machine::tests::uses_saved_address_child";
+    const CHILD: &str = "saved_over_ssh::saved_machine::tests::uses_saved_address_child";
 
     #[test]
     fn saved_machine_claim_checks_identity_and_retains_existing_writer() {

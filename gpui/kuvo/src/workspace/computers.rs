@@ -326,7 +326,7 @@ impl Workspace {
     }
 
     /// Ask the listing Box to run its update action after any required confirmation.
-    /// An SSH setup offer opens Computers at the address supplied by the Box.
+    /// An older box's offer to set one up opens Add a Computer.
     pub fn update_now(&mut self, confirmed: bool, cx: &mut Context<Self>) {
         if self.update_card.sending {
             return;
