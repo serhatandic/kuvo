@@ -46,6 +46,8 @@ struct Script {
     recover: Recover,
     let_go: Vec<String>,
     prompts: Vec<String>,
+    /// The IDs of the messages its own conversation has.
+    has: Vec<String>,
     catalog_ready: bool,
     include_opencode: bool,
 }
@@ -145,6 +147,11 @@ impl ActiveTurn for Quiet {
 }
 
 impl Thread for StandThread {
+    fn has_message<'a>(&'a self, id: &'a str) -> AdapterCall<'a, Option<bool>> {
+        let has = self.0.lock().unwrap().has.iter().any(|each| each == id);
+        Box::pin(async move { Ok(Some(has)) })
+    }
+
     fn start(
         &self,
         input: TurnInput,
@@ -156,8 +163,40 @@ impl Thread for StandThread {
                 TurnKind::Recover { .. } => script.lock().unwrap().recover,
                 TurnKind::Prompt(prompt) => {
                     script.lock().unwrap().prompts.push(prompt.text.clone());
+                    sink.handover(&prompt.id, false).await?;
+                    // ("exits" ends its process once it's asked, and says nothing the next time.)
+                    if prompt.text == "exits" {
+                        tokio::spawn(async move {
+                            let _ = sink.event(EventEnvelope {
+                                position: None,
+                                delivery: kuvo_agents::session::Delivery::Live,
+                                event: TurnEvent::Finished(TurnResult {
+                                    outcome: Outcome::AgentExited(None),
+                                    took_prompt: false,
+                                    missed: Vec::new(),
+                                }),
+                            }).await;
+                        });
+                        return Ok(Arc::new(Quiet) as Arc<dyn ActiveTurn>);
+                    }
+                    if prompt.text.contains("exits") {
+                        script.lock().unwrap().has.push(prompt.id.clone());
+                    }
+                    // ("silent" says nothing at all, until the resident goes.)
+                    if prompt.text.contains("exits") || prompt.text == "silent" {
+                        tokio::spawn(async move {
+                            let _asked = sink;
+                            std::future::pending::<()>().await;
+                        });
+                        return Ok(Arc::new(Quiet) as Arc<dyn ActiveTurn>);
+                    }
                     // ("wait" works until the resident goes.)
                     if prompt.text == "wait" {
+                        sink.event(EventEnvelope {
+                            position: None,
+                            delivery: kuvo_agents::session::Delivery::Live,
+                            event: TurnEvent::PromptStarted,
+                        }).await?;
                         tokio::spawn(async move {
                             let _working = sink;
                             std::future::pending::<()>().await;
@@ -260,6 +299,7 @@ impl Case {
                 recover,
                 let_go: Vec::new(),
                 prompts: Vec::new(),
+                has: Vec::new(),
                 catalog_ready: false,
                 include_opencode: false,
             })),
@@ -789,4 +829,70 @@ async fn removed_automatic_model_prefers_the_previous_connected_engine() {
     case.ended().await;
     let resolved = runs.resolve_legacy_model("ses_held").await.unwrap();
     assert_eq!(resolved, Some(actual));
+}
+
+/// Time for a message to go once more by itself, if it did.
+const SETTLES: Duration = Duration::from_millis(2500);
+
+/// A conversation at rest, sent `words`, its agent asked `asked` times by now.
+async fn asked(case: &Case, words: &str, times: usize) -> SessionRuns {
+    let runs = case.next(Vec::new(), None).await;
+    case.ended().await;
+    let input = Input::new("msg_cut".into(), words.into(), Vec::new(), Delivery::Steer);
+    runs.prompt("ses_held".into(), input, None).await.unwrap();
+    until("its agent asked", || case.script.lock().unwrap().prompts.len() == times).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    runs
+}
+
+// Its agent was started again for it, with the words under an ID of their own: that's the one it
+// has. Asked only about the first, it says no, and the message went twice.
+#[tokio::test]
+async fn a_message_its_agent_was_started_again_for_goes_once_through_a_restart() {
+    let case = Case::left_under_way(Recover::Replays).await;
+    let runs = asked(&case, "exits", 2).await;
+    runs.hand_over(Default::default()).await.unwrap();
+    drop(runs);
+    let runs = case.next(Vec::new(), None).await;
+    tokio::time::sleep(SETTLES).await;
+    assert_eq!(case.script.lock().unwrap().prompts.len(), 2);
+    assert!(runs.inbox("ses_held").await.unwrap().unwrap().is_empty());
+}
+
+// Stopped before its agent said anything, and Kuvo gone before the turn ended.
+#[tokio::test]
+async fn a_message_that_was_stopped_doesnt_go_again_after_a_restart() {
+    let case = Case::left_under_way(Recover::Replays).await;
+    let runs = asked(&case, "silent", 1).await;
+    runs.interrupt("ses_held".into()).await.unwrap();
+    runs.hand_over(Default::default()).await.unwrap();
+    drop(runs);
+    let runs = case.next(Vec::new(), None).await;
+    tokio::time::sleep(SETTLES).await;
+    assert_eq!(case.script.lock().unwrap().prompts, ["silent"]);
+    assert!(runs.inbox("ses_held").await.unwrap().unwrap().is_empty());
+}
+
+// The next resident can't read the conversation as it starts: the message its turn had begun with
+// isn't given up on, nor its turn closed over it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_message_cut_off_as_it_started_goes_once_its_conversation_can_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let case = Case::left_under_way(Recover::Replays).await;
+    let runs = asked(&case, "silent", 1).await;
+    runs.hand_over(Default::default()).await.unwrap();
+    drop(runs);
+    let file = case.root.join("agents/sessions/ses_held/messages-v1.sqlite");
+    let mode = |mode| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    let runs = case.next(Vec::new(), None).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // (Someone looks at it meanwhile.)
+    let _ = case.store.message_page("ses_held", None, 500, MessageOrder::OldestFirst).await;
+    mode(0o600);
+    until("it goes again", || case.script.lock().unwrap().prompts.len() == 2).await;
+    tokio::time::sleep(SETTLES).await;
+    assert_eq!(case.script.lock().unwrap().prompts, ["silent", "silent"]);
+    assert!(runs.inbox("ses_held").await.unwrap().unwrap().is_empty());
 }

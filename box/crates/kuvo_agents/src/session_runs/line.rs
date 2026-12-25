@@ -3,7 +3,7 @@
 
 use super::{Cancelled, Command, Compacting, Doing, Edited, LineEdit, Live, Reply, Service, State};
 use crate::{
-    inbox::{Delivery, InboxEvent, Input, Left, SavedReceipt, StartState, next_in_line},
+    inbox::{Delivery, InboxEvent, Input, Left, SavedReceipt, Start, StartState, next_in_line},
     session::{Steer, TurnKind},
     session_view,
     turn_runtime::RunningTurn,
@@ -639,7 +639,7 @@ impl Service {
     /// Now, a restart's mark, a start being prepared).
     pub(super) async fn revoke_line(&self, session: &str) {
         let _ = self.store.edit_line(session, |line| {
-            let mut changed = false;
+            let mut changed = line.stop_starts();
             for input in &mut line.inputs {
                 changed |= input.send_now || input.held;
                 input.send_now = false;
@@ -1927,6 +1927,13 @@ impl Service {
     /// What `check_steers_soon` waited for, by the turn there is now: one that has started since,
     /// or is still starting after a restart, has what its agent took.
     pub(super) async fn check_steers(&self, state: &mut State, session: String) {
+        if state.conversation(&session).unrestored {
+            state.conversation(&session).checking = false;
+            if !self.restored(state, &session).await {
+                return;
+            }
+            self.wake(state, &session).await;
+        }
         let turn = match &state.conversation(&session).doing {
             Doing::Starting { .. } => Under::Starts,
             Doing::Running(live) | Doing::Stopping(live) => Under::Way(live.clone()),
@@ -1963,13 +1970,64 @@ impl Service {
             })))
     }
 
-    /// What the agent itself says of a message that was going to it as Kuvo ended.
-    async fn agent_has(&self, session: &str, agent: &str, id: &str) -> Option<bool> {
-        let asked = async { self.thread(session, agent).await?.has_message(id).await };
+    /// The rows a start that was cut short left of the message `id`, and of its turn.
+    async fn staged(&self, session: &str, id: &str) -> io::Result<Vec<String>> {
+        let rows = self.store.turn_messages(session, format!("msg_{id}_")).await?;
+        let mut ids = vec![id.to_owned()];
+        ids.extend(rows.iter().filter_map(|row| row["id"].as_str().map(str::to_owned)));
+        Ok(ids)
+    }
+
+    /// What the agent itself says of a message that was going to it as Kuvo ended, under any of
+    /// the IDs it went with.
+    async fn agent_has(&self, session: &str, start: &Start) -> Option<bool> {
+        let asked = async {
+            let thread = self.thread(session, &start.agent).await?;
+            let mut has = Some(false);
+            for id in &start.handed {
+                match thread.has_message(id).await? {
+                    Some(true) => return Ok(Some(true)),
+                    Some(false) => {}
+                    None => has = None,
+                }
+            }
+            // (A process that nobody took up can still be at it.)
+            if has.is_some() && self.holds_turn_of(session).await? {
+                has = None;
+            }
+            io::Result::Ok(has)
+        };
         asked.await.unwrap_or_else(|error| {
             eprintln!("Kuvo could not ask whether the message reached its agent in {session}: {error}");
             None
         })
+    }
+
+    /// Whether an agent's process that still runs has a turn of `session` under way.
+    async fn holds_turn_of(&self, session: &str) -> io::Result<bool> {
+        let home = kuvo_store::home::Home::new(self.settings.home.clone())?;
+        for record in crate::hold::Directory::for_home(&home).records().await? {
+            if record.turns()?.values().any(|turn| turn.session == session) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether nothing is left of a start in `session` with no turn under way, or it's back in
+    /// the line now: it couldn't be read as this resident began. Nothing else starts there
+    /// before, or that message would be lost.
+    async fn restored(&self, state: &mut State, session: &str) -> bool {
+        if !state.conversation(session).unrestored && !self.store.start_left(session).await {
+            return true;
+        }
+        if self.store.line_after_restart(session).await.is_err() {
+            self.check_steers_soon(state, session);
+            return false;
+        }
+        state.conversation(session).unrestored = false;
+        self.store.repair_when_needed([session.to_owned()]);
+        true
     }
 
     /// Whether `session` is a subagent whose own turn may yet be taken up, with that of the
@@ -2038,8 +2096,8 @@ impl Service {
             if input.start_state == Some(StartState::Handing) {
                 let mut began = matches!(self.start_seen(session, &input.id).await, Ok(true));
                 // (Its start was cut short by a restart, and no turn of it goes on here.)
-                if !began && let (Some(agent), Under::None) = (&input.starts, turn) {
-                    match self.agent_has(session, agent, &input.id).await {
+                if !began && let (Some(start), Under::None) = (&input.starts, turn) {
+                    match self.agent_has(session, start).await {
                         Some(true) => began = true,
                         Some(false) => {
                             let id = input.id.clone();
@@ -2048,6 +2106,7 @@ impl Service {
                                     return (false, false);
                                 };
                                 waiting.start_state = None;
+                                waiting.starts = Some(Start::default());
                                 waiting.keep_for_next();
                                 (true, true)
                             }).await;
@@ -2427,6 +2486,18 @@ impl Service {
             }
             return Ok(Cancelled::Busy);
         }
+        // One whose start was cut short, with no turn of it here any more: the person's to take
+        // out, with the row it left.
+        let cut = state.conversation(session).doing.turn() != Some(id)
+            && self.store.line(session).await?.is_some_and(|line| line.iter().any(|input| {
+                input.id == id && (input.starts.is_some() || input.start_state == Some(StartState::Handing))
+            }));
+        if cut {
+            if self.start_seen(session, id).await? {
+                return Ok(Cancelled::Missing);
+            }
+            self.store.remove_messages(session, self.staged(session, id).await?).await?;
+        }
         let wanted = id.to_owned();
         let outcome = self
             .store
@@ -2436,7 +2507,7 @@ impl Service {
                     if input.id.starts_with("msg_ask_")
                         // (One nobody can settle any more is the person's to take out.)
                         || input.steer_receipt.as_ref().is_some_and(|receipt| !receipt.left_unconfirmed())
-                        || input.start_state.is_some() =>
+                        || input.start_state.is_some() && !cut =>
                 {
                     (Cancelled::Busy, false)
                 }
@@ -2873,6 +2944,11 @@ impl Service {
                 return Stopping::Child;
             }
         }
+        if let Some(turn) = state.conversation(session).doing.turn().map(str::to_owned)
+            && let Err(error) = self.store.edit_line(session, move |line| ((), line.stop_start(&turn))).await
+        {
+            eprintln!("Kuvo could not keep that the start in {session} was stopped: {error}");
+        }
         let conversation = state.conversation(session);
         match std::mem::take(&mut conversation.doing) {
             Doing::Running(live) | Doing::Stopping(live) => {
@@ -2984,6 +3060,9 @@ impl Service {
                 return;
             }
         }
+        if parked.is_none() && !self.restored(state, session).await {
+            return;
+        }
         let (line, held, in_turn) = match self.store.admitted_line(session).await {
             Ok(Some(admitted)) => admitted,
             Ok(None) => return,
@@ -3077,9 +3156,7 @@ impl Service {
             // Its staged user row (not an adapter receipt) may precede the idle
             // mark from a restarted preparation. Put the retry at the end of
             // the transcript, rather than upserting it on the wrong side of that mark.
-            let Ok(rows) = self.store.turn_messages(session, format!("msg_{id}_")).await else { return };
-            let mut ids = vec![id.clone()];
-            ids.extend(rows.iter().filter_map(|row| row["id"].as_str().map(str::to_owned)));
+            let Ok(ids) = self.staged(session, &id).await else { return };
             if !matches!(self.store.remove_messages(session, ids).await, Ok(true)) {
                 return;
             }
@@ -3193,7 +3270,7 @@ impl Service {
         if prepare {
             input.start_state = Some(StartState::Preparing);
         }
-        let starts = (!input.is_compaction() && input.start_state.is_none()).then(String::new);
+        let starts = (!input.is_compaction() && input.start_state.is_none()).then(Start::default);
         let marks = input.starts != starts;
         input.starts.clone_from(&starts);
         if keep || prepare || marks {
@@ -3410,7 +3487,10 @@ impl Service {
             // its messages are first needed: one nobody opens stays as it was. One whose turn goes
             // on here has it read now. Its replies are read so a page at a time, as they're read.)
             if !going_on.contains(&session) && !self.store.background().has_child(&session) {
-                self.store.repair_when_needed([session.clone()]);
+                // (Not closed before what its start left is back in the line.)
+                if line.is_ok() {
+                    self.store.repair_when_needed([session.clone()]);
+                }
             } else if let Err(error) = crate::codex::read_kept_title(&self.store, &session).await {
                 eprintln!("Kuvo could not read Codex's citations in {session}: {error}");
             }
@@ -3419,6 +3499,7 @@ impl Service {
                 Ok(None) => continue,
                 Err(error) => {
                     eprintln!("Kuvo could not read what waits in {session}: {error}");
+                    state.conversation(&session).unrestored = !going_on.contains(&session);
                     self.check_steers_soon(state, &session);
                     continue;
                 }

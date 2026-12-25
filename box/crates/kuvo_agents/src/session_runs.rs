@@ -372,6 +372,8 @@ struct Conversation {
     // Resuming the queue lets routine timers run again while a late
     // autonomous continuation from the stopped turn is still declined.
     routine_stopped: bool,
+    /// Its line couldn't be read as this resident started (`Service::restored`).
+    unrestored: bool,
     routine_timer: Option<u64>,
     routine_ready: u64,
     routine_judging: Option<Vec<routine::Candidate>>,

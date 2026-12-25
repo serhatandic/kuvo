@@ -93,7 +93,7 @@ pub(crate) struct Projection {
     waits: Option<Waits>,
     accepted_start: Option<AcceptedStart>,
     /// Its agent showed that it has the message the turn starts with (`Line::starting`).
-    started: bool,
+    heard: bool,
     /// What its agent took and won't say when it reads, in the order it took it.
     unread: Vec<Unread>,
     /// What its agent said it read.
@@ -185,13 +185,9 @@ impl Projection {
     }
 
     /// The agent has the message the turn starts with, or the turn ended: no restart sends it again.
-    pub(crate) async fn started(&mut self) {
-        if self.started {
-            return;
-        }
-        match self.store.start_settled(&self.session, &self.turn).await {
-            Ok(()) => self.started = true,
-            Err(error) => eprintln!("Kuvo could not settle the start in {}: {error}", self.session),
+    async fn started(&self) {
+        if let Err(error) = self.store.start_settled(&self.session, &self.turn).await {
+            eprintln!("Kuvo could not settle the start in {}: {error}", self.session);
         }
     }
 
@@ -317,7 +313,7 @@ impl Projection {
             held_since: None,
             waits: None,
             accepted_start: None,
-            started: false,
+            heard: false,
             unread: Vec::new(),
             read: BTreeSet::new(),
             kept: Vec::new(),
@@ -468,6 +464,7 @@ impl Projection {
         self.note_seen(&last, result).await?;
         if result.took_prompt {
             self.settle_start().await;
+            self.started().await;
         }
         Ok(())
     }
@@ -1305,7 +1302,7 @@ impl TurnWriter for Projection {
                 _ => false,
             };
             // (An agent's start going well only says that the message was written to it.)
-            if accepted && !self.started {
+            if accepted && !std::mem::replace(&mut self.heard, true) {
                 #[cfg(debug_assertions)]
                 kuvo_store::test_stop::at("start-heard");
                 self.started().await;
@@ -1357,6 +1354,9 @@ impl TurnWriter for Projection {
             self.update_header(&event.event).await?;
             if accepted && saved {
                 self.settle_start().await;
+            }
+            if finished {
+                self.started().await;
             }
             self.leave_recorded().await;
             if matches!(&event.event, TurnEvent::Tool { .. }) {

@@ -119,40 +119,48 @@ async function opened(t, { open, seed = (fixture, id) => fixture.seed(id), words
   return here;
 }
 
+const message = "msg_cutstart", words = "Cut off as it started";
+const unsure = here => async () => (await here.waiting()).some(item => item.id === message && /not confirmed/.test(item.deliveryLine ?? ""));
+
+/** The conversation on its next start, after Kuvo ended at `step` of the message's own. */
+async function cutOff(t, agent, step, first = false) {
+  const here = await opened(t, agent), { fixture } = here;
+  await fixture.start();
+  if (!first) {
+    assert.equal((await here.send("msg_before", "Said before it")).status, 200);
+    await here.answered("msg_before");
+  }
+  await fixture.stop();
+
+  fixture.env.KUVO_TEST_SEND_STOP = step;
+  await fixture.start();
+  // (It ends before or after the send is answered: either way the message is the box's.)
+  await here.send(message, words).catch(() => undefined);
+  await until(async () => !(await here.ask("GET", "queue").then(() => true, () => false)), "Kuvo never ended.", 30000);
+  await fixture.stop();
+  if (step === "start-heard") await until(() => here.heard(words) > 0, () => "The agent never had it.\n" + here.told());
+  else if (step !== "message-answered") assert.equal(here.heard(words), 0, here.told());
+
+  delete fixture.env.KUVO_TEST_SEND_STOP;
+  await fixture.start();
+  return here;
+}
+
+const skip = agent => agent.skip || process.platform === "win32";
 const steps = ["message-taken", "message-answered", "start-shown", "start-left", "start-handing", "start-heard"];
 // (And one that begins its conversation, which its agent doesn't have yet.)
 const cuts = [...steps.map(step => [step, false]), ["start-left", true], ["start-handing", true]];
 for (const [name, agent] of Object.entries(agents)) for (const [step, first] of cuts) {
   const uncertain = step === "start-handing" && !agent.asked;
   test(`${name}: a ${first ? "first message" : "message"} whose turn Kuvo ended at "${step}" ${uncertain ? "waits as not confirmed, and goes once it's sent again" : "reaches the agent once"}`,
-    { skip: agent.skip || process.platform === "win32", timeout: 120000 }, async t => {
-      const here = await opened(t, agent), { fixture } = here;
-      await fixture.start();
-      if (!first) {
-        assert.equal((await here.send("msg_before", "Said before it")).status, 200);
-        await here.answered("msg_before");
-      }
-      await fixture.stop();
-
-      fixture.env.KUVO_TEST_SEND_STOP = step;
-      await fixture.start();
-      const message = "msg_cutstart", words = "Cut off as it started";
-      // (It ends before or after the send is answered: either way the message is the box's.)
-      await here.send(message, words).catch(() => undefined);
-      await until(async () => !(await here.ask("GET", "queue").then(() => true, () => false)), "Kuvo never ended.", 30000);
-      await fixture.stop();
-      if (step === "start-heard") await until(() => here.heard(words) > 0, () => "The agent never had it.\n" + here.told());
-      else if (step !== "message-answered") assert.equal(here.heard(words), 0, here.told());
-
-      delete fixture.env.KUVO_TEST_SEND_STOP;
-      await fixture.start();
+    { skip: skip(agent), timeout: 120000 }, async t => {
+      const here = await cutOff(t, agent, step, first);
       if (step.startsWith("message-")) {
         const again = await here.send(message, words);
         assert.equal(again.status, 200, again.text);
       }
-      const unsure = async () => (await here.waiting()).some(item => item.id === message && /not confirmed/.test(item.deliveryLine ?? ""));
       if (uncertain) {
-        await until(unsure, () => "It isn't said not to be confirmed.\n" + here.told(), 30000);
+        await until(unsure(here), () => "It isn't said not to be confirmed.\n" + here.told(), 30000);
         // (Looked at again and again meanwhile: never sent by itself.)
         await delay(1500);
         assert.equal(here.heard(words), 0, here.told());
@@ -172,4 +180,39 @@ for (const [name, agent] of Object.entries(agents)) for (const [step, first] of 
       await delay(500);
       assert.equal(here.heard(words), 1, here.told());
     });
+}
+
+// What's sent after it is told what came before it: not a message that still waits.
+for (const [name, agent] of Object.entries(agents)) {
+  test(`${name}: a message cut off as it went to the agent is heard once with another sent meanwhile`, { skip: skip(agent), timeout: 120000 }, async t => {
+    const here = await cutOff(t, agent, "start-handing");
+    const after = "Sent while nobody knew";
+    assert.equal((await here.send("msg_after", after)).status, 200);
+    await here.answered("msg_after");
+    if (!agent.asked) {
+      await until(unsure(here), () => "It isn't said not to be confirmed.\n" + here.told(), 30000);
+      assert.equal(here.heard(words), 0, here.told());
+      assert.equal((await here.ask("POST", `queue/${message}/now`, {})).status, 200);
+    }
+    await here.answered(message);
+    await until(() => here.heard(words), () => "The agent never had it.\n" + here.told(), 30000);
+    await until(async () => !(await here.waiting()).length, () => "It's still in the queue.\n" + here.told());
+    await delay(1500);
+    assert.deepEqual([here.heard(words), here.heard(after)], [1, 1], here.told());
+  });
+}
+
+for (const [name, agent] of Object.entries(agents).filter(([, agent]) => !agent.asked)) {
+  test(`${name}: a message that waits as not confirmed can be taken out`, { skip: skip(agent), timeout: 120000 }, async t => {
+    const here = await cutOff(t, agent, "start-handing");
+    await until(unsure(here), () => "It isn't said not to be confirmed.\n" + here.told(), 30000);
+    const removed = await here.ask("DELETE", `queue/${message}?receipt=msg_ticket`);
+    assert.equal(removed.status, 200, removed.text);
+    assert.equal(removed.json.removed.words, words);
+    await until(async () => !(await here.waiting()).length, () => "It's still in the queue.\n" + here.told());
+    assert.equal((await here.send("msg_after", "Sent after it")).status, 200);
+    const rows = await here.answered("msg_after");
+    assert.deepEqual(rows.filter(row => row.type === "user").map(row => row.id), ["msg_before", "msg_after"]);
+    assert.equal(here.heard(words), 0, here.told());
+  });
 }

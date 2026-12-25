@@ -221,7 +221,8 @@ impl Thread for Conversation {
                 return Ok(Some(false));
             };
             let used = self.0.server.use_it().await?;
-            // (One it doesn't have can go again: OpenCode takes one ID once.)
+            // (One it doesn't have can go again under its ID: if it comes after all, OpenCode
+            // answers the second with the first, `SessionInbox.reconcile`.)
             has(&used.caller(), &self.0.directory, &native, id).await.map(Some)
         })
     }

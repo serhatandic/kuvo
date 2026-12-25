@@ -1,7 +1,7 @@
 //! The conversation's line of waiting messages, kept in `agent.json`.
 
 use super::{SessionStore, read_agent, read_header, slots};
-use crate::inbox::{Delivery, Input, Left, StartState, Starting};
+use crate::inbox::{Delivery, Input, Left, Start, StartState};
 use kuvo_store::files;
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -26,8 +26,9 @@ pub struct Line {
     /// What a subagent's turns took and never read (`unreadInputs`): in its conversation, and
     /// given again to its next turn, which nothing else tells what came before.
     unread: Vec<Input>,
-    /// The message the turn under way starts with, until its agent has it (`starting`).
-    starting: Option<Starting>,
+    /// The message the turn under way starts with, out of the line, until its agent has it
+    /// (`starting`). A restart in between puts it back.
+    starting: Option<Input>,
     child: bool,
 }
 
@@ -45,6 +46,25 @@ impl Line {
         Some(self.inputs.remove(at))
     }
 
+    /// The turn `turn` starts with was stopped: no restart begins it again.
+    pub(crate) fn stop_start(&mut self, turn: &str) -> bool {
+        let starting = self.starting.take_if(|starting| starting.id == turn).is_some();
+        let waiting = self.find_mut(turn).is_some_and(|input| {
+            input.held &= input.starts.is_none();
+            input.starts.take().is_some()
+        });
+        starting || waiting
+    }
+
+    /// Nothing in the line is to begin by itself any more.
+    pub(crate) fn stop_starts(&mut self) -> bool {
+        let mut changed = self.starting.take().is_some();
+        for input in &mut self.inputs {
+            changed |= input.starts.take().is_some();
+        }
+        changed
+    }
+
     /// The agent took this one partway through its turn (`seenSteers`), so
     /// a handover later doesn't give it the message again.
     pub(crate) fn note_seen_steer(&mut self, provider: &str, id: &str) {
@@ -58,8 +78,12 @@ impl Line {
             Left::Read(agent) => self.note_seen_steer(agent, id),
             // (Any other conversation's agent is told what came after its last reply.)
             Left::Unread if self.child => self.unread.push(input),
-            Left::Starts(agent) => self.starting = Some(Starting { input, agent: agent.clone(), handing: false }),
-            Left::Unread | Left::Began => {}
+            // (Unless its turn was stopped meanwhile.)
+            Left::Starts(agent) if input.starts.is_some() => {
+                let starts = Some(Start { agent: agent.clone(), handed: Vec::new() });
+                self.starting = Some(Input { starts, ..input });
+            }
+            Left::Starts(_) | Left::Unread | Left::Began => {}
         }
         true
     }
@@ -191,14 +215,15 @@ impl SessionStore {
             .map(drop)
     }
 
-    /// The message a turn starts with goes to its agent now: a restart after this can't tell
-    /// without asking the agent.
-    pub(crate) async fn start_handing(&self, session: &str, turn: &str) -> io::Result<()> {
-        let turn = turn.to_owned();
+    /// The message `turn` starts with goes to its agent now, as `prompt`: a restart after this
+    /// can't tell without asking the agent.
+    pub(crate) async fn start_handing(&self, session: &str, turn: &str, prompt: &str) -> io::Result<()> {
+        let (turn, prompt) = (turn.to_owned(), prompt.to_owned());
         self.edit_line(session, move |line| {
-            let marked = line.starting.as_mut().filter(|starting| starting.input.id == turn)
-                .is_some_and(|starting| !std::mem::replace(&mut starting.handing, true));
-            ((), marked)
+            let start = line.starting.as_mut().filter(|starting| starting.id == turn)
+                .and_then(|starting| starting.starts.as_mut())
+                .filter(|start| !start.handed.contains(&prompt));
+            ((), start.map(|start| start.handed.push(prompt)).is_some())
         }).await.map(drop)
     }
 
@@ -206,8 +231,14 @@ impl SessionStore {
     pub(crate) async fn start_settled(&self, session: &str, turn: &str) -> io::Result<()> {
         let turn = turn.to_owned();
         self.edit_line(session, move |line| {
-            ((), line.starting.take_if(|starting| starting.input.id == turn).is_some())
+            ((), line.starting.take_if(|starting| starting.id == turn).is_some())
         }).await.map(drop)
+    }
+
+    /// Whether a message left the line to start a turn and its agent isn't known to have it.
+    pub(crate) async fn start_left(&self, session: &str) -> bool {
+        self.edit_line(session, |line| (line.starting.is_some(), false)).await
+            .is_ok_and(|left| left.unwrap_or_default())
     }
 
     /// The conversation's line as a resident starts, no turn of it taken up here: with a message
@@ -219,14 +250,14 @@ impl SessionStore {
         };
         let Some(starting) = starting else { return Ok(Some(line)) };
         // (A turn whose end is written is over: what became of its message is said there.)
-        let open = self.open_turn_for(session, &starting.input.id).await?.is_some();
+        let open = self.open_turn_for(session, &starting.id).await?.is_some();
         self.edit_line(session, move |line| {
-            if let Some(Starting { mut input, agent, handing }) = line.starting.take()
+            if let Some(mut input) = line.starting.take()
                 && open && line.find(&input.id).is_none()
             {
                 input.keep_for_next();
-                input.start_state = handing.then_some(StartState::Handing);
-                input.starts = Some(agent);
+                let handed = input.starts.as_ref().is_some_and(|start| !start.handed.is_empty());
+                input.start_state = handed.then_some(StartState::Handing);
                 line.inputs.insert(0, input);
             }
             (line.inputs.clone(), true)

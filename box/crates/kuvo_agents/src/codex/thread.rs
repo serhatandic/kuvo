@@ -3237,7 +3237,12 @@ impl Actor {
         let Some(native) = self.native.clone() else {
             return Ok(Some(false));
         };
-        let (_, answer) = self.read_thread(&native).await?;
+        let answer = match self.read_thread(&native).await {
+            Ok((_, answer)) => answer,
+            // (Its words for a thread without a first message.)
+            Err(error) if error.to_string().contains("is not materialized yet") => return Ok(Some(false)),
+            Err(error) => return Err(error),
+        };
         let thread = &answer["thread"];
         if thread["id"].as_str() != Some(&native) {
             return Ok(None);

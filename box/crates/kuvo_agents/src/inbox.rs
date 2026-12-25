@@ -109,15 +109,16 @@ impl RowDetails {
     }
 }
 
-/// The message a turn starts with, from when it left the line until its agent has it. A restart in
-/// between puts it back in the line.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-pub(crate) struct Starting {
-    pub input: Input,
+/// How far a message that begins a turn has come.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct Start {
+    /// The agent it goes to, once known.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub agent: String,
-    /// It's going to the agent now: from here on it may have it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub handing: bool,
+    /// The IDs its words went to the agent under: its own, and one for each time the agent was
+    /// started again for it. From the first on, the agent may have it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub handed: Vec<String>,
 }
 
 /// The local transcript can be staged before the adapter is asked to start.
@@ -148,9 +149,9 @@ pub struct Input {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_state: Option<StartState>,
     /// Picked to begin a turn, so its row can be in the conversation already though no agent has
-    /// it: a start that was cut short begins again. Names the agent it was going to, once known.
+    /// it: a start that was cut short begins again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub starts: Option<String>,
+    pub starts: Option<Start>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Map<String, Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
