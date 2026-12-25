@@ -6,7 +6,7 @@ use kuvo_peers::{
     PeerMailParts,
     directory::Announcement,
     relay::{RelayEvent, RelayHandle},
-    setup_lists::{Reader, View, USAGE_FALLBACK_REVISION},
+    setup_lists::{Reader, View, USAGE_FALLBACK_REVISION, USAGE_ON_DEMAND},
     usage_peer_mails,
 };
 use kuvo_services::usage::{
@@ -18,7 +18,7 @@ use kuvo_services::usage::{
 use kuvo_setup::SetupHandle;
 use kuvo_wire::keys::{Host, encode};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
 #[derive(Default)]
 struct Sent {
@@ -37,6 +37,9 @@ struct Sent {
     resume: Option<i64>,
     // Its last pull said it reads packed pages. A release before them never says so.
     packed: bool,
+    // Until when what this computer counts afresh is sent to one that asked for a new count, and
+    // otherwise asks itself.
+    counts_until: i64,
 }
 // Lagged leaves the inbox full. An expensive response to that error can
 // itself guarantee another overrun before even one message has been read.
@@ -129,14 +132,22 @@ async fn ask(
     id: &str,
     host: Host,
     refresh: bool,
+    history: bool,
     at: i64,
 ) -> bool {
     let service = service.clone();
     let id = id.to_owned();
-    let Some(Some(cursor)) = blocking(move || service.peer_cursor(&id)).await else {
+    let read = blocking(move || Ok((service.peer_cursor(&id)?, history.then(|| service.history_revision(&id))))).await;
+    let Some((Some(cursor), history)) = read else {
         return false;
     };
-    send_insight(relay, host, Mail::Pull { cursor, refresh }, false, at).await
+    let Ok(mut body) = (Mail::Pull { cursor, refresh }).into_wire(false) else {
+        return false;
+    };
+    if let Some(history) = history {
+        body["usage"] = history;
+    }
+    send(relay, host, body, at).await
 }
 async fn page(
     service: &Service,
@@ -164,6 +175,13 @@ async fn page(
     }
     sent.awaiting_pull = send_insight(relay, host, mail, sent.packed, at).await && advancing;
 }
+
+/// How often a computer is asked for its usage while somebody looks at it.
+const LOOK_AGAIN: i64 = 15_000;
+/// How old what it sent gets before it's asked with nobody looking: what it used until then stays
+/// here if it's lost.
+const KEPT_FOR: i64 = 24 * 60 * 60_000;
+const ASK_AGAIN: i64 = 10 * 60_000;
 
 /// How soon after it was read a change reads this computer's usage again (ms). The TypeScript box
 /// tells it after each round, five minutes apart.
@@ -199,9 +217,72 @@ pub(super) fn scope(view: &View, setup: &SetupHandle) -> Scope {
             BTreeMap::new()
         },
         historical: setup.insight_origins(),
+        on_demand: connected.iter().filter(|id| on_demand(view, id)).cloned().collect(),
         connected,
         unsupported,
+        cut_off: !view.relay_connected,
     }
+}
+
+/// COMPAT(2027-06-25): 0.8.0-beta.103 and earlier don't ask for usage and are sent each change.
+/// Goes when all supported peers and rollback releases name it.
+fn on_demand(view: &View, id: &str) -> bool {
+    view.announcement(id).is_some_and(|peer| peer.supports(USAGE_ON_DEMAND))
+}
+
+/// What tells the usage service which computers there are and which it reaches. By itself, as all
+/// else here can wait for the index, for as long as a first count or a migration takes, and what
+/// Insights says of the others goes by this.
+#[derive(Clone)]
+struct Names {
+    service: Service,
+    directory: Reader,
+    setup: SetupHandle,
+    // Whether the relay was reached when they were last told. One at a time, each as it is then.
+    reached: Arc<tokio::sync::Mutex<Option<bool>>>,
+}
+impl Names {
+    async fn tell(&self) {
+        let mut reached = self.reached.lock().await;
+        let view = self.directory.view();
+        if reached.replace(view.relay_connected) != Some(view.relay_connected) {
+            self.service.reach_changed(limits::now() as i64);
+        }
+        let (service, scope) = (self.service.clone(), scope(&view, &self.setup));
+        let _ = blocking(move || service.peer_roster(scope)).await;
+    }
+
+    async fn follow(self) {
+        const AGAIN: u64 = 60_000;
+        let (mut directory, mut rosters, mut setup) = (self.directory.clone(), self.setup.rosters(), self.setup.clone());
+        let mut ages = tokio::task::JoinSet::new();
+        let mut again = None::<u64>;
+        loop {
+            self.tell().await;
+            let read;
+            (read, again) = reads_ages(self.service.peer_ages_due(), !ages.is_empty(), again, limits::now());
+            if read {
+                let service = self.service.clone();
+                ages.spawn(blocking(move || service.peer_ages()));
+            }
+            tokio::select! {
+                changed = directory.changed() => if changed.is_err() { return },
+                changed = rosters.changed() => if changed.is_err() { return },
+                changed = setup.changed() => if !changed { return },
+                Some(read) = ages.join_next(), if !ages.is_empty() => if !matches!(read, Ok(Some(()))) {
+                    again = Some(limits::now() + AGAIN);
+                },
+                _ = super::usage_peers::at_deadline(Timer::UsageHistoryDeadline, again), if again.is_some() => {}
+            }
+        }
+    }
+}
+
+/// Whether the ages are read now, and when to look again after a read that failed: never with
+/// nothing due, and never at a time that's over.
+fn reads_ages(due: bool, reading: bool, again: Option<u64>, now: u64) -> (bool, Option<u64>) {
+    let waits = again.filter(|at| due && *at > now);
+    (due && !reading && waits.is_none(), waits)
 }
 
 pub async fn follow(
@@ -214,8 +295,12 @@ pub async fn follow(
     let Some(mut inbox) = relay.subscribe() else {
         return;
     };
+    let names = Names { service: service.clone(), directory: directory.clone(), setup: setup.clone(), reached: Arc::default() };
+    let mut naming = tokio::task::JoinSet::new();
+    naming.spawn(names.clone().follow());
     let mut updates = service.subscribe_index();
     let mut manual = service.subscribe_manual();
+    let mut looks = service.subscribe_looks();
     let mut limit_updates = limits.subscribe();
     let mut rosters = setup.rosters();
     let mut usage_settings = setup.usage_setup();
@@ -248,9 +333,7 @@ pub async fn follow(
             .filter(|(id, _)| scope.peers.contains_key(id))
             .collect::<BTreeMap<_, _>>();
         if scope != last_scope {
-            let next = scope.clone();
-            let worker = service.clone();
-            let _ = blocking(move || worker.peer_roster(next)).await;
+            names.tell().await;
             if scope_id != last_scope.setup || scope.historical != last_scope.historical {
                 told.clear();
                 pulled.clear();
@@ -277,6 +360,8 @@ pub async fn follow(
         connected = view.relay_connected;
         let mut deadline = None;
         let mut wake = |at: i64| deadline = Some(deadline.map_or(at, |old: i64| old.min(at)));
+        let looked = *looks.borrow();
+        let on_demand: BTreeSet<_> = hosts.keys().filter(|id| on_demand(&view, id)).cloned().collect();
         if connected && !hosts.is_empty() {
             if repair.due(now) {
                 for sent in told.values_mut() {
@@ -303,15 +388,17 @@ pub async fn follow(
             // `REBUILD_SPACING` (agents at work change it all the time, and reading it is a long
             // query); at once when asked.
             let due = built.map(|at| at.saturating_add(REBUILD_SPACING));
-            if cached.is_none() || force || dirty && due.is_none_or(|at| at <= now) {
+            // (Those that ask for it get it as they ask.)
+            let unasked = on_demand.len() < hosts.len();
+            if unasked && (cached.is_none() || force || dirty && due.is_none_or(|at| at <= now)) {
                 cached = snapshot(&service, now).await;
                 built = Some(now);
                 dirty = false;
-            } else if dirty && let Some(at) = due {
+            } else if unasked && dirty && let Some(at) = due {
                 wake(at);
             }
-            if let Some(snapshot) = &cached {
-                for (id, host) in &hosts {
+            if let Some(snapshot) = cached.as_ref().filter(|_| unasked) {
+                for (id, host) in hosts.iter().filter(|(id, _)| !on_demand.contains(*id)) {
                     let sent = told.entry(id.clone()).or_default();
                     let mail = if sent.at == 0 {
                         // The directory wakes us on first announcement. Until
@@ -351,7 +438,7 @@ pub async fn follow(
                         wake(sent.at.saturating_add(600_000));
                     }
                 }
-            } else {
+            } else if unasked {
                 wake(now.saturating_add(60_000));
             }
             // Coalesce index notifications independently from requested pages.
@@ -363,6 +450,43 @@ pub async fn follow(
                 wake(next_push);
             }
             for (id, host) in &hosts {
+                if on_demand.contains(id) {
+                    let (seen, hours) = (looked.at(now), looked.at_history(now));
+                    // (How old it is isn't read yet as this computer starts.)
+                    let unread = service.peer_ages_due();
+                    if unread {
+                        wake(now.saturating_add(5_000));
+                    }
+                    let old = !unread && service.whole_at(id).is_none_or(|at| !(0..KEPT_FOR).contains(&now.saturating_sub(at)));
+                    let every = if seen || hours { LOOK_AGAIN } else { ASK_AGAIN };
+                    let next = pulled.get(id).map_or(0, |at| at.saturating_add(every));
+                    if (force || seen || hours || old) && !view.away(&host.key) {
+                        if force || next <= now {
+                            pulled.insert(id.clone(), now);
+                            if ask(&service, &relay, id, host.clone(), force, hours, now).await {
+                                service.asked(id, limits::now() as i64);
+                            }
+                            wake(now.saturating_add(every));
+                        } else {
+                            wake(next);
+                        }
+                    } else if let Some(at) = service.whole_at(id) {
+                        wake(at.saturating_add(KEPT_FOR).max(now.saturating_add(ASK_AGAIN)));
+                    }
+                    let sent = told.entry(id.clone()).or_default();
+                    if sent.pending.is_some() && now < sent.next_page {
+                        wake(sent.next_page);
+                    } else if let Some(cursor) = sent.pending.take() {
+                        page(&service, &relay, id, host.clone(), cursor, true, now, sent).await;
+                    } else if push && now < sent.counts_until && !sent.awaiting_pull {
+                        let worker = service.clone();
+                        let id_copy = id.clone();
+                        if let Some(Some(cursor)) = blocking(move || worker.served_cursor(&id_copy)).await {
+                            page(&service, &relay, id, host.clone(), cursor, false, now, sent).await;
+                        }
+                    }
+                    continue;
+                }
                 // Cursor retry on a connection/roster change, while an initial
                 // index is pending, or at the ordinary ten-minute heartbeat.
                 let delay = if last_scope.connected.contains(id) {
@@ -375,7 +499,7 @@ pub async fn follow(
                         .get(id)
                         .is_none_or(|at| now.saturating_sub(*at) >= delay)
                 {
-                    if ask(&service, &relay, id, host.clone(), force, now).await {
+                    if ask(&service, &relay, id, host.clone(), force, false, now).await {
                         pulled.insert(id.clone(), now);
                         wake(now.saturating_add(delay));
                     } else {
@@ -421,9 +545,14 @@ pub async fn follow(
                     if next!=fallback {fallback=next;dirty=true;built=None;}
                 }
             },
-            changed=updates.changed()=>{if changed.is_err(){break;}dirty=true;tell_pages=true;},
+            changed=updates.changed()=>{if changed.is_err(){break;}dirty=true;tell_pages=true;
+                // What was counted afresh for another computer goes with its next question.
+                let now=limits::now() as i64;
+                if told.values().any(|sent|now<sent.counts_until){built=None;}
+            },
             changed=limit_updates.changed()=>{if changed.is_err(){break;}},
-            request=manual.recv()=>{if request.is_ok(){force=true;dirty=true;tell_pages=true;}},
+            changed=looks.changed()=>{if changed.is_err(){break;}},
+            request=manual.recv()=>{if request.is_ok(){force=true;dirty=true;built=None;tell_pages=true;}},
             _=super::usage_peers::at_deadline(Timer::UsageHistoryDeadline, deadline.and_then(|at|u64::try_from(at).ok()))=>{},
             event=inbox.recv()=>match event{
                 Ok(event)=>if let RelayEvent::Mail{key,envelope,..}=event.as_ref(){
@@ -473,8 +602,17 @@ pub async fn follow(
                             }
                         }
                         Some("insights")=>{
+                            let hours=value.get("usage").cloned();
                             let Some((mail,packed))=Mail::from_wire(value)else{continue;};
                             let now=limits::now() as i64;
+                            if let Some(has)=hours {
+                                if cached.is_none() || dirty && built.is_none_or(|at|at.saturating_add(LOOK_AGAIN)<=now) {
+                                    cached=snapshot(&service,now).await;built=Some(now);dirty=false;
+                                }
+                                if let Some(snapshot)=&cached {
+                                    send(&relay,host.clone(),snapshot.since(&has,now),now).await;
+                                }
+                            }
                             match mail{
                                 Mail::Pull{cursor,refresh}=>{
                                     // One pending request per authenticated computer.
@@ -485,6 +623,7 @@ pub async fn follow(
                                     if refresh{
                                         if now.saturating_sub(entry.read_for)>=60_000{
                                             entry.read_for=now;
+                                            entry.counts_until=now.saturating_add(60_000);
                                             let worker=service.clone();tokio::spawn(async move{worker.recount().await;});
                                         }
                                     }
@@ -521,6 +660,18 @@ mod tests {
             features: Some(vec![USAGE_FALLBACK_REVISION.into()]),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_failed_read_of_the_ages_is_tried_once_a_minute_and_only_while_any_are_due() {
+        let (now, later) = (1_000, 61_000);
+        assert_eq!(reads_ages(true, false, None, now), (true, None));
+        assert_eq!(reads_ages(true, true, None, now), (false, None));
+        assert_eq!(reads_ages(true, false, Some(later), now), (false, Some(later)));
+        assert_eq!(reads_ages(true, false, Some(later), later), (true, None));
+        // All of it came meanwhile: nothing is left to wake for, now or when the minute is over.
+        assert_eq!(reads_ages(false, false, Some(later), now), (false, None));
+        assert_eq!(reads_ages(false, false, Some(later), later), (false, None));
     }
 
     #[test]

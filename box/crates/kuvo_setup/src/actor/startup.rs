@@ -171,7 +171,8 @@ impl PreparedSetup {
         let network = relay.and_then(|relay| {
             let events = relay.subscribe()?;
             Some(SetupLink {
-                sender: relay.sender,
+                sender: relay.sender.clone(),
+                relay,
                 events,
             })
         });
@@ -267,6 +268,9 @@ impl PreparedSetup {
             activity: activity.clone(),
             primary_report_base: None,
             primary_bot_dirty: false,
+            next_unlink: Instant::now(),
+            unlink_tries: 0,
+            unlink_back: None,
         };
         actor.write_card()?;
         Ok((actor, activity_task))

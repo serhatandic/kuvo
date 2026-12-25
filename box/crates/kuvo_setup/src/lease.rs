@@ -14,6 +14,8 @@ use crate::{
 const RECORD: &str = "run/setup-relay-lease.json";
 const DOMAIN: &[u8] = b"kuvo-link setup lease v1\0";
 const MAX_TIME: u64 = 120_000;
+/// What a renewal gives, at the relay.
+const RENEWED_FOR: u64 = 60_000;
 
 pub(crate) use kuvo_store::now_ms_u64 as wall;
 
@@ -177,6 +179,10 @@ pub(crate) struct Client {
     http: reqwest::Client,
     clock: Clock,
     pub seen: Option<Observation>,
+    /// The same lease as `seen`, renewed since: by the word of the main that renewed it, which
+    /// spares each member a request to the relay every 40 seconds. Shows that the main is there.
+    /// What gives this computer the lead or takes another's, the relay alone says (`seen`).
+    vouched: Option<Observation>,
     observed_here: bool,
     // First local opportunity to claim this expired term. The relay's
     // absolute expiry and this computer's wall clock need not agree.
@@ -187,6 +193,7 @@ pub(crate) struct Client {
 impl Client {
     pub(crate) fn forget_setup(&mut self) {
         self.seen = None;
+        self.vouched = None;
         self.observed_here = false;
         self.skill_wait = None;
     }
@@ -212,6 +219,7 @@ impl Client {
                 offset_file: test_clock.then(|| files.clone()),
             },
             seen,
+            vouched: None,
             observed_here: false,
             skill_wait: None,
             always_on: settings
@@ -224,6 +232,34 @@ impl Client {
     /// not an unrelated directory notification, advances the lease deadline.
     pub(crate) fn test_clock_offset(&self) -> Option<i64> {
         self.clock.test_offset()
+    }
+
+    fn latest(&self) -> Option<&Observation> {
+        let seen = self.seen.as_ref()?;
+        self.vouched.as_ref().filter(|lease| lease.setup == seen.setup && lease.term == seen.term).or(Some(seen))
+    }
+
+    /// Whether the main's word of a lease says more than is known here.
+    pub(crate) fn news(&self, term: u64, expires: u64) -> bool {
+        self.latest().is_none_or(|lease| term > lease.term || term == lease.term && expires > lease.expires)
+    }
+
+    /// Takes the main's word that it renewed its lease, for as long as a renewal lasts from when
+    /// it came, `waited` ago.
+    /// Only while the lease is known to hold here already, and is still the same one: None is for
+    /// this computer to ask the relay.
+    pub(crate) fn vouch(&mut self, link: &Link, term: u64, expires: u64, waited: Duration) -> Option<Observation> {
+        let latest = self.latest().filter(|lease| lease.term == term && lease.expires < expires)?;
+        if !self.holds(link) {
+            return None;
+        }
+        let mut now = self.clock.now();
+        let waited = waited.as_millis() as u64;
+        now.wall = now.wall.saturating_sub(waited);
+        now.uptime -= waited as f64;
+        let vouched = Observation { expires, since: now, valid_after: now, duration: RENEWED_FOR, ..latest.clone() };
+        self.vouched = Some(vouched.clone());
+        Some(vouched)
     }
 
     /// As if the relay had just named this computer, the main one of `link`, the holder.
@@ -240,7 +276,7 @@ impl Client {
 
     pub fn holds(&self, link: &Link) -> bool {
         self.observed_here
-            && self.seen.as_ref().is_some_and(|lease| {
+            && self.latest().is_some_and(|lease| {
                 link.setup().is_ok_and(|setup| {
                     setup.position.id == lease.setup
                         && setup.position.primary == lease.holder
@@ -280,7 +316,7 @@ impl Client {
     /// grant, or for takeover at the relay's earliest allowed time. Do not trust another
     /// computer's claimed expiration; its mail only asks us to observe the relay again.
     pub(crate) fn next_observation(&self, holder: bool, takeover_in: u64) -> Duration {
-        let Some(seen) = &self.seen else {
+        let Some(seen) = self.latest() else {
             return Duration::from_secs(2);
         };
         let begins = seen.starts_in(&self.clock);
@@ -498,6 +534,7 @@ impl Client {
             self.skill_wait = None;
         }
         self.seen = Some(observed.clone());
+        self.vouched = None;
         self.observed_here = true;
         Ok(Some((observed, reply.takeover_in)))
     }
@@ -675,6 +712,7 @@ mod freshness_tests {
             http: reqwest::Client::new(),
             clock: Clock { started: Instant::now(), offset_file: Some(files.clone()) },
             seen: None,
+            vouched: None,
             observed_here: true,
             skill_wait: None,
             always_on: false,

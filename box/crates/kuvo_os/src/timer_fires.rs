@@ -77,6 +77,7 @@ timers! {
     SignInFilesLookAgain => "sign-ins.look-again",
     PeerCopyHeartbeat => "peers.copy-heartbeat",
     PeerMoveExpiry => "peers.move-expiry",
+    PeerListsAgain => "peers.lists-again",
     PeerMoveAnnounce => "peers.move-announce",
     PeerWaiting => "peers.waiting",
     PeersFollow => "peers.follow",

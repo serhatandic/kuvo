@@ -859,7 +859,7 @@ mod tests {
             let worker = tokio::spawn(owner.run(receiving, offered, Arc::new(Notify::new())));
             let mail = |fields: Value| {
                 events.send(Arc::new(RelayEvent::Mail {
-                    from: [8; 16], key, envelope: Envelope(fields.as_object().unwrap().clone()),
+                    from: [8; 16], key, envelope: Envelope(fields.as_object().unwrap().clone()), received: tokio::time::Instant::now(),
                 })).unwrap();
             };
             let stop = |id: &str| json!({"call":{"id":id,"from":"ses_lead","at":now,"made":now,

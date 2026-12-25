@@ -5,6 +5,9 @@ use super::*;
 pub const BOT_DELETE_CHECK: &str = "bots.held.check";
 /// This computer requests history when a probe's fallback price flags differ.
 pub const USAGE_FALLBACK_REVISION: &str = "line.usage-fallback-revision";
+/// Answers for its usage when asked, and asks for others' when somebody looks at it: between two that
+/// say so, none is sent unasked.
+pub const USAGE_ON_DEMAND: &str = "line.usage-on-demand";
 
 /// What a computer says it reads of the setup's values: the analytics switch, and your
 /// instructions for every session.
@@ -355,7 +358,7 @@ impl View {
                 self.announced.get(&key).is_some_and(|said| !said.announces(scope, id))
                     && (key != last || answers(&key))
             })
-            && (here || self.relay_connected)
+            && (here || self.relay_connected || self.roster.members.is_empty())
     }
 
     /// A peer has announced itself on the wire, including older peers without features.
@@ -681,11 +684,17 @@ impl View {
         // Peer mail capabilities, not new client route features.
         features.push(crate::setup_lists::LIST_DELTA_FEATURE);
         features.push(delta::REVISION);
+        features.push(delta::CHECK);
         features.push(AGENTS_REVISION);
+        features.push(AGENTS_DELTA);
         features.push(ARCHIVE_REVISION);
         features.push(ACTIVITY_REVISIONS);
         features.push(crate::copy_delta::FEATURE);
         features.push(USAGE_FALLBACK_REVISION);
+        features.push(USAGE_ON_DEMAND);
+        features.push(crate::session_follow::TOGETHER_FEATURE);
+        features.push(kuvo_wire::mail::BYTES);
+        features.push(crate::ownership::TELLS_HELD);
         features.push(lists::accounts::FEATURE);
         features.push(lists::asked::FEATURE);
         features.push(crate::outbox::LETTER_PARTS);

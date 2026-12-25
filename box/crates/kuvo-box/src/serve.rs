@@ -149,7 +149,7 @@ pub async fn run(
     let rental_identity = relay_config.as_ref().filter(|_| {
         (roster.main.is_some() && roster.main != roster.here) || home.join("run/rental-broker.json").is_file()
     }).map(|config| config.key);
-    let relay = relay_config.or(bootstrap.relay).map(Relay::start);
+    let relay = relay_config.map(Relay::start_resident).or_else(|| bootstrap.relay.map(Relay::start));
     prepared.record_build(VERSION)?;
     let (tools, browser_tools, tool_engine) =
         agents::tools::relay(home, engine.clone(), kind == ComputerKind::Mac).await?;
@@ -1267,10 +1267,10 @@ pub async fn run(
     plan_book.count_in(insights.clone());
     // The accepted roster is already available. Bind the saved Insights
     // projection before requests can arrive, not after the peer follower starts.
-    if let Err(error) = insights.peer_roster(usage_history_peers::scope(
-        &peers.reader().view(),
-        &setup.handle(),
-    )) {
+    if let Err(error) = insights.peer_roster_at_start(
+        usage_history_peers::scope(&peers.reader().view(), &setup.handle()),
+        kuvo_store::now_ms(),
+    ) {
         eprintln!("Couldn't keep usage roster: {error}");
     }
     stamp("insights roster");

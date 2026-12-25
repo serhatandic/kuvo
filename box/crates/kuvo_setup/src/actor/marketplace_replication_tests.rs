@@ -32,6 +32,29 @@ pub(in crate::actor) async fn pair(root: &std::path::Path) -> (crate::PreparedSe
     (main, member)
 }
 
+/// Answers `/setup-lease` as a test says to each request.
+pub(super) async fn lease_relay(listener: tokio::net::TcpListener, mut answer: impl FnMut(Value) -> Value) {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    loop {
+        let mut stream = BufReader::new(listener.accept().await.unwrap().0);
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+            if line == "\r\n" { break; }
+            if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                length = n.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; length];
+        stream.read_exact(&mut body).await.unwrap();
+        let request: Value = serde_json::from_slice(&body).unwrap();
+        let data = kuvo_wire::keys::decode(request["data"].as_str().unwrap()).unwrap();
+        let reply = answer(serde_json::from_slice(&data).unwrap()).to_string();
+        stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).as_bytes()).await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn marketplace_library_survives_multipart_replication_and_a_new_main_checkpoint() {
     let root = tempfile::tempdir().unwrap();
@@ -421,7 +444,6 @@ async fn takeover_waits_for_the_highest_announced_skill_revision_and_its_files()
 #[tokio::test]
 async fn a_main_leaving_mid_download_cannot_stop_takeover_past_two_minutes() {
     use marketplace_data::{blobs, pack_file, parse_installations};
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     // A fresh grant can also be waiting after a restart. It must be
     // honoured on the first read, even if the download is still pending.
     for (missing_local_file, already_granted) in [(false, false), (true, false), (false, true)] {
@@ -463,34 +485,16 @@ async fn a_main_leaving_mid_download_cannot_stop_takeover_past_two_minutes() {
         }));
         drop(main);
         main_task.abort();
-        let relay = tokio::spawn(async move {
-            loop {
-                let mut stream = BufReader::new(address.accept().await.unwrap().0);
-                let mut length = 0;
-                loop {
-                    let mut line = String::new();
-                    assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
-                    if line == "\r\n" { break; }
-                    if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
-                        length = n.trim().parse().unwrap();
-                    }
-                }
-                let mut body = vec![0; length];
-                stream.read_exact(&mut body).await.unwrap();
-                let request: Value = serde_json::from_slice(&body).unwrap();
-                let data = kuvo_wire::keys::decode(request["data"].as_str().unwrap()).unwrap();
-                let action: Value = serde_json::from_slice(&data).unwrap();
-                let reply = if already_granted || action["action"] == "claim" {
-                    json!({"lease":successor,"remaining":60000})
-                } else {
-                    json!({"lease":old_holder,"remaining":0,"takeoverIn":0})
-                }.to_string();
-                stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).as_bytes()).await.unwrap();
+        let relay = tokio::spawn(lease_relay(address, move |request| {
+            if already_granted || request["action"] == "claim" {
+                json!({"lease":successor,"remaining":60000})
+            } else {
+                json!({"lease":old_holder,"remaining":0,"takeoverIn":0})
             }
-        });
+        }));
         for offset in [0, 60_000, 120_000] {
             member.files.write("run/test-setup-clock.json", &json!({"offset":offset})).unwrap();
-            member.observe_lease().await.unwrap();
+            member.observe_lease(None).await.unwrap();
             member.refresh();
             let state = member.handle.marketplace_setup().unwrap();
             let due = already_granted || offset == 120_000;

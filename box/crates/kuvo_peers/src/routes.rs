@@ -1597,7 +1597,7 @@ mod stale_tests {
             fn hold<'a>(&'a self, _: ComputerKey, _: &'a Request) -> CustodyFuture<'a, CustodyStatus> {
                 Box::pin(async { CustodyStatus::Held })
             }
-            fn take(&self) -> CustodyFuture<'_, Option<(ComputerKey, Request)>> { unreachable!() }
+            fn take(&self) -> CustodyFuture<'_, Result<Option<(ComputerKey, Request)>, crate::ownership::Error>> { unreachable!() }
             fn ack<'a>(&'a self, _: ComputerKey, _: &'a str) -> CustodyFuture<'a, ()> { unreachable!() }
         }
         let devices = Devices::load(home.path(), "Here".into(), ComputerKind::Machine).await.unwrap().devices;
