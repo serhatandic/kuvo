@@ -1760,6 +1760,42 @@ async fn a_sleeping_sandbox_is_said_asleep_as_its_bots_say_it() {
     .unwrap();
 }
 
+/// Which words another computer gives when it can't open a group chat, and what is wrong there.
+#[test]
+fn a_group_chat_that_does_not_open_elsewhere_says_what_is_wrong() {
+    let (home, r) = run_cold(async {
+        let mut a = Machine::boot(tempfile::tempdir().unwrap(), true, false).await.0;
+        let r = a.open("Name it", json!([{"session":BUILD}])).await;
+        a.finish("Undo").await;
+        a.complete(LEAD).await;
+        a.delivered(&r).await;
+        (a.home, r)
+    });
+    // (More than one message between computers holds.)
+    let store = Store::new(home.path());
+    let mut chat = store.load(&r.id).unwrap();
+    let last = chat.revision;
+    chat.results[0].result.summary = "word ".repeat(200_000);
+    chat.revision += 1;
+    store.save(&chat, Some(last)).unwrap();
+    run_cold_within(LONG, async {
+        let link = watch::channel(true).0;
+        let (a, one) = Machine::boot(home, true, true).await;
+        let (b, two) = Machine::boot(tempfile::tempdir().unwrap(), false, true).await;
+        let bridge = forward_while(one.unwrap(), two.unwrap(), link.subscribe());
+        tokio::join!(a.ready(), b.ready());
+        let why = async || {
+            let path = format!("kuvo/group_chats/{}?host={}&after=0", r.id, r.host);
+            request(b.group_chats.clone(), b.here(), &path, None, 503).await["message"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(why().await, "Studio couldn’t open this group chat.");
+        link.send_replace(false);
+        off_to(&b, STUDIO).await;
+        assert_eq!(why().await, "Studio isn’t connected. This opens once it’s back.");
+        bridge.abort();
+    });
+}
+
 #[tokio::test]
 async fn work_waits_for_a_computer_that_was_away_when_its_turn_came() {
     timeout(LONG, async {
@@ -2103,8 +2139,12 @@ async fn later(a: &Machine, minutes: u64) {
 
 /// Until this computer knows that Atlas is off, which is where its time away counts from.
 async fn off(a: &Machine) {
+    off_to(a, ATLAS).await;
+}
+
+async fn off_to(a: &Machine, other: [u8; 32]) {
     let mut reader = a.peers.reader();
-    while !reader.view().away(&public(ATLAS)) {
+    while !reader.view().away(&public(other)) {
         reader.changed().await.unwrap();
     }
 }

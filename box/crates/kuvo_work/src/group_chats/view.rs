@@ -80,6 +80,19 @@ pub fn bot_elsewhere(reader: &Reader, bot: &str) -> Reply<Option<kuvo_peers::dir
     found.map(Some).ok_or_else(|| GroupChatError::Unavailable("Checking where this conversation is…".into()))
 }
 
+fn reconnecting(name: &str) -> String {
+    format!("Reconnecting to {name}…")
+}
+
+/// Why a group chat on `computer`, which can't be asked for it now, doesn't open.
+pub(super) fn not_here(computer: Computer) -> String {
+    let Computer { name, notice, .. } = computer;
+    match notice {
+        Some(notice) if notice != reconnecting(&name) => notice,
+        _ => format!("{name} isn’t connected. This opens once it’s back."),
+    }
+}
+
 pub fn computers(reader: &Reader) -> Vec<Computer> {
     let v = reader.view();
     let here = v.roster.local();
@@ -98,7 +111,7 @@ pub fn computers(reader: &Reader) -> Vec<Computer> {
             _ if rental.is_some() => (Freshness::Unavailable, rental.map(|said| said.words)),
             _ if !v.relay_connected || v.away(&m.key) => (
                 Freshness::Unavailable,
-                Some(format!("Reconnecting to {name}…")),
+                Some(reconnecting(&name)),
             ),
             Some(a) if a.supports(PEER_FEATURE) => (Freshness::Fresh, None),
             Some(a) if !a.features_cut => (

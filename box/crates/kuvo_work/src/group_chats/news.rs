@@ -332,6 +332,7 @@ impl GroupChats {
         let mut changed = self.0.news.changed.subscribe();
         let mut deliveries = self.delivery_changes();
         let guard = self.subscribe(topic.clone())?;
+        let host = self.computer(&group_chat.host)?.name;
         let group_chats = self.clone();
         let current = move || -> Reply<Option<GroupChatDetail>> {
             let computer = group_chats.computer(&group_chat.host)?;
@@ -350,7 +351,7 @@ impl GroupChats {
                         return Err(GroupChatError::Unavailable(reason.clone()));
                     }
                     _ if computer.freshness != Freshness::Fresh => {
-                        return Err(GroupChatError::Unavailable(computer.notice.unwrap_or_default()));
+                        return Err(GroupChatError::Unavailable(view::not_here(computer)));
                     }
                     _ => return Ok(None),
                 }
@@ -382,9 +383,7 @@ impl GroupChats {
             }
         })
         .await
-        .map_err(|_| {
-            GroupChatError::Unavailable("Couldn’t reach the group chat’s computer. Try again.".into())
-        })??;
+        .map_err(|_| GroupChatError::Unavailable(format!("{host} is connected but didn’t answer. Try again.")))??;
         let (tx, out) = watch::channel(Arc::new(initial));
         tokio::spawn(async move {
             let _guard = guard;
@@ -691,6 +690,15 @@ impl GroupChats {
         });
     }
 
+    /// Why a group chat here doesn't open on another computer, in words for whoever is there.
+    fn unopened(&self, error: &GroupChatError) -> String {
+        if matches!(error, GroupChatError::Missing | GroupChatError::Unsupported | GroupChatError::Held | GroupChatError::Unavailable(_)) {
+            return error.to_string();
+        }
+        eprintln!("A group chat didn’t open on another computer. {error}");
+        format!("{} couldn’t open this group chat.", self.0.reader.view().roster.local().name)
+    }
+
     async fn serve_watch(&self, peer: &str, id: &str, target: Option<(GroupChatRef, u64)>) -> Reply<()> {
         let mut reader = self.0.reader.clone();
         let mut changed = self.0.news.changed.subscribe();
@@ -762,20 +770,19 @@ impl GroupChats {
                 }
                 Some(Err(e)) => Some(MailKind::Refused {
                     delivery: id.into(),
-                    reason: e.to_string(),
+                    reason: self.unopened(e),
                 }),
                 _ => None,
             };
             if let Some(body) = body {
-                self.send(
-                    peer,
-                    &GroupChatMail {
-                        kuvo: 1,
-                        delivery: format!("snapshot_{id}"),
-                        body,
-                    },
-                )
-                .await?;
+                let mut mail = GroupChatMail { kuvo: 1, delivery: format!("snapshot_{id}"), body };
+                let sent = self.send(peer, &mail).await;
+                // (Too large to send: whoever waits for it is told, and not left to think this computer is away.)
+                if let Err(error @ GroupChatError::Refused(_)) = &sent {
+                    mail.body = MailKind::Refused { delivery: id.into(), reason: self.unopened(error) };
+                    self.send(peer, &mail).await?;
+                }
+                sent?;
             }
             match &mut detail {
                 Some(Err(_)) => break,
