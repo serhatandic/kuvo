@@ -105,12 +105,14 @@ private final class InTheTests {}
         try FileManager.default.copyItem(at: helper, to: contents.appending(path: "MacOS/Kuvo Code"))
         let made = app.deletingLastPathComponent().appending(path: "built")
         let built = try ran(repository.appending(path: "scripts/build-helper.sh").path, [made.path], environment: [
-            "HELPER_EXECUTABLE": helper.path, "KEYS_EXECUTABLE": try builtHelper("kuvo-keys").path, "APP_ID": Self.app, "VERSION": "0.0.4", "BUILD": "4",
+            "HELPER_EXECUTABLE": helper.path, "KEYS_EXECUTABLE": try builtHelper("kuvo-keys").path, "IN_APP_EXECUTABLE": try builtHelper("KuvoHelperInApp").path, "APP_ID": Self.app, "VERSION": "0.0.4", "BUILD": "4",
             "ICON": contents.appending(path: "Resources/AppIcon.icns").path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
         ])
         guard built.status == 0 else { throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: "build-helper.sh: \(built.errors)"]) }
         try FileManager.default.createDirectory(at: contents.appending(path: "Helpers"), withIntermediateDirectories: true)
         try FileManager.default.moveItem(at: made.appending(path: BoxHelperBundle.bundleName), to: BoxHelperBundle.bundled(in: app))
+        try FileManager.default.createDirectory(at: contents.appending(path: "Library"), withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: made.appending(path: "in-app").appending(path: BoxHelperBundle.bundleName), to: HelperInApp.place(in: app))
         let signed = try ran("/usr/bin/codesign", ["--force", "--sign", "-", "--identifier", Self.app, app.path])
         guard signed.status == 0 else { throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: "codesign: \(signed.errors)"]) }
     }
@@ -465,7 +467,7 @@ private final class InTheTests {}
           echo $$ >"$HOME/serve.pid"
           trap 'echo signalled >>"$HOME/serve.log"; exit 1' TERM
           IFS= read -r line; printf '%s\\n' "$line" >"$HOME/serve.stdin"
-          cat >/dev/null
+          cat >"$HOME/serve.rest"
           echo closed >>"$HOME/serve.log"
           ;;
         esac
@@ -487,13 +489,13 @@ private final class InTheTests {}
         var isRunning: Bool { ended.value == nil }
     }
 
-    private func keeping(_ more: [String] = [], mode: String = "keep") throws -> Kept {
+    private func keeping(_ more: [String] = [], mode: String? = "keep", environment: [String: String] = [:]) throws -> Kept {
         let process = Process()
         let ended = Ended()
         process.terminationHandler = { ended.note($0.terminationStatus) }
         process.executableURL = BoxHelperBundle.executable(of: helperInApp)
-        process.arguments = [mode] + own + more
-        process.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin"]
+        process.arguments = [mode].compactMap { $0 } + own + more
+        process.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin"].merging(environment) { $1 }
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         try process.run()
@@ -1019,6 +1021,23 @@ private final class InTheTests {}
         #expect(text(home.appending(path: "keep.log")).contains("term"))
     }
 
+    /// System Settings' Quit & Reopen: the box hears that it comes back before its server's stdin closes,
+    /// and it exits so that launchd starts it again. Any other quit says nothing, and ends for good.
+    @Test(arguments: [true, false]) @MainActor func quitToBeOpenedAgainItTellsTheBoxSoAndHasLaunchdStartIt(_ returns: Bool) throws {
+        try standIns()
+        let helper = try keeping(["--test-app-loop"] + (returns ? ["--test-quit-returns"] : []))
+        defer { cleanUp([helper]) }
+        until { !text(home.appending(path: "serve.stdin")).isEmpty && !text(run.appending(path: "box.pid")).isEmpty }
+        kill(helper.process.processIdentifier, SIGTERM)
+        until { !helper.isRunning }
+        #expect(helper.ended.value == (returns ? BoxHelper.renewed : 0))
+        #expect(text(home.appending(path: "serve.rest")) == (returns ? "{\"returns\":true}\n" : ""))
+        #expect(text(home.appending(path: "serve.log")) == "closed\n")
+        // Only System Settings' own quit is one: never yours, nor logging out.
+        #expect(HelperApp.isSystemSettings("com.apple.systempreferences") && !HelperApp.isSystemSettings("com.apple.ActivityMonitor") && !HelperApp.isSystemSettings(nil))
+        #expect(!HelperApp.returns(after: nil))
+    }
+
     @Test func aSecondHelperForTheSameBoxGoesAtOnce() throws {
         try standIns()
         let first = try keeping()
@@ -1101,6 +1120,153 @@ private final class InTheTests {}
         #expect(json(facts)["screenRecording"] as? Bool == false)
         // Only for the box: nothing without its password.
         #expect(try await post(json(run.appending(path: "host.json")), "/permissions", [:], authorized: false).status == 401)
+    }
+
+    @Test func theBoxHasItAskMacOSForOnePermission() async throws {
+        try standIns()
+        let asked = folder.appending(path: "asked"), host = run.appending(path: "host.json")
+        let helper = try keeping(["--test-asks-file", asked.path])
+        defer { cleanUp([helper]) }
+        until { FileManager.default.fileExists(atPath: host.path) }
+        // Nothing is asked by itself: only for a button someone pressed.
+        #expect(!FileManager.default.fileExists(atPath: asked.path))
+        for permission in ["accessibility", "screenRecording", "fullDiskAccess"] {
+            #expect(try await post(json(host), "/permissions/ask", ["permission": permission]).status == 200)
+        }
+        #expect(text(asked) == "accessibility\nscreenRecording\nfullDiskAccess\n")
+        #expect(try await post(json(host), "/permissions/ask", ["permission": "camera"]).status == 400)
+        #expect(try await post(json(host), "/permissions/ask", ["permission": "accessibility"], authorized: false).status == 401)
+        #expect(text(asked).split(separator: "\n").count == 3)
+    }
+
+    /// launchd and `open` as this test has them: `launchctl print` says each of `running` in turn (the
+    /// job's process, or none), the last from then on, and `kickstart` answers `status`. What was
+    /// asked of either is in `called`, a line each, but for `print`.
+    private func standInLaunchd(running: [Int32?], kickstart status: Int32) throws -> (tools: URL, called: URL) {
+        let tools = home.appending(path: "tools"), called = tools.appending(path: "called")
+        try? FileManager.default.removeItem(at: tools)
+        try write(tools.appending(path: "running"), running.map { $0.map { "\tpid = \($0)\n" } ?? "\tstate = not running\n" }.joined())
+        try write(tools.appending(path: "launchctl"), """
+        #!/bin/sh
+        cd '\(tools.path)' || exit 1
+        if [ "$1" = print ]; then
+            head -n 1 running
+            [ "$(wc -l < running)" -le 1 ] || { tail -n +2 running > next; mv next running; }
+            exit 0
+        fi
+        echo "launchctl $@" >> called
+        exit \(status)
+        """, executable: true)
+        try write(tools.appending(path: "open"), "#!/bin/sh\necho \"open $@\" >> '\(called.path)'\n", executable: true)
+        return (tools, called)
+    }
+
+    private var kickstart: String { "launchctl kickstart gui/\(getuid())/run.kuvo.code.machine\n" }
+
+    @Test func openedOutsideItsLaunchJobItHandsOverToItAndKeepsTheBoxWhereLaunchdWont() throws {
+        // As System Settings' Quit & Reopen opens it: with nothing said, and not by launchd.
+        try standIns()
+        func opened(running: [Int32?] = [nil], launchd status: Int32) throws -> (Kept, URL) {
+            let (tools, called) = try standInLaunchd(running: running, kickstart: status)
+            return (try keeping(mode: nil, environment: ["KUVO_TEST_UNINSTALL_TOOLS": tools.path]), called)
+        }
+        // (The one before still going, too: launchd starts nothing beside it.)
+        for running in [[nil], [71, 71, nil]] as [[Int32?]] {
+            let (first, called) = try opened(running: running, launchd: 0)
+            until { !first.isRunning }
+            #expect(first.process.terminationStatus == 0)
+            #expect(text(called) == kickstart)
+            #expect(text(home.appending(path: "keep.parent")).isEmpty, "it started nothing of its own")
+        }
+        // Its job off in Login Items, or not there: the box still runs.
+        let (second, _) = try opened(launchd: 113)
+        defer { cleanUp([second]) }
+        until { !text(home.appending(path: "keep.parent")).isEmpty }
+        #expect(second.isRunning)
+    }
+
+    // MARK: The copy in Kuvo.app
+
+    /// Each way it can be opened, by what it's started with: whatever it is, launchd runs the box's own
+    /// Helper, and this one ends, having made nothing and started nothing of a box.
+    @Test(arguments: [
+        ("a double click", []), ("a double click, on an older macOS", ["-psn_0_123456"]),
+        ("Quit & Reopen", ["-ApplePersistenceIgnoreState", "NO"]), ("windows opened again at login", ["-NSQuitAlwaysKeepsWindows", "1"]),
+        ("open by its ID", ["--args"]), ("a keeper's own words", ["keep"]), ("a machine keeper's words", ["keep-machine"]),
+        ("a watcher's words", ["watch-machine"]), ("the Keychain's words", ["keys", "clear"]),
+    ] as [(String, [String])])
+    func theCopyInTheAppNeverRunsABoxNorStays(_ way: String, _ words: [String]) throws {
+        defer { cleanUp() }
+        try standIns()
+        let (tools, called) = try standInLaunchd(running: [nil], kickstart: 0)
+        let before = try FileManager.default.subpathsOfDirectory(atPath: box.path).sorted()
+        let began = Date()
+        let ran = try Self.ran(BoxHelperBundle.executable(of: HelperInApp.place(in: appBundle)).path, words + (words.first?.hasPrefix("k") == true ? own : []),
+                               environment: ["HOME": home.path, "PATH": "/usr/bin:/bin", "KUVO_TEST_UNINSTALL_TOOLS": tools.path])
+        #expect(ran.status == 0, "\(way)")
+        #expect(Date().timeIntervalSince(began) < 5, "\(way): it stayed")
+        #expect(text(called) == kickstart, "\(way)")
+        #expect(text(home.appending(path: "keep.parent")).isEmpty && text(home.appending(path: "serve.pid")).isEmpty, "\(way): it kept a box")
+        #expect(try FileManager.default.subpathsOfDirectory(atPath: box.path).sorted() == before, "\(way): it wrote in the box")
+    }
+
+    @Test func theCopyInTheAppWaitsForAHelperOnItsWayOutAndLeavesOneThatRuns() throws {
+        defer { cleanUp() }
+        let copy = BoxHelperBundle.executable(of: HelperInApp.place(in: appBundle)).path
+        func opened(running: [Int32?], kickstart status: Int32) throws -> String {
+            let (tools, called) = try standInLaunchd(running: running, kickstart: status)
+            #expect(try Self.ran(copy, [], environment: ["HOME": home.path, "KUVO_TEST_UNINSTALL_TOOLS": tools.path]).status == 0)
+            return text(called)
+        }
+        #expect(try opened(running: [71, 71, 71, nil], kickstart: 0) == kickstart)
+        #expect(try opened(running: [71], kickstart: 0) == "", "one that runs is left alone")
+        // Off in Login Items: your own Helper is opened instead, by its place, never by its ID.
+        #expect(try opened(running: [nil], kickstart: 113) == kickstart, "nothing to open")
+        let installed = BoxHelperBundle.installed(in: box)
+        try FileManager.default.createDirectory(at: installed, withIntermediateDirectories: true)
+        #expect(try opened(running: [nil], kickstart: 113) == kickstart + "open -n -g \(installed.path)\n")
+    }
+
+    @Test func theCopyInTheAppIsKuvoHelperToMacOSAndAboveEveryVersionOfIt() throws {
+        defer { cleanUp() }
+        let copy = HelperInApp.place(in: appBundle)
+        func info(_ bundle: URL) throws -> [String: Any] {
+            try #require(try PropertyListSerialization.propertyList(from: Data(contentsOf: bundle.appending(path: "Contents/Info.plist")), format: nil) as? [String: Any])
+        }
+        var (own, its) = (try info(helperInApp), try info(copy))
+        #expect(its["CFBundleVersion"] as? String == "1000")
+        for key in ["CFBundleVersion", "KuvoHelperKeepsMachine", "KuvoHelperRenews"] { own[key] = nil }
+        its["CFBundleVersion"] = nil
+        #expect(NSDictionary(dictionary: own).isEqual(to: its), "the same names, icon and words")
+        #expect(BoxHelperBundle.identifier(of: copy) == Self.helperID)
+        #expect(DesktopApp.pick(registered: nil, copies: [copy], app: Self.app, trusted: { _ in true }) == nil, "never taken for the app")
+    }
+
+    @Test func theCopyInTheAppIsStartedBeforeTheListOpensOnlyWhereEveryoneCanReadIt() async throws {
+        try standIns()
+        // (A Mac's temporary folder is yours alone.)
+        let shared = URL(filePath: "/private/tmp/kuvo-trial4-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        defer { try? FileManager.default.removeItem(at: shared) }
+        let app = shared.appending(path: "Kuvo.app")
+        try FileManager.default.copyItem(at: appBundle, to: app)
+        let (tools, called) = try standInLaunchd(running: [nil], kickstart: 0)
+        let copy = HelperInApp.place(in: app)
+        let opener = tools.appending(path: "open").path
+        await HelperInApp.ask(in: app, helper: Self.helperID, opener: opener)
+        #expect(text(called) == "open -n -g -a \(copy.path) --args ask\n")
+        // Asked, it asks macOS (here, says so) and ends, with nothing started.
+        #expect(try Self.ran(BoxHelperBundle.executable(of: copy).path, ["ask"], environment: ["HOME": home.path, "KUVO_TEST_UNINSTALL_TOOLS": tools.path]).status == 0)
+        #expect(text(called).split(separator: "\n").last == "open asked")
+        // Kuvo.app where only you can read it, another program in its place, or none: never started.
+        try write(called, "")
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shared.path)
+        await HelperInApp.ask(in: app, helper: Self.helperID, opener: opener)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shared.path)
+        await HelperInApp.ask(in: app, helper: "run.kuvo.code.other.box", opener: opener)
+        await HelperInApp.ask(in: shared.appending(path: "None.app"), helper: Self.helperID, opener: opener)
+        #expect(text(called) == "")
+        cleanUp()
     }
 
     @Test func itSaysWhatMacOSAllowsItInAProcessOfItsOwn() throws {

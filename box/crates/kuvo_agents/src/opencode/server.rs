@@ -29,6 +29,10 @@ use tokio::sync::{Mutex, broadcast, watch};
 
 use super::OpenCodeProgram;
 
+/// How the password Kuvo makes for its own server starts.
+const PASSWORD: &str = "kuvo-";
+/// How long Kuvo's plugin may take to run in a server that has started.
+const WITHHOLD: Duration = Duration::from_secs(10);
 /// How long it may take to answer once started.
 const READY: Duration = Duration::from_secs(30);
 /// A request's longest wait, unless it says otherwise.
@@ -66,7 +70,7 @@ impl Record {
     fn recovery_name(&self) -> String {
         format!(
             "kuvo-opencode-{}",
-            self.password.trim_start_matches("kuvo-")
+            self.password.trim_start_matches(PASSWORD)
         )
     }
 
@@ -1021,7 +1025,7 @@ impl Inner {
         if kuvo_os::rental::rented(&self.root)
             || (crate::program_updates::opencode_definition(&self.root).is_none() && self.has_private_install())
         {
-            let result = crate::program_updates::install_computer_opencode(&self.root).await;
+            let result = crate::program_updates::install_computer_opencode(&self.root, &Default::default()).await;
             if !result.installed { return Err(io::Error::other(result.message.unwrap_or_else(|| "OpenCode couldn't be installed.".into()))); }
         }
         let computer_program = self.executable();
@@ -1074,8 +1078,12 @@ impl Inner {
             .port();
         let mut token = [0; 24];
         getrandom::fill(&mut token).map_err(io::Error::other)?;
-        let password = format!("kuvo-{}", hex::encode(token));
+        let password = format!("{PASSWORD}{}", hex::encode(token));
         crate::login_path::apply(&mut env);
+        if self.native_sign_ins.is_none() {
+            // (For the commands its conversations run. The server itself is started by its path.)
+            crate::login_path::for_agent(&mut env);
+        }
         // The shared program updater owns versioned downloads; OpenCode must not replace itself.
         env.insert("OPENCODE_DISABLE_AUTOUPDATE".into(), "1".into());
         for key in ["OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD"] {
@@ -1124,7 +1132,7 @@ impl Inner {
             spawn.stderr = Stdio::Null;
             spawn.args.extend(["--log-level".into(), "none".into()]);
         }
-        let record_name = format!("kuvo-opencode-{}", password.trim_start_matches("kuvo-"));
+        let record_name = format!("kuvo-opencode-{}", password.trim_start_matches(PASSWORD));
         let mut child = spawn.spawn_recoverable(&record_name)?;
         let identity = child.identity().clone();
         if let Some(ssh) = &ssh {
@@ -1173,6 +1181,9 @@ impl Inner {
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
+        if self.native_sign_ins.is_none() {
+            self.withhold(&record).await;
+        }
         if let Some(ssh) = &mut ssh { ssh.keep = true; }
         self.announce(&record);
         // Only conversation servers need the session feed. The sign-in service
@@ -1198,6 +1209,26 @@ impl Inner {
             &self.record_file(),
             self.legacy_private.then_some(self.program.executable.as_path()),
         ).await
+    }
+
+    /// Waits until the server has taken Kuvo's own settings out of its environment (`withheld`).
+    /// One that can't still works, as conversations count for more: it's said in the log.
+    async fn withhold(&self, record: &Record) {
+        let deadline = tokio::time::Instant::now() + WITHHOLD;
+        let why = loop {
+            // (For its own folder, where it also reads its models: that loads the plugins.)
+            let listed = self.call(record, Method::GET, "api/plugin", None, None, Duration::from_secs(3)).await;
+            if let Err(failure) = &listed && matches!(failure.status, Some(404 | 405)) {
+                break "it has no list of plugins".into();
+            }
+            match listed.ok().as_ref().and_then(super::withheld::ran) {
+                Some(Ok(())) => return,
+                Some(Err(why)) => break why,
+                None if tokio::time::Instant::now() >= deadline => break "it didn't load in time".into(),
+                None => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        };
+        eprintln!("OpenCode's programs can see Kuvo's settings for its server: {why}");
     }
 
     /// Its settings for the box's conversations: it asks before the tools Ask First is about (the
@@ -1238,6 +1269,10 @@ impl Inner {
         }
         if config["experimental"]["location_idle_timeout"].is_null() {
             config["experimental"]["location_idle_timeout"] = Value::String(folder_idle());
+        }
+        match super::withheld::plugin(&self.root) {
+            Ok(plugin) => config["plugins"] = serde_json::json!([plugin]),
+            Err(error) => eprintln!("Kuvo's plugin for OpenCode couldn't be written: {error}"),
         }
         let relay = self
             .relay

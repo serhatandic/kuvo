@@ -28,10 +28,12 @@ public final class BoxHelperHost {
     public let vaultSecret = HostProof.secret()
     private lazy var vaultProofs = VaultCallProofs(secret: vaultSecret)
     private lazy var server = LoopbackServer { [weak self] request in await self?.respond(to: request) ?? HTTPResponse(status: 503) }
-    /// What opens the app (`open`; a test's stand-in).
+    /// What opens an app (`open`; a test's stand-in).
     var opener = "/usr/bin/open"
     /// What macOS allows the helper, asked afresh and noted for the box (`/permissions`).
     var permissionsNow: (() async -> Void)?
+    /// Asks macOS for one permission, as the helper (`/permissions/ask`).
+    var askPermission: (@Sendable (Permissions.Kind) async -> Void)?
 
     public init(home: URL, keychain: HostKeychain, prefix: String, app: String) {
         self.home = home
@@ -299,6 +301,14 @@ public final class BoxHelperHost {
             // What macOS allows it, noted afresh in `run/permissions.json` before this answers, for
             // the box to say as a client asks (the helper's own look is every minute).
             await permissionsNow?()
+            return .json([:])
+        case "/permissions/ask":
+            // (macOS lists only a program that asked: the box opens its list in System Settings next.)
+            guard let kind = (given["permission"] as? String).flatMap(Permissions.Kind.init) else { return HTTPResponse(status: 400) }
+            if let desktop = given["app"] as? String, desktop.hasPrefix("/") {
+                await HelperInApp.ask(in: URL(filePath: desktop), helper: prefix, opener: opener)
+            }
+            await askPermission?(kind)
             return .json([:])
         case "/trash":
             guard let path = given["path"] as? String else { return HTTPResponse(status: 400) }

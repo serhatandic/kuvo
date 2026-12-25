@@ -105,7 +105,13 @@ fn answer(mut stream: TcpStream, root: PathBuf) {
             std::thread::park();
         }
     } else {
-        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"data\":[]}").unwrap();
+        // (Kuvo's own plugin has run, which its start waits for.)
+        let body = if request.starts_with("GET /api/plugin ") {
+            r#"{"data":[{"id":"kuvo-code.withheld","state":{"status":"active"}}]}"#
+        } else {
+            r#"{"data":[]}"#
+        };
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
     }
 }
 

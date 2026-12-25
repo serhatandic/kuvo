@@ -1929,6 +1929,16 @@ impl StandIn {
         self.state().settings.install_failure = Some(message.to_owned());
     }
 
+    /// From now on an install goes on until `end_agent_install`.
+    pub fn hold_agent_installs(&self) {
+        self.state().settings.hold_installs = true;
+    }
+
+    /// An install under way ends: installed, or not and why.
+    pub fn end_agent_install(&self, id: &str, failed: Option<&str>) {
+        self.state().settings.end_install(id, failed.map(|why| json!({ "state": "failed", "message": why })));
+    }
+
     pub fn set_agent_metadata(&self, id: &str, metadata: Value) {
         self.state().settings.set_agent_metadata(id, metadata);
     }

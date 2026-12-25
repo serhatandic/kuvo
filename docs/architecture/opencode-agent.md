@@ -180,6 +180,22 @@ Disconnect in either place affect both. Cache and temp stay inside Kuvo's folder
 
 - Kuvo's tools, permissions, skills and temp files are launch overlays, never writes to global
   settings. Never stop or adopt a terminal's server.
+- OpenCode's background service (`serve --service`, which most of its commands start) takes up every
+  conversation the shared database has under way, also those another server is running, so a command
+  can run twice. A plain `serve`, as Kuvo starts its own, takes up none. So every agent Kuvo runs
+  has `~/.kuvo-code/run/agents/commands` first on its PATH, with an `opencode` that becomes the
+  person's own with `--standalone`: a server for that one command, on the same database and
+  sign-ins (`opencode/from_agents.rs`; it's there only where OpenCode is installed). What only
+  starts the service (`service start`, `service restart`, `pair`) isn't run, and says why. An
+  OpenCode older than Kuvo runs gets its words unchanged. It starts with the person's own folders
+  and settings. A person's own terminal still starts the service.
+- What Kuvo gives its own server alone (`OPENCODE_CONFIG_CONTENT`, which has the key to Kuvo's tools,
+  the password and its name) reaches no program the server starts. OpenCode reads them once, at its
+  start, but passes its environment on to commands, MCP servers and formatters. Its hook for a
+  command's environment covers commands alone, so a plugin of Kuvo's (`opencode/withheld.rs`, written
+  to `run/agents/opencode-plugin`) deletes them from the server's own environment, and Kuvo uses a
+  server only once it has. OpenCode's own terminals (`api/pty`) would still have them: Kuvo opens none,
+  as the app's terminals are the box's.
 - Only Kuvo's own conversations are listed, read for Insights, backed up and moved (owned rows by
   recorded ID); the terminal's sessions and their titles never are. Backups exclude credentials,
   terminal rows and unrelated children. Removing a Kuvo conversation removes Kuvo's record and

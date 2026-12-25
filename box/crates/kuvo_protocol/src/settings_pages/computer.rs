@@ -48,10 +48,11 @@ pub enum NoAgent {
 }
 
 /// Whether no agent can work, from its accounts as listed (`kuvo/accounts/catalog?layout=rows`):
-/// only where each of them is known not to. One that couldn't be checked may well be signed in.
+/// only where each of them is known not to. One that couldn't be checked may well be signed in, and
+/// one being installed is on its way.
 pub fn no_agent(catalog: &Value) -> Option<NoAgent> {
     let agents = catalog["agents"].as_array().filter(|agents| !agents.is_empty() && catalog["agentsDown"].is_null())?;
-    let cant = |row: &Value| matches!(row["state"].as_str(), Some("signedOut" | "ended" | "problem" | "notInstalled"));
+    let cant = |row: &Value| matches!(row["state"].as_str(), Some("signedOut" | "ended" | "problem" | "notInstalled")) && row["metadata"]["programInstall"]["state"] != "installing";
     let missing = |row: &Value| row["state"] == "notInstalled";
     let shown = || agents.iter().filter(|row| row["section"] != "addCodingAgent");
     // (OpenCode works with its providers' sign-ins, read only while it runs.)

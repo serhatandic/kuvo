@@ -33,21 +33,25 @@ build-desktop-app.sh)
     app="$OUT/Kuvo.app/Contents"
     media="$app/Resources/box-release"
     helper="$OUT/bin/Kuvo Helper.app/Contents"
-    mkdir -p "$app/MacOS" "$app/Frameworks" "$media" "$helper/MacOS"
+    in_app="$app/Library/Kuvo Helper.app/Contents"
+    mkdir -p "$app/MacOS" "$app/Frameworks" "$media" "$helper/MacOS" "$in_app/MacOS"
     cp "$HOME/program" "$app/MacOS/kuvo"
     cp "$HOME/program" "$app/MacOS/kuvo-keys"
     cp "$HOME/program" "$helper/MacOS/Kuvo Helper"
+    cp "$HOME/program" "$in_app/MacOS/Kuvo Helper"
     echo icon > "$app/Resources/icon.icns"
-    for folder in "$app" "$helper"; do
-        exe=kuvo
+    for folder in "$app" "$helper" "$in_app"; do
+        exe=kuvo id=$APP_ID
         [[ $folder == "$app" ]] || exe="Kuvo Helper"
+        [[ $folder != "$in_app" ]] || id="$APP_ID.box"
         info="$folder/Info.plist"
         plutil -create xml1 "$info"
         plutil -insert CFBundleExecutable -string "$exe" "$info"
-        plutil -insert CFBundleIdentifier -string "$APP_ID" "$info"
+        plutil -insert CFBundleIdentifier -string "$id" "$info"
         plutil -insert CFBundleShortVersionString -string "$VERSION" "$info"
         plutil -insert CFBundleIconFile -string icon "$info"
     done
+    plutil -insert CFBundleVersion -string 1000 "$in_app/Info.plist"
     plutil -insert SUPublicEDKey -string "$UPDATE_PUBLIC_KEY" "$app/Info.plist"
     plutil -insert SUFeedURL -string "$FEED_URL" "$app/Info.plist"
     plutil -insert SUVerifyUpdateBeforeExtraction -bool true "$app/Info.plist"

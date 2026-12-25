@@ -362,7 +362,7 @@
     },
     "POST kuvo/box/permissions": {
       "area": "box",
-      "description": "Put one permission off (`later`, a client's Not Now), kept so every client agrees."
+      "description": "Have Kuvo Helper ask macOS for one permission (`ask`), so its list in System Settings has it, or put one off (`later`, a client's Not Now), kept so every client agrees."
     },
     "GET kuvo/box/app": {
       "area": "box",
@@ -1135,7 +1135,11 @@
     },
     "POST kuvo/agents/api/integration/:provider/install": {
       "area": "misc",
-      "description": "Its program installed with its maker's installer (`metadata.install`), as you'd run it in Terminal."
+      "description": "Its program installed with its maker's installer (`metadata.install`), as you'd run it in Terminal. The install is the box's: it goes on when the asker stops waiting, asking again joins it, and the agent's row says how it stands (`metadata.programInstall`: `state` `installing`, or `failed` with its `message`). `join=1` only waits for the one under way. `cancelled`: it was given up."
+    },
+    "DELETE kuvo/agents/api/integration/:provider/install": {
+      "area": "misc",
+      "description": "The install under way given up, answered once its installer has stopped."
     },
     "GET kuvo/agents/api/event": {
       "area": "misc",

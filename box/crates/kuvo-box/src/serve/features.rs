@@ -125,6 +125,7 @@ pub(super) fn advertised(
     if agent_accounts {
         features.extend([
             "agents",
+            "agents.installs",
             "agents.updates",
             "agents.updates.check",
             "agents.updates.early",

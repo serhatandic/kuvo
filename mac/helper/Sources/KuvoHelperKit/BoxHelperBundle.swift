@@ -1,6 +1,7 @@
 #if os(macOS)
 import Darwin
 import Foundation
+import KuvoHelperJob
 import Security
 
 /// Kuvo Helper, the helper a Mac's box runs under once it lives in a home of its own (#333 piece
@@ -15,7 +16,7 @@ public enum BoxHelperBundle {
     /// keeps its own, and its Keychain items are named apart from the app's.
     public static let idSuffix = ".box"
     /// The launch agent that starts a box at login on a Mac, one per computer.
-    public static let launchAgent = "run.kuvo.code.machine"
+    public static let launchAgent = HelperJob.label
     /// The box's home, in your account's home folder.
     public static let homeFolder = ".kuvo-code"
 
