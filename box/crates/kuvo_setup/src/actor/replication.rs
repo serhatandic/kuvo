@@ -1,4 +1,4 @@
-use std::{collections::HashMap, time::Duration};
+use std::{cmp::Ordering, collections::HashMap, time::Duration};
 
 use sha2::{Digest, Sha256};
 
@@ -17,7 +17,7 @@ use crate::{
     Error, checkpoint, document,
     lease::{self, Action},
     model::{
-        Outcomes, Position, Role, Shared, SharedKind, membership, safe_token, validate_shared,
+        Outcomes, Position, Role, Shared, SharedKind, Status, membership, safe_token, validate_shared,
     },
     object,
 };
@@ -69,6 +69,31 @@ pub(super) enum AuthoritySendError {
 fn place(kind: SharedKind, entry: &crate::model::Entry) -> (Option<(u64, u64)>, u64) {
     let number = (kind == SharedKind::VaultList).then(|| Some((entry.value["at"][0].as_u64()?, entry.value["at"][1].as_u64()?))).flatten();
     (number, entry.sequence)
+}
+
+/// What the main's signed values come as.
+#[derive(Deserialize)]
+struct Replica {
+    id: String,
+    epoch: u64,
+    replica: Shared,
+    #[serde(default)]
+    outcomes: Outcomes,
+}
+
+/// How long a main has to take back what a member had later.
+const TAKES_BACK_WITHIN: Duration = Duration::from_secs(120);
+
+/// Whether the change `sequence` of this kind is one here and another one there: the main went on from
+/// before it. Each names its last changes, so where either doesn't name that one it isn't known.
+fn apart(here: &Outcomes, there: &Outcomes, kind: SharedKind, epoch: u64, sequence: u64) -> bool {
+    let of = |outcomes: &Outcomes| -> Vec<String> {
+        outcomes.iter().filter(|(_, outcome)| outcome.known().is_some_and(|known| {
+            known.status == Status::Committed && (known.kind, known.epoch, known.sequence) == (kind, epoch, sequence)
+        })).map(|(operation, _)| operation.clone()).collect()
+    };
+    let (here, there) = (of(here), of(there));
+    !here.is_empty() && !there.is_empty() && !here.iter().any(|operation| there.contains(operation))
 }
 
 fn needs_invite_lease(invite: &crate::installer::Invitation, now: u64, left: &[String]) -> bool {
@@ -566,7 +591,7 @@ impl Owner {
             {
                 claim.insert("adopted".into(), json!(true));
             }
-            for field in ["leadershipPending", "peerNames", "pairing", "appPairing", "marketplaceHead"] {
+            for field in ["leadershipPending", "peerNames", "pairing", "appPairing", "marketplaceHead", super::vault_catalog::LATER] {
                 next.extra.shift_remove(field);
             }
         } else {
@@ -788,7 +813,7 @@ impl Owner {
                 .filter(|doc| doc.kind == Kind::SetupShared);
             if let Some(doc) = doc {
                 self.told_usage_in(from, &doc);
-                self.take_replica(doc).await?;
+                self.take_replica(from, doc).await?;
             } else if let Some(peer) = self.host(from) {
                 let have = document::header(&self.link, &self.exports);
                 self.send(&peer, json!({"docs":{"have":have},"at":lease::wall()})).await;
@@ -933,7 +958,7 @@ impl Owner {
         match doc.kind {
             Kind::SetupShared => {
                 self.told_usage_in(from, &doc);
-                self.take_replica(doc).await
+                self.take_replica(from, doc).await
             }
             Kind::SetupCheckpoint => {
                 let setup = self.link.setup()?;
@@ -1014,21 +1039,79 @@ impl Owner {
         }
     }
 
-    async fn take_replica(&mut self, doc: Document) -> Result<(), Error> {
-        #[derive(Deserialize)]
-        struct Replica {
-            id: String,
-            epoch: u64,
-            replica: Shared,
-            #[serde(default)]
-            outcomes: Outcomes,
-        }
-        let setup = self.link.setup()?;
-        if setup.role != Role::Member
-            || setup.sign != encode(&doc.origin)
-            || setup.position.epoch != doc.n
-        {
+    /// What a member has of the main's values, back at the main that signed them: it was put back to
+    /// an earlier day, and hears so what it said since. Where one of the two went on further it
+    /// counts, and is signed above the other. The Vault's list is taken back row by row, by the Vault.
+    async fn take_back(&mut self, doc: Document) -> Result<(), Error> {
+        if self.can_write().is_err() {
             return Ok(());
+        }
+        let own = self.own()?;
+        let setup = self.link.setup()?;
+        let given: Replica = serde_json::from_value(Value::Object(doc.body)).map_err(|_| Error::Invalid("setup replica"))?;
+        if given.id != setup.position.id || given.epoch != setup.position.epoch {
+            return Ok(());
+        }
+        validate_shared(&given.replica)?;
+        membership(&given.replica, &setup.position, &setup.sign)?;
+        let mut next = self.link.clone();
+        let mut changed = false;
+        for (kind, theirs) in given.replica.known.into_iter().filter(|(kind, _)| kind.published() && *kind != SharedKind::MarketplaceInstallations) {
+            let later = match self.link.shared.get(&kind) {
+                None => true,
+                Some(ours) => match place(kind, &theirs).cmp(&place(kind, ours)) {
+                    Ordering::Greater => true,
+                    Ordering::Equal if ours.value == theirs.value => continue,
+                    Ordering::Less if !apart(&given.outcomes, &self.link.shared_outcomes, kind, doc.n, theirs.sequence) => continue,
+                    _ => false,
+                },
+            };
+            changed = true;
+            if kind == SharedKind::VaultList && self.link.shared.contains_key(&kind) {
+                next.extra.insert(super::vault_catalog::LATER.into(), theirs.value["at"].clone());
+            } else if later {
+                next.shared.insert(kind, theirs);
+            } else {
+                let ours = self.link.shared[&kind].value.clone();
+                next.put(own, kind, ours, None, None)?;
+            }
+        }
+        if !changed {
+            return Ok(());
+        }
+        eprintln!("This main computer was put back to an earlier day: another one had later settings it signed.");
+        for (operation, outcome) in given.outcomes.into_iter().take(256) {
+            if safe_token(&operation, 22, 43) && outcome.valid_through(doc.n) {
+                next.shared_outcomes.entry(operation).or_insert(outcome);
+            }
+        }
+        next.shared.one_vault_list();
+        self.commit(next).await?;
+        self.publish(false).await
+    }
+
+    /// Gives the main back what it signed last for this member, as it seems to be from before that.
+    /// Not again and again: a main on an older version does nothing with it.
+    async fn hand_back(&mut self, from: &str) -> Result<(), Error> {
+        let (now, tries) = (Instant::now(), self.handed_back.map_or(0, |(_, _, tries)| tries));
+        let due = self.handed_back.is_none_or(|(_, last, _)| now.duration_since(last) >= Duration::from_secs(30 << tries));
+        if from != self.link.setup()?.position.primary || !due || tries == 5 {
+            return Ok(());
+        }
+        if let Some(main) = self.host(from) && let Some(doc) = document::cached(&self.link, Kind::SetupShared) {
+            self.handed_back = Some((self.handed_back.map_or(now, |(first, ..)| first), now, tries + 1));
+            self.send_doc(&main, doc.envelope).await;
+        }
+        Ok(())
+    }
+
+    async fn take_replica(&mut self, from: &str, doc: Document) -> Result<(), Error> {
+        let setup = self.link.setup()?;
+        if setup.sign != encode(&doc.origin) || setup.position.epoch != doc.n {
+            return Ok(());
+        }
+        if setup.role != Role::Member {
+            return self.take_back(doc).await;
         }
         let head = doc.body.get("marketplaceHead").and_then(Value::as_u64);
         let large_skills = document::carries_large_skills(&doc);
@@ -1050,17 +1133,25 @@ impl Owner {
         }
         // Settled apart: an older main's list can be behind or disagree for as long as it leads.
         let kept = self.link.take_marketplace(&mut replica.replica, false);
-        if replica.replica.known.keys().any(|kind| !kind.published())
-            || replica.replica.known.iter().any(|(kind, entry)| {
-                *kind != SharedKind::MarketplaceInstallations
-                    && self.link.shared.get(kind).is_some_and(|old| {
-                        place(*kind, old) > place(*kind, entry)
-                            || (place(*kind, old) == place(*kind, entry) && old.value != entry.value)
-                    })
-            })
-        {
+        if replica.replica.known.keys().any(|kind| !kind.published()) {
             return Ok(());
         }
+        let known = || replica.replica.known.iter().filter(|(kind, _)| **kind != SharedKind::MarketplaceInstallations)
+            .filter_map(|(kind, entry)| Some((*kind, self.link.shared.get(kind)?, entry)));
+        if known().any(|(kind, old, entry)| {
+            place(kind, old) > place(kind, entry) || (place(kind, old) == place(kind, entry) && old.value != entry.value)
+        }) {
+            return self.hand_back(from).await;
+        }
+        // (It went on from before the last change here, and further since. A main that doesn't take
+        // that back is on an older version, and followed as before.)
+        if document::cached(&self.link, Kind::SetupShared).is_some()
+            && known().any(|(kind, old, entry)| old.sequence < entry.sequence && apart(&self.link.shared_outcomes, &replica.outcomes, kind, doc.n, old.sequence))
+            && self.handed_back.is_none_or(|(first, ..)| first.elapsed() < TAKES_BACK_WITHIN)
+        {
+            return self.hand_back(from).await;
+        }
+        self.handed_back = None;
         let mut next = self.link.clone();
         let mut changed = false;
         if let Some(n) = head.filter(|n| *n > self.link.marketplace_reported().max(self.link.marketplace_head())) {

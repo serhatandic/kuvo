@@ -547,6 +547,19 @@ impl List {
         self.stage(own.unwrap_or(at).next(epoch), by, day, Change::default()).map(Some)
     }
 
+    /// The main was put back to an earlier day, and had signed `later` by then: it signs what it has as
+    /// a branch, above both, and the others give it again what it said since. None: it lacks rows.
+    pub fn sign_apart(&mut self, epoch: u64, by: &str, day: u64, later: At) -> Result<Option<Made>> {
+        let (Some(signed), false) = (&self.signed, self.missing_rows()) else { return Ok(None) };
+        let here = signed.head.at;
+        // (Never the number that simply follows: that says nothing was lost.)
+        let mut at = here.max(later).next(epoch);
+        if at == here.next(epoch) {
+            at = at.next(epoch);
+        }
+        self.stage(at, by, day, Change::default()).map(Some)
+    }
+
     /// The main goes on from the list it has, though a later one was signed. What the document still
     /// says of that one is taken, and who may use a login that changed asks first from now on.
     pub fn go_back(&mut self, epoch: u64, by: &str, day: u64) -> Result<Made> {

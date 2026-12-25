@@ -1739,6 +1739,9 @@ impl Fleet {
                     return Ok(true);
                 }
                 (again, vain, may_ask) = (true, true, !unanswered(&asked));
+            } else if self.still_unheard(&setup, &pending.change.item).await? {
+                // (What the main lacks of the item goes to it first.)
+                again = true;
             } else {
                 blocking(resident, move |vault| {
                     vault.drop_pending_grant(&pending.change.revision)
@@ -1760,7 +1763,22 @@ impl Fleet {
                 })
                 .await?;
                 resident.vault_changed();
-            } else if proposal.fits(&catalogue) {
+                continue;
+            }
+            // (What it changes may be what the main lacks. The change isn't let go of for that: it goes
+            // on from the older one the list has, or waits until the item is back.)
+            if let (false, Some(before)) = (proposal.fits(&catalogue), &proposal.before)
+                && let Some(at) = self.unheard_as(&setup, &proposal.id, before).await?
+            {
+                let Some(listed) = catalogue.item(&proposal.id) else {
+                    again = true;
+                    continue;
+                };
+                if self.older_than(&proposal.id, at).await? {
+                    proposal.before = listed.revision.clone();
+                }
+            }
+            if proposal.fits(&catalogue) {
                 if !may_ask {
                     again = true;
                     continue;

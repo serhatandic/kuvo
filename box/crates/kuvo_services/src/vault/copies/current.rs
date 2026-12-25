@@ -171,9 +171,9 @@ impl Fleet {
             let value = serde_json::to_value(catalogue).map_err(|_| invalid())?;
             return self.setup.save_vault_catalog(setup, source, value).await.map(drop).map_err(unsaved);
         }
-        let (epoch, by, next) = (setup.term, setup.primary.clone(), catalogue.clone());
+        let (epoch, by, next, later) = (setup.term, setup.primary.clone(), catalogue.clone(), setup.later.is_some());
         let made = self.on_list(move |list| {
-            if list.missing_rows() {
+            if later || list.missing_rows() {
                 return Err(on_its_way());
             }
             Ok((list.change(epoch, &by, today(), &next, &touched)?, false))
@@ -301,6 +301,13 @@ impl Fleet {
             }).await?;
             self.sign(setup, &setup.primary, made).await?;
             self.went_back(resident, from);
+            return Ok(true);
+        }
+        if let (true, Some(later)) = (setup.main_here, setup.later) {
+            let (epoch, by) = (setup.term, setup.primary.clone());
+            if let Some(made) = self.on_list(move |list| Ok((list.sign_apart(epoch, &by, today(), At(later.0, later.1))?, false))).await? {
+                self.sign(setup, &setup.primary, made).await?;
+            }
             return Ok(true);
         }
         let (missing, older) = self.on_list(|list| Ok(((list.missing_rows(), list.older()), false))).await?;
@@ -455,8 +462,30 @@ impl Fleet {
         self.on_list(|list| Ok((list.missing()?.into_iter().map(|missing| missing.row.id).collect(), false))).await
     }
 
+    /// Whether the main lacks something of this item that still goes to it.
+    pub(super) async fn still_unheard(&self, setup: &Current, id: &str) -> Result<bool> {
+        if setup.list.is_none() {
+            return Ok(false);
+        }
+        let id = id.to_owned();
+        self.on_list(move |list| Ok((list.missing()?.iter().any(|missing| missing.row.id == id && missing.why != Why::Unknown), false))).await
+    }
+
+    /// The number of the item's own change that made it this revision, where the main hasn't heard of
+    /// that yet and may.
+    pub(super) async fn unheard_as(&self, setup: &Current, id: &str, revision: &str) -> Result<Option<At>> {
+        if setup.list.is_none() {
+            return Ok(None);
+        }
+        let (id, revision) = (id.to_owned(), revision.to_owned());
+        self.on_list(move |list| {
+            let row = list.missing()?.into_iter().find(|missing| missing.row.id == id && missing.why != Why::Unknown);
+            Ok((row.and_then(|missing| rows::login(&missing.row.json)).filter(|(item, ..)| item.revision.as_deref() == Some(&revision)).map(|(_, _, at)| at), false))
+        }).await
+    }
+
     /// Whether the main's row of this item is from before `at`.
-    async fn older_than(&self, id: &str, at: At) -> Result<bool> {
+    pub(super) async fn older_than(&self, id: &str, at: At) -> Result<bool> {
         let id = id.to_owned();
         self.on_list(move |list| Ok((list.older_than(&id, at)?, false))).await
     }

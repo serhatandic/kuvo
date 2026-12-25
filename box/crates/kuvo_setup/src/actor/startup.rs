@@ -249,6 +249,7 @@ impl PreparedSetup {
             next_unlink: Instant::now(),
             unlink_tries: 0,
             unlink_back: None,
+            handed_back: None,
         };
         actor.write_card()?;
         Ok((actor, activity_task))
