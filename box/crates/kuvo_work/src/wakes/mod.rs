@@ -12,7 +12,7 @@ pub mod clock;
 pub(crate) mod fire;
 pub mod folder;
 pub(crate) mod inbox;
-mod routes;
+pub(crate) mod routes;
 pub mod verbs;
 
 use kuvo_os::timer_fires::{self, Timer};

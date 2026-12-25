@@ -166,6 +166,8 @@ pub trait GroupChatService: Send + Sync {
     fn candidates(&self) -> Pending<'_, Candidates>;
     fn list(&self) -> Pending<'_, watch::Receiver<Arc<GroupChatList>>>;
     fn older(&self, cursor: GroupChatRef) -> Pending<'_, GroupChatList>;
+    /// Marks each one kept here read. How many had something new.
+    fn read_all(&self) -> Pending<'_, u64>;
     fn detail(&self, group_chat: GroupChatRef, after: u64) -> Pending<'_, watch::Receiver<Arc<GroupChatDetail>>>;
 }
 
@@ -173,6 +175,7 @@ pub mod discussion;
 mod asks;
 pub use asks::{OpenAsk, OpenAsks};
 mod earlier;
+mod old_groups;
 pub(crate) mod files;
 pub mod result;
 pub mod rules;

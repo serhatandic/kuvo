@@ -405,7 +405,7 @@ impl AreaView {
                 })]
             })
             .unwrap_or_default();
-        let groups_follow = (area == Area::Bots && live).then(|| {
+        let groups_follow = (area == Area::Bots && live && client.advertises("groups")).then(|| {
             let follow = client.follow_groups();
             let updates = follow.updates().clone();
             let task = cx.spawn(async move |this, cx| {
@@ -1138,7 +1138,7 @@ fn read(area: Area, client: &BoxClient) -> Read {
     match area {
         Area::Bots => Read::Bots(client.bots_said().map(|said| {
             // Group chats come from the same box; a box whose chats can't be read still lists its bots.
-            let (groups, groups_failed) = match client.groups() {
+            let (groups, groups_failed) = match client.advertises("groups").then(|| client.groups()).unwrap_or(Ok(Vec::new())) {
                 Ok(groups) => (groups, None),
                 Err(error) => (Vec::new(), Some(kuvo_box::accounts::said(&error))),
             };

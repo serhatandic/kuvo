@@ -2008,4 +2008,45 @@ mod tests {
         s.act("group_chat_pass", json!({})).await;
         s.finish().await;
     }
+
+    // A chat from 0.7.2 whose leader is on another computer: nobody is invited before the person
+    // writes, and what they wrote waits for the leader to join.
+    #[tokio::test]
+    async fn a_member_from_an_earlier_version_joins_with_the_next_message() {
+        let mut s = Script::new();
+        let bot = |id: &str, status| Member {
+            spec: MemberSpec::Bot(id.into()),
+            name: String::new(),
+            computer_name: None,
+            model: None,
+            admission: AdmissionReceipt { operation: format!("old_{id}"), member: Some(MemberId::Bot(id.into())), status, computer: None, conversation: None, reason: None },
+            invited_at: None,
+            unavailable: None,
+            read_through: 7,
+        };
+        let create = s.client("create", json!({"operation":"make","host":"A","leader":"far"}));
+        let mut chat = discussion::new(s.key.clone(), &create, s.now).unwrap();
+        chat.purpose = Some("Ship it".into());
+        chat.state = GroupChatState::Resting;
+        chat.rest = Some(Rest { reason: RestReason::Answered, at: 1, member: None });
+        chat.members = vec![bot("far", Admission::Pending), bot("gone", Admission::Failed)];
+        chat.revision = 1;
+        store::Store::new(s.home.path()).save(&chat, None).unwrap();
+        s.restart().await;
+        assert_eq!(s.group_chat(), chat, "a start sends nothing");
+
+        s.say_as_user("first", "Are we ready?", json!([])).await;
+        let chat = s.group_chat();
+        let invited: Vec<_> = chat.outbox.iter().filter(|d| matches!(d.effect, Effect::Admit(_))).collect();
+        assert_eq!(invited.len(), 1);
+        assert!(chat.grant.is_none() && chat.rest.is_none());
+        assert_eq!((chat.members[0].name.as_str(), chat.members[0].read_through), ("far", 7));
+
+        s.directory.joined.store(true, Ordering::SeqCst);
+        let receipt = AdmissionReceipt { status: Admission::Joined, ..chat.members[0].admission.clone() };
+        s.send(Command::Admitted(receipt)).await;
+        let grant = s.grant();
+        assert_eq!(grant.key.member, MemberId::Bot("far".into()));
+        assert!(grant.question.contains("Are we ready?"));
+    }
 }

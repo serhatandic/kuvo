@@ -72,7 +72,6 @@ pub(super) fn advertised(
     features.extend_from_slice(kuvo_services::settings::FEATURES);
     features.extend_from_slice(kuvo_services::marketplace::FEATURES);
     features.extend_from_slice(kuvo_work::wakes::FEATURES);
-    features.extend_from_slice(kuvo_work::groups::FEATURES);
     if group_chats.is_some() {
         features.push(kuvo_protocol::group_chats::FEATURE);
         features.push(kuvo_protocol::group_chats::CREATED_FEATURE);

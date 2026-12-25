@@ -96,7 +96,7 @@ pub(super) fn cancel(folder: &Path, key: &str) -> io::Result<()> {
 }
 
 /// Find the schedule, including a command whose inbox move was interrupted.
-pub(super) fn find_key(folder: &Path, wanted: &str, watches: bool) -> io::Result<Option<String>> {
+pub(crate) fn find_key(folder: &Path, wanted: &str, watches: bool) -> io::Result<Option<String>> {
     let key = if watches {
         letters(wanted).then(|| wanted.to_owned())
     } else if letters(wanted) {

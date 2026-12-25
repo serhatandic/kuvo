@@ -25,6 +25,13 @@ pub fn open<'a>(
 ) -> Pending<'a, Arc<dyn GroupChatService>> {
     Box::pin(async move {
         let store = Arc::new(store::Store::new(home));
+        let here = peers.reader().view().roster.local();
+        let (host, computer) = (here.id, here.name);
+        let (at, saved, key, name) = (home.to_owned(), store.clone(), host.clone(), computer.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            old_groups::OldGroups { home: &at, store: &saved, host: key, computer: name, now: kuvo_store::now_ms() as u64 }.bring();
+        }).await;
+        old_groups::follow_trial(home.to_owned(), store.clone(), host, computer);
         let host = Arc::new(Native {
             home: home.to_owned(),
             reader: peers.reader(),

@@ -650,6 +650,29 @@ impl GroupChatService for GroupChats {
             Ok(list)
         })
     }
+    fn read_all(&self) -> Pending<'_, u64> {
+        Box::pin(async {
+            let mut read = 0;
+            for id in self.0.store.list()? {
+                let key = GroupChatRef { host: self.here(), id };
+                let (viewed, last, revision) = {
+                    let chat = self.0.actor.watch(&key)?;
+                    let chat = chat.borrow();
+                    (chat.viewed_through, chat.messages.last().map_or(0, |m| m.sequence), chat.revision)
+                };
+                if last > viewed {
+                    let mark = kuvo_protocol::routes::post_kuvo_group_chats_id_viewed::Request {
+                        operation: format!("read_all_{revision}_{last}"),
+                        group_chat: view::link(&key),
+                        through: last.into(),
+                    };
+                    self.hosted_client(self.here(), ClientCommand::Viewed(mark), vec![]).await?;
+                    read += 1;
+                }
+            }
+            Ok(read)
+        })
+    }
     fn detail(&self, group_chat: GroupChatRef, after: u64) -> Pending<'_, watch::Receiver<Arc<GroupChatDetail>>> {
         Box::pin(self.details(group_chat, after, true))
     }

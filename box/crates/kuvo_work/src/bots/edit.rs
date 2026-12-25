@@ -42,6 +42,7 @@ struct DeleteIntent {
     /// The existing trash layout: the batch name, not an arbitrary path.
     trash: String,
     retired: bool,
+    /// The group chats of 0.7.2 it was still in. Today's know by themselves.
     groups: bool,
     conversation: bool,
 }
@@ -818,7 +819,7 @@ impl Bots {
                     trash = format!("{base}-{number}");
                 }
                 let intent = DeleteIntent {
-                    id: id.into(), session: here.session.clone(), trash, retired: false, groups: true,
+                    id: id.into(), session: here.session.clone(), trash, retired: false, groups: false,
                     conversation: !here.session.is_empty(),
                 };
                 // As for Cancel, let any delivery already in progress finish.
@@ -914,29 +915,25 @@ impl Bots {
             proposals.forget_bot(&intent.id);
         }
         let mut left = json!({"id": intent.id, "session": intent.session,
-            "groups": intent.groups, "conversation": intent.conversation});
+            "groups": false, "conversation": intent.conversation});
         let still = self.leave_behind(&mut left).await;
-        intent.groups = left["groups"] == true;
+        intent.groups = false;
         intent.conversation = left["conversation"] == true;
         if still { self.keep_delete(&intent) }
         else { kuvo_store::files::remove_file_synced(&self.intent_file(&intent.id)) }
     }
 
-    /// A deleted bot's conversation and group memberships are gone as far as they can be now.
+    /// A deleted bot's conversation is gone as far as it can be now.
     /// Whether anything is still left.
     async fn leave_behind(&self, left: &mut Value) -> bool {
-        if left["groups"] == true && let Some(cleanup) = self.inner.group_cleanup.get()
-            && let Some(id) = left["id"].as_str()
-        {
-            left["groups"] = json!(!cleanup(id.to_owned()).await);
-        }
+        left["groups"] = json!(false);
         let session = left["session"].as_str().unwrap_or_default().to_owned();
         if left["conversation"] == true {
             let engine = self.inner.engine.work_engine();
             let gone = engine.delete_agent_session(&session).await;
             left["conversation"] = json!(!gone);
         }
-        left["groups"] == true || left["conversation"] == true
+        left["conversation"] == true
     }
 
     fn left_file(&self) -> std::path::PathBuf {

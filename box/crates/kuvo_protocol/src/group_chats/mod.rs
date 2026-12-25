@@ -125,6 +125,14 @@ impl GroupChatId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// COMPAT(2027-03-11): What a group chat of 0.7.2 (`grp_…`) is called today. Pins, items and links still name
+    /// the old one. Goes with `old_groups`.
+    pub fn of_earlier(id: &str) -> Option<Self> {
+        let rest = id.strip_prefix("grp_")?;
+        let known = !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+        known.then(|| format!("group_chat_grp{rest}").parse().ok()).flatten()
+    }
 }
 
 impl std::str::FromStr for GroupChatId {

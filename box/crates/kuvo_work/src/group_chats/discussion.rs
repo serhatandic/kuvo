@@ -67,7 +67,7 @@ impl GroupChat {
     }
 
     pub(super) fn name_of(&self, id: &MemberId) -> &str {
-        self.member(id).map_or("The member", |m| &m.name)
+        self.member(id).map(|m| m.name.as_str()).filter(|name| !name.is_empty()).unwrap_or("The member")
     }
 
     fn invite(
@@ -242,6 +242,12 @@ impl GroupChat {
             .chain(self.reserved.iter().map(|r| &r.member))
             .filter_map(|id| self.member(id))
             .filter(|m| m.invited_at.is_some())
+            .chain(self.leader_joining())
+    }
+
+    /// The leader's computer hasn't answered yet: whatever is due waits for it.
+    fn leader_joining(&self) -> Option<&Member> {
+        self.member(&self.leader_id()).filter(|m| m.invited_at.is_some())
     }
 
     fn cancel_grant(&mut self) -> Option<Grant> {
@@ -341,7 +347,9 @@ impl GroupChat {
     fn lead(&mut self, member: MemberId, waiting: Option<&str>) -> Reply<()> {
         let old = self.leader_id();
         let turn = self.grant.as_ref().filter(|g| g.key.member == old).map(|g| g.key.grant.clone());
-        if member == old || waiting.is_some_and(|w| self.grant.as_ref().is_none_or(|g| g.key.grant != w)) {
+        let waits = |w| self.grant.as_ref().is_some_and(|g| g.key.grant == w)
+            || self.leader_joining().is_some_and(|m| m.admission.operation == w);
+        if member == old || waiting.is_some_and(|w| !waits(w)) {
             return Ok(());
         }
         require(self.leaders().any(|id| *id == member), "Choose a bot that’s in this group chat.")?;
@@ -389,21 +397,38 @@ impl GroupChat {
             if !targets.is_empty() {
                 self.asked.push(Asked { message: seq, to: targets });
             }
-            // No deferred admissions run in an empty draft.
-            let deferred = std::mem::take(&mut self.members);
-            for m in deferred {
-                if matches!(m.admission.status, Admission::Pending | Admission::Starting) {
-                    self.invite(host, m.spec, None)?;
-                } else {
-                    self.members.push(m)
-                }
-            }
         } else {
             // Whoever has a turn keeps it. This is next, before the leader's own plans.
             self.asked.push(Asked { message: seq, to: targets });
             self.scopes.push(seq);
         }
+        self.invite_deferred(host)?;
         Ok(seq)
+    }
+
+    /// Nobody of another computer is invited before the person writes: not in an empty draft, nor
+    /// in a chat that came from an earlier version.
+    fn invite_deferred(&mut self, host: &dyn Host) -> Reply<()> {
+        for mut m in std::mem::take(&mut self.members) {
+            if m.invited_at.is_some() || !matches!(m.admission.status, Admission::Pending | Admission::Starting) {
+                self.members.push(m);
+                continue;
+            }
+            match self.invite(host, m.spec.clone(), None) {
+                Ok(_) => {
+                    if let Some(invited) = self.members.last_mut() {
+                        invited.read_through = m.read_through;
+                    }
+                }
+                // Nobody has said yet where it is. The next message asks again.
+                Err(_) if m.admission.computer.is_none() => {
+                    m.unavailable = None;
+                    self.members.push(m);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
     }
 
     fn grant_id(&self) -> String {
@@ -540,7 +565,7 @@ impl GroupChat {
             self.leader_due = true;
         }
         // Whoever you asked answers before the leader goes on, also when they're still joining.
-        let first = self.asked.iter().any(|a| !a.to.is_empty());
+        let first = self.asked.iter().any(|a| !a.to.is_empty()) || self.leader_joining().is_some();
         let due = !first && (self.leader_due || !self.asked.is_empty());
         if due && self.alone < ALONE {
             let choices = rules::eligible(self);
@@ -1429,6 +1454,7 @@ pub(super) fn new(group_chat: GroupChatRef, c: &Command, now: u64) -> Reply<Grou
         members: vec![],
         agenda: vec![],
         messages: vec![],
+        brought: vec![],
         viewed_through: 0,
         asked: vec![],
         unheard: None,

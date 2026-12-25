@@ -883,7 +883,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         kind: "group_chats",
         owner: Authority::Fixed(Owner::LocalComputer),
         conflict: Conflict::OwnerOrder,
-        backup: Backup::Storage(&[Location::bytes("home/group_chats/group_chat_*/group_chat-v2.json"), Location::bytes("home/group_chats/group_chat_*/group_chat.json")]),
+        backup: Backup::Storage(&[Location::bytes("home/group_chats/group_chat_*/group_chat-v2.json"), Location::bytes("home/group_chats/group_chat_*/group_chat.json"), Location::bytes("home/group_chats/earlier/*.json")]),
         restore: Restore::NeedsFreshApproval,
         families: &["Group chats"],
         shared: None,

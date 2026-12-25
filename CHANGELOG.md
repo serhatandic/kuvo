@@ -36,6 +36,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Sessions your bots start no longer fill your list. One line under each project says how many there are and opens them all, and one that needs you still stands at the top.
 - In the Work Queue, labels are in the **Filter** menu, and you change them from the **⋯** menu.
 - The Bots list has no headings any more and nothing in it moves while bots work. Your bots come first, then your group chats, the newest on top. Each bot names its computer once your bots live on more than one, and a face says who it is, where it runs and what it said last when you point at it.
+- Group chats from earlier versions are today’s group chats now, with their bots and messages. They rest until you write in them. A planned meeting is in a bot’s schedule from then on.
 - A group chat with one bot and sessions shows the sessions’ logos too, in the sidebar, in **⌘K** and in its title. Faces and words stand on the same lines all the way down the chat.
 - When an agent proposes a bot that would run on another of your computers, the card says so at once: “Runs on Lab”. It was behind Details before.
 - **+** in the sidebar makes everything new: a session, a bot, a group chat, or a project from a folder.

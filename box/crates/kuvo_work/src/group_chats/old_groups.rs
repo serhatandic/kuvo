@@ -1,0 +1,870 @@
+//! COMPAT(2027-03-11): The group chats of 0.7.2 and the betas after it (`groups/grp_…`) become today's, once each,
+//! before any group chat opens. Nothing starts by it and nothing is sent. The old folder is only
+//! read, so a version gone back to finds its chats as it left them. What it writes there then is
+//! added the next time. Goes when no supported upgrade or recovery starts from those versions.
+//!
+//! `group_chats/earlier/<old id>.json` says what has come along: a message is known by its own ID,
+//! and a chat that's gone while its note is there was deleted, and stays so.
+use super::{store::Store, *};
+use crate::{
+    bots::here::BotHere,
+    wakes::{Wakes, clock, folder, inbox},
+};
+use jiff::{Timestamp, tz::TimeZone};
+use kuvo_store::{files, pins};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::{BTreeSet, HashSet},
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+/// How far back a bot reads at its first turn in a chat that came along. The rest it can read there.
+const RECENT: u64 = 40;
+const LEFT: &str = "A bot that left";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Record {
+    kuvo: u64,
+    group: Group,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    move_import: Option<String>,
+    #[serde(default)]
+    restore_review: bool,
+    #[serde(default)]
+    talking: bool,
+    #[serde(default)]
+    paused: bool,
+    #[serde(default)]
+    turning: Option<Value>,
+    #[serde(default)]
+    remote_turning: Option<Value>,
+    #[serde(default)]
+    pending_handout: Option<Value>,
+    #[serde(default)]
+    pending_undo: Option<Undo>,
+}
+
+impl Record {
+    fn unfinished(&self) -> bool {
+        self.talking || self.paused || self.turning.is_some() || self.remote_turning.is_some() || self.pending_handout.is_some()
+    }
+}
+
+#[derive(Deserialize)]
+struct Group {
+    id: String,
+    name: String,
+    #[serde(default)]
+    purpose: Option<String>,
+    members: Vec<String>,
+    created: String,
+    #[serde(default)]
+    viewed: Option<String>,
+    #[serde(default)]
+    meeting: Option<Meeting>,
+}
+
+/// An undo that was cut off: from `message` on, nothing counts any more.
+#[derive(Deserialize)]
+struct Undo {
+    message: String,
+    remaining: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Meeting {
+    next: String,
+    topic: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    every: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    at: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    weekday: Option<u8>,
+}
+
+#[derive(Deserialize)]
+struct Said {
+    id: String,
+    #[serde(default)]
+    author: Option<String>,
+    text: String,
+    time: String,
+    kind: String,
+    #[serde(default)]
+    tasks: Option<Vec<Part>>,
+}
+
+#[derive(Deserialize)]
+struct Part {
+    bot: String,
+    task: String,
+    state: String,
+}
+
+struct Old {
+    record: Record,
+    messages: Vec<Said>,
+    /// Its messages, or some of them, couldn't be read.
+    unread: bool,
+}
+
+/// What came along of one old chat. `meeting` waits until the update can't be gone back from.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Note {
+    kuvo: u64,
+    /// The old files as they were read, so an unchanged chat isn't read again.
+    files: String,
+    name: String,
+    messages: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    meeting: Option<Planned>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Planned {
+    meeting: Meeting,
+    bot: String,
+    /// When it came along, in seconds. One held once that comes due until it's planned is held late.
+    from: i64,
+    /// It has been put in the bot's schedule, or can't be.
+    done: bool,
+}
+
+fn millis(time: &str) -> Option<u64> {
+    time.parse::<Timestamp>().ok()?.as_millisecond().try_into().ok()
+}
+
+fn invalid(why: &str) -> GroupChatError {
+    GroupChatError::Io(io::Error::new(io::ErrorKind::InvalidData, why.to_owned()))
+}
+
+pub(super) struct OldGroups<'a> {
+    pub home: &'a Path,
+    pub store: &'a Store,
+    /// This computer's key and name.
+    pub host: String,
+    pub computer: String,
+    pub now: u64,
+}
+
+impl OldGroups<'_> {
+    fn note_path(&self, old: &str) -> PathBuf {
+        self.home.join("group_chats/earlier").join(format!("{old}.json"))
+    }
+
+    fn note(&self, old: &str) -> Reply<Option<Note>> {
+        let Some(bytes) = files::read(&self.note_path(old))? else { return Ok(None) };
+        let note: Note = serde_json::from_slice(&bytes)?;
+        if note.kuvo != 1 {
+            return Err(GroupChatError::Version(note.kuvo));
+        }
+        Ok(Some(note))
+    }
+
+    fn save_note(&self, old: &str, note: &Note) -> Reply<()> {
+        Ok(files::write_atomic(&self.note_path(old), &serde_json::to_vec(note)?)?)
+    }
+
+    fn ids(&self) -> Reply<Vec<(String, GroupChatId)>> {
+        let mut ids: Vec<_> = files::list_checked(&self.home.join("groups"))?.into_iter()
+            .filter_map(|name| {
+                let name = name.into_string().ok()?;
+                GroupChatId::of_earlier(&name).map(|id| (name, id))
+            })
+            .collect();
+        ids.sort();
+        Ok(ids)
+    }
+
+    /// Brings along what hasn't come yet. One that can't be read or written is tried again at the
+    /// next start, and holds up no other.
+    pub fn bring(&self) {
+        let ids = self.ids().unwrap_or_else(|error| {
+            eprintln!("Kuvo could not list the earlier group chats: {error}");
+            vec![]
+        });
+        for (old, id) in ids {
+            if let Err(error) = self.bring_one(&old, id) {
+                eprintln!("Kuvo could not bring the group chat {old} along: {error}");
+            }
+        }
+    }
+
+    fn bring_one(&self, old: &str, id: GroupChatId) -> Reply<()> {
+        let folder = self.home.join("groups").join(old);
+        let files = stamp(&folder)?;
+        let note = self.note(old)?;
+        if note.as_ref().is_some_and(|note| note.files == files) {
+            return Ok(());
+        }
+        let Some(read) = read(&folder, old)? else { return Ok(()) };
+        // Another computer was moving it here and hasn't let go of it.
+        if read.record.status.as_deref() == Some("held") && read.record.move_import.is_some() && !read.record.restore_review {
+            return Ok(());
+        }
+        let chat = match self.store.load(&id) {
+            Ok(chat) => Some(chat),
+            Err(GroupChatError::Missing) => None,
+            Err(error) => return Err(error),
+        };
+        // (The chat itself knows what came last: its note may not have been written.)
+        let mut known = note.as_ref().map(|note| note.messages.clone()).unwrap_or_default();
+        known.extend(chat.iter().flat_map(|chat| chat.brought.iter().cloned()));
+        let new: Vec<_> = read.messages.iter().filter(|m| !known.contains(&m.id)).collect();
+        let group = &read.record.group;
+        let meeting = match note.as_ref().and_then(|note| note.meeting.clone()) {
+            Some(planned) if planned.done || group.meeting.as_ref() == Some(&planned.meeting) => Some(planned),
+            _ => group.meeting.clone().map(|meeting| self.planned(meeting, group)),
+        };
+        match chat {
+            // Deleted, and nothing was written there since.
+            None if note.is_some() && new.is_empty() => (),
+            None => {
+                let all: Vec<_> = read.messages.iter().collect();
+                self.store.save(&self.fresh(id.clone(), &read, &all, meeting.as_ref()), None)?;
+            }
+            Some(mut chat) => {
+                let was = chat.revision;
+                let before = note.as_ref().map(|note| note.name.as_str());
+                if before.is_some_and(|name| name != group.name) {
+                    chat.name.clone_from(&group.name);
+                }
+                self.join(&mut chat, group, &new);
+                self.add(&mut chat, &read, &new);
+                if !new.is_empty() || before.is_some_and(|name| name != group.name) {
+                    chat.revision += 1;
+                    chat.updated_at = chat.updated_at.max(self.now);
+                    self.store.save(&chat, Some(was))?;
+                }
+            }
+        }
+        known.extend(new.iter().map(|m| m.id.clone()));
+        pins::change(self.home, |pins| pins.renamed(old, id.as_str()))?;
+        self.save_note(old, &Note { kuvo: 1, files, name: group.name.clone(), messages: known, meeting })
+    }
+
+    fn bot(&self, id: &str) -> Option<BotHere> {
+        BotHere::read(&self.home.join("bots"), id)
+    }
+
+    /// Whoever has the meeting from now on: the leader, or the first of the others that's here.
+    fn planned(&self, meeting: Meeting, group: &Group) -> Planned {
+        let bot = group.members.iter().find(|id| self.bot(id).is_some()).cloned().unwrap_or_default();
+        Planned { meeting, done: bot.is_empty(), bot, from: self.now as i64 / 1000 }
+    }
+
+    fn fresh(&self, id: GroupChatId, old: &Old, messages: &[&Said], planned: Option<&Planned>) -> GroupChat {
+        let group = &old.record.group;
+        let created = millis(&group.created).unwrap_or(self.now);
+        let asked = messages.iter().find(|m| m.author.is_none() && m.kind == "message").map(|m| m.text.clone());
+        let purpose = group.purpose.clone().filter(|text| !text.trim().is_empty());
+        // (A chat nobody wrote in waits for the first message, which says what it's for.)
+        let empty = messages.is_empty() && !old.unread;
+        let mut chat = GroupChat {
+            kuvo: 2,
+            group_chat: GroupChatRef { host: self.host.clone(), id },
+            creator: Creator::User,
+            leader: String::new(),
+            name: group.name.clone(),
+            item: None,
+            purpose: (!empty).then(|| purpose.clone().or(asked).unwrap_or_else(|| group.name.clone())),
+            asked_of: None,
+            created_at: created,
+            updated_at: self.now,
+            // Never one it had before, also when it comes back after it was deleted here: its
+            // turns and mail are named by it.
+            revision: self.now,
+            state: if empty { GroupChatState::AwaitingPurpose } else { GroupChatState::Resting },
+            rest: (!empty).then_some(Rest { reason: RestReason::Answered, at: self.now, member: None }),
+            members: vec![],
+            agenda: vec![],
+            messages: vec![],
+            brought: vec![],
+            viewed_through: 0,
+            asked: vec![],
+            unheard: None,
+            wishes: vec![],
+            scopes: vec![],
+            reserved: vec![],
+            unposted: vec![],
+            leader_due: false,
+            alone: 0,
+            grant: None,
+            limited: None,
+            requests: vec![],
+            checks: vec![],
+            results: vec![],
+            outbox: vec![],
+            receipts: vec![],
+        };
+        self.join(&mut chat, group, messages);
+        let there = |m: &&Member| m.admission.status != Admission::Failed;
+        if let Some(MemberSpec::Bot(bot)) = chat.members.iter().find(there).or(chat.members.first()).map(|m| &m.spec) {
+            chat.leader = bot.clone();
+        }
+        self.add(&mut chat, old, messages);
+        let mut notices = vec![];
+        if let Some(purpose) = purpose.filter(|_| empty) {
+            notices.push(format!("What this group chat is for: {purpose}"));
+        }
+        if old.unread {
+            notices.push("Some earlier messages here couldn’t be read. They’re still in Kuvo’s folder on this computer.".into());
+        }
+        if let Some(planned) = planned {
+            notices.push(self.meeting_words(planned));
+        }
+        let at = chat.messages.last().map_or(created, |m| m.at);
+        self.notices(&mut chat, notices, at);
+        chat
+    }
+
+    /// Those in the old chat that aren't in this one. A bot of another computer joins with the next
+    /// message; one that left keeps its name on what it said.
+    fn join(&self, chat: &mut GroupChat, group: &Group, messages: &[&Said]) {
+        let mut seen: HashSet<_> = chat.members.iter()
+            .filter_map(|m| match &m.spec { MemberSpec::Bot(id) => Some(id.clone()), _ => None })
+            .collect();
+        let named = |m: &&Said| m.tasks.iter().flatten().map(|part| part.bot.clone()).chain(m.author.clone()).collect::<Vec<_>>();
+        let gone = messages.iter().flat_map(named).map(|id| (id, false));
+        let all: Vec<_> = group.members.iter().map(|id| (id.clone(), true)).chain(gone).collect();
+        let last = messages.last().map_or(0, |_| chat.messages.len() + messages.len()) as u64;
+        for (id, stays) in all {
+            if id.is_empty() || !seen.insert(id.clone()) {
+                continue;
+            }
+            let here = self.bot(&id);
+            let status = match &here {
+                _ if !stays => Admission::Failed,
+                Some(_) => Admission::Joined,
+                None => Admission::Pending,
+            };
+            let joined = here.as_ref().filter(|_| status == Admission::Joined);
+            chat.members.push(Member {
+                name: match &here {
+                    Some(bot) => bot.name().to_owned(),
+                    None if status == Admission::Failed => LEFT.into(),
+                    // Its computer says it.
+                    None => String::new(),
+                },
+                spec: MemberSpec::Bot(id.clone()),
+                computer_name: joined.map(|_| self.computer.clone()),
+                model: None,
+                admission: AdmissionReceipt {
+                    operation: format!("{}_admit_{}_{}", chat.group_chat.id, chat.revision, chat.members.len()),
+                    member: Some(MemberId::Bot(id)),
+                    status,
+                    computer: joined.map(|_| self.host.clone()),
+                    conversation: joined.map(|bot| bot.session.clone()),
+                    reason: (status == Admission::Failed).then(|| "It isn’t in this group chat any more.".into()),
+                },
+                invited_at: None,
+                unavailable: None,
+                read_through: last.saturating_sub(RECENT),
+            });
+        }
+    }
+
+    fn add(&self, chat: &mut GroupChat, old: &Old, messages: &[&Said]) {
+        if messages.is_empty() {
+            return;
+        }
+        let viewed = old.record.group.viewed.as_deref().and_then(millis).unwrap_or(0);
+        let mut seen = chat.messages.last().map_or(0, |m| m.sequence) == chat.viewed_through;
+        let mut unfinished = old.record.unfinished();
+        let mut at = chat.messages.last().map_or(chat.created_at, |m| m.at);
+        for said in messages {
+            at = millis(&said.time).unwrap_or(at);
+            let author = said.author.clone().map(MemberId::Bot);
+            seen &= author.is_none() || said.kind == "note" || at <= viewed;
+            let (kind, text) = match said.kind.as_str() {
+                "meeting" => (MessageKind::Notice, format!("Meeting: {}", said.text)),
+                "note" => (MessageKind::Notice, said.text.clone()),
+                _ if author.is_none() => (MessageKind::User, said.text.clone()),
+                _ => (MessageKind::Speech, said.text.clone()),
+            };
+            let author = author.filter(|_| kind == MessageKind::Speech);
+            let sequence = { let row = chat.post(kind, author, text); row.at = at; row.sequence };
+            if seen {
+                chat.viewed_through = sequence;
+            }
+            let parts = said.tasks.as_deref().unwrap_or_default();
+            if !parts.is_empty() {
+                unfinished |= parts.iter().any(|part| part.state == "waiting");
+                let words = parts.iter().map(|part| part_words(chat, part)).collect::<Vec<_>>().join("\n");
+                self.notices(chat, vec![words], at);
+            }
+        }
+        if unfinished {
+            self.notices(chat, vec!["This group chat was still going on when Kuvo was updated. Write a message to take it up again.".into()], at);
+        }
+        chat.brought = messages.iter().map(|m| m.id.clone()).collect();
+    }
+
+    /// Kuvo's own lines. They make nothing unread that was read.
+    fn notices(&self, chat: &mut GroupChat, words: Vec<String>, at: u64) {
+        for text in words {
+            let seen = chat.messages.last().map_or(0, |m| m.sequence) == chat.viewed_through;
+            let row = chat.post(MessageKind::Notice, None, text);
+            row.at = at;
+            let sequence = row.sequence;
+            if seen {
+                chat.viewed_through = sequence;
+            }
+        }
+    }
+
+    fn meeting_words(&self, planned: &Planned) -> String {
+        let topic = &planned.meeting.topic;
+        let Some(bot) = self.bot(&planned.bot) else {
+            return format!("The meeting “{topic}” isn’t planned any more, because no bot of this group chat is on {}. Ask one of them to plan it.", self.computer);
+        };
+        match planned.when(&clock::zone_of(&bot.folder), planned.from) {
+            Some(_) => format!("The meeting “{topic}” is now in {}’s schedule.", bot.name()),
+            None => format!("The meeting “{topic}” was planned for a time that has passed."),
+        }
+    }
+
+    /// Puts each meeting in its bot's schedule, once. Only after the update can't be gone back from:
+    /// the version before would hold the meeting itself as well.
+    fn plan_meetings(&self) {
+        for (old, id) in self.ids().unwrap_or_default() {
+            let done = (|| {
+                let Some(mut note) = self.note(&old)? else { return Ok(()) };
+                let Some(planned) = note.meeting.as_mut().filter(|planned| !planned.done) else { return Ok(()) };
+                match self.store.load(&id) {
+                    Ok(chat) => self.plan(&chat, planned)?,
+                    // Deleted, and its meeting with it.
+                    Err(GroupChatError::Missing) => (),
+                    Err(error) => return Err(error),
+                }
+                planned.done = true;
+                self.save_note(&old, &note)
+            })();
+            if let Err(error) = done {
+                eprintln!("Kuvo could not plan the meeting of the group chat {old}: {error}");
+            }
+        }
+    }
+
+    fn plan(&self, chat: &GroupChat, planned: &Planned) -> Reply<()> {
+        let Some(bot) = self.bot(&planned.bot) else { return Ok(()) };
+        // Its letters come of the chat, so one that was added and not noted is found again.
+        let hash = service::digest(&("meeting", &chat.group_chat.id))?;
+        let letters = &hash[..12];
+        if inbox::find_key(&bot.folder, letters, false)?.is_some() || bot.folder.join(".occurrences").join(letters).try_exists()? {
+            return Ok(());
+        }
+        let now = kuvo_store::now_ms() / 1000;
+        let Some(due) = planned.when(&clock::zone_of(&bot.folder), planned.from) else { return Ok(()) };
+        let every = planned.meeting.every.as_deref();
+        // (One that came due since the update is held now.)
+        let due = match every {
+            Some(_) if due <= now + 60 => planned.when(&clock::zone_of(&bot.folder), now + 60).unwrap_or(due),
+            _ => due.max(now + 60),
+        };
+        let leads = chat.leader == bot.id;
+        let link = serde_json::json!({ "groupChat": chat.group_chat });
+        let topic = &planned.meeting.topic;
+        let how = if leads {
+            "You lead it. Take the topic up there with group_chat_plan"
+        } else {
+            "Take the topic up there with group_chat_say, so its leader goes on with it"
+        };
+        let note = format!("It’s time for the meeting of the group chat “{}”. Its topic: {topic}\n\n{how}, and give {link}.", chat.name);
+        let summary = format!("Meeting in {}: {}", chat.name, folder::one_line(topic, 80));
+        Wakes::add_wake_as(&bot.folder, due, every, Some(&summary), &note, letters)
+            .map(drop)
+            .map_err(|crate::wakes::routes::Said(why)| invalid(&why))
+    }
+}
+
+impl Planned {
+    /// When it's next held, in seconds. None: only once, and that has passed.
+    fn when(&self, zone: &TimeZone, now: i64) -> Option<i64> {
+        let due = self.meeting.next.parse::<Timestamp>().ok()?.as_second();
+        let Some(every) = self.meeting.every.as_deref().filter(|every| clock::repeats(every)) else {
+            return (due > now).then_some(due);
+        };
+        if due > now {
+            return Some(due);
+        }
+        let days = every == "weekdays" || every.ends_with(['d', 'w']);
+        let repeat = match self.meeting.at.filter(|at| days && *at < 1440) {
+            Some(at) => {
+                const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+                let day = self.meeting.weekday.filter(|_| every.ends_with('w'))
+                    .and_then(|day| DAYS.get(usize::from(day).checked_sub(1)?)).unwrap_or(&"");
+                clock::kept(zone, due, &format!("{every}@{day}{:02}{:02}", at / 60, at % 60))
+            }
+            None => clock::kept(zone, due, every),
+        };
+        Some(clock::next(zone, due, &repeat, now))
+    }
+}
+
+/// After the update can't be gone back from.
+pub(super) fn follow_trial(home: PathBuf, store: Arc<Store>, host: String, computer: String) {
+    if !home.join("group_chats/earlier").is_dir() {
+        return;
+    }
+    tokio::spawn(async move {
+        while kuvo_store::kuvo_updates::on_trial(&home) {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        }
+        let _ = tokio::task::spawn_blocking(move || {
+            OldGroups { home: &home, store: &store, host, computer, now: kuvo_store::now_ms() as u64 }.plan_meetings();
+        }).await;
+    });
+}
+
+fn part_words(chat: &GroupChat, part: &Part) -> String {
+    let name = chat.member(&MemberId::Bot(part.bot.clone())).map(|m| m.name.as_str())
+        .filter(|name| !name.is_empty()).unwrap_or("A bot");
+    let state = match part.state.as_str() {
+        "done" => "Done".into(),
+        "failed" => "Didn’t finish".into(),
+        "working" => format!("Goes on in {name}’s own conversation"),
+        _ => "Not started".into(),
+    };
+    format!("{name}: {} ({state})", part.task)
+}
+
+fn stamp(folder: &Path) -> io::Result<String> {
+    let of = |name: &str| match fs::metadata(folder.join(name)) {
+        Ok(meta) => {
+            let at = meta.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+            Ok(format!("{}:{}", meta.len(), at.as_nanos()))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok("none".into()),
+        Err(error) => Err(error),
+    };
+    Ok(format!("{} {}", of("group.json")?, of("messages.json")?))
+}
+
+/// None: there's no chat here that this version could read.
+fn read(folder: &Path, id: &str) -> Reply<Option<Old>> {
+    let Some(bytes) = files::read(&folder.join("group.json"))? else { return Ok(None) };
+    let record: Record = serde_json::from_slice(&bytes)?;
+    if record.kuvo > 1 {
+        return Err(GroupChatError::Version(record.kuvo));
+    }
+    if record.group.id != id {
+        return Err(GroupChatError::Conflict);
+    }
+    let rows: Option<Vec<Value>> = match files::read(&folder.join("messages.json"))? {
+        Some(bytes) => serde_json::from_slice(&bytes).ok(),
+        None => Some(vec![]),
+    };
+    let mut unread = rows.is_none();
+    let mut messages: Vec<Said> = rows.unwrap_or_default().into_iter()
+        .filter_map(|row| serde_json::from_value(row).inspect_err(|_| unread = true).ok())
+        .collect();
+    if let Some(undo) = &record.pending_undo
+        && messages.get(undo.remaining).is_some_and(|m| m.id == undo.message)
+    {
+        messages.truncate(undo.remaining);
+    }
+    let mut ids = HashSet::new();
+    messages.retain(|m| ids.insert(m.id.clone()));
+    Ok(Some(Old { record, messages, unread }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const OLD: &str = "grp_7k2m9x";
+    // (As 0.7.2's own store wrote them.)
+    const GROUP: &str = include_str!("../../tests/group_chats/old/grp_7k2m9x/group.json");
+    const MESSAGES: &str = include_str!("../../tests/group_chats/old/grp_7k2m9x/messages.json");
+    const NOW: u64 = 1_798_200_000_000;
+
+    struct Computer {
+        home: tempfile::TempDir,
+        store: Store,
+        starts: std::cell::Cell<u64>,
+    }
+
+    impl Computer {
+        /// With Mira. Scout is on another computer.
+        fn new() -> Self {
+            let home = tempfile::tempdir().unwrap();
+            let store = Store::new(home.path());
+            let computer = Self { home, store, starts: Default::default() };
+            computer.bot("bot_mira", "Mira");
+            computer.write("group.json", &serde_json::from_str(GROUP).unwrap());
+            computer.write("messages.json", &serde_json::from_str(MESSAGES).unwrap());
+            computer
+        }
+        fn bot(&self, id: &str, name: &str) {
+            let folder = self.home.path().join("bots").join(id);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("bot.json"), json!({"kuvo":1,"id":id,"name":name}).to_string()).unwrap();
+            fs::write(folder.join("session"), format!("ses_{name}")).unwrap();
+        }
+        fn path(&self, name: &str) -> PathBuf {
+            self.home.path().join("groups").join(OLD).join(name)
+        }
+        fn write(&self, name: &str, value: &Value) {
+            files::write_atomic(&self.path(name), &serde_json::to_vec_pretty(value).unwrap()).unwrap();
+        }
+        fn old(&self) -> (Vec<u8>, Vec<u8>) {
+            (fs::read(self.path("group.json")).unwrap(), fs::read(self.path("messages.json")).unwrap())
+        }
+        /// What 0.7.2 writes after it was gone back to.
+        fn say(&self, id: &str, text: &str) {
+            let mut messages: Vec<Value> = serde_json::from_slice(&self.old().1).unwrap();
+            messages.push(json!({"id":id,"text":text,"time":"2026-12-24T10:00:00Z","kind":"message"}));
+            self.write("messages.json", &messages.into());
+        }
+        fn old_groups(&self) -> OldGroups<'_> {
+            self.starts.set(self.starts.get() + 1);
+            OldGroups { home: self.home.path(), store: &self.store, host: "keyA".into(), computer: "Atlas".into(), now: NOW + self.starts.get() }
+        }
+        fn start(&self) {
+            self.old_groups().bring();
+        }
+        fn id(&self) -> GroupChatId {
+            GroupChatId::of_earlier(OLD).unwrap()
+        }
+        fn chat(&self) -> GroupChat {
+            self.store.load(&self.id()).unwrap()
+        }
+        fn delete(&self) {
+            fs::remove_dir_all(self.home.path().join("group_chats").join(self.id().as_str())).unwrap();
+        }
+        fn wakes(&self) -> Vec<String> {
+            folder::names(&self.home.path().join("bots/bot_mira/wakes"))
+        }
+    }
+
+    fn texts(chat: &GroupChat) -> Vec<&str> {
+        chat.messages.iter().map(|m| m.text.as_str()).collect()
+    }
+
+    #[test]
+    fn a_group_chat_of_0_7_2_opens_as_one_of_todays_with_all_it_had() {
+        let computer = Computer::new();
+        let before = computer.old();
+        pins::change(computer.home.path(), |pins| {
+            pins.pin(OLD, None, &pins::Now { chief: None, there: &|_| true }).unwrap();
+        }).unwrap();
+        computer.start();
+
+        let chat = computer.chat();
+        assert_eq!((chat.name.as_str(), chat.purpose.as_deref(), chat.leader.as_str()), ("Release", Some("Ship it"), "bot_mira"));
+        assert_eq!(chat.group_chat.host, "keyA");
+        let members: Vec<_> = chat.members.iter().map(|m| (m.name.as_str(), m.admission.status, m.admission.conversation.as_deref())).collect();
+        assert_eq!(members, [
+            ("Mira", Admission::Joined, Some("ses_Mira")),
+            ("", Admission::Pending, None),
+            (LEFT, Admission::Failed, None),
+        ]);
+        let mira = Some(MemberId::Bot("bot_mira".into()));
+        let said: Vec<_> = chat.messages.iter().map(|m| (m.kind, m.author.clone(), m.text.as_str())).collect();
+        assert_eq!(said, [
+            (MessageKind::User, None, "Can we ship on Friday?"),
+            (MessageKind::Speech, mira.clone(), "The build passes."),
+            (MessageKind::Notice, None, "Scout couldn’t answer: the coding agents aren’t running."),
+            (MessageKind::Speech, Some(MemberId::Bot("bot_gone".into())), "The notes are missing."),
+            (MessageKind::Speech, mira, "Friday, once the notes are written."),
+            (MessageKind::Notice, None, "A bot: Write the notes (Not started)\nMira: Tag the release (Done)"),
+            (MessageKind::Notice, None, "Meeting: Where things stand"),
+            (MessageKind::Speech, Some(MemberId::Bot("bot_scout".into())), "Notes are half done."),
+            (MessageKind::Notice, None, "This group chat was still going on when Kuvo was updated. Write a message to take it up again."),
+            (MessageKind::Notice, None, "The meeting “Where things stand” is now in Mira’s schedule."),
+        ]);
+        assert!(chat.messages.iter().zip(1..).all(|(m, n)| m.sequence == n));
+        assert_eq!(chat.messages[0].at, millis("2026-12-14T09:00:00Z").unwrap());
+        // Scout's report came after the person last looked.
+        assert_eq!(chat.viewed_through, 7);
+        // It rests, and nobody is asked or told anything.
+        assert_eq!(chat.state, GroupChatState::Resting);
+        assert!(chat.outbox.is_empty() && chat.grant.is_none() && chat.asked.is_empty() && !chat.leader_due);
+        assert_eq!(pins::read(computer.home.path()).unwrap().order(&pins::Now { chief: None, there: &|id| id != OLD }), [chat.group_chat.id.as_str()]);
+
+        assert_eq!(computer.old(), before, "0.7.2 finds its chat as it left it");
+        computer.start();
+        assert_eq!(computer.chat(), chat, "a second start changes nothing");
+    }
+
+    #[test]
+    fn one_cut_off_between_its_two_files_comes_along_once() {
+        let computer = Computer::new();
+        // Cut off before the chat was there: only its folder and a draft are.
+        let folder = computer.home.path().join("group_chats").join(computer.id().as_str());
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(".tmpDraft"), "{").unwrap();
+        assert_eq!(computer.store.list().unwrap(), []);
+        computer.start();
+        let chat = computer.chat();
+        // Cut off after the chat, before its note.
+        let note = computer.old_groups().note_path(OLD);
+        fs::remove_file(&note).unwrap();
+        computer.start();
+        assert_eq!(computer.chat(), chat);
+        // The same with messages that were added.
+        let before = fs::read(&note).unwrap();
+        computer.say("gm_8", "Still on for Friday?");
+        computer.start();
+        let chat = computer.chat();
+        fs::write(&note, before).unwrap();
+        computer.start();
+        assert_eq!(computer.chat(), chat);
+        assert_eq!(texts(&chat).iter().filter(|text| **text == "Still on for Friday?").count(), 1);
+    }
+
+    #[test]
+    fn what_0_7_2_writes_after_a_failed_update_is_added_at_the_end_once() {
+        let computer = Computer::new();
+        computer.start();
+        // Written here before the update failed.
+        let mut chat = computer.chat();
+        let was = chat.revision;
+        chat.revision += 1;
+        chat.post(MessageKind::User, None, "From today’s Kuvo".into());
+        chat.viewed_through = chat.messages.last().unwrap().sequence;
+        computer.store.save(&chat, Some(was)).unwrap();
+        let had = texts(&chat).len();
+
+        // The same words as one it has, under an ID of its own.
+        computer.say("gm_8", "Can we ship on Friday?");
+        computer.say("gm_9", "Then on Monday.");
+        let mut group: Value = serde_json::from_slice(&computer.old().0).unwrap();
+        group["talking"] = false.into();
+        group["group"]["name"] = "Release 2".into();
+        group["group"]["members"] = json!(["bot_mira", "bot_scout", "bot_new"]);
+        computer.write("group.json", &group);
+        computer.start();
+        computer.start();
+        let chat = computer.chat();
+        assert_eq!(texts(&chat)[had - 1..], ["From today’s Kuvo", "Can we ship on Friday?", "Then on Monday."]);
+        assert_eq!(chat.viewed_through, chat.messages.last().unwrap().sequence);
+        assert_eq!(chat.name, "Release 2");
+        assert_eq!(chat.members.len(), 4);
+        assert!(chat.outbox.is_empty() && !chat.leader_due);
+    }
+
+    #[test]
+    fn a_deleted_one_stays_deleted_until_something_new_is_written_in_it() {
+        let computer = Computer::new();
+        computer.start();
+        let first = computer.chat();
+        computer.delete();
+        computer.start();
+        assert_eq!(computer.store.list().unwrap(), []);
+        // Written again without a change, as 0.7.2 does when it's looked at.
+        computer.write("group.json", &serde_json::from_slice(&computer.old().0).unwrap());
+        computer.start();
+        assert_eq!(computer.store.list().unwrap(), []);
+
+        computer.say("gm_8", "Are you there?");
+        computer.start();
+        let chat = computer.chat();
+        // With what was said before, and never under a revision it had.
+        assert_eq!(texts(&chat)[..8], texts(&first)[..8]);
+        assert!(texts(&chat).contains(&"Are you there?"));
+        assert!(chat.revision > first.revision);
+        computer.delete();
+        computer.start();
+        assert_eq!(computer.store.list().unwrap(), []);
+    }
+
+    #[test]
+    fn a_meeting_is_planned_once_and_never_again_once_it_was_taken_away() {
+        let computer = Computer::new();
+        computer.start();
+        assert_eq!(computer.wakes(), Vec::<String>::new(), "not while the update can fail");
+        computer.old_groups().plan_meetings();
+        let planned = computer.wakes();
+        assert_eq!(planned.len(), 1);
+        assert!(planned[0].starts_with("1893996000-") && planned[0].contains("-1w@Mon"), "{planned:?}");
+        let note = fs::read_to_string(computer.home.path().join("bots/bot_mira/wakes").join(&planned[0])).unwrap();
+        assert!(note.contains("“Release”") && note.contains("Where things stand") && note.contains("group_chat_plan") && note.contains(computer.id().as_str()), "{note}");
+        // Cut off after it was planned, before that was noted.
+        let mut cut: Value = serde_json::from_slice(&fs::read(computer.old_groups().note_path(OLD)).unwrap()).unwrap();
+        cut["meeting"]["done"] = false.into();
+        fs::write(computer.old_groups().note_path(OLD), cut.to_string()).unwrap();
+        computer.old_groups().plan_meetings();
+        assert_eq!(computer.wakes(), planned);
+
+        fs::remove_file(computer.home.path().join("bots/bot_mira/wakes").join(&planned[0])).unwrap();
+        computer.say("gm_8", "Still meeting?");
+        computer.start();
+        computer.old_groups().plan_meetings();
+        assert_eq!(computer.wakes(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_single_meeting_whose_time_has_passed_only_leaves_its_line() {
+        let computer = Computer::new();
+        let mut group: Value = serde_json::from_str(GROUP).unwrap();
+        group["group"]["meeting"] = json!({"next":"2026-12-20T09:00:00Z","topic":"Launch"});
+        computer.write("group.json", &group);
+        computer.start();
+        computer.old_groups().plan_meetings();
+        assert_eq!(computer.wakes(), Vec::<String>::new());
+        assert_eq!(texts(&computer.chat()).last(), Some(&"The meeting “Launch” was planned for a time that has passed."));
+    }
+
+    #[test]
+    fn one_without_messages_waits_for_the_first_and_one_unreadable_says_so() {
+        let computer = Computer::new();
+        let mut group: Value = serde_json::from_str(GROUP).unwrap();
+        group["talking"] = false.into();
+        group["group"].as_object_mut().unwrap().remove("meeting");
+        computer.write("group.json", &group);
+        computer.write("messages.json", &json!([]));
+        computer.start();
+        let chat = computer.chat();
+        assert_eq!((chat.state, chat.purpose.as_deref()), (GroupChatState::AwaitingPurpose, None));
+        assert_eq!(texts(&chat), ["What this group chat is for: Ship it"]);
+
+        let computer = Computer::new();
+        let good = computer.old().1;
+        fs::write(computer.path("messages.json"), "[{").unwrap();
+        computer.start();
+        assert!(texts(&computer.chat())[0].starts_with("Some earlier messages here couldn’t be read."));
+        // Readable again: they come along then.
+        fs::write(computer.path("messages.json"), good).unwrap();
+        computer.start();
+        assert!(texts(&computer.chat()).contains(&"Can we ship on Friday?"));
+
+        // One a newer Kuvo wrote is left alone.
+        let computer = Computer::new();
+        computer.write("group.json", &json!({"kuvo":2,"group":{}}));
+        computer.start();
+        assert_eq!(computer.store.list().unwrap(), []);
+    }
+
+    /// How long much of it takes: `cargo test … --release -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn two_hundred_chats_with_a_hundred_thousand_messages() {
+        let computer = Computer::new();
+        fs::remove_dir_all(computer.home.path().join("groups")).unwrap();
+        for chat in 0..200 {
+            let folder = computer.home.path().join(format!("groups/grp_big{chat}"));
+            fs::create_dir_all(&folder).unwrap();
+            let group = json!({"kuvo":1,"status":"active","group":{"id":format!("grp_big{chat}"),"name":format!("Chat {chat}"),
+                "members":["bot_mira","bot_scout"],"seats":{},"heard":{},"created":"2026-12-14T08:59:00Z"}});
+            let messages: Vec<_> = (0..500).map(|n| json!({"id":format!("gm_{chat}_{n}"),"author":(n % 3 != 0).then_some("bot_mira"),
+                "text":"The build passes, and the notes are written. ".repeat(12),"time":"2026-12-14T09:01:00Z","kind":"message"})).collect();
+            fs::write(folder.join("group.json"), group.to_string()).unwrap();
+            fs::write(folder.join("messages.json"), serde_json::to_vec_pretty(&messages).unwrap()).unwrap();
+        }
+        for what in ["the first start", "the next start"] {
+            let began = std::time::Instant::now();
+            computer.start();
+            println!("{what}: {:?}", began.elapsed());
+        }
+        assert_eq!(computer.store.list().unwrap().len(), 200);
+    }
+}

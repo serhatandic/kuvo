@@ -392,6 +392,9 @@ pub struct GroupChat {
     pub members: Vec<Member>,
     pub agenda: Vec<AgendaPoint>,
     pub messages: Vec<Message>,
+    /// The messages of a 0.7.2 group chat that came last, by their old IDs (`old_groups`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub brought: Vec<String>,
     pub viewed_through: u64,
     /// Messages from the person not dealt with yet, in order.
     pub asked: Vec<Asked>,
