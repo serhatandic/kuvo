@@ -263,15 +263,38 @@ async fn what_it_writes_to_you_gives_way_to_the_last_thing_done() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_command_beside_others_is_gone_back_to() {
+async fn of_several_under_way_the_one_that_has_run_longest_is_named() {
     let mut heard = Heard::new();
     heard.runs(1_000, "build", "shell", json!({ "command": "npm run build" })).await;
     heard.command(3_000, 3_100, "look", "cat a.rs").await;
+    heard.runs(4_000, "tests", "shell", json!({ "command": "npm test" })).await;
     heard.until(20_000).await;
-    assert_eq!(heard.said(), ["Thinking", "Building the project", "Read a.rs", "Building the project"]);
-    assert_eq!(heard.line()["running"], true);
+    // (What began and ended beside it nodded, and never took its place.)
+    assert_eq!(heard.said(), ["Thinking", "Building the project"]);
+    assert_eq!((heard.line()["running"].as_bool(), heard.line()["nods"].as_u64(), heard.last()["steps"].as_u64()), (Some(true), Some(1), Some(1)));
     let line = heard.lines.now.lock().unwrap()[SES].json(Instant::now());
     assert_eq!(line["line"]["elapsed"], 19_000, "from when it began");
+    // It ends, and the next longest is named, with its own time.
+    heard.ends(30_000, "build").await;
+    assert_eq!(words(heard.last()), "Built the project");
+    heard.until(40_000).await;
+    let line = heard.lines.now.lock().unwrap()[SES].json(Instant::now());
+    assert_eq!((words(&line).as_str(), line["line"]["elapsed"].as_u64()), ("Running the tests", Some(36_000)));
+    assert_eq!(heard.shown().last().unwrap().0, 30_000 + HOLD.as_millis() as u64);
+
+    // Three subagents at once, and the first is done before the others: each is named in its turn.
+    let mut heard = Heard::new();
+    for (at, id, task) in [(1_000, "a", "Look at the box"), (1_100, "b", "Look at the app"), (1_200, "c", "Look at the site")] {
+        heard.runs(at, id, "subagent", json!({ "description": task })).await;
+    }
+    heard.until(60_000).await;
+    assert_eq!(heard.said(), ["Thinking", "Waiting for a subagent: Look at the box"]);
+    heard.ends(60_000, "c").await;
+    heard.until(62_000).await;
+    assert_eq!(words(heard.last()), "Waiting for a subagent: Look at the box");
+    heard.ends(70_000, "a").await;
+    heard.until(72_000).await;
+    assert_eq!(heard.said()[2..], ["A subagent finished: Look at the box", "Waiting for a subagent: Look at the app"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -368,14 +391,23 @@ async fn a_failure_beside_newer_steps_is_never_hidden() {
     let failed = json!({ "metadata": { "exit": 1 } });
     let end = |id: &str| { let mut end = failed.clone(); end["id"] = id.into(); end };
     let notes = |heard: &Heard| heard.seen.iter().map(|(_, said)| (words(said), said["line"]["note"].as_str().unwrap_or_default().to_owned())).filter(|(_, note)| !note.is_empty()).map(|(said, _)| said).collect::<Vec<_>>();
-    // The build was said as it ran; then a file is read, and as that's said, the build fails.
+    // A file is read beside the build, and just after, the build fails.
     let mut heard = Heard::new();
     heard.runs(1_000, "build", "shell", json!({ "command": "npm run build" })).await;
     heard.command(3_000, 3_100, "look", "cat a.rs").await;
     heard.then(3_200, "session.tool.success", end("build")).await;
     heard.until(20_000).await;
-    assert_eq!(heard.said(), ["Thinking", "Building the project", "Read a.rs", "Building the project"]);
+    assert_eq!(heard.said(), ["Thinking", "Building the project"]);
     assert_eq!((heard.line()["note"].as_str(), heard.line()["nods"].as_u64()), (Some("failed"), Some(1)));
+    // A quick one fails beside it: that's said, and then the build again, with all its time.
+    let mut heard = Heard::new();
+    heard.runs(1_000, "build", "shell", json!({ "command": "npm run build" })).await;
+    heard.runs(3_000, "tests", "shell", json!({ "command": "npm test" })).await;
+    heard.then(5_000, "session.tool.success", end("tests")).await;
+    heard.until(20_000).await;
+    assert_eq!((notes(&heard), heard.said().last().unwrap().as_str()), (vec!["Running the tests".to_owned()], "Building the project"));
+    let line = heard.lines.now.lock().unwrap()[SES].json(Instant::now());
+    assert_eq!(line["line"]["elapsed"], 19_000);
     // Both end while the line can't change yet, the build first, and another step begins.
     let mut heard = Heard::new();
     heard.command(1_000, 1_100, "first", "cat a.rs").await;
