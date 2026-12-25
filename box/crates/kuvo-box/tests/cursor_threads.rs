@@ -966,10 +966,15 @@ fn run_cursor_own_folders() {
         // A worker at rest from the version before stops, so what it shared can go.
         agent.close_thread(SECOND).await.unwrap();
         agent.prepare_replacement().await.unwrap();
-        let record = runtime.holders().records().await.unwrap().pop().unwrap();
+        // (The other's record may still be there: its holder is about to go.)
+        let of_first = || async {
+            let records = runtime.holders().records().await.unwrap();
+            records.into_iter().find(|record| record.meta["session"] == FIRST && record.exited.is_none()).unwrap()
+        };
+        let record = of_first().await;
         let mut old = runtime.holders().adopt(&record, Replay::Idle).await.unwrap();
         old.input.note(serde_json::Map::from_iter([("cursorAdapter".into(), 3.into())])).await.unwrap();
-        while runtime.holders().records().await.unwrap()[0].meta["cursorAdapter"] != 3 {
+        while of_first().await.meta["cursorAdapter"] != 3 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(!kuvo_agents::cursor::folders::retire_shared(&home).await.unwrap());

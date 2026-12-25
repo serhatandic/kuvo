@@ -419,3 +419,21 @@ async fn what_all_conversations_shared_goes_once_the_update_stays_and_nothing_fr
     assert!(made.account().join("auth.json").is_file() && work.join("auth.json").is_file());
     assert!(retire_shared(&made.home).await.unwrap(), "there's nothing left to take");
 }
+
+/// Holders end all the time, and take their records with them.
+#[tokio::test]
+async fn records_are_read_again_when_one_goes_meanwhile_and_not_when_one_is_damaged() {
+    let tries = std::cell::Cell::new(0);
+    let going = || async {
+        tries.set(tries.get() + 1);
+        if tries.get() < 3 { Err(io::ErrorKind::NotFound.into()) } else { Ok(tries.get()) }
+    };
+    assert_eq!(read_again(going).await.unwrap(), 3);
+    tries.set(0);
+    let damaged = || async {
+        tries.set(tries.get() + 1);
+        Err::<(), _>(io::ErrorKind::InvalidData.into())
+    };
+    assert!(read_again(damaged).await.is_err());
+    assert_eq!(tries.get(), 1);
+}

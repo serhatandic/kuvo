@@ -141,22 +141,18 @@ pub(super) async fn stop_workers(home: &Home, name: &str, value: &str) -> io::Re
         let note = |name: &str| record.meta.get(name).and_then(Value::as_str);
         record.exited.is_none() && note("kind") == Some("cursor") && note(name) == Some(value)
     };
-    let (mut asked, mut unread) = (HashSet::new(), 0);
+    let mut asked = HashSet::new();
     let stopped = async {
         loop {
             // One that can't be read keeps none that can from being stopped, but it may be one of them.
-            // (A record that goes as they're read makes reading them fail too: they're read again.)
             for record in holders.records().await?.into_iter().filter(runs) {
                 if !asked.contains(&record.id) {
                     holders.stop(&record)?;
                     asked.insert(record.id);
                 }
             }
-            match holders.retention_records().await {
-                Ok(records) if !records.iter().any(runs) => return Ok(()),
-                Ok(_) => unread = 0,
-                Err(error) if unread >= 20 => return Err(error),
-                Err(_) => unread += 1,
+            if !all_records(&holders).await?.iter().any(runs) {
+                return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -207,10 +203,27 @@ async fn sweep_for(
     Ok(())
 }
 
+/// Every holder's record; an error if one can't be read.
+async fn all_records(holders: &Directory) -> io::Result<Vec<Record>> {
+    read_again(|| holders.retention_records()).await
+}
+
+/// A record that goes as they're read makes that fail as well: then they're read again.
+async fn read_again<T, F: Future<Output = io::Result<T>>>(read: impl Fn() -> F) -> io::Result<T> {
+    for _ in 0..20 {
+        match read().await {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            read => return read,
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    read().await
+}
+
 /// The conversations Grok Build's workers that still run have open.
 async fn running(home: &Home) -> io::Result<HashSet<String>> {
     let mut sessions = HashSet::new();
-    for record in Directory::for_home(home).retention_records().await? {
+    for record in all_records(&Directory::for_home(home)).await? {
         if record.exited.is_none() {
             sessions.extend(record.meta.get("session").and_then(Value::as_str).map(str::to_owned));
         }
@@ -226,7 +239,7 @@ pub async fn retire_shared(home: &Home) -> io::Result<bool> {
     if shared.is_empty() {
         return Ok(true);
     }
-    for record in Directory::for_home(home).retention_records().await? {
+    for record in all_records(&Directory::for_home(home)).await? {
         if record.exited.is_none()
             && record.meta.get("kind").and_then(Value::as_str) == Some("cursor")
             && !keeps_own_folders(&record.meta)
