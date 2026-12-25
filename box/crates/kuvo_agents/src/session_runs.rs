@@ -163,8 +163,13 @@ enum Command {
     /// Uncertain handoffs looked at again.
     Reconciled {
         session: String,
-        retry: bool,
-        remaining: bool,
+        settled: line::Settled,
+    },
+    /// Its uncertain messages that wait for the person, while Kuvo asks its agent about any other.
+    /// None where it asks about none.
+    Unsettled {
+        session: String,
+        reply: Reply<Option<BTreeSet<String>>>,
     },
     HandOver {
         held: BTreeSet<String>,
@@ -227,6 +232,7 @@ impl Command {
             | Self::AfterEnd { session, .. }
             | Self::CheckSteers { session }
             | Self::Reconciled { session, .. }
+            | Self::Unsettled { session, .. }
             | Self::Stopped { session }
             | Self::Revoked { session }
             | Self::Wake { session }
@@ -394,6 +400,8 @@ struct Conversation {
     waiting_files: Vec<Command>,
     editing: bool,
     checking: bool,
+    /// Messages its agent was asked about and nobody could settle: they wait for the person.
+    left_to_person: BTreeSet<String>,
     /// A next-step delivery may be waiting; idle step notifications do not read disk.
     step_waiting: bool,
     step_seen_while_starting: bool,
@@ -1265,7 +1273,17 @@ impl SessionRuns {
                     continue;
                 }
             }
-            return Ok(Some(line.iter().map(|input| input.listed_in(session, known)).collect()));
+            let mut listed: Vec<_> = line.iter().map(|input| input.listed_in(session, known)).collect();
+            if listed.iter().any(|item| item["unconfirmed"] == true)
+                && let Some(left) = self.call(|reply| Command::Unsettled { session: session.to_owned(), reply }).await?
+            {
+                for item in listed.iter_mut().filter(|item| item["unconfirmed"] == true
+                    && !item["id"].as_str().is_some_and(|id| left.contains(id)))
+                {
+                    item["settling"] = true.into();
+                }
+            }
+            return Ok(Some(listed));
         }
     }
 
@@ -2642,9 +2660,12 @@ impl Service {
             Command::CheckSteers { session } => self.check_steers(state, session).await,
             Command::Reconciled {
                 session,
-                retry,
-                remaining,
-            } => self.reconciled(state, &session, retry, remaining).await,
+                settled,
+            } => self.reconciled(state, &session, settled).await,
+            Command::Unsettled { session, reply } => {
+                let conversation = state.conversation(&session);
+                let _ = reply.send(Ok(conversation.checking.then(|| conversation.left_to_person.clone())));
+            }
         }
     }
 
@@ -3581,9 +3602,11 @@ impl Service {
         };
         if immediate_start {
             let wanted = id.clone();
+            let starts = crate::inbox::Start { agent: attempt.input.model.provider.clone(), ..Default::default() };
             let marked = self.store.edit_line(session, move |line| {
                 if let Some(waiting) = line.find_mut(&wanted) {
                     waiting.start_state = Some(crate::inbox::StartState::Handing);
+                    waiting.starts = Some(starts);
                     (true, true)
                 } else {
                     (false, false)

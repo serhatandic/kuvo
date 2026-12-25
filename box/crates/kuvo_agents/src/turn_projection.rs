@@ -185,8 +185,8 @@ impl Projection {
     }
 
     /// The agent has the message the turn starts with, or the turn ended: no restart sends it again.
-    async fn started(&self) {
-        if let Err(error) = self.store.start_settled(&self.session, &self.turn).await {
+    async fn started(&self, over: bool) {
+        if let Err(error) = self.store.start_settled(&self.session, &self.turn, over).await {
             eprintln!("Kuvo could not settle the start in {}: {error}", self.session);
         }
     }
@@ -489,7 +489,7 @@ impl Projection {
         self.note_seen(&last, result).await?;
         if result.took_prompt {
             self.settle_start().await;
-            self.started().await;
+            self.started(false).await;
         }
         Ok(())
     }
@@ -1330,7 +1330,7 @@ impl TurnWriter for Projection {
             if accepted && !std::mem::replace(&mut self.heard, true) {
                 #[cfg(debug_assertions)]
                 kuvo_store::test_stop::at("start-heard");
-                self.started().await;
+                self.started(false).await;
             }
             let mut ended = None;
             if let TurnEvent::Finished(result) = &event.event {
@@ -1381,7 +1381,7 @@ impl TurnWriter for Projection {
                 self.settle_start().await;
             }
             if finished {
-                self.started().await;
+                self.started(true).await;
             }
             self.leave_recorded().await;
             if matches!(&event.event, TurnEvent::Tool { .. }) {

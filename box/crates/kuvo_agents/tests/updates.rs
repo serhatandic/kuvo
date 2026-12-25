@@ -51,6 +51,8 @@ struct Script {
     prompts: Vec<String>,
     /// The IDs of the messages its own conversation has.
     has: Vec<String>,
+    /// Whether its agent can say which messages it has.
+    says: bool,
     catalog_ready: bool,
     include_opencode: bool,
 }
@@ -151,8 +153,9 @@ impl ActiveTurn for Quiet {
 
 impl Thread for StandThread {
     fn has_message<'a>(&'a self, id: &'a str) -> AdapterCall<'a, Option<bool>> {
-        let has = self.0.lock().unwrap().has.iter().any(|each| each == id);
-        Box::pin(async move { Ok(Some(has)) })
+        let script = self.0.lock().unwrap();
+        let has = script.says.then(|| script.has.iter().any(|each| each == id));
+        Box::pin(async move { Ok(has) })
     }
 
     fn start(
@@ -186,10 +189,27 @@ impl Thread for StandThread {
                         script.lock().unwrap().has.push(prompt.id.clone());
                     }
                     // ("silent" says nothing at all, until the resident goes.)
-                    if prompt.text.contains("exits") || prompt.text == "silent" {
+                    if prompt.text.contains("exits") || prompt.text.starts_with("silent") {
                         tokio::spawn(async move {
                             let _asked = sink;
                             std::future::pending::<()>().await;
+                        });
+                        return Ok(Arc::new(Quiet) as Arc<dyn ActiveTurn>);
+                    }
+                    // ("fails" ends without its agent having taken it.)
+                    if prompt.text == "fails" {
+                        tokio::spawn(async move {
+                            let _ = sink.event(EventEnvelope {
+                                position: None,
+                                delivery: kuvo_agents::session::Delivery::Live,
+                                event: TurnEvent::Finished(TurnResult {
+                                    outcome: Outcome::Failed(kuvo_agents::session::TurnError {
+                                        kind: "agent".into(), message: "Signed out.".into(), status: None, limit: None,
+                                    }),
+                                    took_prompt: false,
+                                    missed: Vec::new(),
+                                }),
+                            }).await;
                         });
                         return Ok(Arc::new(Quiet) as Arc<dyn ActiveTurn>);
                     }
@@ -303,6 +323,7 @@ impl Case {
                 let_go: Vec::new(),
                 prompts: Vec::new(),
                 has: Vec::new(),
+                says: true,
                 catalog_ready: false,
                 include_opencode: false,
             })),
@@ -835,9 +856,13 @@ const SETTLES: Duration = Duration::from_millis(2500);
 
 /// A conversation at rest, sent `words`, its agent asked `asked` times by now.
 async fn asked(case: &Case, words: &str, times: usize) -> SessionRuns {
+    let input = Input::new("msg_cut".into(), words.into(), Vec::new(), Delivery::Steer);
+    asked_with(case, input, times).await
+}
+
+async fn asked_with(case: &Case, input: Input, times: usize) -> SessionRuns {
     let runs = case.next(Vec::new(), None).await;
     case.ended().await;
-    let input = Input::new("msg_cut".into(), words.into(), Vec::new(), Delivery::Steer);
     runs.prompt("ses_held".into(), input, None).await.unwrap();
     until("its agent asked", || case.script.lock().unwrap().prompts.len() == times).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -910,4 +935,161 @@ async fn a_message_cut_off_as_it_started_waits_once_its_queue_is_held() {
     assert_eq!(runs.inbox("ses_held").await.unwrap().unwrap().len(), 1);
     runs.advance_line("ses_held".into(), "msg_cut".into(), true).await.unwrap();
     until("it goes when it's sent", || case.script.lock().unwrap().prompts.len() == 2).await;
+}
+
+/// A wake-up of Kuvo's own, due now.
+fn wake_up(words: &str) -> Input {
+    let mut wake = Input::new("msg_cut".into(), words.into(), Vec::new(), Delivery::Queue);
+    wake.metadata = json!({"kuvo": {"person": false, "wake": {"occurrence": "1-Often1-1d"}}}).as_object().cloned();
+    wake
+}
+
+/// The next resident, with time for what the one before (`runs`) left to go once more.
+async fn after(case: &Case, runs: SessionRuns) -> SessionRuns {
+    runs.hand_over(Default::default()).await.unwrap();
+    drop(runs);
+    let runs = case.next(Vec::new(), None).await;
+    tokio::time::sleep(SETTLES).await;
+    runs
+}
+
+fn prompts(case: &Case) -> usize {
+    case.script.lock().unwrap().prompts.len()
+}
+
+/// What waits in the conversation's line, each with whether it's said not to be confirmed.
+async fn waiting(runs: &SessionRuns) -> Vec<(String, bool)> {
+    runs.listed("ses_held").await.unwrap().unwrap().iter()
+        .map(|item| (item["id"].as_str().unwrap().to_owned(), item["unconfirmed"] == true))
+        .collect()
+}
+
+// Its agent can say that it never had it, each time: it goes until it does.
+#[tokio::test]
+async fn a_wake_up_cut_off_as_it_started_goes_again_until_its_agent_has_it() {
+    let case = Case::left_under_way(Recover::Replays).await;
+    let mut runs = asked_with(&case, wake_up("silent"), 1).await;
+    for times in 2..=3 {
+        runs = after(&case, runs).await;
+        assert_eq!(prompts(&case), times);
+    }
+    case.script.lock().unwrap().has.push("msg_cut".into());
+    let runs = after(&case, runs).await;
+    assert_eq!((prompts(&case), waiting(&runs).await), (3, vec![]));
+}
+
+// Its agent can't say: nothing of it is there, so it goes again, once however often Kuvo starts.
+#[tokio::test]
+async fn a_wake_up_nobody_can_ask_about_goes_again_once() {
+    let case = Case::left_under_way(Recover::Replays).await;
+    case.script.lock().unwrap().says = false;
+    let mut runs = asked_with(&case, wake_up("silent"), 1).await;
+    runs = after(&case, runs).await;
+    assert_eq!(prompts(&case), 2);
+    for _ in 0..2 {
+        runs = after(&case, runs).await;
+        assert_eq!((prompts(&case), waiting(&runs).await), (2, vec![("msg_cut".into(), true)]));
+    }
+    // The person sends it.
+    runs.advance_line("ses_held".into(), "msg_cut".into(), true).await.unwrap();
+    until("it goes when it's sent", || prompts(&case) == 3).await;
+}
+
+// The person's own is theirs to send again, also with a wake-up added to it.
+#[tokio::test]
+async fn a_persons_message_nobody_can_ask_about_waits_for_them() {
+    for with_news in [false, true] {
+        let case = Case::left_under_way(Recover::Replays).await;
+        case.script.lock().unwrap().says = false;
+        let runs = case.next(Vec::new(), None).await;
+        case.ended().await;
+        if with_news {
+            let mut news = wake_up("The build ended.");
+            news.id = "msg_news".into();
+            let kuvo = &mut news.metadata.as_mut().unwrap()["kuvo"];
+            (kuvo["routineAt"], kuvo["routineDeferred"]) = (json!(kuvo_store::now_ms_u64()), json!(true));
+            kuvo["routineDeferredUntil"] = json!(u64::MAX / 2);
+            runs.prompt("ses_held".into(), news, None).await.unwrap();
+        }
+        let mut input = Input::new("msg_cut".into(), "silent".into(), Vec::new(), Delivery::Steer);
+        input.metadata = json!({"kuvo": {"person": true}}).as_object().cloned();
+        runs.prompt("ses_held".into(), input, None).await.unwrap();
+        until("its agent asked", || prompts(&case) == 1).await;
+        assert_eq!(case.script.lock().unwrap().prompts[0].contains("The build ended."), with_news);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let runs = after(&case, runs).await;
+        assert_eq!((prompts(&case), waiting(&runs).await), (1, vec![("msg_cut".into(), true)]), "with news: {with_news}");
+    }
+}
+
+// Its agent did something of it: it had it.
+#[tokio::test]
+async fn a_wake_up_its_agent_worked_on_never_goes_again() {
+    let case = Case::left_under_way(Recover::Replays).await;
+    case.script.lock().unwrap().says = false;
+    let runs = asked_with(&case, wake_up("silent"), 1).await;
+    runs.hand_over(Default::default()).await.unwrap();
+    drop(runs);
+    case.store.write_messages("ses_held", vec![json!({"type":"assistant","id":"msg_msg_cut_1","agent":"build",
+        "model":{"providerID":"codex-cli","id":"one"},"time":{"created":20},
+        "content":[{"type":"tool","id":"call_9","name":"shell","state":{"status":"running","input":{"command":"make"}},"time":{"created":20}}]})]).await.unwrap();
+    let runs = case.next(Vec::new(), None).await;
+    tokio::time::sleep(SETTLES).await;
+    assert_eq!((prompts(&case), waiting(&runs).await), (1, vec![]));
+}
+
+// Its turn went wrong with Kuvo there: nothing was cut off, and it's not tried over and over.
+#[tokio::test]
+async fn a_wake_up_whose_turn_failed_isnt_sent_again() {
+    let case = Case::left_under_way(Recover::Replays).await;
+    let runs = asked_with(&case, wake_up("fails"), 1).await;
+    tokio::time::sleep(SETTLES).await;
+    assert_eq!(prompts(&case), 1);
+    let runs = after(&case, runs).await;
+    assert_eq!((prompts(&case), waiting(&runs).await), (1, vec![("msg_cut".into(), true)]));
+}
+
+// A round of a repeating one takes the place of an earlier one that waits for the person, once Kuvo
+// knows that it does. A wake-up of another kind doesn't, and one that other news joined stays.
+#[tokio::test]
+async fn the_next_round_of_a_wake_up_takes_the_place_of_one_nobody_can_settle() {
+    let round = |id: &str, occurrence: &str, words: &str| {
+        let mut wake = wake_up(words);
+        wake.id = id.into();
+        wake.metadata.as_mut().unwrap()["kuvo"]["wake"]["occurrence"] = occurrence.into();
+        wake
+    };
+    let case = Case::left_under_way(Recover::Replays).await;
+    let runs = asked_with(&case, wake_up("fails"), 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(waiting(&runs).await, [("msg_cut".into(), true)]);
+    runs.prompt("ses_held".into(), round("msg_other", "2-Other1-1d", "Another"), None).await.unwrap();
+    until("it goes", || prompts(&case) == 2).await;
+    case.ended().await;
+    assert_eq!(waiting(&runs).await, [("msg_cut".into(), true)]);
+    // (Each of them fails: never more than the last one waits.)
+    for (times, id) in [(3, "msg_second"), (4, "msg_third")] {
+        runs.prompt("ses_held".into(), round(id, &format!("{times}-Often1-1d"), "fails"), None).await.unwrap();
+        until("the next round goes", || prompts(&case) == times).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(waiting(&runs).await, [(id.into(), true)]);
+    }
+    let said: Vec<_> = case.rows().await.iter().filter(|row| row["type"] == "user").map(|row| row["id"].clone()).collect();
+    assert_eq!(said, [TURN, "msg_cut", "msg_other", "msg_second", "msg_third"]);
+}
+
+// Until its agent was asked, nobody can say that it waits for the person.
+#[tokio::test]
+async fn one_cut_off_is_said_to_be_settled_still_until_its_agent_was_asked() {
+    let case = Case::left_under_way(Recover::Replays).await;
+    case.script.lock().unwrap().says = false;
+    let runs = asked_with(&case, wake_up("silent"), 1).await;
+    let runs = after(&case, runs).await;
+    runs.hand_over(Default::default()).await.unwrap();
+    drop(runs);
+    let runs = case.next(Vec::new(), None).await;
+    let settling = async || runs.listed("ses_held").await.unwrap().unwrap()[0]["settling"] == true;
+    assert!(settling().await);
+    tokio::time::sleep(SETTLES).await;
+    assert!(!settling().await);
 }

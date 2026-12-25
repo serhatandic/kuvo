@@ -119,6 +119,9 @@ pub struct Start {
     /// started again for it. From the first on, the agent may have it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub handed: Vec<String>,
+    /// The agent showed that it has it, and it's about to leave the line.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub heard: bool,
 }
 
 /// The local transcript can be staged before the adapter is asked to start.
@@ -152,6 +155,9 @@ pub struct Input {
     /// it: a start that was cut short begins again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starts: Option<Start>,
+    /// Kuvo sent it again by itself with nobody to say whether its agent had it. It does that once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sent_again: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Map<String, Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -210,6 +216,7 @@ impl Input {
             send_now: false,
             start_state: None,
             starts: None,
+            sent_again: false,
             metadata: None,
             synthetic: None,
             card_answer: None,
@@ -243,6 +250,41 @@ impl Input {
     pub(crate) fn is_automatic_compaction(&self) -> bool {
         self.is_compaction()
             && self.other.get("compactAutomatic").and_then(Value::as_bool) == Some(true)
+    }
+
+    fn kuvo(&self) -> Option<&Value> {
+        self.metadata.as_ref()?.get("kuvo")
+    }
+
+    /// The wake-up, watch or ended command it tells of.
+    fn occurrence(&self) -> Option<&str> {
+        self.kuvo()?.pointer("/wake/occurrence")?.as_str()
+    }
+
+    /// Whether it stays in the line, marked, until its agent takes the turn it begins.
+    pub(crate) fn begins_from_line(&self) -> bool {
+        self.send_now || self.occurrence().is_some() || self.kuvo().is_some_and(|kuvo| kuvo["routineAt"].is_u64())
+    }
+
+    /// Whether it's Kuvo's own word, with nothing of the person's or another agent's in it: a
+    /// wake-up, what a watch saw, a command's end or news of its sessions.
+    pub(crate) fn is_kuvos_own(&self) -> bool {
+        (self.occurrence().is_some() || self.is_command_result() || self.is_session_news())
+            && self.kuvo().is_some_and(|kuvo| kuvo["person"] != true)
+    }
+
+    /// The repeating wake-up it's a round of (`kuvo_store::wakes::name`).
+    fn repeating(&self) -> Option<&str> {
+        let mut parts = self.occurrence()?.splitn(3, '-');
+        parts.next()?.parse::<i64>().ok()?;
+        let letters = parts.next()?;
+        parts.next().map(|_| letters)
+    }
+
+    /// Whether it's a later round of the wake-up `earlier` is of, which says nothing else.
+    pub(crate) fn follows(&self, earlier: &Input) -> bool {
+        self.repeating().is_some() && self.repeating() == earlier.repeating()
+            && earlier.is_kuvos_own() && earlier.routine_aliases().next().is_none()
     }
 
     /// The box's routine delivery deadline. A selected or explicitly sent message no longer waits.
