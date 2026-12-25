@@ -779,15 +779,17 @@ test("with thousands of logins and a long history, a change sends its row and no
     assert.ok(said.messages <= messages && said.bytes <= bytes, `${what}: ${JSON.stringify(said)}, at most ${messages} and ${bytes}`);
     return got;
   };
+  await add(main, "Before");
+  await has(other, ["Before"], "the first never came");
   const logins = named("Shop", 3000);
   await within("import of 3,000", 200, 3_000 * 900, async () => {
     const answer = await brings(main, logins);
     assert.equal(answer.json.added?.length, logins.length, answer.text.slice(0, 300));
-    await until(() => values(other).length === logins.length, () => `${values(other).length} are there`, 180_000, 500);
+    await until(() => values(other).length === logins.length + 1, () => `${values(other).length} are there`, 180_000, 500);
   });
-  const shops = await listed(main);
+  const shops = (await listed(main)).filter(item => item.name.startsWith("Shop"));
   for (const item of shops.slice(0, 100)) assert.equal((await main.ask("DELETE", `${VAULT}/items/${item.id}`, undefined, app)).status, 200);
-  await until(() => values(other).length === logins.length - 100, "the removals never came", 60_000, 500);
+  await until(() => values(other).length === logins.length - 99, "the removals never came", 60_000, 500);
 
   await within("at rest", 6, 2_000, () => {});
   const item = await within("one added on the main", 10, 6_000, () => add(main, "One more"));
