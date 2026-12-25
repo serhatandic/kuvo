@@ -331,35 +331,15 @@ impl BotsView {
         }
     }
 
-    /// The look of the bot `id`, here or on another computer, where it's known.
-    fn face_look(&self, id: &str) -> Option<Look> {
-        self.bots()
-            .and_then(|bots| bots.bots.iter().find(|b| b.id == id))
-            .map(|b| b.look.clone())
-            .or_else(|| self.listed_there(id).and_then(|bot| bot.look.clone()))
-    }
-
     /// A menu of `choices` (each one's name, a line under it, what it does, whether it's on) under
     /// `trigger`, made only as it opens. A personality's line is its whole description.
     pub(super) fn menu_popover(&self, popover: SharedString, trigger: impl IntoElement, choices: Vec<(String, String, Act, bool)>, personality: bool, cx: &mut Context<Self>) -> PopoverMenu {
         let this = cx.entity().downgrade();
-        let choices: Vec<_> = choices.into_iter().map(|(label, detail, act, checked)| {
-            // A bot to pick (Add Bot…) leads with its face, the one drawn for it elsewhere.
-            let face = match &act {
-                Act::Source(row) => Some((row.id.clone(), self.face_look(&row.id))),
-                _ => None,
-            };
-            (label, detail, act, checked, face)
-        }).collect();
         PopoverMenu::new(popover, trigger, move |_, cx| {
             let (choices, this) = (choices.clone(), this.clone());
             cx.new(|cx| {
                 let mut menu = Menu::new(cx).width(px(if personality { 440. } else { 300. }));
-                // (A bot that's on keeps its face.)
-                if choices.iter().any(|(.., face)| face.is_some()) {
-                    menu = menu.check_at_end();
-                }
-                for (label, detail, act, checked, face) in choices {
+                for (label, detail, act, checked) in choices {
                     if matches!(act, Act::EditPersonality) {
                         menu = menu.separator();
                     }
@@ -369,9 +349,6 @@ impl BotsView {
                             this.update(cx, |this, cx| this.act(act.clone(), cx)).ok();
                         }
                     });
-                    if let Some((id, look)) = face {
-                        entry = entry.leading(move || face_or_blank(&id, look.as_ref(), kuvo_ui::menu::LEADING_SIDE));
-                    }
                     if !detail.is_empty() {
                         entry = if personality { entry.description(detail) } else { entry.detail(detail) };
                     }

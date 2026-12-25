@@ -58,6 +58,8 @@ pub struct Engine {
         Option<tokio::sync::watch::Receiver<std::sync::Arc<Vec<crate::PeerWaiting>>>>,
     pub(crate) raw_prompts: crate::raw_prompts::RawPrompts,
     pub(crate) receipt_index: crate::receipt_index::ReceiptIndex,
+    /// What was said in the conversations, as the search reads it.
+    pub(crate) search_words: std::sync::Arc<crate::search_words::SearchWords>,
     /// Held while a message's record is taken away, or earlier ones are shortened.
     pub(crate) receipt_removals: std::sync::Arc<std::sync::Mutex<()>>,
     pub(crate) message_clock: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -165,6 +167,7 @@ impl Engine {
             peer_waiting: None,
             raw_prompts: crate::raw_prompts::RawPrompts::start(),
             receipt_index: crate::receipt_index::ReceiptIndex::start(&home),
+            search_words: std::sync::Arc::new(crate::search_words::SearchWords::at(&home)),
             receipt_removals: Default::default(),
             message_clock: Default::default(),
             home,

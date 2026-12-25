@@ -472,6 +472,22 @@ impl News<'_> {
         (rows, whole)
     }
 
+    /// Whether the sessions that ask something in the news a bot's `rows` (newest first) last had
+    /// of any are here. (What one on another computer asks has no notice here.)
+    async fn asked_here(&self, rows: &[Value]) -> bool {
+        let asking = |row: &Value| -> Vec<String> {
+            let lines = row["text"].as_str().unwrap_or_default().lines().filter(|line| line.starts_with(bot_turns::SESSION_ASKS));
+            lines.filter_map(|line| crate::work::watch::address_in(line)).map(str::to_owned).collect()
+        };
+        let Some(sessions) = rows.iter().map(asking).find(|sessions| !sessions.is_empty()) else { return false };
+        for session in sessions {
+            if !matches!(self.engine.session_here(&session).await, Ok(Some(_))) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// A Vault ask's notice, as the other asks have theirs: an item to give is a `question`, one
     /// to use a `permission`. It says who asks for what by name, never a value (and what the agent
     /// wrote is masked as a notice's words are). It's answered on its card, where it opens.
@@ -544,7 +560,7 @@ impl News<'_> {
             "permission.asked" => {
                 let asker = data["sessionID"].as_str()?;
                 let shown = self.shown(asker).await?;
-                if hidden_run(&shown) || self.engine.bot_handles_asks(&shown) {
+                if hidden_run(&shown) || self.engine.is_starters_ask(&shown, data["id"].as_str().unwrap_or_default()).await {
                     return None;
                 }
                 // In a few plain words, never the command or the paths (the card shows them).
@@ -581,7 +597,7 @@ impl News<'_> {
                 };
                 let shown = self.shown(&asker).await?;
                 // A global MCP request has no starter for the watcher to wake.
-                if hidden_run(&shown) || (form["sessionID"] != "global" && self.engine.bot_handles_asks(&shown)) {
+                if hidden_run(&shown) || (form["sessionID"] != "global" && self.engine.is_starters_ask(&shown, form["id"].as_str().unwrap_or_default()).await) {
                     return None;
                 }
                 let body = short_words(&describe_form(form), SENTENCE_LONGEST);
@@ -646,6 +662,10 @@ impl News<'_> {
                 }
                 if let Some(end) = end {
                     if bot_turns::says(&rows, end, whole) != Says::Message {
+                        return None;
+                    }
+                    // (What it left open is the person's now: told as what it is, once.)
+                    if bot_turns::only_of_asks(&rows, end, whole) && self.asked_here(&rows).await {
                         return None;
                     }
                     let said = one_sentence(&bot_turns::last_words(&rows, end), SENTENCE_LONGEST);

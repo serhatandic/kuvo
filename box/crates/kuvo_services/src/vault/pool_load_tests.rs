@@ -5,10 +5,11 @@
 //! taken at once, a backup route that waits on the setup from blocking code (as adding a computer
 //! over SSH does) answers, both vault waits finish, and every delete and install ends.
 //!
-//! Real: the box's runtime, agent installs (`RuntimePackages`, with its time limit), the session
+//! Real: the box's runtime, agent installs (`RuntimePackages`, which have a test of their own for
+//! their time limit), the session
 //! store and its delete lock, the setup and its backup routes, the vault's own thread, the
-//! engine's send route. Stand-ins: the installer (a shell that marks itself started, then never
-//! finishes its download), the Keychain wait (a wait the test ends) and the conversation's agent
+//! engine's send route. Stand-ins: the installer (a shell that marks itself started, then waits for
+//! its download until the test ends it), the Keychain wait (a wait the test ends) and the conversation's agent
 //! line.
 //!
 //! Thread counts are printed for a report; run it alone for numbers that are this test's only.
@@ -17,7 +18,7 @@
 
 use std::{
     ffi::OsString,
-    io,
+    io::Write as _,
     path::Path,
     sync::{
         Arc, Mutex,
@@ -42,14 +43,12 @@ use super::routes::Resident;
 pub(super) const SESSION: &str = "ses_pool";
 /// Long waits of each kind running at once: more than the pool has threads.
 const LONG_WAITS: usize = BLOCKING_THREADS + 16;
-/// How long a stalled install runs before its limit stops it: longer than `PROMPT`, so a send
-/// that had to wait for one would be late.
-const INSTALL_LIMIT: Duration = Duration::from_secs(8);
 /// What "at once" means for an answer here, with every thread busy on a loaded test machine.
 const PROMPT: Duration = Duration::from_secs(5);
-/// Watch for a stall between completions. The deletes take turns on one lock and each
-/// needs several trips through the full pool, so the whole batch has no time budget.
-const DELETE_STALL: Duration = Duration::from_secs(30);
+/// Watch for a stall between one of many and the next. The deletes take turns on one lock and each
+/// needs several trips through the full pool, and the installs start at the lowest priority, so
+/// neither batch has a time budget.
+const STALL: Duration = Duration::from_secs(30);
 
 /// A conversation's line that takes every message.
 #[derive(Default)]
@@ -170,24 +169,43 @@ fn conversations(root: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Installs whose download never finishes: the stand-in marks itself started (beside its staging
-/// folder), then waits.
-fn stalled_installs(root: &Path) -> RuntimePackages {
+/// Installs whose download never comes: the stand-in marks itself started (beside its staging
+/// folder), then waits for a line from a pipe, and fails once it has one. (A line for each, not the
+/// pipe closed: a Mac doesn't wake every reader for that.)
+fn stalled_installs(root: &Path) -> (RuntimePackages, std::fs::File) {
+    let pipe = root.join("download");
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    // (Read and write: opening it waits for no one.)
+    let open = std::fs::File::options().read(true).write(true).open(&pipe).unwrap();
     let env = std::env::vars_os()
         .filter(|(name, _)| name == "PATH")
         .collect();
-    RuntimePackages::new(
+    let installs = RuntimePackages::new(
         root.join("runtime"),
         root.join("bun"),
         Installer {
             program: "/bin/sh".into(),
-            leading: ["-c", "touch \"$PWD.started\"; exec sleep 600", "stand-in-bun"]
+            leading: ["-c", "exec 3<../../download; touch \"$PWD.started\"; read -r _ <&3; exit 1", "stand-in-bun"]
                 .map(OsString::from)
                 .to_vec(),
             env,
         },
-    )
-    .with_install_limit(INSTALL_LIMIT)
+    );
+    (installs, open)
+}
+
+/// Every one of them started, however long a busy machine takes to start so many: only one that
+/// comes no nearer fails.
+async fn all_started(root: &Path) {
+    let (mut before, mut since) = (0, Instant::now());
+    while before < LONG_WAITS {
+        let now = started(root);
+        if now > before {
+            (before, since) = (now, Instant::now());
+        }
+        assert!(since.elapsed() < STALL, "only {before} of {LONG_WAITS} installs started");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 fn started(root: &Path) -> usize {
@@ -219,7 +237,7 @@ fn a_full_blocking_pool_with_long_waits_never_deadlocks_and_a_send_is_taken_at_o
         let vault = Resident::new_fixture(&home.join("vault-home"), scratch.path().into(), scratch.path(), None);
         let store = kuvo_agents::session_store::SessionStore::new(sessions.clone());
         let ids = conversations(&sessions);
-        let installs = stalled_installs(scratch.path());
+        let (installs, mut download) = stalled_installs(scratch.path());
         let idle = threads();
         let peak = Arc::new(AtomicUsize::new(idle));
         let sampler = tokio::spawn({
@@ -260,7 +278,7 @@ fn a_full_blocking_pool_with_long_waits_never_deadlocks_and_a_send_is_taken_at_o
                 })
             })
             .collect::<Vec<_>>();
-        until("every install stalled on its download", || started(scratch.path()) == LONG_WAITS).await;
+        all_started(scratch.path()).await;
         // Short work keeps every pool thread busy from here on.
         let flood = keep_the_pool_full();
         until("the pool full of short work", || flood.most.load(Ordering::SeqCst) == BLOCKING_THREADS).await;
@@ -289,7 +307,7 @@ fn a_full_blocking_pool_with_long_waits_never_deadlocks_and_a_send_is_taken_at_o
         // The deletes' lock frees: every one of them finishes, and every conversation is gone.
         drop(held);
         for remaining in (1..=LONG_WAITS).rev() {
-            let (deleted, id) = tokio::time::timeout(DELETE_STALL, deletes.join_next())
+            let (deleted, id) = tokio::time::timeout(STALL, deletes.join_next())
                 .await
                 .unwrap_or_else(|_| panic!("deletes stalled with {remaining} left"))
                 .expect("one result per conversation")
@@ -297,10 +315,12 @@ fn a_full_blocking_pool_with_long_waits_never_deadlocks_and_a_send_is_taken_at_o
             assert!(deleted.unwrap(), "{id} was not deleted");
         }
         assert!(store.headers().await.unwrap().is_empty(), "every conversation is gone");
-        // Every stalled install stops at its limit and says so.
+        // None of the installs ended meanwhile, and each does once its download fails.
+        assert!(installing.iter().all(|install| !install.is_finished()));
+        download.write_all(&[b'\n'; LONG_WAITS]).unwrap();
         for install in installing {
-            let error = tokio::time::timeout(INSTALL_LIMIT + PROMPT, install).await.expect("an install ends").unwrap().unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+            let failed = tokio::time::timeout(STALL, install).await.expect("an install ends").unwrap().unwrap_err();
+            assert!(failed.to_string().starts_with("Couldn't download what the agent needs"), "{failed}");
         }
 
         flood.stop.store(true, Ordering::Release);

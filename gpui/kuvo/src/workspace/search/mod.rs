@@ -12,6 +12,7 @@ pub(crate) mod results;
 mod view;
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use gpui::{App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, KeyBinding, ScrollHandle, Subscription, Task, Window, actions};
 use kuvo_box::search::{Named, SEARCHED_FROM, SearchAnswer};
@@ -44,6 +45,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Close, Some(CONTEXT)),
     ]);
 }
+
+/// How long until a computer that hasn't read all its conversations yet is asked again: at first,
+/// and at most.
+const READS_ON: Duration = Duration::from_secs(2);
+const READS_ON_MOST: Duration = Duration::from_secs(10);
 
 /// How something asked of the box stands.
 #[derive(Clone, Debug, PartialEq)]
@@ -107,6 +113,11 @@ impl Search {
     /// Whether something couldn't be searched, which Try Again asks for once more.
     fn can_ask_again(&self) -> bool {
         self.named == Asked::Failed || self.said == Asked::Failed
+    }
+
+    /// Whether a computer still reads its conversations, so more may come.
+    fn reads_on(&self) -> bool {
+        self.said.ready().is_some_and(|answer| !answer.incomplete_computers.is_empty())
     }
 
     fn on_again(&self) -> bool {
@@ -281,9 +292,10 @@ impl Workspace {
             return;
         }
         let Some(search) = &self.quick_search else { return };
-        let (query, said) = (search.query.clone(), search.said == Asked::Waiting);
+        // (Those still reading go on being asked, whatever else is asked for again.)
+        let (query, said) = (search.query.clone(), search.said == Asked::Waiting || search.reads_on());
         let ids = if query.is_empty() { self.been_ids() } else { Vec::new() };
-        let client = self.client.clone();
+        let (client, asked) = (self.client.clone(), query.clone());
         if !self.live {
             // Tests and shots receive the stand-in's answers at once.
             if names {
@@ -304,12 +316,28 @@ impl Workspace {
                 background.spawn(async move { client.search_setup(&query, SEARCH_MOST) })
             });
             if names {
+                let client = client.clone();
                 let named = background.spawn(async move { client.find_named(&query, &ids) }).await;
                 this.update_in(cx, |this, window, cx| this.take_named(named, window, cx)).ok();
             }
             if let Some(found) = found {
-                let found = found.await;
-                this.update_in(cx, |this, window, cx| this.take_said(found, window, cx)).ok();
+                let mut found = found.await;
+                let mut pause = READS_ON;
+                // (While one of the computers still reads its own: what it has by then goes under
+                // what's shown.)
+                loop {
+                    let again = this.update_in(cx, |this, window, cx| {
+                        this.take_said(found, window, cx);
+                        this.quick_search.as_ref().is_some_and(|search| search.reads_on())
+                    });
+                    if !matches!(again, Ok(true)) {
+                        return;
+                    }
+                    background.timer(pause).await;
+                    pause = (pause * 2).min(READS_ON_MOST);
+                    let (client, query) = (client.clone(), asked.clone());
+                    found = background.spawn(async move { client.search_setup(&query, SEARCH_MOST) }).await;
+                }
             }
         });
         if let Some(search) = &mut self.quick_search {
@@ -339,6 +367,8 @@ impl Workspace {
                 search.said = Asked::Ready(answer.clone());
                 self.add_said(&mut results, &answer.results, cx);
             }
+            // (Asked again for the rest: what was found stays.)
+            Err(_) if search.reads_on() => {}
             Err(_) => search.said = Asked::Failed,
         }
         self.search_grew(results, window, cx);

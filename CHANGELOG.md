@@ -6,10 +6,16 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- What a bot is due to do starts on time also when another bot is being deleted at that moment. It could start up to a minute late.
+- A bot you deleted from another computer while its own was asleep or off no longer does what came due there in the moment before the two are connected again. And what came due while a computer slept starts as soon as it wakes.
 - Usage from your other computers comes when you look at it, and Insights says **Updating…** until it’s all there. For a computer that’s offline it shows the last numbers and says from when they are.
 - Only a computer you approved can join your computers. Your main computer now checks that itself, also when a computer that hasn’t updated yet made the code. If it refuses one, update Kuvo on the computer that showed the code and get a new code there.
 - A Linux computer you had already worked on joins with the number you compared in **Add a Computer**. It used to join with another key than the one you approved.
 - The Work Queue is saved more safely and with less work for your disk. A change to an item, with its links and history, is saved whole or not at all, even if your computer goes off in the middle of it, and it’s never made twice.
+- What a session asks the bot or session that started it no longer asks you too. You see it, and hear of it once, when its starter gives it to you, ends its turn without an answer, or can’t run. In the session itself you can always see and answer it.
+- A bot’s work can be read again while the bot itself is at work.
+- What waits over the message box is one block now: a folded question is its first line, and your waiting messages follow, all with the same height and edges.
+- A question never takes more than about half the chat. A long one scrolls inside its card, and its choices and buttons stay in sight.
 - The temporary files your coding agents leave in Kuvo's folder go once nothing in them has changed for two weeks. What a running agent uses, a session works in, or holds a Git repository stays.
 - Insights moves to its smaller file also on a computer that's never quiet, such as one at work all day or in touch with another. It can hand back hundreds of megabytes, and no usage is lost.
 - While you set Kuvo up, installs and sign-ins go on when you look at another step, continue or restart the app. An agent being installed says so everywhere, also in Settings, and only its **Cancel** stops it.
@@ -20,13 +26,17 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Commands, MCP servers and formatters that an OpenCode session starts no longer get the key to Kuvo’s tools.
 - A session with OpenCode no longer shows as working for hours on a command that never ran. What OpenCode asks before it runs a command always reaches you, also when it goes on by itself after a command it left running, and your messages no longer wait behind it unseen.
 - Kuvo tells you about a session whose agent has gone quiet also while a command it left running still runs, and about a command an OpenCode session waits on that never started.
+- Searching your conversations answers in about a second also the first time, instead of taking minutes with thousands of them. While a computer is still reading its conversations the search says so, and shows what it finds as it goes. A deleted conversation’s words are gone from what the search keeps right away.
 - **Remove Kuvo from this Mac** stands at the foot of each computer’s page in Settings, also on your only computer, and searching Settings for “uninstall” finds it. You choose to keep your sessions and bots or to delete everything; nothing of Kuvo runs or starts by itself after, and on a Mac the app goes to the Trash as the last step.
 - Move the Kuvo app to the Trash and Kuvo stops on that Mac too, and no longer starts at login. Your sessions and bots stay: install Kuvo again, open it, and they’re back.
+- Your bots and sessions can ask each other for anything within a bot’s job, and it’s done without asking you first. **Takes work from** on a bot’s page is gone. A bot still asks you before anything destructive, paid, involving secrets or reaching outside, and only you can change its job.
 - When a bot changes its job, its chat says in one line what changed. Press it to read the whole job beside the chat with the changes marked, and **Undo** there or on the line puts it back. Bots now change just the words that need it and leave the rest of the job as you wrote it.
 - Kuvo no longer keeps a processor core busy on a computer with many old worktrees.
 - On Linux, Kuvo no longer keeps processor cores busy reading your accounts over and over.
 - Kuvo no longer leaves dozens of small `kuvo-box` processes behind: a folder where nothing has happened for five minutes is let go in OpenCode, which frees its memory too, and is back with your next message.
 - On a Mac, Kuvo waits for the disk far less while your agents work.
+- When one of your computers doesn’t answer, an agent that lists its sessions gets the others within seconds, with what that computer last told.
+- Something slow that one computer does for another, such as making a new checkout, no longer holds up the lists and answers between them.
 - A bot that has started thousands of sessions lists them at once, instead of holding up its turn for minutes.
 - A bot hears the end of what its sessions do. When a command a session left running ends, the bot gets what the session says about it, once, also after Kuvo restarted in between, and also when the session goes on by itself later. What you talk about with that session yourself stays between you two.
 - A session’s report that couldn’t reach its bot for over a week isn’t sent any more, so an update or a computer that comes back no longer brings weeks-old reports. One that comes late says how long ago it was.

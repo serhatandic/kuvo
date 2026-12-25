@@ -327,7 +327,7 @@ fn only_what_you_wrote_is_drawn_as_yours(cx: &mut TestAppContext) {
         ("u_ask", Some("Its sessions"), json!({ "person": false, "news": [{ "session": "ses_cms", "title": "CMS move", "status": "asks", "said": "Now?" }] })),
         ("u_mail", Some("Mira"), json!({ "person": false, "parts": { "words": "Hello", "mail": { "name": "Mira", "session": "ses_mira" } } })),
         ("u_turn", Some("Kuvo"), json!({ "person": false, "groupChatGrant": { "prompt": "msg_cpu" } })),
-        ("u_result", Some("Group Chat"), json!({ "person": false, "informationOnly": true, "note": { "from": "Group Chat", "line": "Launch" }, "groupResult": { "groupChat": launch, "result": "r" } })),
+        ("u_result", Some("Group Chat"), json!({ "person": false, "note": { "from": "Group Chat", "line": "Launch" }, "groupResult": { "groupChat": launch, "result": "r" } })),
         ("u_later", Some("Kuvo"), json!({ "person": false, "hologram": { "words": "Hello" } })),
     ];
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -369,7 +369,7 @@ fn only_what_you_wrote_is_drawn_as_yours(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(bounds(cx, "letter-u_group-0-line").is_some());
     stand_in.add_message("ses_dark", json!({ "type": "user", "id": "u_group", "time": { "created": NOW }, "text": "[Group Chat] As leader, frame the points.",
-        "metadata": { "kuvo": { "person": false, "informationOnly": true, "note": { "from": "Group Chat", "line": "Launch" }, "groupTurn": { "groupChat": launch, "name": "Launch", "kind": "plan" } } } }));
+        "metadata": { "kuvo": { "person": false, "note": { "from": "Group Chat", "line": "Launch" }, "groupTurn": { "groupChat": launch, "name": "Launch", "kind": "plan" } } } }));
     let conversation = kuvo::conversation::read_now(&BoxClient::new(stand_in.clone()), "ses_dark").expect("the conversation");
     view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(conversation), cx));
     cx.run_until_parked();

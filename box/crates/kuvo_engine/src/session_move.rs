@@ -969,6 +969,7 @@ impl AgentMove {
             .retire_moved(session)
             .await
             .map_err(MoveEngineError::Storage)?;
+        self.engine.forget_words(session);
         self.forget_queues(session).await
     }
     pub async fn activate_queues(

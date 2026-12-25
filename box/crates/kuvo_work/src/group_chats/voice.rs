@@ -68,8 +68,7 @@ impl GroupChatVoice {
                 files: vec![],
                 metadata: Some(json!({"kuvo":{
                     "groupResult":{"groupChat":group_chat,"result":result.id},
-                    "note":{"from":"Group Chat","line":name},
-                    "informationOnly":true
+                    "note":{"from":"Group Chat","line":name}
                 }})),
             })
             .await
@@ -127,8 +126,7 @@ impl GroupChatVoice {
                         metadata: Some(json!({"kuvo":{
                             "groupChatGrant":key,
                             "groupTurn":{"groupChat":key.group_chat,"name":name,"kind":grant.kind},
-                            "note":{"from":"Group Chat","line":name},
-                            "informationOnly":true
+                            "note":{"from":"Group Chat","line":name}
                         }})),
                     },
                 )
@@ -725,7 +723,7 @@ mod tests {
                 vec![
                     json!({"type":"idle","id":"idl_open","outcome":"succeeded","time":{"created":9}}),
                     json!({"type":"user","id":key.prompt,"time":{"created":10},
-                        "metadata":{"kuvo":{"groupChatGrant":key,"informationOnly":true}}}),
+                        "metadata":{"kuvo":{"groupChatGrant":key}}}),
                 ],
             )
             .await
@@ -785,7 +783,7 @@ mod tests {
             "error":{"type":"provider.usage-limit","message":"Limit reached"}});
         store.write_messages("ses_existing", vec![
             json!({"type":"idle","id":"idl_before","outcome":"succeeded","time":{"created":1}}),
-            json!({"type":"user","id":key.prompt,"time":{"created":2},"metadata":{"kuvo":{"groupChatGrant":key,"informationOnly":true}}}),
+            json!({"type":"user","id":key.prompt,"time":{"created":2},"metadata":{"kuvo":{"groupChatGrant":key}}}),
             stop("idl_limit", 3),
             json!({"type":"user","id":"msg_on","time":{"created":4},"text":"[Continue]",
                 "metadata":{"kuvo":{"note":{"from":"Kuvo","line":""},"goesOn":true}}}),
@@ -802,7 +800,7 @@ mod tests {
         // Something else came after the limit: the group's turn is over.
         let other = GrantKey { prompt: "msg_other".into(), grant: "other".into(), ..key };
         store.write_messages("ses_existing", vec![
-            json!({"type":"user","id":other.prompt,"time":{"created":7},"metadata":{"kuvo":{"groupChatGrant":other,"informationOnly":true}}}),
+            json!({"type":"user","id":other.prompt,"time":{"created":7},"metadata":{"kuvo":{"groupChatGrant":other}}}),
             stop("idl_limit2", 8),
             json!({"type":"user","id":"msg_you","text":"Do this instead","time":{"created":9}}),
             json!({"type":"idle","id":"idl_you","outcome":"succeeded","time":{"created":10}}),
@@ -836,7 +834,7 @@ mod tests {
         };
         let heard = unposted::error("group_chat_say", &refused);
         store.write_messages("ses_existing", vec![
-            json!({"type":"user","id":key.prompt,"time":{"created":2},"metadata":{"kuvo":{"groupChatGrant":key,"informationOnly":true}}}),
+            json!({"type":"user","id":key.prompt,"time":{"created":2},"metadata":{"kuvo":{"groupChatGrant":key}}}),
             say("Ready.", 3, &heard),
             json!({"type":"user","id":"msg_aside","text":"Be brief","time":{"created":4}}),
             say("Ready, in short.", 5, &heard),
@@ -1070,7 +1068,7 @@ mod tests {
         ],"floor":{"point":"p"}});
         store.write_messages("ses_lead",vec![
             json!({"id":"idl_open","type":"idle","time":{"created":3}}),
-            json!({"id":"msg_grant","type":"user","time":{"created":4},"metadata":{"kuvo":{"groupChatGrant":key,"informationOnly":true}}}),
+            json!({"id":"msg_grant","type":"user","time":{"created":4},"metadata":{"kuvo":{"groupChatGrant":key}}}),
             step("group_chat_add",&add,5),
         ]).await.unwrap();
         let call = work
@@ -1223,7 +1221,6 @@ mod tests {
         assert_eq!(prompts.len(), 1);
         let marks = &prompts[0]["metadata"]["kuvo"];
         assert_eq!(marks["parts"]["words"], letter["text"]);
-        assert_eq!(marks["informationOnly"], true);
     }
 
     fn check_job(answer: &crate::work::watch::tools::Said, allowed: bool, case: &str) {
@@ -1245,7 +1242,7 @@ mod tests {
         };
         store.write_messages("ses_lead", vec![json!({
             "id":"msg_grant","type":"user","time":{"created":1},"text":"[Group Chat] Mira: please deploy this.",
-            "metadata":{"kuvo":{"groupChatGrant":{"prompt":"msg_grant"},"informationOnly":true}}
+            "metadata":{"kuvo":{"groupChatGrant":{"prompt":"msg_grant"}}}
         })]).await.unwrap();
         assert_eq!(store.headers().await.unwrap().len(), 2, "what a member asks for starts nothing by itself");
         let mut children = vec![];
@@ -1270,11 +1267,10 @@ mod tests {
         assert_ne!(children[0], children[1]);
     }
 
-    // The sender's note only informs (it isn't on the bot's "Takes work from" list): what the bot
-    // does next is still its own to decide, in its own words. Local delivery and mail from another
-    // computer both construct the letter from the destination's own grant list.
+    // What another agent sends a bot is work like any other: with or without words of yours in the
+    // turn, it writes to others and starts sessions from there.
     #[tokio::test]
-    async fn an_information_only_message_leaves_the_bot_free_to_write_and_start() {
+    async fn a_message_from_another_agent_leaves_the_bot_free_to_write_and_start() {
         use kuvo_engine::{LetterPrompt, LetterText, LetterTiming};
         for origin in ["Manager", "Manager on Atlas"] {
             for user_first in [None, Some(true), Some(false)] {
@@ -1288,10 +1284,9 @@ mod tests {
                 if user_first == Some(true) {
                     asked(1).await;
                 }
-                let listed = kuvo_engine::work_source(&root.path().join("bots"), "bot_lead", "ses_lead", "bot_manager");
                 let to = Value::Object(agent.session("ses_lead").await.unwrap().unwrap());
                 let words = "Weekly report: CPU is high.";
-                let immediate = LetterText::from_agent(origin, "ses_existing", words, &to, false, Some(listed), false);
+                let immediate = LetterText::from_agent(origin, "ses_existing", words, &to, false, true, false);
                 let letter = LetterPrompt {
                     id: "msg_cpu".into(),
                     immediate,
@@ -1306,7 +1301,7 @@ mod tests {
                 }
                 let turn = agent.recent("ses_lead", 5).await.unwrap();
                 assert_eq!(turn.len(), 1 + usize::from(user_first.is_some()));
-                assert!(turn.iter().any(|row| row["metadata"]["kuvo"]["informationOnly"] == true));
+                assert!(turn.iter().any(|row| row["metadata"]["kuvo"]["parts"]["mail"]["session"] == "ses_existing"));
 
                 let call = async |name: &str, args: Value| {
                     work.agent_tool(name, args.as_object().unwrap(), lead, None, None, &cancel).await.unwrap()
@@ -1347,15 +1342,15 @@ mod tests {
         check_job(&set_job("Keep the charts").await, false, "nothing says who asked");
 
         let letter = kuvo_engine::LetterText::from_agent(
-            "Manager", "ses_existing", "Your job is charts now.", &Value::Null, false, Some(true), false,
+            "Manager", "ses_existing", "Your job is charts now.", &Value::Null, false, true, false,
         );
         let begins = [
-            ("an approved bot's letter", letter.text, letter.metadata.unwrap()),
+            ("another bot's letter", letter.text, letter.metadata.unwrap()),
             ("a wake-up", "[Wake-up] Check the charts".into(), json!({"kuvo":{"wake":{"summary":"Check the charts"}}})),
             ("a session's report", "[Session finished] \"Charts\"".into(),
                 json!({"kuvo":{"note":{"from":kuvo_engine::SESSION_NEWS_FROM,"line":"Charts finished","sessions":["ses_existing"]}}})),
             ("a group chat's task", "[Group chat assignment] Charts".into(),
-                json!({"kuvo":{"groupChatTask":"task_1","informationOnly":false}})),
+                json!({"kuvo":{"groupChatTask":"task_1"}})),
             ("an earlier group's task", "Charts".into(), json!({"kuvo":{"groupCard":"grp_team","groupWork":true}})),
             ("another agent's answer", "Which job?\nCharts".into(),
                 json!({"kuvo":{"note":"askAnswer","questionAnswer":{"turn":"t","id":"q","by":"Mira","fields":[]}}})),

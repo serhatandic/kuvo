@@ -31,7 +31,7 @@ use kuvo_ui::{
     output::{DiffView, OutputWell, parse_patch},
     theme::space,
 };
-pub use fold::{Beside, over};
+pub use fold::{Beside, on_box, open_over, over};
 pub use several::Several;
 use sha2::{Digest as _, Sha256};
 

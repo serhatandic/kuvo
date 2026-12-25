@@ -233,7 +233,7 @@ impl Native {
             .ok_or_else(|| GroupChatError::Unavailable("Checking where this conversation is…".into()))
     }
 
-    async fn recipient(&self, leader: &str, a: &Assignment, conversation: &str) -> Reply<()> {
+    async fn recipient(&self, a: &Assignment, conversation: &str) -> Reply<()> {
         let here = match self.work.group_chat_conversation(&a.member).await {
             Err(error) => {
                 let ended = self.work.group_chat_ended(&a.member).await;
@@ -244,20 +244,12 @@ impl Native {
         if here != conversation {
             return Err(GroupChatError::Conflict);
         }
-        if let MemberId::Bot(bot) = &a.member
-            && bot != leader
-            && !work::accepts_bot(&self.home, leader, bot, conversation)
-        {
-            return Err(GroupChatError::Refused(
-                "This bot doesn’t take work from the group chat leader.".into(),
-            ));
-        }
         Ok(())
     }
 
     async fn send_task(&self, part: &GroupChatAssignment) -> Reply<()> {
         let session = &part.conversation;
-        self.recipient(&part.leader, &part.assignment, session)
+        self.recipient(&part.assignment, session)
             .await?;
         let agents = self
             .engine
@@ -273,6 +265,8 @@ impl Native {
                     words: &part.assignment.task,
                     steer: false,
                     files: vec![],
+                    // COMPAT(2027-06-25): `informationOnly` tells a computer from before 0.8.0-beta.104
+                    // that the person didn't write this.
                     metadata: Some(json!({"kuvo":{"groupChatTask":part.task,"groupChatPart":part,"informationOnly":false}})),
                 },
             )
@@ -494,7 +488,7 @@ impl GroupChats {
         self.authorized(group_chat, t).await?;
         let part = self.part(group_chat, t, &owner, conversation)?;
         if owner == self.here() {
-            return native.recipient(&part.leader, &t.assignment, &part.conversation).await;
+            return native.recipient(&t.assignment, &part.conversation).await;
         }
         self.tell_result(group_chat, t, &part, &owner)?;
         let id = self.deferred_id(&owner, digest(&("check", &part, attempt))?);
@@ -813,7 +807,7 @@ impl GroupChats {
             native.send_task(part).await
         } else {
             native
-                .recipient(&part.leader, &part.assignment, &part.conversation)
+                .recipient(&part.assignment, &part.conversation)
                 .await
         }
     }

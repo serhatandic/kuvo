@@ -2958,7 +2958,7 @@ mod tests {
         store.create(json!({
             "id": session, "location": {"directory": home.path()}, "time": {"created": 1, "updated": 1}, "metadata": {}
         }).as_object().unwrap().clone()).await.unwrap();
-        let grant = json!({"kuvo":{"groupChatGrant":{"grant":"g"},"informationOnly":true}});
+        let grant = json!({"kuvo":{"groupChatGrant":{"grant":"g"}}});
         let result = json!({"kuvo":{"groupResult":{"result":"r"},"note":{"from":"Group Chat","line":"Launch"}}});
         let failed = || Outcome::Failed(TurnError { kind: "limit".into(), message: "Usage limit reached".into(), status: None, limit: None });
         let (mut news, mut last) = (None, 0);

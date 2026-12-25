@@ -497,7 +497,7 @@ fn its_line_in_a_members_own_chat_opens_it_even_on_a_narrow_screen(cx: &mut Test
     host.base.add_message(
         "ses_dark",
         json!({"type":"user","id":"turn","time":{"created":NOW},"text":"[Group Chat] Answer",
-        "metadata":{"kuvo":{"person":false,"informationOnly":true,"note":{"from":"Group Chat","line":"Offline search"},
+        "metadata":{"kuvo":{"person":false,"note":{"from":"Group Chat","line":"Offline search"},
             "groupTurn":{"groupChat":{"host":"keyA","id":"group_chat_search"},"name":"Offline search","kind":"speak"}}}}),
     );
     let (workspace, cx) = open(cx, host.clone(), Appearance::Dark);

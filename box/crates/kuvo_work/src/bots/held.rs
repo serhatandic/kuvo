@@ -14,7 +14,7 @@ use std::{
     collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
@@ -277,6 +277,18 @@ async fn wait_retry(next: Option<Instant>) {
 pub(super) enum Given {
     Change(Value),
     Delete,
+}
+
+/// Until the relay is reached (again). For ever where it isn't: whoever waits has a limit.
+async fn connected(events: &mut tokio::sync::broadcast::Receiver<Arc<RelayEvent>>) {
+    use tokio::sync::broadcast::error::RecvError;
+    loop {
+        match events.recv().await {
+            Ok(event) if matches!(*event, RelayEvent::Connected(_)) => return,
+            Err(RecvError::Closed) => std::future::pending().await,
+            _ => {}
+        }
+    }
 }
 
 impl Bots {
@@ -1062,12 +1074,15 @@ impl Bots {
     /// Ask each connected computer about its outbox before taking any firing
     /// locks. An answer only defers work. The signed edit still goes through
     /// the normal ownership, authorization and receipt checks.
-    pub(crate) async fn scheduled_deletes(&self) -> HashSet<String> {
+    /// `first`: this computer just started or woke, so its connection may only be on its way, and
+    /// is waited for a moment.
+    pub(crate) async fn scheduled_deletes(&self, first: bool) -> HashSet<String> {
         let mut blocked = HashSet::new();
         let view = self.inner.peers.view();
         // Disconnection is not a deletion. Local intents are checked under
         // the firing locks even when there is no relay or no peer reply.
-        if !view.relay_connected { return blocked; }
+        // So while this computer is offline, a bot deleted on another one still does what's due.
+        if !view.relay_connected && !first { return blocked; }
         let mut waiting: HashMap<_, _> = view.roster.members.iter()
             .filter_map(Member::host).map(|host| (host.key, host.address)).collect();
         if waiting.is_empty() { return blocked; }
@@ -1077,20 +1092,36 @@ impl Bots {
         // Older peers send the edit itself on reconnect instead of answering.
         let budget = if waiting.keys().any(|key| view.lacks(key, BOT_DELETE_CHECK)) {
             Duration::from_secs(5)
+        } else if first {
+            Duration::from_secs(3)
         } else {
             Duration::from_secs(1)
         };
         let check = async {
-            for key in waiting.keys() {
-                self.mail(&encode(key), json!({"askBotDeletes": request})).await;
+            let mut reader = self.inner.peers.clone();
+            if !reader.view().relay_connected {
+                tokio::select! {
+                    () = connected(&mut events) => {},
+                    () = async { while !reader.view().relay_connected && reader.changed().await.is_ok() {} } => {},
+                }
             }
+            let mut ask = true;
             while !waiting.is_empty() {
+                if std::mem::take(&mut ask) {
+                    for key in waiting.keys() {
+                        self.mail(&encode(key), json!({"askBotDeletes": request})).await;
+                    }
+                }
                 let Ok(event) = events.recv().await else { break };
                 match event.as_ref() {
                     RelayEvent::Unreachable(address) | RelayEvent::Gone { address, .. } => {
                         waiting.retain(|_, peer| peer != address);
                     }
-                    RelayEvent::Disconnected(_) => break,
+                    // (A computer that wakes ends its old connection first, and the question with it.)
+                    RelayEvent::Disconnected(_) => {
+                        connected(&mut events).await;
+                        ask = true;
+                    }
                     RelayEvent::Mail { key, envelope, .. } if waiting.contains_key(key) => {
                         let Some(answer) = envelope.0.get("botDeletes") else { continue };
                         if answer["request"] != request { continue; }

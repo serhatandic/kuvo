@@ -345,7 +345,11 @@ async fn delete_held(
         // none is left without it.)
         delete_sides(&engine, Some(&list), &id).await;
         engine.lets_go(&[&session.id], session.directory(), named).await;
-        let deleted = source.delete(&id).await.map_err(|error| undeleted(&error))?;
+        // (Whatever went of it before it failed is taken out of the search too.)
+        let deleted = source.delete(&id).await.map_err(|error| {
+            engine.search_words.wake();
+            undeleted(&error)
+        })?;
         if !deleted && given.contains_key("was") {
             return Err(stale());
         }
@@ -361,6 +365,7 @@ async fn delete_held(
     if let Err(error) = engine.queues.discard(&id).await {
         eprintln!("Removing the deleted conversation's saved queue: {error}");
     }
+    engine.forget_words(&id);
     engine.deleted_attachments(&id).await;
     Ok(RouteReply::json::<200>(typed(json!({ "session": id }))?))
 }
@@ -392,7 +397,10 @@ async fn delete_as_read(
     let gone = source
         .delete_idle(&session.id, session.time.updated, sides, decided)
         .await
-        .map_err(|error| undeleted(&error))?
+        .map_err(|error| {
+            engine.search_words.wake();
+            undeleted(&error)
+        })?
         .ok_or_else(stale)?;
     for one in &gone {
         forget(engine, one).await;
@@ -858,6 +866,7 @@ async fn forget(engine: &Engine, id: &str) {
     if let Err(error) = engine.queues.discard(id).await {
         eprintln!("Removing the deleted conversation's saved queue: {error}");
     }
+    engine.forget_words(id);
     engine.deleted_attachments(id).await;
 }
 

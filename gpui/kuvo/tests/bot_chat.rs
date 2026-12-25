@@ -250,7 +250,7 @@ fn a_session_keeps_its_steps_line(cx: &mut TestAppContext) {
 
 fn groups_turn(id: &str, at: f64, chat: &str, name: &str) -> Value {
     json!({ "type": "user", "id": id, "time": { "created": NOW - at }, "text": "[Group Chat] As leader, frame the points.",
-        "metadata": { "kuvo": { "person": false, "informationOnly": true, "note": { "from": "Group Chat", "line": name }, "groupTurn": { "groupChat": { "host": "keyA", "id": chat }, "name": name, "kind": "plan" } } } })
+        "metadata": { "kuvo": { "person": false, "note": { "from": "Group Chat", "line": name }, "groupTurn": { "groupChat": { "host": "keyA", "id": chat }, "name": name, "kind": "plan" } } } })
 }
 
 /// A group chat is one line where the bot's part in it began, however many turns it had there: what
@@ -297,7 +297,7 @@ fn a_group_chat_is_one_line_in_the_bots_own_chat(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_group_chats_result_is_the_bots_own_message(cx: &mut TestAppContext) {
     let result = json!({ "type": "user", "id": "result", "time": { "created": NOW - 60_000. }, "text": "[Group Chat] The group chat “Beta” has its result.",
-        "metadata": { "kuvo": { "person": false, "informationOnly": true, "note": { "from": "Group Chat", "line": "Beta" }, "groupResult": { "groupChat": { "host": "keyA", "id": "group_chat_beta" }, "result": "r" } } } });
+        "metadata": { "kuvo": { "person": false, "note": { "from": "Group Chat", "line": "Beta" }, "groupResult": { "groupChat": { "host": "keyA", "id": "group_chat_beta" }, "result": "r" } } } });
     let (view, cx) = open(BOT, &[you("you", 90_000.), groups_turn("beta", 80_000., "group_chat_beta", "Beta"), over("over1", 79_000.), result, said_with("told", 50_000., json!([words("We ship on Friday.")])), over("over2", 49_000.)], false, cx);
     assert_eq!(faces(&view, cx), ["told"]);
     assert!(!shown(cx, "letter-result-0-line"));

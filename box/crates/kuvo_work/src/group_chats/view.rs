@@ -351,6 +351,10 @@ pub struct Facts {
     pub arrived: bool,
 }
 
+pub(super) fn answering(name: &str) -> String {
+    format!("{name} is answering…")
+}
+
 /// What goes on, in one sentence. Whose turn it is names them.
 fn doing(group_chat: &GroupChat) -> String {
     let Some(grant) = &group_chat.grant else {
@@ -366,7 +370,7 @@ fn doing(group_chat: &GroupChat) -> String {
     }
     match grant.kind {
         _ if grant.work => format!("{name} is looking after the work…"),
-        GrantKind::Speak | GrantKind::Mention => format!("{name} is answering…"),
+        GrantKind::Speak | GrantKind::Mention => answering(name),
         GrantKind::Plan => format!("{name} is planning…"),
         GrantKind::Choose => format!("{name} is choosing the next step…"),
         GrantKind::Record => format!("{name} is writing the result…"),

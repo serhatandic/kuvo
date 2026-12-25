@@ -308,6 +308,8 @@ impl Work {
         let refused = |text: String| Admission::Refused(Answer::refused(text));
         let (data, permission) = match self.ask_to_answer(engine, lead, args).await {
             Err(said) => return refused(said.text),
+            // (Giving it to the user allows nothing.)
+            Ok(_) if args.get("decision").and_then(Value::as_str) == Some("user") => return Admission::Ready,
             // (Ask First is about what a session does: what it asks to know is its bot's to answer.)
             Ok((_, Ask::Question(_))) => return Admission::Ready,
             Ok((data, Ask::Permission(permission))) => (data, permission),
@@ -315,9 +317,11 @@ impl Work {
         match args.get("decision").and_then(Value::as_str) {
             Some("deny") => return Admission::Ready,
             Some("allow") => {}
-            _ => return refused("Say allow or deny (decision).".into()),
+            _ => return refused("Say allow, deny or user (decision).".into()),
         }
         if let Some(why) = self.ask_first_refusal(&data) {
+            // (Only the person may allow it: it's theirs.)
+            self.hand_on_asked(engine, &data, &permission).await;
             return refused(why);
         }
         let checks = self.allow_checks(engine, &data, &permission).await;

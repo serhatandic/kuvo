@@ -1041,7 +1041,7 @@ async fn polite_repetition_and_an_unanswered_objection_leave_distinct_results() 
 }
 
 #[tokio::test]
-async fn vps_manager_on_mini_can_advise_but_cannot_receive_a_deploy() {
+async fn vps_manager_on_mini_can_advise_and_gets_a_deploy_only_once_you_say_yes() {
     timeout(LIMIT,async{
         let (mut a,mut b,relay)=machines().await;
         let r=a.open("Why is CPU high?",json!([{"bot":"bot_manager"},{"session":BUILD}])).await;
@@ -1054,10 +1054,9 @@ async fn vps_manager_on_mini_can_advise_but_cannot_receive_a_deploy() {
         let group_chat=a.saved(&r);
         assert!(group_chat.tasks().all(|t|t.status==TaskStatus::Proposed));
         let start=json!({"operation":"start","groupChat":r,"ask":format!("split:{}",result.id),"yes":true});
-        let err=request(a.group_chats.clone(),a.here(),&format!("kuvo/group_chats/{}/answer",r.id),Some(start),400).await;
-        assert!(err.to_string().contains("doesn’t take work"),"{err}");
-        assert!(a.saved(&r).tasks().all(|t|t.status==TaskStatus::Proposed));
         assert!(b.messages.try_recv().is_err() && a.messages.try_recv().is_err());
+        request(a.group_chats.clone(),a.here(),&format!("kuvo/group_chats/{}/answer",r.id),Some(start),200).await;
+        assert!(b.take(MANAGER).await["text"].as_str().unwrap().contains("Deploy"));
         relay.abort()
     }).await.unwrap()
 }
@@ -2448,12 +2447,6 @@ async fn a_part_for_a_bot_you_deleted_goes_back_to_the_leader() {
         for far in [false, true] {
             let (mut a, b, relay) = machines().await;
             let (bot, name) = if far { ("bot_manager", "VPS Manager") } else { ("bot_expert", "Archive") };
-            for (home, bot) in [(b.home.path(), "bot_manager"), (a.home.path(), "bot_expert")] {
-                let file = home.join("bots").join(bot).join("bot.json");
-                let mut about: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-                about["takesWorkFrom"] = json!(["bot_ivy"]);
-                std::fs::write(&file, about.to_string()).unwrap();
-            }
             let r = a.open("Plan the handoff", json!([{"session":BUILD},{"bot":bot}])).await;
             a.hands_out(&r, &[(json!({"session":BUILD}), "Build"), (json!({"bot":bot}), "Review")]).await;
             a.take(BUILD).await;
@@ -2573,7 +2566,7 @@ async fn work_you_asked_for_starts_by_itself_on_any_computer() {
 #[tokio::test]
 async fn work_with_nothing_of_yours_behind_it_waits_for_your_yes() {
     timeout(LONG, async {
-        let letter = json!({"person":false,"informationOnly":false,"parts":{"words":"The person wants search","mail":{"name":"Mira","session":"ses_mira"}}});
+        let letter = json!({"person":false,"parts":{"words":"The person wants search","mail":{"name":"Mira","session":"ses_mira"}}});
         let answered = json!({"person":true,"note":{"from":"Your answer","line":"Yes"},"answer":{"ask":"q","asked":1}});
         let pasted = json!({"person":true,"parts":{"words":"Get search working","pasted":[{"start":0,"end":18}]}});
         for (text, marks, go) in [
@@ -2823,8 +2816,9 @@ async fn a_bots_job_goes_no_further_than_that_bot_may_go_alone() {
         let said = said["text"].as_str().unwrap();
         assert!(said.contains("goes no further than that bot may go alone:\n> Keep search working offline."), "{said}");
         a.complete(BUILD).await;
-        // Archive takes no work from Ivy, in a group chat as anywhere.
-        assert!(a.looks_after().await.contains("doesn’t take work from the group chat leader"));
+        // Archive takes its part from Ivy as any of your agents' work.
+        assert!(a.take(EXPERT).await["text"].as_str().unwrap().contains("Check it"));
+        a.complete(EXPERT).await;
         a.complete(LEAD).await;
         a.told().await;
         // You give Ivy another job while a part is on, so the next one doesn't start.
@@ -2916,7 +2910,6 @@ async fn a_members_own_job_is_behind_its_part_alone() {
         let job = |details: &str| {
             let mut bot: Value = serde_json::from_slice(&std::fs::read(&about).unwrap()).unwrap();
             bot["offlineJob"] = json!({"line":details,"details":details});
-            bot["takesWorkFrom"] = json!(["bot_ivy"]);
             std::fs::write(&about, bot.to_string()).unwrap();
         };
         job("");

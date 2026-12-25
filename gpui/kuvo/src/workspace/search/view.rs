@@ -62,7 +62,7 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &Close, window, cx| this.close_quick_search(window, cx)))
             // (The keys that opened it put it away.)
             .on_action(cx.listener(|this, _: &OpenSearch, window, cx| this.close_quick_search(window, cx)))
-            .search(SearchField::new("search-field", &search.field).roomy().busy(looking && !search.query.is_empty()))
+            .search(SearchField::new("search-field", &search.field).roomy().busy((looking || search.reads_on()) && !search.query.is_empty()))
             .items(items)
             .highlighted(highlighted)
             .track_scroll(&search.scroll);
@@ -163,10 +163,10 @@ impl Workspace {
     pub(super) fn nothing_found(&self, search: &Search, cx: &App) -> (String, String) {
         let away = search.said.ready().is_some_and(|answer| !answer.away_computers.is_empty() || !answer.unavailable_computers.is_empty());
         let short = search.query.chars().count() < SEARCHED_FROM;
-        let whole = !away && search.said != Asked::Failed && search.named != Asked::Failed && self.names_pending(cx).is_empty() && self.names_failed(cx).is_empty();
+        let whole = !away && !search.reads_on() && search.said != Asked::Failed && search.named != Asked::Failed && self.names_pending(cx).is_empty() && self.names_failed(cx).is_empty();
         let title = format!("Nothing found for “{}”{}", search.query, if whole { "" } else { " so far" });
         let mut looked = vec!["names"];
-        if search.said.ready().is_some() {
+        if search.said.ready().is_some() && !search.reads_on() {
             looked.push("conversations");
         }
         looked.push("archived sessions");
@@ -203,8 +203,9 @@ impl Workspace {
         if !pending.is_empty() {
             notes.push(note("pending", format!("Still waiting for the sessions and bots on {}.", named(&pending)), LineTone::Plain, IconName::Computer));
         }
+        let looking = || note("looking", "Looking in conversations…".into(), LineTone::Busy, IconName::Computer);
         match &search.said {
-            Asked::Waiting => notes.push(note("looking", "Looking in conversations…".into(), LineTone::Busy, IconName::Computer)),
+            Asked::Waiting => notes.push(looking()),
             Asked::Failed => notes.push(Note { again: true, ..note("failed", "Conversations couldn’t be searched.".into(), LineTone::Warning, IconName::Warning) }),
             Asked::Ready(answer) => {
                 let mut away: Vec<String> = Vec::new();
@@ -216,6 +217,9 @@ impl Workspace {
                 if !away.is_empty() {
                     let (are, their) = if away.len() == 1 { ("isn’t", "Its") } else { ("aren’t", "Their") };
                     notes.push(note("away", format!("{} {are} answering. {their} conversations aren’t in here.", named(&away)), LineTone::Plain, IconName::Computer));
+                }
+                if search.reads_on() {
+                    notes.push(looking());
                 }
             }
             Asked::No => {}

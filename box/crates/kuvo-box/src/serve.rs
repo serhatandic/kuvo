@@ -430,6 +430,7 @@ pub async fn run(
     );
     // (Swept once the box answers: it reads every conversation, seconds with thousands of them.)
     let attachments_engine = engine.clone();
+    let search_words_engine = engine.clone();
     let messages_waiting: kuvo_peers::routes::WaitingRead = {
         let engine = engine.clone();
         std::sync::Arc::new(move || {
@@ -1734,6 +1735,10 @@ pub async fn run(
             eprintln!("Kuvo could not reconcile conversation attachments: {error}");
         }
     });
+    let search_words = tokio::spawn({
+        let engine = search_words_engine;
+        async move { engine.keep_search_words().await }
+    });
     let result = resident
         .serve(dispatcher, Arc::new(devices), async {
             let helper = kuvo_keeper::wait_for_helper(home, helper_ended, || {
@@ -1757,6 +1762,7 @@ pub async fn run(
     queue_stop.cancel();
     // (What it didn't sweep yet is swept at the next start.)
     attachments_swept.abort();
+    search_words.abort();
     // (The list is kept every few seconds as it changes: kept as it is now, for the next start.)
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), list_kept.flush()).await;
     if let Some(analytics) = &analytics {

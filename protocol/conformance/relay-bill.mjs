@@ -129,7 +129,7 @@ async function measure(situation, ms, action = () => {}) {
 async function opensApp(name, also = {}) {
   const topics = { sessions: "kuvo/setup/sessions/list/events?started=under&changes=rows", runsOn: "kuvo/setup/runs-on/events",
     waiting: "kuvo/setup/waiting/counts/events", computers: "kuvo/computers/events", bots: "kuvo/bots/events", notices: "kuvo/setup/notices/events",
-    chats: "kuvo/group_chats/stream", groups: "kuvo/groups/events", moves: "kuvo/moves/events", here: "kuvo/at-computer/app/events?app=bill",
+    chats: "kuvo/group_chats/stream", moves: "kuvo/moves/events", here: "kuvo/at-computer/app/events?app=bill",
     settings: "kuvo/app-settings/events?app=bill", queue: "kuvo/work-queue/events?owner=all&counts=1&rows=20", work: "kuvo/work/events",
     usage: "kuvo/agents/api/kuvo/limits/events", ...also };
   const line = await openLine(boxes[name].record, "?watch=" + Buffer.from(JSON.stringify(topics)).toString("base64url"), "kuvo/line", app, 6 * 3_600_000);

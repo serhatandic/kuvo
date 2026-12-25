@@ -21,7 +21,9 @@ const SHOTS: &[Shot] = &[
     ("place", SIZE, "set"),
     ("looking", SIZE, "launch"),
     ("away", SIZE, "launch"),
+    ("reading", SIZE, "launch"),
     ("nothing-found", SIZE, "zebra"),
+    ("nothing-found-reading", SIZE, "zebra"),
     ("nothing-found-away", SIZE, "zebra"),
     ("first-day", SIZE, ""),
     ("long-names", SIZE, "invitation"),
@@ -47,6 +49,7 @@ fn stands(state: &str) -> StandIn {
     mac.add_bots_session("ses_said", "Tests that fail by themselves", "bot_mira", Some("website"), super::NOW - 2. * DAY, "The browser tests start before the launch of the server, so they fail by themselves.");
     match state {
         "away" | "nothing-found-away" => mac.set_search_away(&["hetzner"]),
+        "reading" | "nothing-found-reading" => mac.set_search_incomplete(&["hetzner"]),
         "not-searched" => mac.set_search_fails(true),
         "group-chat" => mac.live_group_chat(),
         "group-chat-waits" => mac.rested_group_chat(0),
