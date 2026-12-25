@@ -539,3 +539,26 @@ async fn commands_the_user_ran_keep_their_own_heading() {
     assert!(!history.contains("another agent"), "{history}");
     assert_eq!(history.matches("nothing to commit").count(), 1, "{history}");
 }
+
+// A start that was cut short left its message's row, and the message goes again by itself. One
+// that only waits with a row of its own won't, so this is where its agent hears of it.
+#[tokio::test]
+async fn a_message_that_goes_again_by_itself_isnt_told_with_another() {
+    let home = tempfile::tempdir().unwrap();
+    let store = conversation(home.path()).await;
+    store.write_messages(ID, vec![
+        json!({"type":"user","id":"cut","text":"Cut off."}),
+        json!({"type":"idle","id":"cut_end","outcome":"interrupted"}),
+        json!({"type":"user","id":"now","text":"Go on."}),
+    ]).await.unwrap();
+    for starts in [None, Some(crate::inbox::Start::default())] {
+        let again = starts.is_some();
+        store.edit_line(ID, move |line| {
+            let input = crate::inbox::Input::new("cut".into(), "Cut off.".into(), vec![], crate::inbox::Delivery::Queue);
+            line.inputs = vec![crate::inbox::Input { starts, ..input }];
+            ((), true)
+        }).await.unwrap();
+        let told = store.handover(ID, "codex-cli", "now", false, None).await.unwrap().history.unwrap_or_default();
+        assert_eq!(told.contains("Cut off."), !again, "{told}");
+    }
+}

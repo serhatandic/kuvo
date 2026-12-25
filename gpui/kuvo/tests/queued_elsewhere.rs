@@ -15,6 +15,7 @@ use kuvo_box::BoxClient;
 use kuvo_box::follow::ConversationUpdate;
 use kuvo_box::messages::Message;
 use kuvo_ui::{Appearance, Theme};
+use serde_json::json;
 
 const NOW: f64 = 1_794_650_000_000.0;
 const SESSION: &str = "ses_releases";
@@ -128,4 +129,29 @@ fn a_message_queued_for_a_conversation_on_another_computer_waits_in_the_queue_no
     now.push("Okay, it's not only that".into());
     assert_eq!(yours(&view, cx), now, "in the order the agent got them");
     assert!(in_queue(&view, cx).is_empty(), "the queue is empty");
+}
+
+/// Two messages wait in a queue that's held, the conversation at rest: a wake-up and another
+/// agent's, neither yours nor marked held. Over the composer, with what holds them and Resume, on
+/// this computer and on another one alike.
+#[gpui::test]
+fn a_held_queue_with_only_other_agents_messages_says_so_with_resume(cx: &mut TestAppContext) {
+    let (stand_in, there, cx, view, _) = working_there(cx);
+    let waits = |id: &str, words: &str, from: &str| json!({ "id": id, "words": words, "files": [], "from": from, "on": "box", "delivery": "queue", "held": false });
+    there.set_queue(SESSION, vec![waits("msg_wake", "The build ended", "Wake-up"), waits("msg_letter", "Go on with the notes", "Foreman")]);
+    there.pause_queue(SESSION, true);
+    there.set_running(SESSION, false);
+    follow_running(&stand_in, &there, &view, false, cx);
+    assert_eq!(in_queue(&view, cx), ["The build ended", "Go on with the notes"]);
+    assert!(cx.debug_bounds("queue").is_some() && cx.debug_bounds("queue-resume").is_some(), "held, with Resume");
+
+    let local = BoxClient::new(there.clone()).queue(SESSION).expect("its own computer's queue");
+    view.update(cx, |view, cx| view.take_queue(local, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("queue-resume").is_some(), "and on its own computer");
+
+    let at = cx.debug_bounds("queue-resume").unwrap().center();
+    cx.simulate_click(at, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(there.seen_at("POST", &format!("kuvo/sessions/{SESSION}/queue/resume")).len(), 1);
 }

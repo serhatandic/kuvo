@@ -66,6 +66,10 @@ conflict or an unreadable response does not prove refusal, so it stays unconfirm
 is never sent again automatically. `agents-opencode-rewind.test.mjs` cuts the handoff before the
 reply with the input in the inbox, in history, or absent.
 
+A turn's first message is different after a restart: no request of Kuvo's is on its way any more, so
+one that's absent goes again under the same ID. If the first comes after all, OpenCode still takes
+the ID only once.
+
 **Turns OpenCode starts on its own.** When a background command finishes after its parent turn,
 OpenCode can deliver a synthetic inbox item with `source: shell`. The watcher in
 `opencode/own_runs.rs` waits for the first step of a new execution before offering it to the

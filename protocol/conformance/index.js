@@ -128,6 +128,7 @@ const areas = new Map([
   ["groups", "./groups.test.mjs"],
   ["groups-live", "./groups-live.test.mjs"],
   ["group-chat-files", "./group-chat-files.test.mjs"],
+  ["group-chats-traffic", "./group-chats-traffic.test.mjs"],
 ]);
 const area = process.env.KUVO_CONFORMANCE_AREA;
 if (!area) {
