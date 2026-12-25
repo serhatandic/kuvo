@@ -309,13 +309,52 @@ fn a_failed_read_says_why_and_tries_again(cx: &mut TestAppContext) {
     assert!(!shown(cx, "insights-failed-retry"));
 }
 
+/// The figures and the names are what one comes for: whatever the room, they're drawn whole (a
+/// figure in smaller type at the least), and what's beside them gives way.
 #[gpui::test]
-fn a_narrow_window_keeps_the_figures_in_line(cx: &mut TestAppContext) {
+fn figures_and_names_keep_their_room_in_a_narrow_window(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_, cx) = insights(cx, stand_in);
-    cx.simulate_resize(size(px(700.), px(1400.)));
+    let whole = |cx: &mut VisualTestContext| ["insights-figure-cost", "insights-figure-tokens", "insights-figure-cache", "insights-name-0", "insights-name-1"]
+        .map(|part| bounds(cx, part).unwrap_or_else(|| panic!("{part} isn't on screen")).size.width);
+    let wide = whole(cx);
+    for width in [720., 800., 960.] {
+        cx.simulate_resize(size(px(width), px(1800.)));
+        cx.run_until_parked();
+        assert_eq!(whole(cx), wide, "{width}");
+        in_line(cx, width);
+    }
+}
+
+#[gpui::test]
+fn large_costs_stay_whole_at_every_width(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_insights(Sample::Large);
+    let (_, cx) = insights(cx, stand_in);
+    cx.simulate_resize(size(px(1680.), px(1800.)));
     cx.run_until_parked();
-    let (row, next) = (bounds(cx, "insights-row-0").unwrap(), bounds(cx, "insights-row-1").unwrap());
-    let view = bounds(cx, "insights").unwrap();
-    assert!(row.right() <= view.right() && row.bottom() <= next.top());
+    let keys = ["cost", "tokens", "cache"];
+    let wide = keys.map(|key| bounds(cx, &format!("insights-figure-{key}")).unwrap().size.width);
+    for (width, sidebar) in [(720., 440.), (720., 280.), (800., 280.), (960., 280.), (1280., 280.)] {
+        cx.update(|_, cx| kuvo::yours::change(kuvo::yours::Change::SidebarWidth(sidebar), cx));
+        cx.simulate_resize(size(px(width), px(1800.)));
+        cx.run_until_parked();
+        let view = bounds(cx, "insights").unwrap();
+        for (i, key) in keys.iter().enumerate() {
+            let figure = bounds(cx, &format!("insights-figure-{key}")).unwrap();
+            assert!(figure.size.width >= wide[i] * (20. / 28.) - px(1.), "{key} is cut at {width}: {figure:?}");
+            // (Clear of the next one, and of the screen's edge.)
+            let next = keys.get(i + 1).map_or(view.right(), |next| bounds(cx, &format!("insights-total-{next}")).unwrap().left());
+            let change = bounds(cx, &format!("insights-change-{key}")).unwrap();
+            assert!(figure.right() < next && change.right() < next, "{key} runs into the next at {width}");
+        }
+        in_line(cx, width);
+    }
+}
+
+/// The headings stand over their columns, and the rows stay inside the screen, apart.
+fn in_line(cx: &mut VisualTestContext, width: f32) {
+    assert_eq!(bounds(cx, "insights-heading-cost").unwrap().right(), bounds(cx, "insights-cost-0").unwrap().right(), "{width}");
+    let (row, next, view) = (bounds(cx, "insights-row-0").unwrap(), bounds(cx, "insights-row-1").unwrap(), bounds(cx, "insights").unwrap());
+    assert!(row.right() <= view.right() && row.bottom() <= next.top(), "{width}");
 }
