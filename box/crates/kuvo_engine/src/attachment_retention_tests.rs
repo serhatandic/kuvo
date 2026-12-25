@@ -124,6 +124,32 @@ async fn a_file_a_group_chat_names_stays() {
 }
 
 #[tokio::test]
+async fn a_file_a_message_that_waits_has_stays_until_the_message_left() {
+    use kuvo_store::messages::{Messages, done, line::{self, Message, Of, State}};
+    let here = Here::new();
+    let [kept, waiting, sending, orphan] = ["ses_kept", "ses_waiting", "ses_sending", "ses_orphan"].map(|id| here.files(id));
+    let named = |file: &Path| json!({ "message": { "files": [{ "uri": format!("file://{}", file.display()), "inline": true }] } });
+    let one = |id: &str, state, file: &Path| Message { id: id.into(), state, input: named(file).to_string() };
+    let (queued, lined, begun) = (one("msg_1", State::Kept, &kept), one("msg_2", State::Waiting, &waiting), named(&sending));
+    let messages = Messages::of(here.home.path());
+    messages.change(move |db| {
+        line::set_messages(db, Of::Queue, "ses_a", &[queued], &[])?;
+        line::set_messages(db, Of::Line, "ses_a", &[lined], &[])?;
+        done::begin(db, "send", "one", None, &begun)
+    }).await.unwrap();
+    here.engine().reconcile_attachments().await.unwrap();
+    assert_eq!([&kept, &waiting, &sending, &orphan].map(|file| file.exists()), [true, true, true, false]);
+
+    messages.change(|db| {
+        line::set_messages(db, Of::Queue, "ses_a", &[], &[])?;
+        line::set_messages(db, Of::Line, "ses_a", &[], &["msg_2".into()])?;
+        done::answer(db, "send", "one", None, &json!({}), 1)
+    }).await.unwrap();
+    here.engine().reconcile_attachments().await.unwrap();
+    assert_eq!([&kept, &waiting, &sending].map(|file| file.exists()), [false; 3]);
+}
+
+#[tokio::test]
 async fn whats_kept_of_the_conversations_is_made_again_when_its_damaged() {
     let here = Here::new();
     let shared = here.files("ses_shared");
