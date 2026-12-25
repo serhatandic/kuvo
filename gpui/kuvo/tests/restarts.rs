@@ -334,7 +334,7 @@ fn reopened_attachments_wait_for_an_explicit_send_after_a_drive_returns(cx: &mut
 }
 
 #[gpui::test]
-fn reopened_attachments_keep_an_expired_pictures_place_until_removed(cx: &mut TestAppContext) {
+fn a_pasted_picture_stays_as_long_as_its_draft_and_a_missing_one_keeps_its_place(cx: &mut TestAppContext) {
     use gpui::{Image, ImageFormat};
     use std::time::SystemTime;
     let folder = tempfile::tempdir().unwrap();
@@ -344,18 +344,23 @@ fn reopened_attachments_keep_an_expired_pictures_place_until_removed(cx: &mut Te
     let image = Image::from_bytes(ImageFormat::Png, bytes.into_inner());
     let now = SystemTime::now();
     let path = kuvo::pasted::save(&image, &pasted, now).unwrap();
+    let copied = kuvo::pasted::keep_bytes(b"notes", "notes.txt", &pasted, now).unwrap();
+    let other = kuvo::pasted::save(&image, &pasted, now).unwrap();
     let mut app = open(cx, folder.path());
     app.cx.update(|_, cx| cx.set_global(kuvo::pasted::PastedFolder(pasted.clone())));
     app.write("Explain");
     let landing = app.home.read_with(app.cx, |home, cx| home.workspace().read(cx).landing().clone());
-    landing.update(app.cx, |composer, cx| composer.attach_named([path.clone()], cx));
+    landing.update(app.cx, |composer, cx| composer.attach_named([path.clone(), copied.clone()], cx));
     app.cx.run_until_parked();
     let original = landing.read_with(app.cx, |composer, cx| composer.written(cx));
     app.goes();
 
-    // The next paste still applies the existing one-week cleanup.
+    // The next paste lets go of what's a week old, but not of what's still to be sent.
     kuvo::pasted::save(&image, &pasted, now + Duration::from_secs(8 * 24 * 3600)).unwrap();
-    assert!(!path.exists());
+    assert!(path.exists() && copied.exists());
+    assert!(!other.exists());
+
+    std::fs::remove_file(&path).unwrap();
     let app = open(cx, folder.path());
     let landing = app.home.read_with(app.cx, |home, cx| home.workspace().read(cx).landing().clone());
     assert_eq!(landing.read_with(app.cx, |composer, cx| composer.written(cx)), original);
@@ -364,7 +369,10 @@ fn reopened_attachments_keep_an_expired_pictures_place_until_removed(cx: &mut Te
     let why = landing.read_with(app.cx, |composer, cx| composer.field().read(cx).error().map(|why| why.to_string()));
     assert_eq!(why, Some(format!("“{}” couldn’t be read.", path.file_name().unwrap().to_string_lossy())));
     assert_eq!(landing.read_with(app.cx, |composer, cx| composer.written(cx)), original);
-    landing.update(app.cx, |composer, cx| composer.detach(0, cx));
+    landing.update(app.cx, |composer, cx| {
+        composer.detach(1, cx);
+        composer.detach(0, cx);
+    });
     app.goes();
     let mut app = open(cx, folder.path());
     assert_eq!(app.written().trim(), "Explain");

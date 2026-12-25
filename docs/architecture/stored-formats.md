@@ -187,7 +187,7 @@ Reading one starts nothing: a closed chat rests until someone writes in it.
 - `messages` holds public rows in host sequence order, with references for
   attachments. `viewedThrough` tracks the user.
   `files` are what came with a message: name, size, SHA-256 (`id`) and the `computer` that keeps it,
-  under `attachments/<id>/<name>` for 14 days from when it was last shared. The file itself is never
+  under `attachments/<id>/<name>`, where it stays. The file itself is never
   in this record or in peer mail. A member’s computer brings its own copy to
   `attachments/<session>/<start of id>/<name>`, in parts over the project link. `missing` says which
   members couldn’t open it when they last tried, and why. An older Kuvo that saves the record drops `files`.
