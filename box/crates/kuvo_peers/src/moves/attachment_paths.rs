@@ -283,16 +283,7 @@ fn block(text: &str, start: &str, end: &str, headings: &[&str]) -> Option<(usize
     None
 }
 
-pub(super) fn absolute(path: &str) -> bool {
-    path.starts_with('/')
-        || Path::new(path).is_absolute()
-        || path.as_bytes().get(..3).is_some_and(|prefix| {
-            prefix[0].is_ascii_alphabetic()
-                && prefix[1] == b':'
-                && matches!(prefix[2], b'/' | b'\\')
-        })
-        || path.starts_with("\\\\")
-}
+pub(super) use kuvo_os::platform::absolute_anywhere as absolute;
 
 pub(super) fn portable_source(path: &str) -> String {
     if path.as_bytes().get(..3).is_some_and(|prefix| {

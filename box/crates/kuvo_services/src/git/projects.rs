@@ -241,7 +241,9 @@ pub(super) fn put(
     change_projects(box_home, |projects| {
         let at = projects
             .iter()
-            .position(|project| directory(project) == folder);
+            .position(|project| kuvo_os::files::same_folder(Path::new(directory(project)), Path::new(folder)));
+        let folder = at.map_or(folder, |at| directory(&projects[at])).to_owned();
+        let folder = folder.as_str();
         let mut project = at.map(|at| projects[at].clone()).unwrap_or_else(|| {
             serde_json::json!({"directory": folder, "folders": []})
                 .as_object()

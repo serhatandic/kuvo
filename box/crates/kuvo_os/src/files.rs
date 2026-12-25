@@ -60,6 +60,48 @@ impl PinnedDirectory {
     }
 }
 
+/// Whether two full paths name one folder here: the same path, or one that differs only in the case
+/// of its letters where the disk says both are the same folder. Never by the spelling alone: on a
+/// disk that tells `App` from `app` they're two folders, whichever system it is. One that isn't
+/// there, or can't be looked at, is only the folder it's spelled as.
+pub fn same_folder(one: &Path, other: &Path) -> bool {
+    one == other || (same_but_for_case(one, other) && one_on_disk(one, other))
+}
+
+/// Whether `inside` is `folder` or in it, its folders told as `same_folder` does.
+pub fn folder_holds(folder: &Path, inside: &Path) -> bool {
+    if inside.starts_with(folder) {
+        return true;
+    }
+    let deeper = inside.components().count().checked_sub(folder.components().count());
+    deeper.and_then(|deeper| inside.ancestors().nth(deeper)).is_some_and(|there| same_folder(folder, there))
+}
+
+fn same_but_for_case(one: &Path, other: &Path) -> bool {
+    let (mut one, mut other) = (one.components(), other.components());
+    loop {
+        match (one.next(), other.next()) {
+            (None, None) => return true,
+            (Some(a), Some(b)) if a == b => {}
+            (Some(a), Some(b)) => {
+                let lower = |part: std::path::Component<'_>| part.as_os_str().to_str().map(str::to_lowercase);
+                if lower(a).is_none_or(|a| lower(b) != Some(a)) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+fn one_on_disk(one: &Path, other: &Path) -> bool {
+    let at = |path: &Path| {
+        let stamp = file_stamp(path).ok()?;
+        (path.is_dir() && stamp.file != 0).then_some((stamp.device, stamp.file))
+    };
+    at(one).is_some_and(|one| at(other) == Some(one))
+}
+
 /// Native identity and revision of an input to a resumable local index.
 /// Replacing a file changes identity even when its size and mtime are kept.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -223,6 +265,27 @@ mod tests {
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read_to_string(file).unwrap(), "another edit");
         assert_eq!(dir.entries().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn letter_case_never_makes_two_folders_one() {
+        let root = tempfile::tempdir().unwrap();
+        let (upper, lower) = (root.path().join("App"), root.path().join("app"));
+        fs::create_dir_all(upper.join("Sub")).unwrap();
+        // (Whether this disk tells the two apart is asked of it: a Mac's or Windows' may.)
+        let one = lower.exists();
+        assert_eq!(same_folder(&upper, &lower), one);
+        assert_eq!(folder_holds(&upper, &lower.join("sub")), one);
+        assert_eq!(folder_holds(&lower, &upper.join("Sub")), one);
+        assert!(same_folder(&upper, &upper) && folder_holds(&upper, &upper.join("Sub")));
+        if !one {
+            fs::create_dir(&lower).unwrap();
+            assert!(!same_folder(&upper, &lower) && !folder_holds(&upper, &lower.join("Sub")));
+        }
+        // Folders that aren't there are only what they're spelled as, and so is any other name.
+        let gone = root.path().join("Gone");
+        assert!(same_folder(&gone, &gone) && !same_folder(&gone, &root.path().join("gone")));
+        assert!(!same_folder(&upper, &root.path().join("App2")) && !folder_holds(&upper, root.path()));
     }
 
     #[test]
