@@ -1213,7 +1213,7 @@ pub(super) fn active_id(active: &Value, session: &str) -> Option<bool> {
 
 impl Listener {
     /// Its session's rules, as yours are now.
-    async fn hold_now(&self) -> io::Result<()> {
+    async fn hold_now(&mut self) -> io::Result<()> {
         let held = self.sink.held().await?;
         let at = format!("api/session/{}", self.native);
         let info = self.turn.caller.call(Method::GET, &at, None, Some(&self.turn.directory)).await?;
