@@ -238,7 +238,7 @@ describe("ask notifications", () => {
     await until(async () => (await notices("question")).includes(late), "It never reached the bell.", 20000);
   });
 
-  test("a restart that ends the bot's turn gives the user what it read there, told once", async () => {
+  test("what the bot read before a restart, and leaves unanswered after it, is the user's, told once", async () => {
     h.claude.script("[Session asks]…", [{ until: "font-was-read" }, result(["$UUID"])]);
     const left = await h.start("Pick a font", question("font"));
     await until(() => h.wakes(left).some(line => line.startsWith("[Session asks]")), "The bot never heard it.", 30000);
@@ -246,14 +246,15 @@ describe("ask notifications", () => {
     assert.ok(!(await needsYou()).includes(left));
     await h.claude.stop();
     h.listener = await h.claude.start();
+    // (Its turn ended with the restart, or goes on after it until now: either way it's over.)
+    h.claude.go("font-was-read");
     await until(async () => (await needsYou()).includes(left), "It never became the user's.", 30000);
     await until(async () => (await notices("question")).includes(left), "It never reached the bell.", 20000);
     await new Promise(resolve => setTimeout(resolve, 3000));
     assert.deepEqual((await notices("question")).filter(id => id === left), [left]);
     assert.equal((await cards(left)).length, 1);
     assert.equal((await cards(h.bot.session)).filter(each => each.shown.in?.session === left).length, 1);
-    assert.equal(h.wakes(left).filter(line => line.startsWith("[Session asks]")).length, 1);
-    h.claude.go("font-was-read");
+    assert.equal(h.claude.kept(h.bot.session).filter(row => row.type === "user" && row.text?.includes("[Session asks]") && row.text.includes(`(address ${left})`)).length, 1);
   });
 
   test("what's asked while the bot is held at a usage limit is the user's", async () => {
