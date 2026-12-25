@@ -393,6 +393,12 @@ impl Rpc {
         answered.await.unwrap_or(false)
     }
 
+    /// [`Rpc::prepare`] for an agent with nothing open: its holder has kept all that was noted of it
+    /// before this connection closes, so the next resident never finds a turn that ended still open.
+    pub async fn prepare_idle(&self) {
+        self.prepare(self.seen()).await;
+    }
+
     /// Release what [`Rpc::prepare`] reserved.
     pub async fn unpin(&self) {
         let _ = self.commands.send(Command::Unpin).await;

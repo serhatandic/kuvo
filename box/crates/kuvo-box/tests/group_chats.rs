@@ -26,7 +26,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 const NOW: i64 = 1_800_000_000_000;
 /// How many of the features of Group chats today's Kuvo has, and one from before it said when a chat
@@ -477,7 +477,7 @@ async fn headless_residents_forward_one_public_turn_and_merge_its_group_chat_wit
         changed["text"] = "Other".into();
         b.route(&format!("{path}/send"), Some(changed), 409).await;
         b.route(&format!("{path}/send"), Some(first), 200).await;
-        let mut detail = b.group_chats.detail(r.clone(), 0).await.unwrap();
+        let mut detail = b.group_chats.detail(r.clone(), 0.into()).await.unwrap();
         assert_eq!(detail.borrow().page.as_ref().unwrap().messages.len(), 1);
         let mut group_chat = a.script.store.load(&r.id).unwrap();
         let key = GrantKey {
@@ -706,13 +706,13 @@ async fn a_busy_remote_member_receives_one_prompt_until_it_reaches_the_conversat
         let original = sent.recv().await.unwrap();
         assert_eq!(original["body"]["kind"], "grant");
         // Complete the first round trip before advancing the relay clock.
-        drop(b.group_chats.detail(r.clone(), 1).await.unwrap());
+        drop(b.group_chats.detail(r.clone(), 1.into()).await.unwrap());
         // Four old retry intervals, with a real round trip as a barrier each time.
         for _ in 0..4 {
             tokio::time::pause();
             tokio::time::advance(Duration::from_secs(16)).await;
             tokio::time::resume();
-            let snapshot = b.group_chats.detail(r.clone(), 1).await.unwrap();
+            let snapshot = b.group_chats.detail(r.clone(), 1.into()).await.unwrap();
             assert_eq!(snapshot.borrow().summary.state, GroupChatState::Discussing);
         }
         let mut grants = 1;
@@ -836,6 +836,9 @@ async fn an_unconfirmed_final_reply_survives_restart_and_backs_off() {
                                 id: "group_chat_missing".parse().unwrap(),
                             },
                             after: 0,
+                            newest: false,
+                            before: None,
+                            changes: false,
                         },
                     },
                 )
@@ -889,7 +892,7 @@ async fn the_remote_directory_batches_visible_changes_and_skips_internal_saves()
         group_chat.updated_at += 1000;
         a.script.commit(&group_chat).unwrap();
         // Detail subscriptions still see the internal revision immediately.
-        let detail = b.group_chats.detail(r.clone(), 0).await.unwrap();
+        let detail = b.group_chats.detail(r.clone(), 0.into()).await.unwrap();
         assert_eq!(
             detail.borrow().summary.revision.as_u64(),
             Some(group_chat.revision)
@@ -980,7 +983,7 @@ async fn when_a_chat_was_made_goes_only_to_a_computer_that_reads_it() {
             }
             // Its page never says it.
             let r: GroupChatRef = serde_json::from_value(receipt["groupChat"].clone()).unwrap();
-            assert_eq!(b.group_chats.detail(r, 0).await.unwrap().borrow().summary.created_at, None);
+            assert_eq!(b.group_chats.detail(r, 0.into()).await.unwrap().borrow().summary.created_at, None);
             let mut rows = 0;
             while let Ok(mail) = frames.try_recv() {
                 if mail["body"]["kind"] == "detail" {
@@ -1195,7 +1198,7 @@ async fn the_next_grant_follows_a_moved_leader_but_the_group_chat_stays_on_studi
         let dispatch=a.script.dispatch.lock().unwrap().clone().unwrap();
         dispatch.deliver(Arc::new(group_chat),Delivery{id:grant.key.grant.clone(),effect:Effect::Prompt(grant.clone()),status:DeliveryStatus::Pending,reason:None}).await.unwrap();
         assert_eq!(b.prompts.recv().await.unwrap().0,grant);
-        let detail=b.group_chats.detail(r,0).await.unwrap();
+        let detail=b.group_chats.detail(r, 0.into()).await.unwrap();
         assert_eq!(detail.borrow().summary.group_chat.host,host);
         assert_eq!(detail.borrow().members[0].person.computer.name,"Atlas");
         relay.abort();
@@ -1338,7 +1341,7 @@ async fn a_turn_taken_back_before_it_began_leaves_nothing_watching_its_conversat
         let gone = tokio::time::timeout(Duration::from_secs(5), waiting.wait_for(|n| *n == 0)).await;
         assert!(gone.is_ok(), "it still waits for a prompt that was withdrawn");
         b.script.limit.send_replace(Some(Limit { until: None }));
-        drop(b.group_chats.detail(grant.key.group_chat.clone(), 0).await.unwrap());
+        drop(b.group_chats.detail(grant.key.group_chat.clone(), 0.into()).await.unwrap());
         let said = b.script.store.journals().unwrap().into_iter().any(|j| matches!(j.mail.body, MailKind::Limited { .. }));
         assert!(!said, "a stopped chat was told of a limit");
         relay.abort();
@@ -1474,7 +1477,7 @@ async fn reopening_both_stores_recovers_the_question_and_the_original_send_recei
             .unwrap();
         a.group_chats.receive(b.group_chats.here(), late.mail).await.unwrap();
         assert_eq!(b.route(&path, Some(command), 200).await, original);
-        let detail = b.group_chats.detail(group_chat.clone(), 0).await.unwrap();
+        let detail = b.group_chats.detail(group_chat.clone(), 0.into()).await.unwrap();
         let detail = detail.borrow();
         assert_eq!(detail.purpose.as_deref(), Some("What should we index?"));
         assert_eq!(detail.page.as_ref().unwrap().messages.len(), 1);
@@ -1489,11 +1492,39 @@ fn forward(one: TestRelay, two: TestRelay) -> tokio::task::JoinHandle<()> {
     forward_while(one, two, watch::channel(true).1)
 }
 
+thread_local! {
+    /// The relays forwarding in this test (it runs on one thread), each asked to say once its
+    /// computers have heard it.
+    static RELAYS: std::cell::RefCell<Vec<mpsc::UnboundedSender<oneshot::Sender<()>>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn asked_if_heard() -> mpsc::UnboundedReceiver<oneshot::Sender<()>> {
+    let (ask, asked) = mpsc::unbounded_channel();
+    RELAYS.with_borrow_mut(|relays| relays.push(ask));
+    asked
+}
+
+/// Every computer here has heard its relay: a clock moved on now takes none for gone.
+async fn relays_heard() {
+    let asks: Vec<_> = RELAYS.with_borrow_mut(|relays| {
+        relays.retain(|relay| !relay.is_closed());
+        relays.iter().filter_map(|relay| {
+            let (say, said) = oneshot::channel();
+            relay.send(say).ok().map(|()| said)
+        }).collect()
+    });
+    for heard in asks {
+        let _ = heard.await;
+    }
+}
+
 /// What's sent while `connected` is false is lost, and the relay says that computer isn't there.
 fn forward_while(mut one: TestRelay, mut two: TestRelay, connected: watch::Receiver<bool>) -> tokio::task::JoinHandle<()> {
+    let mut asked = asked_if_heard();
     let task = tokio::spawn(async move {
         loop {
             let (frame, from) = tokio::select! {
+                Some(say)=asked.recv()=>{ one.heard().await; two.heard().await; let _=say.send(()); continue; }
                 frame=one.binary()=>(frame,STUDIO),
                 frame=two.binary()=>(frame,ATLAS),
             };

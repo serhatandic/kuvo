@@ -321,20 +321,47 @@ fn health_answers_while_the_work_queue_is_still_loading() {
         unavailable["message"],
         "The Work Queue is still starting."
     );
-    assert_eq!(answer(&record, "kuvo/work-queue/labels").0, 503);
     assert_eq!(answer(&record, "kuvo/work-queue/events?owner=all").0, 503);
     assert_eq!(answer(&record, "kuvo/waiting").0, 503);
     assert_eq!(answer(&record, "kuvo/box/at-work").0, 503);
     assert_eq!(answer(&record, "kuvo/setup/waiting/counts").0, 503);
     // The agent's tool catalogue is independent of the saved queue.
     assert_eq!(answer(&record, "kuvo/work-queue/tools").0, 200);
+    // What a person waits for waits for the queue to open, instead of failing.
+    let asked: Vec<_> = [
+        ("GET", "kuvo/work-queue/labels", ""),
+        ("GET", "kuvo/work-queue/items/wqi_00000000000000000001", ""),
+        ("GET", "kuvo/setup/find?q=Kept", ""),
+        ("GET", "kuvo/work-queue?owner=usr_you&glance=1", ""),
+        ("GET", "kuvo/work-queue?owner=all&counts=1&rows=100&q=Kept", ""),
+        ("POST", "kuvo/work-queue/refs", r##"{"text":"See #1"}"##),
+        ("POST", "kuvo/work-queue/items", r#"{"title":"Added while it opened","operation":"added-at-the-start"}"#),
+    ].map(|(method, path, body)| {
+        let record = record.clone();
+        (path, std::thread::spawn(move || request(&record, method, path, body)))
+    }).into_iter().collect();
+    // (Longer than any of them takes to be answered once it's asked.)
+    std::thread::sleep(Duration::from_secs(1));
+    for (path, asked) in &asked {
+        assert!(!asked.is_finished(), "{path} didn't wait");
+    }
+    assert_eq!(answer(&record, "kuvo/info").0, 200, "nothing else waits with them");
     drop(held);
+    for (path, asked) in asked {
+        let (status, said) = asked.join().unwrap();
+        assert!(status == 200 || status == 201, "{path}: {status} {said}");
+        match path {
+            "kuvo/work-queue/refs" => assert_eq!(said["mentions"][0]["number"], 1, "{said}"),
+            "kuvo/setup/find?q=Kept" => assert_eq!(said["items"][0]["title"], "Kept work", "{said}"),
+            _ => {}
+        }
+    }
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let (status, queue) = answer(&record, "kuvo/work-queue?owner=all&glance=1&counts=1");
         if status == 200 {
-            assert_eq!(queue["counts"]["open"], 1, "{queue}");
-            assert_eq!(queue["items"][0]["title"], "Kept work");
+            assert_eq!(queue["counts"]["open"], 2, "{queue}");
+            assert!(queue["items"].as_array().unwrap().iter().any(|item| item["title"] == "Kept work"));
             break;
         }
         assert_eq!(status, 503, "{queue}");
@@ -640,4 +667,26 @@ fn startup_keeps_a_queued_attachment_whose_uri_percent_encodes_a_path_letter() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "encoded");
     let prompt: Value = serde_json::from_slice(&fs::read(home.join("run/waiting/msg_encoded.json")).unwrap()).unwrap();
     assert_eq!(prompt["files"][0]["uri"], uri);
+}
+
+/// A Kuvo set up again after a removal that was cut short finishes that as it starts, and keeps all
+/// that's its own.
+#[test]
+fn a_kuvo_that_starts_finishes_an_earlier_removal_that_was_cut_short() {
+    let scratch = tempfile::tempdir().unwrap();
+    let user = scratch.path().canonicalize().unwrap();
+    let user = kuvo_os::platform::windows_conventional_path(&user).unwrap_or(user);
+    let (home, receipts) = (user.join(".kuvo-code"), user.join(".kuvo-code-removal-receipts"));
+    kuvo_store::files::create_private_dirs(&receipts).unwrap();
+    put(&receipts, "erase-removal-1/data/opencode/auth.json", json!({}));
+    put(&receipts, "erase-removal-1/agents/codex/accounts/c3d4e5f6/auth.json", json!({}));
+    put(&home, "folder-version.json", json!({"version":23}));
+    put(&home, "box/kept.json", json!({}));
+    let _running = start(&home, &user);
+    let until = Instant::now() + Duration::from_secs(30);
+    while receipts.exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!receipts.exists());
+    assert!(home.join("box/kept.json").is_file());
 }

@@ -213,6 +213,7 @@ impl Work {
     }
 
     pub(super) fn register_tools(&self, routes: &mut Registry) {
+        self.register_wake_command(routes);
         let work = self.clone();
         routes.register::<route::Spec, _, _>(Access::Any, move |call| {
             let work = work.clone();

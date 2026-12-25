@@ -1,9 +1,10 @@
 // Crash boundary scenarios: the actual resident, coding agents and schedule files.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { request, until, write } from "./adapter.mjs";
+import { boxBinary, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 
 const headers = { "x-kuvo-from": "app" };
@@ -128,10 +129,6 @@ test("a watch's durable pending alert is replayed before its next check and take
 
 test("a wake cancelled by the conversation's tool stays cancelled when its staged copy returns", opts, async t => {
   const {here, session, folder, heard} = await home(t, "wake-tool-cancel");
-  fs.mkdirSync(path.join(here.home, "bin"), {recursive: true});
-  const script = path.join(here.home, "bin", "kuvo-wake");
-  fs.copyFileSync(new URL("../../box/resources/keeper/kuvo-wake", import.meta.url), script);
-  fs.chmodSync(script, 0o755);
   const due = Math.floor(Date.now() / 1000) + 3600;
   const name = due + "-Cancel3";
   write(path.join(folder, "wakes", name), "Do not wake me");
@@ -152,4 +149,77 @@ test("a wake cancelled by the conversation's tool stays cancelled when its stage
   await until(() => heard("Wake me instead") === 1, "The unrelated wake was not replayed.", 20000);
   assert.equal(heard("Do not wake me"), 0);
   assert.equal(fs.existsSync(path.join(folder, ".cancelled", "Cancel3")), true);
+});
+
+/** `kuvo-wake` as an agent's shell finds it: on Windows the program Kuvo puts in the agents'
+ * folder as it starts, elsewhere (with `linked` false) the file a release has in `bin`. */
+function commandOf(home, env, linked = process.platform === "win32") {
+  const file = linked ? path.join(home, "run/agents/commands/kuvo-wake" + (process.platform === "win32" ? ".exe" : "")) : path.join(home, "bin/kuvo-wake");
+  if (!linked) {
+    write(file, fs.readFileSync(new URL("../../box/resources/keeper/kuvo-wake", import.meta.url)), {mode: 0o755});
+    fs.symlinkSync(boxBinary().file, path.join(home, "bin/kuvo-box"));
+  } else if (process.platform !== "win32") {
+    fs.mkdirSync(path.dirname(file), {recursive: true});
+    fs.copyFileSync(boxBinary().file, file);
+  }
+  return (session, ...words) => {
+    // (KUVO_HOME is another Kuvo's: the command is the one of the Kuvo it's in.)
+    const all = {...env, KUVO_HOME: path.join(home, "elsewhere"), ...(session && {OPENCODE_SESSION_ID: session})};
+    const child = spawn(file, words, {env: all});
+    let out = "", err = "";
+    child.stdout.setEncoding("utf8").on("data", chunk => { out += chunk; });
+    child.stderr.setEncoding("utf8").on("data", chunk => { err += chunk; });
+    return new Promise((resolve, reject) => {
+      child.on("error", reject);
+      child.on("close", code => resolve({code, out: out.trim(), err: err.trim()}));
+    });
+  };
+}
+
+test("kuvo-wake asks the running Kuvo, waits through a restart, and does what it was asked once", {timeout: 90000}, async t => {
+  const {here, session, folder} = await home(t, "wake-command");
+  // Another conversation, without any wake-ups yet.
+  here.agents.seed("ses_wakeOther", {directory: here.home});
+  const typed = commandOf(here.home, here.env);
+  const child = here.start();
+  await child.ready();
+  if (process.platform === "win32") await until(() => fs.existsSync(path.join(here.home, "run/agents/commands/kuvo-wake.exe")), "The command isn't there.", 20000);
+  const added = await typed(session, "add", "+2h", "--summary", "The build", "Check the build & 100% of its tests");
+  assert.equal(added.code, 0, added.err);
+  assert.match(added.out, /^Scheduled \d+-\w{6} for /);
+  const [, letters] = added.out.match(/-(\w{6}) for /);
+  assert.equal(fs.readFileSync(path.join(folder, "summaries", letters), "utf8"), "The build");
+  assert.match((await typed(session, "list")).out, /  Check the build & 100% of its tests$/);
+
+  const watch = await typed(session, "watch", "5m", "echo same", "Say what changed.");
+  assert.match(watch.out, /Cancel it with: kuvo-wake cancel \w{6}$/, watch.err);
+  // Another's, by its name; its folder comes with its first.
+  assert.equal((await typed(session, "ses_wakeOther", "list")).out, "No wake-ups scheduled.");
+  assert.equal((await typed(session, "ses_wakeOther", "add", "+1d", "Theirs")).code, 0);
+  assert.match((await typed("ses_wakeOther", "list")).out, /  Theirs$/);
+
+  const refused = async (words, why, from = session) => {
+    const said = await typed(from, ...words);
+    assert.deepEqual([said.code, said.out], [2, ""], said.err);
+    assert.match(said.err, why);
+  };
+  await refused(["add", "soon", "Look"], /^Couldn't read the time "soon"/);
+  await refused(["add"], /^Usage:/);
+  await refused(["cancel", "Nope01"], /^No wake-up "Nope01"\. See kuvo-wake list\.$/);
+  await refused(["bot_nobody", "list"], /^There's no bot or conversation "bot_nobody"/);
+  await refused(["list"], /^Name whose wake-ups these are/, "");
+
+  // Typed while Kuvo restarts: it waits, and it's done once.
+  await child.stop();
+  const waiting = typed(session, "add", "+3h", "Typed in between");
+  const alongside = commandOf(here.home, here.env, true)(session, "add", "+4h", 'With "quotes" & R&D\non two lines');
+  const canceling = typed(session, "cancel", letters);
+  await here.start().ready();
+  assert.equal((await waiting).code, 0, (await waiting).err);
+  assert.equal((await alongside).code, 0, (await alongside).err);
+  assert.equal((await canceling).out, `Canceled ${letters} (The build).`, (await canceling).err);
+  const listed = (await typed(session, "list")).out.split("\n");
+  assert.deepEqual(listed.map(line => line.split("  ").at(-1).trim()), ["Typed in between", 'With "quotes" & R&D', "Say what changed."]);
+  const notes = fs.readdirSync(path.join(folder, "wakes")).map(name => fs.readFileSync(path.join(folder, "wakes", name), "utf8"));
+  assert.ok(notes.includes('With "quotes" & R&D\non two lines'), notes.join());
 });

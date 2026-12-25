@@ -44,8 +44,17 @@ impl Roots {
         kuvo_store::locks::OwnedLock::acquire(&file, std::time::Duration::ZERO).map(Some)
     }
 
-    pub(crate) fn scheduling(&self, session: &str) -> std::io::Result<Option<kuvo_store::locks::OwnedLock>> {
-        let guard = self.schedule_lock(session)?;
+    /// Its turn to schedule for `session`, behind the one that's at it.
+    pub(crate) async fn scheduling(&self, session: &str) -> std::io::Result<Option<kuvo_store::locks::OwnedLock>> {
+        let until = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        let guard = loop {
+            match self.schedule_lock(session) {
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock && tokio::time::Instant::now() < until => {
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+                guard => break guard?,
+            }
+        };
         if crate::bots::deleting_sessions(&self.run).contains(session) {
             return Err(std::io::ErrorKind::NotFound.into());
         }

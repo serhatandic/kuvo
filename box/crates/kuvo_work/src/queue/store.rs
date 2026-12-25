@@ -46,8 +46,13 @@ impl From<sqlite::Error> for Error {
 
 /// The turn of one that changes the queue: from the items it's planned from to the change saved.
 /// One held a second or more is logged with what held it and for how long.
+///
+/// It stays on the thread that took it (it isn't `Send`): the thread comes first, then the turn,
+/// and it's let go once that thread's work is done. Held while waiting for another thread, for the
+/// setup or for a lock, it kept every writer waiting as long.
 #[must_use]
 pub(crate) struct QueueLock {
+    _here: std::marker::PhantomData<*const ()>,
     turn: Option<Turn>,
     since: std::time::Instant,
     by: &'static std::panic::Location<'static>,
@@ -63,7 +68,7 @@ impl QueueLock {
     /// Waits behind the ones that asked before it. Without `waits`: only if no one has it.
     pub(super) fn take_by(root: &Path, waits: bool, by: &'static std::panic::Location<'static>) -> io::Result<Self> {
         let turn = Turn::take(&root.join(".turn"), if waits { LINE_LIMIT } else { Duration::ZERO })?;
-        Ok(Self { turn: Some(turn), since: std::time::Instant::now(), by })
+        Ok(Self { _here: std::marker::PhantomData, turn: Some(turn), since: std::time::Instant::now(), by })
     }
 }
 
@@ -94,6 +99,9 @@ static LONG_HOLD: std::sync::LazyLock<Duration> = std::sync::LazyLock::new(|| {
     }
 });
 
+/// How long a request waits for the queue to open, just after the box started.
+const OPENS_WITHIN: Duration = Duration::from_secs(10);
+
 #[derive(Clone)]
 pub(super) struct Store {
     pub root: PathBuf,
@@ -105,7 +113,10 @@ pub(super) struct Store {
 /// after the server can answer. No reader waits on a cold parse while holding an async worker.
 #[derive(Clone, Default)]
 enum Startup {
+    /// The box isn't answering yet.
     Pending,
+    /// The box answers, and the queue is being read for the first time.
+    Opening,
     #[default]
     Ready,
     Unsupported { family: String, found: String, current: u32 },
@@ -125,7 +136,7 @@ impl Store {
 
     pub(super) fn check_ready(&self) -> Result<(), Error> {
         match &*self.startup.borrow() {
-            Startup::Pending => Err(Error::Starting),
+            Startup::Pending | Startup::Opening => Err(Error::Starting),
             Startup::Unsupported { family, found, current } => Err(format::Error::Unsupported {
                 family: family.clone(), found: found.clone(), current: *current,
             }.into()),
@@ -135,13 +146,28 @@ impl Store {
 
     pub(super) async fn wait_ready(&self) -> Result<(), Error> {
         let mut startup = self.startup.subscribe();
-        let _ = startup.wait_for(|state| !matches!(state, Startup::Pending)).await;
+        let _ = startup.wait_for(|state| !matches!(state, Startup::Pending | Startup::Opening)).await;
         self.check_ready()
+    }
+
+    /// `wait_ready`, for a request someone waits on: a queue that takes longer than that to open
+    /// is said to be still starting, and one that can't be read is said so at once.
+    pub(super) async fn opened(&self) -> Result<(), Error> {
+        match tokio::time::timeout(OPENS_WITHIN, self.wait_ready()).await {
+            Ok(ready) => ready,
+            Err(_) => self.check_ready(),
+        }
+    }
+
+    /// Waits until the box answers requests, whether or not the queue can be read by then.
+    pub(super) async fn wait_serving(&self) {
+        let _ = self.startup.subscribe().wait_for(|state| !matches!(state, Startup::Pending)).await;
     }
 
     /// Reads the queue before its handlers are admitted. One saved by a later version holds this
     /// service closed, not the other services on this computer.
     pub(super) async fn load(&self, stopping: tokio_util::sync::CancellationToken) {
+        self.startup.send_replace(Startup::Opening);
         // (Kuvo that's just being replaced can still be saving its last change.)
         let loaded = loop {
             let store = self.clone();
@@ -634,6 +660,40 @@ pub(super) fn notify_readers() {
 /// Told after each change saved in this program.
 pub(super) fn writes() -> tokio::sync::watch::Receiver<u64> {
     WRITTEN.subscribe()
+}
+
+#[cfg(test)]
+mod opening {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_waits_for_the_queue_to_open_and_no_longer_than_that() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::deferred(home.path());
+        let began = tokio::time::Instant::now();
+        assert!(matches!(store.opened().await, Err(Error::Starting)));
+        assert_eq!(began.elapsed(), OPENS_WITHIN);
+
+        let waiting = tokio::spawn({ let store = store.clone(); async move { store.opened().await } });
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        store.startup.send_replace(Startup::Opening);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(!waiting.is_finished());
+        store.startup.send_replace(Startup::Ready);
+        waiting.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_queue_that_cant_be_read_is_said_at_once() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::deferred(home.path());
+        let waiting = tokio::spawn({ let store = store.clone(); async move { store.opened().await } });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let began = tokio::time::Instant::now();
+        store.startup.send_replace(Startup::Unsupported { family: "Work Queue".into(), found: "9".into(), current: 1 });
+        assert!(matches!(waiting.await.unwrap(), Err(Error::Format(format::Error::Unsupported { .. }))));
+        assert_eq!(began.elapsed(), Duration::ZERO);
+    }
 }
 
 #[cfg(test)]

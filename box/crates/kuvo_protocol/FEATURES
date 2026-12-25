@@ -149,10 +149,10 @@ group_chats.created
 group_chats.files
 group_chats.from
 group_chats.manage
+group_chats.newest
 group_chats.wishes
 help
 help.feedback
-help.setup-seen
 info
 instructions
 integrations

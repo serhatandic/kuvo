@@ -757,6 +757,15 @@ impl Thread for Conversation {
     fn resolve_steer(&self, receipt: SteerReceipt) -> AdapterCall<'_, Option<bool>> {
         Box::pin(self.send(|reply| Command::Resolve(receipt, reply)))
     }
+
+    fn has_message<'a>(&'a self, id: &'a str) -> AdapterCall<'a, Option<bool>> {
+        self.resolve_steer(SteerReceipt {
+            thread: self.session.clone(),
+            turn: String::new(),
+            message: prompt_id(&self.session, id.to_owned()),
+            holder: None,
+        })
+    }
 }
 
 struct Turn {
@@ -862,6 +871,8 @@ struct PendingCompletion {
 struct Preparing {
     reply: Reply<()>,
     from: u64,
+    /// A turn, a child or an answer has to reach the next resident.
+    open: bool,
     reply_generation: u64,
 }
 
@@ -1415,11 +1426,15 @@ impl Actor {
                     meta.insert("claudeChildren".into(), json!(children));
                     pipe.input.note(meta).await?;
                 }
+                let open = from.is_some()
+                    || self.pipe.as_ref().is_some_and(|pipe| pipe.reply_generation != 0);
                 if let Some(pipe) = &mut self.pipe
                     && let Some(from) = from.or_else(|| {
-                        // An idle conversation can still have answered a hook. Fence
-                        // its writes too, without retaining an earlier turn's range.
-                        (pipe.can_reconnect && pipe.reply_generation != 0).then_some(pipe.sequence)
+                        // An idle conversation can still have answered a hook, or just noted that
+                        // its turn ended: the next resident must not find that turn open, and stop
+                        // Claude Code with the work it left running. Fence its writes too, without
+                        // retaining an earlier turn's range.
+                        pipe.can_reconnect.then_some(pipe.sequence)
                     })
                 {
                     if !pipe.can_reconnect {
@@ -1427,11 +1442,14 @@ impl Actor {
                             "This Claude Code cannot reconnect to an open turn.",
                         )));
                     } else if let Err(error) = pipe.input.prepare(from).await {
-                        let _ = reply.send(Err(error));
+                        // (With nothing open, a Claude Code that is gone leaves nothing to hand over.)
+                        self.closing |= !open;
+                        let _ = reply.send(if open { Err(error) } else { Ok(()) });
                     } else {
                         self.prepare = Some(Preparing {
                             reply,
                             from,
+                            open,
                             reply_generation: pipe.reply_generation,
                         });
                     }
@@ -2761,9 +2779,10 @@ impl Actor {
                     let Preparing {
                         reply,
                         from,
+                        open,
                         reply_generation,
                     } = preparing;
-                    if prepared {
+                    if prepared || !open {
                         // The holder delivered all frames through the prepare boundary, including
                         // requests that arrived as we prepared. Settle those answers too.
                         if let Err(error) = self.drain_answers().await {
@@ -2783,6 +2802,7 @@ impl Actor {
                                 self.prepare = Some(Preparing {
                                     reply,
                                     from,
+                                    open: true,
                                     reply_generation: pipe.reply_generation,
                                 });
                             }
@@ -4001,7 +4021,8 @@ impl Actor {
                 }
             });
         if let Some(preparing) = self.prepare.take() {
-            let _ = preparing.reply.send(Err(stopped()));
+            self.closing |= !preparing.open;
+            let _ = preparing.reply.send(if preparing.open { Err(stopped()) } else { Ok(()) });
         }
         self.finish(outcome, None, Delivery::Live).await
     }

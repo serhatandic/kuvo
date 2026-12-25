@@ -1,4 +1,4 @@
-CHANGELOG.md merge=union
+docs/every-change.md merge=union
 # Lists that many branches add to, one name a line, in order: union keeps the lines both sides
 # added instead of a conflict (CONTRIBUTING.md, "What branches don't edit by hand"). Only where
 # each line of the list is whole by itself and nothing else in the file

@@ -102,6 +102,8 @@ pub const CREATED_FEATURE: &str = "group_chats.created";
 
 /// Renames and deletes a group chat, and takes a deleted one out of its members' conversations.
 pub const MANAGE_FEATURE: &str = "group_chats.manage";
+/// Opens a group chat at its last page (`newest=1`) and gives the page before a message (`before`).
+pub const NEWEST_FEATURE: &str = "group_chats.newest";
 
 /// Host-generated opaque component. Never accept paths or the peer spool.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

@@ -474,8 +474,8 @@ pub struct Computer {
     pub ssh: Vec<String>,
     #[serde(default, rename = "sshDistro")]
     pub ssh_distro: Option<String>,
-    /// Bringing its Kuvo up to this box's (`computers.update`), where the box that set it up over
-    /// SSH says: how that stands, in its words. None: it's up to date, or no box here updates it.
+    /// Bringing its Kuvo up to date, as the box that lists it says that stands. None: it's up to
+    /// date, or no box here updates it.
     #[serde(default, deserialize_with = "readable_one")]
     pub update: Option<ComputerUpdate>,
     #[serde(default, rename = "fleetUpdate", deserialize_with = "readable_one")]
@@ -562,9 +562,7 @@ impl ComputerUpdate {
 /** What can be done with a computer from the box that lists it, in the box's words. */
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ComputerAction {
-    /// `rename`, `connect`, `remove`, `setup`, `uninstall`, `update` (brings
-    /// its Kuvo up to this box's now: `POST kuvo/computers/<key>/update`) or, on the box's own
-    /// row, `update-here` (it takes the release waiting for it now: `POST kuvo/update {now}`).
+    /// `rename`, `connect`, `remove` or, on the box's own row, `update-here` (it takes the release waiting for it now: `POST kuvo/update {now}`).
     pub id: String,
     pub label: String,
     /// Where it asks first, the box's question.
@@ -621,129 +619,13 @@ impl Removals {
 }
 
 /// Adding computers, as a box says it (`computers.add`, PROTOCOL.md "Computers", Adding one):
-/// whether it adds them (`why`, in its words, where it doesn't), and its tries, those under way first.
+/// whether it adds them, and `why`, in its words, where it doesn't.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 pub struct Adding {
     #[serde(default)]
     pub can: bool,
     #[serde(default)]
     pub why: Option<String>,
-    #[serde(default, deserialize_with = "readable")]
-    pub tries: Vec<AddTry>,
-}
-
-/// A try at adding a computer over SSH, setting one up again or uninstalling Kuvo Code from one,
-/// as its box runs it: every word is the box's.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
-pub struct AddTry {
-    pub id: String,
-    /// `add`, `setup`, `uninstall` or `update`.
-    #[serde(default)]
-    pub kind: String,
-    #[serde(default)]
-    pub destination: String,
-    #[serde(default)]
-    pub name: String,
-    /// `working`, `asking`, `stopping`, `failed` or `done`.
-    #[serde(default)]
-    pub state: String,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub steps: Vec<AddStep>,
-    #[serde(default)]
-    pub credentials: Vec<String>,
-    #[serde(default)]
-    pub question: Option<AddQuestion>,
-    #[serde(default)]
-    pub failure: Option<AddFailure>,
-    #[serde(default, rename = "retryKey")]
-    pub retry_key: Option<String>,
-    /// The computer it came to.
-    #[serde(default)]
-    pub computer: Option<AddedComputer>,
-    /// It was one of your computers already, at another address.
-    #[serde(default)]
-    pub known: bool,
-}
-
-impl AddTry {
-    /// Still going: working, asking you, or stopping.
-    pub fn under_way(&self) -> bool {
-        !matches!(self.state.as_str(), "failed" | "done")
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
-pub struct AddStep {
-    pub id: String,
-    #[serde(default)]
-    pub title: String,
-    /// `waiting`, `now`, `done` or `failed`.
-    #[serde(default)]
-    pub state: String,
-    #[serde(default)]
-    pub detail: Option<String>,
-    /// How far a copy has got, in bytes.
-    #[serde(default)]
-    pub sent: Option<u64>,
-    #[serde(default)]
-    pub total: Option<u64>,
-}
-
-/// What a try asks before it goes on: facts to look at (a host key's fingerprint), and its answers.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
-pub struct AddQuestion {
-    pub id: String,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub message: String,
-    /// This ask's number, which an answer names so one meant for an earlier ask isn't taken for it.
-    #[serde(default)]
-    pub at: u64,
-    #[serde(default)]
-    pub facts: Vec<AddFact>,
-    #[serde(default)]
-    pub answers: Vec<AddAnswer>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
-pub struct AddFact {
-    pub label: String,
-    #[serde(default)]
-    pub value: String,
-    /// Drawn in the code font (a fingerprint).
-    #[serde(default)]
-    pub code: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
-pub struct AddAnswer {
-    pub id: String,
-    #[serde(default)]
-    pub label: String,
-    /// `primary`, `plain` or `danger`.
-    #[serde(default)]
-    pub kind: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
-pub struct AddFailure {
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub message: String,
-    /// Trying again could go otherwise.
-    #[serde(default)]
-    pub again: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
-pub struct AddedComputer {
-    pub key: String,
-    #[serde(default)]
-    pub name: String,
 }
 
 /// A setup code the main computer made for a server with no app (`POST kuvo/computers/add/code`):
@@ -765,12 +647,6 @@ pub enum SetupPairing {
     Request { request: String, name: String, system: String, source: String, number: String },
     Approved { name: String, key: String },
     Denied,
-}
-
-#[derive(Deserialize)]
-struct Tried {
-    #[serde(rename = "try")]
-    tried: AddTry,
 }
 
 /// A session at work on a computer: its id there, its title, and as the box says them, its
@@ -1793,7 +1669,7 @@ impl BoxClient {
         self.get("kuvo/computers/add")
     }
 
-    /// Follows it: now, and again as a try changes.
+    /// Follows it: now, and again as it changes.
     pub fn follow_adding(&self) -> Follow<Followed<Adding>> {
         follow_lines(self, "kuvo/computers/add/events".into())
     }
@@ -1812,42 +1688,10 @@ impl BoxClient {
         self.value(&Request::post("kuvo/computers/add/pairing", body))
     }
 
-    /// Asks the box to add the computer at `destination` (a Host from its `~/.ssh/config`, a
-    /// host's name or `user@host`): the try it began. Refused in its words.
-    pub fn add_computer(&self, destination: &str) -> Result<AddTry> {
-        Ok(self.value::<Tried>(&Request::post("kuvo/computers/add", serde_json::json!({ "destination": destination })))?.tried)
-    }
-
-    /// Answers what the try `id` asks (its ask numbered `at`), with one of its answers' ids.
-    pub fn answer_add(&self, id: &str, at: u64, answer: &str) -> Result<AddTry> {
-        Ok(self.value::<Tried>(&Request::post(format!("kuvo/computers/add/{}/answer", segment(id)), serde_json::json!({ "answer": answer, "at": at })))?.tried)
-    }
-
-    /// Stops the try `id`, or forgets one that's over.
-    pub fn end_add(&self, id: &str) -> Result<()> {
-        self.done(&Request::delete(format!("kuvo/computers/add/{}", segment(id))))
-    }
-
-    /// Sets a machine this box added over SSH up again, at the address it was added under.
-    pub fn setup_computer(&self, key: &str) -> Result<AddTry> {
-        Ok(self.value::<Tried>(&Request::post(format!("kuvo/computers/{}/setup", segment(key)), serde_json::json!({})))?.tried)
-    }
-
-    /// Brings the Kuvo of a machine this box set up over SSH up to its own now (`computers.update`),
-    /// whatever is at work there: asked of the box that lists it, never of that machine's own.
-    pub fn update_computer(&self, key: &str) -> Result<AddTry> {
-        Ok(self.value::<Tried>(&Request::post(format!("kuvo/computers/{}/update", segment(key)), serde_json::json!({})))?.tried)
-    }
-
     /// Brings this box itself up to the release waiting for it, now (`kuvo/update {now}`,
     /// `computers.update.here`: its own row's `update-here`), whatever is at work on it.
     pub fn update_here(&self) -> Result<()> {
         self.value::<serde_json::Value>(&Request::post("kuvo/update", serde_json::json!({ "now": true }))).map(|_| ())
-    }
-
-    /// Uninstalls Kuvo Code from a machine this box added over SSH, and removes it.
-    pub fn uninstall_computer(&self, key: &str) -> Result<AddTry> {
-        Ok(self.value::<Tried>(&Request::post(format!("kuvo/computers/{}/uninstall", segment(key)), serde_json::json!({})))?.tried)
     }
 
     /// Follows your computers: the list now, and again as it changes.

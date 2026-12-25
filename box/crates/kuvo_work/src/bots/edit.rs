@@ -99,7 +99,7 @@ fn no(status: u16, message: impl Into<String>) -> Answer {
     Err((status, message.into()))
 }
 
-fn same_model(a: Option<&Value>, b: Option<&Value>) -> bool {
+pub(super) fn same_model(a: Option<&Value>, b: Option<&Value>) -> bool {
     let field = |model: Option<&Value>, key: &str| {
         model
             .and_then(|model| model.get(key))
@@ -344,7 +344,7 @@ impl Bots {
 
     /// The bot under the same admission claim as deletion and a move's pause publication: held
     /// while it's reconciled and changed.
-    fn claimed(&self, id: &str) -> Result<(BotHere, kuvo_store::locks::OwnedLock), (u16, String)> {
+    pub(super) fn claimed(&self, id: &str) -> Result<(BotHere, kuvo_store::locks::OwnedLock), (u16, String)> {
         let claim = self.inner.run.join("bots-deleting").join(format!("{id}.lock"));
         let ownership = kuvo_store::locks::OwnedLock::acquire(&claim, std::time::Duration::from_secs(10))
             .map_err(|error| (503, error.to_string()))?;
@@ -414,6 +414,13 @@ impl Bots {
             super::job::reconcile_job(&here).map_err(|error| (503, error.to_string()))?;
             here = BotHere::read(&self.inner.bots, id).ok_or_else(|| (404, BOT_GONE.to_owned()))?;
             project_edited(&here).map_err(|error| (503, error.to_string()))?;
+        }
+        // (Compared with, and an effort set for, what it runs on now.)
+        if ["model", "effort"].iter().any(|field| given.contains_key(*field))
+            && let Some(engine) = self.inner.engine.bot_engine()
+            && self.keep_model(&engine, &here, false).await.unwrap_or(false)
+        {
+            here = BotHere::read(&self.inner.bots, id).ok_or_else(|| (404, BOT_GONE.to_owned()))?;
         }
         let described = here.described.clone();
         let mut changed = described.clone();

@@ -110,7 +110,6 @@ git.push
 git.status
 git.words
 help
-help.setup-seen
 info
 instructions
 integrations

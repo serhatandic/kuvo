@@ -735,8 +735,8 @@ impl GroupChatService for GroupChats {
     fn actions(&self, group_chat: GroupChatRef) -> Pending<'_, serde_json::Value> {
         Box::pin(async move { self.menu(&group_chat) })
     }
-    fn detail(&self, group_chat: GroupChatRef, after: u64) -> Pending<'_, watch::Receiver<Arc<GroupChatDetail>>> {
-        Box::pin(self.details(group_chat, after, true))
+    fn detail(&self, group_chat: GroupChatRef, reading: Reading) -> Pending<'_, watch::Receiver<Arc<GroupChatDetail>>> {
+        Box::pin(self.details(group_chat, reading, true))
     }
 }
 

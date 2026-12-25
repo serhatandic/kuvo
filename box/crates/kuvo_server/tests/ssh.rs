@@ -18,7 +18,7 @@ use http::StatusCode;
 use kuvo_protocol::routes::{get_kuvo_waiting_events as waiting, post_kuvo_agent_tools as tool};
 use kuvo_server::{
     Access, LineTiming, Refusal, Registry, Reply, Resident, RouteReply,
-    ssh::{Command, Grant, IdentityRefusal, NoPairings, Pairings, pipe},
+    ssh::{Command, Grant, IdentityRefusal, NoPairings, Pairings, Unanswered, ask, pipe},
 };
 use kuvo_wire::noise as desktop_noise;
 use serde_json::{Value, json};
@@ -95,30 +95,11 @@ struct Entry {
 
 impl Entry {
     fn start(home: &Path, command: Command) -> Self {
-        Self::start_with_pairings(home, command, None)
-    }
-
-    fn start_with_pairings(
-        home: &Path,
-        command: Command,
-        pairings: Option<Arc<dyn Pairings>>,
-    ) -> Self {
         let (stdin, from) = tokio::io::duplex(65536);
         let (into, stdout) = tokio::io::duplex(65536);
         let home = home.to_owned();
         let task = tokio::spawn(async move {
-            if let Some(pairings) = pairings {
-                kuvo_server::ssh::pipe_with_transient_add(
-                    &home,
-                    command,
-                    from,
-                    into,
-                    std::future::ready(Some(pairings)),
-                )
-                .await
-            } else {
-                pipe(&home, command, from, into).await
-            }
+            pipe(&home, command, from, into).await
         });
         Self {
             stdin,
@@ -153,80 +134,11 @@ impl Entry {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn transient_addressed_add_refuses_only_after_pairing_and_request_authentication() {
-    let home = tempfile::tempdir().unwrap();
-    let grants = Arc::new(Grants::default());
-    async fn expired(home: &Path, grants: Arc<Grants>) -> Entry {
-        let entry = Entry::start_with_pairings(home, Command::RouteTo, Some(grants));
-        tokio::task::yield_now().await;
-        tokio::time::advance(Duration::from_secs(81)).await;
-        entry
-    }
-    for (method, path) in [
-        ("POST", "kuvo/computers/add"),
-        ("POST", "kuvo/computers/add/add_fixture/answer"),
-        ("DELETE", "kuvo/computers/add/add_fixture"),
-    ] {
-        let mut entry = expired(home.path(), grants.clone()).await;
-        addressed(&mut entry, json!({"method": method, "path": path})).await;
-        let reply = entry.read().await;
-        assert_eq!(reply["status"], 409);
-        assert_eq!(reply["computer"], URL_SAFE_NO_PAD.encode(public(BOX)));
-        assert_eq!(
-            serde_json::from_str::<Value>(reply["body"].as_str().unwrap()).unwrap(),
-            json!({"message": "Ask this through Kuvo running on this computer: a single request can’t stay to do it."})
-        );
-        entry.finish().await;
-    }
-    let mut entry = expired(home.path(), grants.clone()).await;
-    // An otherwise valid Noise opener from an unpaired key is answered just
-    // as it was before the fallback, without a greeting or a route reply.
-    let (reply, transport) = hello(&mut entry, [7; 32], &URL_SAFE_NO_PAD.encode(public(BOX))).await;
-    assert!(transport.is_none());
-    assert_eq!(
-        reply,
-        json!({"status":503, "routeVersion":"1", "body":"{\"message\":\"Kuvo on this computer is starting. Connect again in a moment.\"}"})
-    );
-    entry.finish().await;
-
-    let mut entry = expired(home.path(), grants.clone()).await;
-    let (head, _) = hello(&mut entry, DEVICE, &URL_SAFE_NO_PAD.encode(public(BOX))).await;
-    assert_eq!(head, json!({"allowed":true}));
-    let unsealed = br#"{"method":"POST","path":"kuvo/computers/add"}"#;
-    entry
-        .send(json!({"request":URL_SAFE_NO_PAD.encode(unsealed)}))
-        .await;
-    assert_eq!(entry.read().await, reply);
-    entry.finish().await;
-
-    let mut entry = expired(home.path(), grants.clone()).await;
-    let (head, transport) = hello(&mut entry, DEVICE, &URL_SAFE_NO_PAD.encode(public(BOX))).await;
-    assert_eq!(head, json!({"allowed":true}));
-    grants.removed.store(true, Ordering::Relaxed);
-    let sealed = transport.unwrap().seal(unsealed);
-    entry
-        .send(json!({"request":URL_SAFE_NO_PAD.encode(sealed)}))
-        .await;
-    assert_eq!(entry.read().await, reply);
-    entry.finish().await;
-    grants.removed.store(false, Ordering::Relaxed);
-
-    let mut entry = expired(home.path(), grants).await;
-    addressed(
-        &mut entry,
-        json!({"method":"GET", "path":"kuvo/computers/add"}),
-    )
-    .await;
-    assert_eq!(entry.read().await, reply);
-    entry.finish().await;
-}
-
 #[tokio::test]
 async fn addressed_requests_still_wait_for_and_reach_the_resident() {
     let home = tempfile::tempdir().unwrap();
     let grants = Arc::new(Grants::default());
-    let mut entry = Entry::start_with_pairings(home.path(), Command::RouteTo, Some(grants.clone()));
+    let mut entry = Entry::start(home.path(), Command::RouteTo);
     let waiting = tokio::spawn(async move {
         addressed(&mut entry, json!({"path":"api/echo"})).await;
         let reply = entry.read().await;
@@ -487,6 +399,52 @@ async fn a_tool_call_queues_through_startup_and_keeps_its_operation_after_admiss
     assert_eq!(queued.read().await["status"], 409);
     queued.finish().await;
     server.stop().await;
+}
+
+/// A command's request says whether the box was asked: it's sent again after a cut, and only one
+/// the box may have taken is left unknown.
+#[tokio::test(start_paused = true)]
+async fn a_local_request_outlasts_a_restart_and_says_whether_it_was_asked() {
+    let home = tempfile::tempdir().unwrap();
+    let (observed, mut calls) = mpsc::unbounded_channel();
+    let routes = |answers: bool| {
+        let observed = observed.clone();
+        let mut registry = Registry::new();
+        registry.register::<tool::Spec, _, _>(Access::Internal, move |_| {
+            let observed = observed.clone();
+            async move {
+                observed.send(()).unwrap();
+                if answers {
+                    Err(Refusal::new(StatusCode::CONFLICT, "Fixture answered."))
+                } else {
+                    std::future::pending().await
+                }
+            }
+        });
+        registry
+    };
+    let request = json!({"path":"kuvo/agent-tools","method":"POST","body":{}});
+    let within = |seconds| {
+        let (home, request) = (home.path().to_owned(), request.clone());
+        let until = time::Instant::now() + Duration::from_secs(seconds);
+        tokio::spawn(async move { ask(&home, &request, until).await })
+    };
+    assert_eq!(within(3).await.unwrap(), Err(Unanswered::NotReached));
+
+    let asked = within(60);
+    let server = Server::start(home.path(), routes(false), Arc::new(NoPairings)).await;
+    calls.recv().await.unwrap();
+    server.stop().await;
+    let server = Server::start(home.path(), routes(true), Arc::new(NoPairings)).await;
+    calls.recv().await.unwrap();
+    assert_eq!(asked.await.unwrap().unwrap()["status"], 409);
+    server.stop().await;
+
+    let asked = within(60);
+    let server = Server::start(home.path(), routes(false), Arc::new(NoPairings)).await;
+    calls.recv().await.unwrap();
+    server.stop().await;
+    assert_eq!(asked.await.unwrap(), Err(Unanswered::Unheard));
 }
 
 #[tokio::test]

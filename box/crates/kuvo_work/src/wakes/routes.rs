@@ -364,7 +364,7 @@ impl Wakes {
                 "Pick a time at least a minute from now.",
             ));
         }
-        let _guard = self.roots().scheduling(session).map_err(schedule_refusal)?;
+        let _guard = self.roots().scheduling(session).await.map_err(schedule_refusal)?;
         let folder = self.existing_or_new(session).await?;
         if caller
             .pairing()
@@ -407,7 +407,7 @@ impl Wakes {
                 "Send how often (`every`, like 5m, 2h or 1d), the check to run (`check`) and what to do when it changes (`note`).",
             ));
         }
-        let _guard = self.roots().scheduling(session).map_err(schedule_refusal)?;
+        let _guard = self.roots().scheduling(session).await.map_err(schedule_refusal)?;
         let folder = self.existing_or_new(session).await?;
         if folder::moving(&folder) {
             return Err(refused(StatusCode::CONFLICT, MOVING));

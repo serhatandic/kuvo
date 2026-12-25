@@ -342,8 +342,35 @@ impl Writer {
                 bots_files.set_child_files(bots_root.clone(), ["bot.json", "session"]);
             }
             // This actor also answers forwarded conversation, Library and Marketplace
-            // actions. An unreadable Work Queue must not stop those services.
-            let _ = self.store.wait_ready().await;
+            // actions. A Work Queue that's still opening or can't be read must not stop those
+            // services; what's about the queue itself is taken in once it has opened.
+            self.store.wait_serving().await;
+            let mut held = std::collections::VecDeque::new();
+            loop {
+                let message = tokio::select! {
+                    biased;
+                    _ = self.store.wait_ready() => break,
+                    message = next_mail(&mut incoming) => message,
+                };
+                let Some(message) = message else { continue };
+                let Some((relay, key, value)) = queue_mail(relay.as_ref(), &message) else { continue };
+                if beside_the_queue(&value) {
+                    if let Err(error) = self.received(relay, key, &value).await {
+                        eprintln!("Work Queue mail: {error}");
+                    }
+                } else {
+                    // (As many as the relay's own line keeps, the latest.)
+                    if held.len() == HELD_MAIL { held.pop_front(); }
+                    held.push_back(message);
+                }
+            }
+            for message in held {
+                if let Some((relay, key, value)) = queue_mail(relay.as_ref(), &message)
+                    && let Err(error) = self.received(relay, key, &value).await
+                {
+                    eprintln!("Work Queue mail: {error}");
+                }
+            }
             let mut next = self.exchange_round(relay.as_ref(), &mut exchange).await;
             let mut watch_lease = exchange.waiting_numbers;
             if watch_lease {
@@ -381,17 +408,15 @@ impl Writer {
                         true
                     }
                     message = next_mail(&mut incoming) => {
-                        match (relay.as_ref(), message.as_deref()) {
-                            (Some(relay), Some(RelayEvent::Mail { key, envelope, .. }))
-                                if envelope.0.get("workQueue").is_some() => {
-                                let value = Value::Object(envelope.0.clone());
+                        match message.as_deref().map(|message| queue_mail(relay.as_ref(), message)) {
+                            Some(Some((relay, key, value))) => {
                                 if let Err(error) = self.received(relay, key, &value).await {
                                     eprintln!("Work Queue mail: {error}");
                                 }
                                 true
                             }
-                            (_, None) => true,
-                            _ => false
+                            Some(None) => false,
+                            None => true,
                         }
                     }
                 };
@@ -451,6 +476,7 @@ impl Writer {
             let revision = (setup.id, accepted.sequence);
             if exchange.label_revision.as_ref() != Some(&revision) {
                 let writer = self.clone();
+                let _removing = self.store.removing_labels().await;
                 tokio::task::spawn_blocking(move || {
                     // (A computer's own items set aside once they're on the main stay as they
                     // were: the main's copy is the one that changes.)
@@ -471,12 +497,9 @@ impl Writer {
                 .filter(|(_, work)| setup.removed_computers.contains(&work.previous))
                 .map(|(key, work)| (work.previous.clone(), key.clone())).collect();
             if exchange.returned_computers != returned {
-                let guard = self.round_lock().await?;
-                let store = self.store.clone();
                 let mapping = returned.clone();
-                tokio::task::spawn_blocking(move || {
-                    let _guard = guard;
-                    let mut rows = crate::queue::copies::files::own_rows(&store)?;
+                self.round_in_turn(move |writer| {
+                    let mut rows = crate::queue::copies::files::own_rows(&writer.store)?;
                     rows.retain_mut(|row| {
                         let mut changed = false;
                         if let Some(links) = row.item.get_mut("sessions").and_then(Value::as_array_mut) {
@@ -489,8 +512,8 @@ impl Writer {
                         }
                         changed
                     });
-                    store.save_items(super::saved::Place::Own, rows, Vec::new())
-                }).await.map_err(io::Error::other)??;
+                    writer.store.save_items(super::saved::Place::Own, rows, Vec::new())
+                }).await?;
                 exchange.returned_computers = returned;
             }
         } else {
@@ -761,75 +784,54 @@ impl Writer {
     }
 
     async fn number_waiting(&self, received: Option<Grant>) -> Result<(), Error> {
-        let store = self.store.clone();
-        let guard = tokio::task::spawn_blocking(move || lock_queue(&store))
-        .await
-        .map_err(io::Error::other)??;
-        let writer = self.clone();
-        let (items, numberable, sync_mentions) = tokio::task::spawn_blocking(move || {
+        let mut numbers = self.numbers.turn().await?;
+        self.round_in_turn(move |writer| {
             let items = writer.store.shared_items()?;
             let numberable = writer.numberable(&items);
             let sync_mentions = crate::queue::mentions::before_numbering(&items);
-            Ok::<_, Error>((items, numberable, sync_mentions))
-        })
-        .await
-        .map_err(io::Error::other)??;
-        let mut book = book::Book::new(&items);
-        let now = kuvo_store::now_ms();
-        let grant = match received {
-            Some(answer) => Some(answer),
-            None => {
-                let asked = self.numbers.asking_claims().await?;
-                let claims = book
-                    .items
-                    .iter()
-                    .filter(|item| item.removed.is_none() && Self::may_number(item, &numberable))
-                    .filter_map(|item| {
-                        let number = book::wanted(item)?;
-                        (!book::flag(item, "backGranted")
-                            && !super::numbers::contains(&asked, number))
-                        .then_some((number, item.number.is_some()))
-                    })
-                    .collect::<Vec<_>>();
-                let restores = claims
-                    .iter()
-                    .filter(|(_, returns)| *returns)
-                    .map(|(number, _)| *number)
-                    .collect();
-                self.numbers
-                    .claim(
-                        claims.into_iter().map(|(number, _)| number).collect(),
-                        restores,
-                        highest(&book.items),
-                        now,
-                    )
-                    .await?
+            let mut book = book::Book::new(&items);
+            let now = kuvo_store::now_ms();
+            let grant = match received {
+                Some(answer) => Some(answer),
+                None => {
+                    let asked = numbers.asking_claims()?;
+                    let claims = book
+                        .items
+                        .iter()
+                        .filter(|item| item.removed.is_none() && Self::may_number(item, &numberable))
+                        .filter_map(|item| {
+                            let number = book::wanted(item)?;
+                            (!book::flag(item, "backGranted")
+                                && !super::numbers::contains(&asked, number))
+                            .then_some((number, item.number.is_some()))
+                        })
+                        .collect::<Vec<_>>();
+                    let restores = claims
+                        .iter()
+                        .filter(|(_, returns)| *returns)
+                        .map(|(number, _)| *number)
+                        .collect();
+                    let claims = claims.into_iter().map(|(number, _)| number).collect();
+                    numbers.claim(claims, restores, highest(&book.items), now)?
+                }
+            };
+            let (waiting, used) = book.settle(grant, |item| Self::may_number(item, &numberable), now);
+            let assigned = numbers.allocate_with_used(waiting.len(), used, highest(&book.items), now)?;
+            for (index, number) in waiting.into_iter().zip(assigned) {
+                book::assign(book.mark(index), number);
             }
-        };
-        let (waiting, used) = book.settle(grant, |item| Self::may_number(item, &numberable), now);
-        let assigned = self
-            .numbers
-            .allocate_with_used(waiting.len(), used, highest(&book.items), now)
-            .await?;
-        for (index, number) in waiting.into_iter().zip(assigned) {
-            book::assign(book.mark(index), number);
-        }
-        let writer = self.clone();
-        tokio::task::spawn_blocking(move || {
-            let _guard = guard;
             if let Some(before) = sync_mentions {
-                book.sync_mentions(&writer, &before);
+                book.sync_mentions(writer, &before);
             }
-            book.save(&writer).map_err(|error| {
+            book.save(writer).map_err(|error| {
                 io::Error::other(format!(
                     "Cannot persist Work Queue numbers (status {}).",
                     error.reply().status
                 ))
-            })
+            })?;
+            Ok(())
         })
         .await
-        .map_err(io::Error::other)??;
-        Ok(())
     }
 
     async fn create(
@@ -880,10 +882,8 @@ impl Writer {
             let Prepared::Replay(value) = prepared else { unreachable!() };
             return Ok(value);
         };
-        let (guard, number) = self.reserve_for_add(role, &before, now).await?;
-        let writer = self.clone();
-        let answer = tokio::task::spawn_blocking(move || {
-            let _guard = guard;
+        let high = highest(&before);
+        let answer = self.add_in_turn(role, high, now, move |writer, number| {
             let (all, mut compaction) = writer.changes()?;
             let id = item["id"].as_str().expect("new item id");
             if let Some(answer) = writer.created(&all, id, &operation, &digest)? {
@@ -913,10 +913,9 @@ impl Writer {
             let mut changes = replace::Changes::default();
             changes.put(&owner, item);
             writer.save(changes, compaction)?;
-            Ok::<_, Refusal>(answer)
+            Ok(answer)
         })
-        .await
-        .map_err(internal)??;
+        .await?;
         kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
             feature: Some(kuvo_telemetry::catalog::Feature::WorkQueueAdded),
         });
@@ -939,18 +938,24 @@ impl Writer {
         self.store.shared_items().map_err(storage_refusal)
     }
 
-    /// The ledger has its own lock and can wait for a lease. Take the queue
-    /// only afterwards, rechecking the authority, receipt, space and order.
+    /// Adds an item in the queue's turn, with a number for it. The ledger has its own lock and can
+    /// wait for a lease, so the number comes first, and `add` rechecks the receipt, space and order.
     #[track_caller]
-    fn reserve_for_add(&self, role: Role, before: &[Arc<Item>], now: i64) -> impl std::future::Future<Output = Result<(QueueLock, Option<u64>), Refusal>> + Send {
-        let lock = self.lock();
-        let high = highest(before);
+    fn add_in_turn<T: Send + 'static>(
+        &self,
+        role: Role,
+        high: u64,
+        now: i64,
+        add: impl FnOnce(&Self, Option<u64>) -> Result<T, Refusal> + Send + 'static,
+    ) -> impl std::future::Future<Output = Result<T, Refusal>> + Send {
+        let by = std::panic::Location::caller();
         async move {
             if self.copies.role() != role { return Err(storage_refusal(Error::Busy)); }
             let number = self.numbers.allocate(1, high, now).await.map_err(storage_refusal)?.first().copied();
-            let guard = lock.await?;
-            if self.copies.role() != role { return Err(storage_refusal(Error::Busy)); }
-            Ok((guard, number))
+            self.in_turn_by(by, move |writer| {
+                if writer.copies.role() != role { return Err(storage_refusal(Error::Busy)); }
+                add(writer, number)
+            }).await
         }
     }
 
@@ -1044,10 +1049,7 @@ impl Writer {
         operation: Option<String>,
         write: Option<RouteWrite>,
     ) -> Result<Value, Refusal> {
-        let guard = self.lock().await?;
-        let writer = self.clone();
-        tokio::task::spawn_blocking(move || {
-            let _guard = guard;
+        self.in_turn(move |writer| {
             let now = kuvo_store::now_ms();
             let Some(reference) = writer.refs.parse(&name) else {
                 return Err(Refusal::new(StatusCode::NOT_FOUND, "There's no such item."));
@@ -1144,7 +1146,6 @@ impl Writer {
             Ok(answer)
         })
         .await
-        .map_err(internal)?
     }
 
     async fn admit_async(&self, owner: &str) -> Result<(), Refusal> {
@@ -1200,22 +1201,44 @@ impl Writer {
         tokio::task::spawn_blocking(move || Assignees::read(&store)).await.map_err(internal)
     }
 
+    /// Does `work` in the queue's turn, all of it on one thread (see `QueueLock`).
     #[track_caller]
-    fn lock(&self) -> impl std::future::Future<Output = Result<QueueLock, Refusal>> + Send + 'static {
-        let (writer, by) = (self.clone(), std::panic::Location::caller());
+    fn in_turn<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Self) -> Result<T, Refusal> + Send + 'static,
+    ) -> impl std::future::Future<Output = Result<T, Refusal>> + Send + 'static {
+        self.in_turn_by(std::panic::Location::caller(), work)
+    }
+
+    fn in_turn_by<T: Send + 'static>(
+        &self,
+        by: &'static std::panic::Location<'static>,
+        work: impl FnOnce(&Self) -> Result<T, Refusal> + Send + 'static,
+    ) -> impl std::future::Future<Output = Result<T, Refusal>> + Send + 'static {
+        let writer = self.clone();
         async move {
             tokio::task::spawn_blocking(move || {
                 writer.expire_deleted(kuvo_store::now_ms())?;
-                lock_queue_by(&writer.store, true, by).map_err(storage_refusal)
+                let _turn = lock_queue_by(&writer.store, true, by).map_err(storage_refusal)?;
+                work(&writer)
             }).await.map_err(internal)?
         }
     }
 
-    /// The queue's writer lock for a round, its failure kept as it was: a busy lock is
-    /// `Error::Busy`, which the round logs once per streak (#5580); any other fault stays itself.
+    /// `in_turn` for a round, its failure kept as it was: a busy queue is `Error::Busy`, which the
+    /// round logs once per streak (#5580); any other fault stays itself.
     #[track_caller]
-    fn round_lock(&self) -> impl std::future::Future<Output = Result<QueueLock, Error>> + Send + 'static {
-        lock_for_round(self.store.clone())
+    fn round_in_turn<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Self) -> Result<T, Error> + Send + 'static,
+    ) -> impl std::future::Future<Output = Result<T, Error>> + Send + 'static {
+        let (writer, by) = (self.clone(), std::panic::Location::caller());
+        async move {
+            tokio::task::spawn_blocking(move || {
+                let _turn = lock_queue_by(&writer.store, true, by)?;
+                work(&writer)
+            }).await.map_err(io::Error::other)?
+        }
     }
 
     fn receipt(&self, all: &[Arc<Item>], id: &str) -> Result<Option<Value>, Refusal> {
@@ -1270,6 +1293,30 @@ pub(super) fn queue_routing_changed(before: &View, after: &View, now: i64) -> bo
         || before.roster.main != after.roster.main
         || roster(before) != roster(after)
         || !before.same_ownership_routes(after)
+}
+
+/// How much of the Work Queue's mail is held while it opens.
+const HELD_MAIL: usize = 128;
+
+/// A message of the Work Queue's exchange, by the computer it's from.
+fn queue_mail<'a>(relay: Option<&'a RelayHandle>, message: &'a RelayEvent) -> Option<(&'a RelayHandle, &'a kuvo_peers::directory::ComputerKey, Value)> {
+    match message {
+        RelayEvent::Mail { key, envelope, .. } if envelope.0.get("workQueue").is_some() => {
+            Some((relay?, key, Value::Object(envelope.0.clone())))
+        }
+        _ => None,
+    }
+}
+
+/// Whether it only asks for something that isn't about the Work Queue.
+fn beside_the_queue(mail: &Value) -> bool {
+    use super::acts::{records::Kept, scoped::Given};
+    let queue = &mail["workQueue"];
+    if queue.as_object().is_none_or(|asked| asked.len() != 1) {
+        return false;
+    }
+    let act = queue.get("act").and_then(Act::parse).or_else(|| queue.get("scopedAct").and_then(Given::read).map(|given| given.act));
+    act.is_some_and(|act| act.kept() == Kept::Files)
 }
 
 async fn next_mail(
@@ -1335,14 +1382,6 @@ enum Prepared {
         staged: Staged,
         body_changed: bool,
     },
-}
-
-#[track_caller]
-pub(super) fn lock_for_round(store: Store) -> impl std::future::Future<Output = Result<QueueLock, Error>> + Send + 'static {
-    let by = std::panic::Location::caller();
-    async move {
-        tokio::task::spawn_blocking(move || lock_queue_by(&store, true, by)).await.map_err(io::Error::other)?
-    }
 }
 
 #[track_caller]

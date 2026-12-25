@@ -12,18 +12,13 @@ use kuvo_os::platform::windows_conventional_path;
 use kuvo_store::files;
 use kuvo_installed_app::{Lock, credentials, processes};
 
-use super::{Choice, Places, Report, detached, only_the_apps, remove_any, start_worker};
+use super::{Choice, PROGRAMS, Places, Report, only_the_apps, remove_any, start_worker};
 
 /// How long a setup that's running has to finish before a removal goes on.
 const SETTING_UP: Duration = Duration::from_secs(300);
 
 /// How long what has just stopped has to let go of Kuvo's folder before it's ended.
 const LETTING_GO: Duration = Duration::from_secs(10);
-/// How long another program has (`Places::held`).
-pub(super) const HELD: Duration = Duration::from_secs(30);
-
-/// The folders of Kuvo's that its own programs run from. (A person may run theirs from a worktree.)
-const PROGRAMS: [&str; 8] = ["bin", "versions", "engine", "rescue", "updater", "browser", "agents", "run"];
 
 /// In the receipts from when a worker is started until what it was asked is done, or isn't. (The app
 /// itself goes after that.)
@@ -97,13 +92,10 @@ impl Places {
     }
 }
 
-/// Deletes them. (A file in one may be held a moment longer, by a virus scan.)
-pub(super) fn clear_detached(receipts: &Path) -> io::Result<()> {
-    for folder in detached(receipts)? {
-        kuvo_installed_app::versions::remove_folder(&folder)
-            .map_err(|error| io::Error::new(error.kind(), format!("Some of Kuvo’s files couldn’t be deleted yet ({}). Uninstall Kuvo again to finish.", plain(&folder).display())))?;
-    }
-    Ok(())
+/// Why the app stays where some of what was set aside couldn't be deleted.
+pub(super) fn not_all_deleted(receipts: &Path) -> io::Error {
+    let folder = super::detached(receipts).ok().and_then(|folders| folders.into_iter().next()).unwrap_or_else(|| receipts.to_owned());
+    io::Error::other(format!("Some of Kuvo’s files couldn’t be deleted yet ({}). Uninstall Kuvo again to finish.", plain(&folder).display()))
 }
 
 /// A path as Windows' programs say it, without its `\\?\`.
@@ -133,14 +125,18 @@ pub(super) fn forget_credentials(ours: impl Fn(&str) -> bool, what: &str, report
     }
 }
 
-/// The app's key and the app itself, once Kuvo's folder is kept or erased.
-pub(super) fn remove(places: &Places, choice: Choice, report: &mut Report) {
+/// The app's key, once Kuvo's folder is kept or set aside.
+pub(super) fn forget_key(places: &Places, report: &mut Report) {
     // (Named after Kuvo's folder, as the app writes it: a plain path, in whatever case.)
     let home = plain(&places.home);
     let key = credentials::app_key(&home.display().to_string());
     if forget_credentials(|name| name.eq_ignore_ascii_case(&key), "The app’s key", report) {
         report.signed_out.push("This PC’s app key".into());
     }
+}
+
+/// The app itself, once Kuvo's folder is kept or erased.
+pub(super) fn remove(places: &Places, choice: Choice, report: &mut Report) {
     let Some(app) = places.app.as_ref().filter(|app| app.installed()) else { return };
     let problems = app.remove();
     if problems.is_empty() {
@@ -149,9 +145,9 @@ pub(super) fn remove(places: &Places, choice: Choice, report: &mut Report) {
     report.problems.extend(problems);
     // (An app that was open until just now may have written its own settings again.)
     if choice == Choice::All {
-        match only_the_apps(&places.home).and_then(|only| if only { remove_any(&places.home).map(drop) } else { Ok(()) }) {
+        match only_the_apps(&places.home).and_then(|only| if only { remove_any(&places.home).map(drop).map_err(io::Error::from) } else { Ok(()) }) {
             Ok(()) => {}
-            Err(error) => report.problems.push(format!("{} stays: {error}", places.home.display())),
+            Err(error) => report.problems.push(error.to_string()),
         }
     }
 }
@@ -170,14 +166,17 @@ pub fn remove_app_alone(places: &Places) -> io::Result<Report> {
     if !places.only_the_app()? {
         return Err(io::Error::other("Kuvo is set up on this PC: it’s removed with it."));
     }
+    let mut report = places.finish_left()?;
+    forget_key(places, &mut report);
     // (Where one of these can't be done, the app stays, to uninstall it again.)
     if places.app.is_some() {
         kuvo_keeper::windows::StartupTask::forget(&places.home)
             .map_err(|error| io::Error::new(error.kind(), format!("Kuvo’s startup entries couldn’t be removed: {error}. Uninstall Kuvo again to finish.")))?;
     }
-    clear_detached(&places.receipts())?;
+    if places.unfinished()? {
+        return Err(not_all_deleted(&places.receipts()));
+    }
     decided(&places.home);
-    let mut report = Report { choice: Some(Choice::All), ..Report::default() };
     // (It looks again whether Kuvo was set up here meanwhile, and leaves that.)
     remove(places, Choice::All, &mut report);
     Ok(report)
