@@ -1243,7 +1243,7 @@ impl Stalls {
         if let Some(id) = &notice.stall.command_id {
             extra.insert("commandId".into(), json!(id));
         }
-        self.inner.notices.tell(Notice {
+        let notice = Notice {
             title: match (reason, notice.stall.after_stop) {
                 (StallReason::NoOutput, false) if !notice.stall.unstarted => format!("{title} has a quiet command"),
                 _ => format!("{title} is stuck"),
@@ -1253,7 +1253,8 @@ impl Stalls {
             category: "blocked".to_owned(),
             thread: Some(notice.session.clone()),
             data: extra,
-        })
+        };
+        self.inner.notices.apart(|notices| notices.tell(notice)).await == Some(true)
     }
 
     /// Stops only the stuck command of `session` (its process tree), not the session, and tells

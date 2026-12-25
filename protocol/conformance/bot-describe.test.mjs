@@ -61,7 +61,7 @@ test("a bot is described to Chief; with Chief's model used up it says until when
   assert.doesNotMatch(session.words, /Chief/, "no word about a Chief they deleted");
 });
 
-const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+const previous = process.env.KUVO_CONFORMANCE_BETA102_BOX_BIN;
 
 /** Studio, then Lab joined to it; Chief lives on Studio. */
 async function two(t, implementation) {
@@ -100,7 +100,7 @@ test("Chief on another computer takes it from here too, and a session here does 
 });
 
 test("Chief's computer has an older Kuvo: a session here takes it until it has updated", {
-  skip: !previous && "Supply a released executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.", timeout: 300000,
+  skip: !previous && "Supply 0.8.0-beta.102's executable in KUVO_CONFORMANCE_BETA102_BOX_BIN.", timeout: 300000,
 }, async t => {
   const released = boxBinary(previous);
   // (0.8.0-beta.66 and before gave a computer that was set up already no Chief.)

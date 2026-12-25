@@ -6,7 +6,7 @@ use kuvo_store::{
     format::{self, Error as VersionError, ObjectFormat},
     home::Home,
     layout::{self, Layout},
-    locks::{OnBusy, OwnedLock, StaleLock, file_lock, try_file_lock, try_shared_file_lock},
+    locks::{OnBusy, OwnedLock, StaleLock, file_lock, file_lock_within, try_file_lock, try_shared_file_lock},
     sqlite,
 };
 use serde_json::json;
@@ -372,6 +372,19 @@ fn writer_locks_refuse_live_owners_and_reclaim_a_process_that_exits() {
     assert!(try_file_lock(&path).is_err());
     drop(guard);
     assert!(try_file_lock(&path).is_ok());
+}
+
+/// One that hangs is an error once waited for, never a hung save; one that let go is waited for.
+#[test]
+fn a_lock_waited_for_is_an_error_only_while_its_held() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("writer.lock");
+    let held = try_file_lock(&path).unwrap();
+    let busy = file_lock_within(&path, Duration::from_millis(50)).unwrap_err();
+    assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
+    let waiting = std::thread::spawn(move || file_lock_within(&path, Duration::from_secs(60)).map(drop));
+    drop(held);
+    waiting.join().unwrap().unwrap();
 }
 
 /// A program being started has a copy of every open file until it execs, a lock's too. The lock is

@@ -421,10 +421,10 @@ test("a deleted Chief is not made again after the main moves", { timeout: 180000
 });
 
 // Setups from before the setup kept its Chief decision: run on the released program
-// (KUVO_CONFORMANCE_PREVIOUS_BOX_BIN, 0.8.0-beta.66 or before), then updated to this one.
-const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+// (0.8.0-beta.66 or before: KUVO_CONFORMANCE_BETA66_BOX_BIN; no public release is), then updated to this one.
+const previous = process.env.KUVO_CONFORMANCE_BETA66_BOX_BIN;
 const onPrevious = {
-  skip: !previous && "Supply a released executable (0.8.0-beta.66 or before) in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.",
+  skip: !previous && "Supply 0.8.0-beta.66's executable in KUVO_CONFORMANCE_BETA66_BOX_BIN.",
   timeout: 300000,
 };
 const linkOf = box => readJSON(path.join(box.home, "run/link.json"));

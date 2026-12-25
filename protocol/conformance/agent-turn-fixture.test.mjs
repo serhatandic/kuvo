@@ -8,6 +8,9 @@ import { withAgentFixture } from "./agent-fixture.mjs";
 import { savedLine } from "./line.mjs";
 import { saveSettings } from "./settings-store.mjs";
 
+// What stays in the holders' folder after they're gone: their log, and how each ended.
+const KEPT = ["lifecycle.log", "evidence"];
+
 test("the resident writes and interrupts a turn through its registered stand-in adapter",
   { timeout: 30000 }, t => {
     const id = "ses_fixture_turn";
@@ -209,7 +212,7 @@ test("a resident replaced while its agent asks: the next shows the ask once, ref
       assert.equal((await call("POST", `/permission/${asked.id}/reply`, { decision: "once" })).status, 404);
       // Both turns' held agents end with them: their holders leave nothing behind.
       const holders = path.join(home, "run", "agents", "hold");
-      const left = () => existsSync(holders) ? readdirSync(holders).filter(name => name !== "lifecycle.log") : [];
+      const left = () => existsSync(holders) ? readdirSync(holders).filter(name => !KEPT.includes(name)) : [];
       await until(() => left().length === 0, () => "Holders were left: " + left().join(", "), 30000);
     }, { kept: true });
   });
@@ -257,7 +260,7 @@ test("a Mac's held agent in the sandbox reaches Kuvo Code's tools through the bo
       assert.deepEqual(done.filter(row => row.type === "idle").map(row => row.outcome), ["succeeded"]);
       assert.deepEqual(await said(), [`Asked to edit; tools said for ${id}; approved; then for ${id}`]);
       const holders = path.join(home, "run", "agents", "hold");
-      const left = () => existsSync(holders) ? readdirSync(holders).filter(name => name !== "lifecycle.log") : [];
+      const left = () => existsSync(holders) ? readdirSync(holders).filter(name => !KEPT.includes(name)) : [];
       await until(() => left().length === 0, () => "Holders were left: " + left().join(", "), 30000);
     }, { env: { OPENCODE_CONFIG_CONTENT: JSON.stringify(settings) }, kept: true });
   });
@@ -280,7 +283,7 @@ test("a resident turned off stops the agents it holds: the next ends their turn 
       assert.equal((await call("POST", "/prompt", { id: "msg_held_stopped_1", text: "edit" })).status, 200);
       await until(async () => (await call("GET", "/permission")).json.data[0], "The held stand-in did not ask.");
       const holders = path.join(home, "run", "agents", "hold");
-      const left = () => existsSync(holders) ? readdirSync(holders).filter(name => name !== "lifecycle.log") : [];
+      const left = () => existsSync(holders) ? readdirSync(holders).filter(name => !KEPT.includes(name)) : [];
       assert.ok(left().length > 0);
       await off();
       await until(() => left().length === 0, () => "Holders were left: " + left().join(", "), 30000);

@@ -115,7 +115,8 @@ pub(crate) enum Control {
 
 impl Engine {
     pub fn new(home: PathBuf, env: Environment) -> io::Result<Self> {
-        crate::notes::clear_stale(&home);
+        // COMPAT(2027-03-11): The locks earlier versions kept here for changes to notes.
+        let _ = std::fs::remove_dir_all(home.join("run/notes"));
         let account_home = kuvo_os::platform::Account::current()
             .and_then(|account| account.home_folder(kuvo_os::platform::Platform::current(), &env))
             .unwrap_or_default();

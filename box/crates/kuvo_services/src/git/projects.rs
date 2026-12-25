@@ -109,9 +109,8 @@ pub enum ChangeFailed {
     Io(#[from] std::io::Error),
 }
 
-/// Every Rust writer shares a non-stale OS lock, including removal that must keep a
-/// project's record unchanged until its source has been moved. The older short directory lock
-/// remains for compatibility with the TS record writer; it is held only across atomic saves.
+/// Every writer shares a lock the system lets go of with its holder, including removal that must
+/// keep a project's record unchanged until its source has been moved.
 pub(super) struct ProjectEdit {
     home: std::path::PathBuf,
     _guard: kuvo_store::locks::FileLock,
@@ -140,13 +139,6 @@ impl ProjectEdit {
         change: impl FnOnce(&mut Vec<Map<String, Value>>) -> T,
     ) -> Result<T, ChangeFailed> {
         let file = self.home.join("box/projects.json");
-        let _lock = kuvo_store::locks::StaleLock::acquire(
-            &self.home.join("box/projects.json.lock"),
-            std::time::Duration::from_secs(10),
-            std::time::Duration::from_secs(3),
-            kuvo_store::locks::OnBusy::Refuse,
-        )?
-        .ok_or(ChangeFailed::Busy)?;
         let mut projects = read_projects_for_edit(&self.home)?;
         // (Before too: `change` sees each as it's kept, and a new one gets its own after.)
         fill_ids(&mut projects)?;
@@ -549,6 +541,14 @@ mod tests {
 
     fn project(value: Value) -> Map<String, Value> {
         value.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn the_lock_a_killed_box_left_refuses_no_change() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("box/projects.json.lock")).unwrap();
+        change_projects(home.path(), |projects| projects.push(project(json!({ "directory": "/a" })))).unwrap();
+        assert_eq!(read_projects_for_edit(home.path()).unwrap().len(), 1);
     }
 
     #[test]

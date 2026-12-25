@@ -1,6 +1,6 @@
 // What's chosen in Settings counts on every computer of the setup: on two and three real boxes, a
 // change on each, the main computer away, two changes at once, joining with other choices, leaving,
-// and a computer that hasn't updated yet (KUVO_CONFORMANCE_PREVIOUS_BOX_BIN).
+// and a computer that hasn't updated yet (0.8.0-beta.102: KUVO_CONFORMANCE_BETA102_BOX_BIN).
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -256,8 +256,8 @@ test("three computers keep every choice while the main one is away, and agree on
   assert.equal(await rowOf(lab.ask, "away", own), undefined);
 });
 
-const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
-const skip = !previous && "Supply a released executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.";
+const previous = process.env.KUVO_CONFORMANCE_BETA102_BOX_BIN;
+const skip = !previous && "Supply 0.8.0-beta.102's executable in KUVO_CONFORMANCE_BETA102_BOX_BIN.";
 
 test("a computer on an earlier Kuvo keeps its own choices until it updates, and the page says so", { timeout: 300000, skip }, async t => {
   const { computer, leases } = await bench(t);

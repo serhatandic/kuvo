@@ -14,10 +14,7 @@ use super::agent_moves::{AgentMoves, Session};
 use http::StatusCode;
 use kuvo_engine::Engine;
 use kuvo_server::Refusal;
-use kuvo_store::{
-    files,
-    locks::{OnBusy, StaleLock},
-};
+use kuvo_store::{files, locks::try_file_lock};
 use kuvo_wire::{
     keys::{decode_exact, encode},
     mail::Envelope,
@@ -506,29 +503,32 @@ impl Driver {
         if !sides.is_empty() {
             row.extra.insert("sides".into(), serde_json::to_value(&sides).expect("side chats serialize"));
         }
-        self.reserve(&row)
-            .map_err(|_| Refusal::new(StatusCode::CONFLICT, MOVING))?;
+        let kept = self.reserve(&row).map_err(|error| {
+            eprintln!("Saving a new move: {error}");
+            Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The move couldn’t be saved on this computer. Try again.")
+        })?;
+        if !kept {
+            return Err(Refusal::new(StatusCode::CONFLICT, MOVING));
+        }
         self.owned.insert(row.id.clone());
         Ok(row)
     }
 
-    fn reserve(&self, row: &Journal) -> io::Result<()> {
-        let lock = self.run_dir().join("moves/.admission.lock");
-        let _guard = StaleLock::acquire(
-            &lock,
-            Duration::from_secs(10),
-            Duration::from_secs(3),
-            OnBusy::Refuse,
-        )?;
+    /// Keeps a new move, unless another that covers its conversations goes on.
+    fn reserve(&self, row: &Journal) -> io::Result<bool> {
+        let moves = self.run_dir().join("moves");
+        files::create_private_dirs(&moves)?;
+        let _guard = try_file_lock(&moves.join(".admission-edit.lock"))?;
         let rows = journals(self.run_dir()).map_err(io::Error::other)?;
         if rows.iter().any(|other| {
             other.id == row.id
                 || other.live()
                     && (other.covers(&row.thing) || row.sessions.iter().any(|id| other.covers(id)))
         }) {
-            return Err(io::Error::other(MOVING));
+            return Ok(false);
         }
-        row.save(self.run_dir())
+        row.save(self.run_dir())?;
+        Ok(true)
     }
 
     async fn round(&mut self) -> io::Result<Option<Instant>> {
@@ -2068,8 +2068,13 @@ impl Driver {
         if given["twoComputers"] == true {
             row.extra.insert("twoComputers".into(), true.into());
         }
-        if let Err(error) = self.reserve(&row) {
-            send(&self.relay, view, key, refused(&error.to_string())).await;
+        let why = match self.reserve(&row) {
+            Ok(true) => None,
+            Ok(false) => Some(MOVING.to_owned()),
+            Err(error) => Some(error.to_string()),
+        };
+        if let Some(why) = why {
+            send(&self.relay, view, key, refused(&why)).await;
             return Ok(());
         }
         send(&self.relay, view, key, ready()).await;
