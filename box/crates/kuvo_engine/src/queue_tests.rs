@@ -1861,7 +1861,8 @@ async fn what_is_attached_to_a_waiting_message_is_never_cleaned_up() {
     let files = json!([{ "uri": "data:image/png;base64,iVBORwABAgM=", "name": "one.png" }]);
     let (status, answer) = call(&routes(&engine), Method::POST, &format!("kuvo/sessions/{SESSION}/send"), json!({ "id": "msg_waits", "words": "Look", "delivery": "queue", "files": files })).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    let copy = kuvo_store::message_files::inline_bytes(&engine.queues.get(SESSION).await.unwrap().waiting[0].prompt.files[0]);
+    let queue = engine.queues.get(SESSION).await.unwrap();
+    let copy = kuvo_store::message_files::inline_bytes(&queue.waiting[0].prompt.files[0]);
     assert_eq!(copy.unwrap().unwrap(), ("image/png", "iVBORwABAgM=".to_owned()));
 
     let kept = home.path().join("attachments").join(SESSION);

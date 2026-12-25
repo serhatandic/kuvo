@@ -104,6 +104,7 @@ An item's `routeWrites` map fences forwarded edits: per sender, eight recent act
 
 - `message (session, id, state, place, input, at, sent)`: a message from when it's accepted until its conversation goes. `place` is its place in the line, none once it left. `input` (its words and files) goes once it was sent; the ID stays.
   Its `state` says where it is: in the box's queue (`kept`), in its agent's line (`waiting`, `starting`, `unread`), or gone from both (`sent`, `gone`). It's in one place: the change that puts it in the line takes it out of the queue.
+  A file sent inside a message (`data:`) waits in the conversation's attachments folder, not in `input`: `files` has `{uri: file://…, mime, name, inline: true}`, and its bytes are read again when the agent gets the message, or it's edited, taken out or moved. A message whose file couldn't be put there has it inside, as from a beta. The clean-up of attachments keeps what `input` points to.
 - `line (session, queue, line)`: what holds for the whole of a conversation's queue, like a pause, and of its agent's line.
 - `state (name, json)`: what holds for the whole database: `files-read`, the trial the lines in files were last taken in for, `damaged`, when this database took a damaged one's place, and `queue-files` and `queue-files-trial` (beta only).
 - `done (kind, id, digest, progress, answer, at)`: a message offered, a tool call or an answer taken in. It's begun before anything is done and answered after it. IDs and digests stay for good.
