@@ -44,6 +44,18 @@ pub fn says(rows: &[Value], end: usize, whole: bool) -> Says {
     said(&rows[from..=end], begun || whole)
 }
 
+/// Whether the turn that ended at `end` in `rows` (newest first) is a message to the person only
+/// for what its sessions ask, which it left open: each of those is then theirs, and says so itself.
+pub fn only_of_asks(rows: &[Value], end: usize, whole: bool) -> bool {
+    let without: Vec<Value> = rows.iter().cloned().map(|mut row| {
+        if came(&row) && let Some(text) = row["text"].as_str().map(|text| text.replace(SESSION_ASKS, "")) {
+            row["text"] = Value::String(text);
+        }
+        row
+    }).collect();
+    says(rows, end, whole) == Says::Message && says(&without, end, whole) != Says::Message
+}
+
 /// What the turn that ended at `end` in `rows` (newest first) tells the person: what it marked for
 /// them, else its last message that shows; where they asked, its last.
 pub fn last_words(rows: &[Value], end: usize) -> String {
@@ -299,11 +311,14 @@ pub fn owed(kuvo: &Value) -> bool {
     kuvo["answersYou"] == true || wake.is_object() && kuvo["withNext"] != true && !own && wake["for"] != "bot"
 }
 
+/// How the news of what a session asks begins.
+pub const SESSION_ASKS: &str = "[Session asks] ";
+
 /// Whether a turn the person didn't start owes them its last message, though it isn't marked.
 fn owes(turn: &[&Value]) -> bool {
     let came = || turn.iter().filter(|row| came(row));
     let trouble = |row: &&Value| row["text"].as_str().is_some_and(|text| {
-        text.lines().any(|line| ["[Session failed] ", "[Session asks] "].iter().any(|kind| line.starts_with(kind)))
+        text.lines().any(|line| ["[Session failed] ", SESSION_ASKS].iter().any(|kind| line.starts_with(kind)))
     });
     came().any(|row| owed(&row["metadata"]["kuvo"])) || started(turn) || came().any(|row| trouble(&row)) && !acted(turn)
 }

@@ -3,20 +3,13 @@
 
 use std::{fs, io, path::Path, time::Duration};
 
-use kuvo_store::{
-    files::{remove_file_synced, remove_tree_synced},
-    locks::OwnedLock,
-};
+use kuvo_store::files::{remove_file_synced, remove_tree_synced};
 use rusqlite::{Connection, OpenFlags};
 
 use crate::storage::Files;
 
 pub(crate) fn clear(files: &Files) -> io::Result<()> {
-    let copy = crate::seed::lock(files)?;
-    clear_with_copy_lock(files, &copy)
-}
-
-pub(crate) fn clear_with_copy_lock(files: &Files, _copy: &OwnedLock) -> io::Result<()> {
+    let _copy = crate::seed::lock(files)?;
     for name in [
         "KUVO_ENGINE_DATA",
         "KUVO_ENGINE_DB_FOLDER",
@@ -41,14 +34,14 @@ pub(crate) fn clear_with_copy_lock(files: &Files, _copy: &OwnedLock) -> io::Resu
 /// keyring's items its accounts named have been signed out and nothing of Kuvo's runs.
 pub(crate) fn clear_stores(files: &Files) -> io::Result<()> {
     let _copy = crate::seed::lock(files)?;
-    clear_in(files, false)?;
     remove_file_synced(&files.path(crate::set_up_on::NOTE))?;
+    let cleared = clear_in(files, false);
     // (Antigravity's sign-ins are in its own profile, in the folder.)
     let profile = files.path("agents/antigravity/profile");
     if metadata(&profile)?.is_some() {
         remove_tree_synced(&profile)?;
     }
-    Ok(())
+    cleared
 }
 
 /// `mac_helper`: on a Mac, Claude Code's added accounts keep their sign-ins in the Keychain, which
@@ -75,6 +68,14 @@ fn clear_in(files: &Files, mac_helper: bool) -> io::Result<()> {
             clear_engine(&entry.path())?;
         }
     }
+    // (OpenCode's old databases, and what's kept of them, have sign-ins too. One that can't be
+    // cleared doesn't keep the rest signed in: it's told at the end.)
+    let mut copies = Ok(());
+    for entry in entries(&root, &root.join("data/opencode-migration"))? {
+        if entry.file_type()?.is_file() && entry.path().extension().is_some_and(|kind| kind == "db") {
+            copies = copies.and(clear_engine(&entry.path()));
+        }
+    }
     let agents = root.join("agents");
     for each in kuvo_store::secret_places::AGENTS_WITH_SIGN_INS.iter().copied() {
         let folder = agents.join(each);
@@ -90,15 +91,18 @@ fn clear_in(files: &Files, mac_helper: bool) -> io::Result<()> {
             remove_tree_synced(&path)?;
         }
     }
-    for relative in ["run/seeded.json", "run/.ssh-fresh-add"] {
+    for relative in ["run/seeded.json", "run/.ssh-fresh-add", "run/.ssh-copied-sign-ins.json"] {
         let path = root.join(relative);
         if metadata(&path)?.is_some() {
             parent_in_home(&root, &path)?;
             remove_file_synced(&path)?;
         }
     }
-    Ok(())
+    copies
 }
+
+/// The tables OpenCode keeps sign-ins in.
+const SIGN_IN_TABLES: [&str; 4] = ["credential", "account_state", "account", "control_account"];
 
 fn clear_engine(path: &Path) -> io::Result<()> {
     let mut db = Connection::open_with_flags(
@@ -117,17 +121,16 @@ fn clear_engine(path: &Path) -> io::Result<()> {
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(io::Error::other)?;
-    let has: bool = tx
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' AND name='credential')",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(io::Error::other)?;
-    if has {
-        tx.execute("DELETE FROM credential", [])
+    let mut has = Vec::new();
+    for table in SIGN_IN_TABLES {
+        let there: bool = tx
+            .query_row("SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)", [table], |row| row.get(0))
             .map_err(io::Error::other)?;
-        ensure_empty(&tx)?;
+        if there {
+            tx.execute(&format!("DELETE FROM {table}"), []).map_err(io::Error::other)?;
+            ensure_empty(&tx, table)?;
+            has.push(table);
+        }
     }
     tx.commit().map_err(io::Error::other)?;
     let busy: i64 = db
@@ -136,15 +139,15 @@ fn clear_engine(path: &Path) -> io::Result<()> {
     if busy != 0 {
         return Err(io::Error::other("credential WAL is busy"));
     }
-    if has {
-        ensure_empty(&db)?;
+    for table in has {
+        ensure_empty(&db, table)?;
     }
     Ok(())
 }
 
-fn ensure_empty(db: &Connection) -> io::Result<()> {
+fn ensure_empty(db: &Connection, table: &str) -> io::Result<()> {
     let remains: bool = db
-        .query_row("SELECT EXISTS (SELECT 1 FROM credential)", [], |row| {
+        .query_row(&format!("SELECT EXISTS (SELECT 1 FROM {table})"), [], |row| {
             row.get(0)
         })
         .map_err(io::Error::other)?;

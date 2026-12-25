@@ -125,9 +125,9 @@ const SESSIONS: &str = "agents/sessions";
 /// Where a bot keeps its files, in its own folder.
 pub(super) const BOT_FILES: &str = "workspace";
 /// The folders Kuvo makes in its own, all of them: one that isn't here is somebody else's.
-const KUVOS: [&str; 35] = [
+const KUVOS: [&str; 36] = [
     "agents", "app", "artifacts", "attachments", "backups", "bin", "bots", "box", "browser", "cache", "chats", "config", "data", "desktop",
-    "engine", "groups", "helper", "integrations", "keys", "library", "rescue", "run", "search", "skills", "ssh", "state", "t", "tmp", "tools",
+    "engine", "groups", "helper", "integrations", "keys", "library", "rescue", "run", "search", "search-index", "skills", "ssh", "state", "t", "tmp", "tools",
     "tools-pinned", "trash", "updates", "versions", "wakes", "workspace",
 ];
 

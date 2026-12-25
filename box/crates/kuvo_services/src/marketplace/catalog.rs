@@ -18,7 +18,9 @@ use crate::{
 };
 
 pub(crate) const CATALOG_URL: &str = "https://api.kuvo.run/v1/marketplace";
-const MAX_CATALOG: usize = 2 * 1024 * 1024;
+const MAX_CATALOG: usize = 16 * 1024 * 1024;
+/// Of a kind.
+const MAX_ENTRIES: usize = 1000;
 const BUNDLED_CATALOG: &str = include_str!("../../../../../catalog/index.json");
 pub(super) const DOWNLOAD_FAILED: &str = "The catalog download failed.";
 
@@ -109,19 +111,17 @@ fn distinct<'a>(mut iter: impl Iterator<Item = &'a str>) -> bool { let mut s = H
 
 const INVALID: &str = "The catalog contains invalid items.";
 
-/// Check the publisher's envelope before decoding individual entries. Keep every
-/// declared ID so a dependency on a newer item is distinct from a broken reference.
-fn entries<'a, T: Deserialize<'a>>(raw: &'a Value, area: &str) -> Result<(HashSet<&'a str>, Vec<T>), String> {
+/// The entries of a kind this version can read, each ID once. One it can't is left out by itself: a
+/// newer kind of entry, or a mistake in one, never takes the rest of the list with it.
+fn entries<T: serde::de::DeserializeOwned>(raw: &Value, area: &str, valid: impl Fn(&T) -> bool) -> Result<Vec<T>, String> {
     let rows = raw.get(area).and_then(Value::as_array).ok_or(INVALID)?;
-    if rows.len() > 100 { return Err(INVALID.into()); }
+    if rows.len() > MAX_ENTRIES { return Err(INVALID.into()); }
     let mut ids = HashSet::new();
-    let mut known = Vec::new();
-    for row in rows {
-        let id = row.get("id").and_then(Value::as_str).ok_or(INVALID)?;
-        if !valid_id_63(id) || !ids.insert(id) { return Err(INVALID.into()); }
-        if let Ok(entry) = T::deserialize(row) { known.push(entry); }
-    }
-    Ok((ids, known))
+    Ok(rows.iter().filter_map(|row| {
+        let id = row.get("id").and_then(Value::as_str).filter(|id| valid_id_63(id))?;
+        let entry = T::deserialize(row).ok().filter(&valid)?;
+        ids.insert(id).then_some(entry)
+    }).collect())
 }
 
 pub fn parse_catalog(raw: &Value) -> Result<Catalog, String> {
@@ -130,33 +130,26 @@ pub fn parse_catalog(raw: &Value) -> Result<Catalog, String> {
         None => 0,
         Some(value) => value.as_u64().ok_or(INVALID)?,
     };
-    let (app_ids, mut apps) = entries::<CatalogApp>(raw, "apps")?;
-    let (skill_ids, skills) = entries::<CatalogSkill>(raw, "skills")?;
-    let (_, mut agents) = entries::<CatalogAgent>(raw, "agents")?;
-
     // A new sign-in can come with different endpoint or icon requirements.
-    apps.retain(|a| matches!(a.auth.as_str(), "open" | "oauth" | "token" | "broker"));
-    let ok = apps.iter().all(|a| {
-        a.id.len() <= 52 && non_empty(&a.title, 100) && non_empty(&a.category, 50)
+    let apps = entries(raw, "apps", |a: &CatalogApp| {
+        matches!(a.auth.as_str(), "open" | "oauth" | "token" | "broker")
+            && a.id.len() <= 52 && non_empty(&a.title, 100) && non_empty(&a.category, 50)
             && non_empty(&a.summary, 200) && is_endpoint(&a.url) && valid_logo(a.logo.as_deref())
-    }) && skills.iter().all(|s| {
+    })?;
+    let skills = entries(raw, "skills", |s: &CatalogSkill| {
         non_empty(&s.title, 100) && non_empty(&s.category, 50) && non_empty(&s.summary, 200) && non_empty(&s.version, 64) && valid_catalog_skill_files(&s.files)
-    }) && agents.iter().all(|a| {
+    })?;
+    // Never offer a bot without all its dependencies or silently change its routine.
+    let agents = entries(raw, "agents", |a: &CatalogAgent| {
         non_empty(&a.title, 100) && non_empty(&a.category, 50) && non_empty(&a.summary, 200) && non_empty(&a.version, 64)
             && non_empty(&a.instructions, 8000) && non_empty(&a.suggested_model.id, 200) && non_empty(&a.suggested_model.provider_id, 80)
-            && distinct(a.apps.iter().map(String::as_str)) && a.apps.iter().all(|id| is_item_id(id) && app_ids.contains(id.as_str()))
-            && distinct(a.skills.iter().map(String::as_str)) && a.skills.iter().all(|id| is_item_id(id) && skill_ids.contains(id.as_str()))
+            && distinct(a.apps.iter().map(String::as_str)) && a.apps.iter().all(|id| is_item_id(id) && apps.iter().any(|app| &app.id == id))
+            && distinct(a.skills.iter().map(String::as_str)) && a.skills.iter().all(|id| is_item_id(id) && skills.iter().any(|skill| &skill.id == id))
             && a.personality.as_ref().is_none_or(|id| non_empty(id, 100))
+            && a.look.as_ref().is_none_or(CatalogLook::valid)
             && a.routines.len() <= 10 && distinct(a.routines.iter().map(|r| r.id.as_str()))
-            && a.routines.iter().all(|r| valid_id_63(&r.id) && non_empty(&r.title, 100) && non_empty(&r.note, 2000) && non_empty(&r.every, 64))
-    });
-    if !ok { return Err(INVALID.into()); }
-
-    // Never offer a bot without all its dependencies or silently change its routine.
-    agents.retain(|a| a.look.as_ref().is_none_or(CatalogLook::valid)
-        && a.routines.iter().all(|r| matches!(r.every.as_str(), "1d" | "1w"))
-        && a.apps.iter().all(|id| apps.iter().any(|app| &app.id == id))
-        && a.skills.iter().all(|id| skills.iter().any(|skill| &skill.id == id)));
+            && a.routines.iter().all(|r| valid_id_63(&r.id) && non_empty(&r.title, 100) && non_empty(&r.note, 2000) && matches!(r.every.as_str(), "1d" | "1w"))
+    })?;
     let cat = Catalog { format: 1, revision, apps, skills, agents };
     if cat.apps.iter().all(|a| a.auth == "broker") && cat.skills.is_empty() && cat.offered_agents().next().is_none() {
         return Err("The catalog has no available items.".into());
@@ -332,6 +325,37 @@ impl CatalogStore {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn an_entry_it_cannot_read_is_left_out_and_a_long_list_is_taken_whole() {
+        let good = serde_json::to_value(bundled_catalog()).unwrap();
+        let ids = |catalog: &Catalog| catalog.skills.iter().map(|skill| skill.id.clone()).collect::<Vec<_>>();
+        let had = ids(bundled_catalog());
+        // Our own list has nothing to leave out.
+        let ours: Value = serde_json::from_str(BUNDLED_CATALOG).unwrap();
+        for area in ["apps", "skills", "agents"] {
+            assert_eq!(good[area].as_array().unwrap().len(), ours[area].as_array().unwrap().len(), "{area}");
+        }
+        let mut mixed = good.clone();
+        let skill = mixed["skills"][0].clone();
+        let with = |key: &str, value: Value| { let mut row = skill.clone(); row["id"] = "odd".into(); row[key] = value; row };
+        mixed["skills"].as_array_mut().unwrap().extend([
+            with("files", serde_json::json!([])), with("title", "".into()), with("id", "Not An ID".into()), with("id", Value::Null),
+            with("files", serde_json::json!({"kind": "new"})), "words".into(), skill.clone(),
+        ]);
+        mixed["apps"].as_array_mut().unwrap().push(serde_json::json!({"id": "half", "auth": "token"}));
+        let read = parse_catalog(&mixed).unwrap();
+        assert_eq!(ids(&read), had);
+        assert_eq!(read.apps.len(), bundled_catalog().apps.len());
+
+        let mut long = good.clone();
+        long["skills"] = (0..MAX_ENTRIES).map(|n| { let mut row = skill.clone(); row["id"] = format!("skill-{n}").into(); row }).collect();
+        assert_eq!(parse_catalog(&long).unwrap().skills.len(), MAX_ENTRIES);
+
+        // Nothing readable at all is a broken list, not an empty Marketplace.
+        let none = serde_json::json!({"format": 1, "revision": 9, "apps": [{"id": "half"}], "skills": ["words"], "agents": []});
+        assert!(parse_catalog(&none).is_err());
+    }
 
     /// The feed's next request, answered.
     async fn serve(server: &tokio::net::TcpListener, status: &str, body: &str) {

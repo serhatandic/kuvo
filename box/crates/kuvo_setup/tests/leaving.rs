@@ -123,6 +123,11 @@ fn keep_data_signs_out_and_keeps_the_folder_for_a_reinstall() {
     let scratch = Scratch::new();
     let home = scratch.home();
     fs::write(home.join("run/set-up-on.json"), "{}").unwrap();
+    let databases = ["data/opencode/opencode.db", "data/opencode-migration/private.db", "data/opencode-migration/kept.db"].map(|file| home.join(file));
+    fs::create_dir_all(home.join("data/opencode-migration")).unwrap();
+    for database in &databases {
+        rusqlite::Connection::open(database).unwrap().execute_batch("CREATE TABLE credential(value TEXT); INSERT INTO credential VALUES('made up'); CREATE TABLE account(access_token TEXT); INSERT INTO account VALUES('made up')").unwrap();
+    }
     let startup = std::cell::Cell::new(false);
     let report = leaving::finish(&scratch.places(Platform::Mac), Choice::Keep, None, &mut startup_noted(&startup)).unwrap();
 
@@ -145,6 +150,10 @@ fn keep_data_signs_out_and_keeps_the_folder_for_a_reinstall() {
         "integrations",
     ] {
         assert!(!home.join(gone).exists(), "{gone} is signed out");
+    }
+    for database in &databases {
+        let left: i64 = rusqlite::Connection::open(database).unwrap().query_row("SELECT (SELECT count(*) FROM credential) + (SELECT count(*) FROM account)", [], |row| row.get(0)).unwrap();
+        assert_eq!(left, 0, "{}", database.display());
     }
     // Outside it: the Keychain's item for the Claude Code account Kuvo added (named after its
     // folder in Kuvo's), never the one Claude Code shares with the terminal; no agent's sign-out
@@ -323,6 +332,17 @@ fn on_linux_an_app_with_no_kuvo_behind_it_is_removed_alone() {
     let report = places.remove_app_alone(Choice::All).unwrap();
     assert!(report.problems.is_empty(), "{report:?}");
     assert!(!app.folder().exists() && !scratch.home().exists());
+}
+
+#[test]
+fn an_old_database_that_cant_be_cleared_doesnt_keep_the_rest_signed_in() {
+    let scratch = Scratch::new();
+    let home = scratch.home();
+    write(&home.join("data/opencode-migration/private.db"), "not a database, whatever its name says");
+    let _ = leaving::finish(&scratch.places(Platform::Mac), Choice::Keep, None, &mut startup_noted(&std::cell::Cell::new(false)));
+    for gone in ["data/opencode/auth.json", "agents/claude/tokens", "agents/antigravity/profile", "keys", "integrations"] {
+        assert!(!home.join(gone).exists(), "{gone} is signed out");
+    }
 }
 
 /// What a removal couldn't take away is heard by who waits for it, on either choice, and the note of it

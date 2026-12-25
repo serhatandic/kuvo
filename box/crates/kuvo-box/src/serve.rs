@@ -411,6 +411,7 @@ pub async fn run(
         |(runtime, _)| runtime.sessions().clone(),
     );
     let saved_sessions = sessions.clone();
+    tokio::spawn(sessions.clone().settle_arrays());
     // OpenCode's conversations from before it was a coding agent here, read from its database.
     let opencode_history = kuvo_agents::acp::opencode_history::OpenCodeHistory::new(
         home,
@@ -431,6 +432,7 @@ pub async fn run(
     );
     // (Swept once the box answers: it reads every conversation, seconds with thousands of them.)
     let attachments_engine = engine.clone();
+    let search_words_engine = engine.clone();
     let messages_waiting: kuvo_peers::routes::WaitingRead = {
         let engine = engine.clone();
         std::sync::Arc::new(move || {
@@ -729,7 +731,7 @@ pub async fn run(
         analytics::follow(analytics.clone(), setup_routes.clone())
     });
     setup_routes.register_management(&mut routes, Some(work_queue.record_edits()));
-    setup.handle().register_ssh(&mut routes, home);
+    setup.handle().register_add_page(&mut routes);
     let worktrees = kuvo_services::git::Worktrees::new(engine.clone(), home.to_owned());
     let archives = kuvo_services::settings::register(
         &mut routes,
@@ -1284,6 +1286,7 @@ pub async fn run(
     let engine_usage_watch = insights.follow_engine(usage_watch.clone());
     let native_usage_watch = insights.follow_native(usage_watch, limits.clone());
     let insights_kept = insights.keep_bounded();
+    let usage_projects = insights.follow_projects(sessions.clone());
     let leftovers = leftovers::follow(kuvo_store::home::Home::new(home.to_owned())?, saved_sessions);
     kuvo_services::usage::insights::register(&mut routes, insights.clone());
     let refresh_limits = limits.clone();
@@ -1717,7 +1720,7 @@ pub async fn run(
     ));
     let (models_told, models) = tokio::sync::watch::channel(None);
     let models_source = tokio::spawn(models_told::follow(
-        home.to_owned(), bots.engine().clone(), sessions.clone(), peers.reader(), agent_shutdown.clone(), models_told,
+        home.to_owned(), bots.engine().clone(), sessions.clone(), agent_shutdown.clone(), models_told,
     ));
     let (asked, asks) = tokio::sync::watch::channel(read_asked(home).await);
     let asked_source = tokio::spawn(follow_asked(home.to_owned(), asked));
@@ -1751,6 +1754,10 @@ pub async fn run(
             eprintln!("Kuvo could not reconcile conversation attachments: {error}");
         }
     });
+    let search_words = tokio::spawn({
+        let engine = search_words_engine;
+        async move { engine.keep_search_words().await }
+    });
     let result = resident
         .serve(dispatcher, Arc::new(devices), async {
             let helper = kuvo_keeper::wait_for_helper(home, helper_ended, || {
@@ -1774,6 +1781,7 @@ pub async fn run(
     queue_stop.cancel();
     // (What it didn't sweep yet is swept at the next start.)
     attachments_swept.abort();
+    search_words.abort();
     // (The list is kept every few seconds as it changes: kept as it is now, for the next start.)
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), list_kept.flush()).await;
     if let Some(analytics) = &analytics {
@@ -1836,6 +1844,7 @@ pub async fn run(
     approvals_kept.abort();
     insights_watch.abort();
     insights_kept.abort();
+    usage_projects.abort();
     leftovers.abort();
     native_usage_watch.abort();
     if let Some(watch) = usage_sign_ins {

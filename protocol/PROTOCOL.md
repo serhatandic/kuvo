@@ -193,7 +193,9 @@ owner. The archive owner rechecks its own confirmation revision before a write.
 
 A conversation's owner supplies its directory and tool readiness. Search asks reachable peers
 at query time and reports `awayComputers` separately from `unavailableComputers`. The matching
-snippets travel in memory and each owner keeps its own transcript index. With `brief=1` a result
+snippets travel in memory and each owner keeps its own transcript index. While that isn't made whole
+(it was just installed, or the index was damaged) an owner answers with what it has and says
+`incomplete`; `incompleteComputers` names those, and a client asks again in a moment. With `brief=1` a result
 has no session header, only its snippet: a client names it from the list it follows. Peers are asked
 with `brief: true` and leave their headers out too; an older one sends them, and they're dropped here.
 
@@ -473,10 +475,14 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   be joining already.) Show joined once the returned key appears in the roster.
   Only selected sign-ins and keys travel. Those already at the destination stay.
 - **Only an approved computer enrolls.** The main keeps with each invitation whom it lets in: the
-  key approved for a setup code, the key a rented sandbox claimed with, or the SSH connection it was
-  made for. It refuses every other enrollment. A member asks the main for the invitation (`act`,
-  area `addComputer`, `POST` `code`) and asks the same again with `approved`, the key, once it's
-  approved. Repeating it is safe. Another key is refused.
+  key approved for a setup code, or the key a rented sandbox claimed with. It refuses every other
+  enrollment. A member asks the main for the invitation (`act`, area `addComputer`, `POST` `code`)
+  and asks the same again with `approved`, the key, once it's approved. Repeating it is safe. Another
+  key is refused.
+- **Whether a computer can add others:** `GET kuvo/computers/add` (`can`, else `why`; `/events`
+  follows it). Its `hosts` and `tries` are always empty, for clients from before 0.8.0. The routes
+  that added a computer, set it up again, updated it or uninstalled Kuvo there over SSH are gone
+  (404); a member's request for one gets a 404 from the main, whose message names the code.
 - **Join this computer** (`computers.join`). Only the local app calls
   `POST kuvo/computers/join`. Ask with `{action:"status"}` on open and while waiting.
   Only `ready` enables entry. Send `{action:"request",code}` on explicit submit. An
@@ -674,8 +680,9 @@ agent's `settings_read` and `settings_change` of the page `app`.
   for a session in Ask First.
 - **A page of sessions.** `list_sessions` with `page` (and `all` or `search`) answers
   `{rows, paged: {laid, count, older}}`: only the rows on that page of the lead's whole list,
-  laid out on from `after` (`{pages, filled}`, what the computers before it took), with `laid` for
-  the next one to go on from. Without `page`, or from an earlier release (no `paged`), `rows` are
+  laid out on from `after` (`{pages, filled}`, what the lead's own computer took), with `laid` for
+  where they end. The computers are asked at once, and one that takes over 5 s is listed as it last
+  told. Without `page`, or from an earlier release (no `paged`), `rows` are
   the latest 40 at most.
 - **Starts** (`work.elsewhere.start`) are taken only while that computer allows work from your
   other computers, capped by the lead's approval. A repeat gets the same answer, and a start cut
@@ -921,9 +928,16 @@ who asks, never a reason of Kuvo's. What's special to a kind (a command, fields,
 kind's own fields. `asks` come sorted: those that can be answered, what something waits for, then the
 oldest. A box before `shown` sends none: draw the same from the kind's own fields, whose `title` and
 `message` stay for clients from before it.
-A session's asks also have what the sessions it started on the same computer wait for, once their
-starter had a minute to answer: `shown.in: {session, title}` is where one is asked, and its answer goes
-to the conversation it's shown in, as any other's. An offer nobody waits for stays with its own session.
+What a session asks that another conversation on its computer started (a bot or a session, with `asks`
+in its `wake`) is its starter's first: until the starter answers it, only the session's own card shows
+it, its row has `askForBot`, and nothing counts or tells of it. It becomes the person's, everywhere at
+once and with one notice, when the starter gives it to them (`answer_ask`, `decision: "user"`, or an
+allow only the person may give), when the starter's turn that read it ends with it open, or when the
+starter can't take it (gone, archived, its queue held). No clock decides it. The box notes it in
+`run/work/told.json` (`askHandedOn`). Then a session's asks also have what the sessions it started on
+the same computer ask the person: `shown.in: {session, title}` is where one is asked, and its answer goes
+to the conversation it's shown in, as any other's. What Kuvo asks itself (the Vault, a page's code, a
+sign-in) is the person's from the start. An offer nobody waits for stays with its own session.
 A code or a step a page needs (`browser_ask_code`, `browser_ask_user`) is asked here too: the code as a
 `browser` card with one field, `code`, and `until`; the step as a permission, `once` for done and `reject`
 for not now.
@@ -1638,9 +1652,6 @@ remain for updates from older Rust releases and the TypeScript bridge (which sti
 historical runtime). New Rust releases probe `selftest` alone and never fetch the engine
 catalogue. Remove these fields and the obsolete invocation when updates from those readers are
 no longer supported. Historical Mac import reads the 2.2.6 schema as data.
-The SSH copy settings phase may say `openCodeSignIns: false`: the receiving box needs no
-OpenCode installation for that copy. Older senders omit it and retain the original ready
-handshake; older receivers ignore it.
 
 ## The usage note
 
@@ -1651,6 +1662,9 @@ handshake; older receivers ignore it.
   `closesAfterMs` counted only while the window is in front and the pointer isn't over the note,
   sends `{"noted": true}`. Following the link changes nothing. Until one of those is sent the
   box sends nothing, and the note is due again at the next launch.
+- `sending: false` with `why: "waiting"`: the switch is on in this computer's copy, but its main
+  computer hasn't said since it connected that it still is, so nothing is sent yet. A client says
+  so and reads it again.
 
 ## Notifications
 
@@ -1760,7 +1774,7 @@ and removals to it by peer mail, and the main checks the asker again before it s
 - **WSL.** A WSL 2 box is a Linux box (Linux paths, process records, Unix sockets), which knows
   it's in WSL by the kernel release (`microsoft-standard`, `WSL2`). `kuvo/info`, `kuvo/computers`
   and peer announcements may carry `wsl: {version: 2, distro?, host?}` (`host`: the Windows
-  hostname). Over Windows SSH, Add picks a WSL 2 distro (Ubuntu first) and installs there.
+  hostname).
   `sshDistro` in `kuvo/computers` means: reach the box with
   `wsl.exe -d <distro> --cd ~ --exec /bin/sh .kuvo-code/bin/kuvo-start route-to` (or `route`); a
   distro name is ASCII letters, digits, `_`, `.` and `-`, starting with a letter or digit, at most

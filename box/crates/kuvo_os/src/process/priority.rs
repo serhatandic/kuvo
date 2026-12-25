@@ -44,6 +44,16 @@ pub fn lower_this_thread() {
     }
 }
 
+/// As `lower_this_thread`, on a Mac too: for long work nobody waits for.
+pub fn quiet_this_thread() {
+    lower_this_thread();
+    #[cfg(target_os = "macos")]
+    // SAFETY: it changes the calling thread alone.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0)
+    };
+}
+
 /// How busy this computer's processors were in the last minute: 1.0 is all of them. None where the
 /// system doesn't say.
 pub fn load() -> Option<f64> {

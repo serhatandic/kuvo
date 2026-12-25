@@ -26,6 +26,8 @@ const FOLDERS: &[&str] = &[
     // Antigravity's sign-ins, in its own profile; Claude Code's tokens for accounts Kuvo added.
     "agents/antigravity/profile",
     "agents/claude/tokens",
+    // OpenCode's old databases, and the sign-ins kept of them.
+    "data/opencode-migration",
     // The browser's own profile (its cookies and the sites you're signed in to), and its home.
     "browser/profile",
     "browser/home",

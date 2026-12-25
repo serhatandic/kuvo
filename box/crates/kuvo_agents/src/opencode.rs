@@ -11,6 +11,7 @@ pub(crate) mod events;
 mod generate;
 mod native_sign_ins;
 mod migration;
+mod old_store;
 pub use migration::migrate;
 mod own_runs;
 mod rewind;
@@ -168,9 +169,38 @@ impl Server {
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             }
         });
+        clear_old_store(server.downgrade(), home.root().to_owned());
         server
     }
 }
+
+/// Clears Kuvo's old OpenCode databases once that's safe (`old_store`), while `server` is there. It
+/// waits as long as that takes, and one that can't be cleared is tried again at the next start.
+fn clear_old_store(server: server::WeakServer, home: PathBuf) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(CLEAR_OLD_STORE).await;
+            if server.upgrade().is_none() {
+                return;
+            }
+            if kuvo_os::power::sparing_battery() {
+                continue;
+            }
+            let home = home.clone();
+            match kuvo_os::threads::own_thread("opencode-old-store", move || old_store::retire(&home)).await.and_then(|done| done) {
+                Ok(old_store::Outcome::Later) => {}
+                Ok(old_store::Outcome::Done) => return,
+                Err(error) => {
+                    eprintln!("Kuvo's old copies of OpenCode's history stay: {error}");
+                    return;
+                }
+            }
+        }
+    });
+}
+
+/// How long after the start the old databases are looked at, and again while they can't go yet.
+const CLEAR_OLD_STORE: Duration = Duration::from_secs(5 * 60);
 
 impl Factory for OpenCodeFactory {
     fn create(&self, account: &Account, _home: Option<PathBuf>) -> io::Result<Arc<dyn Agent>> {

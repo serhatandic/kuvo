@@ -97,6 +97,12 @@ impl Query {
         query
     }
 
+    /// The whole list, as the app keeps it on screen and reads it again by itself: not a
+    /// conversation's own items, nor what a search or a filter leaves.
+    pub(super) fn is_whole_list(&self) -> bool {
+        self.owner == "all" && self.search.is_empty() && self.filters.is_empty()
+    }
+
     /// How far down status `status` (or `removed`) is listed: everything, if it isn't said.
     fn window(&self, status: &str) -> Option<usize> {
         let rows = self.rows?;

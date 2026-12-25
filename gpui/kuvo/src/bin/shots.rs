@@ -997,6 +997,23 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "asking-taken-back", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-typed", width: 1280., height: 820., session: Some("ses_limits"), typed: Some("And write a test for the hea"), empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-folded", width: 1280.0, height: 820.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    // What stands on the message box: the question folded and what waits, in one block; and how
+    // tall an open one gets.
+    Screen { slug: "asking-over-one-folded", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-over-waiting-folded", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-over-several-folded", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-over-six-folded", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-over-hover-folded", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-over-focus-folded", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-over-limit-folded", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-over-narrow-folded", width: 560., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-over-open", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asking-over-side-folded", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(side_chat_asking) },
+    Screen { slug: "asking-over-dragging-folded", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "question-low", width: 1000., height: 560., session: Some("ses_cms"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "question-long", width: 1280., height: 1000., session: Some("ses_cms"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "question-long-low", width: 1000., height: 560., session: Some("ses_cms"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "question-title-low", width: 1000., height: 560., session: Some("ses_cms"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-instead", width: 1280.0, height: 820.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-failed", width: 1280.0, height: 820.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-change", width: 1280.0, height: 820.0, session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -1373,15 +1390,12 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-work-none", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-partial", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-queue-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
-    Screen { slug: "bot-work-bots", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
-    Screen { slug: "bot-work-bot-saving", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-long", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-all-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-cancel-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-none-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-partial-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
-    Screen { slug: "bot-work-bots-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-long-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-settings", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-settings-loading", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work_loading) },
@@ -2000,6 +2014,14 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "insights-computer-away", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "insights-computers-away", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "insights-computers-away-narrow", width: 720., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-narrow", width: 720., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-expanded-narrow", width: 720., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-narrowed-narrow", width: 720., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-large-narrow", width: 720., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-large-narrowest", width: 720., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-large-middle", width: 960., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-large", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-large-wide", width: 1680., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "library-grid", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "library-list", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "library-bot", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -3477,10 +3499,6 @@ fn bot_work_setup(stand_in: &StandIn, slug: &str) {
         vec![serde_json::json!({ "id": "morning", "due": (NOW + 14. * 3_600_000.) / 1000., "every": "1d", "summary": summary, "cancelKey": "morning" })],
         vec![serde_json::json!({ "letters": "w1", "next": (NOW + 600_000.) / 1000., "every": "10m", "summary": "New reviews in the shop" })],
     );
-    let client = BoxClient::new(stand_in.clone());
-    for bot in if long { &["bot_docs", "bot_release", "bot_inbox"][..] } else { &["bot_docs"] } {
-        client.bot_source("bot_mira", bot, true).expect("a bot it takes work from");
-    }
     let mut queue = serde_json::json!({ "items": (0..3).map(|at| serde_json::json!({ "id": format!("i{at}"), "title": "An item", "status": "todo" })).collect::<Vec<_>>(), "statuses": [{ "id": "todo", "name": "Todo", "closed": false }] });
     if state == "partial" {
         queue["pendingComputers"] = serde_json::json!([{ "id": "key_devbox", "name": "devbox" }]);
@@ -3492,8 +3510,6 @@ fn work_pressed(state: &str) -> Option<(&'static str, bool, &'static [&'static s
     match state {
         "menu" => Some(("morning", true, &[])),
         "cancel" | "cancelling" => Some(("morning", true, &["down", "enter"])),
-        "bots" => Some(("bots", false, &[])),
-        "bot-saving" => Some(("bots", false, &["down", "enter"])),
         _ => None,
     }
 }
@@ -3503,7 +3519,6 @@ fn bot_work_states(page: &gpui::Entity<BotsView>, slug: &str, cx: &mut gpui::App
         page.show_tab(if settings { "settings" } else { "work" }, cx);
         match state {
             "cancelling" => std::mem::forget(page.hold_read("bot_mira/stop")),
-            "bot-saving" => std::mem::forget(page.hold_read("bot_mira/sources")),
             _ => {}
         }
         if matches!(state, "all" | "all-foot" | "older-failed") {
@@ -5219,6 +5234,15 @@ fn composer_edited(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<W
 /// read, a page fetched, a file read) and its answer.
 fn panel_side_chat(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     workspace.show_panel(Kind::SideChat(Some("ses_side_shot".into())), cx);
+}
+
+/// A side chat that asks, folded.
+fn side_chat_asking(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    panel_side_chat(workspace, window, cx);
+    let view = workspace.panel().read(cx).side_chat().expect("the side chat");
+    view.update(cx, |view, cx| view.read_at_once(cx));
+    let conversation = view.read(cx).conversation().expect("its conversation").clone();
+    conversation.read(cx).asks().clone().update(cx, |card, cx| card.fold(cx));
 }
 
 fn side_model_picker(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -6999,7 +7023,7 @@ fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 1392);
+    assert_eq!(screens(&[]).count(), 1515);
     for screen in SCREENS {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
@@ -7007,6 +7031,59 @@ fn every_shot_name_resolves() {
         assert!(found.next().is_none());
     }
     assert!(screens(&["unknown-shot".into()]).next().is_none());
+}
+
+/// What waits over the message box in an `asking-over-…` screen: questions, and messages.
+fn stage_over(stand_in: &StandIn, slug: &str) {
+    use serde_json::json;
+    let (session, waiting) = match slug {
+        "asking-over-one-folded" | "asking-over-focus-folded" => ("ses_limits", 0),
+        "asking-over-waiting-folded" => ("ses_limits", 1),
+        "asking-over-six-folded" => ("ses_limits", 6),
+        "asking-over-side-folded" => {
+            stand_in.add_side_chat_example("ses_signup", "ses_side_shot", NOW - 600_000., false, None);
+            ("ses_side_shot", 1)
+        }
+        "asking-over-limit-folded" => {
+            stand_in.usage_limit("ses_dark", "waiting", NOW);
+            ("ses_dark", 0)
+        }
+        _ => ("ses_limits", 2),
+    };
+    let ask = |id: &str| {
+        let mut ask = kuvo::stand_in::redis_permission();
+        (ask["id"], ask["session"]) = (json!(id), json!(session));
+        ask
+    };
+    let mut asks = vec![ask(&format!("per_{slug}"))];
+    if matches!(slug, "asking-over-several-folded" | "asking-over-narrow-folded") {
+        asks[0]["title"] = json!("Run this command in the folder of the other project?");
+        asks[0]["command"] = json!("npm install ioredis@5 --save && npm run build --workspace=packages/limits -- --watch=false && npm test -- limits");
+        asks.extend([ask("per_push"), ask("per_test")]);
+    }
+    stand_in.set_asks(session, asks);
+    let words = ["Then add the limits to the docs", "And tell me which keys would have been over it last week", "Run the browser tests", "Add a changelog entry", "Make a screenshot of the result", "Send the review summary"];
+    if waiting > 0 {
+        stand_in.set_queue(session, words.iter().take(waiting).enumerate().map(|(index, text)| {
+            json!({ "id": format!("msg_over{index}"), "words": text, "files": [], "from": null, "delivery": "queue", "on": "engine", "held": false })
+        }).collect());
+    }
+}
+
+/// A question in a low window; one whose text is long, in a large and a low one; and a long
+/// title.
+fn stage_question(stand_in: &StandIn, slug: &str) {
+    use serde_json::json;
+    let mut ask = kuvo::stand_in::cms_question();
+    let posts: Vec<String> = (1..=14).map(|n| format!("{n}. Posts from {}: {} of them are still linked from other sites, and search engines send most of their readers to the old address.", 2010 + n, n * 7)).collect();
+    let long = format!("The blog has 214 posts, and the CMS gives each one a new address.\n\n{}\n\nShould the old URLs keep working once they move?", posts.join("\n"));
+    if slug.starts_with("question-long") {
+        ask["questions"][0]["question"] = json!(long);
+    } else if slug.starts_with("question-title") {
+        ask = kuvo::stand_in::redis_permission();
+        (ask["session"], ask["title"]) = (json!("ses_cms"), json!(long));
+    }
+    stand_in.set_asks("ses_cms", vec![ask]);
 }
 
 /// The state of Storage a `storage-…` screen shows.
@@ -7074,6 +7151,7 @@ fn main() -> anyhow::Result<()> {
                     "sidebar-narrow-sessions" | "subs-narrow-rest" | "subs-narrow-pointer" | "subs-narrow-unfolded" => 216.,
                     "site-hero" | "site-plans" => 228.,
                     // (Dragged as wide as it goes there.)
+                    "insights-large-narrowest" => 440.,
                     slug if slug.starts_with("column-title-") && slug.contains("-smallest") => 440.,
                     "sidebar-narrow-bots" | "column-narrow" | "column-full-screen-narrow" | "pins-narrow" | "bots-compact-states" | "bots-resting-sessions-work-compact" | "calm-bots-compact" => kuvo::sidebar::COMPACT_WIDTH,
                     _ => kuvo::sidebar::WIDTH,
@@ -7740,6 +7818,8 @@ fn main() -> anyhow::Result<()> {
                 }
                 if screen.slug.starts_with("proposal-left") { stand_in.offer_left("ses_dark", NOW); }
             },
+            _ if screen.slug.starts_with("asking-over-") => stage_over(&stand_in, screen.slug),
+            "question-low" | "question-long" | "question-long-low" | "question-title-low" => stage_question(&stand_in, screen.slug),
             "asking-folded" => {
                 let mut behind = [kuvo::stand_in::redis_permission(), kuvo::stand_in::redis_permission()];
                 behind[0]["id"] = serde_json::json!("per_push");
@@ -8372,6 +8452,7 @@ fn main() -> anyhow::Result<()> {
                 }
             },
             // (The box still reading its first figures.)
+            slug if slug.starts_with("insights-large") => stand_in.set_insights(kuvo::stand_in::insights::Sample::Large),
             "insights-loading" => stand_in.set_insights(kuvo::stand_in::insights::Sample::Reading),
             // (Another computer's latest on its way, and those that are offline.)
             "insights-computers-updating" => stand_in.set_insights(kuvo::stand_in::insights::Sample::ComputersUpdating),
@@ -8857,6 +8938,7 @@ fn main() -> anyhow::Result<()> {
                         }
                         card.update(cx, |card, cx| match screen.slug {
                             "questions-folded" | "asking-folded" | "asking-typed" => card.fold(cx),
+                            over if over.starts_with("asking-over-") && over.ends_with("-folded") => card.fold(cx),
                             "asking-taken-back" | "asking-save-taken-back" => {
                                 card.look_at(true);
                                 card.take(kuvo_box::asks::Asks::default(), cx);
@@ -9204,7 +9286,7 @@ fn main() -> anyhow::Result<()> {
                 })?;
                 cx.run_until_parked();
             }
-            if screen.slug == "composer-queue-dragging" {
+            if matches!(screen.slug, "composer-queue-dragging" | "asking-over-dragging-folded") {
                 let to = cx.update_window(any, |root, window, cx| {
                     let workspace = root.downcast::<Workspace>().expect("the workspace");
                     let conversation = workspace.read(cx).conversation().expect("the conversation");
@@ -9385,6 +9467,22 @@ fn main() -> anyhow::Result<()> {
                 cx.update_window(any, |_, window, cx| mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent {
                     position: gpui::point(px(150.), px(PROJECTS_Y)), pressed_button: None, modifiers: Modifiers::default(),
                 })))?;
+                cx.run_until_parked();
+            }
+            // The folded question under the pointer, and with the keyboard.
+            if matches!(screen.slug, "asking-over-hover-folded" | "asking-over-focus-folded") {
+                cx.update_window(any, |root, window, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    let (row, _) = workspace.read(cx).conversation().expect("the conversation").read(cx).queue_drag_points();
+                    if screen.slug == "asking-over-hover-folded" {
+                        let position = row + gpui::point(px(200.), -kuvo_ui::on_box::ROW);
+                        mouse(window, cx, gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position, ..Default::default() }));
+                    } else {
+                        window.dispatch_keystroke(gpui::Keystroke::parse("f13").unwrap(), cx);
+                        window.focus_prev(cx);
+                    }
+                    window.refresh();
+                })?;
                 cx.run_until_parked();
             }
             // The pointer on a session's arrow, which is there once it's on the row.
@@ -10134,16 +10232,12 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
 }
 
 /// The window over your boxes: a session open on another of them (`elsewhere`), the first Quit's note (`quit-note`), the first-launch usage note at the window's corner (`usage-note`, and with the pointer over it: `usage-note-hover`), and another computer
-/// whose Kuvo is older than this app, its update chip's card open: waiting a long while, with
-/// Update Now (`update-waiting`), and being updated (`update-running`); one the box that lists it
-/// sets up again (`update-setup`), and one nothing here reaches over SSH (`update-ssh`). And this
+/// whose Kuvo is older than this app, its update chip's card open (`update-older`). And this
 /// Mac's own Kuvo waiting for the release this app carries (`update-own-waiting`), and taking it
 /// (`update-own-running`).
 fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
-    // (And #772's: an older machine's page with its one card, waiting with Update Now, failing with
-    // Try Again, under way, and offered by the box that lists it; a computer that can't be used,
-    // older or out of reach, as the window shows it.)
-    for slug in ["elsewhere", "quit-note", "usage-note", "usage-note-hover", "update-waiting", "update-running", "update-setup", "update-ssh", "update-own-waiting", "update-own-running", "page-update-waiting", "page-update-failed", "page-update-running", "page-older-offer", "blocked-held", "blocked-unreached", "computer-pairing-waiting", "computer-pairing-readd", "bots-background-offline", "insights-needs-update", "bots-remote-wake", "settings-mac-machine", "fleet-header-updating", "fleet-header-failed", "fleet-header-done", "fleet-overview", "fleet-overview-failed", "fleet-detail-behind", "fleet-detail-failed", "fleet-phase-1", "fleet-phase-2", "fleet-phase-3", "fleet-phase-4", "fleet-phase-5", "fleet-phase-6", "fleet-phase-7", "fleet-header-spinner",
+    // (And #772's: a computer that can't be used, older or out of reach, as the window shows it.)
+    for slug in ["elsewhere", "quit-note", "usage-note", "usage-note-hover", "update-older", "update-own-waiting", "update-own-running", "blocked-held", "blocked-unreached", "computer-pairing-waiting", "computer-pairing-readd", "bots-background-offline", "insights-needs-update", "bots-remote-wake", "settings-mac-machine", "fleet-header-updating", "fleet-header-failed", "fleet-header-done", "fleet-overview", "fleet-overview-failed", "fleet-detail-behind", "fleet-detail-failed", "fleet-phase-1", "fleet-phase-2", "fleet-phase-3", "fleet-phase-4", "fleet-phase-5", "fleet-phase-6", "fleet-phase-7", "fleet-header-spinner",
         "state-downloading", "state-getting-ready", "state-installing", "state-ready", "state-nothing-newer", "state-checking", "state-not-checked", "state-found", "state-check-failed", "state-blocked", "state-older", "state-offline", "state-asleep", "state-long-name", "state-settings-behind", "state-settings-updating", "state-settings-prepared", "state-settings-older", "state-settings-page",
         "state-stopped", "state-starting", "state-couldnt-start", "state-silent", "state-moving", "state-no-answer", "state-settings-stopped", "state-settings-starting", "state-settings-couldnt-start", "restart-to-update", "restart-question", "went-back", "went-back-panel", "went-back-group", "went-back-queue"] {
         if !only.is_empty() && !only.iter().any(|only| only == slug) {
@@ -10155,18 +10249,10 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
             let own = slug.starts_with("update-own-");
             if own {
                 stand_in.own_update_waits(if slug == "update-own-running" { "updating" } else { "waiting" }, 2);
-            } else if let Some(state) = slug.strip_prefix("page-update-") {
-                stand_in.bring_up_to_date("key_devbox", if state == "running" { "updating" } else { state }, false, 2);
-            } else if slug == "page-older-offer" {
-                // (Shown from devbox's window, whose box can't bring old-mini up: the list's can.)
-                stand_in.peer_box("key_devbox").expect("devbox").cant_bring_up("key_old", "Add computers from a Mac for now: on Linux, Kuvo Code can’t yet keep the list of your computers.");
-                stand_in.bring_up_to_date("key_old", "waiting", false, 0);
             } else if slug == "blocked-held" {
                 stand_in.peer_box("key_devbox").expect("devbox").set_older(true);
-                stand_in.bring_up_to_date("key_devbox", "waiting", false, 0);
             } else if slug == "insights-needs-update" {
                 stand_in.peer_box("key_devbox").expect("devbox").set_lacks(&["usage.insights"]);
-                stand_in.bring_up_to_date("key_devbox", "waiting", false, 0);
             } else if slug == "settings-mac-machine" {
                 stand_in.set_computer_system("key_devbox", Some("macOS 15.1"));
             } else if slug.starts_with("usage-note") {
@@ -10174,11 +10260,6 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                 stand_in.analytics_unnoted();
             } else if slug.starts_with("update-") {
                 stand_in.peer_box("key_devbox").expect("devbox").set_older(true);
-                if slug == "update-setup" {
-                    stand_in.sets_up_again("key_devbox");
-                } else if slug != "update-ssh" {
-                    stand_in.bring_up_to_date("key_devbox", if slug == "update-running" { "updating" } else { "waiting" }, slug == "update-waiting", 2);
-                }
             }
             // The setup updating to beta.38 (#848's notifier and Computers' update states).
             if let Some(phase) = slug.strip_prefix("fleet-phase-") {
@@ -10345,12 +10426,6 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                     if slug == "elsewhere" {
                         assert!(home.switch_to("key_devbox", window, cx));
                         home.workspace().clone().update(cx, |workspace, cx| workspace.open_read_at_once("ses_releases", window, cx));
-                    }
-                    if slug == "page-older-offer" {
-                        assert!(home.switch_to("key_devbox", window, cx));
-                        home.workspace().clone().update(cx, |workspace, cx| workspace.show_computer(Some("key_old"), window, cx));
-                    } else if slug.starts_with("page-") {
-                        home.workspace().clone().update(cx, |workspace, cx| workspace.show_computer(Some("key_devbox"), window, cx));
                     }
                     if slug.starts_with("blocked-") {
                         assert!(home.switch_to("key_devbox", window, cx));

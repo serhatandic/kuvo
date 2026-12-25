@@ -8,10 +8,25 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - If Kuvo can’t get an update from GitHub, it looks for it at a second address of Kuvo’s own. Every update is checked as before, wherever it comes from.
 - Kuvo gets its updates also on a network that uses its own certificates, such as a company’s, if your computer trusts them.
+- Just after Kuvo starts, what you change on another computer (its Marketplace, Library, archived conversations or waiting messages) works right away. It could fail because the Work Queue was still starting. Work Queue items, search and changes wait a moment for it too, and items named in a chat always get their links.
+- Kuvo clears its old copies of your OpenCode conversations once it has checked, message by message, that they’re all in OpenCode’s own database. It can hand back more than a gigabyte. Your own OpenCode isn’t touched.
+- Conversations from before Kuvo’s faster way of saving them move over by themselves, quietly and a few at a time, and their old copies go once every message is checked. On a computer with many of them that frees hundreds of megabytes, and an old conversation opens at once.
+- What a bot is due to do starts on time also when another bot is being deleted at that moment. It could start up to a minute late.
+- A bot you deleted from another computer while its own was asleep or off no longer does what came due there in the moment before the two are connected again. And what came due while a computer slept starts as soon as it wakes.
+- Kuvo no longer sends which sites its browser opens, only how many pages it opened in a day. **What Kuvo sends**, in **Settings › General**, now opens the page that lists everything.
+- A skill with a file name that Windows can't keep, or with two names that differ only in capital letters, is refused when you add it, and Kuvo says which file it is. Skills you already have stay as they are.
+- The Marketplace list can grow much longer, and an entry this version can't read is left out by itself.
+- If Kuvo can't read this app's settings file, it keeps that file beside the new one instead of writing over it.
+- Insights in a narrow window shows its cost, tokens and cache figures whole, and gives names the room. How much they changed and how many sessions there were now stand below them.
 - Usage from your other computers comes when you look at it, and Insights says **Updating…** until it’s all there. For a computer that’s offline it shows the last numbers and says from when they are.
 - Only a computer you approved can join your computers. Your main computer now checks that itself, also when a computer that hasn’t updated yet made the code. If it refuses one, update Kuvo on the computer that showed the code and get a new code there.
 - A Linux computer you had already worked on joins with the number you compared in **Add a Computer**. It used to join with another key than the one you approved.
 - The Work Queue is saved more safely and with less work for your disk. A change to an item, with its links and history, is saved whole or not at all, even if your computer goes off in the middle of it, and it’s never made twice.
+- What a session asks the bot or session that started it no longer asks you too. You see it, and hear of it once, when its starter gives it to you, ends its turn without an answer, or can’t run. In the session itself you can always see and answer it.
+- A bot’s work can be read again while the bot itself is at work.
+- The skills of a bot you bring over from another app work with every coding agent, stay that bot’s own and move with it.
+- What waits over the message box is one block now: a folded question is its first line, and your waiting messages follow, all with the same height and edges.
+- A question never takes more than about half the chat. A long one scrolls inside its card, and its choices and buttons stay in sight.
 - The temporary files your coding agents leave in Kuvo's folder go once nothing in them has changed for two weeks. What a running agent uses, a session works in, or holds a Git repository stays.
 - Insights moves to its smaller file also on a computer that's never quiet, such as one at work all day or in touch with another. It can hand back hundreds of megabytes, and no usage is lost.
 - While you set Kuvo up, installs and sign-ins go on when you look at another step, continue or restart the app. An agent being installed says so everywhere, also in Settings, and only its **Cancel** stops it.
@@ -22,13 +37,17 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Commands, MCP servers and formatters that an OpenCode session starts no longer get the key to Kuvo’s tools.
 - A session with OpenCode no longer shows as working for hours on a command that never ran. What OpenCode asks before it runs a command always reaches you, also when it goes on by itself after a command it left running, and your messages no longer wait behind it unseen.
 - Kuvo tells you about a session whose agent has gone quiet also while a command it left running still runs, and about a command an OpenCode session waits on that never started.
+- Searching your conversations answers in about a second also the first time, instead of taking minutes with thousands of them. While a computer is still reading its conversations the search says so, and shows what it finds as it goes. A deleted conversation’s words are gone from what the search keeps right away.
 - **Remove Kuvo from this Mac** stands at the foot of each computer’s page in Settings, also on your only computer, and searching Settings for “uninstall” finds it. You choose to keep your sessions and bots or to delete everything; nothing of Kuvo runs or starts by itself after, and on a Mac the app goes to the Trash as the last step.
 - Move the Kuvo app to the Trash and Kuvo stops on that Mac too, and no longer starts at login. Your sessions and bots stay: install Kuvo again, open it, and they’re back.
+- Your bots and sessions can ask each other for anything within a bot’s job, and it’s done without asking you first. **Takes work from** on a bot’s page is gone. A bot still asks you before anything destructive, paid, involving secrets or reaching outside, and only you can change its job.
 - When a bot changes its job, its chat says in one line what changed. Press it to read the whole job beside the chat with the changes marked, and **Undo** there or on the line puts it back. Bots now change just the words that need it and leave the rest of the job as you wrote it.
 - Kuvo no longer keeps a processor core busy on a computer with many old worktrees.
 - On Linux, Kuvo no longer keeps processor cores busy reading your accounts over and over.
 - Kuvo no longer leaves dozens of small `kuvo-box` processes behind: a folder where nothing has happened for five minutes is let go in OpenCode, which frees its memory too, and is back with your next message.
 - On a Mac, Kuvo waits for the disk far less while your agents work.
+- When one of your computers doesn’t answer, an agent that lists its sessions gets the others within seconds, with what that computer last told.
+- Something slow that one computer does for another, such as making a new checkout, no longer holds up the lists and answers between them.
 - A bot that has started thousands of sessions lists them at once, instead of holding up its turn for minutes.
 - A bot hears the end of what its sessions do. When a command a session left running ends, the bot gets what the session says about it, once, also after Kuvo restarted in between, and also when the session goes on by itself later. What you talk about with that session yourself stays between you two.
 - A session’s report that couldn’t reach its bot for over a week isn’t sent any more, so an update or a computer that comes back no longer brings weeks-old reports. One that comes late says how long ago it was.
@@ -665,7 +684,6 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Antigravity keeps files you add or edit in a skill folder when Kuvo updates or removes the skill.
 - A Work Queue edit that was waiting during an update now leaves a newer queue format untouched.
-- You can add a computer over SSH even if it has Kuvo Code 0.7 sessions. Those sessions stay where they are.
 - When you remove a computer-only skill, Kuvo names the computer and leaves skills with the same name on other computers alone.
 - The Work Queue keeps No Label and its open count when you remove the last label.
 
@@ -680,7 +698,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Antigravity keeps showing your plan while its usage reading is current, even after the agent stops.
 - Small browser downloads keep their file names and appear in Storage even when Chrome reserves a temporary name first.
 - Archived Sessions lets you delete or unarchive a session you archived by hand after a turn.
-- When your main computer is away, Kuvo tells you immediately if you try to rename or unlink a computer or add one over SSH. It also tells you when to try again.
+- When your main computer is away, Kuvo tells you immediately if you try to rename, unlink or add a computer. It also tells you when to try again.
 - Accounts numbers unnamed accounts before sign-in and shows which account you’re removing.
 - Bots hear when a session pauses at a usage limit and get its report once it resumes and finishes.
 - You can save a Vault item only on this computer while another computer is waiting for an update. Kuvo Code names the computer when shared changes have to wait.
@@ -1091,7 +1109,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A Work Queue item restored from an older backup opens again, with its files: one whose files were saved by an older version gave an error instead. Just after a restore, an item held for review is no longer shown as one that can't be kept while your main computer takes up the Work Queue again.
 - A message sent while another computer is away keeps saying "Not sent yet · waiting to reach" that computer until it goes, instead of switching to "Waiting for … to confirm delivery" and back each time Kuvo tries again. A message sent while Kuvo on this computer restarts goes as soon as Kuvo is back, once, instead of on the app's own timer, up to 30 seconds later. Removing a message you just sent, before it shows in the queue, takes it out as it arrives instead of failing, and editing or removing one that's being handed to the agent is tried again as soon as Kuvo is ready, instead of on the app's own timer.
 - Each computer's page in Computers shows its backups in one row: when the last one ran and where it went ("Backup · Today at 04:00 (encrypted, on studio-mini)"), with Back Up Now when today's hasn't run yet, "Backup failed · disk full" in amber with Try Again when the last try failed, or "Backups are off." After two missed days in a row, the bell tells you once. A usage card on the rail has a ↻ beside "Updated 3m ago" that reads every account's plan limits again. A computer's Details no longer says how it's reached.
-- A busy computer keeps far fewer idle threads in the background (at most 64 for short file and disk work, where it once grew to hundreds), so it uses less CPU when idle. Long waits (adding a computer over SSH, backups, vault commands and the Keychain, deleting conversations, installing an agent's packages) no longer hold up that work, so a message you send still goes at once while they run. An agent's packages that stop downloading now give up after 15 minutes with "took too long. Try again." instead of waiting for good.
+- A busy computer keeps far fewer idle threads in the background (at most 64 for short file and disk work, where it once grew to hundreds), so it uses less CPU when idle. Long waits (backups, vault commands and the Keychain, deleting conversations, installing an agent's packages) no longer hold up that work, so a message you send still goes at once while they run. An agent's packages that stop downloading now give up after 15 minutes with "took too long. Try again." instead of waiting for good.
 - Adding a computer to a setup with a large Work Queue no longer holds up Work Queue changes on your main computer while it sends the new computer the whole queue: they go through at once, where before they could wait more than 10 seconds with 1,200 items. The first change to a Work Queue saved by an older version no longer rewrites every item, or sends every item to your other computers again.
 - Insights takes much less disk on a busy computer: usage older than 40 days is kept as quarter-hour totals instead of call by call, so a year of it takes about a sixth of the space it did (about 1.2 GB instead of 7 GB on a busy computer). Every chart, total and breakdown reads the same as before. A conversation's list of calls goes back 40 days, and says "Calls older than 40 days are kept as totals only." where older ones were.
 - A rented computer (Sandbox) that's stopped while idle shows as available, never as away or asleep, and starts by itself when you open something on it: the conversation shows at once with "Waking Sandbox…", then "Taking longer than usual…", or "Couldn't wake Sandbox" with Try Again, and its files and terminals say the same. A new one is named "Sandbox", then "Sandbox 2", instead of a random host name, and can be renamed. When its plan ends it stays listed with the days left to export its data ("Deletes in 2 days" in red at the end), and its page offers Export Data: pick where to save it, follow its progress anywhere in the app, and it's checked before it says it's saved, with Reveal in Finder. A plan you were given shows "Complimentary grant" instead of Cancel and Change.
@@ -1116,7 +1134,6 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A read of a conversation on another computer, and your answer to a bot's question, reach the agent waiting on them as soon as they come instead of at its next once-a-second look. An answer to a message sent from another computer is picked up as soon as its words are saved. A change to a conversation's notes no longer waits up to 30 seconds on a lock an older version of Kuvo Code left behind.
 - An OpenCode command's output shows as it prints, as Codex's does, instead of only once it's done. With an older OpenCode it still shows when the command ends. Claude Code doesn't say what a command prints until it ends, so its commands still show their output then.
 - Activity holds up with hundreds of sessions, side chats, commands and outputs: each section shows its first five and "Show all", which opens all of them in a list of their own; headings say what waits on you first and keep it whole; commands keep their ends; finished subagents are counted; and in a small window the card narrows so the chat stays readable.
-- Adding a computer over SSH that stops part way now removes the sign-ins it copied there from that computer's OpenCode (only those; any it had stay), as it says it does. Where they can't be removed, it says they stay in OpenCode there. Its progress shows installing OpenCode, starting it and copying as their own steps, so a failure shows under the step it happened in.
 - Work a group chat hands to a bot on another computer is from the group, by its name, as it is on the same computer: while it waits in the bot's conversation, it no longer shows the group's id as who it's from.
 - Adding a computer with sign-ins copied to it saves them in that computer's own OpenCode, through OpenCode's own sign-in service, started just for the copy. It no longer stops at "Its engine isn't answering yet.": where OpenCode isn't installed, the installer says so and keeps the copied keys; install OpenCode and run the installer again with the same code to copy the sign-ins.
 - A Claude Code command that printed a lot (a long build, a test run) shows the end of what it printed, where it got to, like every other agent's, instead of its first 30,000 characters.
@@ -1175,7 +1192,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Each computer checks for coding-agent updates in the background and shows available versions in Notifications without opening Accounts.
 - Computers do less repeated work when conversations, usage and shared files change.
-- Kuvo Code reaches your other computers through the relay, including coding agent updates. SSH is only for computer setup and recovery; Try Again reconnects when the relay comes back.
+- Kuvo Code reaches your other computers through the relay, including coding agent updates. Try Again reconnects when the relay comes back.
 - OpenCode provider sign-in waits for the providers to load, and keys added for standard providers in OpenCode’s terminal sign-in become available in Accounts and the model picker.
 
 - A bot woken by one of its sessions’ news shows what woke it as a quiet line, and each turn it was woken for is a reply of its own instead of joining the reply before it.
@@ -2272,6 +2289,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - **New Skill** and **Ask an Agent to Find It** in Marketplace open the new session on **No project**, and your other new sessions keep starting in the project you last picked.
 - The Work Queue’s menus show each bot’s face beside its name, as your bots’ list has it, and the names line up with the labels over them.
 - An open app keeps showing your group chats and lists when one of your computers updates before it does, and computers on different versions keep reading each other’s. When something can only be read by a newer Kuvo, the app says so and offers **Restart to Update** once that’s ready.
+- Turning off **Share anonymous usage** can no longer be undone by an earlier choice that reaches your main computer late. A computer that was off or away sends nothing until your main computer has said it’s still on, and Settings says so.
+- An earlier change to your instructions, a computer’s name or another setting for all your computers no longer comes back over a newer one when the connection is slow.
 - Settings › Accounts is easier to read. Each agent’s logo stands once, at its name, and OpenCode’s accounts have their provider’s. A row says which computers an account is on, never where it isn’t, and accounts are in order of their names. It no longer says “OAuth” or “Default account”, calls two keys two accounts, or says “Signed out” when a subscription ended.
 - The line under a working agent counts every second, also after the first minute, so a long step no longer looks stuck. With several steps at once it names the one that has run longest.
 

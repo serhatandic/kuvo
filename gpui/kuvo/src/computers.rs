@@ -19,7 +19,7 @@ use gpui::{
 };
 use kuvo_box::BoxClient;
 use kuvo_box::accounts::{Confirm, said};
-use kuvo_box::areas::{AddTry, Adding, Computer, SetupUpdate};
+use kuvo_box::areas::{Adding, Computer, SetupUpdate};
 use kuvo_box::boxes::Pairing;
 use kuvo_box::follow::{Follow, Followed};
 use kuvo_ui::{
@@ -106,8 +106,6 @@ enum Tone {
     Info,
     /// Its Kuvo is older, and it updates by itself.
     Older,
-    /// It goes with the row over it: no mark of its own.
-    Plain,
     /// Under way now (a spinner).
     Busy,
 }
@@ -133,8 +131,6 @@ enum Item {
     /// on the computer that exports it.
     Ended { rental: String, banner: kuvo_box::plans::Banner, export: Option<kuvo_box::plans::Export>, here: bool },
     Note { key: String, words: String, busy: bool },
-    /// A try at adding, setting up again or uninstalling, as its box says it.
-    Try(Box<AddTry>),
     End,
 }
 
@@ -211,8 +207,6 @@ enum What {
     Rename,
     Connect,
     Remove,
-    SetUp,
-    Update,
     /// This box takes the release waiting for it now (its own row's `update-here`).
     UpdateHere,
     /// COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
@@ -240,8 +234,6 @@ impl What {
             What::Rename => "action-rename",
             What::Connect => "action-reconnect",
             What::Remove => "action-remove",
-            What::SetUp => "action-setup",
-            What::Update => "action-update",
             What::UpdateHere => "action-update-here",
             What::AddMachine => "action-add",
             What::Offer => "action-offer",
@@ -282,10 +274,8 @@ pub struct ComputersView {
     /// The window shows this Mac's own box (as `held_words` takes it).
     this_mac: bool,
     shown: Shown,
-    /// Adding computers, as the box says it: whether it does, and what it tries with one.
+    /// Adding computers, as the box says it: whether it does.
     adding: Reading<Adding>,
-    /// Something asked of the box about a try, under way.
-    add_busy: Option<Task<()>>,
     _adding_follow: Option<Follow<Followed<Adding>>>,
     /// Your setup as the box says it (`kuvo/setup`): who leads it. None while it isn't read, or
     /// from a box that doesn't say.
@@ -363,7 +353,6 @@ impl ComputersView {
             this_mac,
             shown: Shown::This,
             adding: Reading::NotYet,
-            add_busy: None,
             _adding_follow: None,
             setup: None,
             _setup_read: None,
@@ -396,7 +385,7 @@ impl ComputersView {
         };
         let sized = kuvo_ui::theme::remeasure_on_text_size(&view.list, cx);
         view._subscriptions.push(sized);
-        // The box's tries, followed as they go; in tests and shots, read as each thing is asked.
+        // Whether the box adds computers, followed as it changes; in tests and shots, read as asked.
         if live {
             let follow = view.client.follow_adding();
             let updates = follow.updates().clone();
@@ -540,20 +529,7 @@ impl ComputersView {
         self.confirm.as_ref().map(|(confirm, _)| (confirm.title.clone(), confirm.message.clone(), confirm.label.clone()))
     }
 
-    /// The tries the page draws now, in its order, as the box says them.
-    pub fn tries_drawn(&self) -> Vec<AddTry> {
-        self.items.iter().filter_map(|item| if let Item::Try(tried) = item { Some((**tried).clone()) } else { None }).collect()
-    }
-
-    /// The box's tries may have changed (something was asked of it elsewhere): read again where
-    /// they aren't followed.
-    pub fn tries_changed(&mut self, cx: &mut Context<Self>) {
-        if self._adding_follow.is_none() {
-            self.read_adding(cx);
-        }
-    }
-
-    /// Reads the box's tries again (where they aren't followed).
+    /// Reads again whether the box adds computers (where that isn't followed).
     pub fn read_adding(&mut self, cx: &mut Context<Self>) {
         let read = self.client.adding();
         self.take_adding(read, cx);
@@ -562,98 +538,9 @@ impl ComputersView {
     fn take_adding(&mut self, read: kuvo_box::Result<Adding>, cx: &mut Context<Self>) {
         let adding = reading(read, &self.adding);
         if self.adding != adding {
-            // A try that came to a computer: the list has it now.
-            let came = |adding: &Reading<Adding>| match adding {
-                Reading::Ready(adding) => adding.tries.iter().filter(|tried| tried.state == "done").count(),
-                _ => 0,
-            };
-            let more = came(&adding) != came(&self.adding);
             self.adding = adding;
             self.setup_code_step(cx);
-            if more {
-                cx.emit(ComputersEvent::ReadAgain);
-            }
             self.rebuild(cx);
-        }
-    }
-
-    /// Asks the box something about adding (off this thread in the app); a refusal is shown in
-    /// its words where it was asked (a computer's page, your computers), and its
-    /// tries are read again where they aren't followed.
-    fn ask_adding(&mut self, work: Work, cx: &mut Context<Self>) {
-        if self.add_busy.is_some() {
-            return;
-        }
-        self.problem = None;
-        let on = self.shown.clone();
-        let client = self.client.clone();
-        let then = move |this: &mut ComputersView, done: kuvo_box::Result<()>, cx: &mut Context<ComputersView>| {
-            this.add_busy = None;
-            if let Err(error) = done {
-                this.problem = Some((on, said(&error)));
-            }
-            if this._adding_follow.is_none() {
-                this.read_adding(cx);
-            }
-            this.rebuild(cx);
-        };
-        if !self.live {
-            let done = work(&client);
-            return then(self, done, cx);
-        }
-        self.add_busy = Some(cx.spawn(async move |this, cx| {
-            let done = cx.background_executor().spawn(async move { work(&client) }).await;
-            this.update(cx, |this, cx| then(this, done, cx)).ok();
-        }));
-        self.rebuild(cx);
-    }
-
-    fn answer(&mut self, id: String, at: u64, answer: String, cx: &mut Context<Self>) {
-        self.ask_adding(Box::new(move |client| client.answer_add(&id, at, &answer).map(|_| ())), cx);
-    }
-
-    /// Stops a try under way, or forgets one that's over.
-    fn end(&mut self, id: String, cx: &mut Context<Self>) {
-        self.ask_adding(Box::new(move |client| client.end_add(&id)), cx);
-    }
-
-    /// Tries again what failed: the same asked of the box anew.
-    fn again(&mut self, tried: &AddTry, cx: &mut Context<Self>) {
-        let (kind, destination, key) = (tried.kind.clone(), tried.destination.clone(), tried.retry_key.clone());
-        self.ask_adding(
-            Box::new(move |client| match (kind.as_str(), key) {
-                ("setup", Some(key)) => client.setup_computer(&key).map(|_| ()),
-                ("uninstall", Some(key)) => client.uninstall_computer(&key).map(|_| ()),
-                ("update", Some(key)) => client.update_computer(&key).map(|_| ()),
-                ("add", _) => client.add_computer(&destination).map(|_| ()),
-                // (A computer that's gone from the list since: nothing to ask again.)
-                _ => Ok(()),
-            }),
-            cx,
-        );
-    }
-
-    /// The box's tries about `computer`: it's being set up again or uninstalled, or that failed.
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// One that names no computer (a box from before `retryKey`) is tried again for this one.
-    fn tries_of(&self, computer: &Computer) -> Vec<AddTry> {
-        match &self.adding {
-            Reading::Ready(adding) if !computer.here => adding
-                .tries
-                .iter()
-                .filter(|tried| Self::about(tried, computer) && (tried.kind != "add" || tried.under_way()))
-                .map(|tried| AddTry { retry_key: tried.retry_key.clone().or_else(|| Some(computer.key.clone()).filter(|key| !key.is_empty())), ..tried.clone() })
-                .collect(),
-            _ => Vec::new(),
-        }
-    }
-
-    /// Whether `tried` is about `computer`: the computer its `retryKey` names; without one, the
-    /// computer whose `id` is its destination.
-    fn about(tried: &AddTry, computer: &Computer) -> bool {
-        match &tried.retry_key {
-            Some(key) => *key == computer.key,
-            None => computer.id.as_deref() == Some(tried.destination.as_str()),
         }
     }
 
@@ -958,14 +845,9 @@ impl ComputersView {
     }
 
     /// Notices about all your computers on the window's own computer's Overview:
-    /// what this box did with a machine no longer listed, what the box said of a
-    /// removal just asked, and where the main computer can't do its part.
+    /// what the box said of a removal just asked, and where the main computer can't do its part.
     fn setup_items(&self) -> Vec<Item> {
         let mut items = Vec::new();
-        if let (Reading::Ready(adding), Reading::Ready(computers)) = (&self.adding, &self.computers) {
-            let gone = adding.tries.iter().filter(|tried| tried.kind != "add" && !tried.under_way() && !computers.iter().any(|computer| !computer.here && Self::about(tried, computer)));
-            items.extend(gone.map(|tried| Item::Try(Box::new(tried.clone()))));
-        }
         if let Some((title, words, tone)) = &self.removed {
             items.push(Item::Notice { key: "removed".into(), tone: *tone, title: title.clone(), words: words.clone(), action: None });
         }
@@ -1087,23 +969,13 @@ impl ComputersView {
             items.extend(self.unchecked_items(&computer, &unchecked));
             return items;
         }
-        // One card for how it stands: what this box is doing with it over SSH now (set up again,
-        // updated), with how far it's got; else its update in the box's words, with its one way on;
-        // else how the last thing done with it ended; else that it isn't answering.
+        // One card for how it stands: its update in the box's words, with its one way on; else that
+        // it isn't answering.
         let behind = self.behind(&computer) && computer.reach != "away";
-        let tries = self.tries_of(&computer);
         let notice = self.notice(&computer).filter(|notice| !(behind && matches!(notice, Item::Notice { key, .. } if key == "notice-behind")));
         let updating = matches!(&notice, Some(Item::Notice { key, .. }) if key == "notice-update");
-        if let Some(under) = tries.iter().find(|tried| tried.under_way()) {
-            items.push(Item::Try(Box::new(under.clone())));
-        } else if updating || tries.is_empty() {
-            items.extend(notice.filter(|_| !behind || updating));
-        } else if let Some(last) = tries.into_iter().next() {
-            items.push(Item::Try(Box::new(last)));
-        }
-        if !self.tries_of(&computer).iter().any(AddTry::under_way) {
-            items.extend(self.away_items(&computer));
-        }
+        items.extend(notice.filter(|_| !behind || updating));
+        items.extend(self.away_item(&computer));
         if behind && !updating {
             items.push(self.behind_notice(&computer));
         }
@@ -1125,30 +997,17 @@ impl ComputersView {
         items
     }
 
-    /// One that isn't answering: what to check, that Kuvo goes on trying and what waits for it; and
-    /// where its box can set it up again from here, that way in.
-    fn away_items(&self, computer: &Computer) -> Vec<Item> {
-        let Some(check) = self.away_line(computer).and_then(|away| away.check.clone()) else { return Vec::new() };
-        let action = |what: What, label: String, act: Result<Manage, String>| NoticeAction {
-            row: what.row(),
-            label,
-            act,
-            busy: self.busy.get(&(computer.key.clone(), what.row())).map(|(words, _)| words.clone()),
+    /// One that isn't answering: what to check, that Kuvo goes on trying and what waits for it, with
+    /// Try Now.
+    fn away_item(&self, computer: &Computer) -> Option<Item> {
+        let check = self.away_line(computer).and_then(|away| away.check.clone())?;
+        let action = NoticeAction {
+            row: What::Connect.row(),
+            label: check.retry,
+            act: Ok(Manage { what: What::Connect, key: computer.key.clone(), confirm: None, does: None }),
+            busy: self.busy.get(&(computer.key.clone(), What::Connect.row())).map(|(words, _)| words.clone()),
         };
-        let connect = Manage { what: What::Connect, key: computer.key.clone(), confirm: None, does: None };
-        let mut items = vec![Item::Notice { key: "notice-away".into(), tone: Tone::Attention, title: check.title, words: check.words, action: Some(action(What::Connect, check.retry, Ok(connect))) }];
-        if let Some(again) = computer.action("setup") {
-            let act = as_offered(&again.why, || Manage { what: What::SetUp, key: computer.key.clone(), confirm: again.confirm.clone(), does: None });
-            let label = if again.confirm.is_some() { format!("{}…", again.label) } else { again.label.clone() };
-            items.push(Item::Notice {
-                key: "notice-set-up-again".into(),
-                tone: Tone::Plain,
-                title: "It’s on, and still not here?".into(),
-                words: "Kuvo can set itself up again there over SSH. Nothing on it is lost.".into(),
-                action: Some(action(What::SetUp, label, act)),
-            });
-        }
-        items
+        Some(Item::Notice { key: "notice-away".into(), tone: Tone::Attention, title: check.title, words: check.words, action: Some(action) })
     }
 
     /// A computer's page while this one's own Kuvo doesn't answer: how that stands, with its one way
@@ -1247,8 +1106,6 @@ impl ComputersView {
                 }))
             }
             What::Connect => ("Connecting…", Box::new(move |client| client.connect_computer(&act.key))),
-            What::SetUp => ("Starting…", Box::new(move |client| client.setup_computer(&act.key).map(|_| ()))),
-            What::Update => ("Updating…", Box::new(move |client| client.update_computer(&act.key).map(|_| ()))),
             What::UpdateHere => ("Updating…", Box::new(|client| client.update_here())),
             What::PairAgain => return cx.emit(ComputersEvent::PairAgain),
             What::AddMachine => return,
@@ -1271,7 +1128,6 @@ impl ComputersView {
                     return self.rebuild(cx);
                 };
                 match act.does.clone() {
-                    Some(UpdateDoes::Update(key)) => ("Updating…", Box::new(move |_: &BoxClient| lister.update_computer(&key).map(|_| ()))),
                     Some(UpdateDoes::Here) => ("Updating…", Box::new(move |_: &BoxClient| lister.update_here())),
                     // (Asked first, then what only this app does.)
                     Some(UpdateDoes::AddMachine) => return,
@@ -1279,7 +1135,6 @@ impl ComputersView {
                 }
             }
         };
-        let tries = matches!(act.what, What::SetUp | What::Update);
         // (Your computers' list says how it goes, as the box that lists them reads it again.)
         let offered = matches!(act.what, What::Offer | What::FleetRetry);
         self.problem = None;
@@ -1303,10 +1158,6 @@ impl ComputersView {
             }
                 Err(error) => this.problem = Some((on, said(&error))),
             }
-            // (What it began is one of the box's tries: read where they aren't followed.)
-            if tries && this._adding_follow.is_none() {
-                this.read_adding(cx);
-            }
         };
         let client = self.client.clone();
         if !self.live {
@@ -1328,10 +1179,8 @@ impl ComputersView {
 
     /// Why a computer stands as it does, where that's more than "connected", with the one action
     /// that moves it on. Its Kuvo's update first (`notice-update`): in the words of the box this
-    /// window shows where that box brings it up (`computers.update`), else as the box that lists
-    /// your computers offers it (`Workspace::update_offer`: this Mac's Kuvo updated first, or set up
-    /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// again over SSH from there), so an older computer's card always has a way on where one exists.
+    /// window shows where that box brings it up, else as the box that lists your computers offers it
+    /// (`Workspace::update_offer`), so an older computer's card always has a way on where one exists.
     fn notice(&self, computer: &Computer) -> Option<Item> {
         let name = &computer.name;
         let busy = |row: &'static str| self.busy.get(&(computer.key.clone(), row)).map(|(words, _)| words.clone());
@@ -1346,7 +1195,6 @@ impl ComputersView {
                     let what = match action.id.as_str() {
                         "update-here" => What::UpdateHere,
                         "add" => What::AddMachine,
-                        "update" => What::Update,
                         _ => return None,
                     };
                     Some(NoticeAction {
@@ -1363,7 +1211,6 @@ impl ComputersView {
             // (It stands for the row of Manage's that does the same: not drawn there too.)
             let row = match &offer.does {
                 Some(UpdateDoes::AddMachine) => What::AddMachine.row(),
-                Some(UpdateDoes::Update(_)) => What::Update.row(),
                 Some(UpdateDoes::Here) => What::UpdateHere.row(),
                 _ => What::Offer.row(),
             };
@@ -1492,7 +1339,6 @@ impl ComputersView {
                         Tone::Attention => row.status_mark(Icon::new(IconName::Warning).size(IconSize::Nav).color(c.warning)),
                         Tone::Info => row.status_mark(Icon::new(IconName::Info).size(IconSize::Nav).color(c.icon)),
                         Tone::Older => row.status_mark(Icon::new(IconName::Refresh).size(IconSize::Nav).color(c.icon)),
-                        Tone::Plain => row.status_mark(div().size(IconSize::Nav.pixels())),
                         Tone::Waiting => row.status_mark(Icon::new(IconName::Clock).size(IconSize::Nav).color(c.icon)),
                         Tone::Busy => row.status_mark(spinner(SharedString::from(format!("{key}-spin")), IconSize::Nav, c.text_muted)),
                     };
@@ -1517,7 +1363,7 @@ impl ComputersView {
                 } else {
                     let notice = match tone {
                         Tone::Attention => Notice::inline(key.clone(), NoticeTone::Warning, title),
-                        Tone::Info | Tone::Older | Tone::Plain => Notice::inline(key.clone(), NoticeTone::Info, title),
+                        Tone::Info | Tone::Older => Notice::inline(key.clone(), NoticeTone::Info, title),
                         // (Waiting is quiet: a grey clock, never an alert's colour.)
                         Tone::Waiting => Notice::inline(key.clone(), NoticeTone::Info, title).leading(Icon::new(IconName::Clock).size(IconSize::Nav).color(c.icon)),
                         Tone::Busy => Notice::inline(key.clone(), NoticeTone::Info, title).leading(spinner(SharedString::from(format!("{key}-spin")), IconSize::Nav, c.text_muted)),
@@ -1542,7 +1388,6 @@ impl ComputersView {
             Item::Ended { rental, banner, export, here } => self.ended_card(rental, banner, export, here, first, cx),
             Item::Note { key, words, busy: true } => kuvo_ui::small::LoadingLabel::new(gpui::SharedString::from(key), words).into_any_element(),
             Item::Note { key, words, .. } => kuvo_ui::Empty::new(gpui::SharedString::from(key), words).line().into_any_element(),
-            Item::Try(tried) => self.try_card(&tried, cx),
             Item::End => div().h(space::S10).into_any_element(),
         }
     }
@@ -1569,140 +1414,6 @@ impl ComputersView {
             .when_some(retry, |row, retry| row.end_slot(retry))
             .into_any_element()
     }
-
-    /// A try as its box says it: its title and how it stands, its steps, what it asks or how it
-    /// ended, and what can be done about it. Every word is the box's but the buttons that stop,
-    /// retry and dismiss.
-    fn try_card(&mut self, tried: &AddTry, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let id = tried.id.clone();
-        let busy = self.add_busy.is_some();
-        let (icon, color): (Option<IconName>, Hsla) = match tried.state.as_str() {
-            "done" => (Some(IconName::Check), c.success),
-            "failed" => (Some(IconName::Warning), c.warning),
-            _ => (None, c.text_muted),
-        };
-        let head = div()
-            .flex()
-            .items_center()
-            .gap(space::S3)
-            .px(space::S5)
-            .py(space::S4)
-            .child(div().flex().flex_none().items_center().justify_center().size(px(20.)).map(|d| match icon {
-                Some(icon) => d.child(Icon::new(icon).color(color)),
-                None => d.child(spinner(SharedString::from(format!("add-try-spin-{id}")), IconSize::Nav, color)),
-            }))
-            .child(div().debug_selector(|| "add-try-title".into()).flex_1().min_w_0().text_ui(TypeSize::Body).medium().text_color(c.text).child(tried.title.clone()))
-            .when(tried.state == "working", |d| {
-                let id = id.clone();
-                d.child(div().debug_selector(|| "add-try-cancel".into()).child(Button::new(SharedString::from(format!("add-try-cancel-{id}")), "Cancel").size(ButtonSize::Small).disabled(busy).on_click(cx.listener(move |this, _, _, cx| this.end(id.clone(), cx)))))
-            });
-        let steps = tried.steps.iter().map(|step| {
-            let selector = format!("add-step-{}", step.id);
-            let mark: AnyElement = match step.state.as_str() {
-                "done" => Icon::new(IconName::Check).color(c.text_muted).into_any_element(),
-                "now" => spinner(SharedString::from(format!("add-step-spin-{}-{}", tried.id, step.id)), IconSize::Nav, c.text_muted).into_any_element(),
-                "failed" => Icon::new(IconName::Warning).color(c.warning).into_any_element(),
-                _ => kuvo_ui::StatusDot::new(c.border).size(kuvo_ui::DotSize::Small).into_any_element(),
-            };
-            // What the step says beside it (how far a copy has got, in the box's words).
-            let detail = step.detail.clone();
-            let waiting = step.state == "waiting";
-            div()
-                .debug_selector(move || selector)
-                .w_full()
-                .min_w_0()
-                .overflow_hidden()
-                .flex()
-                .items_center()
-                .gap(space::S3)
-                .px(space::S5)
-                .py(space::S2)
-                .child(div().flex().flex_none().items_center().justify_center().size(px(20.)).child(mark))
-                .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Body).text_color(if waiting { c.text_muted } else { c.text }).child(step.title.clone()))
-                .children(detail.map(|detail| div().min_w_0().max_w(px(380.)).truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(detail)))
-        });
-        // What it asks: the box's question, its facts (a fingerprint in the code font), its answers.
-        let question = tried.question.as_ref().map(|question| {
-            let answers = question.answers.iter().map(|answer| {
-                let (try_id, at, answer_id) = (tried.id.clone(), question.at, answer.id.clone());
-                let selector = format!("add-answer-{}", answer.id);
-                let button = Button::new(SharedString::from(format!("add-answer-{}-{}", tried.id, answer.id)), answer.label.clone()).disabled(busy);
-                let button = match answer.kind.as_str() {
-                    "primary" => button.primary(),
-                    "danger" => button.destructive(),
-                    _ => button,
-                };
-                div().debug_selector(move || selector).child(button.on_click(cx.listener(move |this, _, _, cx| this.answer(try_id.clone(), at, answer_id.clone(), cx))))
-            });
-            div()
-                .debug_selector(|| "add-question".into())
-                .px(space::S5)
-                .py(space::S4)
-                .flex()
-                .flex_col()
-                .gap(space::S3)
-                .child(div().flex().flex_col().gap(space::S0_5).child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(question.title.clone())).child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(question.message.clone())))
-                .when(!question.facts.is_empty(), |d| {
-                    d.child(div().rounded(radius::NAV).bg(c.surface).px(space::S4).py(space::S3).flex().flex_col().gap(space::S2).children(question.facts.iter().map(|fact| {
-                        let value = div().flex_1().min_w_0().text_color(c.text);
-                        let value = if fact.code { value.text_mono(TypeSize::Body) } else { value.text_ui(TypeSize::Body) };
-                        div().flex().items_start().gap(space::S4).child(div().w(px(170.)).flex_none().text_ui(TypeSize::Small).text_color(c.text_muted).child(fact.label.clone())).child(value.child(fact.value.clone()))
-                    })))
-                })
-                .child(div().flex().items_center().justify_end().gap(space::S3).children(answers))
-        });
-        // How it ended: why it failed, with trying again; or the computer it came to.
-        let failure = tried.failure.as_ref().map(|failure| {
-            let (again, dismissed) = (tried.clone(), tried.id.clone());
-            div()
-                .debug_selector(|| "add-failure".into())
-                .px(space::S5)
-                .py(space::S4)
-                .flex()
-                .flex_col()
-                .gap(space::S3)
-                .child(div().flex().flex_col().gap(space::S0_5).when(failure.title != tried.title, |d| d.child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(failure.title.clone()))).child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(failure.message.clone())))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .gap(space::S3)
-                        .child(div().debug_selector(|| "add-try-dismiss".into()).child(Button::new(SharedString::from(format!("add-try-dismiss-{}", tried.id)), "Dismiss").size(ButtonSize::Small).disabled(busy).on_click(cx.listener(move |this, _, _, cx| this.end(dismissed.clone(), cx)))))
-                        .when(failure.again, |d| d.child(div().debug_selector(|| "add-try-again".into()).child(Button::new(SharedString::from(format!("add-try-again-{}", tried.id)), "Try Again").size(ButtonSize::Small).disabled(busy).on_click(cx.listener(move |this, _, _, cx| this.again(&again, cx)))))),
-                )
-        });
-        let done = (tried.state == "done").then(|| {
-            let dismissed = tried.id.clone();
-            let show = tried.computer.clone().filter(|_| tried.kind != "uninstall");
-            div()
-                .px(space::S5)
-                .py(space::S3)
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap(space::S3)
-                .child(div().debug_selector(|| "add-try-dismiss".into()).child(Button::new(SharedString::from(format!("add-try-done-{}", tried.id)), "Dismiss").size(ButtonSize::Small).disabled(busy).on_click(cx.listener(move |this, _, _, cx| this.end(dismissed.clone(), cx)))))
-                .children(show.map(|computer| {
-                    let key = format!("computer:{}", computer.key);
-                    div().debug_selector(|| "add-try-show".into()).child(Button::new(SharedString::from(format!("add-try-show-{}", tried.id)), format!("Show {}", computer.name)).size(ButtonSize::Small).primary().on_click(cx.listener(move |_, _, _, cx| cx.emit(ComputersEvent::Select(Some(key.clone()))))))
-                }))
-        });
-        let selector = format!("add-try-{}", tried.id);
-        // (Its head and steps one part; what it asks, how it ended, or that it's done, the next.)
-        let top = div()
-            .flex()
-            .flex_col()
-            .child(head)
-            // (One that's done says so in a line: its steps are all behind it.)
-            .when(tried.state != "done", |d| d.child(div().pb(space::S3).flex().flex_col().children(steps)));
-        div()
-            .pt(space::S4)
-            .child(Card::new().selector(selector).flush().child(top).children(question).children(failure).children(done))
-            .into_any_element()
-    }
-
 }
 
 /// A computer's system, as its box says it (`systemType`): `mac`, `linux`, `windows`; from a box

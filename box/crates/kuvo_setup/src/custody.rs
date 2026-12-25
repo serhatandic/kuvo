@@ -67,6 +67,7 @@ pub(crate) fn client(
     setup: String,
     relay: &str,
     identity: &crate::model::Identity,
+    name: &str,
 ) -> Option<Arc<Current>> {
     let url = reqwest::Url::parse(relay).ok()?;
     let mut endpoint = match url.scheme() {
@@ -78,7 +79,7 @@ pub(crate) fn client(
     endpoint.set_path("/custody");
     endpoint.set_query(None);
     endpoint.set_fragment(None);
-    let http = http()?;
+    let http = http(name)?;
     let client = Arc::new(Client {
         setup,
         computer: identity.public.clone(),
@@ -91,10 +92,10 @@ pub(crate) fn client(
 }
 
 /// (The relay sits behind a proxy that may turn away requests naming no client.)
-fn http() -> Option<reqwest::Client> {
+fn http(name: &str) -> Option<reqwest::Client> {
     reqwest::Client::builder()
         .no_proxy()
-        .user_agent("Kuvo")
+        .user_agent(name)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(5))
         .build()
@@ -257,10 +258,10 @@ mod tests {
                 request.extend_from_slice(&buffer[..n]);
             }
             socket.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}").unwrap();
-            String::from_utf8_lossy(&request).to_lowercase().lines().any(|line| line == "user-agent: kuvo")
+            String::from_utf8_lossy(&request).to_lowercase().lines().any(|line| line == "user-agent: kuvo/0.8.1")
         });
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        runtime.block_on(async { super::http().unwrap().post(url).body("{}").send().await.unwrap() });
+        runtime.block_on(async { super::http("Kuvo/0.8.1").unwrap().post(url).body("{}").send().await.unwrap() });
         assert!(server.join().unwrap(), "custody calls name their client");
     }
 }

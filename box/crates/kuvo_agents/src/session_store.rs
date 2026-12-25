@@ -20,6 +20,7 @@ enum VendorSave {
 mod activity;
 mod aliases;
 mod answers;
+mod arrays;
 mod branch;
 pub mod carry;
 mod edit_resend;
@@ -717,7 +718,7 @@ impl SessionStore {
             if !db.try_exists()? && folder.join("messages.json").try_exists()? {
                 // COMPAT(2027-03-11): A transcript kept as one array (an older release's) is taken into the database
                 // as it's first read, once: every page after reads only its own rows, not the
-                // whole array again. (The array stays, for going back a version.) Where it can't
+                // whole array again. (The array goes once that's checked: `arrays`.) Where it can't
                 // be now (another read or write taking it in, a full disk), it's read as before.
                 // Goes when supported upgrades, restores and rollbacks no longer need the old records.
                 match adopt_legacy(&folder, &id, &lock, attachments.as_deref()) {
@@ -752,6 +753,53 @@ impl SessionStore {
             Ok(Some(page))
         })
         .await?
+    }
+
+    /// The conversation's messages as `message_page` reads them, oldest first and one at a time: a
+    /// long one is never in memory whole, and one kept as an older release's array stays that.
+    /// `quiet`: on a thread that yields to other work. None: there's no such conversation.
+    pub async fn visit_messages(
+        &self,
+        id: &str,
+        quiet: bool,
+        mut visit: impl FnMut(Value) + Send + 'static,
+    ) -> io::Result<Option<()>> {
+        let settling = || io::Error::new(ErrorKind::WouldBlock, "A message edit is being settled.");
+        if self.edit_pending(id) {
+            return Err(settling());
+        }
+        self.prepare(id).await;
+        let Some(folder) = self.folder(id) else {
+            return Ok(None);
+        };
+        let id = id.to_owned();
+        let read = move || {
+            if conversation_header(&folder, &id)?.is_none() {
+                return Ok(None);
+            }
+            let mut each = |mut message: Value| {
+                close_ended_thinking(&mut message);
+                crate::codex::read_kept_reply(&mut message);
+                visit(message);
+            };
+            let db = folder.join(TRANSCRIPT);
+            if db.try_exists()? {
+                let db = sqlite::open_agent_index(&db, Duration::from_secs(1)).map_err(io::Error::other)?;
+                let mut rows = db.prepare("SELECT body FROM message ORDER BY position").map_err(io::Error::other)?;
+                let mut rows = rows.query([]).map_err(io::Error::other)?;
+                while let Some(row) = rows.next().map_err(io::Error::other)? {
+                    let body = row.get_ref(0).map_err(io::Error::other)?;
+                    each(serde_json::from_str(body.as_str().map_err(io::Error::other)?)?);
+                }
+            } else {
+                visit_legacy_retention(&folder, &mut |rows: &[Value]| rows.iter().cloned().for_each(&mut each))?;
+            }
+            if edit_resend::pending(&folder) {
+                return Err(settling());
+            }
+            Ok(Some(()))
+        };
+        kuvo_os::threads::off_runtime(quiet, read).await?
     }
 
     /// Save `provider`'s vendor state into its slot only while the session
@@ -829,19 +877,24 @@ impl SessionStore {
 
     /// Kuvo Code's instructions for the conversation (its worktree, the
     /// computer it moved to, its project's folders), as its agent is told
-    /// them: each entry in order, a paragraph apart.
-    pub async fn instructions(&self, id: &str) -> io::Result<String> {
+    /// them: each entry in order, a paragraph apart. For a bot's, with its own skills as they are
+    /// in its folder now.
+    pub async fn instructions(&self, id: &str, home: &Path) -> io::Result<String> {
         let Some(folder) = self.folder(id) else {
             return Ok(String::new());
         };
-        let id = id.to_owned();
+        let (id, home) = (id.to_owned(), home.to_owned());
         tokio::task::spawn_blocking(move || {
             let entries = instruction_entries(&folder, &id)?;
             let agent = read_agent(&folder)?;
+            let skills = read_header(&folder, &id)?
+                .and_then(|header| crate::bot_memory::bot_folder(&home, &id, &header.fields))
+                .and_then(|bot| crate::bot_skills::told(&home, &bot));
             // (Then its bot's memory, as the conversation was given it.)
             Ok(entries
                 .values()
                 .filter_map(Value::as_str)
+                .chain(skills.as_deref())
                 .chain(crate::bot_memory::told(&agent))
                 .filter(|text| !text.is_empty())
                 .collect::<Vec<_>>()
@@ -2076,6 +2129,10 @@ fn write_messages_waiting(
     let staging = (!destination.try_exists()?)
         .then(|| tempfile::tempdir_in(folder))
         .transpose()?;
+    // (Only taken in, it's as old as the conversation: an unfinished turn is judged by it.)
+    let used = (staging.is_some() && rows.is_empty())
+        .then(|| fs::metadata(folder.join("messages.json")).and_then(|about| about.modified()).ok())
+        .flatten();
     // (A long array takes a while: a write meanwhile waits for it, `lock_conversation`.)
     let _moving = (staging.is_some() && folder.join("messages.json").try_exists()?).then(|| MOVING_IN.begin(folder));
     let file = staging
@@ -2100,34 +2157,8 @@ fn write_messages_waiting(
         ).map_err(io::Error::other)?;
     }
     let transaction = db.transaction().map_err(io::Error::other)?;
-    let legacy_changed = if staging.is_some() {
-        import_legacy(folder, &transaction, pictures)?
-    } else {
-        false
-    };
-    if legacy_changed {
-        files::write_generated(&folder.join("messages.json"), |target| {
-            use std::io::Write;
-            let mut rows = transaction
-                .prepare("SELECT body FROM message ORDER BY position")
-                .map_err(io::Error::other)?;
-            let mut rows = rows.query([]).map_err(io::Error::other)?;
-            target.write_all(b"[")?;
-            let mut first = true;
-            while let Some(row) = rows.next().map_err(io::Error::other)? {
-                if !first {
-                    target.write_all(b",")?;
-                }
-                first = false;
-                let body = row
-                    .get_ref(0)
-                    .map_err(io::Error::other)?
-                    .as_str()
-                    .map_err(io::Error::other)?;
-                target.write_all(body.as_bytes())?;
-            }
-            target.write_all(b"]")
-        })?;
+    if staging.is_some() {
+        import_legacy(folder, &transaction, pictures)?;
     }
     // (Said from before a changed row is saved until this write is done.)
     let mut rewriting = None;
@@ -2213,37 +2244,37 @@ fn write_messages_waiting(
             .map_err(io::Error::other)?;
         drop(db);
         files::write_generated_new(&destination, |target| {
-            io::copy(&mut fs::File::open(file)?, target).map(|_| ())
+            io::copy(&mut fs::File::open(file)?, target)?;
+            used.map_or(Ok(()), |used| target.set_modified(used))
         })?;
     }
     drop(rewriting);
     Ok(())
 }
 
-/// COMPAT(2027-03-11): A streaming legacy import keeps one message in memory; only pictures in an opened legacy chat
-/// cause its rollback array to be normalized. The DB is not published until complete.
+/// COMPAT(2027-03-11): A streaming legacy import keeps one message in memory, and leaves the array as
+/// it was. The DB is not published until complete.
 /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 fn import_legacy(
     folder: &Path,
     transaction: &rusqlite::Transaction<'_>,
     picture_home: Option<(&Path, &str)>,
-) -> io::Result<bool> {
+) -> io::Result<()> {
     use serde::de::{SeqAccess, Visitor};
     struct Import<'a, 'db> {
         insert: rusqlite::Statement<'db>,
         pictures: Option<(&'a Path, &'a str)>,
     }
     impl<'de> Visitor<'de> for Import<'_, '_> {
-        type Value = bool;
+        type Value = ();
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.write_str("saved transcript array")
         }
-        fn visit_seq<A: SeqAccess<'de>>(mut self, mut rows: A) -> Result<bool, A::Error> {
-            let mut changed = false;
+        fn visit_seq<A: SeqAccess<'de>>(mut self, mut rows: A) -> Result<(), A::Error> {
             let mut position = 0;
             while let Some(mut body) = rows.next_element::<Value>()? {
                 if let Some((folder, id)) = self.pictures {
-                    changed |= pictures::retain(folder, id, &mut body);
+                    pictures::retain(folder, id, &mut body);
                 }
                 self.insert
                     .execute((
@@ -2258,27 +2289,26 @@ fn import_legacy(
                     .map_err(serde::de::Error::custom)?;
                 position += 1;
             }
-            Ok(changed)
+            Ok(())
         }
     }
     let file = match fs::File::open(folder.join("messages.json")) {
         Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
     let insert = transaction
         .prepare("INSERT INTO message(position,id,body,insight,artifacts) VALUES(?1,?2,?3,?4,?5)")
         .map_err(io::Error::other)?;
     let mut reader = serde_json::Deserializer::from_reader(io::BufReader::new(file));
-    let changed = serde::de::Deserializer::deserialize_seq(
+    serde::de::Deserializer::deserialize_seq(
         &mut reader,
         Import {
             insert,
             pictures: picture_home,
         },
     )?;
-    reader.end()?;
-    Ok(changed)
+    Ok(reader.end()?)
 }
 
 fn encoded_projection(body: &Value, view: projection::View) -> io::Result<Option<String>> {
@@ -2595,6 +2625,36 @@ mod tests {
         let page = store.message_page("ses_moving", None, 2, MessageOrder::NewestFirst).await.unwrap().unwrap();
         let ids: Vec<_> = page.messages.iter().map(|row| row["id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["msg_new", "msg_49"]);
+    }
+
+    #[tokio::test]
+    async fn messages_visited_one_at_a_time_are_those_its_pages_have() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("ses_visited");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("session.json"), br#"{"id":"ses_visited"}"#).unwrap();
+        // (One with thinking that ended long ago, which its pages close.)
+        let mut rows: Vec<_> = (0..150).map(|n| json!({"id": format!("msg_{n:03}"), "type": "user", "text": format!("Message {n} ☕ \"quoted\"")})).collect();
+        rows.push(json!({"id": "msg_last", "type": "assistant", "time": {"created": 1, "completed": 2}, "content": [
+            {"type": "reasoning", "text": "Hm.", "time": {"created": 1}}, {"type": "text", "text": "Done."}]}));
+        fs::write(folder.join("messages.json"), serde_json::to_vec(&rows).unwrap()).unwrap();
+        let store = SessionStore::new(temp.path().to_owned());
+        let visited = async |quiet| {
+            let all = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let each = all.clone();
+            store.visit_messages("ses_visited", quiet, move |row| each.lock().unwrap().push(row)).await.unwrap().unwrap();
+            std::mem::take(&mut *all.lock().unwrap())
+        };
+        let array = visited(true).await;
+        assert!(folder.join("messages.json").exists(), "a search moved it");
+        let pages = store.message_page("ses_visited", None, 200, MessageOrder::OldestFirst).await.unwrap().unwrap().messages;
+        assert_eq!(pages.len(), 151);
+        assert_eq!(array, pages);
+        assert!(folder.join(TRANSCRIPT).exists());
+        for quiet in [false, true] {
+            assert_eq!(visited(quiet).await, pages);
+        }
+        assert!(store.visit_messages("ses_unknown", false, |_| {}).await.unwrap().is_none());
     }
 
     // On the box's runtime, its blocking pool capped (`kuvo_os::threads`): more busy conversations

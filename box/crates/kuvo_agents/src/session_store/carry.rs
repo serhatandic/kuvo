@@ -2,7 +2,7 @@
 //! the peer journal and the activation decision. This service knows only
 //! the local coding agents' records and their native conversation files.
 
-use super::{FORMAT, SessionStore, TRANSCRIPT, read_agent, read_header, slots, valid_id};
+use super::{FORMAT, SessionStore, arrays, TRANSCRIPT, read_agent, read_header, slots, valid_id};
 use crate::{
     accounts::Provider,
     native_carry::{self, Inventory},
@@ -1403,6 +1403,20 @@ fn place_now(
                 .map(|_| ())
             })?;
         }
+        // COMPAT(2027-03-11): It comes as an array, and is kept as its database. (The array stays
+        // while an update is on trial, or where the database can't be made now: it's read as before
+        // then, and settled later.)
+        // Goes with `arrays`.
+        let attachments = store.attachments();
+        let settled = arrays::take_in(&destination, &session.id, attachments.as_deref()).and_then(|()| {
+            if store.home().is_some_and(|home| kuvo_store::kuvo_updates::on_trial(&home)) {
+                return Ok(None);
+            }
+            arrays::settle(&destination, &session.id, attachments.as_deref())
+        });
+        if let Err(error) = settled {
+            eprintln!("Kuvo couldn't take in the transcript of {}: {error}", session.id);
+        }
         // Its header last: that's what lists it, and only a change to it wakes the session list.
         // Listed before its messages, it stayed at the time it was made, not when it was last used.
         files::write_new(
@@ -1578,6 +1592,7 @@ fn undo_now(store: &SessionStore, keep: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session_store::MessageOrder;
 
     #[tokio::test]
     async fn a_taken_back_placement_waits_for_its_blocking_writer_before_undo() {
@@ -1718,11 +1733,9 @@ mod tests {
         assert!(!agent.contains_key("earlierThreads"));
         assert_eq!(agent["inboxHeld"], json!(["msg_next"]));
         assert_eq!(agent["inboxInTurn"], true);
-        let path = target.folder(&ids[0]).unwrap().join("messages.json");
-        assert_eq!(
-            serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap()[0]["text"],
-            "A request"
-        );
+        assert!(!target.folder(&ids[0]).unwrap().join("messages.json").exists(), "it's kept as its database only");
+        let page = target.message_page(&ids[0], None, 10, MessageOrder::OldestFirst).await.unwrap().unwrap();
+        assert_eq!(page.messages[0]["text"], "A request");
         undo_now(&target, &keep).unwrap();
         assert!(target.read(&ids[0]).await.unwrap().is_none());
         assert!(target.read(&ids[1]).await.unwrap().is_none());
@@ -1735,7 +1748,7 @@ mod tests {
     async fn a_moved_conversation_is_listed_only_once_its_messages_are_there() {
         let temp = tempfile::tempdir().unwrap();
         let source = SessionStore::new(temp.path().join("source"));
-        let target = SessionStore::new(temp.path().join("target"));
+        let target = SessionStore::new(temp.path().join("target/agents/sessions"));
         let roster = Roster::default();
         let ids = vec!["ses_root".to_owned()];
         let header = json!({"id":ids[0],"time":{"created":21,"updated":21},"location":{"directory":temp.path().join("old")}});
@@ -1763,7 +1776,12 @@ mod tests {
         undo_now(&target, &temp.path().join("stopped")).unwrap();
         // Whole, it's listed at when it was last used.
         fs::rename(&aside, &messages).unwrap();
+        // (While an update is on trial, the release before may still need the array.)
+        fs::create_dir_all(temp.path().join("target/run")).unwrap();
+        fs::write(temp.path().join("target/run/previous"), "versions/before/bin").unwrap();
         place("whole").unwrap();
+        let folder = target.folder(&ids[0]).unwrap();
+        assert!(folder.join(TRANSCRIPT).exists() && folder.join("messages.json").exists());
         let listed = target.headers().await.unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].fields["time"]["activity"], 2);
