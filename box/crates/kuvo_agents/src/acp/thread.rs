@@ -29,7 +29,7 @@ use crate::{
     session::{
         ActiveTurn, Answer, AskSink, Decision, Delivery, EventEnvelope, Field, FieldKind, FormOption, Limit,
         Outcome, OwnTurns, PermissionAsk, PermissionMode, Preflight, Prompt, PromptFile,
-        QuestionAsk, SessionContext, Steer, Thread, TurnError, TurnEvent, TurnInput, TurnKind,
+        Leave, QuestionAsk, SessionContext, Steer, Thread, TurnError, TurnEvent, TurnInput, TurnKind,
         TurnResult, TurnSink, VendorState,
     },
     tool_relay::{AgentTools, Holder, ToolRelay, Wiring, args_text, env_text},
@@ -75,6 +75,8 @@ enum Command {
     /// A message for the turn under way, while it waits on what it left running.
     Steer(String, Box<Prompt>, Reply<Steer>),
     Interrupt(String, Reply<()>),
+    /// Whether stopping the turn now ends nothing it left running.
+    Leave(String, Reply<Leave>),
     DiscardOwn(Reply<bool>),
     RestoreIdle(Arc<Process>, Value, Reply<()>),
     PrepareRecords(Reply<()>),
@@ -240,6 +242,10 @@ impl ActiveTurn for Turn {
             self.conversation
                 .send(|reply| Command::Interrupt(self.id.clone(), reply)),
         )
+    }
+
+    fn leave(&self) -> AdapterCall<'_, Leave> {
+        Box::pin(self.conversation.send(|reply| Command::Leave(self.id.clone(), reply)))
     }
 }
 
@@ -560,6 +566,10 @@ impl Actor {
             }
             Command::Interrupt(turn, reply) => {
                 let result = self.interrupt(&turn).await;
+                let _ = reply.send(result);
+            }
+            Command::Leave(turn, reply) => {
+                let result = self.leave(&turn).await;
                 let _ = reply.send(result);
             }
             Command::RestoreIdle(process, note, reply) => {
@@ -2033,6 +2043,21 @@ impl Actor {
         let _ = active.sink.cancel_asks().await;
         self.cancel_native().await;
         Ok(())
+    }
+
+    /// Its agent ends what it left running as it's stopped, and only its own record says whether
+    /// it left anything: read again now.
+    async fn leave(&mut self, turn: &str) -> io::Result<Leave> {
+        if !self.active.as_ref().is_some_and(|active| active.id == turn && !active.stopping && !active.own) {
+            return Ok(Leave::Never);
+        }
+        self.read_children().await?;
+        let record = self.active.as_ref().and_then(|active| active.record.as_ref());
+        Ok(match self.records.as_ref().zip(record).and_then(|(records, record)| records.left_running(record.from, record.mark)) {
+            Some(false) => Leave::Now,
+            Some(true) => Leave::LeftRunning,
+            None => Leave::Never,
+        })
     }
 
     async fn expired(&mut self) -> io::Result<()> {

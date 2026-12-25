@@ -102,6 +102,11 @@ pub trait ServerHost: Send + Sync + 'static {
         async { None }.boxed()
     }
 
+    /// The conversation an engine session belongs to: itself, or the one its subagent works for.
+    fn conversation<'a>(&'a self, _session: &'a str) -> BoxFuture<'a, Option<String>> {
+        async { None }.boxed()
+    }
+
     /// Connected Marketplace integrations, looked up afresh for every list and call.
     fn integrations<'a>(&'a self, _directory: &'a Path) -> BoxFuture<'a, ComputerServers> {
         async { ComputerServers::default() }.boxed()

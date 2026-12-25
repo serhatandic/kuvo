@@ -3,11 +3,11 @@
 //! or by hand, goes to the setup; one the setup accepted from elsewhere is written here.
 use std::{collections::BTreeMap, io, path::{Path, PathBuf}, sync::Arc, time::Duration};
 
-use kuvo_agents::{program_updates::notices, removed::EARLY};
+use kuvo_agents::program_updates::notices;
 use kuvo_os::watch::{FileSet, WatchHub};
 use kuvo_protocol::settings_pages::{models::{SUBAGENT_LEVEL, SUGGESTION_LEVEL}, updates::AgentUpdates};
 use kuvo_setup::{SetupHandle, choices::{self, Made, SetupChoices}};
-use kuvo_store::{files, format::ObjectFormat, kuvo_updates, new_sessions, pins};
+use kuvo_store::{files, format::ObjectFormat, kuvo_updates, new_sessions, pins, settings_store};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -43,8 +43,6 @@ const IN_BROWSER: [(&str, &str); 3] = [
 pub trait Own: Send + Sync + 'static {
     fn read(&self) -> Map<String, Value>;
     fn write(&self, name: &str, value: &Value) -> Result<(), String>;
-    /// The files it's kept in.
-    fn files(&self) -> Vec<PathBuf>;
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -59,7 +57,7 @@ struct Common {
     /// What each is here where the setup has never had one, so a later change is told from it.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     alone: Map<String, Value>,
-    /// What's being taken from the setup: noted before this computer's files are written, so a value
+    /// What's being taken from the setup: noted before it's written here, so a value
     /// found there after a stop in between is known as the setup's, never as a choice made here.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     taking: Map<String, Value>,
@@ -258,9 +256,6 @@ impl Own for Nothing {
     fn write(&self, _: &str, _: &Value) -> Result<(), String> {
         Ok(())
     }
-    fn files(&self) -> Vec<PathBuf> {
-        Vec::new()
-    }
 }
 
 /// The person saw what was chosen here before: the pages no longer name it. (Its file stays.)
@@ -302,7 +297,7 @@ enum Fate {
 struct Steps {
     /// Changed here: for the setup.
     tell: Map<String, Value>,
-    /// Accepted elsewhere: for this computer's files.
+    /// Accepted elsewhere: to be kept here.
     take: Map<String, Value>,
     /// The same on both sides now.
     agreed: Map<String, Value>,
@@ -314,7 +309,7 @@ struct Steps {
     held: Vec<String>,
 }
 
-/// `own` is what this computer's files say (null: nothing chosen), `accepted` what the setup has.
+/// `own` is what's kept here (null: nothing chosen), `accepted` what the setup has.
 /// A choice that can't be read isn't in `own`, and nothing happens to it.
 fn steps(own: &Map<String, Value>, accepted: &SetupChoices, common: &Common, fate: impl Fn(&Sent) -> Fate) -> Steps {
     let mut steps = Steps::default();
@@ -445,7 +440,7 @@ struct Kept {
 }
 
 impl Kept {
-    /// What this computer's files say now. One that can't be read, or holds what no page offers, is
+    /// What's kept here now. One that can't be read, or holds what no page offers, is
     /// left out. What's pinned in the setup's `accepted` alone is null.
     fn read(&self, accepted: &SetupChoices) -> Map<String, Value> {
         let mut own = Map::new();
@@ -493,7 +488,7 @@ impl Kept {
         own
     }
 
-    /// Writes `taken` over `was` in this computer's files. One changed meanwhile stays: it's a choice
+    /// Writes `taken` over `was` here. One changed meanwhile stays: it's a choice
     /// of its own, seen on the next look.
     fn write(&self, taken: &Map<String, Value>, was: &Map<String, Value>) -> Result<(), String> {
         let named = |names: &'static [(&'static str, &'static str)]| {
@@ -578,9 +573,7 @@ impl Kept {
 
     fn files(&self) -> Vec<PathBuf> {
         let home = &self.paths.home;
-        let mut files = vec![self.paths.config_file.clone(), home.join("browser/settings.json"), home.join(new_sessions::FILE), home.join(FILE), home.join(kuvo_updates::FILE), home.join(notices::THEMSELVES), home.join(EARLY), home.join(pins::FILE)];
-        files.extend(self.own.files());
-        files
+        vec![self.paths.config_file.clone(), home.join("browser/settings.json"), home.join(FILE), home.join(kuvo_updates::FILE)]
     }
 }
 
@@ -817,11 +810,26 @@ async fn into_one_text(paths: &ConfigPaths, setup: &SetupHandle) -> Result<(), S
     }
 }
 
+/// Waits until this computer can't go back any more to a version that keeps the choices elsewhere.
+/// That one would find what's noted as agreed beside its own old values, and tell those to every
+/// computer as chosen there.
+async fn update_kept(home: &Path) {
+    loop {
+        let home = home.to_owned();
+        if off(move || settings_store::settle(&home)).await.unwrap_or_default() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+}
+
 /// Until the setup's owner is gone.
 pub async fn follow(paths: ConfigPaths, own: Arc<dyn Own>, mut setup: SetupHandle) {
+    update_kept(&paths.home).await;
     let mut kept = Kept { paths, own, key: String::new() };
     let mut files = FileSet::new(WatchHub::default());
     files.set_files(kept.files());
+    let mut chosen = settings_store::changes(settings_store::AREAS);
     let (mut said, mut first) = (None, true);
     let mut unmoved = None;
     loop {
@@ -858,6 +866,7 @@ pub async fn follow(paths: ConfigPaths, own: Arc<dyn Own>, mut setup: SetupHandl
         tokio::select! {
             changed = setup.changed() => if !changed { return },
             _ = files.changed() => {}
+            _ = chosen.changed() => {}
             () = CHANGED.notified() => {}
             () = soon => {}
         }
@@ -1025,7 +1034,7 @@ mod tests {
         // A computer that isn't the main one tells its first.
         let alone = setup(false, 0, json!({}));
         assert_eq!(steps(&kept.read(&alone), &alone, &Common::default(), never).tell, map(json!({ "pin:bot_a": 0 })));
-        // One pinned elsewhere comes here, also where this computer had it once and lost its file.
+        // One pinned elsewhere comes here, also where this computer had it once and lost it.
         let theirs = setup(false, 3, json!({ "pin:bot_a": 7, "pin:bot_b": 9, "pin:bot_c": false }));
         for known in [Common::default(), common(json!({ "pin:bot_b": 9 }))] {
             let own = kept.read(&theirs);
@@ -1033,7 +1042,7 @@ mod tests {
             assert_eq!((&made.take, &made.before, &made.tell.contains_key("pin:bot_b")), (&theirs.fields, &Map::new(), &false));
             kept.write(&made.take, &own).unwrap();
             assert_eq!(pins::read(home.path()).unwrap().order(&now), ["bot_a", "bot_b"]);
-            std::fs::remove_file(home.path().join(pins::FILE)).unwrap();
+            settings_store::change(home.path(), settings_store::PINS, |kept| { kept.clear(); Ok(()) }).unwrap();
         }
         // Unpinned here while this computer was away, it's unpinned for all, however its place was
         // said or changed elsewhere meanwhile; a move that comes late gives way.
@@ -1044,7 +1053,10 @@ mod tests {
             assert_eq!((made.tell.contains_key("pin:bot_a"), made.take.contains_key("pin:bot_a")), (tells, !tells));
         }
         // One that can't be read tells nothing and takes nothing.
-        std::fs::write(home.path().join(pins::FILE), "{").unwrap();
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("box")).unwrap();
+        std::fs::write(home.path().join("box/pins.json"), "{").unwrap();
+        let kept = Kept { paths: ConfigPaths::for_home(home.path(), true), ..kept };
         assert!(!kept.read(&theirs).keys().any(|key| choices::pinned(key).is_some()));
     }
 

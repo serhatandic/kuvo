@@ -290,7 +290,7 @@ fn binary_mac_preferences_become_box_projects_worktrees_and_settings() {
         serde_json::json!({"moved":true,"formatVersion":1})
     );
     assert_eq!(
-        read("box/approval.json"),
+        serde_json::Value::Object(kuvo_store::settings_store::read(&staged.path, kuvo_store::settings_store::APPROVAL).unwrap()),
         serde_json::json!({"last":"askFirst"})
     );
     let link = read("run/mac-link.json");

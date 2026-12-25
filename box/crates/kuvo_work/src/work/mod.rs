@@ -502,6 +502,7 @@ impl Work {
         let hub = kuvo_os::watch::WatchHub::default();
         let mut files = kuvo_os::watch::FileSet::new(hub.clone());
         let mut bot_files = kuvo_os::watch::FileSet::new(hub);
+        let mut chosen = kuvo_store::settings_store::changes(&[kuvo_store::settings_store::WORK]);
         if kind != Follow::Oversight { bot_files.set_child_files(self.bots.clone(), ["bot.json", "session"]); }
         async_stream::try_stream! {
             let mut previous: Option<Value> = None;
@@ -530,6 +531,7 @@ impl Work {
                 tokio::select! {
                     () = cancel.cancelled() => break,
                     _ = files.changed() => {},
+                    _ = chosen.changed(), if kind == Follow::Asks => {},
                     _ = asked.changed(), if kind != Follow::Oversight => {},
                     _ = bot_files.changed(), if kind != Follow::Oversight => {},
                     changed = bots.changed(), if kind != Follow::Oversight => if changed.is_err() { break; },
@@ -574,7 +576,7 @@ impl Work {
         let here = self.settings.clone();
         routes.register::<settings_get::Spec, _, _>(Access::Any, move |_| {
             let settings = here.clone();
-            async move { Ok(RouteReply::json::<200>(typed(settings.shown())?)) }
+            async move { Ok(RouteReply::json::<200>(typed(settings.shown().map_err(refused)?)?)) }
         });
         let here = self.settings.clone();
         routes.register::<settings_patch::Spec, _, _>(Access::Any, move |call| {
