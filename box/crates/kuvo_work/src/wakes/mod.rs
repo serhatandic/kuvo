@@ -114,6 +114,10 @@ impl Wakes {
         let mut pace = Pace::new(Instant::now());
         let mut watching: Option<JoinHandle<()>> = None;
         let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
+        // Whether the next round is the first since this computer started or woke. (What came due as
+        // it slept goes as it wakes: the time asleep isn't in the wait below.)
+        let mut first = true;
+        let mut resumes = kuvo_os::power::watch_resumes();
         loop {
             let roots = self.inner.roots.clone();
             let Watched { paths, folders, has_watches } = watched(&roots);
@@ -129,10 +133,11 @@ impl Wakes {
                 _ = stopping.changed() => break,
                 _ = changes.changed() => {},
                 _ = files.changed() => {},
+                Ok(()) = resumes.changed() => first = true,
                 () = async { match delay { Some(delay) => timer_fires::sleep(Timer::WakesDue, delay).await, None => std::future::pending().await } } => {
                     let now = fire::now();
                     pace.ran(Instant::now(), now);
-                    if !self.round(now, &env, &mut watching, &bots).await {
+                    if !self.round(now, &env, &mut watching, &bots, std::mem::take(&mut first)).await {
                         pace.held_up(Instant::now());
                     }
                 }
@@ -153,6 +158,7 @@ impl Wakes {
         env: &kuvo_os::platform::Environment,
         watching: &mut Option<JoinHandle<()>>,
         bots: &crate::bots::Bots,
+        first: bool,
     ) -> bool {
         let roots = self.inner.roots.clone();
         let wanted = tokio::task::spawn_blocking(move || fire::wanted_by(&roots, now))
@@ -167,7 +173,7 @@ impl Wakes {
         let engine = Arc::new(engine);
         let mut roots = self.inner.roots.clone();
         if folder::names(&roots.bots).iter().any(|id| crate::bots::here::bot_id(id)) {
-            for id in bots.scheduled_deletes().await {
+            for id in bots.scheduled_deletes(first).await {
                 let session = folder::text(&roots.bots.join(&id).join("session"));
                 if !session.trim().is_empty() {
                     roots.held.insert(session.trim().to_owned());
