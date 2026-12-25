@@ -162,7 +162,11 @@ impl Work {
         for row in
             list(&activity["sessions"]).filter(|row| !ids.iter().any(|id| row["session"] == *id))
         {
-            let mut row = row.clone();
+            // (What Activity alone says of one, as since when it's at work, isn't in these rows.)
+            let mut row = json!({ "session": row["session"], "title": row["title"], "state": row["state"], "provider": row["provider"] });
+            if row["provider"].is_null() {
+                row.as_object_mut().expect("a row").remove("provider");
+            }
             row["folder"] = json!(
                 catalog
                     .row(row["session"].as_str().unwrap_or_default())

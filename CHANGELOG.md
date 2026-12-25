@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - What a session asks the bot or session that started it no longer asks you too. You see it, and hear of it once, when its starter gives it to you, ends its turn without an answer, or can’t run. In the session itself you can always see and answer it.
+- A bot’s work can be read again while the bot itself is at work.
 - What waits over the message box is one block now: a folded question is its first line, and your waiting messages follow, all with the same height and edges.
 - A question never takes more than about half the chat. A long one scrolls inside its card, and its choices and buttons stay in sight.
 - Kuvo no longer keeps a processor core busy on a computer with many old worktrees.
