@@ -161,22 +161,24 @@ fn introductions(files: &Files, identity: &Identity, link: &Link) -> Result<Vec<
     } else {
         document::cached(link, Kind::Peers).map(|doc| doc.envelope)
     };
-    match now {
+    Ok(match now {
         Some(list) => introduce(carried, list),
-        None => Ok(carried),
-    }
+        None => carried,
+    })
 }
 
 /// Adds this list where it names a computer that none before it did.
-fn introduce(mut lists: Vec<Envelope>, now: Envelope) -> Result<Vec<Envelope>, Error> {
+fn introduce(mut lists: Vec<Envelope>, now: Envelope) -> Vec<Envelope> {
     let known: Signers = lists.iter().filter_map(|list| listed(list).ok()).flat_map(|list| list.names).collect();
-    if !listed(&now)?.names.is_subset(&known) {
-        lists.push(now);
+    match listed(&now) {
+        Ok(list) if list.names.is_subset(&known) => {}
+        Ok(_) => lists.push(now),
+        Err(error) => eprintln!("reading who is in the setup: {error}"),
     }
     while lists.len() > INTRODUCED || lists.iter().map(|list| list.d.len()).sum::<usize>() > INTRODUCED_BYTES {
         lists.remove(0);
     }
-    Ok(lists)
+    lists
 }
 
 /// Computers by key and signing key.
@@ -416,14 +418,14 @@ mod tests {
         }
 
         // A checkpoint carries on only the lists that add somebody, and no more than fits.
-        let carried = introduce(vec![adds_attic.clone()], adds_bolt.clone()).unwrap();
+        let carried = introduce(vec![adds_attic.clone()], adds_bolt.clone());
         assert_eq!(carried.len(), 2);
         assert!(carried.iter().all(|list| list.d.len() + list.s.len() < 1_200), "one of two computers");
-        assert_eq!(introduce(carried, list(&setup, (&bolt.0, &bolt.1), &[&bolt.1, &attic.1])).unwrap().len(), 2, "nobody new");
+        assert_eq!(introduce(carried, list(&setup, (&bolt.0, &bolt.1), &[&bolt.1, &attic.1])).len(), 2, "nobody new");
         let mut all = Vec::new();
         for n in 10..60 {
             let added: Vec<_> = (9..=n).map(computer).collect();
-            all = introduce(all, list(&setup, (&own.seed, &studio), &std::iter::once(&studio).chain(added.iter().map(|each| &each.1)).collect::<Vec<_>>())).unwrap();
+            all = introduce(all, list(&setup, (&own.seed, &studio), &std::iter::once(&studio).chain(added.iter().map(|each| &each.1)).collect::<Vec<_>>()));
             assert!(all.len() <= INTRODUCED && all.iter().map(|list| list.d.len()).sum::<usize>() <= INTRODUCED_BYTES);
         }
         let last = computer(59).1;

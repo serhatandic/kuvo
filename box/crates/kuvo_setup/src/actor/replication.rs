@@ -71,6 +71,10 @@ fn place(kind: SharedKind, entry: &crate::model::Entry) -> (Option<(u64, u64)>, 
     (number, entry.sequence)
 }
 
+/// The latest turn known of a main this computer can't place, in `run/link.json`, and how long that counts.
+const LATER_MAIN: &str = "laterMain";
+const LATER_MAIN_COUNTS: u64 = 30 * 24 * 60 * 60_000;
+
 /// How long a computer that doesn't take the main's tip isn't sent it again, after so many times.
 fn tip_again(times: u32) -> Duration {
     match times {
@@ -478,12 +482,35 @@ impl Owner {
         checkpoint::vouched(&self.link, &cert.setup.primary, &sign, &manifest.introduced)
     }
 
-    /// Whether the setup has a later main that the lists here don't lead to. What's here is older then,
-    /// so this one doesn't take over: the others would take its older values for the newest.
+    /// Whether a computer of this setup told of a later main that the lists here don't lead to. What's
+    /// here is older then, so this one doesn't take over: the others would take its older values for
+    /// the newest. (Not for good: they may never come back.)
     fn went_on_without_us(&self) -> bool {
-        self.pending_tips.iter().any(|doc| {
-            checkpoint::certificate(doc).is_ok_and(|cert| !matches!(self.vouched_tip(doc, &cert), Ok(true)))
-        })
+        let Some(later) = self.link.extra.get(LATER_MAIN) else { return false };
+        self.link.setup().is_ok_and(|setup| later["setup"] == setup.position.id.as_str())
+            && later["term"].as_u64().is_some_and(|term| term > self.followed_term())
+            && later["at"].as_u64().is_some_and(|at| lease::wall().saturating_sub(at) < LATER_MAIN_COUNTS)
+    }
+
+    /// Whose turn the main followed here has, as the relay counts them.
+    fn followed_term(&self) -> u64 {
+        self.link.setup().ok().and_then(|setup| self.link.leadership.get(&setup.position.epoch))
+            .and_then(|tip| checkpoint::certificate(&documents::verify(tip.clone()).ok()?).ok())
+            .map_or(0, |cert| cert.relay_term)
+    }
+
+    /// Keeps that there's a later main this one can't place, over a restart too.
+    async fn note_later_main(&mut self, from: &str, doc: &Document, cert: &checkpoint::Certificate) -> Result<(), Error> {
+        if cert.relay_term <= self.followed_term()
+            || !self.roster()?.boxes.iter().any(|peer| peer.key == from)
+            || matches!(self.vouched_tip(doc, cert), Ok(true))
+            || self.went_on_without_us() && self.link.extra[LATER_MAIN]["term"].as_u64() >= Some(cert.relay_term)
+        {
+            return Ok(());
+        }
+        let mut next = self.link.clone();
+        next.extra.insert(LATER_MAIN.into(), json!({"setup": cert.setup.id, "term": cert.relay_term, "at": lease::wall()}));
+        self.commit(next).await
     }
 
     fn authorized_tip(
@@ -610,6 +637,9 @@ impl Owner {
             next.shared.merge_unknown(shared.unknown);
         }
         next.shared_outcomes.extend(outcomes);
+        if next.extra.get(LATER_MAIN).is_some_and(|later| later["term"].as_u64() <= Some(cert.relay_term)) {
+            next.extra.shift_remove(LATER_MAIN);
+        }
         next.leadership.insert(doc.n, doc.envelope);
         self.commit(next).await
     }
@@ -831,6 +861,10 @@ impl Owner {
         }
         if let Some(mut have) = given.have {
             have.truncate(512);
+            // (It started again, connected again or has something else now, where it says so only then.)
+            if !given.reply && self.knows_feature(&key, "line.activity-revisions") {
+                self.tips_told.remove(&key);
+            }
             self.receive_digest(from, &have, given.reply).await?;
             if !given.reply {
                 let members = self.roster()?;
@@ -1029,9 +1063,11 @@ impl Owner {
                 if self.outnumbered(&cert)? {
                     return self.lead_as(cert.setup.epoch + 1).await;
                 }
-                if self.take_tip(doc.clone()).await.is_err()
-                    && !self.pending_tips.iter().any(|old| old.hash == doc.hash)
-                {
+                if self.take_tip(doc.clone()).await.is_ok() {
+                    return Ok(());
+                }
+                self.note_later_main(from, &doc, &cert).await?;
+                if !self.pending_tips.iter().any(|old| old.hash == doc.hash) {
                     if self.pending_tips.len() == 8 {
                         self.pending_tips.pop_front();
                     }

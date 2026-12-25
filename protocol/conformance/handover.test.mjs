@@ -304,22 +304,25 @@ test("a computer follows no main it can't place, doesn't take over with its olde
   const checkpoint = createHash("sha256").update(manifest.d).digest("base64url");
   save(`run/setup-checkpoints/${checkpoint}.json`, manifest);
   Object.assign(now.setup, setup, { sign: later.sign, role: "member" });
-  now.leadership[2] = signHere("leadership", { setup, previous: main.key, relayTerm: 1, checkpoint }, 2);
+  now.leadership[2] = signHere("leadership", { setup, previous: main.key, relayTerm: 2, checkpoint }, 2);
   save("run/link.json", now);
-  leases.seed({ id, primary: later.key, sign: later.sign }, Object.fromEntries(rows.map(row => [row.key, row.sign])), 1);
+  leases.seed({ id, primary: later.key, sign: later.sign }, Object.fromEntries(rows.map(row => [row.key, row.sign])), 1).term = 2;
 
   const at = box => { const { primary, epoch } = link(box).setup; return [primary, epoch]; };
   let first = studio.start();
   await first.ready();
-  await lab.start().ready();
+  const second = lab.start();
+  await second.ready();
   const from = Buffer.from(main.address, "base64url"), to = Buffer.from(member.address, "base64url");
   const told = () => relay.delivered.filter(mail => mail.from.equals(from) && mail.to.equals(to) && mail.payload.length > manifest.d.length / 2);
   await until(() => told().length >= 2, "Studio never told it of the later main", 60_000, 250);
   await new Promise(resolve => setTimeout(resolve, 10_000));
   assert.deepEqual(at(lab), [main.key, 1], "it follows a main it can't place");
   await first.stop();
-  // Everyone else is gone, and the lease has long lapsed.
+  await second.stop();
+  // Everyone else is gone, the lease has long lapsed, and this one starts again.
   leases.advance(400_000);
+  await lab.start().ready();
   const asked = leases.calls.length;
   await until(() => leases.calls.slice(asked).filter(call => call.computer === member.key).length >= 3, "it never asked who leads", 150_000, 250);
   assert.deepEqual([at(lab), leases.leaseFor(id).holder], [[main.key, 1], later.key], "it took over with what's older");

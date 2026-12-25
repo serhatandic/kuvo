@@ -480,7 +480,7 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   its time (the last 16, 32 KB at most). Such a list counts where a computer known so far signed it as
   its main, and never for a computer that this one or a later list knows was removed: those keys don't
   come back. Where nothing names it, the computer follows nobody new, keeps what it has, removes and
-  erases nothing, and doesn't take over while it knows of that later main, as its own values are older.
+  erases nothing, and doesn't take over for 30 days after it was told of that later main, as its own values are older.
   It's sent that main's tip four times, then after 2, 4, 8 minutes and so on up to 8 hours, until there's
   another. A computer that was off while one was removed can't know of it until it hears from the others.
 - **Reading newer kinds.** Checkpoints, `setup-shared` replicas and the saved link keep the

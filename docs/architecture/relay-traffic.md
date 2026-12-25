@@ -197,7 +197,7 @@ bursts with other data sizes, release combinations or active clients.
 A checkpoint carries the signed lists that named an added computer: about 1 KB for one of two computers,
 0.3 KB more for each further one, 32 KB at most, and only as part of a checkpoint that's sent anyway. A
 computer that can't place a later main isn't sent that checkpoint with each of its heartbeats: 13 times
-on the first day, 3 a day after that (`tip_again` in `kuvo_setup/src/actor/replication.rs`, held by its test).
+on the first day, 3 a day after that, and again when it starts or connects again (`tip_again` in `kuvo_setup/src/actor/replication.rs`, held by its test).
 
 ## The Vault's list
 
