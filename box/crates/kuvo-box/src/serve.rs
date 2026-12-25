@@ -101,6 +101,8 @@ pub async fn run(
             eprintln!("Kuvo could not open the computer's settings: {error}");
         }
     }
+    tokio::spawn(kuvo_store::settings_store::follow_others(home.to_owned()));
+    tokio::spawn(kuvo_store::kuvo_updates::follow(home.to_owned()));
     let analytics = analytics::start(home);
     stop_when_replaced();
     let mut steps = vec![("home", std::time::Instant::now())];

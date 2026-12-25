@@ -501,8 +501,8 @@ impl Writer {
                 )));
             }
             return Err(bad(format!(
-                "{name} is in the Work Queue already, in the queue of {}: one item for each issue. Ask that conversation, or the user.",
-                item.owner
+                "{name} is in the Work Queue already, in {}: one item for each issue. Ask that conversation, or the user.",
+                if item.owner == "usr_you" { "the user's own queue".into() } else { format!("the queue of {}", item.owner) }
             )));
         }
         let others = told::items_elsewhere(
@@ -739,6 +739,36 @@ mod tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
+
+    /// Bots write these names into their memory and skills.
+    #[test]
+    fn the_tools_have_one_way_to_write_names_and_name_only_what_exists() {
+        fn arguments(schema: &Value, found: &mut Vec<String>) {
+            match schema {
+                Value::Object(fields) => {
+                    found.extend(schema["properties"].as_object().into_iter().flatten().map(|(name, _)| name.clone()));
+                    fields.values().for_each(|field| arguments(field, found));
+                }
+                Value::Array(items) => items.iter().for_each(|item| arguments(item, found)),
+                _ => {}
+            }
+        }
+        let home = tempfile::tempdir().unwrap();
+        let offered = definitions::offered(home.path());
+        let tools = offered["tools"].as_array().unwrap();
+        let mut known: Vec<String> = tools.iter().map(|tool| tool["name"].as_str().unwrap().to_owned()).collect();
+        assert!(known.len() > 5);
+        let mut names = Vec::new();
+        arguments(&offered, &mut names);
+        for name in &names {
+            assert!(name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'), "{name}");
+        }
+        known.extend(names);
+        for word in offered.to_string().split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+            let names = word.contains('_') && word.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+            assert!(!names || known.iter().any(|name| name == word), "{word} doesn't exist");
+        }
+    }
 
     async fn capture() -> (Arc<Mutex<Vec<Value>>>, String) {
         let events = Arc::new(Mutex::new(Vec::<Value>::new()));

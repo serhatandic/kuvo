@@ -537,7 +537,7 @@ impl OldGroups<'_> {
         let Some(due) = planned.when(&clock::zone_of(&bot.folder), planned.from) else { return Ok(()) };
         let every = planned.meeting.every.as_deref();
         let leads = chat.leader == bot.id;
-        let link = serde_json::json!({ "groupChat": chat.group_chat });
+        let link = serde_json::json!({ "group_chat": chat.group_chat });
         let topic = &planned.meeting.topic;
         let how = if leads {
             "You lead it. Take the topic up there with group_chat_plan"

@@ -70,7 +70,7 @@ fn a_folder_no_longer_allowed_in_settings_isnt_allowed_in_a_session_that_was_the
     };
     let (home, approvals) = machine(settings(&["/work", "/srv/data", "/letters*"]));
     let change = |folders: &[&str]| {
-        fs::write(home.path().join(kuvo_store::settings::FILE), settings(folders).unwrap().to_string()).unwrap();
+        kuvo_store::settings::save(home.path(), settings(folders).unwrap().as_object().unwrap()).unwrap();
     };
     let says = |made: &[Rule], name: &str| {
         made.iter().rev().find(|rule| rule.action == "external_directory" && rule.resource != "*" && kuvo_store::skills::matches_glob(&rule.resource, name)).map(|rule| rule.effect.clone())

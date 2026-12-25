@@ -46,6 +46,7 @@ pub mod your_instructions;
 pub mod own_tools;
 pub mod shown;
 pub mod queue_preferences;
+pub mod vault_list;
 pub mod wakes;
 pub mod work_queue;
 

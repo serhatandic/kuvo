@@ -11,6 +11,7 @@ import { bench } from "./bench.mjs";
 import { offShape } from "./match.mjs";
 import { fixtureAgent, fixtureCatalog, fixtureRevision, seedCatalog } from "./marketplace-fixture.mjs";
 import { wakesOf } from "./wakes.mjs";
+import { settingsOf } from "./settings-store.mjs";
 
 const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
 
@@ -557,7 +558,7 @@ test("Integrations lists commands from both computers and removes only the chose
   assert.equal(onLab.status, 200, onLab.text);
   const remoteRows = onLab.json.areas[0].items.filter(r => r.server === "Remote-Tool");
   assert.deepEqual(remoteRows.map(r => [r.id, r.computer]), [[added.json.id, studioKey]]);
-  const settings = computer => JSON.parse(fs.readFileSync(path.join(computer.home, "box", "kuvo-settings-v1.json"), "utf8"));
+  const settings = computer => settingsOf(computer.home);
   assert.deepEqual(settings(studio).mcp.servers["Remote-Tool"].command, ["fixture-tool", "--read-only"]);
   assert.equal(settings(lab).mcp.servers["Remote-Tool"], undefined);
   const onStudio = await primary("GET", browse, undefined, app);

@@ -1365,12 +1365,8 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         owner: Authority::Fixed(Owner::LocalComputer),
         conflict: Conflict::Fields,
         backup: Backup::Storage(&[
-            Location {
-                // (Its pins are among the setup's choices: an old copy would send old places.)
-                restore: Some(Restore::MachineLocal),
-                snapshot: Snapshot::Sqlite,
-                ..Location::bytes("home/box/settings.db")
-            },
+            // (`box/settings.db` is left out: its MCP servers can embed credentials, and its pins are
+            // among the setup's choices, where an old copy would send old places.)
             // These defaults belong to this computer, not a moved conversation.
             Location::bytes("home/box/conversation-compaction.json"),
             Location::bytes("home/box/conversation-compaction-bots.json"),
@@ -1499,6 +1495,17 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         shared: None,
         external: None,
     },
+    // The setup's list of Vault items beside its document, as this computer has it; never a value.
+    DataDeclaration {
+        kind: "vaultList",
+        owner: Authority::Fixed(Owner::LocalComputer),
+        conflict: Conflict::OwnerOrder,
+        backup: Backup::Disabled,
+        restore: Restore::MachineLocal,
+        families: &["Vault list"],
+        shared: None,
+        external: None,
+    },
     DataDeclaration {
         kind: "providerLimitReadings",
         owner: Authority::Fixed(Owner::LocalComputer),
@@ -1595,9 +1602,9 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         shared: None,
         external: None,
     },
-    // Where this computer and its setup last agreed (box/setup-choices.json), and what was chosen
-    // here before (box/choices-before.json). An old copy brought back would send old choices to
-    // every computer; the choices themselves are backed up with the settings that hold them.
+    // Where this computer and its setup last agreed, and what was chosen here before (`setup-choices`
+    // and `choices-before` in box/settings.db). An old copy brought back would send old choices to
+    // every computer.
     DataDeclaration {
         kind: "agreedChoices",
         owner: Authority::Fixed(Owner::LocalComputer),
@@ -1658,8 +1665,9 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         kind: "browserSettings",
         owner: Authority::Fixed(Owner::LocalComputer),
         conflict: Conflict::Fields,
-        backup: Backup::Storage(&[Location::bytes("home/browser/settings.json")]),
-        restore: Restore::Portable,
+        // (`browser` in box/settings.db.)
+        backup: Backup::Disabled,
+        restore: Restore::MachineLocal,
         families: &["Browser history and settings"],
         shared: None,
         external: None,

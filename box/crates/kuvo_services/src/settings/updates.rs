@@ -15,9 +15,9 @@ use super::*;
 use crate::setup_choices;
 
 /// What the page is made of, changed by the updater or another computer's choice.
-pub(super) const FILES: [&str; 7] = [
+pub(super) const FILES: [&str; 6] = [
     "run/update.json", "run/keeper-checking", "run/keeper-check-now", "run/keeper-update-step", "run/fleet-cannot.json",
-    "run/keeper-feed-failure.json", kuvo_updates::FILE,
+    "run/keeper-feed-failure.json",
 ];
 
 /// How a computer's Kuvo stands, from what its updater said.
@@ -79,7 +79,7 @@ fn here<'a>(facts: &'a UpdateFacts, update: Option<&'a Value>, not_set_up: &'a s
 fn chosen(home: &Path) -> Chosen {
     let before = setup_choices::said(home, kuvo_store::now_ms()).before;
     Chosen {
-        betas: kuvo_updates::betas(home),
+        betas: kuvo_updates::chosen_betas(home).unwrap_or_default(),
         agents: notices::agent_updates(home),
         agents_before: before.iter().any(|key| key == choices::AGENT_UPDATES)
             .then(|| setup_choices::before_of(home, &[choices::AGENT_UPDATES.to_owned()]).get(choices::AGENT_UPDATES)?.as_str().and_then(AgentUpdates::parse))
@@ -143,9 +143,7 @@ pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refu
         _ => return Err(bad("That isn't something to change.")),
     };
     saved.map_err(io::Error::other).flatten()
-        .map_err(|error| refused(StatusCode::INTERNAL_SERVER_ERROR, format!("It couldn’t be saved: {error}")))?;
-    setup_choices::look();
-    Ok(())
+        .map_err(|error| refused(StatusCode::INTERNAL_SERVER_ERROR, format!("It couldn’t be saved: {error}")))
 }
 
 pub async fn act(ctx: &Context, row: &Value, action: &Value) -> Result<(), Refusal> {

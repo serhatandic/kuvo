@@ -632,6 +632,10 @@ impl Work {
         for not_there in ["computer", "replaces", "why", "bots"] {
             asked.remove(not_there);
         }
+        // (Computers ask each other with the name it had first.)
+        if let Some(wakes) = asked.remove("wake_ups") {
+            asked.insert("wakes".into(), wakes);
+        }
         let plan = self.bots_do(there.as_ref(), Some(caller), "plan", asked).await.map_err(|Failed { why, .. }| match &there {
             Some(peer) => format!("{why} {NEW_BOT}, with {} under Runs on.", name_of(peer)),
             None => why,

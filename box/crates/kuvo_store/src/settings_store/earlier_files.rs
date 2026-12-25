@@ -1,7 +1,7 @@
 //! COMPAT(2027-03-25): (since 2026-12-25) the files the betas kept each area in, brought in as this
-//! version first starts. They stay as they were, for a computer that goes back. Goes in 0.8.1, with
-//! the other code that's only for the betas, once every computer that ran one has run 0.8.0; what's
-//! left of the files goes then too. (0.7 had none of them: `kuvo_move` writes to the store.)
+//! version first starts. They stay as they were, for a computer that goes back. Goes before 0.8.0,
+//! with the other code that's only for the betas, once every computer that ran one has run the last
+//! beta: the files stay then, no longer read. (0.7 had none of them: `kuvo_move` writes to the store.)
 
 use std::{io, path::{Path, PathBuf}};
 
@@ -9,8 +9,8 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{AGENT_UPDATES, APPROVAL, NEW_SESSIONS, PINS, WORK, replace, rows};
-use crate::{new_sessions, pins, sqlite};
+use super::{AGENT_UPDATES, APPROVAL, BROWSER, CHOICES_BEFORE, NEW_SESSIONS, PINS, SETTINGS, SETUP_CHOICES, UPDATES, WORK, replace, rows};
+use crate::{format::ObjectFormat, new_sessions, pins, settings, sqlite};
 
 /// What each area's files said when they were brought in, by the area's name.
 const BROUGHT: &str = "brought";
@@ -25,6 +25,14 @@ struct Area {
 }
 
 const FILES: &[Area] = &[
+    // (The first says that this computer has its own, also where nothing is chosen.)
+    Area {
+        name: SETTINGS,
+        files: &[
+            ("box/kuvo-settings-v1-migrated", |_| Ok(settings::own(Map::new(), false))),
+            ("box/kuvo-settings-v1.json", |bytes| Ok(settings::own(settings::checked(object(bytes)?)?, true))),
+        ],
+    },
     Area { name: NEW_SESSIONS, files: &[("box/new-sessions.json", |bytes| new_sessions::checked(object(bytes)?))] },
     Area { name: APPROVAL, files: &[("box/approval.json", |bytes| new_sessions::checked_approvals(object(bytes)?))] },
     Area { name: WORK, files: &[("box/work.json", object)] },
@@ -36,7 +44,22 @@ const FILES: &[Area] = &[
             ("agents/early-versions.json", object),
         ],
     },
+    Area { name: BROWSER, files: &[("browser/settings.json", object)] },
+    // (Still written for the updater: what it says is what was chosen here.)
+    Area { name: UPDATES, files: &[(crate::kuvo_updates::FILE, crate::kuvo_updates::earlier)] },
+    Area { name: SETUP_CHOICES, files: &[("box/setup-choices.json", |bytes| versioned("Choices for every computer", bytes))] },
+    Area {
+        name: CHOICES_BEFORE,
+        files: &[("box/choices-before.json", |bytes| match versioned("Choices before every computer shared them", bytes)?.remove("choices") {
+            Some(Value::Object(choices)) => Ok(choices),
+            _ => Ok(Map::new()),
+        })],
+    },
 ];
+
+fn versioned(family: &'static str, bytes: &[u8]) -> io::Result<Fields> {
+    ObjectFormat::additive(family).decode(serde_json::from_slice(bytes)?).map(|record| record.fields).map_err(io::Error::other)
+}
 
 fn object(bytes: &[u8]) -> io::Result<Fields> {
     Ok(serde_json::from_slice(bytes)?)
@@ -102,6 +125,15 @@ pub(super) fn bring(db: &Connection, home: &Path, name: &str) -> Result<(), sqli
     Ok(())
 }
 
+/// Notes what Kuvo wrote for its updater: whatever else is found there is from an earlier version again,
+/// also where that says what it said at first.
+pub(super) fn written_out(db: &Connection, home: &Path) -> Result<(), sqlite::Error> {
+    if !settled(db)? && !waits(db, UPDATES)? && let Some(area) = area(UPDATES) {
+        note(db, UPDATES, &said(home, area)?.1)?;
+    }
+    Ok(())
+}
+
 /// Brings every area in that wasn't yet. While this version is tried, also one whose files were
 /// written since: this computer went back to an earlier one, and what was chosen there counts.
 pub(super) fn bring_all(db: &Connection, home: &Path) -> Result<(), sqlite::Error> {
@@ -111,6 +143,10 @@ pub(super) fn bring_all(db: &Connection, home: &Path) -> Result<(), sqlite::Erro
     let on_trial = crate::kuvo_updates::on_trial(home);
     for area in FILES {
         if !on_trial && !waits(db, area.name)? {
+            continue;
+        }
+        if area.name == UPDATES && !waits(db, UPDATES)? && crate::kuvo_updates::is_written_out(home) {
+            written_out(db, home)?;
             continue;
         }
         match said(home, area) {
@@ -123,6 +159,14 @@ pub(super) fn bring_all(db: &Connection, home: &Path) -> Result<(), sqlite::Erro
                 }
             }
         }
+    }
+    settle(db, home)
+}
+
+/// Notes every area as brought in, with nothing taken from its files as they are now.
+pub(super) fn pass_over(db: &Connection, home: &Path) -> Result<(), sqlite::Error> {
+    for area in FILES {
+        note(db, area.name, &said(home, area).map(|(_, files)| files).unwrap_or_default())?;
     }
     settle(db, home)
 }

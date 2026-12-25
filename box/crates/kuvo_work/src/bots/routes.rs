@@ -289,10 +289,10 @@ pub(super) fn register(bots: Bots, routes: &mut Registry, marketplace: Option<Ar
                 let mut peers = bots.inner.peers.clone();
                 let hub = kuvo_os::watch::WatchHub::default();
                 let mut files = kuvo_os::watch::FileSet::new(hub.clone());
-                files.set_targets(vec![bots.inner.run.join("bots-seen/seen.json"), bots.inner.run.join("link.json"), bots.inner.home.join(kuvo_services::setup_choices::FILE)],
+                files.set_targets(vec![bots.inner.run.join("bots-seen/seen.json"), bots.inner.run.join("link.json")],
                     vec![(bots.inner.run.join("bots-held"), false), (bots.inner.run.join("moves"), false)]);
                 let mut bot_files = kuvo_os::watch::FileSet::new(hub);
-                let mut chosen = kuvo_store::settings_store::changes(&[kuvo_store::settings_store::PINS]);
+                let mut chosen = kuvo_store::settings_store::changes(&bots.inner.home, &[kuvo_store::settings_store::PINS, kuvo_store::settings_store::SETUP_CHOICES]);
                 bot_files.set_child_files(bots.inner.bots.clone(), ["bot.json", "session", "job.json", "MEMORY.md", "setup-state.json"]);
                 let mut previous: Option<Value> = None;
                 loop {
