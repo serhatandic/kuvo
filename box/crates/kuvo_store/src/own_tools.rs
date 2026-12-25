@@ -14,8 +14,6 @@ pub const OLD_SERVER: &str = "kuvo-browser";
 /// projects to start them with), answers them, and lists or cancels wake-ups it already has.
 pub const BOT_ONLY: &[&str] = &[
     "set_job",
-    "group_pass",
-    "group_hand_out",
     "schedule_wake_up",
     "watch_for_change",
     "stop_session",
@@ -63,8 +61,6 @@ pub const LISTED: &[&str] = &[
 /// (each called over a hundred times by a bot in those two weeks).
 pub const LISTED_BOT: &[&str] = &[
     "start_session",
-    "group_pass",
-    "group_hand_out",
     "show_file",
     "answer_ask",
     "schedule_wake_up",

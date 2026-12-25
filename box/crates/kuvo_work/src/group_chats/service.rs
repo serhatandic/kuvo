@@ -54,8 +54,18 @@ pub(super) fn target(command: &ClientCommand) -> Reply<(&str, &str, Option<Group
         ClientCommand::Answer(c) => (&c.operation, &c.group_chat),
         ClientCommand::GoOn(c) => (&c.operation, &c.group_chat),
         ClientCommand::Lead(c) => (&c.operation, &c.group_chat),
+        ClientCommand::Rename(c) => (&c.operation, &c.group_chat),
+        ClientCommand::Delete(c) => (&c.operation, &c.group_chat),
     };
     Ok((&link.host, operation, Some(view::reference(link)?)))
+}
+
+/// The chat that `operation` opens on `host`.
+pub(super) fn opened(host: &str, kind: &str, origin: &str, operation: &str) -> Reply<GroupChatRef> {
+    let id = format!("group_chat_{}", digest(&(host, kind, origin, operation))?)
+        .parse()
+        .map_err(|_| GroupChatError::Conflict)?;
+    Ok(GroupChatRef { host: host.to_owned(), id })
 }
 
 /// How long a fresh session may take to show up in the directory.
@@ -110,21 +120,44 @@ impl GroupChats {
         Ok(group_chats)
     }
 
-    pub(super) async fn resume(&self) -> Reply<()> {
-        let group_chats = self;
+    /// How many chats couldn't be opened.
+    pub(super) async fn resume(&self) -> Reply<usize> {
+        let (group_chats, mut unopened) = (self, 0);
         let ids = group_chats.0.store.list()?;
         group_chats.listen();
+        let mut deleted = std::collections::HashSet::new();
         for id in ids {
             let group_chat = GroupChatRef {
                 host: group_chats.here(),
                 id,
             };
-            group_chats.submit(group_chat.clone(), Command::Resume).await?;
+            // (One that can't be opened keeps none of the others from it.)
+            if let Err(error) = group_chats.submit(group_chat.clone(), Command::Resume).await {
+                let why = group_chats.0.store.load(&group_chat.id).err().unwrap_or(error);
+                eprintln!("Kuvo could not open the group chat {}: {why}", group_chat.id);
+                unopened += 1;
+                continue;
+            }
             if group_chats.0.native.is_some() {
-                group_chats.resume_tasks(&group_chats.0.actor.watch(&group_chat)?.borrow())?;
+                match group_chats.0.actor.watch(&group_chat) {
+                    Ok(saved) => group_chats.resume_tasks(&saved.borrow())?,
+                    // Deleted.
+                    Err(GroupChatError::Missing) => {
+                        if let Some(native) = group_chats.0.native.as_ref().filter(|native| native.remains(&group_chat.id)) {
+                            native.clear(group_chat.id.clone()).await;
+                        }
+                        deleted.insert(group_chat);
+                    }
+                    Err(error) => return Err(error),
+                }
             }
         }
-        group_chats.recover()
+        group_chats.recover()?;
+        deleted.extend(group_chats.deleted_elsewhere());
+        if !deleted.is_empty() {
+            group_chats.empty_mail(deleted);
+        }
+        Ok(unopened)
     }
     pub fn here(&self) -> String {
         self.0.reader.view().roster.local().id
@@ -133,11 +166,7 @@ impl GroupChats {
         self.0.reader.now() as u64
     }
     fn opening(&self, kind: &str, origin: &str, operation: &str) -> Reply<GroupChatRef> {
-        let host = self.here();
-        let id = format!("group_chat_{}", digest(&(&host, kind, origin, operation))?)
-            .parse()
-            .map_err(|_| GroupChatError::Conflict)?;
-        Ok(GroupChatRef { host, id })
+        opened(&self.here(), kind, origin, operation)
     }
 
     pub(super) async fn submit(&self, group_chat: GroupChatRef, c: Command) -> Reply<Outcome> {
@@ -148,9 +177,15 @@ impl GroupChats {
         let outcome = self.0.actor.submit(group_chat.clone(), c, self.now()).await?;
         let mut watching = self.0.watching.lock().unwrap();
         if !watching.contains(&group_chat) {
-            let rx = self.0.actor.watch(&group_chat)?;
-            watching.insert(group_chat);
-            self.observe(rx);
+            match self.0.actor.watch(&group_chat) {
+                Ok(rx) => {
+                    watching.insert(group_chat);
+                    self.observe(rx);
+                }
+                // Deleted.
+                Err(GroupChatError::Missing) => {}
+                Err(error) => return Err(error),
+            }
         }
         Ok(outcome)
     }
@@ -179,11 +214,20 @@ impl GroupChats {
                 group_chat
             }
         };
+        let deleted = matches!(command, ClientCommand::Delete(_)).then(|| group_chat.clone());
         match self
             .submit(group_chat, Command::Client { origin, command, files })
             .await?
         {
-            Outcome::Receipt(Response::Client(receipt)) => Ok(receipt),
+            Outcome::Receipt(Response::Client(receipt)) => {
+                if let Some(group_chat) = deleted {
+                    if let Some(native) = &self.0.native {
+                        native.clear(group_chat.id.clone()).await;
+                    }
+                    self.empty_mail([group_chat].into());
+                }
+                Ok(receipt)
+            }
             _ => Err(GroupChatError::Conflict),
         }
     }
@@ -279,6 +323,7 @@ impl GroupChats {
         let reads = matches!(call.tool, GroupChatTool::GroupChatRead(_));
         let id = digest(&("action", &call.conversation, &call.operation))?;
         self.enqueue(group_chat.host.clone(), id.clone(), MailKind::Action { call })?;
+        let _asking = reads.then(|| self.asking(&group_chat.host, &id));
         match self
             .response(&group_chat.host, &id, std::time::Duration::from_secs(30))
             .await?
@@ -468,6 +513,14 @@ impl GroupChats {
                     },
                 )
             }
+            Effect::Forget(member) => {
+                let peer = self.destination(&member).await?;
+                if peer == self.here() {
+                    self.0.voice.forget(group_chat.group_chat.clone(), member).await?;
+                    return self.confirm(&group_chat.group_chat, delivery).await;
+                }
+                (peer, MailKind::Forget { group_chat: group_chat.group_chat.clone(), member: Some(member) })
+            }
             _ => return Err(GroupChatError::Unsupported),
         };
         let id = digest(&("effect", &group_chat.group_chat, &delivery.id))?;
@@ -480,13 +533,19 @@ impl GroupChats {
         if !self.queued(&peer, &id) {
             self.enqueue(peer.clone(), id.clone(), body.1)?;
         }
-        if matches!(delivery.effect, Effect::Cancel(_) | Effect::Card { .. }) {
+        if matches!(delivery.effect, Effect::Cancel(_) | Effect::Card { .. } | Effect::Forget(_)) {
             let response = self
                 .response(&peer, &id, std::time::Duration::from_secs(24 * 60 * 60))
                 .await?;
             match response {
                 Some(MailKind::Ack { .. }) => self.confirm(&group_chat.group_chat, delivery).await?,
-                Some(MailKind::Refused { reason, .. }) => return Err(GroupChatError::Refused(reason)),
+                Some(MailKind::Refused { reason, .. }) => {
+                    // (It moved while that waited: its new computer has to forget it.)
+                    if let Effect::Forget(member) = &delivery.effect && self.destination(member).await? != peer {
+                        return Err(GroupChatError::Unavailable("Its conversation has moved.".into()));
+                    }
+                    return Err(GroupChatError::Refused(reason));
+                }
                 _ => return Err(GroupChatError::Unavailable("Waiting for delivery.".into())),
             }
         }
@@ -583,6 +642,9 @@ impl GroupChatService for GroupChats {
             {
                 return Err(GroupChatError::Unavailable(computer.notice.unwrap_or_default()));
             }
+            if matches!(command, ClientCommand::Rename(_) | ClientCommand::Delete(_)) && !self.manages(&host) {
+                return Err(GroupChatError::Unavailable(menu::needs_update(&computer.name)));
+            }
             let before = group_chat.as_ref().filter(|_| stop).map(|chat| self.unanswered(&host, &id, chat)).unwrap_or_default();
             if given.is_empty() || !self.queued(&host, &id) {
                 let mut files = vec![];
@@ -653,6 +715,37 @@ impl GroupChatService for GroupChats {
             }
             Ok(list)
         })
+    }
+    fn read_all(&self) -> Pending<'_, u64> {
+        Box::pin(async {
+            let mut read = 0;
+            for id in self.0.store.list()? {
+                let key = GroupChatRef { host: self.here(), id };
+                let (viewed, last, revision) = {
+                    let chat = match self.0.actor.watch(&key) {
+                        Ok(chat) => chat,
+                        // Deleted.
+                        Err(GroupChatError::Missing) => continue,
+                        Err(error) => return Err(error),
+                    };
+                    let chat = chat.borrow();
+                    (chat.viewed_through, chat.messages.last().map_or(0, |m| m.sequence), chat.revision)
+                };
+                if last > viewed {
+                    let mark = kuvo_protocol::routes::post_kuvo_group_chats_id_viewed::Request {
+                        operation: format!("read_all_{revision}_{last}"),
+                        group_chat: view::link(&key),
+                        through: last.into(),
+                    };
+                    self.hosted_client(self.here(), ClientCommand::Viewed(mark), vec![]).await?;
+                    read += 1;
+                }
+            }
+            Ok(read)
+        })
+    }
+    fn actions(&self, group_chat: GroupChatRef) -> Pending<'_, serde_json::Value> {
+        Box::pin(async move { self.menu(&group_chat) })
     }
     fn detail(&self, group_chat: GroupChatRef, reading: Reading) -> Pending<'_, watch::Receiver<Arc<GroupChatDetail>>> {
         Box::pin(self.details(group_chat, reading, true))

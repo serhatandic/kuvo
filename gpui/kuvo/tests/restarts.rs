@@ -252,7 +252,7 @@ fn whats_typed_is_there_again_wherever_it_was_typed(cx: &mut TestAppContext) {
     std::fs::write(&picture, "").unwrap();
     dark.update(app.cx, |composer, cx| composer.attach([picture.clone()], cx));
     let held = dark.read_with(app.cx, |composer, cx| composer.written(cx));
-    let targets = [kuvo::composer::Target::Group { id: "grp_1".into() }, kuvo::composer::Target::New(kuvo_box::models::StartIn::Side("ses_dark".into()))];
+    let targets = [kuvo::composer::Target::GroupChat { id: "group_chat:group_chat_grp1:keyA".into() }, kuvo::composer::Target::New(kuvo_box::models::StartIn::Side("ses_dark".into()))];
     let client = app.home.read_with(app.cx, |home, _| home.boxes().nearest().unwrap());
     let made = |app: &mut Opened<'_>| targets.clone().map(|target| app.cx.update(|_, cx| cx.new(|cx| Composer::new(client.clone(), target, false, cx))));
     for (composer, words) in made(&mut app).iter().zip(["to the group", "on the side"]) {
@@ -334,7 +334,7 @@ fn reopened_attachments_wait_for_an_explicit_send_after_a_drive_returns(cx: &mut
 }
 
 #[gpui::test]
-fn reopened_attachments_keep_an_expired_pictures_place_until_removed(cx: &mut TestAppContext) {
+fn a_pasted_picture_stays_as_long_as_its_draft_and_a_missing_one_keeps_its_place(cx: &mut TestAppContext) {
     use gpui::{Image, ImageFormat};
     use std::time::SystemTime;
     let folder = tempfile::tempdir().unwrap();
@@ -344,18 +344,23 @@ fn reopened_attachments_keep_an_expired_pictures_place_until_removed(cx: &mut Te
     let image = Image::from_bytes(ImageFormat::Png, bytes.into_inner());
     let now = SystemTime::now();
     let path = kuvo::pasted::save(&image, &pasted, now).unwrap();
+    let copied = kuvo::pasted::keep_bytes(b"notes", "notes.txt", &pasted, now).unwrap();
+    let other = kuvo::pasted::save(&image, &pasted, now).unwrap();
     let mut app = open(cx, folder.path());
     app.cx.update(|_, cx| cx.set_global(kuvo::pasted::PastedFolder(pasted.clone())));
     app.write("Explain");
     let landing = app.home.read_with(app.cx, |home, cx| home.workspace().read(cx).landing().clone());
-    landing.update(app.cx, |composer, cx| composer.attach_named([path.clone()], cx));
+    landing.update(app.cx, |composer, cx| composer.attach_named([path.clone(), copied.clone()], cx));
     app.cx.run_until_parked();
     let original = landing.read_with(app.cx, |composer, cx| composer.written(cx));
     app.goes();
 
-    // The next paste still applies the existing one-week cleanup.
+    // The next paste lets go of what's a week old, but not of what's still to be sent.
     kuvo::pasted::save(&image, &pasted, now + Duration::from_secs(8 * 24 * 3600)).unwrap();
-    assert!(!path.exists());
+    assert!(path.exists() && copied.exists());
+    assert!(!other.exists());
+
+    std::fs::remove_file(&path).unwrap();
     let app = open(cx, folder.path());
     let landing = app.home.read_with(app.cx, |home, cx| home.workspace().read(cx).landing().clone());
     assert_eq!(landing.read_with(app.cx, |composer, cx| composer.written(cx)), original);
@@ -364,7 +369,10 @@ fn reopened_attachments_keep_an_expired_pictures_place_until_removed(cx: &mut Te
     let why = landing.read_with(app.cx, |composer, cx| composer.field().read(cx).error().map(|why| why.to_string()));
     assert_eq!(why, Some(format!("“{}” couldn’t be read.", path.file_name().unwrap().to_string_lossy())));
     assert_eq!(landing.read_with(app.cx, |composer, cx| composer.written(cx)), original);
-    landing.update(app.cx, |composer, cx| composer.detach(0, cx));
+    landing.update(app.cx, |composer, cx| {
+        composer.detach(1, cx);
+        composer.detach(0, cx);
+    });
     app.goes();
     let mut app = open(cx, folder.path());
     assert_eq!(app.written().trim(), "Explain");
@@ -478,19 +486,35 @@ fn the_card_of_going_back_covers_nothing_thats_worked_with(cx: &mut TestAppConte
     assert!(app.shows("went-back"), "the panel covers it");
     app.home.update(app.cx, |home, cx| home.workspace().clone().update(cx, |workspace, cx| workspace.toggle_panel(cx)));
     app.cx.run_until_parked();
-    // A group chat has a strip of its own; a page without a composer has its buttons at its top.
+    // Over a group chat's composer too; a page without a composer has its buttons at its top.
     app.cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(820.)));
     app.home.update_in(app.cx, |home, window, cx| home.workspace().clone().update(cx, |workspace, cx| workspace.open_group("grp_launch", window, cx)));
     app.cx.run_until_parked();
     let at = |app: &mut Opened<'_>, selector| app.cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} isn't on screen"));
     let card = at(&mut app, "went-back");
-    assert!(card.top() >= at(&mut app, "group-strip").bottom() && card.bottom() <= at(&mut app, "composer-card").top(), "{card:?}");
+    assert!(card.bottom() <= at(&mut app, "composer-card").top(), "{card:?}");
     app.home.update_in(app.cx, |home, window, cx| home.workspace().clone().update(cx, |workspace, cx| workspace.show_area(kuvo::area::Area::Queue, window, cx)));
     app.cx.run_until_parked();
     let (card, view) = (at(&mut app, "went-back"), at(&mut app, "workspace-content"));
     assert!(card.top() > view.center().y && card.bottom() < view.bottom(), "{card:?} in {view:?}");
     app.click("went-back-close");
     assert!(!app.shows("went-back"));
+}
+
+/// What was being written to a group chat in 0.7.2 is in its message box after the update.
+#[gpui::test]
+fn what_was_being_written_to_an_earlier_group_chat_is_still_there(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = open(cx, folder.path());
+    let words = kuvo::unsent::Written { words: "Friday works for me".into(), ..Default::default() };
+    let before = app.cx.update(|_, cx| cx.new(|_| ()));
+    app.cx.update(|_, cx| kuvo::unsent::keep("group:grp_7k2m", before.entity_id(), words, cx));
+    app.goes();
+    let mut app = open(cx, folder.path());
+    let client = app.home.read_with(app.cx, |home, _| home.boxes().nearest().unwrap());
+    let target = kuvo::composer::Target::GroupChat { id: "group_chat:group_chat_grp7k2m:keyA".into() };
+    let composer = app.cx.update(|_, cx| cx.new(|cx| Composer::new(client, target, false, cx)));
+    assert_eq!(app.text(&composer), "Friday works for me");
 }
 
 /// After going back, the version before opens with what the newer one saved: what it doesn't know in its own

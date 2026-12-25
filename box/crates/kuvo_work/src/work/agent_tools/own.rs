@@ -368,12 +368,12 @@ impl Work {
             .or(args.get("job"))
             .and_then(Value::as_str);
         let details = args.get("details").and_then(Value::as_str);
-        if args.contains_key("passage") {
+        if args.contains_key("passage") || args.contains_key("add") {
             if clear || details.is_some() {
-                return refused("Give either a passage and its replacement, or the whole job.");
+                return refused("Give one of these: a line to add, a passage and its replacement, or the whole job.");
             }
             let mut change = Map::from_iter([("bot".into(), json!(bot.id))]);
-            for (field, given) in [("passage", args.get("passage")), ("replacement", args.get("replacement")), ("changed", args.get("changed")), ("summary", args.get("summary").or(args.get("job")))] {
+            for (field, given) in [("add", args.get("add")), ("passage", args.get("passage")), ("replacement", args.get("replacement")), ("changed", args.get("changed")), ("summary", args.get("summary").or(args.get("job")))] {
                 if let Some(given) = given { change.insert(field.into(), given.clone()); }
             }
             return self.bot_change_tool(caller, &change).await;
@@ -385,7 +385,7 @@ impl Work {
             }
             _ => {
                 return refused(
-                    "Give a passage of your job and its replacement, or a summary and details for all of it, or clear: true to clear it.",
+                    "Give a line to add to your job, or a passage of it and its replacement. For another job, a summary and details; to clear it, clear: true.",
                 );
             }
         };

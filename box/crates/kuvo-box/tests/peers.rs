@@ -1397,30 +1397,33 @@ fn memory_megabytes(pid: u32) -> u64 {
     }
 }
 
-/// A journal of `count` outputs made in conversations, as a computer that has worked a while
+/// The record of `count` outputs made in conversations, as a computer that has worked a while
 /// keeps it (the Mini had about 49,000 on 11-29).
-fn outputs_journal(home: &Path, count: usize) {
-    let mut lines = String::new();
-    for i in 0..count {
-        let path = format!("/scratch/project/src/module_{}/file_{i}.rs", i % 97);
-        let header = json!({
-            "id": kuvo_services::artifacts::ArtifactStore::id_of(&path), "path": path,
-            "name": format!("file_{i}.rs"), "kind": "code", "type": "text/plain",
-            "where": {"bots": [], "sessions": [format!("ses_fixture{:04}", i % 300)], "groups": []},
-            "pinned": null, "gone": null, "updated": "2026-11-20T10:00:00.000Z",
-        });
-        let version = json!({
-            "n": 1, "at": "2026-11-20T10:00:00.000Z",
-            "by": {"kind": "agent", "session": format!("ses_fixture{:04}", i % 300), "agent": "claude"},
-            "via": ["patch"], "edits": 1, "status": "added", "size": 120,
-            "hash": format!("sha256:{}", hex_of(&Sha256::digest(path.as_bytes()))), "kept": false,
-        });
-        lines.push_str(&json!({"a": header, "v": version}).to_string());
-        lines.push('\n');
-    }
-    let file = home.join("artifacts/log/2026-11.jsonl");
-    fs::create_dir_all(file.parent().unwrap()).unwrap();
-    fs::write(file, lines).unwrap();
+fn many_outputs(home: &Path, count: usize) {
+    use kuvo_services::artifacts::database::ArtifactDatabase;
+    let root = home.join("artifacts");
+    fs::create_dir_all(&root).unwrap();
+    ArtifactDatabase::open(&root).unwrap().write(|database| {
+        for i in 0..count {
+            let path = format!("/scratch/project/src/module_{}/file_{i}.rs", i % 97);
+            let id = kuvo_services::artifacts::ArtifactStore::id_of(&path);
+            let header = json!({
+                "id": id, "path": path,
+                "name": format!("file_{i}.rs"), "kind": "code", "type": "text/plain",
+                "where": {"bots": [], "sessions": [format!("ses_fixture{:04}", i % 300)], "groups": []},
+                "pinned": null, "gone": null, "updated": "2026-11-20T10:00:00.000Z",
+            });
+            let version = json!({
+                "n": 1, "at": "2026-11-20T10:00:00.000Z",
+                "by": {"kind": "agent", "session": format!("ses_fixture{:04}", i % 300), "agent": "claude"},
+                "via": ["patch"], "edits": 1, "status": "added", "size": 120,
+                "hash": format!("sha256:{}", hex_of(&Sha256::digest(path.as_bytes()))), "kept": false,
+            });
+            database.put(&serde_json::from_value(header).unwrap())?;
+            database.put_version(&id, &serde_json::from_value(version).unwrap())?;
+        }
+        Ok(())
+    }).unwrap();
 }
 
 fn hex_of(bytes: &[u8]) -> String {
@@ -1440,7 +1443,7 @@ async fn many_outputs_are_never_copied_to_another_computer_and_cost_nothing_whil
         let listener = relay_socket().await;
         let url = relay_url(&listener);
         fixture(home.path(), &url, 1, Some(2));
-        outputs_journal(home.path(), 50_000);
+        many_outputs(home.path(), 50_000);
         let _relay = run_relay(listener);
         let (resident, _record) = start(home.path()).await;
         let pid = resident.id().unwrap();
@@ -2078,7 +2081,7 @@ async fn busy_computer_measured(conversations: usize) -> Spent {
     let url = relay_url(&listener);
     fixture(home.path(), &url, 1, Some(2));
     busy_computer(home.path(), conversations, 1000);
-    outputs_journal(home.path(), 50_000);
+    many_outputs(home.path(), 50_000);
     let _relay = run_relay(listener);
     let (resident, record) = start_with(home.path(), &[("KUVO_TEST_TIMER_REPORT", "1")]).await;
     let pid = resident.id().unwrap();
@@ -2370,7 +2373,7 @@ async fn a_busy_computer_starts_and_catches_up_within_its_memory_budget() {
     // take minutes to seed the disk; only the resident's catch-up is timed.
     seed_usage(home);
     busy_computer(home, 2890, 1000);
-    outputs_journal(home, 50_000);
+    many_outputs(home, 50_000);
     // A few long legacy conversations (up to ~50 MB on the Mini), including
     // old Codex file citations. Most of their words are irrelevant to startup.
     let mut content = vec![json!({"type":"text","text":"Made :codex-file-citation{path=\"/scratch/project/src/module_0/file_0.rs\" purpose=\"output\"}"})];
@@ -2603,7 +2606,7 @@ async fn survey_a_busy_computers_start_and_answers() {
     let home = tempfile::tempdir().unwrap();
     fixture(home.path(), "", 1, None);
     busy_computer(home.path(), 2000, 1000);
-    outputs_journal(home.path(), 50_000);
+    many_outputs(home.path(), 50_000);
     let started = std::time::Instant::now();
     let (resident, record) = start(home.path()).await;
     eprintln!("ready in {:?}", started.elapsed());
@@ -4874,8 +4877,16 @@ async fn read_marks_project_then_everything_clears_sessions_subagents_bots_and_g
         let bots = request(&record, "GET", "kuvo/bots", None, true).await.1;
         assert_eq!(bots_now(&bots, "bot_one"), "done");
         assert_eq!(bots_now(&bots, "bot_two"), "done");
-        let group = request(&record, "GET", "kuvo/groups", None, true).await.1;
-        assert_eq!(group["groups"][0]["unread"], true, "{group}");
+        // (Its chat from 0.7.2, as one of today's.)
+        let team = async || {
+            loop {
+                let list = request(&record, "GET", "kuvo/group_chats", None, true).await.1;
+                if let Some(chat) = list["groupChats"].get(0) { break chat.clone(); }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let chat = team().await;
+        assert_eq!((&chat["groupChat"]["id"], &chat["name"], &chat["unread"]), (&json!("group_chat_grpteam"), &json!("Team"), &json!(true)), "{chat}");
         let project = request(&record, "POST", "kuvo/sessions/read?project=%2Fscratch%2Fone", Some(json!({})), true).await;
         assert_eq!(project, (200, json!({"read":3})));
         let (_, info) = request(&record, "GET", "kuvo/info", None, true).await;
@@ -4894,7 +4905,7 @@ async fn read_marks_project_then_everything_clears_sessions_subagents_bots_and_g
         let bots = request(&record, "GET", "kuvo/bots", None, true).await.1;
         assert_eq!(bots_now(&bots, "bot_one"), "idle");
         assert_eq!(bots_now(&bots, "bot_two"), "done");
-        assert_eq!(request(&record, "GET", "kuvo/groups", None, true).await.1["groups"][0]["unread"], true);
+        assert_eq!(team().await["unread"], true);
         assert_eq!(request(&record, "POST", "kuvo/sessions/read", None, true).await, (200, json!({"read":4})));
         loop {
             take(&mut facts, next_line(&mut states).await);
@@ -4903,7 +4914,7 @@ async fn read_marks_project_then_everything_clears_sessions_subagents_bots_and_g
         let bots = request(&record, "GET", "kuvo/bots", None, true).await.1;
         assert_eq!(bots_now(&bots, "bot_one"), "idle");
         assert_eq!(bots_now(&bots, "bot_two"), "idle");
-        assert_eq!(request(&record, "GET", "kuvo/groups", None, true).await.1["groups"][0]["unread"], false);
+        assert_eq!(team().await["unread"], false);
         assert_eq!(request(&record, "POST", "kuvo/sessions/read", None, true).await, (200, json!({"read":0})));
     }).await.expect("all dots clear");
 }

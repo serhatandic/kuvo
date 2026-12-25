@@ -555,7 +555,11 @@ impl Workspace {
             view.update(cx, |view, cx| view.set_account(account.clone(), cx));
         }
         if let Some((_, bots)) = areas.iter().find(|(area, _)| *area == Area::Bots) {
-            bots.update(cx, |bots, cx| bots.set_moves(moves.clone(), cx));
+            let workspace = cx.weak_entity();
+            bots.update(cx, |bots, cx| {
+                bots.set_moves(moves.clone(), cx);
+                bots.set_workspace(workspace);
+            });
         }
         let insights = cx.new(|cx| crate::insights::InsightsView::new(client.clone(), window, cx));
         cx.observe(&insights, |_, _, cx| cx.notify()).detach();
@@ -668,16 +672,12 @@ impl Workspace {
         }));
         // The Bots list as it's read again (a bot's conversation may be another session by then).
         if let Some((_, bots)) = areas.iter().find(|(area, _)| *area == Area::Bots) {
-            // A group chat picked takes the keyboard in its composer; Edit, in its name.
+            // A group chat picked takes the keyboard in its composer.
             area_subscriptions.push(cx.subscribe_in(bots, window, |_: &mut Workspace, view, _: &Picked, window, cx| {
                 if view.read(cx).selected().is_some_and(crate::group_chats::is_group_chat)
                     && let Some(group_chats) = view.read(cx).group_chats()
                 {
                     window.focus(&group_chats.focus_handle(cx), cx);
-                }
-                let groups = view.read(cx).groups().cloned().filter(|_| view.read(cx).selected().is_some_and(crate::areas::is_group_key));
-                if let Some(groups) = groups {
-                    window.focus(&groups.focus_handle(cx), cx);
                 }
             }));
             area_subscriptions.push(cx.observe_in(bots, window, |this: &mut Workspace, _, window, cx| { this.bots_changed(window, cx); cx.notify(); }));
