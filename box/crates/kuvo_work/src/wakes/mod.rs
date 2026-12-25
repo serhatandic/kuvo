@@ -387,6 +387,10 @@ mod tests {
         assert_eq!((scheduled.count(), places.place_of("ses_a").unwrap(), places.place_of("ses_b").is_err()), (None, None, true));
         unread(r#"["bots/"]"#);
         assert!(places.place_of("ses_a").is_err());
+        // One that has its own is no bot's.
+        let own = Place { id: "ses_a".into(), session: Some("ses_a".into()), ..Place::default() };
+        places.database.write(|tables| tables.put_place(&own)).unwrap();
+        assert_eq!(places.place_of("ses_a").unwrap(), Some(own));
     }
 
     /// Quit Kuvo says what waits here: each wake-up and watch of a bot or conversation that isn't held.

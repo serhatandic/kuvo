@@ -71,13 +71,15 @@ impl Places {
         if !folder_name(session) || self.away().contains(session) {
             return Ok(None);
         }
+        // (While they can't be listed, nobody knows whether it's a bot's.)
+        let bots = kuvo_store::files::list_checked(&self.bots);
         let bot = names(&self.bots).into_iter().find(|id| text(&self.bots.join(id).join("session")).trim() == session);
-        if bot.is_none() {
-            // (It may be a bot's.)
-            self.read(from_files::bots_known)?;
-        }
         let id = bot.as_deref().unwrap_or(session);
         let kept = self.read_of(id, |tables| tables.place(id))?;
+        if bot.is_none() && kept.is_none() {
+            bots.map_err(kuvo_store::sqlite::Error::from)?;
+            self.read(from_files::bots_known)?;
+        }
         Ok(kept.or_else(|| bot.map(|id| Place { id, ..Place::default() })).filter(|place| self.stays(place, session)))
     }
 

@@ -75,10 +75,12 @@ impl Work {
         if !session_id(session) {
             return;
         }
-        if let Err(error) = wakes::Database::of(&self.home).write(|tables| {
+        let database = wakes::Database::of(&self.home);
+        let cancelled = database.write(|tables| {
             tables.cancel_all(session)?;
             wakes::from_files::let_be(tables, session)
-        }) {
+        });
+        if let Err(error) = cancelled {
             eprintln!("Kuvo could not cancel the wake-ups of {session}: {error}");
         }
         // (Those the version before finds, should it come back.)
@@ -86,6 +88,10 @@ impl Work {
             for kind in ["wakes", "watches"] {
                 let _ = std::fs::remove_dir_all(self.home.join("wakes").join(session).join(kind));
             }
+        }
+        // (Again: what was just removed there isn't a change of the version before.)
+        if let Err(error) = database.write(|tables| wakes::from_files::let_be(tables, session)) {
+            eprintln!("Kuvo could not cancel the older wake-ups of {session}: {error}");
         }
     }
 

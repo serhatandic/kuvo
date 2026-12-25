@@ -8,7 +8,7 @@ use std::{fs, io::{self, Read}, path::{Path, PathBuf}, time::{Duration, UNIX_EPO
 use serde::{Deserialize, Serialize};
 
 use crate::files;
-use super::{Alert, Contents, Reading, Sent, Watch, from_files::{letters, names, parsed, text, written}};
+use super::{Alert, Contents, Reading, Sent, Watch, from_files::{letters, names, parsed, present, text, written}};
 
 /// The last delivery of a wake-up, by its letters (`.occurrences`).
 #[derive(Deserialize, Serialize)]
@@ -27,25 +27,32 @@ fn completion(folder: &Path, key: &str) -> io::Result<Option<Completion>> {
 
 /// Where a folder's wake-ups and watches may be, those in use first. (A sandbox wrote the others:
 /// one that's a link is no place of theirs.)
-pub(super) fn roots(folder: &Path) -> Vec<PathBuf> {
-    let stages = [".took", ".taking", "inbox"].iter().map(|name| folder.join(name))
-        .filter(|stage| real_folder(stage));
-    std::iter::once(folder.to_owned()).chain(stages).collect()
+pub(super) fn roots(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut roots = vec![folder.to_owned()];
+    for stage in [".took", ".taking", "inbox"].map(|name| folder.join(name)) {
+        if real_folder(&stage)? {
+            roots.push(stage);
+        }
+    }
+    Ok(roots)
 }
 
 /// Whether a sandbox's folder is one, no link to another's.
-pub(super) fn real_folder(folder: &Path) -> bool {
-    fs::symlink_metadata(folder).is_ok_and(|folder| folder.is_dir())
+pub(super) fn real_folder(folder: &Path) -> io::Result<bool> {
+    Ok(present(fs::symlink_metadata(folder))?.is_some_and(|folder| folder.is_dir()))
 }
 
 /// The most a sandbox's file has.
 const LARGEST: u64 = 65_536;
 
 /// Whether a sandbox's file is one: no link to another's, and not too large for a note.
-pub(super) fn plain(file: &Path) -> bool {
-    let Ok(found) = fs::symlink_metadata(file) else { return false };
+pub(super) fn plain(file: &Path) -> io::Result<bool> {
+    Ok(present(fs::symlink_metadata(file))?.is_some_and(|found| is_plain(&found)))
+}
+
+fn is_plain(found: &fs::Metadata) -> bool {
     #[cfg(unix)]
-    let one = std::os::unix::fs::MetadataExt::nlink(&found) == 1;
+    let one = std::os::unix::fs::MetadataExt::nlink(found) == 1;
     #[cfg(not(unix))]
     let one = true;
     found.is_file() && found.len() <= LARGEST && one
@@ -59,12 +66,12 @@ pub(super) fn plain_name(name: &str) -> bool {
 /// What a sandbox's file says, as `text`; none for what isn't `plain`. An error for one that is, and
 /// can't be read now.
 pub(super) fn plain_text(file: &Path) -> io::Result<Option<String>> {
-    if !plain(file) {
+    if !plain(file)? {
         return Ok(None);
     }
     let opened = kuvo_os::files::open_plain(file)?;
     // (Its sandbox can still be at work there.)
-    if !opened.metadata()?.is_file() {
+    if !is_plain(&opened.metadata()?) {
         return Ok(None);
     }
     let mut bytes = Vec::new();
@@ -80,7 +87,7 @@ pub(super) fn staged_summary(file: &Path) -> io::Result<Option<String>> {
 /// A watch as a sandbox asks for one: how often, its check, what for, and how it's shown. Nothing
 /// else there is its to say.
 pub(super) fn staged_watch(folder: &Path, key: &str) -> io::Result<Option<Watch>> {
-    if !real_folder(folder) {
+    if !real_folder(folder)? {
         return Ok(None);
     }
     let field = |name: &str| plain_text(&folder.join(name));
@@ -91,13 +98,13 @@ pub(super) fn staged_watch(folder: &Path, key: &str) -> io::Result<Option<Watch>
     }))
 }
 
-pub(super) fn cancelled(folder: &Path, key: &str) -> bool {
+pub(super) fn cancelled(folder: &Path, key: &str) -> io::Result<bool> {
     for place in [".cancelled", "inbox/cancel", ".took/cancel", ".taking/cancel"] {
-        if fs::symlink_metadata(folder.join(place).join(key)).is_ok() {
-            return true;
+        if present(fs::symlink_metadata(folder.join(place).join(key)))?.is_some() {
+            return Ok(true);
         }
     }
-    false
+    Ok(false)
 }
 
 /// The name a wake-up's file should have: its next one where the file is still of a time that went,

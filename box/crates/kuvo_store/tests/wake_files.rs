@@ -284,26 +284,119 @@ fn damaged_ones_that_were_carried_go_to_the_trash() {
     assert!(files(&home.path().join("trash")).iter().any(|(name, _)| name.ends_with("bot_back/wakes.json")));
 }
 
-/// One a sandbox staged that can't be read now isn't an empty one: it's tried again.
+/// The version before comes back after a Stop, and one is set there: the next update takes it in.
 #[cfg(unix)]
 #[test]
-fn a_staged_one_that_cant_be_read_is_tried_again() {
-    use std::os::unix::fs::PermissionsExt;
+fn one_set_by_the_version_before_after_a_stop_is_taken_in() {
     let home = tempfile::tempdir().unwrap();
-    put(&home.path().join("wakes/ses_a"), &[("session", "ses_a"), ("inbox/wakes/1800000700-Its", "Its note")]);
-    let file = home.path().join("wakes/ses_a/inbox/wakes/1800000700-Its");
-    let mode = |mode| fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
-    mode(0o000);
-    if fs::read(&file).is_ok() {
+    let folder = home.path().join("wakes/ses_a");
+    put(&folder, &[("session", "ses_a"), ("wakes/1800000700-Old", "Older")]);
+    if !close(&folder.join("wakes"), true) {
+        return;
+    }
+    let _taken = from_files::take_in(home.path(), NOW).unwrap();
+    let database = Database::of(home.path());
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    database.write(|tables| from_files::let_be(tables, "ses_a")).unwrap();
+    close(&folder.join("wakes"), false);
+    let _taken = from_files::take_in(home.path(), NOW).unwrap();
+    assert_eq!(letters(&database, "ses_a"), Vec::<String>::new(), "nothing there has changed since");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::remove_file(folder.join("wakes/1800000700-Old")).unwrap();
+    write(&folder.join("wakes/1800000800-New"), "Set there");
+    let _taken = from_files::take_in(home.path(), NOW).unwrap();
+    assert_eq!(letters(&database, "ses_a"), ["New"]);
+}
+
+/// Cancelled just as its files can be read again: they aren't taken in any more.
+#[cfg(unix)]
+#[test]
+fn a_stop_as_they_are_taken_in_stays() {
+    let home = tempfile::tempdir().unwrap();
+    older(home.path());
+    let wakes = home.path().join("bots/bot_a/wakes");
+    if !close(&wakes, true) {
         return;
     }
     let taken = from_files::take_in(home.path(), NOW).unwrap();
     from_files::settle(home.path(), NOW, &taken).unwrap();
+    close(&wakes, false);
     let database = Database::of(home.path());
-    assert!(database.read(|tables| from_files::known_of(tables, "ses_a")).is_err() && file.exists());
-    mode(0o600);
-    assert!(from_files::take_carried(home.path(), |_| false).unwrap());
-    assert_eq!(database.read(|tables| tables.wakes("ses_a")).unwrap()[0].note, "Its note");
+    from_files::take_carried(home.path(), |id| {
+        assert_eq!(id, "bot_a");
+        database.write(|tables| from_files::let_be(tables, id)).unwrap();
+        false
+    }).unwrap();
+    assert_eq!(letters(&database, "bot_a"), Vec::<String>::new());
+}
+
+/// Every bot had a folder for them, also one without any: where that can't go, the bot can have new ones.
+#[cfg(unix)]
+#[test]
+fn an_empty_folder_that_cant_go_keeps_its_bot_from_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let bot = home.path().join("bots/bot_a");
+    put(&bot, &[("session", "ses_ada")]);
+    fs::create_dir(bot.join("wakes")).unwrap();
+    let mode = |mode| fs::set_permissions(&bot, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o500);
+    if fs::write(bot.join("root"), "").is_ok() {
+        return;
+    }
+    let taken = from_files::take_in(home.path(), NOW).unwrap();
+    from_files::settle(home.path(), NOW, &taken).unwrap();
+    from_files::take_carried(home.path(), |_| false).unwrap();
+    let brought = from_files::take_brought(home.path(), "bot_a");
+    mode(0o700);
+    brought.unwrap();
+}
+
+/// The bots' folder that can't be read any more, later on: whose a conversation is isn't known then.
+#[cfg(unix)]
+#[test]
+fn bots_that_cant_be_listed_any_more_are_noticed() {
+    let home = tempfile::tempdir().unwrap();
+    older(home.path());
+    let taken = from_files::take_in(home.path(), NOW).unwrap();
+    from_files::settle(home.path(), NOW, &taken).unwrap();
+    let database = Database::of(home.path());
+    let known = || database.read(from_files::bots_known).is_ok();
+    assert!(known());
+    if !close(&home.path().join("bots"), true) {
+        return;
+    }
+    let there = from_files::take_carried(home.path(), |_| false).unwrap();
+    let then = known();
+    close(&home.path().join("bots"), false);
+    assert_eq!((there, then), (false, false));
+    assert!(from_files::take_carried(home.path(), |_| false).unwrap() && known());
+    assert!(!letters(&database, "bot_a").is_empty());
+}
+
+/// One a sandbox staged that can't be read now isn't an empty, a damaged or no one: it's tried again.
+#[cfg(unix)]
+#[test]
+fn a_staged_one_that_cant_be_read_is_tried_again() {
+    use std::os::unix::fs::PermissionsExt;
+    for (at, less, whole) in [("inbox/wakes/1800000700-Its", 0o000, 0o600), ("inbox/wakes", 0o600, 0o700), ("inbox", 0o600, 0o700)] {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("wakes/ses_a");
+        put(&folder, &[("session", "ses_a"), ("inbox/wakes/1800000700-Its", "Its note")]);
+        let mode = |mode| fs::set_permissions(folder.join(at), fs::Permissions::from_mode(mode)).unwrap();
+        mode(less);
+        if fs::read(folder.join("inbox/wakes/1800000700-Its")).is_ok() {
+            return;
+        }
+        let taken = from_files::take_in(home.path(), NOW).unwrap();
+        from_files::settle(home.path(), NOW, &taken).unwrap();
+        let database = Database::of(home.path());
+        let known = database.read(|tables| from_files::known_of(tables, "ses_a")).is_ok();
+        mode(whole);
+        assert!(!known && folder.join("inbox/wakes/1800000700-Its").exists(), "{at}");
+        assert!(from_files::take_carried(home.path(), |_| false).unwrap());
+        assert_eq!(database.read(|tables| tables.wakes("ses_a")).unwrap()[0].note, "Its note", "{at}");
+    }
 }
 
 /// What can't be understood goes to the trash with the others, also where there's nothing else.
