@@ -67,6 +67,9 @@ pub const COMPUTERS_FEATURE: &str = "computers.by-agents";
 pub const SETTINGS_FEATURE: &str = "settings.by-agents";
 /// Checks the name on the person's delete card under the bot's edit lock.
 pub const DELETE_NAMED: &str = "bots.delete-named";
+/// Says when a changed job is another one, which the person is asked about, and puts it in place
+/// on their yes.
+pub const JOB_ASKS: &str = "bots.job-asks";
 
 impl Tool {
     fn name(self) -> &'static str {

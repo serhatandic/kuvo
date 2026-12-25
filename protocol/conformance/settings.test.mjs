@@ -6,6 +6,7 @@ import http from "node:http";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { test } from "node:test";
+import {seedArtifacts} from "./artifacts-db.mjs";
 import { bench } from "./bench.mjs";
 import { write, openLine, boxBinary, until, queueReady } from "./adapter.mjs";
 
@@ -2003,10 +2004,8 @@ const seedOlder=home=>{
     where:{bots:[],project:home,sessions:["ses_code"],groups:[]},pinned:null,gone:null,updated:"2026-10-26T10:01:00.000Z"};
   const version=(n,text,at)=>({n,at,by:{kind:"agent",session:"ses_code",agent:"engine"},turn:{session:"ses_code",message:"m"+n},via:["write"],
     status:n===1?"added":"modified",edits:1,lines:{added:1,removed:n-1},size:Buffer.byteLength(text),hash:"sha256:"+sha(text),kept:true});
-  write(path.join(home,"artifacts/key"),Buffer.alloc(32,0x24));
-  for (const text of [v1,v2]) write(path.join(home,"artifacts/copies",sha(text).slice(0,2),sha(text)),text);
-  write(path.join(home,"artifacts/log/2026-10.jsonl"),[{a:header,v:version(1,v1,"2026-10-26T10:00:00.000Z")},{a:header,v:version(2,v2,"2026-10-26T10:01:00.000Z")}]
-    .map(e=>JSON.stringify({...e,formatVersion:1})).join("\n")+"\n");
+  seedArtifacts(home,[{a:header,v:version(1,v1,"2026-10-26T10:00:00.000Z")},{a:header,v:version(2,v2,"2026-10-26T10:01:00.000Z")}],
+    [v1,v2].map(text=>[sha(text),text]));
 };
 const storageBox=async(t,name,older=false)=>{
   const {computer}=await bench(t);
@@ -2018,7 +2017,7 @@ const storageBox=async(t,name,older=false)=>{
   const page=async()=>{const r=await ask("GET","kuvo/settings/storage");assert.equal(r.status,200,r.text);return r.json;};
   // (The disk's free space moves by itself.)
   const kept=async()=>{const {free,...rest}=(await ask("GET","kuvo/artifacts/storage")).json;return rest;};
-  return {ask,page,kept};
+  return {ask,page,kept,record};
 };
 
 test("Storage deletes the older versions it showed, and not where they changed since", async t => {
@@ -2027,12 +2026,24 @@ test("Storage deletes the older versions it showed, and not where they changed s
   const before=await kept();
   assert.ok(before.older>0&&before.older===shown.value,JSON.stringify(before));
   assert.equal(shown.actions[0].confirm.button,"Delete Older Versions");
+  assert.equal(shown.line,"Kuvo keeps up to 1 GB of them. A deleted file’s last copy goes after 30 days, unless it’s pinned or an agent showed it to you.");
   assert.equal((await ask("POST","kuvo/artifacts/storage/clear",{was:before.older+1})).status,409);
   assert.deepEqual(await kept(),before);
   const cleared=await ask("POST","kuvo/settings/storage/older-copies/clear",{was:shown.revision});
   assert.equal(cleared.status,200,cleared.text);
   assert.equal(row(cleared.json,"older-copies"),undefined);
   assert.equal((await kept()).older,0);
+});
+
+test("Storage that's open follows what happens to the files agents changed", async t => {
+  const {ask,kept,record}=await storageBox(t,"Storage Followed",true);
+  const lines=await openLine(record,"","kuvo/settings/storage/events");
+  try {
+    const frames=lines.frames();
+    while (!row((await frames.next()).value,"older-copies"));
+    assert.equal((await ask("POST","kuvo/artifacts/storage/clear",{was:(await kept()).older})).status,200);
+    while (row((await frames.next()).value,"older-copies"));
+  } finally { lines.close(); }
 });
 
 // Settings › Vault, on a machine's own vault.

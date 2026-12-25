@@ -38,14 +38,20 @@ pub type Reply<T> = Result<T, GroupChatError>;
 pub type Pending<'a, T> = BoxFuture<'a, Reply<T>>;
 
 /// Storage owns atomic writes and format checks. None means create only.
+/// `save_since` writes only what isn't as in `saved`, which is what's kept.
 /// Held group chats are excluded from live enumeration. Journal operations are
 /// keyed by authenticated peer, direction and delivery ID.
 pub trait GroupChatStore: Send + Sync {
     fn list(&self) -> Reply<Vec<GroupChatId>>;
     fn load(&self, id: &GroupChatId) -> Reply<GroupChat>;
     fn save(&self, group_chat: &GroupChat, previous_revision: Option<u64>) -> Reply<()>;
+    fn save_since(&self, group_chat: &GroupChat, saved: &GroupChat) -> Reply<()>;
     fn journals(&self) -> Reply<Vec<PeerJournal>>;
     fn save_journal(&self, journal: &PeerJournal) -> Reply<()>;
+    /// Keeps `journal` in place of what was kept of that delivery.
+    fn shorten_journal(&self, journal: &PeerJournal) -> Reply<()>;
+    /// The same, with nothing left of what was kept.
+    fn empty_journal(&self, journal: &PeerJournal) -> Reply<()>;
 }
 
 /// A result for the person who asked that bot for it, with the chat's name. `ended`: how its work
@@ -86,6 +92,10 @@ pub trait Voice: Send + Sync {
         member: MemberId,
         tell: Option<Tell>,
     ) -> Pending<'_, ()>;
+    /// The chat was deleted. A member that was made for it is listed as any session from then on.
+    fn forget(&self, _group_chat: GroupChatRef, _member: MemberId) -> Pending<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// Service resolves the authenticated origin, allocates a group chat reference at
@@ -181,6 +191,10 @@ pub trait GroupChatService: Send + Sync {
     fn candidates(&self) -> Pending<'_, Candidates>;
     fn list(&self) -> Pending<'_, watch::Receiver<Arc<GroupChatList>>>;
     fn older(&self, cursor: GroupChatRef) -> Pending<'_, GroupChatList>;
+    /// Marks each one kept here read. How many had something new.
+    fn read_all(&self) -> Pending<'_, u64>;
+    /// What its menu offers.
+    fn actions(&self, group_chat: GroupChatRef) -> Pending<'_, serde_json::Value>;
     fn detail(&self, group_chat: GroupChatRef, reading: Reading) -> Pending<'_, watch::Receiver<Arc<GroupChatDetail>>>;
 }
 
@@ -188,7 +202,10 @@ pub mod discussion;
 mod asks;
 pub use asks::{OpenAsk, OpenAsks};
 mod earlier;
+pub mod old_files;
+mod old_groups;
 pub(crate) mod files;
+mod menu;
 pub mod result;
 pub mod rules;
 pub mod runner;

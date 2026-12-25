@@ -119,6 +119,9 @@ async fn a_file_comes_once_and_whole_to_a_computer_that_was_off_and_through_a_cu
         a.call(LEAD, "group_chat_pass", json!({})).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(b.messages.try_recv().is_err());
+        let given: Vec<_> = Store::new(a.home.path()).journals().unwrap().into_iter()
+            .filter(|sent| matches!(sent.mail.body, MailKind::Grant { .. })).collect();
+        assert_eq!(given.len(), 1);
         // It's back, and gone again with part of the file there.
         link.send_replace(true);
         let folder = b.home.path().join("attachments").join(NEON);
@@ -153,10 +156,8 @@ async fn a_file_comes_once_and_whole_to_a_computer_that_was_off_and_through_a_cu
         b.has(NEON, &said[0], "Plan.key", &bytes);
         // The turn arrives once more: the agent isn't told again, and the file stays the one it was.
         let there = std::fs::metadata(&said[0]).unwrap().modified().unwrap();
-        for sent in Store::new(a.home.path()).journals().unwrap() {
-            if matches!(sent.mail.body, MailKind::Grant { .. }) {
-                b.group_chats.receive(a.here(), sent.mail).await.unwrap();
-            }
+        for sent in given {
+            b.group_chats.receive(a.here(), sent.mail).await.unwrap();
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(b.messages.try_recv().is_err());

@@ -344,21 +344,6 @@ impl Approvals {
         Some(Rule::all(&rules).unwrap_or_default())
     }
 
-    /// Group settings are received as one whole set. A malformed rule must
-    /// not replace the last set the group kept, even though ordinary approval
-    /// views tolerate incomplete rules.
-    pub(crate) fn group_permissions_here(&self) -> Option<Vec<Rule>> {
-        let settings = self.local_settings()?;
-        let Some(rules) = settings.get("permissions").filter(|rules| !rules.is_null()) else {
-            return Some(vec![]);
-        };
-        rules
-            .as_array()?
-            .iter()
-            .map(|rule| serde_json::from_value(rule.clone()).ok())
-            .collect()
-    }
-
     /// The rules a conversation runs with for `approval`: made with Settings › Permissions as they
     /// are (or, where they aren't its own, the Don't Allows it has), its own folders kept, and the
     /// Don't Allows it brought from its lead's computer (`held`) last.

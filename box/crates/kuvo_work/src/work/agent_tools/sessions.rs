@@ -652,13 +652,6 @@ impl Work {
         named: Option<&Path>,
         root: Option<&Path>,
     ) -> Result<(), (u16, String)> {
-        // (Asked in a group chat's turn: that group's, shown and answered there too.)
-        if let Some(session) = ask["session"].as_str()
-            && let Some(group) = self.list.engine().turn_group(session).await
-        {
-            ask["group"] = json!(group.id);
-            ask["groupName"] = json!(group.name);
-        }
         let project = ask["project"].as_str().unwrap_or_default().to_owned();
         let folder = named
             .map(Path::to_path_buf)

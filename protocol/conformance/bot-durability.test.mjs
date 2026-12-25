@@ -93,7 +93,7 @@ test("a job edit commits both fields and held edit timestamps together",opts,asy
   assert.notEqual(saved.jobPending,true);
   // Its page says when, and nothing of who wrote it.
   const page=(await request(record,"GET",`kuvo/bots/${id}/page?memory=apart`,undefined,headers)).json;
-  assert.deepEqual([page.jobChanged,page.jobBy],[saved.edited.jobDetails,undefined]);
+  assert.deepEqual([page.jobChanged,page.role],[saved.edited.jobDetails,undefined]);
 });
 
 test("a job's save keeps what else changed in it meanwhile, and asks where the same lines did",opts,async t=>{

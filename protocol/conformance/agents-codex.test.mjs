@@ -2338,7 +2338,7 @@ for (const scenario of ["quiet", "running", "matching"]) test(
         second: [item("item/completed", { type: "agentMessage", id: "m2", text: "Second finished." })],
       }));
       const { old, next, control } = twoReleases(binary, home, env, relay);
-      const heard = () => fs.readFileSync(path.join(base.HOME, "codex-heard.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+      const heard = () => fs.readFileSync(path.join(base.HOME, "codex-heard.jsonl"), "utf8").split("\n").slice(0, -1).map(JSON.parse);
       const askAt = async listener => (await request(listener, "GET", route + "/permission", undefined, headers)).json?.data?.[0];
       const finished = async (listener, count) => {
         const rows = await transcript(listener, route);
@@ -2511,7 +2511,7 @@ for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Codex
           "An asking tool keeps when it was called and ran, even when answered after the switch.");
         assert.equal(answeredTool.state.status, "completed");
         assert.ok(answeredTool.time.completed >= waitingTool.time.ran);
-        const heard = fs.readFileSync(path.join(base.HOME, "codex-heard.jsonl"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+        const heard = fs.readFileSync(path.join(base.HOME, "codex-heard.jsonl"), "utf8").split("\n").slice(0, -1).map((line) => JSON.parse(line));
         // One app-server all along, initialized once, and the ask answered once.
         assert.equal(heard.filter((line) => line.argv).length, 1);
         assert.equal(heard.filter((line) => line.message?.method === "initialize").length, 1);
@@ -2670,7 +2670,7 @@ test("a Codex background child keeps its pending ask and remembered permission t
       const childRoute="kuvo/agents/api/session/"+child;
       await until(async()=>texts(await transcript(first,childRoute)).includes("Before update."),()=>keeper.log(),30000);
       const parentRows=await until(async()=>{const rows=await transcript(first,route);return rows.at(-1)?.outcome==="succeeded"&&rows;},()=>keeper.log(),30000);
-      const heard=()=>fs.readFileSync(path.join(base.HOME,"codex-heard.jsonl"),"utf8").trim().split("\n").map(JSON.parse);
+      const heard=()=>fs.readFileSync(path.join(base.HOME,"codex-heard.jsonl"),"utf8").split("\n").slice(0, -1).map(JSON.parse);
       const answer=key=>{const id=heard().find(row=>row.asked?.params.itemId===key)?.asked.id;return id&&heard().find(row=>row.message?.id===id&&row.message.method===undefined)?.message;};
       const card=async (listener,command)=>(await sessionAsks(listener,parent)).find(each=>each.resources?.[0]===command);
       write(path.join(base.HOME,"child-ask-remember"),"");const remember=await until(()=>card(first,"printf kept"),()=>keeper.log(),15000);

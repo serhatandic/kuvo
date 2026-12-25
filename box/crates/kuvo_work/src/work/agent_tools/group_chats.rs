@@ -116,7 +116,7 @@ impl Work {
         let wish = |from, words: String| Wish { from, words, bot: Some(leader.to_owned()), used: false, refused: false };
         let Some(prompts) = self.list.engine().turn_prompts(conversation).await else { return vec![] };
         let mut wishes: Vec<_> = prompts.iter().rev()
-            .filter_map(|row| Some(wish(WishFrom::Message(row["id"].as_str()?.to_owned()), kuvo_engine::group_turn::typed(row)?)))
+            .filter_map(|row| Some(wish(WishFrom::Message(row["id"].as_str()?.to_owned()), kuvo_engine::turn_origin::typed(row)?)))
             .collect();
         if let (Some(number), Some(link)) = (item, self.links.get())
             && let Some((id, words)) = link.given_words(conversation, leader, number).await
@@ -191,7 +191,7 @@ impl Work {
                 };
                 let words = match crate::group_chats::bot_elsewhere(&self.peers, bot)? {
                     // (Its computer tells the others the job in a few words.)
-                    Some(there) => there.about.unwrap_or_default(),
+                    Some(there) => crate::bots::primary::whole(bot, &there.about.unwrap_or_default()),
                     None => {
                         let here = crate::bots::here::BotHere::read(&self.bots, bot).ok_or(GroupChatError::Missing)?;
                         job_scope(&crate::bots::job::job_checked(&here)?).to_owned()
@@ -337,9 +337,7 @@ impl Work {
                         "Give the group chat a name and a purpose.".into(),
                     ));
                 }
-                if first["metadata"]["kuvo"]["groupChatGrant"].is_object()
-                    || engine.turn_group(&conversation).await.is_some()
-                {
+                if first["metadata"]["kuvo"]["groupChatGrant"].is_object() {
                     return Err(GroupChatError::Refused(
                         "Open a group chat from the bot's own conversation.".into(),
                     ));
@@ -352,11 +350,6 @@ impl Work {
                 if tool.named().is_none() {
                     return Err(GroupChatError::Refused(
                         "This works in a turn the group chat gives you. From your own turn, name the chat as groupChat in group_chat_say or, as its leader, in group_chat_plan or group_chat_part.".into(),
-                    ));
-                }
-                if engine.turn_group(&conversation).await.is_some() {
-                    return Err(GroupChatError::Refused(
-                        "Do this from a turn in your own conversation.".into(),
                     ));
                 }
                 None

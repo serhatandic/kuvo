@@ -288,6 +288,13 @@ pub enum MailKind {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         ended: Vec<Ending>,
     },
+    // The chat was deleted, so nothing of it is kept and its member there isn't told of it any more. Without
+    // a member, to a computer the person used it from. Only to one with MANAGE_FEATURE.
+    Forget {
+        group_chat: GroupChatRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        member: Option<MemberId>,
+    },
     CheckTask {
         part: GroupChatAssignment,
     },

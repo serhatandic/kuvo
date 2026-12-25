@@ -15,6 +15,8 @@ pub(super) struct Projection {
     line: Option<kuvo_box::messages::Activity>,
     pub messages: Vec<Message>,
     pub problem: Option<String>,
+    /// Its computer said it isn't there any more.
+    pub gone: bool,
     pub ready: bool,
     client: BoxClient,
     live: bool,
@@ -43,6 +45,7 @@ impl Projection {
             line: None,
             messages: vec![],
             problem: None,
+            gone: false,
             ready: false,
             start: 0,
             through: 0,
@@ -84,7 +87,7 @@ impl Projection {
                         }
                     },
                     Err(e) => {
-                        self.fail(e.to_string(), cx);
+                        self.refused(&e, cx);
                         return;
                     }
                 }
@@ -102,7 +105,7 @@ impl Projection {
                             let away = matches!(&e, kuvo_box::Error::Refused(refusal) if refusal.status == 503);
                             let failed = this.update(cx, |v, cx| {
                                 v.waits = away;
-                                v.fail(e.to_string(), cx);
+                                v.refused(&e, cx);
                             });
                             if failed.is_err() || !away {
                                 return;
@@ -145,7 +148,7 @@ impl Projection {
                         detail = match cx.background_executor().spawn(async move { reader.group_chat_detail(&target, after) }).await {
                             Ok(d) => d,
                             Err(e) => {
-                                this.update(cx, |v, cx| v.fail(e.to_string(), cx)).ok();
+                                this.update(cx, |v, cx| v.refused(&e, cx)).ok();
                                 return;
                             }
                         };
@@ -157,6 +160,10 @@ impl Projection {
                 }
             }
         }));
+    }
+    fn refused(&mut self, why: &kuvo_box::Error, cx: &mut Context<Self>) {
+        self.gone = why.refusal().is_some_and(|refusal| refusal.status == 404 && !refusal.older_box);
+        self.fail(why.to_string(), cx);
     }
     /// Whether there are messages before those read.
     pub fn has_earlier(&self) -> bool {
@@ -251,6 +258,7 @@ impl Projection {
             self.ready = !more;
         }
         self.problem = None;
+        self.gone = false;
         self.waits = false;
         cx.notify();
         Ok(more.then_some(self.through))

@@ -20,7 +20,7 @@ use kuvo_wire::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{identity, parent, private, valid_removal};
+use super::{parent, private, valid_removal};
 use crate::{
     Error,
     model::{Identity, Link, Peer, Role},
@@ -155,15 +155,9 @@ impl Completion {
 
     pub(super) async fn publish(
         mut self,
-        root: &Path,
         receipts: &Path,
         report: Report,
     ) -> io::Result<()> {
-        if identity(root)?.is_some() {
-            return Err(io::Error::other(
-                "The wipe’s completion receipt is unavailable.",
-            ));
-        }
         let ack = receipts.join(format!("{}.ack", self.operation));
         let file = self.file(receipts);
         let parent = parent(receipts)?;

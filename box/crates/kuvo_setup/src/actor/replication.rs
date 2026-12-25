@@ -1411,6 +1411,9 @@ pub(super) mod marketplace_replication_tests;
 #[cfg(test)]
 #[path = "lease_word_tests.rs"]
 mod lease_word_tests;
+#[cfg(test)]
+#[path = "lease_connection_tests.rs"]
+mod lease_connection_tests;
 
 #[cfg(test)]
 #[path = "older_computer_tests.rs"]

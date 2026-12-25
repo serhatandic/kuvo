@@ -179,6 +179,7 @@ struct Settings {
     turns: [Mutex<()>; Section::ALL.len()],
     changed: watch::Sender<u64>,
     worktrees: crate::git::Worktrees,
+    artifacts: crate::artifacts::ArtifactStore,
     old_sessions: storage::Lookup,
     measurement: Arc<sizes::Measurement>,
     /// Your Servers' sign-ins under way, and those that ended a moment ago.
@@ -262,9 +263,6 @@ impl Settings {
         }
         if section == Section::Archived {
             folders.push((self.home.join("run/moves"), false));
-        }
-        if section == Section::Storage {
-            folders.push((self.home.join("artifacts/log"), false));
         }
         if section == Section::Vault {
             let bots = self.home.join("bots");
@@ -791,6 +789,7 @@ pub fn register(
     suggestions: Option<kuvo_agents::suggestions::Suggestions>,
     archive_forward: Arc<dyn ArchiveForward>,
     worktrees: crate::git::Worktrees,
+    artifacts: crate::artifacts::ArtifactStore,
 ) -> ArchiveHandle {
     claude::register(routes, home.clone(), account.clone(), is_mac);
     let config_file = crate::config::ConfigPaths::for_home(&home, is_mac).config_file;
@@ -813,6 +812,7 @@ pub fn register(
         turns: std::array::from_fn(|_| Mutex::new(())),
         changed: watch::channel(0).0,
         worktrees,
+        artifacts,
         old_sessions: storage::Lookup::default(),
         measurement: Arc::new(sizes::Measurement::default()),
         mcp_sign_ins: Default::default(),
@@ -891,6 +891,7 @@ pub fn register(
             let mut asks = (section == Section::Vault).then(|| ctx.settings.vault.session_waiting());
             let mut checks = matches!(section, Section::Storage | Section::Computer).then(|| ctx.settings.worktrees.merges.changed.subscribe());
             let mut sizes = (section == Section::Storage).then(|| ctx.settings.measurement.changes());
+            let mut artifacts = (section == Section::Storage).then(|| ctx.settings.artifacts.subscribe());
             Ok(RouteReply::ndjson::<200>(async_stream::stream! {
                 let mut previous = None;
                 loop {
@@ -921,6 +922,7 @@ pub fn register(
                         _ = watched(&mut asks) => {},
                         _ = watched(&mut checks) => {},
                         _ = watched(&mut sizes) => {},
+                        _ = async { match &mut artifacts { Some(changes) => drop(changes.recv().await), None => std::future::pending().await } } => {},
                         _ = agent_events(&mut agent) => {},
                         result = async { match &mut setup { Some(s) => s.changed().await, None => std::future::pending().await } } => if !result { setup = None; },
                         result = async { match &mut peer { Some(p) => p.changed().await.is_ok(), None => std::future::pending().await } } => if !result { peer = None; },

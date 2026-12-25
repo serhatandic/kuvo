@@ -7,7 +7,6 @@
 use gpui::{AnyElement, App, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Styled, canvas, div, px};
 use kuvo_box::areas::Look;
 use kuvo_box::group_chats::{GroupChatSummary, Member};
-use kuvo_box::groups::GroupMember;
 use kuvo_ui::bot::paint::paint_profile_bot_cutout;
 use kuvo_ui::bot::{Manner, Motion, Shape, State, seed_of};
 use kuvo_ui::{
@@ -41,12 +40,6 @@ pub enum Place {
     Session { id: String, provider: Option<String> },
 }
 
-/// A chat's places, in its member order: every member's face up to three; past that, two faces
-/// and "+N" for the rest.
-pub fn places(members: &[GroupMember], bots: &Bots) -> Vec<Place> {
-    stack(members.iter().map(|member| bot(&member.id, member.look.as_ref(), bots)).collect(), PLACES)
-}
-
 /// The members of a chat, for its row.
 pub fn members_of(chat: &GroupChatSummary, bots: &Bots) -> Vec<Place> {
     stack(everyone(chat, bots), PLACES)
@@ -62,9 +55,9 @@ pub fn participants(chat: &GroupChatSummary, bots: &Bots) -> Vec<Vec<Place>> {
 
 /// Everyone in a chat, its leader first.
 fn everyone(chat: &GroupChatSummary, bots: &Bots) -> Vec<Place> {
-    let leader = bot(&chat.leader, None, bots);
+    let leader = bot(&chat.leader, bots);
     let others = chat.other_members.iter().flatten().map(|member| match member {
-        Member::Bot(m) => bot(&m.bot, None, bots),
+        Member::Bot(m) => bot(&m.bot, bots),
         Member::Session(m) => Place::Session {
             id: m.session.clone(),
             provider: chat.session_providers.as_ref().and_then(|providers| providers.get(&m.session)).cloned(),
@@ -83,9 +76,8 @@ fn stack(mut places: Vec<Place>, most: usize) -> Vec<Place> {
     places
 }
 
-fn bot(id: &str, look: Option<&Look>, bots: &Bots) -> Place {
-    let look = look.cloned()
-        .or_else(|| bots.bots.iter().find(|bot| bot.id == id).map(|bot| bot.look.clone()))
+fn bot(id: &str, bots: &Bots) -> Place {
+    let look = bots.bots.iter().find(|bot| bot.id == id).map(|bot| bot.look.clone())
         .or_else(|| bots.elsewhere.iter().find(|bot| bot.id == id).and_then(|bot| bot.look.clone()))
         .unwrap_or_else(unknown_bot_look);
     Place::Face {id: id.to_owned(), look}
@@ -229,8 +221,8 @@ pub fn faces(group: &str, places: Vec<Place>, behind: &Behind, cx: &App) -> AnyE
 mod tests {
     use super::*;
 
-    fn member(id: &str, look: Option<Look>) -> GroupMember {
-        serde_json::from_value(serde_json::json!({ "id": id, "name": id, "look": look.map(|l| serde_json::json!({ "color": l.color, "shape": l.shape, "face": l.face })) })).unwrap()
+    fn there(id: &str, look: Option<Look>) -> kuvo_box::bots::Elsewhere {
+        serde_json::from_value(serde_json::json!({ "id": id, "look": look.map(|l| serde_json::json!({ "color": l.color, "shape": l.shape, "face": l.face })) })).unwrap()
     }
 
     fn sky() -> Look {
@@ -250,23 +242,17 @@ mod tests {
     #[test]
     fn up_to_three_faces_in_member_order_then_two_and_more() {
         let bots = Bots::default();
-        let chat = |n: usize| (0..n).map(|ix| member(&format!("bot_{}", (b'e' - ix as u8) as char), Some(sky()))).collect::<Vec<_>>();
-        assert_eq!(ids(&places(&chat(1), &bots)), ["bot_e"]);
-        assert_eq!(ids(&places(&chat(3), &bots)), ["bot_e", "bot_d", "bot_c"]);
-        assert_eq!(ids(&places(&chat(4), &bots)), ["bot_e", "bot_d", "+2"]);
-        assert_eq!(ids(&places(&chat(5), &bots)), ["bot_e", "bot_d", "+3"]);
+        let chat = |n: usize| stack((0..n).map(|ix| bot(&format!("bot_{}", (b'e' - ix as u8) as char), &bots)).collect(), PLACES);
+        assert_eq!(ids(&chat(1)), ["bot_e"]);
+        assert_eq!(ids(&chat(3)), ["bot_e", "bot_d", "bot_c"]);
+        assert_eq!(ids(&chat(4)), ["bot_e", "bot_d", "+2"]);
+        assert_eq!(ids(&chat(5)), ["bot_e", "bot_d", "+3"]);
     }
 
     #[test]
-    fn a_member_whose_look_is_unknown_gets_the_neutral_face() {
-        let places = places(&[member("bot_gone", None)], &Bots::default());
-        assert_eq!(places, [Place::Face { id: "bot_gone".into(), look: unknown_bot_look() }]);
-    }
-
-    #[test]
-    fn a_member_the_chat_gives_no_look_is_drawn_as_the_bots_list_has_it() {
-        let there: kuvo_box::bots::Elsewhere = serde_json::from_value(serde_json::json!({ "id": "bot_far", "look": { "color": "sky", "shape": "round", "face": "calm" } })).unwrap();
-        let bots = Bots { elsewhere: vec![there], ..Bots::default() };
-        assert_eq!(places(&[member("bot_far", None)], &bots), [Place::Face { id: "bot_far".into(), look: sky() }]);
+    fn a_member_is_drawn_as_the_bots_list_has_it_or_with_the_neutral_face() {
+        let bots = Bots { elsewhere: vec![there("bot_far", Some(sky()))], ..Bots::default() };
+        assert_eq!(bot("bot_far", &bots), Place::Face { id: "bot_far".into(), look: sky() });
+        assert_eq!(bot("bot_gone", &bots), Place::Face { id: "bot_gone".into(), look: unknown_bot_look() });
     }
 }

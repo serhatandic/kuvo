@@ -804,7 +804,7 @@ test("a Codex conversation brings its native rollout and portable rows to anothe
   assert.equal(sent.status, 200, sent.text);
   const heard = path.join(target.env.HOME, "codex-heard.jsonl");
   const resumed = await until(() => {
-    try { return fs.readFileSync(heard,"utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)).find(line => line.message?.method === "thread/resume"); }
+    try { return fs.readFileSync(heard,"utf8").split("\n").slice(0, -1).map(line => JSON.parse(line)).find(line => line.message?.method === "thread/resume"); }
     catch { return false; }
   }, () => targetProcess.log(), 20000);
   assert.equal(resumed.message.params.threadId, native);
@@ -833,7 +833,7 @@ test("a Codex conversation brings its native rollout and portable rows to anothe
   }, () => targetProcess.log() + "\n" + srcProcess.log(), 60000);
   assert.equal(returned.state, "done", JSON.stringify(returned));
   await moveRetired(target, back.json.move.id, () => targetProcess.log() + "\n" + srcProcess.log());
-  const closed = fs.readFileSync(heard, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line))
+  const closed = fs.readFileSync(heard, "utf8").split("\n").slice(0, -1).map(line => JSON.parse(line))
     .some(line => line.message?.method === "thread/unsubscribe" && line.message.params?.threadId === native);
   assert.ok(closed, "The source's native conversation was not closed before carrying it back.");
   assert.equal(fs.readFileSync(path.join(source.env.CODEX_HOME, relative), "utf8"), later);

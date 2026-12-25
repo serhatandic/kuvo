@@ -908,7 +908,7 @@ test("Antigravity's record children and parent finish once through a resident re
     const brain=path.join(home,"agents","antigravity","profile","antigravity-acp","brain");
     const record=(id,steps)=>write(path.join(brain,id,".system_generated","logs","transcript.jsonl"),steps.map((step,index)=>JSON.stringify({step_index:index,status:"DONE",...step})).join("\n")+"\n");
     const {old,next,control}=twoReleases(binary,home,env,relay);
-    const heard=()=>{try{return fs.readFileSync(path.join(base.HOME,"acp-heard.jsonl"),"utf8").trim().split("\n").map(JSON.parse);}catch{return[];}};
+    const heard=()=>{try{return fs.readFileSync(path.join(base.HOME,"acp-heard.jsonl"),"utf8").split("\n").slice(0, -1).map(JSON.parse);}catch{return[];}};
     try{
       await control(["select",old]);keeper=boxCommand(binary,home,env,relay,["keep"]);
       const first=await keptListener(home,keeper);residents.push(first.pid);

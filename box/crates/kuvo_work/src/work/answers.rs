@@ -418,7 +418,6 @@ impl Work {
             told: text,
             line: &line,
             card: Some(&ask["answered"]["card"]).filter(|card| card.is_object()),
-            group: ask["group"].as_str(),
         });
         if told.await.is_ok() {
             let _ = self.change_asks(|asks| {

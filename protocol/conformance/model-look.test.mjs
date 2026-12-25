@@ -107,7 +107,7 @@ test("Claude Code is asked again however lately it listed its models, and never 
     const partly = await box.press(claude);
     assert.equal(partly.tone, "plain", JSON.stringify(partly));
 
-    const heard = fs.readFileSync(file("claude-heard.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+    const heard = fs.readFileSync(file("claude-heard.jsonl"), "utf8").split("\n").slice(0, -1).map(line => JSON.parse(line));
     assert.deepEqual(heard.filter(line => line.type === "user"), [], "A look started a turn.");
   } finally {
     await agent.close();

@@ -159,26 +159,6 @@ fn back_from_an_item_opened_in_a_session_is_that_session_and_forward_the_item(cx
     assert_eq!(place(&workspace, cx), item_234());
 }
 
-#[gpui::test]
-fn back_from_an_item_opened_in_a_group_chat_is_that_chat(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.work_item_fixture("wqi_234", json!({ "owner": "grp_launch" }), None);
-    stand_in.work_queue_mention_fixture(TEXT, json!([{ "start": 13, "end": 17, "number": 234 }]));
-    stand_in.group_says("grp_launch", "bot_mira", TEXT);
-    let (workspace, cx) = open(cx, stand_in);
-    cx.dispatch_action(kuvo::area::ShowBots);
-    click(cx, "group-grp_launch");
-    let chat = place(&workspace, cx);
-    assert_eq!((chat.0, chat.1.as_deref()), (Area::Bots, None));
-    assert!(chat.3.as_deref().is_some_and(|row| row.contains("grp_launch")), "{chat:?}");
-    click(cx, "item-chip-234");
-    assert_eq!(place(&workspace, cx), item_234());
-    keys(cx, "cmd-[");
-    assert_eq!(place(&workspace, cx), chat);
-    keys(cx, "cmd-]");
-    assert_eq!(place(&workspace, cx), item_234());
-}
-
 /// Back to a conversation left for another is back where it was read up to, not at its end; one
 /// left at its end comes back at its end.
 #[gpui::test]
