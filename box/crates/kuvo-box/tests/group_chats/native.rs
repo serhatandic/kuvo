@@ -1366,7 +1366,7 @@ async fn a_remote_specialist_joins_once_on_the_requested_model() {
 impl Machine {
     /// What Ivy may do on its own, and whether Full Access is confirmed on this computer.
     async fn allows(&self, ivy: Option<&str>, full: bool) {
-        std::fs::write(self.home.path().join("box/approval.json"), json!({"fullAccess":full,"since":1}).to_string()).unwrap();
+        kuvo_store::new_sessions::change_approvals(self.home.path(), |kept| kept.insert("fullAccess".into(), json!(full))).unwrap();
         let Some(approval) = ivy else { return };
         let rules = match approval {
             "fullAccess" => json!([]),

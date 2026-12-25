@@ -6,7 +6,7 @@ use super::{
     source,
 };
 use crate::{Disk, Error, entries, install::HomeFacts, metadata};
-use kuvo_store::{files, format, home::Home, layout, locks::OwnedLock};
+use kuvo_store::{files, format, home::Home, layout, locks::OwnedLock, settings_store};
 use serde::Serialize;
 use serde_json::json;
 use std::{
@@ -338,7 +338,10 @@ fn publish(
         fs::copy(release.join("box.json"), stage.join("box.json"))?;
     }
     if keeps_awake_off {
-        files::write_new(&stage.join("box/work.json"), br#"{"keepsAwake":false}"#)?;
+        settings_store::change(&stage, settings_store::WORK, |work| {
+            work.insert("keepsAwake".into(), false.into());
+            Ok(())
+        })?;
     }
     files::write_new(&stage.join(kuvo_os::mac_box::KIND_FILE), b"mac\n")?;
     files::sync_tree(&stage, &disk.0)?;

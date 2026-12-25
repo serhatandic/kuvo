@@ -501,6 +501,7 @@ impl Work {
         let hub = kuvo_os::watch::WatchHub::default();
         let mut files = kuvo_os::watch::FileSet::new(hub.clone());
         let mut bot_files = kuvo_os::watch::FileSet::new(hub);
+        let mut chosen = kuvo_store::settings_store::changes();
         if kind != Follow::Oversight { bot_files.set_child_files(self.bots.clone(), ["bot.json", "session"]); }
         async_stream::try_stream! {
             let mut previous: Option<Value> = None;
@@ -529,6 +530,7 @@ impl Work {
                 tokio::select! {
                     () = cancel.cancelled() => break,
                     _ = files.changed() => {},
+                    _ = chosen.changed(), if kind == Follow::Asks => {},
                     _ = asked.changed(), if kind != Follow::Oversight => {},
                     _ = bot_files.changed(), if kind != Follow::Oversight => {},
                     changed = bots.changed(), if kind != Follow::Oversight => if changed.is_err() { break; },

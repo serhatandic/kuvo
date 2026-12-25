@@ -51,7 +51,10 @@ fn expand(path: &str) -> String {
 }
 async fn projects(ctx: &Context) -> Result<Value, Refusal> {
     let work = ctx.ask(Method::GET, "kuvo/work/settings", None).await?;
-    readable(ctx, &["box/work.json"])?;
+    if let Err(error) = kuvo_store::settings_store::read(&ctx.settings.home, kuvo_store::settings_store::WORK) {
+        eprintln!("Kuvo could not read where new projects go: {error}");
+        return Err(refused(StatusCode::CONFLICT, "Where new projects go can’t be read on this computer, so Kuvo leaves it alone."));
+    }
     Ok(stamped(worktrees::page(&work)))
 }
 

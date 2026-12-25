@@ -291,10 +291,10 @@ pub(super) fn register(bots: Bots, routes: &mut Registry, marketplace: Option<Ar
                 let mut peers = bots.inner.peers.clone();
                 let hub = kuvo_os::watch::WatchHub::default();
                 let mut files = kuvo_os::watch::FileSet::new(hub.clone());
-                files.set_targets(vec![bots.inner.run.join("bots-seen/seen.json"), bots.inner.run.join("link.json"),
-                    bots.inner.home.join(kuvo_store::pins::FILE), bots.inner.home.join(kuvo_services::setup_choices::FILE)],
+                files.set_targets(vec![bots.inner.run.join("bots-seen/seen.json"), bots.inner.run.join("link.json"), bots.inner.home.join(kuvo_services::setup_choices::FILE)],
                     vec![(bots.inner.run.join("bots-held"), false), (bots.inner.run.join("moves"), false)]);
                 let mut bot_files = kuvo_os::watch::FileSet::new(hub);
+                let mut chosen = kuvo_store::settings_store::changes();
                 bot_files.set_child_files(bots.inner.bots.clone(), ["bot.json", "session", "job.json", "MEMORY.md", "paused", "wakes", "watches", "summaries", "setup-state.json"]);
                 let mut previous: Option<Value> = None;
                 loop {
@@ -318,6 +318,7 @@ pub(super) fn register(bots: Bots, routes: &mut Registry, marketplace: Option<Ar
                         changed = wakes.changed() => if changed.is_err() { break; },
                         _ = bot_files.changed() => {},
                         _ = files.changed() => {},
+                        _ = chosen.changed() => {},
                         changed = sessions.changed() => if changed { timer_fires::sleep(Timer::BotsFollow, SETTLES).await; } else { break; },
                         changed = peers.changed() => if changed.is_err() { break; },
                         () = async { match deadline {

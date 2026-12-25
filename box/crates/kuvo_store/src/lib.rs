@@ -69,6 +69,7 @@ pub fn now_secs() -> i64 {
 }
 
 pub mod settings;
+pub mod settings_store;
 pub mod subagents;
 
 /// What to do when a helper cannot take messages itself.

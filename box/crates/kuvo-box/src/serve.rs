@@ -88,6 +88,18 @@ pub async fn run(
     {
         eprintln!("Settling what an earlier box left: {error}");
     }
+    // Held for as long as this runs, so its settings are opened once.
+    let settings = kuvo_store::settings_store::Settings::of(home);
+    {
+        let settings = settings.clone();
+        if let Err(error) = tokio::task::spawn_blocking(move || settings.start()).await? {
+            // (A version that can't bring them along isn't kept: the one before it still has them.)
+            if kuvo_store::kuvo_updates::on_trial(home) {
+                return Err(error.into());
+            }
+            eprintln!("Kuvo could not open the computer's settings: {error}");
+        }
+    }
     let analytics = analytics::start(home);
     stop_when_replaced();
     let mut steps = vec![("home", std::time::Instant::now())];

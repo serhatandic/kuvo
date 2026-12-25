@@ -180,7 +180,7 @@ pub async fn read(ctx: &Context) -> Value {
     let asked = together(told, today(now), own, &asked_here.stopped, kuvo_os::platform::person_home().as_deref());
     let week = Week { asked: &asked, computers: &counts };
     let Some(mode) = &mode else {
-        let card = damaged(ctx, &ctx.settings.home.join(new_sessions::APPROVALS), page::damaged).await;
+        let card = damaged(ctx, &kuvo_store::settings_store::unread(&ctx.settings.home, kuvo_store::settings_store::APPROVAL), page::damaged).await;
         return stamped(page::page(computers, Err(card), rules, agents, &week));
     };
     stamped(page::page(computers, Ok(mode.everywhere.as_deref().unwrap_or(kuvo_protocol::approval::FIRST)), rules, agents, &week))

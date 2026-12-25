@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { bench } from "./bench.mjs";
 import { write, openLine, boxBinary, until, queueReady } from "./adapter.mjs";
 
+import { chosen, choose } from "./settings-store.mjs";
 import { sessionOf } from "./engine.mjs";
 import { stopFixtureHolders, stopPids } from "./claude.mjs";
 import { opencodePid, installOpenCode as installNativeOpenCode, openCodeEnv, openCodeProgram, standInOpenCode } from "./opencode-model.mjs";
@@ -588,14 +589,14 @@ test("new sessions: the model and how it thinks, and the mode they start in pick
   };
   const high = await pick("thinking", "high");
   assert.equal(high.status, 200, high.text);
-  assert.deepEqual(JSON.parse(readFileSync(path.join(box.home, "box", "new-sessions.json"), "utf8")), { thinking: "high" });
+  assert.deepEqual(chosen(box.home, "new-sessions"), { thinking: "high" });
   const mode = await pick("start", "acceptEdits", "permissions");
   assert.equal(mode.status, 200, mode.text);
   assert.equal(row(mode.json, "start").value, "acceptEdits");
   assert.equal((await ask("GET", "kuvo/approval")).json.default, "acceptEdits");
   assert.equal((await pick("start", "auto", "permissions")).status, 400);
   assert.equal((await pick("thinking", "automatic")).status, 200);
-  assert.ok(!existsSync(path.join(box.home, "box", "new-sessions.json")), "Nothing chosen, nothing kept.");
+  assert.deepEqual(chosen(box.home, "new-sessions"), {}, "Nothing chosen, nothing kept.");
   // The one used last thinks as it did: there's nothing to pick for it.
   const last = await pick("new-model", "automatic");
   assert.equal(last.status, 200, last.text);
@@ -872,8 +873,8 @@ test("coding agents wait for a person by default, and each choice of how they up
     assert.equal(changed.status,200,changed.text);
     choice=row(changed.json,choice.id);
     assert.equal(choice.value,value);
-    assert.equal(kept("box/agents-update-themselves.json"),themselves);
-    assert.equal(kept("agents/early-versions.json").all,early);
+    const updates=chosen(box.home,"agent-updates");
+    assert.deepEqual([updates.themselves,updates.all],[themselves,early]);
   }
   const kuvo=row((await ask("GET","kuvo/settings/updates")).json,"kuvo-versions");
   const betas=await ask("PATCH","kuvo/settings/updates",{row:kuvo.id,was:kuvo.revision,value:"betas"});
@@ -925,7 +926,7 @@ test("a saved Auto session reads as Ask First without changing its saved mode", 
   assert.equal(saved.json.effective,"askFirst");
   assert.equal(saved.json.held,undefined);
   assert.equal(kept(box,"ses_oldAuto").metadata.kuvo.approval,"auto");
-  assert.equal(JSON.parse(readFileSync(path.join(box.home,"box","approval.json"),"utf8")).last,"auto");
+  assert.equal(chosen(box.home,"approval").last,"auto");
   const created=await ask("POST","kuvo/sessions",{title:"New conversation",chat:true});
   assert.equal(created.status,200,created.text);
   const newSession=keptAll(box).find(s=>s.title==="New conversation");
@@ -2588,11 +2589,12 @@ test("Vault answers what agents wait on you for from the page: once from any cli
 });
 
 // Settings › Permissions, on a computer whose engine settings hold one rule of yours.
-const permissionsBox=async(t,name)=>{
+const permissionsBox=async(t,name,before=()=>{})=>{
   const {computer}=await bench(t);
   const box=await computer(name);
   const file=path.join(box.home,settingsFile);
   write(file,JSON.stringify({permissions:[push]}));
+  before(box.home);
   const record=await box.start().ready();
   const ask=box.connect(record);
   const page=async()=>{const r=await ask("GET","kuvo/settings/permissions");assert.equal(r.status,200,r.text);return r.json;};
@@ -2676,8 +2678,7 @@ test("Permissions changes, adds and removes a rule, keeps the others, refuses a 
 });
 
 test("Permissions: how sessions start can't be read, which says so alone; your rules go on, and sessions ask first", async t => {
-  const {box,ask,page}=await permissionsBox(t,"Approvals Unread");
-  write(path.join(box.home,"box/approval.json"),"{broken");
+  const {ask,page}=await permissionsBox(t,"Approvals Unread",home=>write(path.join(home,"box/approval.json"),"{broken"));
   const shown=await page();
   assert.deepEqual(shown.groups[0].rows.map(r=>[r.id,r.tone]),[["start-unread","warning"]]);
   assert.match(shown.groups[0].rows[0].line,/^They start in Ask First until the file is put right\./);
@@ -2821,10 +2822,9 @@ test("Browser: a site said Never to is offered again by its row's Offer Again, a
 test("an unreadable approval file refuses a change without replacing it", async t => {
   const { computer } = await bench(t);
   const box = await computer("Approvals");
-  const ask = box.connect(await box.start().ready());
-  assert.equal((await ask("PATCH", "kuvo/approval", { fullAccess: true })).status, 200);
   const file = path.join(box.home, "box", "approval.json");
   write(file, "{ broken");
+  const ask = box.connect(await box.start().ready());
   const refused = await ask("PATCH", "kuvo/approval", { fullAccess: false });
   assert.equal(refused.status, 503, refused.text);
   assert.equal(readFileSync(file, "utf8"), "{ broken");
@@ -2843,6 +2843,13 @@ test("an unreadable approval file refuses a change without replacing it", async 
   assert.equal(saved.status, 200, saved.text);
   assert.equal(saved.json.fullAccess, false);
   assert.equal(saved.json.default, "askFirst");
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).fullAccess, true, "An earlier version still finds its own.");
+  // Later, what's kept here itself can't be read: nothing is allowed, and nothing is written.
+  choose(box.home, "approval", { fullAccess: "yes" });
+  const unread = await ask("PATCH", "kuvo/approval", { fullAccess: true });
+  assert.equal(unread.status, 503, unread.text);
+  assert.equal((await ask("GET", "kuvo/approval")).json.fullAccess, false);
+  assert.equal(chosen(box.home, "approval").fullAccess, "yes");
 });
 
 // OpenCode's sign-ins, answered by a stand-in exactly as OpenCode 2.6.7 does (its Integration.Attempt
@@ -2991,11 +2998,11 @@ test("unreadable worktree settings never show a raw Rust error", async t => {
   const { computer } = await bench(t);
   const box = await computer("Unreadable worktrees");
   write(path.join(box.home, settingsFile), "{}");
-  const ask = box.connect(await box.start().ready());
   write(path.join(box.home, "box/work.json"), Buffer.from([0xff]));
+  const ask = box.connect(await box.start().ready());
   const page = await ask("GET", "kuvo/settings/worktrees");
   assert.equal(page.status, 200, page.text);
-  assert.deepEqual(page.json.notes, [{ words: "It isn't plain JSON, so Kuvo leaves it alone. (Comments aren't supported here.)", tone: "warning" }]);
+  assert.deepEqual(page.json.notes, [{ words: "Where new projects go can’t be read on this computer, so Kuvo leaves it alone.", tone: "warning" }]);
 });
 
 // Which coding agents are set up here is known without OpenCode's providers: only Accounts reads those.

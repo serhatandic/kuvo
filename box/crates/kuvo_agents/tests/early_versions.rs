@@ -142,13 +142,13 @@ impl Here {
                 kind: AgentKind::Codex,
                 tags: &["alpha"],
                 build: Build { package: "stand".into(), suffix: "-here".into(), part: "package/vendor/here".into(), entry: "bin/stand".into() },
-                on: EarlyVersions::at(&self.home.join("agents")).has(AgentKind::Codex),
+                on: EarlyVersions::of(&self.home).has(AgentKind::Codex),
             }),
         }
     }
 
     fn turn(&self, on: bool) {
-        EarlyVersions::at(&self.home.join("agents")).choose(on).unwrap();
+        EarlyVersions::of(&self.home).choose(on).unwrap();
     }
 
     async fn read(&self, newest: Newest) -> Maintenance {

@@ -3,7 +3,7 @@
 //! with this computer's Settings › Permissions, so a Don't Allow there holds in every one.
 //!
 //! Auto needs the sandbox; this box runs none yet, so a conversation set to Auto asks first, and
-//! says why. Full Access is had once you confirmed it here (`box/approval.json`).
+//! says why. Full Access is had once you confirmed it here .
 
 use std::path::{Path, PathBuf};
 
@@ -176,7 +176,7 @@ pub struct Kept {
     pub pending: bool,
 }
 
-/// This computer's approvals: what you confirmed and how sessions start (`box/approval.json`), and its
+/// This computer's approvals: what you confirmed and how sessions start, and its
 /// Settings › Permissions.
 #[derive(Clone)]
 pub struct Approvals {
@@ -193,10 +193,6 @@ impl Approvals {
             owns_settings_by_file: !is_mac,
             is_mac,
         }
-    }
-
-    pub fn file(&self) -> PathBuf {
-        self.home.join(kuvo_store::new_sessions::APPROVALS)
     }
 
     fn kept(&self) -> Map<String, Value> {

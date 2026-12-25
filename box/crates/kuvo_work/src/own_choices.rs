@@ -1,7 +1,5 @@
 //! What each computer keeps for itself of the setup's choices: how it's kept awake, whether
 //! your other computers may start work on it, and how sessions start there where that's its own. Changed from anywhere, it's written where its page does.
-use std::path::PathBuf;
-
 use kuvo_services::setup_choices::Own;
 use kuvo_setup::choices::{KEEP_AWAKE, OTHER_COMPUTERS, START};
 use serde_json::{Map, Value, json};
@@ -42,7 +40,4 @@ impl Own for OwnChoices {
         }
     }
 
-    fn files(&self) -> Vec<PathBuf> {
-        vec![self.work.file().to_owned(), self.approvals.file()]
-    }
 }
