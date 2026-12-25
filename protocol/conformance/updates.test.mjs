@@ -2,6 +2,7 @@
 // Each scenario uses freshly generated test signing keys and isolated local packs.
 // The legacy returning-member scenario requires the stored beta.60 executable in
 // KUVO_CONFORMANCE_BETA60_BOX_BIN; the independent-updater scenario uses KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.
+import { doneRow } from "./done-store.mjs";
 import { releasedFixture, releasedPack } from "./released-pack.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -1862,7 +1863,7 @@ test("the returning bridge stays out of work placement during its Rust trial", {
     write(file, encode(saved));
     // An already in-flight authenticated request must be ignored during the trial too.
     const inFlight = mail(from, to, peer, { call: { id, from: lead, made: at, at, ...call } });
-    calls.push({ id, file, to, child, inFlight, result: path.join(to.home, "run/work/call-results", id + ".json") });
+    calls.push({ id, file, to, child, inFlight, result: () => doneRow(to.home, "call", id)?.at });
   }
   // A real caller, not a prebuilt outbox record, also keeps its work call through the trial.
   const requested = [];
@@ -1931,9 +1932,9 @@ test("the returning bridge stays out of work placement during its Rust trial", {
     assert.equal(readJSON(saved).sentTo, undefined);
     assert.equal(to.agents.cancels(child), 0);
   }
-  for (const { file, to, child, result } of calls) {
+  for (const { id, file, to, child } of calls) {
     assert.equal(readJSON(file).sentTo, undefined, "the held call must not be marked sent");
-    assert.equal(fs.existsSync(result), false, "an in-flight call must not be accepted on trial");
+    assert.equal(doneRow(to.home, "call", id), undefined, "an in-flight call must not be accepted on trial");
     assert.equal(to.agents.cancels(child), 0);
   }
 
@@ -1968,9 +1969,9 @@ test("the returning bridge stays out of work placement during its Rust trial", {
   const confirmed = announcedBy(sent).findIndex((agents, at) => at >= sentBefore && agents?.computer?.kuvo === body.version && !agents.computer.switching);
   const firstCall = sent.findIndex((value, at) => at >= sentBefore && value.call);
   assert.ok(confirmed >= 0 && confirmed < firstCall, "confirmation must precede the first work call on the wire");
-  await until(() => calls.every(({ result }) => fs.existsSync(result)),
+  await until(() => calls.every(({ result }) => result()),
     () => "the saved work calls should reach the actual resident adapter after confirmation: " + JSON.stringify(calls.map(({ id, file, result }) => ({
-      id, completed: fs.existsSync(result), pending: fs.existsSync(file) ? readJSON(file) : null,
+      id, completed: result(), pending: fs.existsSync(file) ? readJSON(file) : null,
     }))), 20000);
   for (const { id, to, child, inFlight } of calls) {
     // The exact packet held on trial is valid, not just an unrecognized wire shape.
@@ -1993,7 +1994,7 @@ test("the returning bridge stays out of work placement during its Rust trial", {
     await staysAt(1, () => heard().length, "the caller's lead should hear it once");
     assert.equal(to.agents.cancels(child), 1);
     const id = path.basename(saved, ".json");
-    assert.ok(fs.existsSync(path.join(to.home, "run/work/call-results", id + ".json")));
+    assert.ok(doneRow(to.home, "call", id)?.at);
     const source = readJSON(path.join(from.home, "run/link.json")), destination = readJSON(path.join(to.home, "run/link.json"));
     const sourceSecret = Buffer.from(source.key, "base64url"), destinationSecret = Buffer.from(destination.key, "base64url");
     const sourceAddress = relayAddress(Buffer.from(source.secret, "base64url")), destinationAddress = relayAddress(Buffer.from(destination.secret, "base64url"));
