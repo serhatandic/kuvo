@@ -105,7 +105,8 @@ impl Wakes {
     }
 
     async fn fire(self, mut stopping: watch::Receiver<bool>, bots: crate::bots::Bots) {
-        let env = check::environment();
+        let mut env = check::environment();
+        kuvo_agents::login_path::for_agent(&mut env);
         let mut changes = self.changes();
         let mut pace = Pace::new(Instant::now());
         let mut watching: Option<JoinHandle<()>> = None;

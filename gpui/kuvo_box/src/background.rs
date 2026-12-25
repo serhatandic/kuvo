@@ -86,6 +86,9 @@ pub struct Activity {
     /// Which computers can't be reached, as its box words it: "windows-pc last seen 2h ago".
     #[serde(default, rename = "awayWords")]
     pub away_words: Option<String>,
+    /// How many of its bot's sessions ended since you last looked at it, but those that failed.
+    #[serde(default, rename = "endedSinceVisit")]
+    pub ended_since_visit: usize,
     pub sessions: Vec<ActivitySession>,
     #[serde(default, rename = "lastSeenSessions")]
     pub last_seen_sessions: Vec<LastSeenSession>,

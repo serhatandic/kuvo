@@ -4,14 +4,18 @@
 
 use std::{
     ffi::{OsStr, OsString},
+    path::PathBuf,
     sync::RwLock,
     time::Duration,
 };
 
+use crate::opencode::from_agents;
 use kuvo_os::platform::{Account, Environment, Platform, current_login_environment, env_value, join_path};
 
 static OPENCODE_ENV: RwLock<Option<Environment>> = RwLock::new(None);
 static PATH: RwLock<Option<OsString>> = RwLock::new(None);
+/// The Kuvo home whose `opencode` the agents get (`opencode::from_agents`).
+static HOME: RwLock<Option<PathBuf>> = RwLock::new(None);
 static REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Read the shell before starting the resident's agents, and when Accounts is refreshed.
@@ -60,11 +64,72 @@ pub async fn refresh(box_home: &std::path::Path) {
     if let Some(path) = path {
         *PATH.write().unwrap_or_else(|poison| poison.into_inner()) = Some(path);
     }
+    let home = box_home.to_owned();
+    *HOME.write().unwrap_or_else(|poison| poison.into_inner()) = Some(home.clone());
+    let kept = tokio::task::spawn_blocking(move || {
+        from_agents::keep(&home, crate::program_updates::opencode_definition(&home).is_some())
+    }).await;
+    if let Ok(Err(error)) = kept {
+        eprintln!("The agents' opencode command couldn't be kept: {error}");
+    }
+}
+
+/// The environment an agent starts with: the shell's, and its PATH as agents have it.
+pub fn agent_environment() -> Environment {
+    let mut env = environment();
+    // (The person's own folders for OpenCode, as `KUVO_OWN_<name>` keeps what the launcher found.)
+    if let Some(captured) = OPENCODE_ENV.read().unwrap_or_else(|poison| poison.into_inner()).as_ref() {
+        for (name, value) in captured {
+            if cfg!(windows) && name.to_string_lossy().starts_with("XDG_") {
+                continue;
+            }
+            env.insert(format!("KUVO_OWN_{}", name.to_string_lossy()).into(), value.clone());
+        }
+    }
+    for_agent(&mut env);
+    env
+}
+
+/// Give `env` the PATH agents have: Kuvo's `opencode` for them before the person's.
+pub fn for_agent(env: &mut Environment) {
+    let home = HOME.read().unwrap_or_else(|poison| poison.into_inner()).clone();
+    if let Some(home) = home {
+        let path = from_agents::first(&home, env_value(Platform::current(), env, "PATH").unwrap_or_default());
+        env.retain(|name, _| !name.eq_ignore_ascii_case(OsStr::new("PATH")));
+        env.insert("PATH".into(), path);
+    }
+}
+
+/// The PATH for an agent whose shell reads the person's profile after it got its environment, to
+/// be set again after that. None where the order doesn't matter: there's no OpenCode.
+#[cfg(unix)]
+pub(crate) fn agent_path() -> Option<String> {
+    let home = HOME.read().unwrap_or_else(|poison| poison.into_inner()).clone()?;
+    // (Only with the shell's own PATH read: the box's alone may lack the person's folders.)
+    let path = PATH.read().unwrap_or_else(|poison| poison.into_inner()).clone()?;
+    from_agents::folder(&home).join("opencode").is_file()
+        .then(|| from_agents::first(&home, &path).into_string().ok())?
+}
+
+/// The person's shell for a command an agent gave Kuvo to run.
+pub fn agent_shell(mut env: Environment, folder: &std::path::Path, source: &str) -> std::io::Result<kuvo_os::process::Spawn> {
+    for_agent(&mut env);
+    #[cfg(unix)]
+    if let Some(home) = HOME.read().unwrap_or_else(|poison| poison.into_inner()).as_ref() {
+        let shell = env.get(OsStr::new("SHELL")).cloned().unwrap_or_else(|| "/bin/sh".into());
+        return kuvo_os::platform::user_shell_spawn(env, folder, &from_agents::ahead(home, &shell, source));
+    }
+    kuvo_os::platform::user_shell_spawn(env, folder, source)
 }
 
 /// The environment for a new native process, with the last successful shell reading.
 pub fn environment() -> Environment {
-    let mut env = std::env::vars_os().collect();
+    let mut env: Environment = std::env::vars_os().collect();
+    // (A box can be started from an agent's shell. Its own programs are the person's.)
+    if let Some(path) = env_value(Platform::current(), &env, "PATH").map(from_agents::without) {
+        env.retain(|name, _| !name.eq_ignore_ascii_case(OsStr::new("PATH")));
+        env.insert("PATH".into(), path);
+    }
     apply(&mut env);
     env
 }

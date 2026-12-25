@@ -469,8 +469,9 @@ async fn model_input(engine: &Engine, session: &str, headers: &HeaderMap) -> Opt
         let session = lease.get_data::<Value>(&route, headers, MODEL_WAIT)
             .await
             .ok()?;
+        let headers = crate::models::list_headers(engine, &lease, headers).await;
         let model = if session["model"].is_null() {
-            lease.get_data::<Model>("api/model/default", headers, MODEL_WAIT)
+            lease.get_data::<Model>("api/model/default", &headers, MODEL_WAIT)
                 .await
                 .ok()?
         } else {
@@ -479,7 +480,7 @@ async fn model_input(engine: &Engine, session: &str, headers: &HeaderMap) -> Opt
         if let Some(input) = model.capabilities.and_then(|caps| caps.input) {
             return Some(input);
         }
-        lease.get_data::<Vec<Value>>("api/model", headers, MODEL_WAIT)
+        lease.get_data::<Vec<Value>>("api/model", &headers, MODEL_WAIT)
             .await
             .ok()?
             .into_iter()

@@ -369,18 +369,40 @@ pub fn spent_next_resident(home: &Path) {
     }
 }
 
+/// Read a supervising Helper's launch pipe to its end, and say whether the Helper comes back as it
+/// goes (`{"returns":true}`, a line of its own): macOS's Quit & Reopen, after a permission is allowed.
+pub fn helper_returns(pipe: &mut impl io::BufRead) -> bool {
+    #[derive(Deserialize)]
+    struct Leaving {
+        returns: bool,
+    }
+    let mut returns = false;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match pipe.read_until(b'\n', &mut line) {
+            Ok(1..) => {
+                if let Ok(leaving) = serde_json::from_slice::<Leaving>(&line) {
+                    returns = leaving.returns;
+                }
+            }
+            _ => return returns,
+        }
+    }
+}
+
 /// Wait for a supervising Helper to close its resident's launch pipe.
 pub async fn wait_for_helper(
     home: &Path,
-    ended: Option<tokio::sync::oneshot::Receiver<()>>,
+    ended: Option<tokio::sync::oneshot::Receiver<bool>>,
     replacing: impl FnOnce() -> bool,
 ) {
     if let Some(ended) = ended {
-        let _ = ended.await;
-        // Helper closes this pipe both when it replaces itself and when it quits.
-        // Name the resident only for a replacement. The off/paused/stopped
-        // markers still take precedence in next_resident_coming.
-        if replacing() {
+        let returns = ended.await.unwrap_or(false);
+        // Helper closes this pipe when it replaces itself, when macOS has it quit and opened
+        // again (it says so first), and when it quits. Name the resident for the first two only.
+        // The off/paused/stopped markers still take precedence in next_resident_coming.
+        if returns || replacing() {
             let result = ProcessIdentity::read(std::process::id()).and_then(|identity| {
                 identity.map_or(Ok(()), |identity| {
                     announce_next(&home.join("run"), &identity)
@@ -455,7 +477,7 @@ mod tests {
         fs::create_dir_all(&run).unwrap();
         let (helper, ended) = tokio::sync::oneshot::channel();
         assert!(!next_resident_coming(home.path()));
-        helper.send(()).unwrap();
+        helper.send(false).unwrap();
         wait_for_helper(home.path(), Some(ended), || true).await;
         let named: ProcessIdentity =
             serde_json::from_slice(&fs::read(run.join(NEXT_RESIDENT)).unwrap()).unwrap();
@@ -469,15 +491,25 @@ mod tests {
 
         // An ordinary Quit, without a replacement bundle, does not keep agents.
         let (helper, ended) = tokio::sync::oneshot::channel();
-        helper.send(()).unwrap();
+        helper.send(false).unwrap();
         wait_for_helper(home.path(), Some(ended), || false).await;
         assert!(!next_resident_coming(home.path()));
         assert!(!run.join(NEXT_RESIDENT).exists());
 
+        // macOS's Quit & Reopen: the same Helper comes back, and says so before it goes.
+        for (said, returns) in [("", false), ("{\"returns\":true}\n", true), ("{\"returns\":false}\n", false), ("not json\n", false), ("{\"returns\":true}", true)] {
+            assert_eq!(helper_returns(&mut said.as_bytes()), returns, "{said}");
+        }
+        let (helper, ended) = tokio::sync::oneshot::channel();
+        helper.send(true).unwrap();
+        wait_for_helper(home.path(), Some(ended), || false).await;
+        assert!(next_resident_coming(home.path()));
+        spent_next_resident(home.path());
+
         // Closing the same pipe when Kuvo is turned off is not a handover.
         fs::write(run.join("off"), "").unwrap();
         let (helper, ended) = tokio::sync::oneshot::channel();
-        helper.send(()).unwrap();
+        helper.send(true).unwrap();
         wait_for_helper(home.path(), Some(ended), || true).await;
         assert!(!next_resident_coming(home.path()));
         spent_next_resident(home.path());

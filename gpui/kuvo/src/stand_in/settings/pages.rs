@@ -234,6 +234,7 @@ impl Settings {
             screen: (!here).then_some(if at.nobody_at_screen { AtScreen::Nobody } else { AtScreen::You }),
             opened: &at.opened_panes,
             idle: at.idle,
+            rented: false,
         });
         if !self.everywhere.before.is_empty() {
             let said = everywhere::before(if here { "This Mac" } else { name }, &self.everywhere.before);

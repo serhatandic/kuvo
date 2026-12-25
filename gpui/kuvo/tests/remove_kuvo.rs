@@ -9,7 +9,7 @@
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::computers::ComputersView;
-use kuvo::remove_kuvo::{Follow, RemoveKuvo, Removes};
+use kuvo::remove_kuvo::{Ended, Follow, RemoveKuvo, Removes};
 use kuvo::stand_in::areas::removal_sheet;
 use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
 use kuvo::stand_in::{Replies, StandIn};
@@ -20,6 +20,8 @@ use kuvo_ui::{Appearance, Theme};
 use serde_json::json;
 
 const NOW: f64 = 1_794_650_000_000.0;
+/// Remove…, at the foot of a computer's page.
+const REMOVE: &str = "row-remove-kuvo-remove";
 
 fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, Entity<ComputersView>, &mut VisualTestContext) {
     cx.update(|cx| {
@@ -73,15 +75,14 @@ fn ready(page: &Entity<ComputersView>, cx: &mut VisualTestContext) -> Option<boo
     page.read_with(cx, |page, cx| page.sheet_ready(cx))
 }
 
-/// Remove… opens the sheet devbox's own box describes, keeping its data picked first: deleting it is
+/// Remove… on devbox's page opens the sheet devbox's own box describes, keeping its data picked first: deleting it is
 /// never one press away, and Keep Data goes to devbox itself.
 #[gpui::test]
 fn keeping_the_data_is_picked_first_and_goes_to_that_computer(cx: &mut TestAppContext) {
     let (stand_in, devbox) = removing(false);
     let (_, page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-computer-key_devbox");
-    click(cx, "computer-menu");
-    click(cx, "menu-item-Remove…");
+    click(cx, REMOVE);
     assert_eq!(page.read_with(cx, |page, _| page.sheet_open()), Some("remove-kuvo"));
     assert!(shown(cx, "remove-kuvo-keep") && shown(cx, "remove-kuvo-all"));
     assert!(shown(cx, "remove-kuvo-size"), "All Data says its size");
@@ -102,8 +103,7 @@ fn all_data_with_uncommitted_work_waits_for_its_box_ticked(cx: &mut TestAppConte
     let (stand_in, devbox) = removing(true);
     let (_, page, cx) = open(cx, stand_in);
     click(cx, "settings-computer-key_devbox");
-    click(cx, "computer-menu");
-    click(cx, "menu-item-Remove…");
+    click(cx, REMOVE);
     assert!(shown(cx, "remove-kuvo-uncommitted"), "the uncommitted work is listed before any choice");
     assert!(shown(cx, "remove-kuvo-copy-0") && shown(cx, "remove-kuvo-copy-1"), "another computer's paths are copied, not opened");
     assert!(!shown(cx, "remove-kuvo-discard"), "Keep Data needs no box ticked");
@@ -118,14 +118,28 @@ fn all_data_with_uncommitted_work_waits_for_its_box_ticked(cx: &mut TestAppConte
     assert_eq!(sent(&devbox, "POST", "kuvo/removal"), Some(json!({ "choice": "all", "discard": 2 })));
 }
 
+/// The only computer has the same row and the same sheet, keeping picked first; and Remove… is there once,
+/// not in the menu beside its name too.
+#[gpui::test]
+fn the_only_computer_is_removed_from_its_page_like_any_other(cx: &mut TestAppContext) {
+    let (stand_in, _) = removing(false);
+    stand_in.computers_alone();
+    let (_, page, cx) = open(cx, stand_in.clone());
+    click(cx, "settings-computer-here");
+    assert!(page.read_with(cx, |page, _| page.head_menu()).iter().all(|action| !action.removes));
+    click(cx, REMOVE);
+    assert_eq!(page.read_with(cx, |page, _| page.sheet_open()), Some("remove-kuvo"));
+    click(cx, "computers-sheet-go");
+    assert_eq!(sent(&stand_in, "POST", "kuvo/removal"), Some(json!({ "choice": "keep" })));
+}
+
 /// The main computer: the sheet says first who takes its role, in its box's words.
 #[gpui::test]
 fn the_main_computer_says_its_role_moves_first(cx: &mut TestAppContext) {
     let (stand_in, _) = removing(false);
     let (_, page, cx) = open(cx, stand_in.clone());
     click(cx, "settings-computer-here");
-    click(cx, "computer-menu");
-    click(cx, "menu-item-Remove…");
+    click(cx, REMOVE);
     assert_eq!(page.read_with(cx, |page, _| page.sheet_open()), Some("remove-kuvo"));
     assert!(shown(cx, "remove-kuvo-main"));
     click(cx, "remove-kuvo-all");
@@ -232,7 +246,7 @@ impl Removes for StopsThenFails {
         Ok(RemovalSheet { state: Some("removing".into()), ..self.sheet()? })
     }
 
-    fn ended(&self, choice: &str) -> Result<(), String> {
+    fn ended(&self, choice: &str) -> Result<Ended, String> {
         assert_eq!(choice, "all");
         Err("Another program has something in Kuvo’s folder open.".into())
     }

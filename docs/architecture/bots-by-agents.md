@@ -78,6 +78,13 @@ one turn (`one_at_a_time`), and only the fields the agent named are kept, so nob
 taken for the agent's. Undo checks and writes in that same turn: a field something else has changed
 since is never undone. A change whose Undo can't be kept is taken back.
 
+A job is changed whole, or by a `passage` of it and its `replacement`: the passage has to be there
+exactly once, else nothing changes and the agent is told why. `changed` is what changed in a few of
+the agent's words, for the line in the chat. The step's record carries the whole job with what came and went
+marked (`marked`, `artifacts::changes`), so an app shows it without asking. After an Undo of a job
+nobody is woken (`Then::NextTurn`): the conversation keeps that it was undone, and one line about it
+goes to the agent with its next message, whoever sends that (`kuvo.withNext`).
+
 **On another computer** all of it goes through one peer call (`Tool::Bots`, feature
 `bots.by-agents`) to the computer the bot is on, which checks models, projects and wake-ups by its
 own clock. That computer trusts the one with the card for the person's yes. An older computer can't

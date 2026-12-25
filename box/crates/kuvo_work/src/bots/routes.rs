@@ -258,7 +258,7 @@ fn register_changes(bots: &Bots, routes: &mut Registry, marketplace: Option<Arc<
         let bots = here.clone();
         async move {
             let id = bot_of(&call)?;
-            bots.seen_now(&id).await.map_err(refused)?;
+            bots.seen_now(&id, super::seen::Look::of(&call.request.path)).await.map_err(refused)?;
             Ok(RouteReply::json::<200>(typed(serde_json::json!({}))?))
         }
     });

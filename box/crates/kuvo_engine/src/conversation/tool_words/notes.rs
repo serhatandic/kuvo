@@ -35,9 +35,13 @@ impl Notes {
             self.news(text).map(|news| ("news", Value::Array(news)))
         } else {
             text.strip_prefix(WAKE_OPENING).map(|note| {
+                let note = kuvo_store::bot_words::as_set(note);
                 let note = note.trim();
                 let given = row["metadata"]["kuvo"]["wake"]["summary"].as_str();
-                ("wake", json!({ "summary": wake_summary(note, given), "note": note }))
+                let mut wake = row["metadata"]["kuvo"]["wake"].as_object().cloned().unwrap_or_default();
+                wake.insert("summary".into(), wake_summary(note, given).into());
+                wake.insert("note".into(), note.into());
+                ("wake", Value::Object(wake))
             })
         };
         let Some((key, card)) = card else {

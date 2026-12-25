@@ -1457,8 +1457,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "group-chat-offline", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-limit", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-working-pointed", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
-    Screen { slug: "group-chat-steps-pointed", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
-    Screen { slug: "group-chat-steps", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-leaders", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-stale", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-leaders-narrow", width: 760., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
@@ -1466,6 +1464,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "group-chat-leader-failed", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-waits-narrow", width: 760., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-asks", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
+    Screen { slug: "group-chat-long-result", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-split", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-handed-out", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-asks-narrow", width: 760., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
@@ -1640,7 +1639,13 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "computer-rename", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_rename) },
     Screen { slug: "computer-remove", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_remove) },
     Screen { slug: "computer-remove-away", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_remove_away) },
-    Screen { slug: "computer-remove-last", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_remove_last) },
+    Screen { slug: "remove-kuvo-page", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_page) },
+    Screen { slug: "remove-kuvo-search", width: 1280., height: 620., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_search) },
+    Screen { slug: "remove-kuvo-only-keep", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_only) },
+    Screen { slug: "remove-kuvo-only-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_only_all) },
+    Screen { slug: "remove-kuvo-stopped", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_only) },
+    Screen { slug: "remove-kuvo-app-stays", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_app_stays) },
+    Screen { slug: "remove-kuvo-done-keep", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_done_keep) },
     Screen { slug: "remove-kuvo-choose", width: 1280., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_choose) },
     Screen { slug: "remove-kuvo-keep", width: 1280., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_keep) },
     Screen { slug: "remove-kuvo-all", width: 1280., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_all) },
@@ -2281,6 +2286,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "activity-list-sessions", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_list_sessions) },
     Screen { slug: "activity-older-card", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_activity) },
     Screen { slug: "activity-older-list", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_list_sessions) },
+    Screen { slug: "activity-morning", width: 1440., height: 760., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_list_sessions) },
+    Screen { slug: "activity-morning-many", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_list_sessions) },
+    Screen { slug: "activity-morning-narrow", width: 720., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_list_sessions) },
     Screen { slug: "activity-older-loading", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_older_end) },
     Screen { slug: "activity-older-failed", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_older_end) },
     Screen { slug: "activity-older-behind", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_older_end) },
@@ -2685,9 +2693,6 @@ fn new_bot_suggestions() -> Vec<serde_json::Value> {
 fn bots_page(workspace: &Workspace, cx: &gpui::App) -> gpui::Entity<BotsView> {
     workspace.area_view(Area::Bots).and_then(|view| view.read(cx).page().cloned()).expect("Bots")
 }
-/// The group chats' view.
-/// Where the way to what a member did is, under its last message.
-const STEPS_AT: gpui::Point<gpui::Pixels> = gpui::point(px(437.), px(748.));
 
 fn groups_view(workspace: &Workspace, cx: &Context<Workspace>) -> gpui::Entity<GroupsView> {
     workspace.area_view(Area::Bots).and_then(|view| view.read(cx).groups().cloned()).expect("Bots")
@@ -4082,13 +4087,7 @@ fn computer_remove_away(workspace: &mut Workspace, window: &mut Window, cx: &mut
         page.update(cx, |page, cx| page.show_removal("key_more_2", true, cx));
     }
 }
-fn computer_remove_last(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    computer_this(workspace, window, cx);
-    if let Some(page) = computers_page(workspace, cx) {
-        page.update(cx, |page, cx| page.show_removal("key_stand_in", true, cx));
-    }
-}
-/// Remove Kuvo (#5111) from devbox, its sheet as devbox's box describes it: neither choice picked.
+/// Remove Kuvo (#5111) from devbox, its sheet as devbox's box describes it: keeping picked first.
 fn remove_kuvo_choose(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     computers(workspace, window, cx);
     if let Some(page) = computers_page(workspace, cx) {
@@ -4108,7 +4107,7 @@ fn remove_kuvo_all(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
     remove_kuvo_choose(workspace, window, cx);
     remove_kuvo_pick(workspace, "all", false, cx);
 }
-/// devbox with uncommitted work in two worktrees: All Data picked, its box not ticked yet.
+/// devbox with uncommitted work in two worktrees: Delete everything picked, its box not ticked yet.
 fn remove_kuvo_dirty(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     remove_kuvo_all(workspace, window, cx);
 }
@@ -4133,21 +4132,46 @@ fn remove_kuvo_removing(workspace: &mut Workspace, window: &mut Window, cx: &mut
         page.update(cx, |page, cx| page.press_sheet(cx));
     }
 }
-/// This Mac done: Kuvo Code.app still to drag to the Trash.
+/// The only computer: its page, with Remove Kuvo at its foot, and what it asks.
+fn remove_kuvo_page(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    computer_this(workspace, window, cx);
+}
+fn remove_kuvo_only(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    remove_kuvo_main(workspace, window, cx);
+}
+fn remove_kuvo_only_all(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    remove_kuvo_only(workspace, window, cx);
+    remove_kuvo_pick(workspace, "all", false, cx);
+}
+fn remove_kuvo_done_keep(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    remove_kuvo_only(workspace, window, cx);
+    if let Some(page) = computers_page(workspace, cx) {
+        page.update(cx, |page, cx| page.removal_finished(kuvo::remove_kuvo::Ended::Whole, cx));
+    }
+}
+/// All done but the app, which couldn't be moved to the Trash.
+fn remove_kuvo_app_stays(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    remove_kuvo_only(workspace, window, cx);
+    if let Some(page) = computers_page(workspace, cx) {
+        let line = "Your sessions and bots stay in ~/.kuvo-code. The app couldn’t be moved to the Trash: drag it there from Applications to finish.";
+        page.update(cx, |page, cx| page.removal_finished(kuvo::remove_kuvo::Ended::Left(line.into()), cx));
+    }
+}
+/// This Mac done, with everything deleted.
 fn remove_kuvo_done(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     remove_kuvo_main(workspace, window, cx);
     remove_kuvo_pick(workspace, "all", false, cx);
     if let Some(page) = computers_page(workspace, cx) {
         page.update(cx, |page, cx| {
             page.press_sheet(cx);
-            page.removal_finished(cx);
+            page.removal_finished(kuvo::remove_kuvo::Ended::Whole, cx);
         });
     }
 }
 fn remove_kuvo_done_devbox(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     remove_kuvo_removing(workspace, window, cx);
     if let Some(page) = computers_page(workspace, cx) {
-        page.update(cx, |page, cx| page.removal_finished(cx));
+        page.update(cx, |page, cx| page.removal_finished(kuvo::remove_kuvo::Ended::Whole, cx));
     }
 }
 /// devbox removed and wiped: what the box said, over all your computers.
@@ -4255,6 +4279,7 @@ settings_shot!(settings1129_devbox_overview, "box/key_devbox/overview", "");
 settings_shot!(stale994_devbox, "box/key_devbox/permissions", "");
 settings_shot!(stale994_never, "box/key_studio/permissions", "");
 settings_shot!(settings1129_search_sleep, "box//overview", "sleep");
+settings_shot!(remove_kuvo_search, "box//overview", "uninstall");
 
 /// The bell over `w`'s box, hearing these rows, newest first, as that box words them.
 fn bell_listing(w: &mut Workspace, cx: &mut Context<Workspace>, rows: Vec<serde_json::Value>) -> gpui::Entity<kuvo::notifications::Notifier> {
@@ -6684,21 +6709,26 @@ struct FirstRunScreen {
 fn nothing_before(_: &StandIn) {}
 fn nothing_then(_: &mut FirstRun, _: &mut Context<FirstRun>) {}
 
-/// A stand-in helper for the tile to offer, in a folder of the pictures' own (taken away after).
-fn shots_helper() -> PathBuf {
-    std::env::temp_dir().join(format!("kuvo-shots-allow-{}", std::process::id())).join("Kuvo Helper.app")
-}
-
 /// A Mac's own Kuvo whose helper says neither permission is allowed.
 fn nothing_allowed(stand_in: &StandIn) {
-    let helper = shots_helper();
-    std::fs::create_dir_all(&helper).expect("a stand-in helper");
-    let bundle = helper.to_string_lossy().into_owned();
-    stand_in.set_permissions(|permissions| *permissions = kuvo::stand_in::permissions::Permissions { bundle, ..kuvo::stand_in::permissions::Permissions::nothing_allowed() });
+    stand_in.set_permissions(|permissions| *permissions = kuvo::stand_in::permissions::Permissions::nothing_allowed());
 }
 
 fn past_welcome(run: &mut FirstRun, cx: &mut Context<FirstRun>) {
     run.go_on(cx);
+}
+
+fn screen_allowed(stand_in: &StandIn) {
+    nothing_allowed(stand_in);
+    stand_in.set_permissions(|permissions| permissions.screen_recording = true);
+}
+
+/// The step with System Settings opened on one permission's list.
+fn waits_for(run: &mut FirstRun, cx: &mut Context<FirstRun>, permission: &str) {
+    past_welcome(run, cx);
+    if let Some(permissions) = run.permissions().cloned() {
+        permissions.update(cx, |permissions, cx| permissions.open_settings(permission, cx));
+    }
 }
 
 const FIRST_RUN: &[FirstRunScreen] = &[
@@ -6731,20 +6761,19 @@ const FIRST_RUN: &[FirstRunScreen] = &[
     // The box turns out older than this app needs, mid-way.
     FirstRunScreen { slug: "first-run-held", scenario: Scenario::Crowded, size: (1280., 820.), before: nothing_before, then: nothing_then, after: |stand_in| stand_in.set_older(true) },
     FirstRunScreen { slug: "first-run-narrow", scenario: Scenario::Crowded, size: (720., 480.), before: nothing_before, then: nothing_then, after: nothing_before },
-    // A Mac whose Kuvo says macOS doesn't allow Kuvo Helper either yet: a step of its own after the
-    // welcome; and with System Settings opened on one added by hand (its tile isn't in the picture).
+    // A Mac whose Kuvo says macOS doesn't allow Kuvo Helper anything yet: a step of its own after the
+    // welcome; waiting for each, for someone who can't administer the Mac too; and all of it allowed.
     FirstRunScreen { slug: "first-run-allow", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_allowed, then: past_welcome, after: nothing_before },
-    FirstRunScreen { slug: "first-run-allow-asking", scenario: Scenario::Nothing, size: (1280., 820.), before: |stand_in| { nothing_allowed(stand_in); stand_in.set_permissions(|permissions| { permissions.accessibility = true; permissions.screen_recording = true; }); }, then: |run, cx| {
-        past_welcome(run, cx);
-        if let Some(permissions) = run.permissions().cloned() {
-            permissions.update(cx, |permissions, cx| {
-                permissions.open_settings("fullDiskAccess", cx);
-                if let Some(tile) = permissions.tile() {
-                    tile.update(cx, |_, window, _| window.remove_window()).ok();
-                }
-            });
-        }
-    }, after: nothing_before },
+    FirstRunScreen { slug: "first-run-allow-screen", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_allowed, then: |run, cx| waits_for(run, cx, "screenRecording"), after: nothing_before },
+    FirstRunScreen { slug: "first-run-allow-control", scenario: Scenario::Nothing, size: (1280., 820.), before: screen_allowed, then: |run, cx| waits_for(run, cx, "accessibility"), after: nothing_before },
+    FirstRunScreen { slug: "first-run-allow-files", scenario: Scenario::Nothing, size: (1280., 820.), before: |stand_in| { screen_allowed(stand_in); stand_in.set_permissions(|permissions| permissions.accessibility = true); }, then: |run, cx| waits_for(run, cx, "fullDiskAccess"), after: nothing_before },
+    // Waited for a while: what to do where the list doesn't have Kuvo Helper.
+    FirstRunScreen { slug: "first-run-allow-missing", scenario: Scenario::Nothing, size: (1280., 820.), before: |stand_in| { screen_allowed(stand_in); stand_in.set_permissions(|permissions| permissions.missing = Some("accessibility".into())); }, then: |run, cx| waits_for(run, cx, "accessibility"), after: nothing_before },
+    FirstRunScreen { slug: "first-run-allow-missing-narrow", scenario: Scenario::Nothing, size: (720., 480.), before: |stand_in| { nothing_allowed(stand_in); stand_in.set_permissions(|permissions| (permissions.missing, permissions.administrator) = (Some("screenRecording".into()), false)); }, then: |run, cx| waits_for(run, cx, "screenRecording"), after: nothing_before },
+    FirstRunScreen { slug: "first-run-allow-administrator", scenario: Scenario::Nothing, size: (1280., 820.), before: |stand_in| { nothing_allowed(stand_in); stand_in.set_permissions(|permissions| permissions.administrator = false); }, then: |run, cx| waits_for(run, cx, "screenRecording"), after: nothing_before },
+    FirstRunScreen { slug: "first-run-allow-narrow", scenario: Scenario::Nothing, size: (720., 480.), before: nothing_allowed, then: |run, cx| waits_for(run, cx, "screenRecording"), after: nothing_before },
+    FirstRunScreen { slug: "first-run-allow-unknown", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_allowed, then: past_welcome, after: |stand_in| stand_in.set_permissions(|permissions| permissions.known = false) },
+    FirstRunScreen { slug: "first-run-allowed", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_allowed, then: past_welcome, after: |stand_in| stand_in.set_permissions(|permissions| (permissions.screen_recording, permissions.accessibility, permissions.full_disk_access) = (true, true, true)) },
     // Done: the window's own landing view, with its usual session default.
     FirstRunScreen { slug: "first-run-landing", scenario: Scenario::Running, size: (1280., 820.), before: nothing_before, then: past_welcome, after: nothing_before },
     FirstRunScreen { slug: "first-run-landing-nothing", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: past_welcome, after: nothing_before },
@@ -6806,15 +6835,12 @@ fn first_run_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path
             cx.run_until_parked();
         }
     }
-    if let Some(made) = shots_helper().parent().filter(|made| made.exists()) {
-        std::fs::remove_dir_all(made)?;
-    }
     Ok(())
 }
 
 /// Whether a screen changes its box after the first run is read (the window reads it again).
 fn stand_in_changed(screen: &FirstRunScreen) -> bool {
-    screen.slug == "first-run-held"
+    matches!(screen.slug, "first-run-held" | "first-run-allow-unknown" | "first-run-allowed")
 }
 
 /// Where the Sessions sidebar's Projects heading is drawn in the stand-in (the add-project shot).
@@ -7140,13 +7166,6 @@ fn main() -> anyhow::Result<()> {
                 stand_in.put_file("/Users/sam/Projects/website/shots/pricing-hero.png", encode_png(pricing_hero_image()));
                 stand_in.files_group_chat();
             },
-            "group-chat-steps" | "group-chat-steps-pointed" => {
-                stand_in.live_group_chat();
-                let ran = |id: &str, name: &str, input: serde_json::Value| serde_json::json!({ "type": "tool", "id": id, "name": name, "state": { "status": "completed", "input": input, "content": [{ "type": "text", "text": "ok" }] } });
-                stand_in.set_group_steps(Some(vec![serde_json::json!({ "type": "assistant", "id": "msg_did", "time": { "created": NOW - 60_000., "completed": NOW - 50_000. }, "agent": "build", "finish": "stop", "content": [
-                    ran("t1", "read", serde_json::json!({ "filePath": "/Users/sam/Projects/website/src/search.rs" })), ran("t2", "read", serde_json::json!({ "filePath": "/Users/sam/Projects/website/notes/offline.md" })), ran("t3", "shell", serde_json::json!({ "command": "rg save_tags src" })),
-                ] })]));
-            },
             "group-chat-waits" | "group-chat-waits-narrow" => stand_in.waiting_group_chat(kuvo::stand_in::GroupWaits::Task),
             "group-chat-offline" => stand_in.waiting_group_chat(kuvo::stand_in::GroupWaits::Computer),
             "group-chat-limit" => stand_in.waiting_group_chat(kuvo::stand_in::GroupWaits::Limit),
@@ -7156,6 +7175,7 @@ fn main() -> anyhow::Result<()> {
             "group-chat-leader-missing" => stand_in.waiting_group_chat(kuvo::stand_in::GroupWaits::Leader),
             "group-chat-leader-failed" => stand_in.waiting_group_chat(kuvo::stand_in::GroupWaits::FailedLeader),
             "group-chat-asks" | "group-chat-asks-narrow" => stand_in.rested_group_chat(0),
+            "group-chat-long-result" => stand_in.long_group_chat_result(),
             "group-chat-split" => stand_in.rested_group_chat(1),
             "group-chat-handed-out" => stand_in.rested_group_chat(2),
             "group-busy" => stand_in.group_busy("grp_launch", "bot_docs", false),
@@ -7955,14 +7975,21 @@ fn main() -> anyhow::Result<()> {
             },
             // Computers: only this Mac, and a long list.
             "computers-alone" => stand_in.computers_alone(),
-            "computer-rename" | "computer-remove" | "computer-remove-away" | "computer-remove-last" | "computers-removed" => stand_in.setup_roles(),
-            "computer-remove-last" => stand_in.computers_alone(),
+            "computer-rename" | "computer-remove" | "computer-remove-away" | "computers-removed" => stand_in.setup_roles(),
             // Remove Kuvo (#5111): this Mac, the main computer, and devbox, as each one's box says.
             _ if screen.slug.starts_with("remove-kuvo") => {
                 use kuvo::stand_in::areas::removal_sheet;
                 stand_in.setup_roles();
                 let dirty = screen.slug.starts_with("remove-kuvo-dirty");
-                stand_in.removes_kuvo(removal_sheet("Stand-in Mac", Some("devbox"), false, true), removal_sheet("devbox", None, dirty, false));
+                let only = ["remove-kuvo-page", "remove-kuvo-search", "remove-kuvo-only-keep", "remove-kuvo-only-all", "remove-kuvo-stopped", "remove-kuvo-app-stays", "remove-kuvo-done-keep"].contains(&screen.slug);
+                let mut this = removal_sheet("Stand-in Mac", (!only).then_some("devbox"), false, true);
+                if screen.slug == "remove-kuvo-stopped" {
+                    this["problem"] = serde_json::json!("Removing Kuvo here didn’t finish: Kuvo is still running here (server), so nothing was removed. Choose again to go on with it.");
+                }
+                stand_in.removes_kuvo(this, removal_sheet("devbox", None, dirty, false));
+                if only {
+                    stand_in.computers_alone();
+                }
                 if screen.slug == "remove-kuvo-away" {
                     stand_in.more_computers(3);
                 }
@@ -8410,6 +8437,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_bot_now("bot_ops", json!({ "working": 0, "asking": 0, "blocked": 1, "blockedBy": "limit", "state": "blocked", "since": NOW - 120_000. }));
             },
             _ if screen.slug.starts_with("activity-case-") => kuvo::stand_in::activity_cases::set(&stand_in, &screen.slug["activity-case-".len()..], NOW),
+            _ if screen.slug.starts_with("activity-morning") => kuvo::stand_in::activity_cases::set(&stand_in, if screen.slug.ends_with("many") { "morning-many" } else { "morning" }, NOW),
             _ if screen.slug.starts_with("activity-older-") || screen.slug.starts_with("subagents-older-") => {
                 SHOT.with(|shot| shot.set(screen.slug));
                 kuvo::stand_in::activity_cases::set(&stand_in, "thousands", NOW);
@@ -9674,12 +9702,12 @@ fn main() -> anyhow::Result<()> {
                 })?;
                 cx.run_until_parked();
             }
-            if matches!(screen.slug, "group-chat-working-pointed" | "group-chat-leaders" | "group-chat-steps" | "group-chat-steps-pointed") {
+            if matches!(screen.slug, "group-chat-working-pointed" | "group-chat-leaders") {
                 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
-                let position = if screen.slug.starts_with("group-chat-steps") { STEPS_AT } else { gpui::point(px(1050.), px(770.)) };
+                let position = gpui::point(px(1050.), px(770.));
                 cx.update_window(any, |_, window, cx| {
                     mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }));
-                    if matches!(screen.slug, "group-chat-leaders" | "group-chat-steps") {
+                    if screen.slug == "group-chat-leaders" {
                         mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
                         mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 }));
                     }
@@ -9966,9 +9994,7 @@ fn dots_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
 
 /// The app opening on a computer (`launch-*`: this Mac's row in the Welcome card as it's set up,
 /// once it's ready, and where it stopped; the quiet middle for one that isn't running; after a move,
-/// what macOS allows Kuvo Helper, `launch-moved-allow`), and the tile beside a stand-in for System
-/// Settings' window (`permission-tile`). `SHOTS_HELPER_ICON`: an `.icns` for the tile's stand-in helper
-/// (`scripts/helper-icon.sh`'s); without it the tile draws a plain one.
+/// what macOS allows Kuvo Helper, `launch-moved-allow`).
 fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
     use kuvo::launch::{Launch, Moving, Opens, Said, Stage};
     use kuvo::stand_in::permissions::Permissions;
@@ -10078,65 +10104,10 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
             save(cx, any, slug, appearance)?;
         }
     }
-    if wanted("permission-tile", "permission") {
-        // A stand-in helper bundle in a folder of its own, with the icon given, if any.
-        let made = std::env::temp_dir().join(format!("kuvo-shots-helper-{}", std::process::id()));
-        let bundle = made.join("Kuvo Helper.app");
-        std::fs::create_dir_all(bundle.join("Contents/Resources"))?;
-        if let Some(icon) = std::env::var_os("SHOTS_HELPER_ICON") {
-            std::fs::copy(icon, bundle.join("Contents/Resources/AppIcon.icns"))?;
-        }
-        for appearance in [Appearance::Light, Appearance::Dark] {
-            cx.update(|cx| Theme::set_appearance(appearance, cx));
-            let bundle = bundle.clone();
-            let window = cx.open_window(size(px(1120.), px(700.)), |_, cx| {
-                let tile = cx.new(|_| kuvo::permissions::tile::Tile::new("Kuvo Helper".into(), bundle));
-                cx.new(|_| BesideSettings { tile })
-            })?;
-            save(cx, window.into(), "permission-tile", appearance)?;
-        }
-        std::fs::remove_dir_all(&made)?;
-    }
     // (The files #5269's composer shots attached.)
     let _ = std::fs::remove_dir_all(std::env::temp_dir().join("kuvo-shots-5269"));
     let _ = std::fs::remove_dir_all(sent_files_dir());
     Ok(())
-}
-
-/// The tile as it sits beside System Settings, for a picture: a stand-in for that window (a plain
-/// panel with a made-up list, nothing of macOS's) and the real tile, placed by the app's own rule.
-struct BesideSettings {
-    tile: gpui::Entity<kuvo::permissions::tile::Tile>,
-}
-
-impl gpui::Render for BesideSettings {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
-        use gpui::{ParentElement as _, Styled as _, div, point};
-        use kuvo::permissions::tile;
-        use kuvo_ui::{ActiveTheme as _, StyledType as _, TypeSize};
-        let c = cx.theme().colors.clone();
-        let screen = gpui::Bounds::new(point(px(0.), px(0.)), window.viewport_size());
-        let settings = gpui::Bounds::new(point(px(120.), px(70.)), size(px(640.), px(520.)));
-        let at = tile::beside(settings, screen);
-        let row = |name: &'static str, on: bool| {
-            div().flex().items_center().gap(px(10.)).px(px(14.)).py(px(10.)).border_b_1().border_color(c.border)
-                .child(div().size(px(22.)).rounded(px(6.)).bg(c.sunken).border_1().border_color(c.border))
-                .child(div().flex_1().text_ui(TypeSize::Small).text_color(c.text).child(name))
-                .child(div().w(px(34.)).h(px(20.)).rounded(px(10.)).bg(if on { c.success } else { c.border_strong }))
-        };
-        div()
-            .size_full()
-            .relative()
-            .bg(c.background)
-            .child(
-                div().absolute().left(settings.left()).top(settings.top()).w(settings.size.width).h(settings.size.height).flex().flex_col().rounded(px(12.)).bg(c.surface).border_1().border_color(c.border).overflow_hidden()
-                    .child(div().px(px(18.)).py(px(14.)).border_b_1().border_color(c.border).flex().flex_col().gap(px(2.))
-                        .child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child("A stand-in for System Settings › Privacy & Security"))
-                        .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child("Screen Recording")))
-                    .child(div().m(px(18.)).rounded(px(10.)).border_1().border_color(c.border).bg(c.card).flex().flex_col().child(row("Another App", true)).child(row("A Second App", false)).child(div().px(px(14.)).py(px(10.)).text_ui(TypeSize::Small).text_color(c.text_faint).child("+   −"))),
-            )
-            .child(div().absolute().left(at.x).top(at.y).w(tile::SIZE.width).h(tile::SIZE.height).shadow(cx.theme().elevated_shadow()).rounded(px(18.)).child(self.tile.clone()))
-    }
 }
 
 /// The window over your boxes: a session open on another of them (`elsewhere`), the first Quit's note (`quit-note`), the first-launch usage note at the window's corner (`usage-note`, and with the pointer over it: `usage-note-hover`), and another computer

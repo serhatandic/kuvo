@@ -903,6 +903,9 @@ impl Letters {
                 .line
                 .as_ref()
                 .map(|line| json!({"kuvo":{"note":{"from":from,"line":line}}}));
+            if note.from == kuvo_engine::SESSION_NEWS_FROM && let Some(metadata) = &mut metadata {
+                self.engine.read_session_news(&letter.to, &text, &mut metadata["kuvo"]).await;
+            }
             if let Some(result) = &note.send_result {
                 let fields = metadata.get_or_insert_with(|| json!({"kuvo":{}}));
                 fields["kuvo"]["sendResult"] = json!(result);

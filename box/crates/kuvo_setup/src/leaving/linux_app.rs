@@ -11,15 +11,11 @@ use std::{
 use kuvo_installed_app::linux::{Entries, Lock};
 use kuvo_store::files;
 
-use super::{Choice, KEPT, Places, Report, detached, only_the_apps, remove_any};
+use super::{CLOSING, Choice, KEPT, Places, READ, Report, detached, only_the_apps, remove_any};
 use crate::storage::Files;
 
 /// How long an install that's running has to finish before anything is removed.
 const SETTING_UP: Duration = Duration::from_secs(300);
-/// How long a window that says Kuvo was removed has to be read and closed.
-const READ: Duration = Duration::from_secs(120);
-/// How long the open app has to end once it's asked to.
-const CLOSING: Duration = Duration::from_secs(20);
 /// How long what a removal noted beside Kuvo's folder is there to be read.
 const NOTED: Duration = Duration::from_secs(30);
 
@@ -39,7 +35,7 @@ pub(super) fn in_keyring(places: &Places) -> bool {
 /// Held while a removal is carried out: no install puts the app back meanwhile, nor does another removal
 /// get in its way.
 pub struct Changing {
-    _lock: Option<Lock>,
+    pub(super) _lock: Option<Lock>,
 }
 
 /// (The app, which could have forgotten it later, goes all the same: a keyring may stay locked for good.)
@@ -65,7 +61,10 @@ pub(super) fn remove(places: &Places, in_keyring: bool, report: &mut Report) {
 
 /// Notes what this removal couldn't do, where who waits for it reads that.
 pub(super) fn note_left(places: &Places, report: &Report) {
-    if places.app.is_none() || report.problems.is_empty() {
+    let told = places.app.is_some();
+    #[cfg(target_os = "macos")]
+    let told = told || places.mac_app.is_some();
+    if !told || report.problems.is_empty() {
         return;
     }
     let noted = match report.choice {
@@ -105,6 +104,10 @@ impl Places {
 
     /// None where something else holds it still after `limit`.
     fn lock(&self, limit: Duration) -> io::Result<Option<Changing>> {
+        #[cfg(target_os = "macos")]
+        if self.platform == kuvo_os::platform::Platform::Mac {
+            return super::changing_on_a_mac(&self.home, limit);
+        }
         let Some(app) = &self.app else { return Ok(Some(Changing { _lock: None })) };
         match app.lock(limit) {
             Ok(lock) => Ok(lock.map(|lock| Changing { _lock: Some(lock) })),
@@ -135,7 +138,7 @@ impl Places {
             // (A worker that was killed says nothing more.)
             idle = if working { 0 } else { idle + 1 };
             if Instant::now() >= until || idle > 200 {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, "Kuvo hasn’t finished removing itself. Run this again to go on with it."));
+                return Err(io::Error::new(io::ErrorKind::TimedOut, if cfg!(target_os = "macos") { "Kuvo hasn’t finished removing itself. Look again later." } else { "Kuvo hasn’t finished removing itself. Run this again to go on with it." }));
             }
             std::thread::sleep(Duration::from_millis(300));
         }
@@ -143,17 +146,23 @@ impl Places {
 
     /// What the removal that ended couldn't do, as it noted that; the note beside Kuvo's folder goes.
     fn take_left(&self, choice: Choice) -> Vec<String> {
+        let left = self.left(choice);
+        if choice == Choice::All && left.is_some() {
+            let _ = files::remove_file_synced(&self.receipts().join(LEFT));
+            // (Only where nothing else is in it.)
+            let _ = std::fs::remove_dir(self.receipts());
+        }
+        left.unwrap_or_default()
+    }
+
+    /// What it noted that it couldn't do; none where it noted nothing.
+    fn left(&self, choice: Choice) -> Option<Vec<String>> {
         let (folder, name) = match choice {
             Choice::Keep => (self.home.clone(), KEPT),
             Choice::All => (self.receipts(), LEFT),
         };
-        let report: Option<Report> = Files::new(folder.clone()).read(name).ok().flatten();
-        if choice == Choice::All && report.is_some() {
-            let _ = files::remove_file_synced(&folder.join(name));
-            // (Only where nothing else is in it.)
-            let _ = std::fs::remove_dir(&folder);
-        }
-        report.map(|report| report.problems).unwrap_or_default()
+        let report: Option<Report> = Files::new(folder).read(name).ok().flatten();
+        report.map(|report| report.problems).filter(|problems| !problems.is_empty())
     }
 
     /// Takes away what was noted beside Kuvo's folder, once there was time to read it: asked from the

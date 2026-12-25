@@ -461,6 +461,8 @@ impl ComputersView {
             .filter_map(|action| {
                 let (what, label, removes) = match action.id.as_str() {
                     "rename" => (What::Rename, "Rename…", false),
+                    // (On its page, where its Kuvo draws it there.)
+                    "remove" if computer.reach != "away" && computer.sandbox.is_none() && manage::has(&computer, "remove-kuvo.page") => return None,
                     "remove" if action.removal.is_some() || action.why.is_some() => (What::Remove, "Remove…", true),
                     _ => return None,
                 };

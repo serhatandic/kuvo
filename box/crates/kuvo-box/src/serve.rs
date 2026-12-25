@@ -57,7 +57,7 @@ pub async fn run(
     home: &Path,
     owner: &mut ResidentHome,
     mut vault_launch: kuvo_services::vault::Launch,
-    helper_ended: Option<tokio::sync::oneshot::Receiver<()>>,
+    helper_ended: Option<tokio::sync::oneshot::Receiver<bool>>,
     shutdown: impl std::future::Future<Output = ()>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "macos")]
@@ -400,6 +400,11 @@ pub async fn run(
         peers.clone(),
     )
     .await?;
+    #[cfg(target_os = "macos")]
+    if let Some(app) = kuvo_keeper::app::app_of(&update_home)? {
+        let home = home.to_owned();
+        tokio::spawn(crate::app_deleted::follow(app, move || kuvo_setup::leaving::stop_without_app(&home)));
+    }
     let sessions = resident_agents.as_ref().map_or_else(
         || kuvo_agents::session_store::SessionStore::new(home.join("agents/sessions")),
         |(runtime, _)| runtime.sessions().clone(),

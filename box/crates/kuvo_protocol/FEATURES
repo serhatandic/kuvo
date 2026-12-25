@@ -10,6 +10,7 @@ agent-tools.own
 agents
 agents.accounts
 agents.edit-resend
+agents.installs
 agents.send-result
 agents.start
 agents.undo.status
@@ -255,6 +256,7 @@ queue.stop.arriving
 queue.stop.turn
 queue.waits
 remove-kuvo
+remove-kuvo.page
 rental.export
 rental.export.file
 rental.guest

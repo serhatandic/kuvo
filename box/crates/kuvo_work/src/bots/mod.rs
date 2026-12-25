@@ -26,7 +26,7 @@ mod pins;
 pub(crate) mod reach;
 mod replies;
 mod routes;
-mod seen;
+pub mod seen;
 pub mod setup;
 pub(crate) mod tell;
 
@@ -314,10 +314,15 @@ impl Bots {
 
     /// When you last saw each bot here (ms), from `run/bots-seen/seen.json`.
     fn seen(&self) -> HashMap<String, i64> {
+        self.kept_times("bots")
+    }
+
+    /// The times of `which` in `run/bots-seen/seen.json`, by bot.
+    fn kept_times(&self, which: &str) -> HashMap<String, i64> {
         let kept: Value = kuvo_store::files::text_of(&self.inner.run.join("bots-seen/seen.json"))
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
-        kept["bots"]
+        kept[which]
             .as_object()
             .map(|bots| {
                 bots.iter()

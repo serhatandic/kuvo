@@ -185,6 +185,8 @@ pub struct Change {
     pub changed: bool,
     /// How many of its lines show until the rest is asked for.
     pub first: Option<usize>,
+    /// All of it, line by line, with what came and went marked in its words (`changes::marked`).
+    pub marked: Option<Value>,
 }
 
 /// One of several things proposed together, or what came of it.
@@ -277,11 +279,18 @@ pub enum Then {
     /// It's only begun then, by `ProposalKind::go_on`, and nobody is woken by the answer: it takes
     /// the conversation away.
     Begins,
+    /// Nobody is woken by it: its conversation shows it, and the agent reads it with its next
+    /// message.
+    NextTurn,
 }
 
 impl Then {
     fn is_nothing(&self) -> bool {
         *self == Self::Nothing
+    }
+
+    fn goes_on(self) -> bool {
+        matches!(self, Self::GoesOn | Self::Begins)
     }
 }
 
@@ -335,6 +344,8 @@ pub struct AtOnce {
     /// Whose line it is, and what it says under that ("Mira", "Now uses Sonnet 5.6").
     pub title: String,
     pub words: String,
+    /// What it comes to, in a few words of the agent's.
+    pub line: Option<String>,
     pub look: Option<Value>,
     /// What its way back is called ("Undo", "Resume").
     pub undo: &'static str,
@@ -620,8 +631,8 @@ impl Proposals {
             offer: done.show.is_some(),
             answered: None,
         };
-        let view = View { changes: done.changes, look: done.look, ..View::default() };
-        let mut shown = json!({ "words": done.words, "undo": done.undo });
+        let view = View { line: done.line, changes: done.changes, look: done.look, ..View::default() };
+        let mut shown = json!({ "words": done.words, "undo": done.undo, "at": record.at });
         if let Some(show) = done.show { shown["show"] = json!(show); }
         if let Some(open) = done.open { shown["open"] = json!(open); }
         let _writing = self.0.writing.lock().expect("proposals");
@@ -673,7 +684,7 @@ impl Proposals {
             if let Some(open) = done.open { shown["open"] = json!(open); }
             record.answered = Some(Answered {
                 accepted: true, line: done.line, told: done.told, at: now_ms(),
-                card: kept_card(&record, &View { look: done.look, ..View::default() }, shown), delivered: false, left: false, then: Then::Nothing,
+                card: kept_card(&record, &View { look: done.look, ..View::default() }, shown), delivered: false, left: false, then: done.then,
             });
             {
                 let _writing = proposals.0.writing.lock().expect("proposals");
@@ -991,7 +1002,11 @@ impl Proposals {
                     card: Some(&answered.card),
                     group: record.group.as_deref(),
                 };
-                told = if answered.left || answered.then == Then::Begins { wake.keep_unanswered(answer).await.is_ok() } else { wake.tell_answer(answer).await.is_ok() };
+                told = match answered.then {
+                    Then::NextTurn => wake.keep_unanswered(&answer).await.is_ok() && wake.tell_with_next(&answer).await.is_ok(),
+                    _ if answered.left || answered.then == Then::Begins => wake.keep_unanswered(&answer).await.is_ok(),
+                    _ => wake.tell_answer(answer).await.is_ok(),
+                };
             }
             let _writing = self.0.writing.lock().expect("proposals");
             // (Opened again meanwhile: it waits on the person, not on this. Or gone with its
@@ -999,7 +1014,7 @@ impl Proposals {
             if !self.kept().iter().any(|now| now.id == record.id && now.revision == record.revision) {
                 continue;
             }
-            let goes_on = told && !answered.then.is_nothing();
+            let goes_on = told && answered.then.goes_on();
             let keep_for = if !told { TELL_FOR } else if goes_on { i64::MAX } else if answered.accepted { 0 } else { REOPEN_FOR };
             if age >= keep_for {
                 self.remove(&record.id);
@@ -1018,7 +1033,7 @@ impl Proposals {
     async fn go_on(&self) -> Option<i64> {
         let mut latest = None;
         for mut record in self.kept() {
-            let Some(answered) = record.answered.as_ref().filter(|answered| answered.delivered && !answered.then.is_nothing()) else { continue };
+            let Some(answered) = record.answered.as_ref().filter(|answered| answered.delivered && answered.then.goes_on()) else { continue };
             let age = now_ms() - answered.at;
             // (Its kind isn't there yet as Kuvo starts.)
             let left = match self.kind(&record.kind) {
@@ -1133,7 +1148,7 @@ fn shown(changes: &[Change]) -> Vec<Value> {
         "was": change.was, "now": change.now, "patch": change.patch,
         "additions": change.additions, "deletions": change.deletions, "same": change.same.then_some(true),
         "fact": change.fact, "more": change.more.then_some(true), "changed": change.changed.then_some(true),
-        "first": change.first,
+        "first": change.first, "marked": change.marked,
     }))).collect()
 }
 

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { openLine, readJSON, request, until, write } from "./adapter.mjs";
+import { keptRows, openLine, readJSON, request, until, write } from "./adapter.mjs";
 import { provider as claude, scriptedClaude } from "./claude.mjs";
 import { provider as codex, scriptedCodex } from "./codex.mjs";
 import { fixtureAgent, seedCatalog } from "./marketplace-fixture.mjs";
@@ -57,7 +57,7 @@ for (const [name, providerID, id, scripted] of agents) {
       assert.match(agent.kuvoInstructions["kuvo.bot"], /Scout/);
       // It writes first: its greeting starts its turn.
       await until(async () => {
-        const rows = (await ask("GET", `kuvo/agents/api/session/${session}/message`)).json?.data ?? [];
+        const rows = keptRows(harness.home, session);
         return rows.some(row => row.type === "synthetic") && rows.some(row => row.type === "idle");
       }, "It never greeted you.", 45000, 250);
       // (Its agent was told what it is as its turn started.)
@@ -194,8 +194,8 @@ test("Create Bot starts the saved job once, even when retried", { timeout: 12000
     assert.equal(empty.status, 201, empty.text);
     assert.equal(empty.json.firstMessage, null);
     assert.equal(empty.json.bot.jobDetails, "");
-    const greeting = await harness.idles(empty.json.bot.session);
-    assert.deepEqual(greeting.filter(row => ["user", "synthetic"].includes(row.type)).map(row => row.type), ["synthetic"]);
+    await harness.idles(empty.json.bot.session);
+    assert.deepEqual(harness.kept(empty.json.bot.session).filter(row => ["user", "synthetic"].includes(row.type)).map(row => row.type), ["synthetic"]);
   } finally {
     await harness.close();
   }

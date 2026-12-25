@@ -5,6 +5,7 @@ import CoreGraphics
 import CryptoKit
 import Darwin
 import Foundation
+import KuvoHelperJob
 import os
 
 nonisolated private let log = Logger(subsystem: "run.kuvo.code", category: "box-helper")
@@ -34,6 +35,8 @@ public final class BoxHelper {
     /// (`Permissions.afresh`). Nil where that couldn't be told: the note stays as it is, never
     /// written from what this process was told once (which would undo what you switched on since).
     var allowed: @Sendable () async -> Permissions? = { await Permissions.afresh() }
+    /// Asks macOS for one of them (a test's notes it instead).
+    var asks: @Sendable (Permissions.Kind) async -> Void = { await Permissions.ask($0) }
     /// The last look asked for, and one asked for that hasn't begun (waiting for the one before),
     /// which a later ask shares: one process at a time, and an earlier look's answer never written
     /// over a later one's.
@@ -117,6 +120,9 @@ public final class BoxHelper {
         // Tests alone: AppKit's run loop, as its own build runs, with no item in your menu bar.
         let appLoop = words.contains("--test-app-loop")
         words.removeAll { $0 == "--test-app-loop" }
+        // SIGTERM as System Settings' quit, which only it can send.
+        termReturns = words.contains("--test-quit-returns")
+        words.removeAll { $0 == "--test-quit-returns" }
         if let every = option("--test-look-every").flatMap(Double.init), every > 0 { lookEvery = every }
         #endif
         let appBundle = option("--app")
@@ -136,14 +142,25 @@ public final class BoxHelper {
         let saidHere = option("--test-permissions") ?? ""
         let saidOnce = Set((saidFile.map { (try? String(contentsOfFile: $0, encoding: .utf8)) ?? "" } ?? saidHere).split(whereSeparator: { $0 == "," || $0.isWhitespace }).map(String.init))
         let inThisProcess: @Sendable () -> Permissions = { Permissions(screenRecording: saidOnce.contains("screen-recording"), accessibility: saidOnce.contains("accessibility"), fullDiskAccess: saidOnce.contains("full-disk-access")) }
+        // Nor does it ask macOS for one: what it would have asked is noted, a line each.
+        let askedFile = option("--test-asks-file")
+        let asks: @Sendable (Permissions.Kind) async -> Void = { kind in
+            guard let askedFile, let file = fopen(askedFile, "a") else { return }
+            fputs(kind.rawValue + "\n", file)
+            fclose(file)
+        }
         #else
         let inThisProcess: @Sendable () -> Permissions = { Permissions.asMacOSSays }
+        let asks: @Sendable (Permissions.Kind) async -> Void = { await Permissions.ask($0) }
         #endif
         // `permissions`: what macOS allows this program, asked by this process, which has never asked
         // before (macOS answers Screen Recording once for each process: `Permissions.afresh`).
-        if words == ["permissions"] {
+        // `permissions request`: and has macOS list it for Screen Recording (`Permissions.ask`).
+        if words.first == "permissions" {
             #if DEBUG
             if let saidFile, !FileManager.default.fileExists(atPath: saidFile) { exit(1) }
+            #else
+            if words.last == "request" { _ = CGRequestScreenCaptureAccess() }
             #endif
             say(inThisProcess().said)
             exit(0)
@@ -187,6 +204,8 @@ public final class BoxHelper {
         switch command {
         case "keep", "keep-machine", "watch-machine":
             guard words.count <= 1 else { fail("Specify only one keeper mode.") }
+            // Opened by itself, without its launch job's words: System Settings' Quit & Reopen, or you.
+            if words.isEmpty, given == nil || !pinned, handsOver() { exit(0) }
             // In the menu bar (`MenuBarItem`), while it keeps the box: its own build always; the
             // tests' never in your menu bar (`--test-app-loop`: AppKit's run loop, without the item).
             #if DEBUG
@@ -194,7 +213,7 @@ public final class BoxHelper {
             #else
             let (loop, drawn) = (true, true)
             #endif
-            let helper = MainActor.assumeIsolated { keep(home: home, keychain: keychain, prefix: prefix, app: app, machine: machine, watching: watching, allowed: allowed) }
+            let helper = MainActor.assumeIsolated { keep(home: home, keychain: keychain, prefix: prefix, app: app, machine: machine, watching: watching, allowed: allowed, asks: asks) }
             guard loop else { dispatchMain() }
             MainActor.assumeIsolated {
                 let application = NSApplication.shared
@@ -326,9 +345,24 @@ public final class BoxHelper {
         exit(2)
     }
 
+    /// Has launchd start the helper in its launch job, and says whether it runs there now, for one
+    /// opened outside it: that one wouldn't be started again after it ends (a crash, a new build of
+    /// it). Where launchd doesn't run the job (Login Items has it off), this one keeps the box.
+    private nonisolated static func handsOver() -> Bool {
+        let own = ProcessInfo.processInfo.environment
+        guard own["XPC_SERVICE_NAME"] != HelperJob.label else { return false }
+        #if DEBUG
+        guard let tools = own["KUVO_TEST_UNINSTALL_TOOLS"], HelperJob.runs(launchctl: tools + "/launchctl") else { return false }
+        #else
+        guard HelperJob.runs() else { return false }
+        #endif
+        log.notice("Opened outside its launch job: launchd runs it there instead")
+        return true
+    }
+
     /// The box kept, in this process, for as long as it runs.
     @discardableResult
-    private static func keep(home: URL, keychain: HostKeychain, prefix: String, app: String, machine: Bool, watching: Bool, allowed: @escaping @Sendable () async -> Permissions?) -> BoxHelper {
+    private static func keep(home: URL, keychain: HostKeychain, prefix: String, app: String, machine: Bool, watching: Bool, allowed: @escaping @Sendable () async -> Permissions?, asks: @escaping @Sendable (Permissions.Kind) async -> Void) -> BoxHelper {
         let run = home.appending(path: "run")
         try? FileManager.default.createDirectory(at: run, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         // One at a time: one opened while launchd's runs goes at once, and cleanly.
@@ -373,6 +407,7 @@ public final class BoxHelper {
         let host = machine ? nil : BoxHelperHost(home: home, keychain: keychain, prefix: prefix, app: app)
         let helper = BoxHelper(home: home, host: host, environment: environment)
         helper.allowed = allowed
+        helper.asks = asks
         helper.begin(watching: watching)
         return helper
     }
@@ -437,7 +472,7 @@ public final class BoxHelper {
         signal(SIGINT, SIG_IGN)
         for number in [SIGTERM, SIGINT] {
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
-            source.setEventHandler { @Sendable in Task { @MainActor in self.finish(0) } }
+            source.setEventHandler { @Sendable in Task { @MainActor in Self.termReturns ? self.finishReturning() : self.finish(0) } }
             source.resume()
             signals.append(source)
         }
@@ -449,6 +484,7 @@ public final class BoxHelper {
         host?.failed = { [weak self] in Task { @MainActor in await self?.startHost() } }
         // (Asked by the box as a client asks it: what macOS allows it then, not ten seconds ago.)
         host?.permissionsNow = { [weak self] in await self?.notePermissions() }
+        host?.askPermission = asks
         Task {
             await notePermissions()
             await startHost()
@@ -542,6 +578,9 @@ public final class BoxHelper {
         }
     }
 
+    /// Whether SIGTERM is taken for System Settings' quit: a test's build alone.
+    nonisolated(unsafe) static var termReturns = false
+
     /// How often it looks (a test's build as often as it says: `--test-look-every <seconds>`).
     nonisolated(unsafe) static var lookEvery: Double = 10
 
@@ -610,11 +649,13 @@ public final class BoxHelper {
 
     /// Everything it started, told to stop (`serve` by its stdin closing, the keeper by SIGTERM: the
     /// engine, link and bridge, detached, go on for the next keeper to take over); its record taken
-    /// away, and gone.
-    func finish(_ status: Int32) {
+    /// away, and gone. `returns`: it's opened again at once, so the box is told first, and hands its
+    /// agents over to the next instead of stopping them.
+    func finish(_ status: Int32, returns: Bool = false) {
         guard !finishing else { return }
         finishing = true
         looking?.cancel()
+        if returns { serve?.say(#"{"returns":true}"# + "\n") }
         serve?.terminate()
         keeper?.terminate()
         host?.stop()
@@ -629,6 +670,9 @@ public final class BoxHelper {
             exits(status)
         }
     }
+
+    /// Quit to be opened again (`HelperApp.returns`): launchd starts it too, whether or not macOS does.
+    func finishReturning() { finish(Self.renewed, returns: true) }
 }
 
 /// The helper as an app to AppKit: Quit (an Apple Event, as Activity Monitor and logging out send)
@@ -643,8 +687,21 @@ final class HelperApp: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        helper.finish(0)
+        if Self.returns(after: NSAppleEventManager.shared().currentAppleEvent) { helper.finishReturning() } else { helper.finish(0) }
         return .terminateLater
+    }
+
+    static func isSystemSettings(_ id: String?) -> Bool {
+        id == "com.apple.systempreferences" || id == "com.apple.settings.PrivacySecurity.extension"
+    }
+
+    /// Whether `quit` is System Settings', which quits a program only to open it again, with what you
+    /// just allowed it. (It gives logging out as its reason; a real one comes from loginwindow.)
+    static func returns(after quit: NSAppleEventDescriptor?) -> Bool {
+        guard let quit, let pid = quit.attributeDescriptor(forKeyword: AEKeyword(keySenderPIDAttr))?.int32Value else { return false }
+        let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+        log.notice("Asked to quit by \(id ?? "process \(pid)", privacy: .public)")
+        return isSystemSettings(id)
     }
 }
 
@@ -675,6 +732,28 @@ struct Permissions: Equatable, Sendable {
         defer { Darwin.close(descriptor) }
         var byte: UInt8 = 0
         return Darwin.read(descriptor, &byte, 1) == 1 ? true : nil
+    }
+
+    /// One of them, by the name the box has for it.
+    enum Kind: String, Sendable { case screenRecording, accessibility, fullDiskAccess }
+
+    /// Asks macOS for one: it lists in System Settings only a program that asked. For Screen Recording
+    /// that's the moment it shows you its own question, and it hears only a process's first
+    /// request, so a new process asks. It shows one question at a time, and one still open keeps the
+    /// next (and its row) from coming: so none is asked for Accessibility where macOS lists a program
+    /// that only looked. Full Disk Access has no question. Nothing waits for your answer.
+    nonisolated static func ask(_ kind: Kind) async {
+        switch kind {
+        case .screenRecording: _ = await afresh(["request"])
+        case .accessibility:
+            if #available(macOS 27, *) {
+                _ = await afresh()
+            } else {
+                // (`kAXTrustedCheckOptionPrompt`, which Swift 6 takes for a changing global.)
+                _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+            }
+        case .fullDiskAccess: _ = canReadPrivacyDatabase
+        }
     }
 
     /// As said in JSON (`permissions`).
@@ -854,6 +933,12 @@ final class Child {
     func terminate() {
         if input >= 0 { return closeInput() }
         signal(SIGTERM)
+    }
+
+    /// Writes to its stdin, where it was given one.
+    func say(_ line: String) {
+        guard input >= 0 else { return }
+        _ = Data(line.utf8).withUnsafeBytes { Darwin.write(input, $0.baseAddress, $0.count) }
     }
 
     func signal(_ number: Int32) {

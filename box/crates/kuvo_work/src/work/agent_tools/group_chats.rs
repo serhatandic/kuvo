@@ -327,29 +327,7 @@ impl Work {
                 MemberSpec::Fresh(_) => true,
             });
         }
-        let conversation = call.conversation.clone();
-        let prompt = call.prompt.clone();
-        let receipt = service.tool(call).await?;
-        let posted = match &receipt.outcome {
-            ToolOutcome::Said { sequence } => Some(json!({"groupChat":receipt.group_chat,"sequence":sequence})),
-            ToolOutcome::Finished { result } => Some(json!({"groupChat":receipt.group_chat,"result":result.id})),
-            _ => None,
-        };
-        if let Some(post) = posted
-            && let Some(source) = self.list.engine().agent_source()
-        {
-            let rows = self.list.engine().turn_prompts(&conversation).await.unwrap_or_default();
-            let mut posts = rows
-                .iter()
-                .find(|row| row["id"] == prompt)
-                .and_then(|row| row["metadata"]["kuvo"]["groupChatPosted"].as_array().cloned())
-                .unwrap_or_default();
-            if !posts.contains(&post) {
-                posts.push(post);
-                let _ = source.mark_row(&conversation, &prompt, "groupChatPosted", posts.into()).await;
-            }
-        }
-        Ok(receipt)
+        service.tool(call).await
     }
 
     pub(crate) async fn bind_group_chat_call(

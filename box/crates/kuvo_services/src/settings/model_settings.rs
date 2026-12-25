@@ -411,7 +411,7 @@ pub async fn act_account(
     let answer = ctx
         .ask(method, &path, (!body.is_null()).then_some(body))
         .await?;
-    if action["id"] == "install" && answer["data"]["installed"] != true {
+    if action["id"] == "install" && answer["data"]["installed"] != true && answer["data"]["cancelled"] != true {
         return Err(refused(
             StatusCode::BAD_GATEWAY,
             answer["data"]["message"]
