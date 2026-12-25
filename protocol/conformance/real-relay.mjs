@@ -59,9 +59,10 @@ function requests(each, upgraded) {
   };
 }
 
-/** `heard`: everything said, oldest first, `{at, conn, who, up, what, to, bytes}`: `who` is the computer's address
+/** `source`: the relay's folder, for another version of it than this one's.
+ * `heard`: everything said, oldest first, `{at, conn, who, up, what, to, bytes}`: `who` is the computer's address
  * or key, `up` whether it was said to the relay, `bytes` with the WebSocket's or HTTP's own but not TLS's. */
-export async function realRelay({ data, env = {} }) {
+export async function realRelay({ data, env = {}, source = folder }) {
   const heard = [], connections = new Set(), offline = new Set();
   let child, relayPort, conn = 0;
   let output = "";
@@ -69,7 +70,7 @@ export async function realRelay({ data, env = {} }) {
   const start = async () => {
     relayPort = await freePort();
     child = spawn(process.execPath, ["--experimental-strip-types", "--disable-warning=ExperimentalWarning", "src/server.ts"], {
-      cwd: folder, env: { PATH: process.env.PATH, HOST: "127.0.0.1", PORT: String(relayPort), DATA_DIR: data, ...env }, stdio: ["ignore", "pipe", "pipe"],
+      cwd: source, env: { PATH: process.env.PATH, HOST: "127.0.0.1", PORT: String(relayPort), DATA_DIR: data, ...env }, stdio: ["ignore", "pipe", "pipe"],
     });
     child.stdout.on("data", text => { output += text; });
     child.stderr.on("data", text => { output += text; });
@@ -79,11 +80,11 @@ export async function realRelay({ data, env = {} }) {
       return fetch(`http://127.0.0.1:${relayPort}/health`).then(answer => answer.ok, () => false);
     }, "The relay never answered.", 15000, 50);
   };
-  const stop = async () => {
+  const stop = async (signal = "SIGTERM") => {
     const mine = child;
     if (!mine || mine.exitCode !== null || mine.signalCode !== null) return;
     const ended = new Promise(resolve => mine.once("exit", resolve));
-    mine.kill("SIGTERM");
+    mine.kill(signal);
     await ended;
   };
   const tap = net.createServer(client => {
@@ -108,13 +109,17 @@ export async function realRelay({ data, env = {} }) {
     }, frames((opcode, body, bytes) => {
       if (opcode === 2 && body[0] === 1) state.who = relayAddress(body.subarray(1, 33)).toString("base64url");
       const to = opcode === 2 && body[0] === 2 ? body.subarray(1, 17).toString("base64url") : undefined;
-      say({ conn: id, who: state.who, up: true, bytes, to,
-        what: opcode === 2 ? to ? to === state.who ? "to itself" : "mail" : "hello" : { 8: "close", 9: "ping", 10: "pong" }[opcode] ?? `opcode ${opcode}` });
+      say({ conn: id, who: state.who, up: true, bytes, to, ...(opcode === 2 && body[0] === 8 ? { pass: body.subarray(1, 17) } : {}),
+        what: opcode === 2 ? to ? to === state.who ? "to itself" : "mail" : body[0] === 8 ? "lease" : "hello" : { 8: "close", 9: "ping", 10: "pong" }[opcode] ?? `opcode ${opcode}` });
     }));
-    const downFrames = frames((opcode, body, bytes) => say({ conn: id, who: state.who, up: false, bytes,
+    const downFrames = frames((opcode, body, bytes) => say({ conn: id, who: state.who, up: false, bytes, ...(opcode === 2 && body[0] === 8 ? { renewed: body.length === 21 } : {}),
       to: opcode === 2 && body[0] === 2 ? body.subarray(1, 17).toString("base64url") : undefined,
-      what: opcode === 2 ? { 1: "hello", 2: body.subarray(1, 17).toString("base64url") === state.who ? "to itself" : "mail", 3: "not there", 7: "left" }[body[0]] ?? `kind ${body[0]}` : { 8: "close", 9: "ping", 10: "pong" }[opcode] ?? `opcode ${opcode}` }));
-    client.on("data", chunk => { if (!relay.destroyed) relay.write(chunk); up(chunk); if (offline.has(state.who)) client.destroy(); });
+      what: opcode === 2 ? { 1: "hello", 2: body.subarray(1, 17).toString("base64url") === state.who ? "to itself" : "mail", 3: "not there", 7: "left", 8: "lease" }[body[0]] ?? `kind ${body[0]}` : { 8: "close", 9: "ping", 10: "pong" }[opcode] ?? `opcode ${opcode}` }));
+    client.on("data", chunk => {
+      up(chunk);
+      // (Before the relay gets it: a computer that's off says nothing.)
+      if (offline.has(state.who)) { client.destroy(); relay.destroy(); } else if (!relay.destroyed) relay.write(chunk);
+    });
     relay.on("data", chunk => {
       if (!client.destroyed) client.write(chunk);
       if (!socket) return say({ conn: id, who: state.who, up: false, what: "HTTP answer", bytes: chunk.length });
@@ -140,16 +145,25 @@ export async function realRelay({ data, env = {} }) {
       const io = Object.fromEntries(read("io").split("\n").filter(Boolean).map(line => line.split(": ")).map(([name, n]) => [name, Number(n)]));
       return { cpu, disk: io.write_bytes ?? 0, writes: io.syscw ?? 0, memory: Number(/VmRSS:\s+(\d+)/.exec(read("status"))?.[1] ?? 0) * 1024 };
     },
-    /** Takes one computer off (its address) and keeps it off until the answer is called. */
-    disconnect(address) {
-      const who = address.toString("base64url");
-      offline.add(who);
-      for (const each of connections) if (each.who === who) { each.client.destroy(); each.relay.destroy(); }
-      return () => offline.delete(who);
+    /** Takes one computer off (its address, and its key for its requests) and keeps it off until the answer is called. */
+    disconnect(...names) {
+      const all = names.map(name => name.toString("base64url"));
+      for (const who of all) offline.add(who);
+      for (const each of connections) if (all.includes(each.who)) { each.client.destroy(); each.relay.destroy(); }
+      return () => { for (const who of all) offline.delete(who); };
     },
-    /** Stops the relay and starts it again after `ms`, as an update of it does. */
-    async restart(ms = 2000) {
-      await stop();
+    /** Says `body` to the relay as the computer at `address`, on its open connection; false when it has none. */
+    say(address, body) {
+      const mine = [...connections].findLast(each => each.who === address.toString("base64url"));
+      if (!mine) return false;
+      mine.relay.write(Buffer.concat([Buffer.from([0x82, 0x80 | body.length, 0, 0, 0, 0]), body]));
+      return true;
+    },
+    /** Stops the relay and starts it again after `ms`, as an update of it does; with SIGKILL, as a crash.
+     * `version`: the folder of the one to start, from now on. */
+    async restart(ms = 2000, signal = "SIGTERM", version = source) {
+      await stop(signal);
+      source = version;
       await new Promise(resolve => setTimeout(resolve, ms));
       await start();
     },
