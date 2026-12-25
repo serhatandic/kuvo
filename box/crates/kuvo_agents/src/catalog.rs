@@ -295,31 +295,36 @@ impl Entry {
                 continue;
             }
             let unavailable = answer.as_ref().is_some_and(Result::is_err);
-            if read >= cache.applied {
-                cache.applied = read;
-                if let Ok(status) = &status
-                    && let Some(identity) = status.identity.as_ref().or(status
-                        .label
-                        .as_ref()
-                        .filter(|_| !status.label_describes_method))
-                    && cache.identity.as_ref() != Some(identity)
-                {
-                    cache.last = None;
-                    cache.identity = Some(identity.clone());
+            let answer = answer.and_then(Result::ok);
+            let identity = status.as_ref().ok().and_then(|status| status.identity.as_ref().or(status
+                .label
+                .as_ref()
+                .filter(|_| !status.label_describes_method))).cloned();
+            let changed = identity.is_some() && cache.identity != identity;
+            // What's only known never stands over what its agent lists meanwhile or has listed: it's
+            // kept where no list of its own is yet, and says nothing about a listing that runs.
+            let known = how == Read::Known;
+            let own = answer.as_ref().is_some_and(|models| models.complete);
+            let listed = cache.last.as_ref().is_some_and(|models| models.complete)
+                && !(changed && cache.identity.is_some());
+            let kept = if known { own && !listed } else { read >= cache.applied };
+            if kept {
+                if !known {
+                    cache.applied = read;
+                }
+                if changed {
+                    cache.identity = identity;
                     cache.next_discovery = None;
                     cache.arrivals = Arrivals::default();
                 }
-                match answer {
-                    Some(Ok(models)) => {
-                        cache.compare(&models);
-                        cache.last = Some(models);
-                    }
-                    None => cache.last = None,
-                    Some(Err(_)) => cache.last = None,
+                if let Some(models) = &answer {
+                    cache.compare(models);
                 }
+                cache.last = answer.clone();
             }
+            let models = if known && (own || !listed) { answer } else { cache.last.clone() };
             // A failed current read is not confirmation of the previous list.
-            let models = (runnable && !unavailable).then(|| cache.last.clone()).flatten();
+            let models = models.filter(|_| runnable && !unavailable);
             // Passive reads follow the default account's probe without starting it.
             // Added accounts also resume an interrupted sign-in probe after restart.
             let added = self.account.id != "default";
