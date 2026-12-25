@@ -1021,7 +1021,7 @@ impl Inner {
         if kuvo_os::rental::rented(&self.root)
             || (crate::program_updates::opencode_definition(&self.root).is_none() && self.has_private_install())
         {
-            let result = crate::program_updates::install_computer_opencode(&self.root).await;
+            let result = crate::program_updates::install_computer_opencode(&self.root, &Default::default()).await;
             if !result.installed { return Err(io::Error::other(result.message.unwrap_or_else(|| "OpenCode couldn't be installed.".into()))); }
         }
         let computer_program = self.executable();

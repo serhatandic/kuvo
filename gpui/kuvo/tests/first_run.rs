@@ -187,11 +187,11 @@ fn a_sign_in_that_fails_says_why_in_place_and_cancel_gives_one_up(cx: &mut TestA
     assert_eq!(cancelled(), 1);
     assert!(shown(cx, "first-run-agent-antigravity-act"), "still to sign in again");
     assert_eq!(step(&workspace, cx), Step::Welcome);
-    // Going on with one open gives it up too.
+    // Going on with one open leaves it going.
     click(cx, "first-run-agent-antigravity-act");
     click(cx, "first-run-next");
     assert!(workspace.read_with(cx, |workspace, _| workspace.first_run().is_none()));
-    assert_eq!(cancelled(), 2);
+    assert_eq!(cancelled(), 1);
 }
 
 #[gpui::test]
@@ -367,7 +367,8 @@ fn chatgpt_starts_codex_and_copilot_uses_its_provider(cx: &mut TestAppContext) {
     ]);
     click(cx, "first-run-next");
     assert!(stand_in.welcomed());
-    assert_eq!(stand_in.seen_at("POST", "kuvo/sign-in/action").iter().filter(|seen| seen.body.as_ref().is_some_and(|body| body["action"] == "cancel")).count(), 2);
+    // Both sign-ins go on in the browser, though setup is over.
+    assert!(stand_in.seen_at("POST", "kuvo/sign-in/action").is_empty());
 }
 
 #[gpui::test]
@@ -447,13 +448,10 @@ fn this_computers_row_shows_only_while_its_kuvo_isnt_ready(cx: &mut TestAppConte
 
 const SCREEN: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
 
-/// A new Mac whose Kuvo says macOS allows Kuvo Helper neither permission yet, with a stand-in
-/// helper in a folder of the test's own (there, as the box says, to be offered to drag).
-fn nothing_allowed(helper: &std::path::Path) -> StandIn {
-    let bundle = helper.join("Kuvo Helper.app");
-    std::fs::create_dir_all(bundle.join("Contents")).unwrap();
+/// A new Mac whose Kuvo says macOS allows Kuvo Helper no permission yet.
+fn nothing_allowed() -> StandIn {
     let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Nothing);
-    stand_in.set_permissions(|permissions| *permissions = kuvo::stand_in::permissions::Permissions { bundle: bundle.to_str().unwrap().to_owned(), ..kuvo::stand_in::permissions::Permissions::nothing_allowed() });
+    stand_in.set_permissions(|permissions| *permissions = kuvo::stand_in::permissions::Permissions::nothing_allowed());
     stand_in
 }
 
@@ -464,8 +462,7 @@ fn dots(cx: &mut VisualTestContext) -> f32 {
 
 #[gpui::test]
 fn what_macos_must_allow_kuvo_helper_is_a_step_after_welcome(cx: &mut TestAppContext) {
-    let helper = tempfile::tempdir().unwrap();
-    let stand_in = nothing_allowed(helper.path());
+    let stand_in = nothing_allowed();
     let (workspace, cx) = open(cx, stand_in.clone());
     assert_eq!(dots(cx), 16. + 6. + 6., "Welcome and permissions");
     click(cx, "first-run-next");
@@ -474,11 +471,33 @@ fn what_macos_must_allow_kuvo_helper_is_a_step_after_welcome(cx: &mut TestAppCon
     assert!(shown(cx, "permissions-step") && shown(cx, "permission-screenRecording-open") && shown(cx, "permission-accessibility-open") && shown(cx, "permission-fullDiskAccess-open"));
     click(cx, "first-run-next");
     assert_eq!(step(&workspace, cx), Step::Allow);
-    // System Settings on Screen Recording, with the tile beside it holding the helper.
+    // Kuvo Helper asks macOS first, so that the list which opens next has it; and the row waits.
+    let asked = |stand_in: &StandIn| stand_in.seen_at("POST", "kuvo/box/permissions").iter().filter_map(|seen| seen.body.as_ref()?["ask"].as_str().map(str::to_owned)).collect::<Vec<_>>();
     click(cx, "permission-screenRecording-open");
+    assert_eq!(asked(&stand_in), ["screenRecording"]);
     assert_eq!(cx.opened_url().as_deref(), Some(SCREEN));
+    assert!(shown(cx, "permission-screenRecording-waiting") && !shown(cx, "permission-accessibility-waiting"));
     let permissions = run(&workspace, cx).read_with(cx, |run, _| run.permissions().cloned()).expect("the permissions");
-    assert!(permissions.read_with(cx, |permissions, _| permissions.tile().is_some()));
+    // Open Again asks and opens again; another one's button moves the waiting there.
+    click(cx, "permission-screenRecording-open");
+    click(cx, "permission-accessibility-open");
+    assert_eq!(asked(&stand_in), ["screenRecording", "screenRecording", "accessibility"]);
+    assert!(shown(cx, "permission-accessibility-waiting") && !shown(cx, "permission-screenRecording-waiting"));
+    // Waited for a while, the box says what to do where the list doesn't have Kuvo Helper: on the row
+    // that waits, and on no other.
+    assert!(!shown(cx, "permission-accessibility-show"));
+    for (missing, there) in [("screenRecording", false), ("accessibility", true)] {
+        stand_in.set_permissions(|permissions| permissions.missing = Some(missing.into()));
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(shown(cx, "permission-accessibility-show"), there, "{missing}");
+        assert!(!shown(cx, "permission-screenRecording-show"), "{missing}");
+    }
+    // A box from before it had its helper ask: its own line, and where the helper is to drag it from.
+    stand_in.set_permissions(|permissions| (permissions.missing, permissions.before_asking) = (None, true));
+    click(cx, "permission-accessibility-open");
+    assert!(shown(cx, "permission-accessibility-waiting") && shown(cx, "permission-accessibility-show") && !shown(cx, "permission-screenRecording-show"));
+    stand_in.set_permissions(|permissions| permissions.before_asking = false);
     // Allowed there (and Accessibility too): said once the box says so, and the way on opens.
     stand_in.set_permissions(|permissions| {
         permissions.screen_recording = true;
@@ -487,8 +506,7 @@ fn what_macos_must_allow_kuvo_helper_is_a_step_after_welcome(cx: &mut TestAppCon
     });
     cx.executor().advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
-    assert!(shown(cx, "permission-screenRecording-allowed"));
-    assert!(permissions.read_with(cx, |permissions, _| permissions.tile().is_none()));
+    assert!(shown(cx, "permission-screenRecording-allowed") && shown(cx, "permission-accessibility-allowed") && !shown(cx, "permission-accessibility-waiting") && !shown(cx, "permission-accessibility-show"));
     // (A permission allowed in System Settings directly is read as the window comes back.)
     permissions.update(cx, |permissions, cx| permissions.read(cx));
     cx.run_until_parked();
@@ -500,13 +518,12 @@ fn what_macos_must_allow_kuvo_helper_is_a_step_after_welcome(cx: &mut TestAppCon
     click(cx, "first-run-next");
     assert!(stand_in.welcomed());
     // And nothing's ever put off.
-    assert!(stand_in.seen_at("POST", "kuvo/box/permissions").is_empty());
+    assert!(stand_in.seen_at("POST", "kuvo/box/permissions").iter().all(|seen| seen.body.as_ref().is_some_and(|body| body["later"].is_null())));
 }
 
 #[gpui::test]
 fn not_now_puts_off_what_the_step_asks_about_and_goes_on(cx: &mut TestAppContext) {
-    let helper = tempfile::tempdir().unwrap();
-    let stand_in = nothing_allowed(helper.path());
+    let stand_in = nothing_allowed();
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "first-run-next");
     assert_eq!(step(&workspace, cx), Step::Allow);
@@ -624,6 +641,101 @@ fn sign_ins_go_side_by_side_each_with_its_own_cancel(cx: &mut TestAppContext) {
         assert!(shown(cx, &format!("first-run-{account}-signed-in")), "{account}");
     }
     assert!(shown(cx, "first-run-continue"));
+}
+
+const CLAUDE: &str = "kuvo/agents/api/integration/claude-code/install";
+const CODEX: &str = "kuvo/agents/api/integration/codex-cli/install";
+
+/// Looks at API keys, then at Join Your Computers, and comes back from each.
+fn look_around(cx: &mut VisualTestContext) {
+    click(cx, "first-run-keys");
+    click(cx, "first-run-back");
+    click(cx, "first-run-join");
+    click(cx, "join-back");
+}
+
+/// 12-25: two installs under way were forgotten by going to API keys and back.
+#[gpui::test]
+fn installs_go_on_while_you_look_at_other_steps_and_end_in_their_sign_ins(cx: &mut TestAppContext) {
+    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Nothing);
+    stand_in.hold_agent_installs();
+    let (_workspace, cx) = open(cx, stand_in.clone());
+    for account in ["claude-code", "codex-cli"] {
+        click(cx, &format!("first-run-agent-{account}-act"));
+    }
+    look_around(cx);
+    for account in ["claude-code", "codex-cli"] {
+        assert!(shown(cx, &format!("first-run-agent-{account}-installing")), "{account}");
+        assert!(!shown(cx, &format!("first-run-agent-{account}-act")), "{account} isn't offered again");
+    }
+    // One ends while another step is open: its sign-in waits until its row is back.
+    click(cx, "first-run-keys");
+    stand_in.end_agent_install("claude-code", None);
+    assert!(stand_in.seen_at("POST", "kuvo/sign-in/start").is_empty());
+    click(cx, "first-run-back");
+    assert!(shown(cx, "sign-in-code"), "Claude's sign-in, in place");
+    assert!(shown(cx, "first-run-agent-codex-cli-installing"));
+    stand_in.end_agent_install("codex-cli", None);
+    look_around(cx);
+    assert!(shown(cx, "sign-in-open") && !shown(cx, "first-run-agent-codex-cli-installing"));
+    assert_eq!(stand_in.seen_at("POST", "kuvo/sign-in/start").len(), 2);
+    assert_eq!((stand_in.seen_at("POST", CLAUDE).len(), stand_in.seen_at("POST", CODEX).len()), (1, 1));
+    assert!(stand_in.seen_at("DELETE", CLAUDE).is_empty() && stand_in.seen_at("DELETE", CODEX).is_empty());
+}
+
+#[gpui::test]
+fn a_sign_in_under_way_is_as_it_was_after_other_steps(cx: &mut TestAppContext) {
+    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Nothing);
+    let (_workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "first-run-agent-codex-cli-act");
+    assert!(shown(cx, "sign-in-open"));
+    look_around(cx);
+    assert!(shown(cx, "sign-in-open") && shown(cx, "first-run-agent-codex-cli-cancel"));
+    assert_eq!(stand_in.seen_at("POST", "kuvo/sign-in/start").len(), 1);
+    assert!(stand_in.seen_at("POST", "kuvo/sign-in/action").is_empty());
+    // It finishes while its row is out of view.
+    click(cx, "first-run-keys");
+    stand_in.end_sign_ins(Ending::Complete, None);
+    tick(cx);
+    click(cx, "first-run-back");
+    assert!(shown(cx, "first-run-agent-codex-cli-signed-in"));
+}
+
+#[gpui::test]
+fn an_install_from_before_the_app_was_opened_is_found_and_ends_in_its_sign_in(cx: &mut TestAppContext) {
+    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Nothing);
+    stand_in.hold_agent_installs();
+    for account in ["claude-code", "codex-cli"] {
+        BoxClient::new(stand_in.clone()).install_agent(account).unwrap();
+    }
+    let (_workspace, cx) = open(cx, stand_in.clone());
+    assert!(shown(cx, "first-run-agent-claude-code-installing") && shown(cx, "first-run-agent-codex-cli-installing"));
+    stand_in.end_agent_install("claude-code", None);
+    stand_in.end_agent_install("codex-cli", Some("Couldn’t install Codex."));
+    look_around(cx);
+    assert!(shown(cx, "sign-in-code"), "Claude's sign-in, in place");
+    assert!(shown(cx, "first-run-agent-codex-cli-problem") && shown(cx, "first-run-agent-codex-cli-act"));
+    assert_eq!(stand_in.seen_at("POST", CLAUDE).len(), 1);
+}
+
+#[gpui::test]
+fn only_cancel_stops_an_install(cx: &mut TestAppContext) {
+    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Nothing);
+    stand_in.hold_agent_installs();
+    let (_workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "first-run-agent-claude-code-act");
+    click(cx, "first-run-agent-codex-cli-act");
+    click(cx, "first-run-agent-claude-code-cancel");
+    assert_eq!((stand_in.seen_at("DELETE", CLAUDE).len(), stand_in.seen_at("DELETE", CODEX).len()), (1, 0));
+    assert!(shown(cx, "first-run-agent-claude-code-act") && !shown(cx, "first-run-agent-claude-code-problem"));
+    assert!(shown(cx, "first-run-agent-codex-cli-installing"));
+    // Setup skipped: the other goes on, and nothing opens over the app when it ends.
+    click(cx, "first-run-next");
+    assert!(stand_in.welcomed() && shown(cx, "column-settings"));
+    stand_in.end_agent_install("codex-cli", None);
+    tick(cx);
+    assert!(stand_in.seen_at("DELETE", CODEX).is_empty());
+    assert!(stand_in.seen_at("POST", "kuvo/sign-in/start").is_empty());
 }
 
 /// 12-21: ChatGPT's button spun, then came back with nothing said.

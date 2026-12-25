@@ -6,6 +6,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- While you set Kuvo up, installs and sign-ins go on when you look at another step, continue or restart the app. An agent being installed says so everywhere, also in Settings, and only its **Cancel** stops it.
+- Allowing Kuvo Helper on a Mac is simpler: **Open System Settings** puts Kuvo Helper in the list, you switch it on there, and Kuvo says **Allowed** by itself. There’s no icon to drag any more. It’s in the list too where someone else on the same Mac uses Kuvo.
+- On a Mac, choosing **Quit & Reopen** after you allow Kuvo Helper something no longer stops what your agents are doing.
 - On a Mac, Kuvo starts again after you deleted the app, its folder or both by hand, also while part of it was still running. If something stops it from setting up, it says what to do in plain words.
 - A session with OpenCode no longer shows as working for hours on a command that never ran. What OpenCode asks before it runs a command always reaches you, also when it goes on by itself after a command it left running, and your messages no longer wait behind it unseen.
 - Kuvo tells you about a session whose agent has gone quiet also while a command it left running still runs, and about a command an OpenCode session waits on that never started.

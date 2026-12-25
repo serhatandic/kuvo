@@ -11,12 +11,16 @@ let package = Package(
     products: [
         .library(name: "KuvoHelperKit", targets: ["KuvoHelperKit"]),
         .executable(name: "KuvoHelper", targets: ["KuvoHelper"]),
+        .executable(name: "KuvoHelperInApp", targets: ["KuvoHelperInApp"]),
         .executable(name: "kuvo-keys", targets: ["KuvoKeys"]),
     ],
     targets: [
-        .target(name: "KuvoHelperKit"),
+        .target(name: "KuvoHelperJob"),
+        .target(name: "KuvoHelperKit", dependencies: ["KuvoHelperJob"]),
         .executableTarget(name: "KuvoHelper", dependencies: ["KuvoHelperKit"]),
+        // (The copy in Kuvo.app: never the kit, which keeps a box.)
+        .executableTarget(name: "KuvoHelperInApp", dependencies: ["KuvoHelperJob"]),
         .executableTarget(name: "KuvoKeys", dependencies: ["KuvoHelperKit"]),
-        .testTarget(name: "KuvoHelperTests", dependencies: ["KuvoHelperKit", "KuvoHelper", "KuvoKeys"]),
+        .testTarget(name: "KuvoHelperTests", dependencies: ["KuvoHelperKit", "KuvoHelper", "KuvoHelperInApp", "KuvoKeys"]),
     ]
 )

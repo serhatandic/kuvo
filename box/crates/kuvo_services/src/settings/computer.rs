@@ -156,6 +156,11 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusa
         );
         let name = info.unwrap_or_default()["name"].as_str().unwrap_or("this Mac").to_owned();
         let permissions = permissions?;
+        // (macOS lists only a program that asked, so Kuvo Helper asks before its list is opened, and
+        // only where this account is at the screen to answer.)
+        if from_here(ctx) || ctx.settings.screen.at_screen() == Some(AtScreen::You) {
+            let _ = ctx.ask(Method::POST, "kuvo/box/permissions", Some(json!({ "ask": id }))).await;
+        }
         let (settings, id, here) = (ctx.settings.clone(), id.to_owned(), from_here(ctx));
         tokio::task::spawn_blocking(move || open_and_keep(&*settings.screen, &settings.opened, &permissions, &id, &name, here))
             .await

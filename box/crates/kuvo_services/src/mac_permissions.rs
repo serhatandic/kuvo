@@ -5,7 +5,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use crate::integrations::host::HostInterface;
@@ -17,6 +17,7 @@ use kuvo_protocol::{
         types::{
             GetKuvoBoxPermissionsStatus200ListItem as Row,
             GetKuvoBoxPermissionsStatus200ListItemId as WireId,
+            GetKuvoBoxPermissionsStatus200ListItemMissing as Missing,
         },
     },
 };
@@ -27,6 +28,10 @@ use serde_json::{Value, json};
 const HELPER: &str = "Kuvo Helper";
 const HAND: &str = "Drag Kuvo Helper into the list in System Settings, then switch it on.";
 const UNKNOWN: &str = "Kuvo Helper hasn’t said yet.";
+/// How long a permission is waited for before its row says what to do where System Settings doesn't
+/// list Kuvo Helper: longer than switching it on takes. And how long that wait counts.
+const MISSING_AFTER: Duration = Duration::from_secs(20);
+const WAITED: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -62,7 +67,22 @@ impl Permission {
             }
         }
     }
-    fn row(self, allowed: Option<bool>, put_off: bool) -> Row {
+    /// Whether macOS offers to quit Kuvo Helper and open it again once it's switched on.
+    fn reopens(self) -> bool {
+        self != Self::Accessibility
+    }
+    /// What to do in the list System Settings shows, while it's waited for.
+    fn waiting(self, administrator: bool) -> String {
+        let mut line = String::from("Switch on Kuvo Helper in the list.");
+        if self.reopens() {
+            line.push_str(" If macOS offers Quit & Reopen, choose it.");
+        }
+        if !administrator {
+            line.push_str(" macOS asks for an administrator’s name and password.");
+        }
+        line
+    }
+    fn row(self, allowed: Option<bool>, put_off: bool, administrator: bool, waited: Option<Duration>) -> Row {
         let (id, name, line) = match self {
             Self::ScreenRecording => (
                 WireId::ScreenRecording,
@@ -87,8 +107,17 @@ impl Permission {
             settings: self.settings().into(),
             allowed: nullable(allowed),
             asks: allowed == Some(false) && !put_off,
+            // COMPAT(0.8.0): an app from before `waitingLine` has nothing asked of macOS: it shows a tile
+            // to drag, with this line. Both go once no app is from before 0.8.0.
             by_hand: true,
             by_hand_line: HAND.into(),
+            waiting_line: Some(self.waiting(administrator)),
+            missing: (allowed != Some(true) && waited.is_some_and(|waited| (MISSING_AFTER..WAITED).contains(&waited))).then(|| Missing {
+                line: "Not there?".into(),
+                link: "Drag it in from the Finder.".into(),
+            }),
+            // (Asked before Kuvo Helper last started, it isn't waited for any more: `serve` starts with it.)
+            reopens: (allowed == Some(true) && waited.is_some() && self.reopens()).then_some(true),
             unknown_line: UNKNOWN.into(),
         }
     }
@@ -173,8 +202,24 @@ struct Service {
     host: Option<HostInterface>,
     // Two clients changing Not Now cannot overwrite each other's decisions.
     disk: Mutex<()>,
+    /// Since when each is waited for in System Settings.
+    asked: Mutex<Vec<(Permission, Instant)>>,
 }
 impl Service {
+    /// How long ago `permission` was first waited for, since Kuvo Helper started.
+    fn waited(&self, permission: Permission) -> Option<Duration> {
+        let asked = self.asked.lock().ok()?;
+        asked.iter().find(|(each, _)| *each == permission).map(|(_, since)| since.elapsed())
+    }
+    /// It's waited for from now, or still is (Open Again starts no new wait).
+    fn waits(&self, permission: Permission) {
+        if self.waited(permission).is_none_or(|waited| waited >= WAITED)
+            && let Ok(mut asked) = self.asked.lock()
+        {
+            asked.retain(|(each, _)| *each != permission);
+            asked.push((permission, Instant::now()));
+        }
+    }
     fn kind(&self) -> Kind {
         if !cfg!(target_os = "macos")
             || crate::config::started_by_mac_app(&self.home)
@@ -280,18 +325,7 @@ impl Service {
             }
         }
         if let Some(permission) = asked {
-            if !applies {
-                return Err(Refusal::new(
-                    StatusCode::CONFLICT,
-                    "Nothing on this computer needs macOS's permission.",
-                ));
-            }
-            if !permissions.contains(&permission) {
-                return Err(Refusal::new(
-                    StatusCode::CONFLICT,
-                    "This permission doesn’t apply to Kuvo on this computer.",
-                ));
-            }
+            self.applies(permission)?;
             later.later.insert(permission.name().into());
             self.keep_later(&later).map_err(|_| unkept())?;
             if allowed(permission) == Some(true) {
@@ -299,6 +333,7 @@ impl Service {
                 let _ = self.keep_later(&later);
             }
         }
+        let administrator = platform::administers();
         Ok(read::Status200 {
             applies,
             name: nullable(applies.then(|| HELPER.into())),
@@ -316,21 +351,45 @@ impl Service {
             list: permissions
                 .iter()
                 .map(|&permission| {
-                    permission.row(allowed(permission), later.later.contains(permission.name()))
+                    permission.row(allowed(permission), later.later.contains(permission.name()), administrator, self.waited(permission))
                 })
                 .collect(),
         })
     }
-    async fn read(self: Arc<Self>, later: Option<Permission>) -> Result<read::Status200, Refusal> {
-        if later.is_none()
-            && let Some(interface) = &self.host
+    /// Has Kuvo Helper do one thing, as the program macOS knows. (One that can't, or is from before
+    /// it could, leaves things as they are: what it says next is what counts.)
+    async fn tell_helper(&self, what: &str, given: Value, within: Duration) {
+        if let Some(interface) = &self.host
             && let Ok(Some(host)) = interface.app_host()
         {
-            let _ = tokio::time::timeout(
-                Duration::from_secs(2),
-                interface.ask_host(&host, "permissions", &json!({}), true),
-            )
-            .await;
+            let _ = tokio::time::timeout(within, interface.ask_host(&host, what, &given, true)).await;
+        }
+    }
+    /// Has Kuvo Helper ask macOS for `permission`: macOS lists only a program that asked, so its
+    /// list in System Settings is opened after this.
+    async fn ask(self: Arc<Self>, permission: Permission) -> Result<read::Status200, Refusal> {
+        self.applies(permission)?;
+        self.waits(permission);
+        // (With where Kuvo.app is: the copy of Kuvo Helper in it is what macOS lists for everyone on
+        // this Mac, docs/architecture/mac-permissions.md.)
+        let app = crate::mac_app::read(&self.home.join("run")).and_then(|app| app.desktop);
+        self.tell_helper("permissions/ask", json!({ "permission": permission, "app": app }), Duration::from_secs(8)).await;
+        self.read(None).await
+    }
+    fn applies(&self, permission: Permission) -> Result<(), Refusal> {
+        let kind = self.kind();
+        let why = if kind == Kind::None {
+            "Nothing on this computer needs macOS's permission."
+        } else if !kind.permissions().contains(&permission) {
+            "This permission doesn’t apply to Kuvo on this computer."
+        } else {
+            return Ok(());
+        };
+        Err(Refusal::new(StatusCode::CONFLICT, why))
+    }
+    async fn read(self: Arc<Self>, later: Option<Permission>) -> Result<read::Status200, Refusal> {
+        if later.is_none() {
+            self.tell_helper("permissions", json!({}), Duration::from_secs(2)).await;
         }
         tokio::task::spawn_blocking(move || self.answer(later))
             .await
@@ -351,6 +410,7 @@ pub fn register(registry: &mut Registry, home: &Path, is_mac: bool) {
         own_mac,
         host: own_mac.then(|| HostInterface::for_home(home, is_mac)),
         disk: Mutex::new(()),
+        asked: Mutex::default(),
     });
     let reading = service.clone();
     registry.register::<read::Spec, _, _>(Access::Any, move |_| {
@@ -361,18 +421,21 @@ pub fn register(registry: &mut Registry, home: &Path, is_mac: bool) {
         let service = service.clone();
         async move {
             #[derive(Deserialize)]
-            struct Asked {
-                later: Permission,
+            #[serde(rename_all = "camelCase")]
+            enum Asked {
+                Later(Permission),
+                Ask(Permission),
             }
             let asked: Asked = serde_json::from_slice(&call.request.body).map_err(|_| {
                 Refusal::new(
                     StatusCode::BAD_REQUEST,
-                    "Say which permission to ask about later.",
+                    "Say which permission to ask for, or to ask about later.",
                 )
             })?;
-            Ok(RouteReply::json::<200>(
-                service.read(Some(asked.later)).await?,
-            ))
+            Ok(RouteReply::json::<200>(match asked {
+                Asked::Later(permission) => service.read(Some(permission)).await?,
+                Asked::Ask(permission) => service.ask(permission).await?,
+            }))
         }
     });
 }
@@ -410,6 +473,7 @@ mod platform {
             }
         }
     }
+    pub(super) use kuvo_os::platform::administers;
     fn process(pid: u32) -> Option<(ProcessIdentity, String)> {
         if pid <= 1 {
             return None;
@@ -510,6 +574,9 @@ mod platform {
             ))
         }
     }
+    pub(super) fn administers() -> bool {
+        true
+    }
     pub(super) fn wrote_it(_: u32, _: f64) -> bool {
         false
     }
@@ -518,5 +585,48 @@ mod platform {
     }
     pub(super) fn machine_writer(_: &Path, _: u32) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_says_what_to_do_where_the_list_lacks_the_helper_only_once_its_waited_a_while() {
+        let missing = |allowed, waited: Option<u64>| Permission::Accessibility.row(allowed, false, true, waited.map(Duration::from_secs)).missing;
+        assert!(missing(Some(false), None).is_none() && missing(Some(false), Some(19)).is_none());
+        for allowed in [Some(false), None] {
+            let said = missing(allowed, Some(20)).unwrap();
+            assert_eq!((said.line.as_str(), said.link.as_str()), ("Not there?", "Drag it in from the Finder."));
+        }
+        assert!(missing(Some(true), Some(60)).is_none(), "never beside one that's on");
+        assert!(missing(Some(false), Some(600)).is_none(), "given up on");
+    }
+
+    #[test]
+    fn one_allowed_while_waited_for_says_macos_still_asks_to_quit_and_reopen() {
+        let reopens = |permission: Permission, allowed, waited: Option<u64>| permission.row(Some(allowed), false, true, waited.map(Duration::from_secs)).reopens;
+        for permission in [Permission::ScreenRecording, Permission::FullDiskAccess] {
+            assert_eq!(reopens(permission, true, Some(5)), Some(true));
+            assert_eq!(reopens(permission, false, Some(5)), None);
+            assert_eq!(reopens(permission, true, None), None, "started again since, or allowed long ago");
+        }
+        assert_eq!(reopens(Permission::Accessibility, true, Some(5)), None, "macOS never offers it for this one");
+    }
+
+    #[test]
+    fn opening_the_list_again_goes_on_with_the_same_wait() {
+        let service = Service { home: PathBuf::new(), own_mac: true, host: None, disk: Mutex::new(()), asked: Mutex::default() };
+        assert_eq!(service.waited(Permission::Accessibility), None);
+        let began = Instant::now().checked_sub(Duration::from_secs(30)).unwrap();
+        service.asked.lock().unwrap().push((Permission::Accessibility, began));
+        service.waits(Permission::Accessibility);
+        assert!(service.waited(Permission::Accessibility).unwrap() >= Duration::from_secs(30));
+        assert_eq!(service.waited(Permission::ScreenRecording), None, "each has its own");
+        // One given up on begins again.
+        service.asked.lock().unwrap()[0].1 = began.checked_sub(WAITED).unwrap();
+        service.waits(Permission::Accessibility);
+        assert!(service.waited(Permission::Accessibility).unwrap() < Duration::from_secs(5));
     }
 }

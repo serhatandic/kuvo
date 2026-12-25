@@ -21,6 +21,7 @@ async fn failed_install_returns_one_action_without_vendor_output() {
         installer,
         &home.path().join("tmp"),
         home.path(),
+        &Default::default(),
         || None,
     )
     .await;

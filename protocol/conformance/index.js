@@ -46,6 +46,7 @@ const areas = new Map([
   ["agents-opencode-updates", "./agents-opencode-updates.test.mjs"],
   ["bots-opencode", "./bots-opencode.test.mjs"],
   ["agents-steering", "./agents-steering.test.mjs"],
+  ["agents-installs", "./agents-installs.test.mjs"],
   ["agents-updates", "./agents-updates.test.mjs"],
   ["agents-session-reads", "./agents-session-reads.test.mjs"],
   ["agents-streaming", "./agents-streaming.test.mjs"],

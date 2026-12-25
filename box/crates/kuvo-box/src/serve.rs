@@ -56,7 +56,7 @@ pub async fn run(
     home: &Path,
     owner: &mut ResidentHome,
     mut vault_launch: kuvo_services::vault::Launch,
-    helper_ended: Option<tokio::sync::oneshot::Receiver<()>>,
+    helper_ended: Option<tokio::sync::oneshot::Receiver<bool>>,
     shutdown: impl std::future::Future<Output = ()>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "macos")]
