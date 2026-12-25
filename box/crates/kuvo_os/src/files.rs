@@ -77,7 +77,9 @@ impl FileStamp {
     /// later rename by its timestamp. Allow for a coarse kernel clock tick
     /// (up to 10 ms on Linux and 15.625 ms on Windows).
     pub fn predates_scan(&self, start: std::time::SystemTime) -> bool {
-        let tick_ns = if cfg!(target_os = "macos") { 1_000 } else { 20_000_000 };
+        // (Whole seconds only: a disk that keeps no finer time, some of them only every other one.)
+        let coarse = self.modified_ns % 1_000_000_000 == 0 && self.changed_ns % 1_000_000_000 == 0;
+        let tick_ns = if coarse { 2_000_000_000 } else if cfg!(target_os = "macos") { 1_000 } else { 20_000_000 };
         start.duration_since(std::time::UNIX_EPOCH).is_ok_and(|elapsed| {
             self.modified_ns.max(self.changed_ns) < elapsed.as_nanos() as i128 - tick_ns
         })

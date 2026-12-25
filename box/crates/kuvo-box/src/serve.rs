@@ -1492,6 +1492,14 @@ pub async fn run(
         async move {
             let state = engine.state().await;
             let doing = kuvo_keeper::updater::doing(&home);
+            // (As its setup calls it now: it may have been renamed since it started.)
+            let called = updates.view().roster.name.clone();
+            if !called.is_empty() {
+                match &mut info {
+                    info::Status200::Mac(mac) => mac.name = called,
+                    info::Status200::Machine(machine) => machine.name = called,
+                }
+            }
             if looks_for_updates {
                 let (check, checked, problem) = crate::updates::last_look(&home, doing);
                 match &mut info {

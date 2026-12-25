@@ -126,7 +126,9 @@ impl Lease {
             return Ok(());
         }
         saved.0.heartbeat = clock(&self.home)?;
-        files::write_secret(
+        // Not flushed: it matters only while this process runs. A power cut frees the lock, and
+        // whoever takes it next writes its own record without reading this one.
+        files::write_atomic_unflushed(
             &record_path(&self.home, self.name),
             &serde_json::to_vec(&saved.0)?,
         )?;
@@ -586,6 +588,32 @@ mod tests {
             if leased { "leased" } else { "legacy" },
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn a_heartbeat_a_power_cut_left_half_written_stops_no_one() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::new(root.path().to_owned()).unwrap();
+        std::fs::create_dir_all(home.run()).unwrap();
+        let record = record_path(&home, UPDATER);
+        let read = || files::read_state::<Record>(&record).unwrap().unwrap();
+
+        let lease = Lease::take(&home, UPDATER).unwrap();
+        let first = read().heartbeat;
+        lease.record.lock().unwrap().1 -= PULSE;
+        std::thread::sleep(Duration::from_millis(5));
+        lease.pulse().unwrap();
+        assert!(read().heartbeat > first);
+        drop(lease);
+
+        for left in [&b""[..], b"{\"identity\":"] {
+            std::fs::write(&record, left).unwrap();
+            assert!(recover_at(&home, UPDATER, false, clock(&home).unwrap()).unwrap());
+            assert!(!record.exists());
+            std::fs::write(&record, left).unwrap();
+            let _taken = Lease::take(&home, UPDATER).unwrap();
+            assert_eq!(read().identity.pid, std::process::id());
+        }
     }
 
     #[test]

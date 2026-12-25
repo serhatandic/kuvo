@@ -157,7 +157,9 @@ pub fn restrict_folder(folder: &Path) -> io::Result<()> {
     crate::windows::private_folder(folder)
 }
 
-// Windows exposes no equivalent of fsync on a directory.
+/// Nothing to do: Windows exposes no equivalent of fsync on a directory. A name is kept by the
+/// move that makes it (`move_file`, `MOVEFILE_WRITE_THROUGH`, which returns once it's on the disk),
+/// of a file whose own bytes were flushed before (`sync_all`, `FlushFileBuffers`).
 pub fn sync_dir(_: &Path) -> io::Result<()> {
     Ok(())
 }
@@ -174,8 +176,9 @@ pub fn write_out(path: &Path, folder: bool) -> io::Result<()> {
     open_for_sync(path)?.sync_all()
 }
 
-pub fn settle_disk(_: &Path) -> io::Result<()> {
-    Ok(())
+/// Nothing left to wait for, as with `sync_dir`.
+pub fn settle_disks<'a>(paths: impl IntoIterator<Item = &'a Path>) -> io::Result<Vec<&'a Path>> {
+    Ok(paths.into_iter().collect())
 }
 
 fn wide(path: &Path) -> io::Result<Vec<u16>> {
