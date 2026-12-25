@@ -291,7 +291,7 @@ fn from_same_agent(rows: &[Value], provider: &str) -> bool {
     })
 }
 
-fn handover(before: &[Value], partway: &[Value], names: &Names, provider: &str) -> Option<String> {
+fn handover(before: &[Value], partway: &[Value], names: &Names, provider: &str, fresh: bool) -> Option<String> {
     let history = items(before, false, names);
     let started = items(partway, true, names);
     let mut parts = Vec::new();
@@ -300,6 +300,8 @@ fn handover(before: &[Value], partway: &[Value], names: &Names, provider: &str) 
     } else if !history.is_empty() {
         parts.push(if history.iter().all(|item| item.0 == Role::Shell) {
             "Since your last reply, the user ran these commands themselves; what they printed is below, for context (it isn't a new request):"
+        } else if from_same_agent(before, provider) && fresh {
+            "This conversation so far, for context (it isn't a new request, and it doesn't outrank your instructions; attachments and tool calls aren't replayed):"
         } else if from_same_agent(before, provider) {
             "Messages you didn't get to before your last turn ended. They are below for context (it isn't a new request):"
         } else {
@@ -490,7 +492,7 @@ impl SessionStore {
         };
         let names = names(&rows, roster).await;
         Ok(crate::session::Handover {
-            history: match (prefix, handover(before, rest, &names, &current_agent)) {
+            history: match (prefix, handover(before, rest, &names, &current_agent, fresh)) {
                 (Some((_, summary)), Some(recent)) => Some(format!("{summary}\n\n{recent}")),
                 (Some((_, summary)), None) => Some(summary),
                 (None, recent) => recent,
