@@ -84,7 +84,7 @@ async fn shorten_all(engine: &Engine, folder: PathBuf, shorten: Shorten) -> io::
         })
         .await??;
         #[cfg(debug_assertions)]
-        stop_for_test("shortened");
+        kuvo_store::test_stop::at("shortened");
         let rest = (began.elapsed() * 20).clamp(Duration::from_millis(250), Duration::from_secs(60));
         timer_fires::sleep(Timer::ShortReceiptsRest, rest).await;
     }
@@ -126,14 +126,6 @@ fn batch(folder: &Path, left: &mut Vec<PathBuf>, shorten: Shorten) -> io::Result
     #[cfg(debug_assertions)]
     held_for_test();
     files::write_atomic_batch(folder, &writes, &[], |_| {})
-}
-
-/// Ends this process at a named step of a send, as a crash would, where a test asks for it.
-#[cfg(debug_assertions)]
-pub(crate) fn stop_for_test(step: &str) {
-    if std::env::var_os("KUVO_TEST_SEND_STOP").is_some_and(|asked| asked == step) {
-        std::process::abort();
-    }
 }
 
 /// Holds a batch between its reading and its writing, where a test asks for it: it makes the file

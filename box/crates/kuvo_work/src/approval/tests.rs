@@ -53,13 +53,52 @@ fn ask_first_asks_before_everything_and_keeps_settings_and_its_folders() {
     assert_eq!(
         made[8..],
         [
-            rule("external_directory", "/work/*", "allow"),
+            rule("external_directory", "/bots/bot_a/*", "allow"),
+            rule("external_directory", "/work/**", "allow"),
             rule("shell", "git status*", "allow"),
             rule("shell", "rm -rf*", "deny"),
-            rule("external_directory", "/bots/bot_a/*", "allow"),
         ],
         "a folder Settings names is Settings' to say"
     );
+}
+
+#[test]
+fn a_folder_no_longer_allowed_in_settings_isnt_allowed_in_a_session_that_was_there() {
+    let settings = |folders: &[&str]| {
+        let rules: Vec<_> = folders.iter().map(|folder| json!({ "action": "external_directory", "resource": folder, "effect": "allow" })).collect();
+        Some(json!({ "permissions": rules }))
+    };
+    let (home, approvals) = machine(settings(&["/work", "/srv/data", "/letters*"]));
+    let change = |folders: &[&str]| {
+        fs::write(home.path().join(kuvo_store::settings::FILE), settings(folders).unwrap().to_string()).unwrap();
+    };
+    let says = |made: &[Rule], name: &str| {
+        made.iter().rev().find(|rule| rule.action == "external_directory" && rule.resource != "*" && kuvo_store::skills::matches_glob(&rule.resource, name)).map(|rule| rule.effect.clone())
+    };
+    let own = [rule("external_directory", "/bots/bot_a/*", "allow"), rule("external_directory", "/srv/data/*", "allow")];
+    for mode in [Approval::AskFirst, Approval::AcceptEdits, Approval::FullAccess] {
+        change(&["/work", "/letters*"]);
+        let made = approvals.rules(mode, &own, &[]);
+        for name in ["/bots/bot_a/*", "/srv/data/*", "/work/shop/*", "/letters-2026/*"] {
+            assert_eq!(says(&made, name).as_deref(), Some("allow"), "{mode:?} {name}");
+        }
+        // Out of Settings, it's out of the session; the session's own folders stay.
+        change(&[]);
+        let made = approvals.rules(mode, &made, &[]);
+        for (name, effect) in [("/work/shop/*", None), ("/letters-2026/*", None), ("/bots/bot_a/*", Some("allow")), ("/srv/data/*", Some("allow"))] {
+            assert_eq!(says(&made, name).as_deref(), effect, "{mode:?} {name}");
+        }
+        assert_eq!(approvals.rules(mode, &made, &[]), made, "{mode:?}");
+    }
+    // As an earlier version kept them, all spelled alike: Settings' go as soon as it's told apart.
+    change(&["/work"]);
+    let before = [rule("shell", "*", "ask"), own[0].clone(), rule("external_directory", "/work/*", "allow")];
+    let made = approvals.rules(Approval::AskFirst, &before, &[]);
+    assert_eq!(says(&made, "/work/shop/*").as_deref(), Some("allow"));
+    change(&[]);
+    let made = approvals.rules(Approval::AskFirst, &made, &[]);
+    assert_eq!(says(&made, "/work/shop/*"), None);
+    assert_eq!(says(&made, "/bots/bot_a/*").as_deref(), Some("allow"));
 }
 
 #[test]
@@ -67,6 +106,7 @@ fn your_own_rules_hold_in_every_mode() {
     let settings = json!({ "permissions": [
         { "action": "shell", "resource": "npm publish *", "effect": "ask" },
         { "action": "shell", "resource": "npm *", "effect": "allow" },
+        { "action": "shell", "resource": "*--force*", "effect": "ask" },
         { "action": "edit", "resource": "*", "effect": "ask" },
         { "action": "webfetch", "resource": "*", "effect": "deny" },
     ] });
@@ -76,6 +116,7 @@ fn your_own_rules_hold_in_every_mode() {
         let says = |action: &str, name: &str| made.iter().rev().find(|rule| rule.action == action && kuvo_store::skills::matches_glob(&rule.resource, name)).map(|rule| rule.effect.as_str());
         assert_eq!(says("shell", "npm publish --tag next"), Some("ask"), "{mode:?}");
         assert_eq!(says("shell", "npm test"), Some("allow"), "{mode:?}");
+        assert_eq!(says("shell", "npm install --force"), Some("ask"), "{mode:?}");
         assert_eq!(says("write", "src/a.rs"), Some("ask"), "{mode:?}");
         assert_eq!(says("webfetch", "https://example.com"), Some("deny"), "{mode:?}");
         // And the mode is still told by its own rules.

@@ -244,6 +244,8 @@ async fn save_reply(engine: &Engine, list: &crate::LocalSessions, call: RouteCal
         let revision = waiting.revision.checked_add(1).ok_or_else(|| save_failed(std::io::Error::other("Message revision exhausted")))?;
         let names = file_names(&prompt.files);
         engine.queues.save_payload(&prompt, Some(revision)).await.map_err(save_failed)?;
+        #[cfg(debug_assertions)]
+        kuvo_store::test_stop::at("edit-payload");
         engine
             .queues
             .put(&session, |queue| {
@@ -258,6 +260,8 @@ async fn save_reply(engine: &Engine, list: &crate::LocalSessions, call: RouteCal
             })
             .await
             .map_err(save_failed)?;
+        #[cfg(debug_assertions)]
+        kuvo_store::test_stop::at("edit-saved");
         // Old residents still read the unversioned file. Only replace that projection
         // after the canonical revision points at the already durable payload.
         engine.queues.project_waiting(&prompt).await.map_err(save_failed)?;
@@ -278,7 +282,10 @@ async fn save_reply(engine: &Engine, list: &crate::LocalSessions, call: RouteCal
             files: made.files,
             metadata: made.metadata.and_then(|metadata| metadata.as_object().cloned()),
         };
-        match lease.target().edit(&session, &id, edit).await.map_err(queue_failed)? {
+        let edited = lease.target().edit(&session, &id, edit).await.map_err(queue_failed)?;
+        #[cfg(debug_assertions)]
+        kuvo_store::test_stop::at("edit-in-line");
+        match edited {
             AgentEdit::Changed(revision) => revision,
             AgentEdit::Busy => return Err(NotEdited::Busy.into()),
             AgentEdit::Stale(revision) => return Err(NotEdited::Stale(revision).unsaved()),

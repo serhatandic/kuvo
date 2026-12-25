@@ -751,6 +751,20 @@ mod tests {
         }
     }
 
+    /// A release whose packs are named at the releases' second address is a public one still: the computer
+    /// that runs it reads the public feed, not one beside its pack.
+    #[test]
+    fn a_pack_at_the_second_address_doesnt_make_a_channel_private() {
+        let feed = |url: &str| {
+            let mut release = body(BOX2, "0.8.1", RUST);
+            release["packs"][local_target().unwrap()]["url"] = url.into();
+            Candidate::verify(signed(&release), &keys()).unwrap().private_feed(true)
+        };
+        assert_eq!(feed(&format!("{}/download/v0.8.1/pack.tar.gz", crate::updater::SECOND_RELEASES)), None);
+        assert_eq!(feed(&format!("{}/download/v0.8.1/pack.tar.gz", crate::updater::RELEASES)), None);
+        assert_eq!(feed("https://feed.example/pack.tar.gz").as_deref(), Some("https://feed.example/boxes-current.json"));
+    }
+
     /// A released machine (0.7.2, beta.1) takes 0.8.0 and nothing newer: a computer past 0.8.0 that
     /// brings it up to date over SSH gives it 0.8.0's own signed release, from 0.8.0's tag, never its
     /// own; one before gives its own, as before.

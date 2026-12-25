@@ -149,9 +149,13 @@ pub(super) async fn send(
             .put(session, |state| state.handoffs.start(id, target.pid()))
             .await
             .map_err(save_failed)?;
+        #[cfg(debug_assertions)]
+        kuvo_store::test_stop::at("queue-marked");
         let result = target
             .prompt(engine, session, &prompt, Duration::from_secs(120))
             .await;
+        #[cfg(debug_assertions)]
+        kuvo_store::test_stop::at("queue-in-line");
         if result.as_ref().is_ok() || result.as_ref().is_err_and(settled) {
             engine
                 .queues

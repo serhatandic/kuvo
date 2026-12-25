@@ -439,13 +439,16 @@ impl Owner {
     // directory may not yet have published the release announcement preceding a call.
     fn remember_announcement(&mut self, event: &RelayEvent) {
         let RelayEvent::Mail { key, envelope, .. } = event else { return };
-        let Some(agents) = envelope.0.get("agents") else { return };
+        let (agents, change) = (envelope.0.get("agents"), envelope.0.get("agentsDelta"));
+        if agents.is_none() && change.is_none() { return }
         let view = self.reader.view();
         self.incoming_lists.retain(|key, pending| {
             view.roster.member(key).is_some() && view.announced.get(&encode(key)).is_none_or(|entry| entry.at < pending.at)
         });
         let Some(peer) = view.roster.member(key) else { return };
-        if let Some((at, held)) = view.incoming_work_announcement(peer, agents, self.reader.now(), self.incoming_lists.contains_key(key))
+        let pending = self.incoming_lists.contains_key(key);
+        if let Some((at, held)) = agents.and_then(|agents| view.incoming_work_announcement(peer, agents, self.reader.now(), pending))
+            .or_else(|| view.changed_work_announcement(peer, change?, pending))
             && self.incoming_lists.get(key).is_none_or(|pending| at > pending.at)
         {
             self.incoming_lists.insert(*key, WorkAnnouncement { at, held });
@@ -1037,6 +1040,12 @@ mod tests {
 
     #[tokio::test]
     async fn calls_wait_for_the_preceding_confirmation_to_be_published() {
+        for changed in [false, true] {
+            calls_wait_for_a_confirmation(changed).await;
+        }
+    }
+
+    async fn calls_wait_for_a_confirmation(changed: bool) {
         tokio::time::timeout(Duration::from_secs(10), async {
             let run = tempfile::tempdir().unwrap();
             let key = [2; 32];
@@ -1081,10 +1090,12 @@ mod tests {
             };
             let stop = |id: &str| json!({"call":{"id":id,"from":"ses_lead","at":now,"made":now,
                 "tool":"stop_session","args":{"session":"ses_child"},"as":{"name":"Lead","free":true,"rules":[]}}});
+            // (The confirmation comes whole, or as what changed since the trial's announcement.)
+            let confirmation = if changed { json!({"agentsDelta":{"base":now - 1,"at":now,"delta":{}}}) } else { json!({"agents":confirmed}) };
             let before = "cal_beforeConfirmation";
             let after = "cal_afterConfirmation0";
             mail(stop(before));
-            mail(json!({"agents":confirmed}));
+            mail(confirmation);
             mail(stop(after));
             // A row snapshot written by the same actor proves it has handled both calls
             // while the directory still reports the old trial. No timer or race with the writer.

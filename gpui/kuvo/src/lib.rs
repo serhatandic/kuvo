@@ -34,6 +34,7 @@ pub mod fleet;
 pub mod groups;
 pub mod group_chats;
 pub mod help;
+mod whats_new;
 pub mod home;
 pub use kuvo_installed_app::links as link_handler;
 pub mod one_app;

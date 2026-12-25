@@ -39,6 +39,8 @@ pub enum Area {
     Insights,
     Library,
     Marketplace,
+    /// What's new in each version: reached from Help, so it isn't among [`Area::ALL`].
+    WhatsNew,
 }
 
 impl Area {
@@ -53,6 +55,7 @@ impl Area {
             Area::Insights => "Insights",
             Area::Library => "Library",
             Area::Marketplace => "Marketplace",
+            Area::WhatsNew => "What’s New",
         }
     }
 
@@ -65,6 +68,7 @@ impl Area {
             Area::Insights => IconName::Chart,
             Area::Library => IconName::Library,
             Area::Marketplace => IconName::Grid,
+            Area::WhatsNew => IconName::Question,
         }
     }
 
@@ -78,6 +82,7 @@ impl Area {
             Area::Insights => "⌃6",
             Area::Library => "⌃7",
             Area::Marketplace => "⌃8",
+            Area::WhatsNew => "",
         }
     }
 
@@ -91,6 +96,7 @@ impl Area {
             Area::Insights => "insights",
             Area::Library => "library",
             Area::Marketplace => "marketplace",
+            Area::WhatsNew => "whats-new",
         }
     }
 }

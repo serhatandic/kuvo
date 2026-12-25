@@ -1825,9 +1825,13 @@ async fn started_and_gone() -> (tempfile::TempDir, tempfile::TempDir, GroupChatR
 
 /// The relay of a computer whose others are all off.
 fn alone(mut one: TestRelay) -> tokio::task::JoinHandle<()> {
+    let mut asked = asked_if_heard();
     tokio::spawn(async move {
         loop {
-            let frame = one.binary().await;
+            let frame = tokio::select! {
+                Some(say) = asked.recv() => { one.heard().await; let _ = say.send(()); continue; }
+                frame = one.binary() => frame,
+            };
             if frame.get(1..17) == Some(&address_of(&STUDIO)[..]) {
                 one.send(frame).await;
             } else if frame.first() == Some(&2) {
@@ -2096,6 +2100,7 @@ async fn later(a: &Machine, minutes: u64) {
     // (Up to a minute until it looks at the clock, two more until it's sure, and time to spare.)
     for _ in 0..10 {
         tokio::time::sleep(Duration::from_millis(30)).await;
+        relays_heard().await;
         pass(30).await;
     }
     tokio::time::sleep(Duration::from_millis(30)).await;

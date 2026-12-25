@@ -177,14 +177,18 @@ impl TurnSink for ResidentSink {
         Box::pin(async move {
             let anchor = self.recovery_anchor.as_ref()
                 .filter(|(retry, _)| retry == prompt);
+            let turn = anchor.map_or(prompt, |(_, original)| original.as_str());
             let mut handover = self.store.handover(
                 &self.session,
                 &self.provider,
-                anchor.map_or(prompt, |(_, original)| original.as_str()),
+                turn,
                 fresh,
                 self.roster.as_deref(),
             ).await?;
             handover.process_recovery = anchor.is_some();
+            self.store.start_handing(&self.session, turn, prompt).await?;
+            #[cfg(debug_assertions)]
+            kuvo_store::test_stop::at("start-handing");
             Ok(handover)
         })
     }

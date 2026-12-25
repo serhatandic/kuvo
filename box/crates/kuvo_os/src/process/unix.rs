@@ -510,14 +510,13 @@ fn linux_stat(pid: u32) -> io::Result<Option<LinuxStat>> {
                 || error.raw_os_error() == Some(libc::ESRCH) =>
         {
             // A procfs with hidepid can answer ENOENT for a live process as well.
-            // SAFETY: signal 0 only checks existence, never signals the process.
-            if let Ok(pid) = i32::try_from(pid) {
-                if pid > 0
-                    && unsafe { libc::kill(pid, 0) } == -1
-                    && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-                {
-                    return Ok(None);
-                }
+            if let Ok(pid) = i32::try_from(pid)
+                && pid > 0
+                // SAFETY: signal 0 only checks existence, never signals the process.
+                && unsafe { libc::kill(pid, 0) } == -1
+                && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            {
+                return Ok(None);
             }
             return Err(error);
         }

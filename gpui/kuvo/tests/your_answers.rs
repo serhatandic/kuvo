@@ -148,6 +148,29 @@ fn where_it_was_asked_keeps_a_line(cx: &mut TestAppContext) {
     assert!(line.bottom() < at(cx, "answer-asked-msg_ask_a").unwrap().top());
 }
 
+/// A long question where it was asked is cut off inside the column, its mark where the lines around
+/// it have theirs, and pressing it goes to the answer.
+#[gpui::test]
+fn a_long_question_stays_inside_the_column(cx: &mut TestAppContext) {
+    const LONG: &str = "The second update address is asked when GitHub can't be reached or answers 404. If GitHub blocks the repository, should Kuvo ask the second address right away, wait an hour, or tell the person first and leave it to them?";
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.add_message(CHAT, step("m1", 9_000.0, says("One thing first."), json!([{ "line": format!("Asked: {LONG}"), "answer": "msg_ask_a" }])));
+    stand_in.add_message(CHAT, json!({ "type": "user", "id": "m2", "time": { "created": NOW - 8_700.0 }, "text": "[From &Forms] Same bug.",
+        "metadata": { "kuvo": { "parts": { "words": "The form has the same bug.", "mail": { "name": "Forms", "session": "ses_sub" } } } } }));
+    stand_in.add_message(CHAT, step("m3", 8_500.0, says("Meanwhile I moved the counter."), json!([])));
+    stand_in.add_message(CHAT, answer("msg_ask_a", 8_000.0, LONG, "Right away", true));
+    let (_workspace, cx) = open(cx, &stand_in);
+    for width in [560., 820., 1600.] {
+        cx.simulate_resize(size(px(width), px(1000.)));
+        cx.run_until_parked();
+        let (row, button, words) = (at(cx, "asked-m1-asked-msg_ask_a-row").unwrap(), at(cx, "asked-m1-asked-msg_ask_a").unwrap(), at(cx, "asked-m1-asked-msg_ask_a-label").unwrap());
+        assert!(button.right() <= row.right() && words.right() <= row.right(), "at {width}: {words:?} in {row:?}");
+        assert!(words.size.width > row.size.width * 0.8, "at {width} it takes the room there is: {words:?} in {row:?}");
+        // (Its own padding hangs past the column, so its mark starts at the edge and the words right after it.)
+        assert!(button.left() < row.left() && words.left() - row.left() < px(24.), "at {width}: {words:?} in {row:?}");
+    }
+}
+
 /// The card after one you answered takes no press for a moment: the second of two quick ones was
 /// meant for the first.
 #[gpui::test]

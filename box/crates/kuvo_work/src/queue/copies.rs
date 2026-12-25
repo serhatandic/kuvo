@@ -17,17 +17,20 @@
 //! main is away is in `waiting`.
 
 pub(super) mod files;
-mod outbox;
 pub(super) mod waiting;
 
 use super::store::{Error, Item, Items, Store};
 use files::{MainMark, Mark, Row};
-use outbox::{Outbox, Post};
-use kuvo_peers::{directory::ComputerKey, relay::RelayHandle, setup_lists::Reader};
+use kuvo_peers::{
+    copies::{ASKING_AGAIN, Asking, Delta, History, Offer, Outbox, PAGE_BYTES, Pages, Post, Whole},
+    directory::ComputerKey,
+    relay::RelayHandle,
+    setup_lists::Reader,
+};
 use kuvo_setup::SetupHandle;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     io,
     sync::Arc,
     time::Duration,
@@ -45,17 +48,6 @@ const GIVING: Duration = Duration::from_secs(30);
 const SETTLING: Duration = Duration::from_secs(8);
 /// How often the main says where it stands, for members that missed a change.
 const SAYING: i64 = 60_000;
-/// How long a member waits for an answer before asking the main again.
-const ASKING_AGAIN: Duration = Duration::from_secs(10);
-/// A large snapshot may still be arriving when a member repeats its ask.
-/// Do not queue another whole snapshot for the same base until this long after the last went.
-const OFFER_AGAIN: Duration = Duration::from_secs(30);
-/// A whole queue still not sent after this long is taken as lost (its sending stopped).
-const OFFER_LOST: Duration = Duration::from_secs(600);
-/// A page of the whole queue, in mail.
-const PAGE_BYTES: usize = 2_500_000;
-/// Changes the main keeps to send a member that missed a few.
-const HISTORY: usize = 200;
 
 /// Who keeps the queue, as this computer sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,14 +58,6 @@ pub(super) enum Role {
     Main { setup: String, term: u64 },
     /// Another computer is the main.
     Member { setup: String, main: ComputerKey },
-}
-
-#[derive(Clone)]
-struct Delta {
-    seq: u64,
-    base: u64,
-    rows: Vec<Row>,
-    gone: Vec<String>,
 }
 
 #[derive(Default)]
@@ -99,7 +83,7 @@ struct MainSide {
     sent: HashMap<String, String>,
     // The items at `seq`, as the store has them until its next change. (Not held.)
     items: Option<std::sync::Weak<Vec<Arc<Item>>>>,
-    history: VecDeque<Delta>,
+    history: History<Row>,
     full_offers: HashMap<ComputerKey, Offer>,
     said: i64,
     /// The members online when it last said where it stands: one that comes online is told at once.
@@ -137,25 +121,22 @@ impl MainSide {
     }
 }
 
-/// The whole queue posted to a member that asked from `base`.
-struct Offer {
-    base: (u64, u64),
-    /// Where the queue it was posted stands.
-    whole: (u64, u64),
-    posted: Instant,
-    /// When its last page went.
-    sent: Arc<std::sync::OnceLock<Instant>>,
+/// The whole queue as counted at (`term`, `seq`).
+struct WholeQueue {
+    setup: String,
+    term: u64,
+    seq: u64,
+    items: Items,
 }
 
-impl Offer {
-    /// Its pages are still being sent.
-    fn sending(&self) -> bool {
-        self.sent.get().is_none() && self.posted.elapsed() < OFFER_LOST
+impl Whole for WholeQueue {
+    fn ends(&self) -> Vec<usize> {
+        files::item_page_ends(&self.items, PAGE_BYTES)
     }
 
-    /// An ask from the same place is answered by it: still being sent, or sent a moment ago.
-    fn answers(&self, base: (u64, u64)) -> bool {
-        self.base == base && (self.sending() || self.sent.get().is_some_and(|sent| sent.elapsed() < OFFER_AGAIN))
+    fn page(&self, rows: std::ops::Range<usize>, page: usize, of: usize) -> Value {
+        json!({"copy":{"setup":self.setup,"term":self.term,"seq":self.seq,"page":page,"of":of,
+            "rows":files::item_rows(&self.items[rows])}})
     }
 }
 
@@ -175,7 +156,7 @@ struct CatchUp {
     // attempt leaves its input intact.
     retry: Option<(Instant, Duration)>,
     giver: Option<(ComputerKey, Instant)>,
-    pages: Pages,
+    pages: Pages<Row>,
 }
 
 impl CatchUp {
@@ -260,56 +241,10 @@ impl CatchUp {
 }
 
 #[derive(Default)]
-struct Pages {
-    of: usize,
-    at: (u64, u64),
-    got: BTreeMap<usize, Vec<Row>>,
-}
-
-impl Pages {
-    /// Adds a page of `at`; all of them, once each is in.
-    fn add(&mut self, at: (u64, u64), page: usize, of: usize, rows: Vec<Row>) -> Option<Vec<Row>> {
-        if page >= of {
-            return None;
-        }
-        if self.at != at || self.of != of {
-            *self = Pages { of, at, got: BTreeMap::new() };
-        }
-        self.got.insert(page, rows);
-        (self.got.len() == of).then(|| std::mem::take(&mut self.got).into_values().flatten().collect())
-    }
-}
-
-#[derive(Default)]
 struct MemberSide {
-    /// The main we've checked our position with on this connection.
-    contacted: Option<ComputerKey>,
-    asked: Option<Instant>,
-    /// Where the main said it is while an ask was still to be answered. That ask was from before it
-    /// moved on, and may bring nothing: where the copy isn't there once the ask's while is over, it
-    /// asks again, rather than when the main next says where it is (`SAYING`).
-    told: Option<(u64, u64)>,
+    asking: Asking,
     merge_sent: Option<Instant>,
-    pages: Pages,
-}
-
-impl MemberSide {
-    /// Whether to ask `main` now, having heard it's at `told`. Not while an ask is still to be
-    /// answered: `asks_again` says when.
-    fn asks(&mut self, main: ComputerKey, told: Option<(u64, u64)>, now: Instant) -> bool {
-        if self.contacted == Some(main) && self.asked.is_some_and(|asked| now.duration_since(asked) < ASKING_AGAIN) {
-            self.told = self.told.max(told);
-            return false;
-        }
-        (self.contacted, self.asked, self.told) = (Some(main), Some(now), None);
-        true
-    }
-
-    /// How long until a copy at `at` asks for what it was told of and hasn't got yet.
-    fn asks_again(&self, at: (u64, u64), now: Instant) -> Option<Duration> {
-        self.told.filter(|told| at < *told)?;
-        Some(self.asked.map_or(Duration::ZERO, |asked| ASKING_AGAIN.saturating_sub(now.duration_since(asked))))
-    }
+    pages: Pages<Row>,
 }
 
 #[derive(Clone)]
@@ -348,7 +283,7 @@ impl Copies {
             store,
             setup,
             peers,
-            outbox: Outbox::new(relay),
+            outbox: Outbox::new(relay, "Work Queue copy", kuvo_peers::work_queue_mails),
             lock: Box::new(lock),
             main: Default::default(),
             member: Default::default(),
@@ -570,7 +505,7 @@ impl Copies {
                     let held_setup = setup.clone();
                     let pending = self.blocking(move |store| files::pending_merges(store, &held_setup)).await?;
                     let mut member = self.0.member.lock().await;
-                    let connecting = member.contacted != Some(main);
+                    let connecting = !member.asking.with(&main);
                     let send = !pending.is_empty() && member.merge_sent.is_none_or(|sent| sent.elapsed() >= ASKING_AGAIN);
                     if send { member.merge_sent = Some(Instant::now()); }
                     if pending.is_empty() { member.merge_sent = None; }
@@ -584,7 +519,7 @@ impl Copies {
                     let at = self.blocking(files::checked_mark).await?
                         .filter(|mark| mark.setup == setup && mark.main == sender)
                         .map(|mark| mark.position());
-                    let again = self.0.member.lock().await.asks_again(at.unwrap_or_default(), Instant::now());
+                    let again = self.0.member.lock().await.asking.again(at.unwrap_or_default(), Instant::now());
                     if connecting || at.is_none() || again == Some(Duration::ZERO) { self.ask(&setup, &main, None).await?; }
                     if at.is_none() || waiting_merges {
                         return Ok(Some(kuvo_store::now_ms() + ASKING_AGAIN.as_millis() as i64));
@@ -594,8 +529,7 @@ impl Copies {
                     }
                 } else {
                     let mut member = self.0.member.lock().await;
-                    member.contacted = None;
-                    member.asked = None;
+                    member.asking.gone();
                 }
                 Ok(None)
             }
@@ -660,13 +594,10 @@ impl Copies {
         main.sent = current;
         main.items = Some(Arc::downgrade(&items));
         main.seq = delta.seq;
-        main.history.push_back(delta.clone());
-        while main.history.len() > HISTORY {
-            main.history.pop_front();
-        }
+        main.history.push(delta.clone());
         let value = json!({"copy":{"setup":setup,"term":term,"seq":delta.seq,"base":delta.base,
             "rows":delta.rows,"gone":delta.gone}});
-        if !outbox::fits(&value) {
+        if !self.0.outbox.fits(&value) {
             // Too big for mail: each member is told where the main is, asks, and gets the whole
             // queue in pages.
             main.history.clear();
@@ -1078,7 +1009,7 @@ impl Copies {
     }
 
     async fn ask(&self, setup: &str, main: &ComputerKey, told: Option<(u64, u64)>) -> Result<(), Error> {
-        if !self.0.member.lock().await.asks(*main, told, Instant::now()) {
+        if !self.0.member.lock().await.asking.asks(*main, told, Instant::now()) {
             return Ok(());
         }
         let sender = kuvo_wire::keys::encode(main);
@@ -1128,7 +1059,7 @@ impl Copies {
             let Some(rows) = member.pages.add(at, page as usize, of as usize, rows_of(&copy["rows"])?) else {
                 return Ok(());
             };
-            member.asked = None;
+            member.asking.answered();
             Delivery::Whole(rows)
         } else {
             let gone = serde_json::from_value(copy["gone"].clone()).map_err(io::Error::other)?;
@@ -1221,13 +1152,7 @@ impl Copies {
             self.send(to, json!({"copyAt":{"setup":setup,"term":term,"seq":at.1}}));
             return Ok(());
         }
-        let since: Option<Vec<Delta>> = (at.0 == term)
-            .then(|| {
-                let first = main.history.iter().position(|delta| delta.base == at.1)?;
-                Some(main.history.iter().skip(first).cloned().collect())
-            })
-            .flatten();
-        if let Some(deltas) = since {
+        if let Some(deltas) = main.history.since(at.1).filter(|_| at.0 == term) {
             for delta in deltas {
                 self.send(to.clone(), json!({"copy":{"setup":setup,"term":term,"seq":delta.seq,
                     "base":delta.base,"rows":delta.rows,"gone":delta.gone}}));
@@ -1243,9 +1168,9 @@ impl Copies {
             return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
         };
         let seq = main.seq;
-        let sent = Arc::new(std::sync::OnceLock::new());
-        self.0.outbox.post(to, Post::Whole { setup: setup.into(), term, seq, items, sent: sent.clone() });
-        main.full_offers.insert(from, Offer { base: at, whole: (term, seq), posted: Instant::now(), sent });
+        let (offer, sent) = Offer::new(at, (term, seq));
+        self.0.outbox.post(to, Post::Whole(Arc::new(WholeQueue { setup: setup.into(), term, seq, items }), sent));
+        main.full_offers.insert(from, offer);
         Ok(())
     }
 
@@ -1314,42 +1239,5 @@ mod tests {
         assert!(main.holds(&stuck, (3, 9)));
         assert!(main.strays(&followed, (3, 10)), "past the count");
         assert!(!main.holds(&followed, (3, 10)));
-    }
-
-    /// The main moves on just after a member asked it: what it says then isn't lost, though that ask
-    /// is still to be answered.
-    #[test]
-    fn a_member_told_of_more_while_it_waits_for_an_answer_asks_again() {
-        let main = [1; 32];
-        let start = Instant::now();
-        let after = |seconds| start + Duration::from_secs(seconds);
-        let mut member = MemberSide::default();
-        assert!(member.asks(main, None, start), "as it connects");
-        assert_eq!(member.asks_again((3, 7), after(1)), None, "told of nothing more");
-        assert!(!member.asks(main, Some((3, 9)), after(2)));
-        assert!(!member.asks(main, Some((3, 8)), after(3)));
-        // Where it has that by then, there's nothing to ask.
-        assert_eq!(member.asks_again((3, 9), after(4)), None);
-        assert_eq!(member.asks_again((3, 8), after(4)), Some(Duration::from_secs(6)));
-        assert_eq!(member.asks_again((3, 8), after(10)), Some(Duration::ZERO));
-        assert!(member.asks(main, None, after(10)));
-        assert_eq!(member.asks_again((3, 8), after(11)), None, "asked once for what it was told");
-    }
-
-    fn rows(title: &str) -> Vec<Row> {
-        vec![Row { owner: "usr_you".into(), item: json!({"id":format!("wqi_{}", title.repeat(20)),"title":title}) }]
-    }
-
-    #[test]
-    fn a_whole_queue_is_taken_once_every_page_of_one_position_is_in() {
-        let mut pages = Pages::default();
-        assert!(pages.add((1, 4), 1, 2, rows("b")).is_none(), "half of it");
-        // (A page of another position starts again: what was in is of an older whole.)
-        assert!(pages.add((1, 5), 0, 2, rows("a")).is_none());
-        assert!(pages.add((1, 5), 0, 2, rows("a")).is_none(), "the same page twice is one");
-        let whole = pages.add((1, 5), 1, 2, rows("c")).expect("every page in");
-        let titles: Vec<_> = whole.iter().map(|row| row.item["title"].as_str().unwrap()).collect();
-        assert_eq!(titles, ["a", "c"]);
-        assert!(pages.add((1, 5), 7, 2, rows("d")).is_none(), "a page past the last isn't taken");
     }
 }

@@ -506,7 +506,7 @@ async fn take(
     // payload and operation id, even when settings or attachments changed meanwhile.
     disk::durable(path.clone(), receipt.clone()).await.map_err(disk_failure)?;
     #[cfg(debug_assertions)]
-    short_receipts::stop_for_test("message-begun");
+    kuvo_store::test_stop::at("message-begun");
     let queue = engine.queues.get(session).await.map_err(disk_failure)?;
     let arriving = queue.arriving(id);
     let mut admitted = queue.contains(id);
@@ -597,7 +597,7 @@ async fn take(
         }
     }
     #[cfg(debug_assertions)]
-    short_receipts::stop_for_test("message-taken");
+    kuvo_store::test_stop::at("message-taken");
     let undo = receipt.request.undo;
     let id = receipt.request.prompt.id.clone();
     let persons = message_origin::persons_mark(receipt.request.prompt.metadata.as_ref()) == Some(true);
@@ -607,7 +607,7 @@ async fn take(
     });
     short_receipts::save(engine, path, receipt, Receipt::short).await.map_err(disk_failure)?;
     #[cfg(debug_assertions)]
-    short_receipts::stop_for_test("message-answered");
+    kuvo_store::test_stop::at("message-answered");
     if undo {
         queue::finish_undo(engine, session, &id)
             .await

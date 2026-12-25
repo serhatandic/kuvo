@@ -84,7 +84,7 @@ async fn repair_or_fetch(home: &Home, key: &[String], feed: &str) -> io::Result<
     let Some(selected) = fleet::selected(home)? else {
         return Ok(first);
     };
-    let fetcher = fleet::Fetcher::default();
+    let fetcher = fleet::Fetcher::of(home);
     // (From 0.8.0 on, a release's own record has a name of its own: `boxes.json` on a release
     // past it is 0.8.0's, for the computers before it.)
     let address = format!(

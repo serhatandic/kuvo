@@ -52,7 +52,9 @@ A release for Linux is three files, which `scripts/build-desktop-pc.sh` puts in 
 2. The script alone also goes on the channel's tag (`beta`), last, over the one before.
 3. `https://kuvo.run/install.sh` is a redirect to that one (`releases/download/beta/install.sh`; `releases/latest/download/install.sh` once there's a stable release). So a release never needs a change to the website, and there's no moment when the script and its archives are two releases'.
 
-What's checked, in this order:
+The same script installs on a Mac, from the signed app's zip that Macs update from (`app-<version>-aarch64-apple-darwin.zip`). It checks the zip's SHA-256, then the app's signature, Kuvo's Developer ID and Apple's notarization with `codesign` and `spctl`, and puts it in Applications (`~/Applications` where the account can't write there). A Kuvo that's on the Mac already, whatever its version, is only opened: it updates itself. `--server` and `--uninstall` are for Linux. The release writes the script again once the Mac app is signed, so the one checked on the PC names no Mac app.
+
+What's checked on Linux, in this order:
 
 - The script is one set of functions, and its last line calls them: a script that's cut short runs nothing.
 - The archive's size and SHA-256 are the script's, or it's deleted unopened.

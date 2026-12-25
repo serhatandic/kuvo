@@ -182,11 +182,12 @@ pub(crate) fn build(
     if let Some(copy) = library {
         body["shared"]["marketplaceInstallations"] = json!(copy);
     }
-    let checkpoint = documents::verify(documents::sign(
+    let checkpoint = documents::verify(documents::sign_up_to(
         &identity.seed,
         Kind::SetupCheckpoint,
         next.epoch,
         object(body),
+        link.room(),
     )?)?;
     let certificate = Certificate {
         setup: next,

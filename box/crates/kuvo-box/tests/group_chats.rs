@@ -26,7 +26,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 const NOW: i64 = 1_800_000_000_000;
 /// How many of the features of Group chats today's Kuvo has, and one from before it said when a chat
@@ -1489,11 +1489,39 @@ fn forward(one: TestRelay, two: TestRelay) -> tokio::task::JoinHandle<()> {
     forward_while(one, two, watch::channel(true).1)
 }
 
+thread_local! {
+    /// The relays forwarding in this test (it runs on one thread), each asked to say once its
+    /// computers have heard it.
+    static RELAYS: std::cell::RefCell<Vec<mpsc::UnboundedSender<oneshot::Sender<()>>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn asked_if_heard() -> mpsc::UnboundedReceiver<oneshot::Sender<()>> {
+    let (ask, asked) = mpsc::unbounded_channel();
+    RELAYS.with_borrow_mut(|relays| relays.push(ask));
+    asked
+}
+
+/// Every computer here has heard its relay: a clock moved on now takes none for gone.
+async fn relays_heard() {
+    let asks: Vec<_> = RELAYS.with_borrow_mut(|relays| {
+        relays.retain(|relay| !relay.is_closed());
+        relays.iter().filter_map(|relay| {
+            let (say, said) = oneshot::channel();
+            relay.send(say).ok().map(|()| said)
+        }).collect()
+    });
+    for heard in asks {
+        let _ = heard.await;
+    }
+}
+
 /// What's sent while `connected` is false is lost, and the relay says that computer isn't there.
 fn forward_while(mut one: TestRelay, mut two: TestRelay, connected: watch::Receiver<bool>) -> tokio::task::JoinHandle<()> {
+    let mut asked = asked_if_heard();
     let task = tokio::spawn(async move {
         loop {
             let (frame, from) = tokio::select! {
+                Some(say)=asked.recv()=>{ one.heard().await; two.heard().await; let _=say.send(()); continue; }
                 frame=one.binary()=>(frame,STUDIO),
                 frame=two.binary()=>(frame,ATLAS),
             };

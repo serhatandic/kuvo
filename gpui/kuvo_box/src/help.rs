@@ -1,6 +1,5 @@
 //! `kuvo/help`: what the Help menu and What's New show, as this computer's release has it: its
-//! version, where Changelog, Documentation and Report an Issue open, and the release's highlights,
-//! with whether What's New is due (once after an update; never on a first run).
+//! version, where the links open, what's new in each version, and what of it is to be told now.
 
 use serde::Deserialize;
 use serde_json::json;
@@ -29,38 +28,34 @@ pub struct Links {
     pub feedback: String,
 }
 
-/// The release's highlights, in the words it gave them.
+pub use kuvo_protocol::news::{Also, Due, Moved, New, Release};
+
+/// What's new, in the changelog's words.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct News {
-    pub version: String,
+    /// Newest first (none from a box before the What's New page).
     #[serde(default)]
-    pub highlights: Vec<Highlight>,
-    /// Due by itself now: once after an update, until it's said shown.
+    pub releases: Vec<Release>,
+    /// The version this computer had, where more than one came since.
     #[serde(default)]
-    pub show: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Highlight {
+    pub had: Option<String>,
+    /// Which of your computers don't have this version yet, in a sentence.
     #[serde(default)]
-    pub title: Option<String>,
-    pub body: String,
-    /// One of the app's icons, by name, where the release gave one.
+    pub behind: Option<String>,
+    /// To be told by itself, until an app claims it.
     #[serde(default)]
-    pub icon: Option<String>,
-    /// The heading where the release groups its entries.
-    #[serde(default)]
-    pub group: Option<String>,
+    pub due: Option<Due>,
 }
 
 impl BoxClient {
-    pub fn help(&self) -> Result<Help> {
-        self.get("kuvo/help")
+    /// `app`: the asking app's version. It's told nothing by itself while the box has another.
+    pub fn help(&self, app: &str) -> Result<Help> {
+        self.get(&format!("kuvo/help?app={app}"))
     }
 
-    /// What's New was shown for `version`: it isn't due by itself again.
-    pub fn help_seen(&self, version: &str) -> Result<Help> {
-        self.value(&Request::post("kuvo/help/seen", json!({ "version": version })))
+    /// Takes what's due for `version`: only the first app to ask gets it, and it isn't due again.
+    pub fn help_seen(&self, version: &str, app: &str) -> Result<Help> {
+        self.value(&Request::post(format!("kuvo/help/seen?app={app}"), json!({ "version": version })))
     }
 }
 

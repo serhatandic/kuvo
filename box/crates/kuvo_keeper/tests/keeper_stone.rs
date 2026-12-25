@@ -1,7 +1,8 @@
 //! The stops on the way to the newest release, as the real keeper keeps them. 0.8.0 is the first: a
 //! computer before it reads the feed every older version reads and never takes a box/2 release from
 //! it, and only a signed, selected release counts as past it. A later release can name a later stop,
-//! which a computer behind it takes first. A scratch home, a stand-in for GitHub's releases, nothing
+//! which a computer behind it takes first. And both from the releases' second address, where the first
+//! has them no more. A scratch home, a stand-in for GitHub's releases, nothing
 //! outside the test's folder.
 #![cfg(unix)]
 
@@ -93,9 +94,14 @@ fn keeper(dir: &Path, home: &Path, releases: &str) -> Child {
 }
 
 fn keeper_from(program: &Path, dir: &Path, home: &Path, releases: &str) -> Child {
+    updater(program, dir, home, releases).spawn().unwrap()
+}
+
+fn updater(program: &Path, dir: &Path, home: &Path, releases: &str) -> Command {
     let profile = dir.join("profile");
     fs::create_dir_all(&profile).unwrap();
-    Command::new(program)
+    let mut updater = Command::new(program);
+    updater
         .args(["keep", "updates"])
         .env_clear()
         .env("HOME", &profile)
@@ -104,9 +110,8 @@ fn keeper_from(program: &Path, dir: &Path, home: &Path, releases: &str) -> Child
         .env("KUVO_TEST_RELEASES", releases)
         .env("KUVO_TEST_RELEASE_KEY", STANDARD.encode(key().verifying_key().as_bytes()))
         .current_dir(home)
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap()
+        .stdin(Stdio::null());
+    updater
 }
 
 /// It stops when its home is turned off; else it's ended by its own PID.
@@ -531,4 +536,127 @@ fn a_private_channels_computer_takes_the_public_stop() {
     let said = fs::read_to_string(run.join("update.json")).unwrap_or_default();
     stop(keeper, &home);
     result.unwrap_or_else(|why| panic!("{why}. It says: {said}"));
+}
+
+/// A computer past 0.8.0 on a public release of `version`.
+fn on(home: &Path, version: &str, digest: &str, envelope: &str) -> String {
+    let release = format!("versions/{version}-{}", &digest.repeat(32)[..12]);
+    fs::create_dir_all(home.join("run")).unwrap();
+    fs::create_dir_all(home.join(&release).join("bin")).unwrap();
+    fs::write(home.join(&release).join("boxes.json"), envelope).unwrap();
+    fs::write(home.join(kuvo_keeper::SELECTOR), format!("{release}/bin")).unwrap();
+    kuvo_store::layout::publish(&kuvo_store::home::Home::new(home.to_owned()).unwrap()).unwrap();
+    format!("{release}/bin")
+}
+
+fn keeper_with_second(dir: &Path, home: &Path, first: &str, second: &str) -> Child {
+    updater(Path::new(env!("CARGO_BIN_EXE_kuvo-keeper")), dir, home, first).env("KUVO_TEST_SECOND_RELEASES", second).spawn().unwrap()
+}
+
+/// GitHub has no feed any more, or a feed and no longer the stop it names: the second address has them.
+/// The computer takes the stop, and once that's confirmed the newest, checked as from GitHub.
+#[test]
+fn a_release_and_its_stop_come_from_the_second_address_where_the_first_has_them_no_more() {
+    let live = "/releases/latest/download/boxes-current.json";
+    let record = "/releases/download/v0.9.0/boxes-release.json";
+    for first_has_feed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("state");
+        let run = home.join("run");
+        on(&home, "0.8.0", "ab", &signed(&public("box/1", "0.8.0", "ab")));
+        let stop_release = made_ready(&home, "0.9.0", "cd");
+        let newest = no_pack("1.2.0", "ef", "0.9.0");
+        let feed = (live.to_owned(), newest.clone());
+        let (first, _asked) = releases(HashMap::from_iter(first_has_feed.then(|| feed.clone())));
+        let (second, second_asked) = releases(HashMap::from([feed, (record.to_owned(), requiring("0.9.0", "cd", "0.8.0"))]));
+        let selected = || fs::read_to_string(home.join(kuvo_keeper::SELECTOR)).unwrap_or_default();
+        let offer = || fs::read(run.join("keeper-feed.json")).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).unwrap_or_default();
+        let keeper = keeper_with_second(dir.path(), &home, &first, &second);
+        let result = (|| {
+            until("0.9.0 is on trial", || selected() == stop_release)?;
+            until("0.8.0 is kept", || run.join("previous").exists())?;
+            // Stand in for the resident supervisor's verdict.
+            fs::remove_file(run.join("previous")).unwrap();
+            until("1.2.0 is its offer", || offer()["envelope"] == *newest)?;
+            let release = made_ready(&home, "1.2.0", "ef");
+            fs::write(run.join("keeper-check-now"), "").unwrap();
+            until("1.2.0 is on trial", || selected() == release)
+        })();
+        let said = fs::read_to_string(run.join("update.json")).unwrap_or_default();
+        stop(keeper, &home);
+        result.unwrap_or_else(|why| panic!("{why}. It says: {said}"));
+        assert_eq!(offer()["channel"], format!("{first}/latest/download/boxes-current.json"), "its channel is the first's");
+        assert_eq!(second_asked.try_iter().any(|asked| asked == live), !first_has_feed);
+        assert!(!run.join("keeper-feed-failure.json").exists());
+    }
+}
+
+/// An older release at the second address, or one it doesn't trust: the computer stays where it is, and
+/// says of its updates what the first address gives reason to.
+#[test]
+fn nothing_at_the_second_address_takes_a_computer_back() {
+    let live = "/releases/latest/download/boxes-current.json";
+    let forged = signed(&public("box/2", "0.9.1", "ef")).replacen(&STANDARD.encode(key().verifying_key().as_bytes()), &STANDARD.encode([9; 32]), 1);
+    let closed = || format!("http://{}/releases", TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap());
+    let empty = || releases(HashMap::new()).0;
+    for (first, there, says) in [
+        (empty(), Some(requiring("0.8.1", "cd", "0.8.0")), "current"),
+        (empty(), Some(forged), "current"),
+        (empty(), None, "current"),
+        (closed(), Some(requiring("0.8.1", "cd", "0.8.0")), "failed"),
+        (closed(), None, "failed"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("state");
+        let run = home.join("run");
+        let selected = on(&home, "0.9.0", "ab", &requiring("0.9.0", "ab", "0.8.0"));
+        made_ready(&home, "0.8.1", "cd");
+        let second = there.map_or_else(closed, |there| releases(HashMap::from([(live.to_owned(), there)])).0);
+        let keeper = keeper_with_second(dir.path(), &home, &first, &second);
+        let last = || fs::read(run.join("update.json")).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).map(|status| status["last"].clone()).filter(|last| !last.is_null());
+        let result = until("it looked", || last().is_some());
+        thread::sleep(Duration::from_secs(1));
+        let last = last();
+        stop(keeper, &home);
+        result.unwrap();
+        let last = last.unwrap();
+        assert_eq!(last["result"], says, "{last}");
+        assert!(!last.to_string().contains(&second), "{last}");
+        assert_eq!(fs::read_to_string(home.join(kuvo_keeper::SELECTOR)).unwrap(), selected);
+        assert!(!run.join("keeper-feed.json").exists() && !run.join("previous").exists());
+        assert_eq!(run.join("keeper-feed-failure.json").exists(), says == "failed");
+    }
+}
+
+/// A signed release that names no time is switched to at once; one whose time can't be read isn't taken.
+#[test]
+fn a_release_without_a_switch_time_is_taken_at_once() {
+    let live = "/releases/latest/download/boxes-current.json";
+    for (time, taken) in [(None, true), (Some(json!("soon")), false), (Some(Value::Null), false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("state");
+        let run = home.join("run");
+        let old = on(&home, "0.8.0", "ab", &signed(&public("box/1", "0.8.0", "ab")));
+        let new = made_ready(&home, "0.9.0", "cd");
+        let mut release = public("box/2", "0.9.0", "cd");
+        match time {
+            Some(time) => release["switchAt"] = time,
+            None => drop(release.as_object_mut().unwrap().remove("switchAt")),
+        }
+        let (address, _asked) = releases(HashMap::from([(live.to_owned(), signed(&release))]));
+        let keeper = keeper(dir.path(), &home, &address);
+        let selected = || fs::read_to_string(home.join(kuvo_keeper::SELECTOR)).unwrap_or_default();
+        let result = if taken {
+            until("0.9.0 is on trial", || selected() == new)
+        } else {
+            until("it looked", || run.join("update.json").exists())
+        };
+        let said = fs::read_to_string(run.join("update.json")).unwrap_or_default();
+        stop(keeper, &home);
+        result.unwrap_or_else(|why| panic!("{why}. It says: {said}"));
+        if !taken {
+            assert_eq!(selected(), old);
+            assert!(said.contains("\"failed\""), "{said}");
+        }
+    }
 }

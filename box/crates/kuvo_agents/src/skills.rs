@@ -91,11 +91,7 @@ pub(crate) async fn for_turn(
             }
             rules
                 .iter()
-                .rev()
-                .find(|rule| {
-                    matches_glob(&rule.action, "skill") && matches_glob(&rule.resource, name)
-                })
-                .is_some_and(|rule| rule.effect == Effect::Deny)
+                .any(|rule| rule.effect == Effect::Deny && matches_glob(&rule.action, "skill") && matches_glob(&rule.resource, name))
         });
         if !denied {
             result.global_enabled.push(skill.clone());

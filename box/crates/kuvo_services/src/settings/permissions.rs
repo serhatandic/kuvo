@@ -78,17 +78,18 @@ fn together<'a>(told: impl Iterator<Item = &'a asked::Asked>, today: jiff::civil
         all.entry((action.as_str(), resource.as_str())).or_default();
     }
     let rules: Vec<(&str, &str, &str)> = rules.iter().filter_map(|rule| Some((rule["action"].as_str()?, rule["resource"].as_str()?, rule["effect"].as_str()?))).collect();
+    let rules = kuvo_store::agent_rules::held(rules, person);
     all.into_iter().map(|((action, resource), places)| {
         let mut projects: Vec<(&str, u64)> = places.iter().filter_map(|(project, times)| Some(((*project)?, *times))).filter(|(_, times)| *times > 0).collect();
         projects.sort_by_key(|(_, times)| std::cmp::Reverse(*times));
-        let effect = kuvo_store::agent_rules::says(rules.iter().copied(), person, action, &name(action, resource));
+        let effect = kuvo_store::agent_rules::said(&rules, person, action, &name(action, resource));
         Asked {
             action: action.to_owned(),
             resource: resource.to_owned(),
             times: places.values().sum(),
             projects: projects.into_iter().map(|(project, _)| project.to_owned()).collect(),
             elsewhere: places.get(&None).is_some_and(|times| *times > 0),
-            now: match effect.as_deref() {
+            now: match effect {
                 None => Now::Still,
                 Some(effect) => stopped.iter().find(|(each, of, _)| effect == "allow" && each == action && of == resource).map_or(Now::Settled, |(.., until)| Now::Stopped { until: *until }),
             },

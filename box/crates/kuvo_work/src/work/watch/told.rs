@@ -1480,13 +1480,13 @@ mod tests {
         let lock = folder.join(".wakes.lock-told");
         std::fs::create_dir(&lock).unwrap();
         let release = lock.clone();
-        tokio::spawn(async move {
+        // (On the test's one thread: it runs only while the wait for the lock leaves that free.)
+        let released = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(20)).await;
             std::fs::remove_dir(&release).unwrap();
         });
-        let began = std::time::Instant::now();
         kept.note_told("ses_one", Note { at: Some(5), ..Note::default() }, None).await;
-        assert!(began.elapsed() < Duration::from_secs(1), "the runtime waited {:?} on the file lock", began.elapsed());
+        assert!(released.is_finished(), "the runtime waited on the file lock");
         assert_eq!(kept.session_told("ses_one").await.at, Some(5));
     }
 

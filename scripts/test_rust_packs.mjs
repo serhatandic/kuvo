@@ -65,6 +65,7 @@ test("native packs sign together with a separately signed stored bridge", t => {
       assert.match(body, /\/bin\/kuvo-box" bun/);
       assert.ok(!body.includes("/engine/"));
     }
+    assert.match(fs.readFileSync(path.join(extracted, "bin/kuvo-wake"), "utf8"), /\/bin\/kuvo-box" wake "\$@"\n$/);
     for (const name of ["integrations.json", "integrations-mac.json", "mcp-catalog.json"])
       assert.deepEqual(fs.readFileSync(path.join(extracted, "bin", name)), resource("catalogs/" + name));
     if (target.includes("windows")) {

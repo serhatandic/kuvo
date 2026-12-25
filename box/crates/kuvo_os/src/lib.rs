@@ -8,6 +8,7 @@ pub mod ipc;
 pub mod keychain;
 pub mod locale;
 pub mod mac_box;
+pub mod machine;
 pub mod platform;
 pub mod ssh_address;
 

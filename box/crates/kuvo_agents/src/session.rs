@@ -299,6 +299,12 @@ pub trait Thread: Send + Sync {
         Box::pin(async { Ok(false) })
     }
 
+    /// Whether the agent's own conversation has the message `id`, which was to begin a turn as Kuvo
+    /// ended. `None` where it can't be asked, or can't say.
+    fn has_message<'a>(&'a self, _id: &'a str) -> AdapterCall<'a, Option<bool>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Look for a previously uncertain delivery in the native conversation.
     /// Return `None` while it is still uncertain.
     fn resolve_steer(&self, _receipt: SteerReceipt) -> AdapterCall<'_, Option<bool>> {

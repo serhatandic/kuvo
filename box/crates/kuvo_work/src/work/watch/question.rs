@@ -174,6 +174,20 @@ impl Part {
         ))
     }
 
+    /// The answer its agent took, in words: a choice by its label.
+    fn said(&self, answer: &Value) -> String {
+        let label = |value: &Value| {
+            let text = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+            let choice = self.choices.iter().find(|choice| choice.value == text);
+            choice.map_or(text, |choice| choice.label.clone())
+        };
+        match answer {
+            Value::Array(items) => items.iter().map(label).collect::<Vec<_>>().join(", "),
+            Value::Bool(yes) => (if *yes { "yes" } else { "no" }).to_owned(),
+            value => label(value),
+        }
+    }
+
     /// Its answer from what was given for it.
     fn answer(&self, given: &Value, number: usize) -> Result<Value, String> {
         let texts: Vec<&str> = match given {
@@ -204,6 +218,15 @@ impl Part {
                 .map(Value::Array),
         }
     }
+}
+
+/// The JSON an answer was given as: by part, or several choices. None for words.
+fn parsed(given: &Value) -> Option<Value> {
+    let given = match given {
+        Value::String(text) => serde_json::from_str(text.trim()).ok()?,
+        given => given.clone(),
+    };
+    (given.is_object() || given.is_array()).then_some(given)
 }
 
 impl Question {
@@ -300,27 +323,11 @@ impl Question {
 
     /// An answer its agent took, in words: each part's choices by their labels.
     pub fn said(&self, answer: &Map<String, Value>) -> String {
-        let label = |part: &Part, value: &Value| -> String {
-            let text = value
-                .as_str()
-                .map_or_else(|| value.to_string(), str::to_owned);
-            let choice = part.choices.iter().find(|choice| choice.value == text);
-            choice.map_or(text, |choice| choice.label.clone())
-        };
         let each: Vec<String> = self
             .parts
             .iter()
             .filter_map(|part| {
-                let value = answer.get(&part.key)?;
-                let words = match value {
-                    Value::Array(items) => items
-                        .iter()
-                        .map(|item| label(part, item))
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                    Value::Bool(yes) => (if *yes { "yes" } else { "no" }).to_owned(),
-                    value => label(part, value),
-                };
+                let words = part.said(answer.get(&part.key)?);
                 Some(match (&part.header, self.parts.len()) {
                     (Some(header), 2..) => format!("{header}: {words}"),
                     _ => words,
@@ -330,16 +337,28 @@ impl Question {
         each.join("; ")
     }
 
+    /// An answer its lead gave as JSON (`given`), as people read it; none for plain words, which
+    /// stay as they were written.
+    pub fn answer_words(&self, given: &Value, answer: &Map<String, Value>) -> Option<kuvo_engine::AnswerWords> {
+        parsed(given)?;
+        let line = self.said(answer);
+        let words = match self.parts.as_slice() {
+            [_, _, ..] => {
+                let each = self.parts.iter().filter_map(|part| {
+                    let asks = part.asks().split_whitespace().collect::<Vec<_>>().join(" ");
+                    Some(format!("**{asks}**\n\n{}", part.said(answer.get(&part.key)?)))
+                });
+                each.collect::<Vec<_>>().join("\n\n")
+            }
+            _ => line.clone(),
+        };
+        Some(kuvo_engine::AnswerWords { line, words })
+    }
+
     /// The answer its agent takes (by each part's key), from what its lead gave: words for a
     /// question of one part, else a JSON object by part number (or header). Why not, in words.
     pub fn answer(&self, given: &Value) -> Result<Map<String, Value>, String> {
-        let given = match given {
-            Value::String(text) => match serde_json::from_str::<Value>(text.trim()) {
-                Ok(parsed @ (Value::Object(_) | Value::Array(_))) => parsed,
-                _ => given.clone(),
-            },
-            other => other.clone(),
-        };
+        let given = parsed(given).unwrap_or_else(|| given.clone());
         let by_part: Vec<(usize, &Part, Option<&Value>)> = match (&given, self.parts.as_slice()) {
             (Value::Object(given), parts) => {
                 let mut by_part = Vec::new();
@@ -437,6 +456,24 @@ mod tests {
             Value::Object(answer),
             json!({"q0": "MySQL", "q1": ["Auth"]})
         );
+    }
+
+    #[test]
+    fn an_answer_given_as_json_is_said_in_words_and_words_stay_as_they_are() {
+        let shown = |question: &Question, given: Value| question.answer_words(&given, &question.answer(&given).unwrap());
+        let several = Question::of(&form());
+        let words = shown(&several, json!(r#"{"3": true, "2": ["Auth", "billing"], "1": "sqlite"}"#)).unwrap();
+        assert_eq!(words.line, "Database: SQLite; Features: Auth, Billing; Docs: yes");
+        assert_eq!(words.words, "**Which database?**\n\nSQLite\n\n**Which features?**\n\nAuth, Billing\n\n**Write docs?**\n\nyes");
+
+        let mut one = form();
+        one["fields"].as_array_mut().unwrap().truncate(1);
+        assert_eq!(shown(&Question::of(&one), json!("MySQL {8}")), None);
+        assert_eq!(shown(&Question::of(&one), json!("[MySQL], as before")), None);
+        let mut picks = form();
+        picks["fields"] = json!([picks["fields"][1]]);
+        let words = shown(&Question::of(&picks), json!(r#"["Auth", "Billing"]"#)).unwrap();
+        assert_eq!((words.line.as_str(), words.words.as_str()), ("Auth, Billing", "Auth, Billing"));
     }
 
     #[test]

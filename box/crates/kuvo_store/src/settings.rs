@@ -197,10 +197,27 @@ pub fn load(home: &Path, mac: bool) -> io::Result<Option<Map<String, Value>>> {
     if !found {
         return Ok(None);
     }
+    keep_what_was_asked(&mut fields);
     let bytes = serde_json::to_vec_pretty(&fields).map_err(io::Error::other)?;
     files::write_secret(&path, &bytes)?;
     files::write_atomic(&home.join(MIGRATED), b"")?;
     Ok(Some(fields))
+}
+
+/// COMPAT(2027-03-11): The last of your rules that matched counted there, whatever it was for: one
+/// that a later one asked over goes, or it would let go here what was asked about.
+/// Goes with the older files it reads.
+fn keep_what_was_asked(fields: &mut Map<String, Value>) {
+    let Some(Value::Array(rules)) = fields.get_mut("permissions") else { return };
+    let said: Vec<(&str, &str, &str)> = rules
+        .iter()
+        .map(|rule| {
+            let of = |name: &str| rule[name].as_str().unwrap_or_default();
+            (of("action"), of("resource"), of("effect"))
+        })
+        .collect();
+    let mut keep = crate::agent_rules::counted_in_order(&said, kuvo_os::platform::person_home().as_deref()).into_iter();
+    rules.retain(|_| keep.next().unwrap_or(true));
 }
 
 /// The files settings were kept in before `FILE`, in the order they go over each other.
@@ -730,6 +747,21 @@ mod opencode_overlay_tests {
         let yours = serde_json::json!({ "experimental": { "location_idle_timeout": false, "todo": true } });
         files::write_atomic(&config.join("opencode/opencode.json"), &serde_json::to_vec(&yours).unwrap()).unwrap();
         assert_eq!(opencode_overlay(&home, &env).unwrap()["experimental"], serde_json::json!({ "location_idle_timeout": false }));
+    }
+
+    #[test]
+    fn what_an_older_kuvo_asked_about_is_still_asked_about() {
+        let home = tempfile::tempdir().unwrap();
+        let rule = |resource: &str, effect: &str| serde_json::json!({ "action": "shell", "resource": resource, "effect": effect });
+        let file = home.path().join("box/opencode.json");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, serde_json::json!({ "permissions": [rule("git push *", "allow"), rule("git *", "ask"), rule("git status *", "allow")] }).to_string()).unwrap();
+        let settings = load(home.path(), false).unwrap().unwrap();
+        assert_eq!(settings["permissions"], serde_json::json!([rule("git *", "ask"), rule("git status *", "allow")]));
+        // What's in its own file since is as you left it there.
+        let changed = serde_json::json!({ "permissions": [rule("git push *", "allow"), rule("git *", "ask")] });
+        fs::write(home.path().join(FILE), changed.to_string()).unwrap();
+        assert_eq!(load(home.path(), false).unwrap().unwrap()["permissions"], changed["permissions"]);
     }
 
     #[test]

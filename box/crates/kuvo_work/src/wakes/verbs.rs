@@ -1,8 +1,6 @@
-//! `kuvo-wake`'s verbs for a conversation's or a bot's own wake-ups (add, watch, list, cancel), for
-//! a computer that can't run the script (native Windows): the same folders, checks and words.
+//! What an agent does with its own wake-ups and watches (add, watch, list, cancel), by its tools or
+//! by `kuvo-wake`: the checks and the words of both.
 
-#[cfg(test)]
-use std::fs;
 use std::{
     future::Future,
     path::{Path, PathBuf},
@@ -17,7 +15,8 @@ use super::{
     routes::Said,
 };
 
-/// What's asked: `kuvo-wake <whose> <verb> …`'s verb and its words.
+/// What's asked.
+#[derive(Debug, PartialEq, Eq)]
 pub enum Verb {
     Add {
         when: String,
@@ -42,12 +41,34 @@ pub enum Verb {
     },
 }
 
-/// A time as `kuvo-wake` reads it (seconds since 1970): +30m, +2h, +1d; a time like
+/// How canceling and listing are named to the one who asked, to be done the same way.
+pub struct Names {
+    pub cancel: String,
+    pub list: String,
+}
+
+impl Names {
+    pub fn tools() -> Self {
+        Self { cancel: "cancel_wake_up".into(), list: "list_wake_ups".into() }
+    }
+
+    /// The command, naming `whose` where it did.
+    pub fn command(whose: Option<&str>) -> Self {
+        let command = whose.map_or_else(|| "kuvo-wake".to_owned(), |whose| format!("kuvo-wake {whose}"));
+        Self { cancel: format!("{command} cancel"), list: format!("{command} list") }
+    }
+
+    pub fn none(&self, id: &str) -> String {
+        format!("No wake-up \"{id}\". See {}.", self.list)
+    }
+}
+
+/// A time as it's given (seconds since 1970): +30m, +2h, +1d; a time like
 /// 2026-10-16T09:00 on the folder's clock, or with its zone (Z, +03:00, -0500); or seconds.
 pub(crate) fn seconds(when: &str, zone: &TimeZone, now: i64) -> Option<i64> {
     if let Some(count) = when.strip_prefix('+') {
         let (count, unit) = count.split_at(count.len().checked_sub(1)?);
-        // (No leading zero, which the script reads as octal.)
+        // (No leading zero, as it has always been refused.)
         if count.is_empty()
             || count.starts_with('0')
             || count.len() > 6
@@ -122,7 +143,7 @@ pub(crate) fn seconds(when: &str, zone: &TimeZone, now: i64) -> Option<i64> {
     Some(stamp.timestamp().as_second())
 }
 
-/// A time as `kuvo-wake` says it: "Mon Oct 6, 09:00".
+/// A time as it's said: "Mon Oct 6, 09:00".
 fn readable(zone: &TimeZone, at: i64) -> String {
     Timestamp::from_second(at)
         .map(|stamp| {
@@ -154,7 +175,7 @@ fn first_line(file: &Path) -> String {
     text(file).lines().next().unwrap_or_default().to_owned()
 }
 
-/// What a folder has waiting, as `kuvo-wake list` lists it.
+/// What a folder has waiting, a line each.
 fn listed(folder: &Path, zone: &TimeZone) -> String {
     let canceled = |letters: &str| folder.join("inbox/cancel").join(letters).exists()
         || !matches!(super::inbox::cancelled(folder, letters), Ok(false));
@@ -226,7 +247,7 @@ pub struct WakeResult {
 }
 
 /// A wake-up or watch canceled by its ID (or a wake-up's letters, which a repeating one keeps).
-async fn canceled(folder: &Path, id: &str, result: &mut WakeResult) -> Result<String, String> {
+async fn canceled(folder: &Path, id: &str, names: &Names, result: &mut WakeResult) -> Result<String, String> {
     let _firing = super::fire::lock(folder, ".firing", std::time::Duration::from_secs(2)).await
         .map_err(|_| "A wake-up is being sent. Try again in a moment.".to_owned())?;
     let _watching = super::fire::lock(folder, ".watching", std::time::Duration::from_secs(2)).await
@@ -235,7 +256,7 @@ async fn canceled(folder: &Path, id: &str, result: &mut WakeResult) -> Result<St
         .and_then(|wake| if wake.is_some() { Ok(wake) } else { super::inbox::find_key(folder, id, true) })
         .map_err(|error| format!("Couldn't read wake-ups: {error}"))?;
     let Some(key) = key else {
-        return Err(format!("No wake-up \"{id}\". See list_wake_ups."));
+        return Err(names.none(id));
     };
     let summary = super::inbox::cancel_summary(folder, &key).or_else(|| {
         // A new command may still be in the sandbox's writable inbox. Take it by the usual
@@ -261,12 +282,13 @@ impl Wakes {
         bot: Option<&Path>,
         session: &str,
         verb: Verb,
+        names: &Names,
         result: &mut WakeResult,
     ) -> Result<String, String> {
         let own = self.roots().sessions.join(session);
         let folder = bot.map_or(own, Path::to_path_buf);
         let fresh = bot.is_none() && !folder.join("session").is_file();
-        let said = verb_in(folder, fresh, verb, result, || self.folder_for(session)).await;
+        let said = verb_in(folder, fresh, verb, names, result, || self.folder_for(session)).await;
         if said.is_ok() {
             self.changed();
             self.inner.waiting.send_modify(|count| *count += 1);
@@ -281,6 +303,7 @@ pub(crate) async fn verb_in<F: Future<Output = Option<PathBuf>>>(
     folder: PathBuf,
     fresh: bool,
     verb: Verb,
+    names: &Names,
     result: &mut WakeResult,
     make: impl FnOnce() -> F,
 ) -> Result<String, String> {
@@ -296,7 +319,7 @@ pub(crate) async fn verb_in<F: Future<Output = Option<PathBuf>>>(
     match verb {
         Verb::List if fresh => Ok("No wake-ups scheduled.".into()),
         Verb::List => Ok(listed(&folder, &zone)),
-        Verb::Cancel { id } => canceled(&folder, &id, result).await,
+        Verb::Cancel { id } => canceled(&folder, &id, names, result).await,
         Verb::WhenBack { summary, note } => {
             let summary = summed(summary.as_deref())?;
             if note.is_empty() {
@@ -307,7 +330,7 @@ pub(crate) async fn verb_in<F: Future<Output = Option<PathBuf>>>(
             Ok(if again {
                 format!("Your note was added to the wake-up you already have for that ({id}).")
             } else {
-                format!("You'll be woken once, when they're back after a real absence ({id}). Cancel it with cancel_wake_up.")
+                format!("You'll be woken once, when they're back after a real absence ({id}). Cancel it with {}.", names.cancel)
             })
         }
         Verb::Add {
@@ -375,7 +398,8 @@ pub(crate) async fn verb_in<F: Future<Output = Option<PathBuf>>>(
             let letters = Wakes::add_watch(&folder, &every, &check, summary.as_deref(), &note)
                 .map_err(|Said(words)| words)?;
             Ok(format!(
-                "Watching ({letters}): every {every} the check runs, without you, and when what it prints changes (not the first time), you wake up with the new output. Cancel it with: cancel_wake_up {letters}"
+                "Watching ({letters}): every {every} the check runs, without you, and when what it prints changes (not the first time), you wake up with the new output. Cancel it with: {} {letters}",
+                names.cancel
             ))
         }
     }
@@ -386,7 +410,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_time_reads_as_kuvo_wake_reads_it() {
+    fn a_time_is_read_as_it_is_given() {
         let zone = TimeZone::get("Europe/Istanbul").unwrap();
         let now = 1_800_000_000;
         assert_eq!(seconds("+30m", &zone, now), Some(now + 1800));
@@ -411,7 +435,7 @@ mod tests {
         let folder = home.path();
         std::fs::create_dir_all(folder.join("wakes")).unwrap();
         std::fs::write(folder.join("wakes/1894000000-Cancel"), "Check the build. Then report.").unwrap();
-        let said = canceled(folder, "Cancel", &mut WakeResult::default()).await.unwrap();
+        let said = canceled(folder, "Cancel", &Names::tools(), &mut WakeResult::default()).await.unwrap();
         assert_eq!(said, "Canceled Cancel (Check the build.).");
         assert!(!folder.join("wakes/1894000000-Cancel").exists());
 
@@ -419,186 +443,52 @@ mod tests {
         std::fs::create_dir_all(folder.join("inbox/summaries")).unwrap();
         std::fs::write(folder.join("inbox/wakes/1894000000-Stage1"), "More detail").unwrap();
         std::fs::write(folder.join("inbox/summaries/Stage1"), "Check staged work").unwrap();
-        assert_eq!(canceled(folder, "Stage1", &mut WakeResult::default()).await.unwrap(), "Canceled Stage1 (Check staged work).");
+        assert_eq!(canceled(folder, "Stage1", &Names::tools(), &mut WakeResult::default()).await.unwrap(), "Canceled Stage1 (Check staged work).");
         assert!(!folder.join("wakes/1894000000-Stage1").exists());
     }
 
-    /// The same asks of a bot's folder, done here and by the script: the same words (ids aside).
-    #[cfg(unix)]
+    /// What each says (ids aside), named as the one who asked names it.
     #[tokio::test]
-    async fn the_verbs_say_what_kuvo_wake_says() {
-        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../resources/keeper/kuvo-wake");
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root =
-            std::env::temp_dir().join(format!("kuvo-wake-verbs-{}-{nanos}", std::process::id()));
-        let (here, there) = (root.join("here/bots/bot_a"), root.join("there/bots/bot_a"));
-        for folder in [&here, &there] {
-            fs::create_dir_all(folder).unwrap();
-            fs::write(folder.join("timezone"), "Europe/Istanbul").unwrap();
-        }
-        let ids = regex::Regex::new(r"(?m)[0-9]{10}-[A-Za-z0-9]{6}|\(([A-Za-z0-9]{6})\)|cancel_wake_up [A-Za-z0-9]{6}|^[A-Za-z0-9]{6}  watch").unwrap();
-        let plain = |text: &str| ids.replace_all(text, "ID").into_owned();
-        let owned = |text: &str| text.to_owned();
-        let cases: Vec<(Vec<&str>, Verb)> = vec![
-            (
-                vec!["add", "2030-01-07T09:00", "--summary", "CI", "Check CI."],
-                Verb::Add {
-                    when: owned("2030-01-07T09:00"),
-                    every: None,
-                    summary: Some(owned("CI")),
-                    note: owned("Check CI."),
-                },
-            ),
-            (
-                vec!["add", "2030-01-08T10:00", "--every", "1d", "Daily."],
-                Verb::Add {
-                    when: owned("2030-01-08T10:00"),
-                    every: Some(owned("1d")),
-                    summary: None,
-                    note: owned("Daily."),
-                },
-            ),
-            (
-                vec![
-                    "add",
-                    "2030-01-12T11:00",
-                    "--every",
-                    "weekdays",
-                    "Weekdays.",
-                ],
-                Verb::Add {
-                    when: owned("2030-01-12T11:00"),
-                    every: Some(owned("weekdays")),
-                    summary: None,
-                    note: owned("Weekdays."),
-                },
-            ),
-            (
-                vec!["add", "+0h", "Soon."],
-                Verb::Add {
-                    when: owned("+0h"),
-                    every: None,
-                    summary: None,
-                    note: owned("Soon."),
-                },
-            ),
-            (
-                vec!["add", "+2h", "--every", "3x", "Odd."],
-                Verb::Add {
-                    when: owned("+2h"),
-                    every: Some(owned("3x")),
-                    summary: None,
-                    note: owned("Odd."),
-                },
-            ),
-            (
-                vec!["add", "2020-01-01T09:00", "Past."],
-                Verb::Add {
-                    when: owned("2020-01-01T09:00"),
-                    every: None,
-                    summary: None,
-                    note: owned("Past."),
-                },
-            ),
-            (
-                vec!["watch", "2m", "git log -1", "Changed."],
-                Verb::Watch {
-                    every: owned("2m"),
-                    check: owned("git log -1"),
-                    summary: None,
-                    note: owned("Changed."),
-                },
-            ),
-            (
-                vec!["watch", "10m", "", "Changed."],
-                Verb::Watch {
-                    every: owned("10m"),
-                    check: String::new(),
-                    summary: None,
-                    note: owned("Changed."),
-                },
-            ),
-            (
-                vec![
-                    "watch",
-                    "10m",
-                    "git log -1",
-                    "--summary",
-                    "Main",
-                    "Say what changed.",
-                ],
-                Verb::Watch {
-                    every: owned("10m"),
-                    check: owned("git log -1"),
-                    summary: Some(owned("Main")),
-                    note: owned("Say what changed."),
-                },
-            ),
-            (vec!["list"], Verb::List),
-            (vec!["cancel", "nope"], Verb::Cancel { id: owned("nope") }),
-        ];
-        let script_says = |folder: &Path, args: &[&str]| {
-            let ran = std::process::Command::new("sh")
-                .arg(script)
-                .arg(folder)
-                .args(args)
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-                .env("HOME", &root)
-                .env("LC_ALL", "C")
-                .env("KUVO_WAKE_TOOL", "1")
-                .output()
-                .unwrap();
-            let text = format!(
-                "{}{}",
-                String::from_utf8_lossy(&ran.stdout),
-                String::from_utf8_lossy(&ran.stderr)
-            );
-            (ran.status.success(), text.trim().to_owned())
+    async fn each_verb_says_what_it_did_and_why_not() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path();
+        std::fs::write(folder.join("timezone"), "Europe/Istanbul").unwrap();
+        let ids = regex::Regex::new(r"(?m)([0-9]{10}-|\(|cancel |^)[A-Za-z0-9]{6}\b( for|\)|$|-|  )").unwrap();
+        let said = async |names: &Names, verb: Verb| {
+            let said = verb_in(folder.to_owned(), false, verb, names, &mut WakeResult::default(), || async { None }).await;
+            let plain = |text: String| ids.replace_all(&text, "${1}ID$2").replace(|c: char| c == '\n', " | ");
+            said.map(plain).map_err(plain)
         };
-        let mut wrong = Vec::new();
-        for (args, verb) in cases {
-            let native = verb_in(here.clone(), false, verb, &mut WakeResult::default(), || async { None }).await;
-            let native = (native.is_ok(), native.unwrap_or_else(|why| why));
-            let theirs = script_says(&there, &args);
-            if (native.0, plain(&native.1)) != (theirs.0, plain(&theirs.1)) {
-                wrong.push(format!("{args:?}\n  here  {native:?}\n  there {theirs:?}"));
-            }
+        let add = |when: &str, every: Option<&str>, note: &str| Verb::Add {
+            when: when.into(), every: every.map(Into::into), summary: Some("CI".into()), note: note.into(),
+        };
+        let watch = |every: &str, check: &str| Verb::Watch {
+            every: every.into(), check: check.into(), summary: None, note: "Say what changed.".into(),
+        };
+        let (typed, tools) = (Names::command(None), Names::tools());
+        for (verb, expected) in [
+            (add("2030-01-07T09:00", None, "Check CI."), Ok("1893996000-ID for Mon Jan 7, 09:00.")),
+            // (A Saturday's on weekdays is Monday's.)
+            (add("2030-01-12T11:00", Some("weekdays"), "Weekdays."), Ok("1894608000-ID-weekdays@1100 for Mon Jan 14, 11:00, then every weekdays until canceled.")),
+            (add("+0h", None, "Soon."), Err("Couldn't read the time \"+0h\". Use +30m, +2h, +1d, or a time like 2026-10-16T09:00.")),
+            (add("+2h", Some("3x"), "Odd."), Err("Couldn't read the repeat \"3x\". Use 30m, 2h, 1d, 1w (at least 5m), or weekdays.")),
+            (add("2020-01-01T09:00", None, "Past."), Err("That's not in the future. Wake-ups are for later; do it now instead.")),
+            (add("+2h", None, ""), Err("Add a note for yourself: what to do when you wake up.")),
+            (watch("2m", "git log -1"), Err("Couldn't read how often, \"2m\". Use 5m or more, 2h or 1d.")),
+            (watch("10m", ""), Err("Give the check: a shell command that prints what you watch, and prints something else when it changes.")),
+        ] {
+            let expected = expected.map(|made| format!("Scheduled {made}")).map_err(str::to_owned);
+            assert_eq!(said(&typed, verb).await, expected);
         }
-        // Each one's first wake-up canceled by its letters, and what's left listed alike.
-        for (folder, theirs) in [(&here, false), (&there, true)] {
-            let first = names(&folder.join("wakes")).into_iter().min().unwrap();
-            let letters = first.split('-').nth(1).unwrap().to_owned();
-            let said = if theirs {
-                script_says(folder, &["cancel", &letters])
-            } else {
-                let said = verb_in(
-                    folder.clone(),
-                    false,
-                    Verb::Cancel {
-                        id: letters.clone(),
-                    },
-                    &mut WakeResult::default(),
-                    || async { None },
-                )
-                .await;
-                (said.is_ok(), said.unwrap_or_else(|why| why))
-            };
-            assert_eq!(said, (true, if theirs { format!("Canceled {letters}.") } else { format!("Canceled {letters} (CI).") }));
-        }
-        let listed_here = verb_in(here.clone(), false, Verb::List, &mut WakeResult::default(), || async { None })
-            .await
-            .unwrap();
-        let listed_there = script_says(&there, &["list"]).1;
-        if plain(&listed_here) != plain(&listed_there) {
-            wrong.push(format!(
-                "list\n  here  {listed_here}\n  there {listed_there}"
-            ));
-        }
-        let _ = fs::remove_dir_all(&root);
-        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        assert!(said(&typed, watch("10m", "git log -1")).await.unwrap().ends_with("Cancel it with: kuvo-wake cancel ID"));
+        assert_eq!(
+            said(&typed, Verb::List).await.unwrap(),
+            "1893996000-ID  Mon Jan 7, 09:00  Check CI. | 1894608000-ID-weekdays@1100  Mon Jan 14, 11:00 (every weekdays)  Weekdays. | ID  watch every 10m: git log -1  ->  Say what changed."
+        );
+        let gone = async |names| said(names, Verb::Cancel { id: "nope".into() }).await.unwrap_err();
+        assert_eq!(gone(&typed).await, "No wake-up \"nope\". See kuvo-wake list.");
+        let named = Names::command(Some("bot_a"));
+        assert_eq!(gone(&named).await, "No wake-up \"nope\". See kuvo-wake bot_a list.");
+        assert_eq!(gone(&tools).await, "No wake-up \"nope\". See list_wake_ups.");
     }
 }

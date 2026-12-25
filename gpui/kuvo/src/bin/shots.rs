@@ -47,6 +47,8 @@ mod pins;
 /// The one column at the window's left, in every state (`column-*`).
 #[path = "shots/column.rs"]
 mod column;
+#[path = "shots/whats_new.rs"]
+mod whats_new;
 
 /// The line under a conversation while its agent works, in every state (`line-*`).
 #[path = "shots/bot_chat.rs"]
@@ -737,7 +739,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "pull-card-approved", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pull_card_approved) },
     Screen { slug: "pull-card-merged", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pull_card_merged) },
     Screen { slug: "help-menu", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "whats-new", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new) },
     Screen { slug: "bot-wake-row-waking", width: 1200., height: 800., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_none) },
     Screen { slug: "bot-wake-row-scheduled", width: 1200., height: 800., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_none) },
     Screen { slug: "bot-wake-badge-hover", width: 1200., height: 800., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_none) },
@@ -1106,6 +1107,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "landed-changing", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "landed-lines", width: 1280., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "landed-lines-narrow", width: 760., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    // Asked a long question, and an answer it gave to a session's two.
+    Screen { slug: "landed-long", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "landed-long-narrow", width: 760., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "landed-steps", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[("m2", 1)], walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-elsewhere", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-setting-gone", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -2389,6 +2393,19 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "calm-bots-compact", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "calm-reply", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     // What's pinned on top of the bots, in every state.
+    Screen { slug: "whats-new-big", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new::open) },
+    Screen { slug: "whats-new-whole", width: 1280., height: 1420., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new::open) },
+    Screen { slug: "whats-new-smallest", width: 720., height: 480., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new::open) },
+    Screen { slug: "whats-new-strip", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new::open) },
+    Screen { slug: "whats-new-several", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new::open) },
+    Screen { slug: "whats-new-behind", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new::open) },
+    Screen { slug: "whats-new-fixes", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new::open) },
+    Screen { slug: "whats-new-nothing", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new::open) },
+    Screen { slug: "whats-new-note", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new::note) },
+    Screen { slug: "whats-new-note-several", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new::note) },
+    Screen { slug: "whats-new-note-hidden", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new::note_hidden) },
+    Screen { slug: "whats-new-note-strip", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new::note) },
+    Screen { slug: "whats-new-note-smallest", width: 720., height: 480., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(whats_new::note) },
     Screen { slug: "column", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::read) },
     Screen { slug: "column-tall", width: 1280., height: 1200., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::read) },
     Screen { slug: "column-nine", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(column::open) },
@@ -2535,6 +2552,17 @@ fn landed(stand_in: &StandIn, slug: &str) {
     };
     if matches!(slug, "asking-save-saved" | "asking-save-declined") {
         record("key", "vault", "STAGING_API_KEY", if slug == "asking-save-saved" { "You saved it in your Vault." } else { "Not saved." }, None);
+        return;
+    }
+    if slug.starts_with("landed-long") {
+        const LONG: &str = "Should a request over the limit wait its turn or be refused at once? Waiting keeps older apps working, and refusing at once says plainly what happened and lets the caller decide when to try again.";
+        stand_in.add_message("ses_dark", step("m1", 60_000., says("One thing first: where the limits are counted decides the rest."), json!([{ "line": format!("Asked: {LONG}"), "answer": "msg_ask_a" }])));
+        stand_in.add_message("ses_dark", step("m2", 50_000., json!([{ "type": "tool", "id": "t1", "name": "kuvo-browser_answer_ask", "title": "Answered a session", "doing": "Answering a session",
+            "answeredSession": { "session": "ses_copy", "title": "Pricing page copy", "computer": { "id": "here", "name": "Studio" },
+                "answer": { "line": "Price: Yearly first; Trial: Two weeks", "words": "**Which price comes first?**\n\nYearly first\n\n**How long is the trial?**\n\nTwo weeks" } },
+            "state": { "status": "completed", "input": { "session": "ses_copy", "answer": "{\"1\": \"Yearly first\", \"2\": \"Two weeks\"}", "reason": "The brief says so." }, "content": [{ "type": "text", "text": "Answered." }] } }]), json!([])));
+        stand_in.add_message("ses_dark", step("m3", 45_000., says("Meanwhile I moved the counter out of the request handler."), json!([])));
+        stand_in.add_message("ses_dark", answer("msg_ask_a", 40_000., LONG.into(), "Refuse it at once", false));
         return;
     }
     let asked = json!([{ "line": format!("Asked: {ASKED}"), "answer": "msg_ask_a" }]);
@@ -7153,7 +7181,7 @@ fn main() -> anyhow::Result<()> {
                     // (Dragged as wide as it goes there.)
                     "insights-large-narrowest" => 440.,
                     slug if slug.starts_with("column-title-") && slug.contains("-smallest") => 440.,
-                    "sidebar-narrow-bots" | "column-narrow" | "column-full-screen-narrow" | "pins-narrow" | "bots-compact-states" | "bots-resting-sessions-work-compact" | "calm-bots-compact" => kuvo::sidebar::COMPACT_WIDTH,
+                    "sidebar-narrow-bots" | "whats-new-strip" | "whats-new-note-strip" | "column-narrow" | "column-full-screen-narrow" | "pins-narrow" | "bots-compact-states" | "bots-resting-sessions-work-compact" | "calm-bots-compact" => kuvo::sidebar::COMPACT_WIDTH,
                     _ => kuvo::sidebar::WIDTH,
                 };
                 change(Change::SidebarWidth(width), cx);
@@ -7173,6 +7201,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_computer_name("WWWWW Engineering Workstation East Coast");
             },
             _ if screen.slug.starts_with("archived-") => archived_setup(&stand_in, screen.slug),
+            _ if screen.slug.starts_with("whats-new") => whats_new::stand_in(&stand_in, screen.slug, NOW),
             _ if screen.slug == "column" || screen.slug.starts_with("column-") => column::stand_in(&stand_in, screen.slug, NOW),
             _ if screen.slug.starts_with("pins-") => pins::stand_in(&stand_in, screen.slug, NOW),
             _ if screen.slug.starts_with("caps-") => plan_caps::stand_in(&stand_in, screen.slug, NOW),
@@ -10266,7 +10295,6 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                 // (2026-11-23, option A: each of an update's phases, its card open.)
                 stand_in.fleet_release(phase.parse::<usize>().unwrap_or(1) - 1, "0.8.0-beta.65", "0.8.0-beta.64");
                 let current = if matches!(phase,"4"|"5"|"6"|"7") { "0.8.0-beta.65" } else { "0.8.0-beta.64" };
-                stand_in.news_for(current);
                 let updater = kuvo::updates::stand_in::StandIn::installed(current, Some(NOW));
                 if phase == "3" {
                     updater.facts.borrow_mut().ready = Some("0.8.0-beta.65".into());
@@ -10289,7 +10317,6 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                     serde_json::json!({ "target": app, "stage": "finished", "phase": "done", "done": 3, "updating": 0, "behind": 1, "failed": 0, "dismissed": false, "failures": [], "shown": false }),
                     vec![("key_stand_in", at(app)), ("key_devbox", at(app)), ("key_studio", at(theirs)), ("key_old", at(app))],
                 );
-                stand_in.news_for(app);
                 stand_in.share_setup_lists();
                 let studio = stand_in.peer_box("key_studio").expect("studio");
                 let says = |name: &str, value: serde_json::Value| studio.info_says(name, value);
@@ -10754,4 +10781,3 @@ fn feedback(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>)
 fn feedback_unread(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     w.show_feedback(window, cx);
 }
-fn whats_new(w: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { w.show_whats_new(cx); }

@@ -124,24 +124,29 @@ impl TestRelay {
         self.0.next().await.unwrap().unwrap().into_data().to_vec()
     }
 
+    /// The computer has heard its relay, however slow this machine is. A pong fences the
+    /// preceding binary heartbeat: the socket owner has read it. Preserve any intervening mail.
+    pub(crate) async fn heard(&mut self) {
+        self.send(vec![0]).await;
+        let marker = b"fixture-heartbeat".to_vec();
+        self.0.send(Ws::Ping(marker.clone().into())).await.unwrap();
+        loop {
+            match self.0.next().await.unwrap().unwrap() {
+                Ws::Pong(got) if got.as_ref() == marker.as_slice() => break,
+                Ws::Binary(bytes) => self.1.push_back(bytes.to_vec()),
+                other => panic!("unexpected relay heartbeat response: {other:?}"),
+            }
+        }
+    }
+
     /// Move a paused clock without confusing a quiet computer with a dead
-    /// relay. A pong fences the preceding binary heartbeat: the socket owner
-    /// has read it before the next clock step. Preserve any intervening mail.
+    /// relay: it's heard before the next clock step.
     pub(crate) async fn advance_alive(&mut self, mut elapsed: Duration) {
         while !elapsed.is_zero() {
             // A real socket can leave the runtime idle. A paused clock would jump to
             // the next timer while waiting for the pong, adding time to every step.
             tokio::time::resume();
-            self.send(vec![0]).await;
-            let marker = b"fixture-heartbeat".to_vec();
-            self.0.send(Ws::Ping(marker.clone().into())).await.unwrap();
-            loop {
-                match self.0.next().await.unwrap().unwrap() {
-                    Ws::Pong(got) if got.as_ref() == marker.as_slice() => break,
-                    Ws::Binary(bytes) => self.1.push_back(bytes.to_vec()),
-                    other => panic!("unexpected relay heartbeat response: {other:?}"),
-                }
-            }
+            self.heard().await;
             tokio::time::pause();
             let step = elapsed.min(Duration::from_secs(45));
             tokio::time::advance(step).await;

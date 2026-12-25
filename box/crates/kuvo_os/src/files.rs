@@ -75,11 +75,17 @@ pub struct FileStamp {
 impl FileStamp {
     /// Whether a directory scan starting at this time can distinguish a
     /// later rename by its timestamp. Allow for a coarse kernel clock tick
-    /// (up to 10 ms on Linux and 15.625 ms on Windows).
+    /// (up to 10 ms on Linux and 15.625 ms on Windows). Never one without a time: the top folder of
+    /// a FAT or exFAT disk has none on a Mac, and doesn't change with its names.
     pub fn predates_scan(&self, start: std::time::SystemTime) -> bool {
         // (Whole seconds only: a disk that keeps no finer time, some of them only every other one.)
         let coarse = self.modified_ns % 1_000_000_000 == 0 && self.changed_ns % 1_000_000_000 == 0;
-        let tick_ns = if coarse { 2_000_000_000 } else if cfg!(target_os = "macos") { 1_000 } else { 20_000_000 };
+        // (exFAT keeps steps of 10 ms.)
+        let steps = self.modified_ns % 10_000_000 == 0 && self.changed_ns % 10_000_000 == 0;
+        let tick_ns = if coarse { 2_000_000_000 } else if cfg!(target_os = "macos") && !steps { 1_000 } else { 20_000_000 };
+        if self.modified_ns <= 0 || self.changed_ns <= 0 {
+            return false;
+        }
         start.duration_since(std::time::UNIX_EPOCH).is_ok_and(|elapsed| {
             self.modified_ns.max(self.changed_ns) < elapsed.as_nanos() as i128 - tick_ns
         })
@@ -209,6 +215,22 @@ pub fn node_loop_error(at: &Path) -> Option<io::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A time tells of a later change only once it's older than its disk's own steps, and a folder
+    /// without one never does (the top of a FAT or exFAT disk on a Mac).
+    #[test]
+    fn a_time_tells_of_a_change_only_past_its_disks_steps() {
+        let now = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(1_800_000_000_123_456_789);
+        let tells = |changed_ns: i128| {
+            FileStamp { device: 1, file: 1, created_ns: None, modified_ns: changed_ns, changed_ns, size: 0 }.predates_scan(now)
+        };
+        assert!(!tells(0));
+        assert!(!tells(-1_000_000_000));
+        // Whole seconds, steps of 10 ms, and finer times.
+        assert!(!tells(1_799_999_999_000_000_000) && tells(1_799_999_997_000_000_000));
+        assert!(!tells(1_800_000_000_120_000_000) && tells(1_800_000_000_090_000_000));
+        assert!(!tells(1_800_000_000_123_456_788) && tells(1_800_000_000_100_000_001));
+    }
 
     #[test]
     fn pinned_publish_leaves_a_concurrent_edit_and_cleans_the_draft() {

@@ -395,7 +395,7 @@ export function agentsOn(home, env) {
     /** What it says it can do besides, from its next start (`{ promptCapabilities: { image: true } }`). */
     can: (capabilities) => write(path.join(root, "acp-capabilities.json"), JSON.stringify(capabilities)),
     heard: () => fs.existsSync(heardFile)
-      ? fs.readFileSync(heardFile, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [],
+      ? fs.readFileSync(heardFile, "utf8").split("\n").slice(0, -1).map((line) => JSON.parse(line)) : [],
     sent: (method) => agents.heard().filter((line) => line.message?.method === method).map((line) => line.message),
     /** The words of each prompt the agent was handed, in order. */
     prompts: () => agents.sent("session/prompt").map((message) => message.params.prompt.filter((part) => part.type === "text").map((part) => part.text).join("\n")),
@@ -543,7 +543,7 @@ export async function scriptedAcp({ names = ["agy"], agy = true, released = fals
     },
     go: (name) => write(path.join(base.HOME, name), ""),
     heard: () => fs.existsSync(heardFile)
-      ? fs.readFileSync(heardFile, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [],
+      ? fs.readFileSync(heardFile, "utf8").split("\n").slice(0, -1).map((line) => JSON.parse(line)) : [],
     /** The agent processes started, by the name they ran as. */
     started: (name) => acp.heard().filter((line) => line.name === name && line.argv && line.argv[0] !== "models"),
     sent: (method) => acp.heard().filter((line) => line.message?.method === method).map((line) => line.message),

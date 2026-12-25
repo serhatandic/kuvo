@@ -286,7 +286,7 @@ impl Owner {
             .get_mut(&KIND)
             .expect("put installs the shared document")
             .offline_edits = Some(history);
-        next.check_capacity()?;
+        next.check_capacity(self.link.room())?;
         self.commit(next).await?;
         self.publish(false).await?;
         Ok(())

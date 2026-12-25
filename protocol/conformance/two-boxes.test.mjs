@@ -14,6 +14,39 @@ import { provider as codexProvider, seedCodexSession } from "./codex.mjs";
 import { changesFiles, claudeEnvironment, result, seedSession as seedClaudeSession, streams, toolResult } from "./claude.mjs";
 import { savedState, saveState } from "./queue-store.mjs";
 
+// (A container can have no number of its own, so no note.)
+const numbered = process.platform !== "linux" || ["/etc/machine-id", "/var/lib/dbus/machine-id"].some(file => fs.existsSync(file) && fs.readFileSync(file, "utf8").trim());
+
+test("each computer notes which machine it was set up on once, and joining brings no other's note", { timeout: 90000, skip: !numbered && "This machine has no number" }, async t => {
+  const { computer, leases } = await bench(t);
+  const main = await computer("Studio");
+  const other = await computer("Lab");
+  const noted = async ({ home }) => {
+    const file = path.join(home, "run/set-up-on.json");
+    await until(() => fs.existsSync(file), "its machine should be noted");
+    if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    return fs.readFileSync(file, "utf8");
+  };
+  const primary = main.connect(await main.start().ready());
+  const mains = await noted(main);
+  const setup = (await primary("GET", "kuvo/setup")).json;
+  const invite = await primary("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.setup), "The main computer did not claim a relay lease.");
+  const joined = await other.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  let running = other.start();
+  await running.ready();
+  const others = await noted(other);
+  // The same machine, each with its own words for it.
+  assert.notEqual(others, mains);
+  await running.stop();
+  running = other.start();
+  await running.ready();
+  assert.equal(await noted(other), others);
+  assert.equal(await noted(main), mains);
+});
+
 test("two computers agree on membership and a rename travels through the relay", { timeout: 90000 }, async t => {
   const { computer, leases } = await bench(t);
   const main = await computer("Studio");

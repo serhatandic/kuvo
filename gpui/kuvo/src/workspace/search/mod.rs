@@ -177,7 +177,6 @@ impl Workspace {
             || self.removing_project.is_some()
             || self.feedback.is_some()
             || self.shortcuts().is_some()
-            || self.whats_new_shown()
             || self.image_viewer.read(cx).is_open()
     }
 

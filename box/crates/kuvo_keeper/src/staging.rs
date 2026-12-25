@@ -255,9 +255,7 @@ fn prepare_pack(
         Err(error)
             if error.kind() == io::ErrorKind::WouldBlock
                 && matches!(purpose, StageFor::Fleet(_))
-                && signed
-                    .switch_at()
-                    .is_some_and(|at| at <= crate::updater::clock_now(home))
+                && signed.switch_at() <= crate::updater::clock_now(home)
                 && crate::rescue::allowed(home) =>
         {
             crate::lease::recover(home, crate::lease::STAGING, true)?;

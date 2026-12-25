@@ -8,14 +8,18 @@ use sha2::{Digest, Sha256};
 use crate::keys::{decode, decode_exact, encode};
 
 const DOMAIN: &[u8] = b"kuvo-link doc v1\0";
+/// The most this release writes in a document, the Marketplace's own room apart.
 pub const MAX_BYTES: usize = 512 * 1024;
+/// The most it reads. More than it writes, so a later release can write larger documents while
+/// this one is still in the setup.
+pub const READ_BYTES: usize = 2 * 1024 * 1024;
 /// Only an installation library in a setup replica, snapshot or checkpoint gets
 /// this additional space. All other signed content keeps the original budget.
 // A signed snapshot is base64 again inside peer mail (200 x 40,000 bytes).
 // 4.25 MiB leaves over 50 KiB for both JSON envelopes before the outer encoding.
 pub const MARKETPLACE_BYTES: usize = 4352 * 1024;
 pub const PREVIOUS_MARKETPLACE_BYTES: usize = 2 * 1024 * 1024;
-const MAX_SETUP_BYTES: usize = MAX_BYTES + MARKETPLACE_BYTES;
+const MAX_SETUP_BYTES: usize = READ_BYTES + MARKETPLACE_BYTES;
 const MAX_ENCODED: usize = (MAX_SETUP_BYTES * 4).div_ceil(3);
 pub const MAX_SEQUENCE: u64 = (1 << 53) - 1;
 
@@ -73,8 +77,8 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-fn check_size(len: usize, kind: Kind, body: &Map<String, Value>) -> Result<(), Error> {
-    if len <= MAX_BYTES {
+fn check_size(len: usize, kind: Kind, body: &Map<String, Value>, most: usize) -> Result<(), Error> {
+    if len <= most {
         return Ok(());
     }
     let library = |field: &str| {
@@ -91,7 +95,7 @@ fn check_size(len: usize, kind: Kind, body: &Map<String, Value>) -> Result<(), E
     }
     .ok_or(Error::Size)?;
     let size = serde_json::to_vec(value).map_err(|_| Error::Shape)?.len();
-    if size > MARKETPLACE_BYTES || len.saturating_sub(size) > MAX_BYTES {
+    if size > MARKETPLACE_BYTES || len.saturating_sub(size) > most {
         return Err(Error::Size);
     }
     Ok(())
@@ -103,6 +107,17 @@ pub fn sign(
     n: u64,
     body: Map<String, Value>,
 ) -> Result<Envelope, Error> {
+    sign_up_to(seed, kind, n, body, MAX_BYTES)
+}
+
+/// `sign` with room for `most` bytes, for a setup a newer computer made larger than this one would.
+pub fn sign_up_to(
+    seed: &[u8; 32],
+    kind: Kind,
+    n: u64,
+    body: Map<String, Value>,
+    most: usize,
+) -> Result<Envelope, Error> {
     if !(1..=MAX_SEQUENCE).contains(&n) {
         return Err(Error::Shape);
     }
@@ -111,7 +126,7 @@ pub fn sign(
     let bytes = crate::json::ordinary(
         &json!({ "v": 1, "kind": kind, "origin": origin, "n": n, "body": body }),
     );
-    check_size(bytes.len(), kind, &body)?;
+    check_size(bytes.len(), kind, &body, most.min(READ_BYTES))?;
     let signing = [DOMAIN, bytes.as_bytes()].concat();
     Ok(Envelope {
         d: encode(bytes.as_bytes()),
@@ -136,7 +151,7 @@ pub fn verify(envelope: Envelope) -> Result<Document, Error> {
         body: Map<String, Value>,
     }
     let fields: Fields = serde_json::from_slice(&bytes).map_err(|_| Error::Shape)?;
-    check_size(bytes.len(), fields.kind, &fields.body)?;
+    check_size(bytes.len(), fields.kind, &fields.body, READ_BYTES)?;
     if fields.v != 1.0
         || fields.n.fract() != 0.0
         || !(1.0..=MAX_SEQUENCE as f64).contains(&fields.n)
@@ -163,6 +178,8 @@ pub fn verify(envelope: Envelope) -> Result<Document, Error> {
 
 pub const PART_SIZE: usize = 40_000;
 const MAX_PARTS: usize = MAX_ENCODED.div_ceil(PART_SIZE);
+/// The parts of all unfinished documents of one sender together (32 MB).
+const MAX_PENDING_PARTS: usize = 800;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Part {
@@ -205,7 +222,7 @@ struct Pending {
 }
 
 impl Parts {
-    /// Keeps four incomplete documents per authenticated sender. Different senders' pieces
+    /// Keeps four incomplete documents per authenticated sender, 32 MB together. Different senders' pieces
     /// never mix. The assembled bytes must match the announced hash and signature.
     pub fn receive(&mut self, from: [u8; 32], part: Part) -> Result<Option<Document>, Error> {
         if !(2..=MAX_PARTS).contains(&part.of)
@@ -223,7 +240,10 @@ impl Parts {
                 if let Some(at) = old {
                     list.remove(at);
                 }
-                if list.len() == 4 {
+                while list.len() == 4
+                    || list.iter().map(|entry| entry.pieces.len()).sum::<usize>() + part.of
+                        > MAX_PENDING_PARTS
+                {
                     list.pop_front();
                 }
                 list.push_back(Pending {

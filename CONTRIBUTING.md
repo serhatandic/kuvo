@@ -179,8 +179,8 @@ or assets and commit its updated notices.
    [CLAUDE.md](CLAUDE.md) for design decisions, tests, and handover.
 2. Run focused local checks only, never full suites (the lead runs those before a beta). One AI
    review pass only where a mistake could lose someone's data or break updates; none elsewhere.
-3. For changes people notice, add a line under Unreleased in [CHANGELOG.md](CHANGELOG.md)
-   and update the matching site docs in a separate local commit. See
+3. For changes people notice, add a line under Unreleased in
+   [docs/every-change.md](docs/every-change.md) (`CHANGELOG.md` is the short text a release shows) and update the matching site docs in a separate local commit. See
    [the docs map](docs/docs-map.md).
 4. Commit tested work with short, factual messages. Keep credentials, personal
    paths, session metadata and AI attribution out of commits. Follow the lead's
@@ -197,7 +197,7 @@ and the lists they add to merge line by line:
 - **Generated files:** `scripts/build-built.sh` exports the route vectors and
   reference from Rust. Keep the exports out of Git; edit declarations in the Rust
   protocol crate instead.
-- **`CHANGELOG.md`**: add lines; it's merged by union too.
+- **`docs/every-change.md`**: add lines; it's merged by union too.
 
 ## License
 

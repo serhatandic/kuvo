@@ -219,7 +219,7 @@ pub async fn start(
         peers,
         setup,
         key,
-        fetcher: Fetcher::default(),
+        fetcher: Fetcher::of(&home),
         released_machines: released_machines::Checks::new(scratch),
         last_sent: None,
         nudges: BTreeMap::new(),

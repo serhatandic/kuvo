@@ -126,6 +126,8 @@ pub enum Command<'a> {
     Bun(&'a [OsString]),
     /// `opencode` as an agent's shell runs it (`agents-opencode …`).
     AgentsOpenCode(&'a [OsString]),
+    /// `kuvo-wake` as an agent's or a person's shell runs it (`wake …`).
+    Wake(&'a [OsString]),
     /// The keeper's update preparation. Its own words are read by the keeper.
     Update(&'a [OsString]),
     /// Kuvo Helper's commands. Its own words are read by the keeper.
@@ -368,6 +370,7 @@ impl<'a> Command<'a> {
             [Some("backup-identity")] => home(H::BackupIdentity),
             [Some("box"), Some("seed")] => home(H::Seed),
             [Some(kuvo_agents::opencode::from_agents::COMMAND), ..] => Ok(Self::AgentsOpenCode(rest)),
+            [Some("wake"), ..] => Ok(Self::Wake(rest)),
             [Some("wipe-member")] => home(H::WipeMember),
             [Some("remove-kuvo")] => home(H::RemoveKuvo),
             #[cfg(target_os = "macos")]
@@ -654,6 +657,7 @@ mod tests {
                 r#"Update(["--phase", "prepare"])"#,
             ),
             ("box labels restore f", r#"Labels(["restore", "f"])"#),
+            ("wake add +2h Look", r#"Wake(["add", "+2h", "Look"])"#),
             ("selftest", "Selftest"),
             ("selftest --engine 1.2.3", "Selftest"),
             ("here", "Here { root: None }"),

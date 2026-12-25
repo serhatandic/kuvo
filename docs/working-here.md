@@ -26,7 +26,7 @@ How coding sessions work on Kuvo, in full. CLAUDE.md keeps one line of each.
 - **Small fixes land fast**, with the check that proves them (for a bug, the test that fails on the
   old code) and no ceremony beyond that.
 - **Bigger work keeps the same care to the end:** read before changing, test, look at the UI, check
-  the changelog. If you're skimming, guessing, or about to report what you haven't checked, stop
+  `docs/every-change.md`. If you're skimming, guessing, or about to report what you haven't checked, stop
   and do it properly; if the context is too full, say so and suggest a fresh session.
 - **Routes are documented in their definition** (`box/crates/kuvo_protocol/schema`), and listed by
   `scripts/build-built.sh` in `protocol/ROUTES.md`. Add to `protocol/PROTOCOL.md` only a

@@ -2,7 +2,7 @@
 
 use std::{
     fs::{self, File},
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::LazyLock,
     time::{Duration, SystemTime},
@@ -20,7 +20,12 @@ use crate::{
 
 mod offer;
 
+pub use crate::fetch::Fetcher;
+
 const MAX_BRIDGE_ENVELOPE: usize = 8192;
+/// How long a try at a feed or a release's record goes on for, and one at a pack.
+const RECORD: Duration = Duration::from_secs(30);
+const PACK: Duration = Duration::from_secs(300);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,18 +99,22 @@ impl Candidate {
     }
 
     /// Private releases publish packs next to their channel manifest. Public
-    /// GitHub release packs are versioned, so use the installed public channel.
+    /// release packs are versioned, on GitHub or at the releases' second address, so use the
+    /// installed public channel.
     /// The manifest's name there is as for a public channel, by whether this computer is `past` 0.8.0.
     pub(crate) fn private_feed(&self, past: bool) -> Option<String> {
         let pack = self.signed.pack_for(local_target().ok()?).ok()?;
         let url = reqwest::Url::parse(&pack.url).ok()?;
-        if url.host_str() == Some("github.com") || !matches!(url.scheme(), "http" | "https") {
+        let public = url.host_str() == Some("github.com")
+            || pack.url.strip_prefix(crate::updater::SECOND_RELEASES).is_some_and(|file| file.starts_with('/'));
+        if public || !matches!(url.scheme(), "http" | "https") {
             return None;
         }
         Some(url.join(crate::stone::feed_name(past)).ok()?.to_string())
     }
 
-    pub fn switch_at(&self) -> Option<i64> {
+    /// When computers switch to it (0: at once).
+    pub fn switch_at(&self) -> i64 {
         self.signed.switch_at()
     }
 
@@ -303,31 +312,11 @@ impl Candidate {
                 let pack = self.signed.pack_for(local_target()?)?;
                 files::create_private_dirs(&home.updates())?;
                 let mut file = tempfile::tempfile_in(home.updates())?;
-                for wait in [
-                    Duration::from_secs(5),
-                    Duration::from_secs(20),
-                    Duration::ZERO,
-                ] {
-                    file.set_len(0)?;
-                    file.seek(SeekFrom::Start(0))?;
-                    match download_once_into(
-                        &fetcher.0,
-                        &pack.url,
-                        staging::MAX_PACK,
-                        Duration::from_secs(300),
-                        &mut file,
-                    )
-                    .await
-                    {
-                        Ok(()) => break,
-                        Err(DownloadError::Request(error))
-                            if !wait.is_zero() && retry_download(&error) =>
-                        {
-                            tokio::time::sleep(wait).await;
-                        }
-                        Err(error) => return Err(error.into_io()),
-                    }
-                }
+                fetcher
+                    .save(&pack.url, staging::MAX_PACK, PACK, &mut file, |file| {
+                        staging::verify_pack(file, &local.sha256).is_ok()
+                    })
+                    .await?;
                 file
             }
         };
@@ -362,13 +351,10 @@ impl Candidate {
 
     pub async fn download(&self, fetcher: &Fetcher) -> io::Result<Vec<u8>> {
         let pack = self.signed.pack_for(local_target()?)?;
-        download(
-            &fetcher.0,
-            &pack.url,
-            staging::MAX_PACK,
-            Duration::from_secs(300),
-        )
-        .await
+        let reference = self.signed.reference(pack);
+        fetcher
+            .bytes(&pack.url, staging::MAX_PACK, PACK, |bytes| reference.matches_bytes(bytes))
+            .await
     }
 
     /// Carry the running signed release and its installer to an older SSH machine.
@@ -402,14 +388,10 @@ impl Candidate {
         let bytes = match cached {
             Some(bytes) => bytes,
             None => {
-                download(
-                    &fetcher.0,
-                    &pack.url,
-                    staging::MAX_PACK,
-                    Duration::from_secs(300),
-                )
-                .await
-                .map_err(|error| io::Error::other(format!("Couldn't download {name}. {error}")))?
+                fetcher
+                    .bytes(&pack.url, staging::MAX_PACK, PACK, |bytes| reference.matches_bytes(bytes))
+                    .await
+                    .map_err(|error| io::Error::other(format!("Couldn't download {name}. {error}")))?
             }
         };
         let envelope = self.envelope.clone();
@@ -442,7 +424,7 @@ impl Candidate {
     }
 
     pub(crate) async fn activate(&self, home: &Home, now: i64) -> io::Result<()> {
-        if self.switch_at().is_none_or(|at| now < at) {
+        if now < self.switch_at() {
             return Ok(());
         }
         // (Checked again at the switch: what runs here may have changed since it was prepared.)
@@ -610,13 +592,11 @@ impl HeldPack {
         }
         let reference = source.candidate.signed.reference(pack);
         let path = source.folder.join(format!("relay-pack-{hash}"));
-        let bytes = download(
-            &fetcher.0,
-            &pack.url,
-            staging::MAX_PACK,
-            peer_transfer_limit(),
-        )
-        .await?;
+        let bytes = fetcher
+            .bytes(&pack.url, staging::MAX_PACK, peer_transfer_limit(), |bytes| {
+                reference.matches_bytes(bytes)
+            })
+            .await?;
         tokio::task::spawn_blocking(move || {
             if !reference.matches_bytes(&bytes) {
                 return Err(not_as_signed());
@@ -832,9 +812,6 @@ pub fn installed_envelope(home: &Home, release: &Release) -> Option<String> {
     files::text_of(&release.folder(home.root()).join("boxes.json"))
 }
 
-#[derive(Default, Clone)]
-pub struct Fetcher(reqwest::Client);
-
 /// A checked feed can name the running version or a release not for sharing.
 /// Only a shareable signed release can become a fleet candidate.
 pub struct FeedRelease(Candidate);
@@ -860,17 +837,34 @@ impl FeedRelease {
 }
 
 impl Fetcher {
+    /// The signed release at `url`; none where there's no such file.
     pub async fn check(&self, url: &str, key: &[String]) -> io::Result<Option<FeedRelease>> {
-        let bytes =
-            match download(&self.0, url, staging::MAX_ENVELOPE, Duration::from_secs(30)).await {
-                Ok(bytes) => bytes,
-                Err(error) if response_status(&error) == Some(reqwest::StatusCode::NOT_FOUND) => {
-                    return Ok(None);
-                }
-                Err(error) => return Err(error),
-            };
-        Candidate::verify_signed(String::from_utf8(bytes).map_err(io::Error::other)?, key)
-            .map(|candidate| Some(FeedRelease(candidate)))
+        self.check_newest(url, key, None).await
+    }
+
+    /// A feed's newest release. One the releases' second address alone has counts only if it's no
+    /// older than `known`, the newest this computer has heard of: an old file left there says
+    /// nothing about updates, least of all that there are none.
+    pub(crate) async fn check_newest(
+        &self,
+        url: &str,
+        key: &[String],
+        known: Option<&str>,
+    ) -> io::Result<Option<FeedRelease>> {
+        let signed = |bytes: &[u8]| {
+            let envelope = std::str::from_utf8(bytes).map_err(io::Error::other)?;
+            Candidate::verify_signed(envelope.into(), key)
+        };
+        let right = |bytes: &[u8]| {
+            signed(bytes).is_ok_and(|there| {
+                version_order(there.version()) >= known.and_then(version_order)
+            })
+        };
+        match self.bytes(url, staging::MAX_ENVELOPE, RECORD, right).await {
+            Ok(bytes) => signed(&bytes).map(|candidate| Some(FeedRelease(candidate))),
+            Err(error) if response_status(&error) == Some(reqwest::StatusCode::NOT_FOUND) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -883,87 +877,6 @@ pub fn release_error_message(error: &io::Error) -> String {
         || error.to_string(),
         |status| format!("It answered {}.", status.as_u16()),
     )
-}
-
-async fn download(
-    client: &reqwest::Client,
-    url: &str,
-    max: u64,
-    timeout: Duration,
-) -> io::Result<Vec<u8>> {
-    for wait in [Duration::from_secs(5), Duration::from_secs(20)] {
-        match download_once(client, url, max, timeout).await {
-            Err(DownloadError::Request(error)) if retry_download(&error) => {
-                tokio::time::sleep(wait).await;
-            }
-            result => return result.map_err(DownloadError::into_io),
-        }
-    }
-    download_once(client, url, max, timeout)
-        .await
-        .map_err(DownloadError::into_io)
-}
-
-fn retry_download(error: &reqwest::Error) -> bool {
-    error.status().map_or(!error.is_builder(), |status| {
-        status.is_server_error()
-            || matches!(
-                status,
-                reqwest::StatusCode::REQUEST_TIMEOUT | reqwest::StatusCode::TOO_MANY_REQUESTS
-            )
-    })
-}
-
-enum DownloadError {
-    Request(reqwest::Error),
-    Local(io::Error),
-    TooLarge,
-}
-
-impl DownloadError {
-    fn into_io(self) -> io::Error {
-        match self {
-            Self::Request(source) => io::Error::other(source),
-            Self::Local(source) => source,
-            Self::TooLarge => io::Error::other("It's larger than a release can be."),
-        }
-    }
-}
-
-async fn download_once(
-    client: &reqwest::Client,
-    url: &str,
-    max: u64,
-    timeout: Duration,
-) -> Result<Vec<u8>, DownloadError> {
-    let mut bytes = Vec::new();
-    download_once_into(client, url, max, timeout, &mut bytes).await?;
-    Ok(bytes)
-}
-
-async fn download_once_into(
-    client: &reqwest::Client,
-    url: &str,
-    max: u64,
-    timeout: Duration,
-    output: &mut (impl Write + Send),
-) -> Result<(), DownloadError> {
-    let mut response = client
-        .get(url)
-        .timeout(timeout)
-        .send()
-        .await
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(DownloadError::Request)?;
-    let mut size = 0u64;
-    while let Some(chunk) = response.chunk().await.map_err(DownloadError::Request)? {
-        size = size.saturating_add(chunk.len() as u64);
-        if size > max {
-            return Err(DownloadError::TooLarge);
-        }
-        output.write_all(&chunk).map_err(DownloadError::Local)?;
-    }
-    Ok(())
 }
 
 #[cfg(unix)]
@@ -1247,25 +1160,23 @@ mod tests {
         let candidate = Candidate::verify(envelope.clone(), &key).unwrap();
         assert_eq!(
             candidate.switch_at(),
-            Some(
-                "2026-12-04T13:15:00Z"
-                    .parse::<jiff::Timestamp>()
-                    .unwrap()
-                    .as_millisecond()
-            )
+            "2026-12-04T13:15:00Z"
+                .parse::<jiff::Timestamp>()
+                .unwrap()
+                .as_millisecond()
         );
         let mut tampered: Value = serde_json::from_str(&envelope).unwrap();
         let mut changed = release.clone();
         changed["switchAt"] = json!("2026-12-04T13:00:00Z");
         tampered["manifest"] = json!(STANDARD.encode(serde_json::to_vec(&changed).unwrap()));
         assert!(Candidate::verify(tampered.to_string(), &key).is_err());
-        let mut legacy = release.clone();
-        legacy.as_object_mut().unwrap().remove("switchAt");
-        assert_eq!(
-            Candidate::verify(signed(&signer, &legacy), &key)
-                .unwrap()
-                .switch_at(),
-            None
-        );
+        let mut at_once = release.clone();
+        at_once.as_object_mut().unwrap().remove("switchAt");
+        assert_eq!(Candidate::verify(signed(&signer, &at_once), &key).unwrap().switch_at(), 0);
+        for unreadable in [json!("soon"), json!(""), json!(1), Value::Null] {
+            let mut release = release.clone();
+            release["switchAt"] = unreadable.clone();
+            assert!(Candidate::verify(signed(&signer, &release), &key).is_err(), "{unreadable}");
+        }
     }
 }

@@ -7,6 +7,8 @@ use tokio_util::sync::CancellationToken;
 
 type Local = BTreeMap<GroupChatRef, GroupChatSummary>;
 const CLOSED_PAGE: usize = 32;
+/// Of what arrived, how many deliveries a window is told.
+const RECENT: usize = 32;
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Page {
     Directory,
@@ -285,8 +287,13 @@ impl GroupChats {
                 };
                 let mut detail = view::detail(chat, reader, after, &facts)?;
                 if for_client {
+                    recent(&mut detail.deliveries);
                     view::detail_faces(&mut detail, reader);
                     group_chats.show_files(&mut detail);
+                } else {
+                    // (Another computer has what was sent from there in its own journals. With all of
+                    // it, every change of a long chat sent it again and a page became too large.)
+                    detail.deliveries.clear();
                 }
                 Ok::<_, GroupChatError>(detail)
             };
@@ -360,6 +367,9 @@ impl GroupChats {
                 {
                     detail.deliveries.push(receipt)
                 }
+            }
+            if for_client {
+                recent(&mut detail.deliveries);
             }
             Ok(Some(detail))
         };
@@ -803,6 +813,18 @@ impl Drop for Subscription {
             }
         }
     }
+}
+/// A window needs what waits or failed, and of what arrived only what it may have just sent.
+fn recent(deliveries: &mut Vec<ClientReceipt>) {
+    let arrived = |d: &ClientReceipt| d.status == DeliveryStatus::Accepted;
+    // (A host from before still says every one, and this computer's own come in any order.)
+    deliveries.sort_by_key(|d| if arrived(d) { d.revision.as_ref().and_then(|n| n.as_u64()) } else { Some(u64::MAX) });
+    let mut old = deliveries.iter().filter(|d| arrived(d)).count().saturating_sub(RECENT);
+    deliveries.retain(|d| {
+        let drop = old > 0 && arrived(d);
+        old -= usize::from(drop);
+        !drop
+    });
 }
 fn update(tx: &watch::Sender<Arc<GroupChatDetail>>, mut detail: GroupChatDetail) {
     tx.send_if_modified(|old| {

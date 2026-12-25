@@ -18,6 +18,8 @@ pub enum Step {
     Names(PathBuf),
     Renamed(PathBuf, PathBuf),
     Removed(PathBuf),
+    /// A folder left as the disk keeps it already, from a save before.
+    Kept(PathBuf),
     /// The disks these are on keep all they were handed.
     Settled(Vec<PathBuf>),
 }
@@ -102,6 +104,9 @@ pub fn check(steps: &[Step], file: &Path, old: Option<&[u8]>, new: Option<&[u8]>
             Step::Names(folder) => {
                 handed |= Some(folder.as_path()) == file.parent();
                 names.insert(folder.clone());
+            }
+            Step::Kept(folder) => {
+                kept.insert(folder.clone());
             }
             // (Everything of one save's own is in folders on one disk.)
             Step::Settled(waited) => {

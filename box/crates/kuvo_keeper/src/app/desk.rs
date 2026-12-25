@@ -546,7 +546,7 @@ impl Desk {
         {
             return self.switch(target, current).map(|next| (next, None));
         }
-        let comes_soon = newer.as_ref().and_then(Candidate::switch_at).is_some_and(|at| (at - now_ms()).abs() < SOON_NEWER);
+        let comes_soon = newer.as_ref().is_some_and(|newer| (newer.switch_at() - now_ms()).abs() < SOON_NEWER);
         let ahead = newer.and_then(|newer| self.wanted(&newer, current)).filter(|ahead| ahead.release.is_prepared(&self.place.home).unwrap_or(false));
         let target = match (behind, ahead) {
             (_, Some(ahead)) if comes_soon => ahead,

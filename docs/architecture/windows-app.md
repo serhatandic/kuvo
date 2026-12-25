@@ -56,6 +56,19 @@ It never goes back to an older version unasked: its window says so and offers it
 
 In PowerShell, wait for a windowed program like this one with `Start-Process -Wait -PassThru`, or by sending its output somewhere.
 
+### From a terminal
+
+```powershell
+irm https://kuvo.run/install.ps1 | iex
+```
+
+`install.ps1` downloads the setup and opens it; everything else is the setup's. Each release publishes its own: `scripts/windows-installer.py` writes the version, the setups' address on the release's own tag, and their SHA-256 and sizes into `gpui/scripts/windows/install.ps1`. It goes on the version's tag and, just before `install.sh`, on the channel's (`beta`), where the website's address leads, as [on Linux](linux-app.md#from-a-release-to-the-command).
+
+- It picks x64 or ARM64 by the PC's own processor, from the registry: an x64 PowerShell on an ARM64 PC is told it's on x64.
+- The download gets an `.exe` name only once its SHA-256 is right. Its folder in the account's temporary folder goes when the setup ends.
+- It changes no security setting or execution policy, takes no mark off a file and never asks for an administrator. Where Windows won't open the setup (Smart App Control may refuse an unsigned one), it says what Windows said.
+- All of it is one block, so a script that's cut short runs nothing, and nothing of it stays in the window. It never calls `exit`, which would close that window: `$LASTEXITCODE` is 0 once the setup was opened and has ended, whatever its window said, and 1 where it wasn't opened.
+
 ## Switching versions
 
 An update needs no setup: the PC's updater makes the app's new version ready, switches to it, and goes back if it doesn't open ([how](updates-unstoppable.md#the-installed-app)). On Windows:

@@ -149,10 +149,10 @@ impl Workspace {
         (listed || queue).then_some(!certain)
     }
 
-    /// What was just done to a row, with Undo, or why it couldn't be: at the list's foot. (Over the page,
+    /// What was just done to a row, with Undo, or why it couldn't be, else what's new: at the list's foot. (Over the page,
     /// where the column has no room for words.)
     pub(super) fn column_toast(&self, cx: &mut Context<Self>) -> Option<Toast> {
-        sidebar::archived_toast(self, cx).or_else(|| self.area_view(Area::Bots)?.read(cx).pins_toast())
+        sidebar::archived_toast(self, cx).or_else(|| self.area_view(Area::Bots)?.read(cx).pins_toast()).or_else(|| self.news_toast(cx))
     }
 
     /// The offer of a computer from Kuvo, while nothing's rented and until it's closed.
@@ -267,7 +267,7 @@ impl Workspace {
     fn more_places(&self, narrow: bool, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let gate = self.client.drawn_gate();
         let (library, market) = (gate.has("library"), gate.has("marketplace"));
-        let here = [Area::Library, Area::Marketplace, Area::Insights].contains(&self.area);
+        let here = [Area::Library, Area::Marketplace, Area::Insights, Area::WhatsNew].contains(&self.area);
         let button = Button::icon_only("column-more", IconName::More, "More places").ghost().size(ButtonSize::Row).icon_size(IconSize::Medium)
             .tooltip("More places").selected(here);
         let workspace = cx.entity().downgrade();

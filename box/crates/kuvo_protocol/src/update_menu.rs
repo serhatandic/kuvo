@@ -563,54 +563,6 @@ impl Status {
     }
 }
 
-/// Two editorial picks from the release diff. A missing release never
-/// inherits another beta's changes, even when both have the same series notes.
-pub fn changes(release: &str) -> &'static [(&'static str, &'static str)] {
-    match release {
-        "0.8.0-beta.103" => &[
-            (
-                "One sidebar for everything",
-                "Your bots, group chats and sessions are all in it.",
-            ),
-            (
-                "Search everywhere",
-                "Press ⌘K, or Ctrl+K, to find any chat or work item.",
-            ),
-        ],
-        "0.8.0-beta.102" => &[
-            (
-                "Calmer chats",
-                "One line says what your agent is doing right now.",
-            ),
-            (
-                "New models sooner",
-                "Refresh the list from the model picker.",
-            ),
-        ],
-        "0.8.0-beta.65" => &[
-            (
-                "Updates by computer",
-                "See when your chat can use new features.",
-            ),
-            (
-                "Permissions in the model picker",
-                "Choose when your agent needs to ask before it acts.",
-            ),
-        ],
-        "0.8.0-beta.64" => &[
-            (
-                "A time beside each notification",
-                "Clear All keeps questions and ongoing updates.",
-            ),
-            (
-                "Wide tables in chat",
-                "Scroll sideways to read every column.",
-            ),
-        ],
-        _ => &[],
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -717,8 +669,6 @@ mod tests {
                 Mark::Prepared
             );
         }
-        assert_ne!(changes(NEXT), changes(OLD));
-        assert!(changes("0.8.0-beta.650").is_empty());
     }
 
     #[test]

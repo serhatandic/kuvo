@@ -34,6 +34,7 @@ pub(crate) fn clear(files: &Files) -> io::Result<()> {
 /// keyring's items its accounts named have been signed out and nothing of Kuvo's runs.
 pub(crate) fn clear_stores(files: &Files) -> io::Result<()> {
     let _copy = crate::seed::lock(files)?;
+    remove_file_synced(&files.path(crate::set_up_on::NOTE))?;
     let cleared = clear_in(files, false);
     // (Antigravity's sign-ins are in its own profile, in the folder.)
     let profile = files.path("agents/antigravity/profile");

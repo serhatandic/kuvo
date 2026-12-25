@@ -93,8 +93,6 @@ impl Owner {
         self.next = Some(Instant::now());
         self.next_edits = Some(Instant::now());
         self.next_stars_offer = Instant::now();
-        self.pending_whats_new = whats_new::read_pending(&self.files);
-        self.next_whats_new_offer = self.pending_whats_new.as_ref().map(|_| Instant::now());
         self.write_card()?;
         self.refresh();
         Ok(())
@@ -144,7 +142,7 @@ impl Owner {
         let code_ends = self.code_until().map(|until| {
             Instant::now() + Duration::from_millis(until.saturating_sub(lease::wall()).max(1))
         });
-        let until = [self.next, self.next_edits, *maintenance, self.next_whats_new_offer, code_ends, self.usage.quiet_until]
+        let until = [self.next, self.next_edits, *maintenance, code_ends, self.usage.quiet_until]
             .into_iter()
             .flatten()
             .min();
@@ -199,9 +197,6 @@ impl Owner {
                 if self.next_edits.is_some_and(|at| at <= Instant::now()) {
                     if let Err(error) = self.flush_edits().await { eprintln!("setup edit delivery: {error}"); }
                     self.next_edits = edits::rows(&self.files).ok().filter(|rows| rows.iter().any(|row| row.queued_edit.is_some())).map(|_| Instant::now() + Duration::from_secs(5));
-                }
-                if self.next_whats_new_offer.is_some_and(|at| at <= Instant::now()) {
-                    if let Err(error) = self.offer_whats_new().await { eprintln!("sharing What's New: {error}"); }
                 }
                 if maintenance.is_some_and(|at| at <= Instant::now()) {
                     self.prepare_wipe().await;

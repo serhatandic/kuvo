@@ -12,6 +12,7 @@
 //   node scripts/release-lanes.mjs copies <version>                  "<copy> <of>" a line: staged under both names
 //   node scripts/release-lanes.mjs entries <plan.json> own|channel   "<name> <staged|scheduled|gateway> <source>" a line
 //   node scripts/release-lanes.mjs pins <appcast.xml> <boxes.json>   0.8.0's pins, as release-gateway.json has them
+//   node scripts/release-lanes.mjs notes <version>                   the text of its release on GitHub: what's new, then how to get it
 //   node scripts/release-lanes.mjs plan <version> <files.txt>        what goes where, as JSON (scripts/release.sh)
 //   node scripts/release-lanes.mjs pinned <file> <name>              the file is 0.8.0's pinned one, or it ends with 1
 //   node scripts/release-lanes.mjs whole <plan.json> own|channel <folder>
@@ -22,6 +23,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { faults, section } from "./release-notes.mjs";
 import { newerVersion } from "./release-version.mjs";
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
@@ -45,8 +47,9 @@ export const CURRENT_APPCAST = "appcast-current.xml";
 export const CURRENT_BOXES = "boxes-current.json";
 /** A release's own signed record on its own tag, from 0.8.0 on. */
 export const RECORD = "boxes-release.json";
-/** The installers on a channel, beside its feeds; install.sh goes last. */
+/** The installers on a channel, beside its feeds; the scripts that install them go last. */
 const INSTALLERS = ["KuvoCode.dmg", "KuvoSetup-x64.exe", "KuvoSetup-arm64.exe"];
+const SCRIPTS = ["install.ps1", "install.sh"];
 
 const valid = version => /^\d+\.\d+\.\d+(-beta\.\d+)?$/.test(version);
 export const isStable = version => /^\d+\.\d+\.\d+$/.test(version);
@@ -90,7 +93,7 @@ export function stagedCopies(version) {
  *   {scheduled: name}   the staged signed manifest, signed again as published now (once, the same bytes everywhere)
  *   {gateway: name}     0.8.0's own file, as pinned (scripts/release-gateway.json)
  * `own` is the release's own tag, v<version>; for a stable release it's marked Latest once it's whole.
- * `channel` is the `beta` tag, replaced file by file: installers, the frozen feeds, the live ones, install.sh last.
+ * `channel` is the `beta` tag, replaced file by file: installers, the frozen feeds, the live ones, install.ps1 and install.sh last.
  * `listedNames` are the files files.txt lists (the staged ones that go on the own tag).
  */
 export function plan(version, listedNames) {
@@ -112,7 +115,7 @@ export function plan(version, listedNames) {
   if (kind === "after") channel.push(...GATEWAY.map(name => ({ name, from: { gateway: name } })));
   else channel.push({ name: "appcast.xml", from: { staged: "appcast.xml" } }, { name: "boxes.json", from: scheduled });
   if (kind !== "before") channel.push({ name: CURRENT_APPCAST, from: { staged: names.appcast } }, { name: CURRENT_BOXES, from: scheduled });
-  channel.push({ name: "install.sh", from: { staged: "install.sh" } });
+  channel.push(...SCRIPTS.map(name => ({ name, from: { staged: name } })));
   return { version, lane: kind, stable, latest: stable, own, channel, live: kind === "after" ? { appcast: CURRENT_APPCAST, boxes: CURRENT_BOXES } : { appcast: "appcast.xml", boxes: "boxes.json" } };
 }
 
@@ -182,8 +185,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
     if (what === "lane" && rest.length === 1) console.log(lane(rest[0]));
     else if (what === "notes" && rest.length === 1 && valid(rest[0])) {
       const version = rest[0];
-      const url = `https://github.com/serhatandic/kuvo/releases/download/v${version}/install.sh`;
-      console.log(`Kuvo ${version}${isStable(version) ? "" : ", a beta"}.\n\nMac users can download KuvoCode.dmg. Windows users can choose KuvoSetup-x64.exe or KuvoSetup-arm64.exe.\n\nTo install on Linux, run \`curl -fsSL ${url} | sh\`.`);
+      const missing = faults(version);
+      if (missing.length) throw new Error(missing.join("\n"));
+      const at = `https://github.com/serhatandic/kuvo/releases/download/v${version}`;
+      console.log(`Kuvo ${version}${isStable(version) ? "" : ", a beta"}.\n\n${section(version)}\n\n### Download\n\nMac users can download KuvoCode.dmg. Windows users can choose KuvoSetup-x64.exe or KuvoSetup-arm64.exe.\n\nTo install from a terminal, run \`curl -fsSL ${at}/install.sh | sh\` on Linux or a Mac, or \`irm ${at}/install.ps1 | iex\` in PowerShell on Windows.`);
     }
     else if (what === "staged" && rest.length === 2 && ["appcast", "boxes"].includes(rest[1])) console.log(staged(rest[0])[rest[1]]);
     else if (what === "copies" && rest.length === 1) for (const [copy, of] of stagedCopies(rest[0])) console.log(`${copy} ${of}`);

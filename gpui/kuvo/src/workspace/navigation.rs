@@ -434,7 +434,6 @@ impl Workspace {
             if self.fleet_header().is_none() && self.fleet_card.retrying.is_none() && self.kuvo_stands(cx).words(false).is_none() {
                 self.fleet_card = FleetCard::default();
             }
-            self.help_for_release(cx);
             cx.notify();
         }
         // (The box that lists them may have changed with them, `set_lister`: handed on each time.)
@@ -586,7 +585,7 @@ impl Workspace {
     pub fn show_area(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
         if area == Area::Queue { self.queue_opened(cx); }
         self.switch_area(area, window, cx);
-        if area == Area::Insights || area == Area::Library {
+        if matches!(area, Area::Insights | Area::Library | Area::WhatsNew) {
             self.record(Nav::Area(area, None), cx);
         }
         if area == Area::Marketplace {
@@ -1050,7 +1049,10 @@ impl Workspace {
     /// to be restored is kept as it was.
     pub(super) fn keep_place(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.place_key.clone() else { return };
-        self.kept_area = Some(self.area.slug().to_owned());
+        // (What's New is read once: the window opens where you were before it.)
+        if self.area != Area::WhatsNew {
+            self.kept_area = Some(self.area.slug().to_owned());
+        }
         // (What only lasts while it's open isn't a place to open on: New Bot, Add a Machine.)
         let keeps = |key: &str| !matches!(key, "new" | "add" | crate::group_chats::NEW) && !key.starts_with("edit-group:");
         let mut picked = std::collections::BTreeMap::new();

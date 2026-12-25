@@ -15,6 +15,7 @@ mod leftovers;
 mod library_artifacts;
 mod marketplace;
 mod models_told;
+mod news;
 mod usage;
 mod usage_history_peers;
 mod usage_peers;
@@ -151,6 +152,7 @@ pub async fn run(
     }).map(|config| config.key);
     let relay = relay_config.map(Relay::start_resident).or_else(|| bootstrap.relay.map(Relay::start));
     prepared.record_build(VERSION)?;
+    kuvo_setup::set_up_on::note(home);
     let (tools, browser_tools, tool_engine) =
         agents::tools::relay(home, engine.clone(), kind == ComputerKind::Mac).await?;
     kuvo_agents::login_path::refresh(home).await;
@@ -1482,7 +1484,7 @@ pub async fn run(
     );
     peers.register_bell(&mut routes);
     peers.register_moves(&mut routes, engine.clone());
-    help::register(home, peers.reader(), setup_routes.clone(), &mut routes)?;
+    help::register(home, peers.reader(), &mut routes)?;
     let info_updates = peers.reader();
     let looks_for_updates = updates.is_some();
     let info_home = kuvo_store::home::Home::new(home.to_path_buf())?;

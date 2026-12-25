@@ -41,8 +41,6 @@ pub enum SharedKind {
     /// Whether agents use the Work Queue by default.
     SetupQueueUse,
     SetupSubagents,
-    /// Releases whose What’s New has been seen anywhere in the setup.
-    SetupWhatsNewSeen,
     /// The setup's once-only Chief: its bot id, or settled when it was already deleted.
     SetupPrimaryBot,
     /// What each computer found on its disk about Chief and whether its person was welcomed.
@@ -739,6 +737,7 @@ impl Link {
         }
         let previous = self.shared.get(&kind);
         let base_revision = previous.map_or(0, |entry| entry.sequence);
+        let room = self.room();
         if expected.is_some_and(|expected| expected != base_revision)
             || base_revision >= MAX_SEQUENCE
         {
@@ -775,24 +774,54 @@ impl Link {
                 offline_edits: edits,
             },
         );
-        self.check_capacity()?;
+        self.check_capacity(room)?;
         let proof = receipt(identity, &setup.position, operation.clone(), &outcome)?;
         self.shared_outcomes.insert(operation, StoredOutcome::Known(outcome));
         Ok(proof)
     }
 
-    pub(crate) fn check_capacity(&self) -> Result<(), Error> {
-        // Reserve the original setup budget for settings, revisions and membership.
-        // Only the Marketplace value itself gets the extra document allowance.
+    /// The bytes of the Marketplace's list, and of everything else shared.
+    fn sizes(&self) -> (usize, usize) {
         let library = self.shared.get(&SharedKind::MarketplaceInstallations)
             .map_or(0, |entry| serde_json::to_vec(&entry.value).expect("shared value serializes").len());
-        if library > crate::marketplace_data::MAX_BYTES
-            || serde_json::to_vec(&self.shared).expect("shared values serialize").len()
-                > kuvo_wire::documents::MAX_BYTES / 3 + library
-        {
+        let all = serde_json::to_vec(&self.shared).expect("shared values serialize").len();
+        (library, all.saturating_sub(library))
+    }
+
+    /// The most a setup document of this link may be: what this release writes, or what it reads
+    /// once a newer main made the setup larger than that. It could never lead that one otherwise.
+    pub(crate) fn room(&self) -> usize {
+        use kuvo_wire::documents::{MAX_BYTES, READ_BYTES};
+        if self.sizes().1 > MAX_BYTES / 3 { READ_BYTES } else { MAX_BYTES }
+    }
+
+    /// Whether what's shared fits after a change; `room` is from before it.
+    pub(crate) fn check_capacity(&self, room: usize) -> Result<(), Error> {
+        // Reserve the original setup budget for settings, revisions and membership.
+        // Only the Marketplace value itself gets the extra document allowance.
+        let (library, rest) = self.sizes();
+        if library > crate::marketplace_data::MAX_BYTES || rest > room / 3 {
             return Err(Error::Capacity);
         }
         Ok(())
+    }
+
+    /// Drops the Vault's older outcomes: no one asks for them again, and an import makes thousands.
+    pub(crate) fn keep_recent_outcomes(&mut self) {
+        const KEPT: usize = 256;
+        let mut vault: Vec<_> = self
+            .shared_outcomes
+            .iter()
+            .filter(|(_, outcome)| outcome.known().is_some_and(|o| o.kind == SharedKind::VaultCatalog))
+            .map(|(operation, outcome)| (outcome.position(), operation.clone()))
+            .collect();
+        if vault.len() <= KEPT {
+            return;
+        }
+        vault.sort();
+        for (_, operation) in &vault[..vault.len() - KEPT] {
+            self.shared_outcomes.remove(operation);
+        }
     }
 }
 

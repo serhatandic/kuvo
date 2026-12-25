@@ -16,7 +16,7 @@ import { Worker } from "node:worker_threads";
 import { gzipSync } from "node:zlib";
 
 import { queueReady, boxBinary, boxCommand, helperFixtureKeeper, isolatedEnv, launch, localRelay, openLine, readJSON, relayAddress, request, scratch, startBox, typescriptRuntime, until, windowsRuntimeFiles, write } from "./adapter.mjs";
-import { loadWire } from "./paired.mjs";
+import { announcedBy, loadWire } from "./paired.mjs";
 import { bench } from "./bench.mjs";
 import { boxPack } from "./installed-app.mjs";
 import { askFirst, canUse, claudeEnvironment, headers, heldClaude, holderRecords, result, seedSession, settingsEngine, startClaudeBridge, stopFixtureHolders, stopPids, transcript } from "./claude.mjs";
@@ -1937,8 +1937,19 @@ test("the returning bridge stays out of work placement during its Rust trial", {
     assert.equal(to.agents.cancels(child), 0);
   }
 
+  // The returning computer must tell its peer that the trial is over before sending work.
+  // The relay delivers these packets in order, but their resident actors run independently.
+  const returningCall = calls.find(({ to }) => to === main);
+  const mainSecret = Buffer.from(readJSON(path.join(main.home, "run/link.json")).key, "base64url");
+  const memberPublic = codec.publicOf(returningCall.inFlight.secret);
+  const fromReturning = () => relay.delivered.flatMap(({ from, to, payload }) => {
+    if (!from.equals(returningCall.inFlight.packet.from) || !to.equals(returningCall.inFlight.packet.to)) return [];
+    const packet = codec.readFrame(payload);
+    if (packet?.kind !== codec.Frame.mail) return [];
+    return [JSON.parse(codec.openOneWay(packet.body, mainSecret, memberPublic).payload)];
+  });
   // The keeper owns confirmation. Publish its saved result and let the resident observe it.
-  const confirmationStart = relay.delivered.length;
+  const sentBefore = fromReturning().length;
   fs.unlinkSync(trial);
   await until(() => facts()?.kuvo === body.version && !facts()?.switching, "the main should hear the confirmed Rust release");
   await until(async () => {
@@ -1951,22 +1962,11 @@ test("the returning bridge stays out of work placement during its Rust trial", {
       "the remote work should arrive in the conversation");
     assert.equal(computer.agents.prompts().filter(text => text.includes("Work after confirmation")).length, 1);
   }
-  // The returning computer must tell its peer that the trial is over before sending work.
-  // The relay delivers these packets in order, but their resident actors run independently.
-  const returningCall = calls.find(({ to }) => to === main);
-  const mainSecret = Buffer.from(readJSON(path.join(main.home, "run/link.json")).key, "base64url");
-  const memberPublic = codec.publicOf(returningCall.inFlight.secret);
-  const fromReturning = () => relay.delivered.slice(confirmationStart).flatMap(({ from, to, payload }) => {
-    if (!from.equals(returningCall.inFlight.packet.from) || !to.equals(returningCall.inFlight.packet.to)) return [];
-    const packet = codec.readFrame(payload);
-    if (packet?.kind !== codec.Frame.mail) return [];
-    return [JSON.parse(codec.openOneWay(packet.body, mainSecret, memberPublic).payload)];
-  });
-  await until(() => fromReturning().some(value => value.call?.id === returningCall.id),
+  await until(() => fromReturning().slice(sentBefore).some(value => value.call?.id === returningCall.id),
     "the returning resident should send its saved call after confirmation");
   const sent = fromReturning();
-  const confirmed = sent.findIndex(value => value.agents?.computer?.kuvo === body.version && !value.agents.computer.switching);
-  const firstCall = sent.findIndex(value => value.call);
+  const confirmed = announcedBy(sent).findIndex((agents, at) => at >= sentBefore && agents?.computer?.kuvo === body.version && !agents.computer.switching);
+  const firstCall = sent.findIndex((value, at) => at >= sentBefore && value.call);
   assert.ok(confirmed >= 0 && confirmed < firstCall, "confirmation must precede the first work call on the wire");
   await until(() => calls.every(({ result }) => fs.existsSync(result)),
     () => "the saved work calls should reach the actual resident adapter after confirmation: " + JSON.stringify(calls.map(({ id, file, result }) => ({
