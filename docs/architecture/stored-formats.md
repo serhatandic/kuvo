@@ -173,6 +173,9 @@ Each computer keeps its group chats, and its mail about any, in one
   taken twice nor sent again.
 - An optional field can be added to a body: an older Kuvo reads the rest and drops it when it saves that body.
   Anything an older one would misread needs a new `user_version`.
+- A conversation’s attached file that a chat or mail names stays after the conversation is deleted. A new
+  `user_version`, or another place for such text, goes into `DATABASES` in
+  [attachment_changes.rs](../../box/crates/kuvo_store/src/attachment_changes.rs) too: no file goes while one of those can’t be read.
 - What an agent read isn’t kept, neither in `receipts` nor in `mail`: an agent that asks again reads again.
 
 The betas before kept each chat and each mail in a file: `group_chats/<id>/group_chat-v2.json` and

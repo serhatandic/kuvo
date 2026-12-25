@@ -5,7 +5,7 @@
 //! An item is one row with its exact JSON, its notes, history and links included: other computers
 //! compare a digest of those bytes.
 
-use crate::{format::Fields, sqlite};
+use crate::{attachment_changes, format::Fields, sqlite};
 pub use sqlite::Error;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -149,13 +149,14 @@ impl Tables<'_> {
     pub fn put_item(&self, place: &str, owner: &str, item: &Fields) -> Result<(), sqlite::Error> {
         let field = |name: &str| item.get(name).unwrap_or(&Value::Null);
         let id = field("id").as_str().ok_or_else(|| damaged("item"))?;
+        let json = serde_json::to_string(item).map_err(io::Error::other)?;
+        attachment_changes::publishing_until_saved(json.as_bytes());
         self.0.prepare_cached(
             "INSERT INTO item (place, id, owner, number, status, removed, json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT (place, id) DO UPDATE SET owner = excluded.owner, number = excluded.number,
                 status = excluded.status, removed = excluded.removed, json = excluded.json",
         )?.execute(params![
-            place, id, owner, number(field("number")), field("status").as_str(), !field("removed").is_null(),
-            serde_json::to_string(item).map_err(io::Error::other)?,
+            place, id, owner, number(field("number")), field("status").as_str(), !field("removed").is_null(), json,
         ])?;
         Ok(())
     }
@@ -189,8 +190,10 @@ impl Tables<'_> {
     }
 
     pub fn put_change(&self, kind: &str, id: &str, json: &Value) -> Result<(), sqlite::Error> {
+        let json = text(json)?;
+        attachment_changes::publishing_until_saved(json.as_bytes());
         self.0.prepare_cached("INSERT INTO change (kind, id, json) VALUES (?1, ?2, ?3) ON CONFLICT (kind, id) DO UPDATE SET json = excluded.json")?
-            .execute(params![kind, id, text(json)?])?;
+            .execute(params![kind, id, json])?;
         Ok(())
     }
 
@@ -309,7 +312,7 @@ impl Database {
     /// All that `write` does is saved together once it answers, or none of it.
     pub fn write<T, E: From<sqlite::Error>>(&self, write: impl FnOnce(&Tables<'_>) -> Result<T, E>) -> Result<T, E> {
         let mut kept = guard(&self.connection);
-        let done = (|| {
+        let done = attachment_changes::saving(|| {
             let transaction = self.connected(&mut kept)?
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(sqlite::Error::from)?;
             let done = write(&Tables(&transaction))?;
@@ -321,7 +324,7 @@ impl Database {
             #[cfg(debug_assertions)]
             stop_for_test("after-commit");
             Ok(done)
-        })();
+        });
         if done.is_err() {
             // (A failed commit leaves nothing to go on from: the next use opens it afresh.)
             *kept = None;
@@ -424,6 +427,34 @@ mod tests {
         assert!(failed.is_err());
         assert_eq!(database.read(|tables| tables.items(OWN)).unwrap().len(), 1);
         assert_eq!(database.read(|tables| tables.state(state::OPENED)).unwrap(), None);
+    }
+
+    #[test]
+    fn a_conversations_files_an_item_names_are_found_and_a_new_one_is_noticed() {
+        let home = tempfile::tempdir().unwrap();
+        let database = Database::of(home.path());
+        let named = || {
+            let mut named = Vec::new();
+            attachment_changes::saved_payloads(home.path(), |text| named.push(text.to_owned())).unwrap();
+            named
+        };
+        let naming = |id: &str| json!({"id": id, "body": "See /home/me/.kuvo-code/attachments/ses_a/copy/plan.png"}).as_object().unwrap().clone();
+        assert_eq!(named(), [""; 0]);
+        database.write(|tables| tables.put_item(COPY, "usr_you", &item("wqi_a", 1))).unwrap();
+        assert_eq!(named(), [""; 0]);
+        let before = attachment_changes::revision();
+        database.write(|tables| {
+            tables.put_item(COPY, "usr_you", &naming("wqi_b"))?;
+            assert_eq!(attachment_changes::if_unchanged(before, || ()), None, "it isn't saved yet");
+            tables.put_change(change::TO_MAIN, "one", &naming("wqi_c").into())
+        }).unwrap();
+        assert_eq!(attachment_changes::if_unchanged(before, || ()), None);
+        assert_eq!(named().len(), 2);
+        // Its own files aren't a conversation's.
+        assert!(!attachment_changes::may_reference(br#"{"id":"wqi_d","attachments":[{"name":"plan.png"}]}"#));
+        for path in [r"C:\\Kuvo\\Attachments\\ses_a\\plan.png", "file:///me/%61ttachments%2fses_a/plan.png"] {
+            assert!(attachment_changes::may_reference(path.as_bytes()), "{path}");
+        }
     }
 
     #[test]

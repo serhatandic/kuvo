@@ -4,7 +4,9 @@ use std::sync::{
     RwLock, RwLockReadGuard,
     atomic::{AtomicU64, Ordering},
 };
-use std::{fs, io, path::Path};
+use std::{cell::RefCell, fs, io, path::Path, time::Duration};
+
+use crate::{format, sqlite, work_queue};
 
 static CHANGES: RwLock<()> = RwLock::new(());
 static REVISION: AtomicU64 = AtomicU64::new(0);
@@ -32,6 +34,30 @@ impl Drop for Change {
     }
 }
 
+thread_local! {
+    /// For a database's transaction on this thread: held until it's saved.
+    static UNTIL_SAVED: RefCell<Option<Change>> = const { RefCell::new(None) };
+}
+
+/// Part of a transaction that saves `bytes`: a sweep that began before it's saved looks again.
+pub fn publishing_until_saved(bytes: &[u8]) {
+    if may_reference(bytes) {
+        UNTIL_SAVED.with_borrow_mut(|held| _ = held.get_or_insert_with(begin));
+    }
+}
+
+/// Runs a whole transaction, also one that fails, for `publishing_until_saved`.
+pub fn saving<T>(transaction: impl FnOnce() -> T) -> T {
+    struct Saved;
+    impl Drop for Saved {
+        fn drop(&mut self) {
+            drop(UNTIL_SAVED.take());
+        }
+    }
+    let _saved = Saved;
+    transaction()
+}
+
 /// A busy writer or a changed inventory means the caller must scan again.
 pub fn if_unchanged<T>(before: u64, detach: impl FnOnce() -> T) -> Option<T> {
     let _guard = CHANGES.try_write().ok()?;
@@ -56,6 +82,11 @@ const DIRECTORIES: &[&str] = &[
     "run/replies",
     "run/agents/hold",
     "run/agents/hold/evidence",
+    // (A beta's, as is `group_chat*.json`: some may not be in the database.)
+    "group_chats/peer",
+    "group_chats/peer-v2",
+    "group_chats/peer-v2-files",
+    "group_chats/peer-v2-manage",
 ];
 const RECORDS: &[&str] = &[
     "run/queues.json",
@@ -64,6 +95,18 @@ const RECORDS: &[&str] = &[
     "groups/peer-outbox.json",
     "groups/peer-memory.json",
 ];
+
+/// The databases that keep such text, each with the version read here. Whatever writes one of
+/// these columns says so to `publishing_until_saved`.
+const DATABASES: &[(&str, u32, &str)] = &[
+    (
+        "group_chats/group_chats-1.sqlite",
+        1,
+        "SELECT body FROM chats UNION ALL SELECT body FROM rows UNION ALL SELECT body FROM mail",
+    ),
+    (work_queue::FILE, 1, "SELECT json FROM item UNION ALL SELECT json FROM change"),
+];
+const BUSY: Duration = Duration::from_secs(5);
 
 fn payload(path: &Path) -> bool {
     let Some(parent) = path.parent() else {
@@ -78,7 +121,7 @@ fn payload(path: &Path) -> bool {
         Some("json") => {
             matches!(
                 name,
-                Some("agent.json" | "session.json" | "edit-resend-v1.json" | "messages.json")
+                Some("agent.json" | "session.json" | "edit-resend-v1.json" | "messages.json" | "group_chat.json" | "group_chat-v2.json")
             ) || parent.ends_with("ask-replies")
                 || DIRECTORIES.iter().any(|dir| parent.ends_with(dir))
                 || RECORDS.iter().any(|file| path.ends_with(file))
@@ -91,14 +134,15 @@ pub(crate) fn publishing(path: &Path, bytes: &[u8]) -> Option<Change> {
     (payload(path) && may_reference(bytes)).then(begin)
 }
 
-fn contains_ci(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|part| part.eq_ignore_ascii_case(needle))
+/// Whether it has something under a folder of that name, not just the word: each message of a
+/// group chat has a field called that.
+fn in_attachments(bytes: &[u8]) -> bool {
+    const FOLDER: &[u8] = b"attachments";
+    bytes.windows(FOLDER.len() + 1).any(|part| matches!(part[FOLDER.len()], b'/' | b'\\') && part[..FOLDER.len()].eq_ignore_ascii_case(FOLDER))
 }
 
 pub fn may_reference(bytes: &[u8]) -> bool {
-    if contains_ci(bytes, b"attachments")
-        || bytes.windows("%2Fses_".len()).any(|part| part == b"%2Fses_")
-    {
+    if in_attachments(bytes) {
         return true;
     }
     let hex = |b: u8| -> Option<u8> {
@@ -125,7 +169,7 @@ pub fn may_reference(bytes: &[u8]) -> bool {
             i += 1;
         }
     }
-    contains_ci(&decoded, b"attachments")
+    in_attachments(&decoded)
 }
 
 /// Read one saved payload at a time. An unreadable store stops reclamation.
@@ -140,6 +184,9 @@ pub fn saved_payloads(home: &Path, mut visit: impl FnMut(&str)) -> io::Result<()
             each(file?)?;
         }
         Ok(())
+    }
+    for (file, version, texts) in DATABASES {
+        in_database(&home.join(file), *version, texts, &mut visit).map_err(io::Error::other)?;
     }
     let mut inspect = |path: &Path| -> io::Result<()> {
         let Some(bytes) = crate::files::read(path)? else {
@@ -186,7 +233,7 @@ pub fn saved_payloads(home: &Path, mut visit: impl FnMut(&str)) -> io::Result<()
     for dir in DIRECTORIES {
         directory(&home.join(dir), "")?;
     }
-    for (root, but) in [("agents/sessions", "messages.json"), ("groups", "")] {
+    for (root, but) in [("agents/sessions", "messages.json"), ("groups", ""), ("group_chats", "")] {
         entries(&home.join(root), |entry| {
             if entry.file_type()?.is_dir() {
                 directory(&entry.path(), but)?;
@@ -196,6 +243,27 @@ pub fn saved_payloads(home: &Path, mut visit: impl FnMut(&str)) -> io::Result<()
             }
             Ok(())
         })?;
+    }
+    Ok(())
+}
+
+fn in_database(path: &Path, version: u32, texts: &str, visit: &mut impl FnMut(&str)) -> Result<(), sqlite::Error> {
+    if !path.try_exists()? {
+        return Ok(());
+    }
+    let db = sqlite::open_index(path, BUSY)?;
+    let found: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    // (0: it's just being made, and nothing is saved in it yet.)
+    if format::check_version("Saved text", Some(&found.into()), 0, version)? == 0 {
+        return Ok(());
+    }
+    let mut query = db.prepare(texts)?;
+    let mut rows = query.query([])?;
+    while let Some(row) = rows.next()? {
+        let text = row.get_ref(0)?.as_bytes().map_err(rusqlite::Error::from)?;
+        if may_reference(text) {
+            visit(&String::from_utf8_lossy(text).replace("\\/", "/"));
+        }
     }
     Ok(())
 }
