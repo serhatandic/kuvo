@@ -174,7 +174,7 @@ async fn a_model_its_person_picks_takes_over_after_the_step_also_from_a_leads_sw
 // Two picks that come at once end alike, whichever is told to the turn last.
 #[tokio::test]
 async fn of_picks_at_once_the_turn_goes_on_on_the_conversations() {
-    let case = Case::new().await;
+    let mut case = Case::new().await;
     let id = case.under_way("ses_atonce", None).await;
     let agents = case.with(|script| script.agents.clone()).unwrap();
     for model in ["two", "three"] {

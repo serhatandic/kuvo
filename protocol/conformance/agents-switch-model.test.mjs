@@ -185,6 +185,7 @@ test("a pick taken back before the step ends changes nothing, and of several the
 test("a bot at work given another model in its settings goes on there by itself", { timeout: 120000 }, async t => {
   const claude = await scriptedClaude();
   t.after(() => claude.close());
+  write(path.join(claude.home, "bin", "bot-words.json"), fs.readFileSync(new URL("../../box/resources/bot-words.json", import.meta.url)));
   write(path.join(claude.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
   claude.script(task, [
     ...streams("$UUID", [{ type: "text", text: "Making part one." }, { type: "tool_use", id: "toolu_one", name: "Bash", input: { command: "make one" } }], usage(40)),
