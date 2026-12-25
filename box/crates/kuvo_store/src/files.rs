@@ -959,7 +959,7 @@ mod durability_scenarios {
     }
 
     #[test]
-    fn streaming_reopens_seal_the_session_once_and_keep_each_wal_commit() {
+    fn streaming_reopens_seal_the_session_once_and_again_when_its_files_change() {
         let home = tempfile::tempdir().unwrap();
         let folder = home.path().canonicalize().unwrap().join("agents/sessions/ses_stream");
         fs::create_dir_all(&folder).unwrap();
@@ -977,13 +977,29 @@ mod durability_scenarios {
         };
         // The first commit creates the WAL. Reopen with that name in place.
         append(0);
+        // (Past the clock tick in which a change wouldn't show.)
+        std::thread::sleep(std::time::Duration::from_millis(50));
         append(1);
         DIRECTORY_SYNCS.set(0);
-        for id in 2..=21 {
+        for id in 2..=20 {
             append(id);
         }
-        let syncs = DIRECTORY_SYNCS.get();
-        assert_eq!(syncs, 20, "one directory sync per progress commit");
+        assert_eq!(DIRECTORY_SYNCS.get(), 0, "the names on the disk are the ones it was sealed with");
+
+        // A writer that closes the database cleanly takes its WAL away: the next one's name is
+        // sealed before its commit is confirmed.
+        let wal = folder.join("messages.sqlite-wal");
+        assert!(wal.exists());
+        drop(open().unwrap());
+        assert!(!wal.exists());
+        #[cfg(unix)]
+        {
+            let steps = power::record(|| append(21));
+            assert!(folder.ancestors().all(|folder| steps.contains(&power::Step::Names(folder.to_owned()))));
+            assert_eq!(steps.last().map(power::Step::settles), Some(true));
+        }
+        #[cfg(not(unix))]
+        append(21);
 
         // Restart without the shared memory index or a clean shutdown checkpoint.
         drop(batch);
