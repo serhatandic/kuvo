@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import { boxBinary, firstTold, isolatedEnv, openLine, readJSON, request, scratch, until, withoutPersonLine, write } from "./adapter.mjs";
-import { loadWire, wireFixture } from "./paired.mjs";
+import { announcedBy, loadWire, wireFixture } from "./paired.mjs";
 import { bench as conformanceBench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
@@ -3812,13 +3812,16 @@ test("a letter waits until the recipient is told of its fresh sender", {
   await until(async () => (await request(target, "GET", "kuvo/agents/api/session/" + recipient)).status === 200,
     "The destination's agent did not become ready");
   const { openOneWay, Frame } = await testMail(t);
-  const sentBefore = new Map(), sent = new Set(), sourceAddress = Buffer.from(main.address, "base64url");
+  const announcements = [], sentBefore = new Map(), sent = new Set(), sourceAddress = Buffer.from(main.address, "base64url");
   const sourceKey = Buffer.from(main.key, "base64url"), secret = Buffer.alloc(32, 2);
   t.after(relay.intercept(sourceAddress, Buffer.from(member.address, "base64url"), packet => {
     if (packet.payload[0] !== Frame.mail) return false;
     const { payload } = openOneWay(packet.payload.subarray(5), secret, sourceKey);
     const mail = JSON.parse(payload);
-    for (const agent of mail.agents?.list ?? []) sentBefore.get(agent.session)?.push("sender");
+    if (mail.agents || mail.agentsDelta) {
+      announcements.push(mail);
+      for (const agent of announcedBy(announcements).at(-1).list) sentBefore.get(agent.session)?.push("sender");
+    }
     if (mail.letter) {
       sent.add(mail.letter.id);
       sentBefore.get(mail.letter.from)?.push("letter");
@@ -4011,6 +4014,7 @@ test("a letter survives a failed lookup and a restart after agent acceptance", {
   const unpack = (packet, peer, secret) =>
     packet.payload[0] === Frame.mail && JSON.parse(openOneWay(packet.payload.subarray(5), Buffer.alloc(32, secret),
       Buffer.from(peer.key, "base64url")).payload);
+  const announcements = [];
   let first, retry, lastReceipt, acceptedReceipts = 0, announced = false, blockAccepted = true;
   t.after(relay.intercept(from, to, packet => {
     if (unpack(packet, main, 2)?.letter?.id === id) first = packet;
@@ -4018,7 +4022,10 @@ test("a letter survives a failed lookup and a restart after agent acceptance", {
   }));
   t.after(relay.intercept(to, from, packet => {
     const mail = unpack(packet, member, 1);
-    if (mail?.agents?.list?.some(agent => agent.session === recipient)) announced = true;
+    if (mail?.agents || mail?.agentsDelta) {
+      announcements.push(mail);
+      if (announcedBy(announcements).at(-1).list.some(agent => agent.session === recipient)) announced = true;
+    }
     const receipt = mail?.delivered;
     if (receipt?.id === id) {
       lastReceipt = receipt;
