@@ -205,11 +205,27 @@ impl sqlite::Schema for Wakes {
 
 pub type Database = sqlite::Database<Wakes>;
 
-/// Whether the bot or conversation `id` is on its way to another computer: also where that can't be
-/// read, as nothing is to change in it then.
-pub fn moving(home: &Path, id: &str) -> bool {
-    let place = Database::of(home).read(|tables| from_files::known(tables).and_then(|()| tables.place(id)));
-    !place.is_ok_and(|place| !place.is_some_and(|place| place.moving()))
+/// Whether the bot or conversation `id` is on its way to another computer.
+pub fn moving(home: &Path, id: &str) -> Result<bool, sqlite::Error> {
+    let place = Database::of(home).read(|tables| from_files::known(tables).and_then(|()| tables.place(id)))?;
+    Ok(place.is_some_and(|place| place.moving()))
+}
+
+/// The conversation `id`, archived or brought back: what it has waits while it's archived. A hold of
+/// the person's own stays; a move's becomes archiving's.
+pub fn hold_archived(home: &Path, id: &str, archived: bool) -> Result<(), sqlite::Error> {
+    Database::of(home).write(|tables| {
+        let Some(mut place) = tables.place(id)? else { return Ok(()) };
+        place.hold = match place.hold.as_deref() {
+            None | Some("moving") if archived => Some("archived".into()),
+            Some("archived" | "") if !archived => {
+                from_files::let_go(tables, home, id)?;
+                None
+            }
+            _ => return Ok(()),
+        };
+        tables.put_place(&place)
+    })
 }
 
 pub struct Tables<'a>(&'a Connection);
@@ -292,19 +308,6 @@ impl Tables<'_> {
     pub fn all(&self, id: &str) -> Kept<Option<Contents>> {
         let Some(place) = self.place(id)? else { return Ok(None) };
         Ok(Some(Contents { place, wakes: self.wakes(id)?, watches: self.watches(id)?, sent: self.sent(id)? }))
-    }
-
-    /// The conversation `id`, archived or brought back: what it has waits while it's archived. A
-    /// hold of the person's own stays; a move's becomes archiving's.
-    pub fn hold_archived(&self, id: &str, archived: bool) -> Kept<()> {
-        let Some(mut place) = self.place(id)? else { return Ok(()) };
-        let hold = place.hold.as_deref();
-        place.hold = match archived {
-            true if matches!(hold, None | Some("moving")) => Some("archived".into()),
-            false if matches!(hold, Some("archived" | "")) => None,
-            _ => return Ok(()),
-        };
-        self.put_place(&place)
     }
 
     /// Everything of `id`'s goes.

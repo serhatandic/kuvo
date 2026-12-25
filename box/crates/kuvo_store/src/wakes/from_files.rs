@@ -40,7 +40,10 @@ pub fn take_in(home: &Path, now_ms: i64) -> Result<TakenIn, sqlite::Error> {
     let found = match found(home) {
         Ok(found) => found,
         Err(error) => {
-            database.write(|tables| tables.put_state(FILES, ""))?;
+            // (Once: each change wakes what follows them, and this is tried again and again.)
+            if database.read(|tables| tables.state(FILES))?.as_deref() != Some("") {
+                database.write(|tables| tables.put_state(FILES, ""))?;
+            }
             return Err(error.into());
         }
     };
@@ -69,7 +72,7 @@ fn found(home: &Path) -> io::Result<Vec<Contents>> {
 /// What a home keeps, as it was last saved: by its files, where those are the ones that count.
 pub fn saved(home: &Path) -> Result<Vec<Contents>, sqlite::Error> {
     let kept = Database::saved(home, |tables| {
-        if !matches!(tables.state(FILES)?.as_deref(), Some(TAKEN | AWAY)) {
+        if counted(tables)? {
             return Ok::<_, sqlite::Error>(None);
         }
         tables.places()?.iter().filter_map(|place| tables.all(&place.id).transpose()).collect::<Result<Vec<_>, _>>().map(Some)
@@ -101,7 +104,19 @@ fn cleared(home: &Path, now_ms: i64) -> Result<bool, sqlite::Error> {
 
 /// Whether the files may still be the ones that count.
 pub fn tried(home: &Path) -> Result<bool, sqlite::Error> {
-    Ok(!matches!(Database::of(home).read(|tables| tables.state(FILES))?.as_deref(), Some(TAKEN | AWAY)))
+    Database::of(home).read(counted)
+}
+
+fn counted(tables: &Tables<'_>) -> Result<bool, sqlite::Error> {
+    Ok(!matches!(tables.state(FILES)?.as_deref(), Some(TAKEN | AWAY)))
+}
+
+/// The conversation `id` isn't held any more: nor is it for the version before, should it come back.
+pub(super) fn let_go(tables: &Tables<'_>, home: &Path, id: &str) -> Result<(), sqlite::Error> {
+    if counted(tables)? {
+        files::remove_file_synced(&home.join("wakes").join(id).join("paused"))?;
+    }
+    Ok(())
 }
 
 /// An error until they were taken in: nothing is known of them, which isn't that there are none.
@@ -144,7 +159,10 @@ pub fn take_carried(home: &Path, leaves: impl Fn(&str) -> bool) -> Result<bool, 
 /// where that can't be yet.
 pub fn take_brought(home: &Path, id: &str) -> Result<(), sqlite::Error> {
     let folder = home.join("bots").join(id);
-    if Database::of(home).read(|tables| tables.place(id))?.is_some() || !brings(&folder) || take_carried(home, |other| other != id)? && !brings(&folder) {
+    if Database::of(home).read(|tables| tables.place(id))?.is_some() || !brings(&folder)
+        // (On trial they stay where they are, for the version before.)
+        || take_carried(home, |other| other != id)? && (tried(home)? || !brings(&folder))
+    {
         return Ok(());
     }
     Err(io::Error::other("those the bot came with couldn't be read yet. That's tried again by itself.").into())
@@ -155,17 +173,16 @@ fn brings(folder: &Path) -> bool {
 }
 
 fn take_one(database: &Database, folder: &Path, id: &str, stay: bool) -> Result<(), sqlite::Error> {
-    match database.read(|tables| tables.place(id))? {
-        Some(place) if place.moving() => return Ok(()),
-        // (Left by a move that was given up as Kuvo ended.)
-        Some(_) => {}
-        None => {
-            if let Some(all) = Contents::carried(folder, id)? {
-                database.write(|tables| tables.put_all(&all))?;
-            }
-        }
+    // (One that has a place already: left by a move that was given up as Kuvo ended.)
+    let mut place = database.read(|tables| tables.place(id))?;
+    if place.is_none() && let Some(all) = Contents::carried(folder, id)? {
+        // (Another may have taken them in meanwhile, and their files with them.)
+        place = database.write(|tables| match tables.place(id)? {
+            None => tables.put_all(&all).map(|()| None),
+            place => Ok(place),
+        })?;
     }
-    if stay {
+    if stay || place.is_some_and(|place| place.moving()) {
         return Ok(());
     }
     if id.starts_with("ses_") {

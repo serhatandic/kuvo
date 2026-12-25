@@ -368,7 +368,7 @@ mod tests {
         kept("ses_own", Some("ses_own"));
         kept("bot_gone", None);
         assert_eq!(scheduled.count(), Some(4), "a bot that's gone waits for nothing");
-        places.database.write(|tables| tables.hold_archived("ses_own", true)).unwrap();
+        kuvo_store::wakes::hold_archived(home.path(), "ses_own", true).unwrap();
         tokio::time::timeout(Duration::from_secs(5), scheduled.changed()).await.unwrap();
         assert_eq!(scheduled.count(), Some(2));
         places.database.write(|tables| tables.remove_wake("bot_scout", "Wk1")).unwrap();

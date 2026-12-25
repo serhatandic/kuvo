@@ -343,6 +343,23 @@ async fn a_hold_set_as_its_conversation_is_looked_up_stays() {
     }
 }
 
+/// A bot that just came back with its own keeps them beside those of its subagent.
+#[tokio::test]
+async fn a_bots_own_are_taken_in_before_its_subagents() {
+    for trial in [false, true] {
+        let home = home();
+        if !trial {
+            from_files::settle(home.root.path(), 0, &from_files::take_in(home.root.path(), 0).unwrap()).unwrap();
+        }
+        home.chat("ses_child", &[wake(&format!("{}-Ab3", NOW + 900), "Later")]);
+        let folder = home.bot("bot_ada", "ses_ada", &[]);
+        home.places.database.write(|tables| tables.remove_place("bot_ada")).unwrap();
+        kept::Contents { wakes: vec![wake(&format!("{}-Own", NOW + 600), "Mine")], ..Default::default() }.save_as_files(&folder).unwrap();
+        home.round(&engine_with(&[("ses_child", json!({"id": "ses_child", "parentID": "ses_ada"}))]), NOW).wakes().await;
+        assert_eq!(home.left("bot_ada"), [format!("{}-Own", NOW + 600), format!("{}-Ab3", NOW + 900)], "on trial: {trial}");
+    }
+}
+
 /// A subagent's wait where they are while the conversation that started it moves away.
 #[tokio::test]
 async fn a_subagents_are_not_given_to_one_that_moves() {

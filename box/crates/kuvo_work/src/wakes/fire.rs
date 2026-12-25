@@ -320,7 +320,10 @@ impl<R: Reach> Round<'_, R> {
         // To its bot's place, if it's a bot's.
         let bot = names(&self.places.bots).into_iter().find(|id| text(&self.places.bots.join(id).join("session")).trim() == parent);
         let to = match bot {
-            Some(id) => Place { id, ..Place::default() },
+            Some(id) => {
+                from_files::take_brought(&self.places.home, &id)?;
+                Place { id, ..Place::default() }
+            }
             None => Place { id: parent.to_owned(), session: Some(parent.to_owned()), directory: place.directory.clone(), ..Place::default() },
         };
         self.places.database.write(|tables| {

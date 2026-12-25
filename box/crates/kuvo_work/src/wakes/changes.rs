@@ -253,7 +253,7 @@ impl Wakes {
 
     /// The conversation archived or brought back: its own wait while it's archived.
     pub(crate) fn hold_archived(&self, session: &str, archived: bool) -> Result<(), Not> {
-        Ok(self.places().database.write(|tables| tables.hold_archived(session, archived))?)
+        Ok(kept::hold_archived(&self.places().home, session, archived)?)
     }
 }
 

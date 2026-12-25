@@ -10,7 +10,7 @@ use super::{
     make::{Setup, new_id},
 };
 use crate::wakes::changes;
-use kuvo_store::wakes::{WAKE_LIMIT, Wake};
+use kuvo_store::wakes::{WAKE_LIMIT, Wake, from_files};
 use http::StatusCode;
 use kuvo_protocol::routes::{
     get_kuvo_bot_import_sources as sources, post_kuvo_bot_import_apply as apply,
@@ -240,16 +240,17 @@ fn integration_name(id: &str, item: &Item) -> String {
 }
 /// Marks what the bot it was brought over as (`existing`) has already: the same persona and
 /// memories, its skills, wake-ups, integrations and chats from that source.
-fn mark_have(bots: &Bots, bot: &mut BotPlan, existing: &str, id: &str) {
+fn mark_have(bots: &Bots, bot: &mut BotPlan, existing: &str, id: &str) -> Result<(), String> {
     let Some(here) = BotHere::read(bots.bots_folder(), existing) else {
-        return;
+        return Ok(());
     };
     let Some(linked) = link(&here.folder) else {
-        return;
+        return Ok(());
     };
     let details = job_of(&here, false).details;
     let memory = fs::read_to_string(here.folder.join(MEMORY)).unwrap_or_default();
-    let wakes: Vec<Wake> = bots.wakes().places().database.read(|tables| tables.wakes(existing)).unwrap_or_default()
+    let wakes: Vec<Wake> = bots.wakes().places().read(|tables| tables.wakes(existing))
+        .map_err(|_| "The wake-ups of a bot you imported before could not be read. Try again in a moment.")?
         .into_iter()
         .filter(|wake| linked.wakes.contains(&wake.letters))
         .collect();
@@ -264,6 +265,7 @@ fn mark_have(bots: &Bots, bot: &mut BotPlan, existing: &str, id: &str) {
             Content::None => false,
         };
     }
+    Ok(())
 }
 #[derive(Deserialize)]
 struct Asked {
@@ -479,7 +481,7 @@ pub(super) fn register(bots: &Bots, routes: &mut Registry) {
                     let id = identity(plan.source, &plan.identity, &bot.key);
                     bot.existing = find(&bots, &id);
                     if let Some(existing) = bot.existing.clone() {
-                        mark_have(&bots, bot, &existing, &id);
+                        mark_have(&bots, bot, &existing, &id).map_err(refusal)?;
                     }
                     bot.wire = wire(plan.source, &bot.key);
                     if !wires.insert(bot.wire.clone()) {
@@ -1051,6 +1053,7 @@ async fn update(
     )
     .map_err(|_| "Could not prepare the imported files.")?;
     let database = &bots.wakes().places().database;
+    from_files::take_brought(&bots.inner.home, existing).map_err(|_| "The bot’s wake-ups could not be read.")?;
     let has = database.read(|tables| tables.wakes(existing)).map_err(|_| "The bot’s wake-ups could not be read.")?;
     // The chats it brought over are conversations of the bot now: kept, never brought twice. (And its
     // wake-ups of before are its import's, until they're replaced.)

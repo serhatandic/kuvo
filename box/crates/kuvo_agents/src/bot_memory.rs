@@ -486,7 +486,8 @@ pub fn bring_over(
     step: &mut dyn FnMut() -> io::Result<()>,
 ) -> io::Result<bool> {
     let folder = home.join("bots").join(id);
-    let moving = kuvo_store::wakes::moving(home, id);
+    // (Where that can't be read, it's looked at again later.)
+    let moving = kuvo_store::wakes::moving(home, id).unwrap_or(true);
     let mark = brought_mark(&folder);
     let due = match when {
         When::Start => mark.is_none() && !moving,

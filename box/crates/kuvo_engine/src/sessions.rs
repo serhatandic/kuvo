@@ -663,7 +663,7 @@ async fn change_info(
         }
         if matches!(change, Change::Archive) {
             let archived = value == true;
-            if let Err(error) = change_wakes(engine, &id, move |tables, id| tables.hold_archived(id, archived)).await {
+            if let Err(error) = change_wakes(engine, &id, move |home, id| wakes::hold_archived(home, id, archived)).await {
                 eprintln!("Holding the archived conversation's wake-ups: {error}");
             }
             if value == true && automatic.is_none() {
@@ -864,7 +864,7 @@ fn agent_patch(patch: Value) -> crate::AgentSessionPatch {
 
 /// A deleted conversation's wake-ups and saved queue go with it.
 async fn forget(engine: &Engine, id: &str) {
-    if let Err(error) = change_wakes(engine, id, |tables, id| tables.remove_place(id)).await {
+    if let Err(error) = change_wakes(engine, id, |home, id| wakes::Database::of(home).write(|tables| tables.remove_place(id))).await {
         eprintln!("Removing the deleted conversation's wake-ups: {error}");
     }
     if let Err(error) = engine.queues.discard(id).await {
@@ -877,8 +877,8 @@ async fn forget(engine: &Engine, id: &str) {
 async fn change_wakes(
     engine: &Engine,
     id: &str,
-    change: impl FnOnce(&wakes::Tables<'_>, &str) -> Result<(), sqlite::Error> + Send + 'static,
+    change: impl FnOnce(&std::path::Path, &str) -> Result<(), sqlite::Error> + Send + 'static,
 ) -> std::io::Result<()> {
-    let (database, id) = (wakes::Database::of(&engine.home), id.to_owned());
-    tokio::task::spawn_blocking(move || database.write(|tables| change(tables, &id))).await?.map_err(std::io::Error::other)
+    let (home, id) = (engine.home.clone(), id.to_owned());
+    tokio::task::spawn_blocking(move || change(&home, &id)).await?.map_err(std::io::Error::other)
 }

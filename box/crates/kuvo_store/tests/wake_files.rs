@@ -1,7 +1,7 @@
 //! Wake-ups and watches kept as files come into the database as they were, and the files count
 //! until the version that took them in stays.
 
-use kuvo_store::wakes::{Alert, Contents, Database, Place, Reading, Sent, from_files, moving};
+use kuvo_store::wakes::{Alert, Contents, Database, Place, Reading, Sent, from_files, hold_archived, moving};
 use serde_json::json;
 use std::{fs, path::Path};
 
@@ -163,12 +163,17 @@ fn one_folder_that_cant_be_read_takes_in_none() {
         return; // (Root reads everything.)
     }
     assert!(from_files::take_in(home.path(), NOW).is_err());
+    // Tried again, it changes nothing: what follows the changes would try it at once, for ever.
+    let database = Database::of(home.path());
+    let changes = database.changes();
+    assert!(from_files::take_in(home.path(), NOW).is_err());
+    assert!(!changes.has_changed().unwrap());
     may(0o700);
     assert_eq!(Database::of(home.path()).read(|tables| tables.places()).unwrap(), []);
     assert!(from_files::tried(home.path()).unwrap());
     // It isn't that there are none.
     assert!(Database::of(home.path()).read(|tables| from_files::known(tables)).is_err());
-    assert!(moving(home.path(), "bot_a"), "nothing is changed in it until that's known");
+    assert!(moving(home.path(), "bot_a").is_err());
     assert_eq!(from_files::saved(home.path()).unwrap().len(), 2);
     let _taken = from_files::take_in(home.path(), NOW).unwrap();
     assert_eq!(Database::of(home.path()).read(|tables| tables.places()).unwrap().len(), 2);
@@ -274,4 +279,26 @@ fn a_bot_made_on_trial_brings_its_own_and_keeps_the_files() {
         assert_eq!(database.read(|tables| tables.wakes("bot_new")).unwrap(), theirs.wakes);
         assert_eq!(files(home.path()), before);
     }
+}
+
+/// Brought back while a version is on trial, a conversation isn't held for the version before either,
+/// nor once this one starts again.
+#[test]
+fn a_conversation_brought_back_on_trial_stays_so() {
+    let home = tempfile::tempdir().unwrap();
+    older(home.path());
+    let paused = home.path().join("wakes/ses_a/paused");
+    write(&paused, "archived");
+    let hold = || Database::of(home.path()).read(|tables| tables.place("ses_a")).unwrap().unwrap().hold;
+    let _taken = from_files::take_in(home.path(), NOW).unwrap();
+    assert_eq!(hold().as_deref(), Some("archived"));
+    hold_archived(home.path(), "ses_a", false).unwrap();
+    assert!(!paused.exists());
+    let _taken = from_files::take_in(home.path(), NOW).unwrap();
+    assert_eq!(hold(), None);
+    // One the person holds stays held.
+    write(&paused, "paused");
+    let _taken = from_files::take_in(home.path(), NOW).unwrap();
+    hold_archived(home.path(), "ses_a", false).unwrap();
+    assert!(paused.exists() && hold().as_deref() == Some("paused"));
 }
