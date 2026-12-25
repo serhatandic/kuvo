@@ -1708,13 +1708,14 @@ impl Delivery {
         Ok(receipt)
     }
 
+    /// The queue as it's saved: what the agents here hold themselves isn't read for it.
     async fn queue(
         &self,
-        engine: Option<&Engine>,
+        engine: &Engine,
         session: &str,
         target: &Target,
     ) -> Result<Value, Refusal> {
-        self.queue_kept(engine, session, target, &mut None).await
+        self.queue_kept(Some(engine).filter(|_| target.owner != "here"), session, target, &mut None).await
     }
 
     /// The same, for a follow: `kept` holds what the agents listed last, so while they can't be
@@ -2270,7 +2271,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
         async move {
             let session = sessions::id(&call)?;
             let target = Target::for_session(&here, &call, &session)?;
-            let snapshot = store.queue(None, &session, &target).await?;
+            let snapshot = store.queue(&here, &session, &target).await?;
             Ok(RouteReply::json::<200>(sessions::typed(snapshot)?))
         }
     });
@@ -2292,7 +2293,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
             let mut owner = (target.owner != "here").then(|| owner_queue::follow(call.dispatcher(), call.request.caller.clone(), &target.owner, &session, following.clone()));
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
                 let _following = following.drop_guard();
-                let mut fresh = store.queue(None, &session, &target).await.map_err(|error| io::Error::other(error.reply().status.to_string()))?;
+                let mut fresh = store.queue(&here, &session, &target).await.map_err(|error| io::Error::other(error.reply().status.to_string()))?;
                 let mut last = Value::Null;
                 let mut listed = None;
                 // The first line remains the durable queue, then the current local engine queue.
