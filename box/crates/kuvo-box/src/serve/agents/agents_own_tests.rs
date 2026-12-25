@@ -45,6 +45,9 @@ impl Setup {
         let (agents, failures) = ResidentAgents::start(runtime, Default::default()).await.unwrap();
         assert!(failures.is_empty());
         let runs = SessionRuns::start(agents.clone(), store.clone(), home.clone(), ConfigLocation::Machine);
+        // (Its first request is answered once it has looked for turns an earlier run left open: one
+        // written here meanwhile would be closed as one of those.)
+        assert!(!runs.interrupt("ses_none".into()).await.unwrap());
         let engine = Engine::new(home.clone(), Default::default())
             .unwrap()
             .with_agent_sessions(Arc::new(Inventory {
