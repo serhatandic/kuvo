@@ -166,7 +166,8 @@ is written beside it as `group_chat-v2.json`, which then wins. The old file is n
 changed, so a build from before finds its chats as it left them, without what came later.
 Reading one starts nothing: a closed chat rests until someone writes in it.
 
-The group chats of 0.7.2 and the betas after it (`groups/<id>/{group,messages}.json`) are only read. At the start,
+The group chats of 0.7.2 and the betas after it (`groups/<id>/{group,messages}.json`) are only read, and stay
+until the person deletes the chat. At the start,
 before any group chat opens, each [becomes one of today’s](../../box/crates/kuvo_work/src/group_chats/old_groups.rs)
 once. `grp_x` is `group_chat_grpx` from then on, also where a pin names it.
 
@@ -176,7 +177,10 @@ once. `grp_x` is `group_chat_grpx` from then on, also where a pin names it.
   adds nothing twice.
 - A chat that’s marked `deleted`, or gone while its note is there, stays deleted.
 - Messages written after going back to an earlier Kuvo are added at the end at the next start,
-  known by their own IDs. In a chat deleted here they bring the whole chat back.
+  known by their own IDs.
+- Deleting the chat removes its old folder, its note, what each bot here kept of it (`bots/<id>/groups/<old id>.md`)
+  and the conversations 0.7.2 made here for its bots. What couldn’t be removed is tried again at the next start.
+  Until then, what an earlier Kuvo adds to the old folder brings the whole chat back.
 - Its meeting is put in a bot’s schedule once the update can no longer be gone back from. Another one planned
   after going back takes its place.
 - What bots did step by step is not carried. It stays in the old files.
@@ -189,6 +193,9 @@ once. `grp_x` is `group_chat_grpx` from then on, also where a pin names it.
   deleted: what’s left are its IDs, its members, `brought`, and what still has to reach other computers.
   It’s in no list, and is kept so that late mail finds it gone. An older Kuvo that saves the record drops
   both, and shows a deleted chat as an empty one.
+- The mail of a deleted chat in `peer-v2*/` loses its body once it’s done with, on its host and on the computers of
+  its members. It keeps its ID and digest, so one that comes again is known. A member’s computer keeps the results and
+  parts it was given, as handed out work goes on. Files shared in the chat expire as other attachments do.
 - Ordered `members` keep requested specs, attribution, admission receipts,
   availability, when a pending invitation was sent (`invitedAt`) and per-member read cursors. The host reserves
   session IDs before provisioning. The destination confirms each admission.

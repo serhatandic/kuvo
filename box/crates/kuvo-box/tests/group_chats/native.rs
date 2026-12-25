@@ -124,6 +124,9 @@ impl AgentSessionSource for Agent {
     fn message_changes(&self) -> Option<watch::Receiver<u64>> {
         Some(self.store.message_changes())
     }
+    fn delete<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async move { self.store.delete(id).await.map(|_| true) })
+    }
     fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
         Box::pin(async move { Ok(self.store.read(id).await?.map(|s| s.into_fields())) })
     }
@@ -1483,10 +1486,77 @@ async fn a_chat_of_another_computer_is_renamed_and_deleted_and_its_member_there_
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(!a.agent.store.instructions(LEAD).await.unwrap().contains(r.id.as_str()));
+        // Its members keep their conversations. Nothing else has what was said, or its name, on either.
+        for m in [&a, &b] {
+            while !holding(&m.home.path().join("group_chats"), &["archive live", "Archive check"]).is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
         relay.abort();
     })
     .await
     .unwrap()
+}
+
+/// The files in `folder` with any of `words` in them.
+fn holding(folder: &Path, words: &[&str]) -> Vec<std::path::PathBuf> {
+    let mut found = vec![];
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(holding(&path, words));
+        } else if std::fs::read(&path).is_ok_and(|bytes| words.iter().any(|word| String::from_utf8_lossy(&bytes).contains(word))) {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// One of 0.7.2, with a conversation made there for its bot. The second time Kuvo stopped before its old folder went.
+#[test]
+fn a_deleted_chat_of_0_7_2_leaves_nothing_behind() {
+    const SEAT: &str = "ses_seat";
+    let home = tempfile::tempdir().unwrap();
+    let old = home.path().join("groups/grp_old1");
+    let recap = home.path().join("bots/bot_ivy/groups/grp_old1.md");
+    let write = || {
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(recap.parent().unwrap()).unwrap();
+        std::fs::write(&recap, "The platypus swims").unwrap();
+        std::fs::write(old.join("group.json"), json!({"kuvo":1,"status":"active","group":{"id":"grp_old1","name":"Platypus","members":["bot_ivy"],
+            "seats":{"bot_ivy":SEAT},"heard":{},"created":"2026-12-14T08:59:00Z"}}).to_string()).unwrap();
+        std::fs::write(old.join("messages.json"), json!([{"id":"gm_1","text":"Where is the platypus?","time":"2026-12-14T09:00:00Z","kind":"message"}]).to_string()).unwrap();
+    };
+    write();
+    let words = ["platypus", "Platypus"];
+    let home = run_cold(async {
+        SessionStore::new(home.path().join("agents/sessions")).begin(NewSession {
+            id: SEAT.into(), title: Some("Platypus".into()), directory: home.path().display().to_string(), agent: None,
+            model: json!({"providerID":"claude-code","id":"first"}), permissions: None,
+            metadata: json!({"kuvo":{"seat":{"group":"grp_old1","bot":"bot_ivy"}}}).as_object().unwrap().clone(),
+        }).await.unwrap();
+        let a = Machine::boot(home, true, false).await.0;
+        let r = GroupChatRef { host: a.here(), id: GroupChatId::of_earlier("grp_old1").unwrap() };
+        assert_eq!(a.saved(&r).messages[0].text, "Where is the platypus?");
+        assert!(old.exists() && a.agent.store.read(SEAT).await.unwrap().is_some());
+        request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/delete", r.id), Some(json!({"operation":"gone","groupChat":r})), 200).await;
+        assert!(a.saved(&r).deleted && !old.exists());
+        assert!(a.agent.store.read(SEAT).await.unwrap().is_none());
+        // (The list of sessions is saved a moment later.)
+        let saved = timeout(Duration::from_secs(20), async {
+            while !holding(a.home.path(), &words).is_empty() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+        assert!(saved.await.is_ok(), "{:?}", holding(a.home.path(), &words));
+        a.home
+    });
+    write();
+    run_cold(async {
+        let a = Machine::boot(home, true, false).await.0;
+        assert!(!old.exists());
+        assert_eq!(holding(a.home.path(), &words), Vec::<std::path::PathBuf>::new());
+    });
 }
 
 /// Its computer is away: the menu says so, and nothing is kept to be done later.

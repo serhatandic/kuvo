@@ -46,6 +46,8 @@ pub trait GroupChatStore: Send + Sync {
     fn save(&self, group_chat: &GroupChat, previous_revision: Option<u64>) -> Reply<()>;
     fn journals(&self) -> Reply<Vec<PeerJournal>>;
     fn save_journal(&self, journal: &PeerJournal) -> Reply<()>;
+    /// Keeps `journal` in place of what was kept of that delivery, wherever that was.
+    fn empty_journal(&self, journal: &PeerJournal) -> Reply<()>;
 }
 
 /// A result for the person who asked that bot for it, with the chat's name. `ended`: how its work

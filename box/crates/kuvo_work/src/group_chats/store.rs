@@ -32,6 +32,11 @@ impl Store {
         }
     }
 
+    /// What the version before kept of a chat that was deleted since.
+    pub fn erase_earlier(&self, id: &GroupChatId) -> Reply<()> {
+        Ok(files::remove_file_synced(&self.earlier_path(id)?)?)
+    }
+
     fn folder(&self, name: &str) -> Reply<PathBuf> {
         directory(&self.root)?;
         let path = self.root.join(name);
@@ -255,6 +260,20 @@ impl GroupChatStore for Store {
             }
         }
         Ok(journals)
+    }
+
+    fn empty_journal(&self, journal: &PeerJournal) -> Reply<()> {
+        check(journal.kuvo.into(), VERSION)?;
+        let path = self.journal_path(journal)?;
+        let _guard = lock(&path)?;
+        files::write_atomic(&path, &serde_json::to_vec(journal)?)?;
+        for folder in [PEER, PEER_FILES, "peer"] {
+            let kept = self.folder(folder)?.join(journal_name(journal)?);
+            if kept != path {
+                files::remove_file_synced(&kept)?;
+            }
+        }
+        Ok(())
     }
 
     fn save_journal(&self, journal: &PeerJournal) -> Reply<()> {

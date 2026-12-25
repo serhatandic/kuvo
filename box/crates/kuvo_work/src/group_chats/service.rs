@@ -60,6 +60,14 @@ pub(super) fn target(command: &ClientCommand) -> Reply<(&str, &str, Option<Group
     Ok((&link.host, operation, Some(view::reference(link)?)))
 }
 
+/// The chat that `operation` opens on `host`.
+pub(super) fn opened(host: &str, kind: &str, origin: &str, operation: &str) -> Reply<GroupChatRef> {
+    let id = format!("group_chat_{}", digest(&(host, kind, origin, operation))?)
+        .parse()
+        .map_err(|_| GroupChatError::Conflict)?;
+    Ok(GroupChatRef { host: host.to_owned(), id })
+}
+
 /// How long a fresh session may take to show up in the directory.
 const LISTED: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
@@ -116,6 +124,7 @@ impl GroupChats {
         let group_chats = self;
         let ids = group_chats.0.store.list()?;
         group_chats.listen();
+        let mut deleted = std::collections::HashSet::new();
         for id in ids {
             let group_chat = GroupChatRef {
                 host: group_chats.here(),
@@ -126,12 +135,21 @@ impl GroupChats {
                 match group_chats.0.actor.watch(&group_chat) {
                     Ok(saved) => group_chats.resume_tasks(&saved.borrow())?,
                     // Deleted.
-                    Err(GroupChatError::Missing) => {}
+                    Err(GroupChatError::Missing) => {
+                        if let Some(native) = group_chats.0.native.as_ref().filter(|native| native.remains(&group_chat.id)) {
+                            native.clear(group_chat.id.clone()).await;
+                        }
+                        deleted.insert(group_chat);
+                    }
                     Err(error) => return Err(error),
                 }
             }
         }
-        group_chats.recover()
+        group_chats.recover()?;
+        if !deleted.is_empty() {
+            group_chats.empty_mail(deleted);
+        }
+        Ok(())
     }
     pub fn here(&self) -> String {
         self.0.reader.view().roster.local().id
@@ -140,11 +158,7 @@ impl GroupChats {
         self.0.reader.now() as u64
     }
     fn opening(&self, kind: &str, origin: &str, operation: &str) -> Reply<GroupChatRef> {
-        let host = self.here();
-        let id = format!("group_chat_{}", digest(&(&host, kind, origin, operation))?)
-            .parse()
-            .map_err(|_| GroupChatError::Conflict)?;
-        Ok(GroupChatRef { host, id })
+        opened(&self.here(), kind, origin, operation)
     }
 
     pub(super) async fn submit(&self, group_chat: GroupChatRef, c: Command) -> Reply<Outcome> {
@@ -191,14 +205,17 @@ impl GroupChats {
                 group_chat
             }
         };
-        let deleted = matches!(command, ClientCommand::Delete(_)).then(|| group_chat.id.clone());
+        let deleted = matches!(command, ClientCommand::Delete(_)).then(|| group_chat.clone());
         match self
             .submit(group_chat, Command::Client { origin, command, files })
             .await?
         {
             Outcome::Receipt(Response::Client(receipt)) => {
-                if let (Some(id), Some(native)) = (deleted, &self.0.native) {
-                    native.clear(id).await;
+                if let Some(group_chat) = deleted {
+                    if let Some(native) = &self.0.native {
+                        native.clear(group_chat.id.clone()).await;
+                    }
+                    self.empty_mail([group_chat].into());
                 }
                 Ok(receipt)
             }

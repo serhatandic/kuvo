@@ -78,6 +78,21 @@ impl AgentSessionSource for Stand {
         Box::pin(async move { Ok(self.listed()) })
     }
 
+    fn session<'a>(&'a self, id: &'a str) -> crate::AgentCall<'a, Option<Map<String, Value>>> {
+        Box::pin(async move { Ok(self.headers.lock().unwrap().get(id).map(|header| header.as_ref().clone())) })
+    }
+
+    fn update<'a>(&'a self, id: &'a str, patch: crate::AgentSessionPatch) -> crate::AgentCall<'a, Option<Map<String, Value>>> {
+        Box::pin(async move {
+            let mut headers = self.headers.lock().unwrap();
+            Ok(headers.get_mut(id).map(|header| {
+                let header = Arc::make_mut(header);
+                header.extend(patch.metadata.map(|metadata| ("metadata".to_owned(), metadata.into())));
+                header.clone()
+            }))
+        })
+    }
+
     fn running_changes(&self) -> Option<watch::Receiver<Arc<BTreeSet<String>>>> {
         Some(self.running.subscribe())
     }
@@ -593,6 +608,7 @@ async fn a_session_made_for_a_group_chat_is_in_no_list() {
     for id in ["ses_own", "ses_made"] {
         assert!(engine.outlives_group_chat(id).await.is_ok());
     }
+    list.changed();
     let catalog = until(&list, "it's a chat of its own", |list| list.row("ses_made").is_some_and(|row| !row.flag("groupChat"))).await;
     assert_eq!(said(&catalog)["chats"]["total"], json!(2));
 }

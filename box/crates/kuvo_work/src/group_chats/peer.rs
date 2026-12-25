@@ -655,6 +655,83 @@ impl GroupChats {
         });
     }
 
+    /// The chat that mail asks something of or tells of.
+    fn about(&self, mail: &PeerJournal) -> Option<GroupChatRef> {
+        use MailKind::*;
+        let (here, peer) = (self.here(), &mail.peer);
+        Some(match &mail.mail.body {
+            Client { command: ClientCommand::Create(c), .. } => {
+                let (host, origin) = if mail.direction == Direction::Incoming { (&here, peer) } else { (peer, &here) };
+                service::opened(host, "client", origin, &c.operation).ok()?
+            }
+            Client { command, .. } => service::target(command).ok()?.2?,
+            Action { call } => call.grant.as_ref().map(|grant| grant.group_chat.clone()).or_else(|| self.tool_group_chat(call).ok())?,
+            Grant { grant, .. } => grant.key.group_chat.clone(),
+            Settle { key, .. } | Limited { key, .. } => key.group_chat.clone(),
+            Invite { invitation } | Start { invitation, .. } => invitation.group_chat.clone(),
+            CheckTask { part } | StartTask { part } => part.group_chat.clone(),
+            Files { group_chat, .. } | Result { group_chat, .. } | TaskReport { group_chat, .. } => group_chat.clone(),
+            _ => return None,
+        })
+    }
+
+    /// Takes the words out of the mail of chats that were deleted, once that mail is done with. Its ID
+    /// and digest stay, so one that comes again is still known. What isn't done yet waits for the next start.
+    pub(super) fn empty_mail(&self, chats: HashSet<GroupChatRef>) {
+        let group_chats = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let here = group_chats.here();
+            let done: Vec<_> = {
+                let b = group_chats.0.network.book.lock().unwrap();
+                b.sent.values().chain(b.received.values())
+                    .filter(|j| group_chats.about(j).is_some_and(|chat| {
+                        // (Work handed out goes on, and is held against the result it comes from.)
+                        chats.contains(&chat) && (chat.host == here || !matches!(j.mail.body,
+                            MailKind::Result { .. } | MailKind::CheckTask { .. } | MailKind::StartTask { .. }))
+                    }))
+                    .map(|j| (j.direction, (j.peer.clone(), j.mail.delivery.clone())))
+                    .collect()
+            };
+            for (direction, key) in done {
+                if let Err(error) = group_chats.empty(direction, &key) {
+                    eprintln!("Kuvo could not empty the mail {} of a deleted group chat: {error}", key.1);
+                }
+            }
+            group_chats.0.network.changed.send_replace(());
+        });
+    }
+
+    fn empty(&self, direction: Direction, key: &Key) -> Reply<()> {
+        let mut b = self.0.network.book.lock().unwrap();
+        let Book { sent, received, .. } = &mut *b;
+        let (asked, answers) = match direction {
+            Direction::Outgoing => (sent, received),
+            Direction::Incoming => (received, sent),
+        };
+        let answer = answers.get_mut(&(key.0.clone(), format!("reply_{}", key.1)));
+        let Some(asked) = asked.get_mut(key) else { return Ok(()) };
+        let done = match direction {
+            Direction::Outgoing => asked.acknowledged || asked.unsent,
+            Direction::Incoming => answer.is_some(),
+        };
+        if !done {
+            return Ok(());
+        }
+        let empty = |of: &mut PeerJournal, body: MailKind| {
+            let emptied = PeerJournal { acknowledged: of.acknowledged || of.direction == Direction::Outgoing, unsent: false,
+                mail: GroupChatMail { body, ..of.mail.clone() }, ..of.clone() };
+            self.0.store.empty_journal(&emptied)?;
+            *of = emptied;
+            Reply::Ok(())
+        };
+        // (The answer first: it's found by what was asked.)
+        if let Some(answer) = answer.filter(|answer| matches!(answer.mail.body, MailKind::Receipt { .. })) {
+            let gone = MailKind::Refused { delivery: key.1.clone(), reason: GroupChatError::Missing.to_string() };
+            empty(answer, gone)?;
+        }
+        empty(asked, MailKind::Ack { delivery: key.1.clone() })
+    }
+
     fn mark_sent(&self, key: &Key) -> Reply<()> {
         let mut book = self.0.network.book.lock().unwrap();
         let sent = book.sent.get_mut(key).ok_or(GroupChatError::Conflict)?;
@@ -1063,7 +1140,7 @@ impl GroupChats {
             let b = self.0.network.book.lock().unwrap();
             let request = b.sent.get(&key).ok_or(GroupChatError::Conflict)?;
             if let Some(saved) = b.received.get(&(sender.into(), reply.delivery.clone())) {
-                if saved.mail != *reply {
+                if saved.digest != digest(reply)? {
                     return Err(GroupChatError::Conflict);
                 }
                 drop(b);
@@ -1311,6 +1388,7 @@ impl GroupChats {
             Forget { group_chat, member } if group_chat.host == sender => {
                 self.require_owner(member, &self.here())?;
                 self.0.voice.forget(group_chat.clone(), member.clone()).await?;
+                self.empty_mail([group_chat.clone()].into());
                 Ok(ack)
             }
             Result {

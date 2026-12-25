@@ -1,6 +1,6 @@
 //! COMPAT(2027-03-11): The group chats of 0.7.2 and the betas after it (`groups/grp_…`) become today's, once each,
 //! before any group chat opens. Nothing starts by it and nothing is sent. The old folder is only
-//! read, so a version gone back to finds its chats as it left them. What it writes there then is
+//! read, until the person deletes the chat: a version gone back to finds its chats as it left them. What it writes there then is
 //! added the next time. Goes when no supported upgrade or recovery starts from those versions.
 //!
 //! `group_chats/earlier/<old id>.json` says what has come along: a message is known by its own ID,
@@ -608,9 +608,44 @@ fn saved_note(home: &Path, old: &str) -> Reply<Option<Note>> {
     Ok(Some(note))
 }
 
+fn old_id(id: &GroupChatId) -> Option<String> {
+    let old = format!("grp_{}", id.as_str().strip_prefix("group_chat_grp")?);
+    (GroupChatId::of_earlier(&old).as_ref() == Some(id)).then_some(old)
+}
+
+/// Whether anything of the old chat is still here.
+pub(super) fn remains(home: &Path, id: &GroupChatId) -> bool {
+    old_id(id).is_some_and(|old| {
+        [home.join("groups").join(&old), note_path(home, &old)].iter().any(|path| path.symlink_metadata().is_ok())
+    })
+}
+
+/// The conversations 0.7.2 made here for the bots of the chat, which no list shows: each with its bot, and
+/// the chat's old ID.
+pub(super) fn seats(home: &Path, id: &GroupChatId) -> Option<(String, Vec<(String, String)>)> {
+    let old = old_id(id)?;
+    let bytes = files::read(&home.join("groups").join(&old).join("group.json")).ok()??;
+    let record: Value = serde_json::from_slice(&bytes).ok()?;
+    let seats = record["group"]["seats"].as_object()?.iter()
+        .filter_map(|(bot, seat)| Some((bot.clone(), seat.as_str()?.to_owned())));
+    Some((old, seats.collect()))
+}
+
+/// The chat was deleted: nothing of the old one stays either. Its note goes last, so what couldn't be
+/// removed is tried again.
+pub(super) fn erase(home: &Path, id: &GroupChatId) -> Reply<()> {
+    let Some(old) = old_id(id) else { return Ok(()) };
+    files::remove_tree_synced(&home.join("groups").join(&old))?;
+    // What each bot kept of it.
+    for bot in files::list_checked(&home.join("bots"))? {
+        files::remove_file_synced(&home.join("bots").join(bot).join("groups").join(format!("{old}.md")))?;
+    }
+    Ok(files::remove_file_synced(&note_path(home, &old))?)
+}
+
 /// The chat was deleted: the meeting that came along with it goes, whoever here has it.
 pub(super) fn call_off_meeting(home: &Path, id: &GroupChatId) -> Reply<()> {
-    let Some(old) = id.as_str().strip_prefix("group_chat_grp").map(|rest| format!("grp_{rest}")) else { return Ok(()) };
+    let Some(old) = old_id(id) else { return Ok(()) };
     let Some(planned) = saved_note(home, &old)?.and_then(|note| note.meeting) else { return Ok(()) };
     let letters = planned.letters(id)?;
     for name in kuvo_store::files::list_checked(&home.join("bots"))? {
@@ -976,6 +1011,7 @@ mod tests {
         assert!(chat.outbox.is_empty() && !chat.leader_due);
     }
 
+    /// Its old folder couldn't be removed.
     #[test]
     fn a_deleted_one_stays_deleted_until_something_new_is_written_in_it() {
         let computer = Computer::new();
@@ -1006,6 +1042,31 @@ mod tests {
         computer.delete();
         computer.start();
         assert!(computer.gone());
+    }
+
+    #[test]
+    fn nothing_of_a_deleted_one_stays() {
+        let computer = Computer::new();
+        let home = computer.home.path();
+        let recap = |group: &str| home.join(format!("bots/bot_mira/groups/{group}.md"));
+        fs::create_dir_all(recap(OLD).parent().unwrap()).unwrap();
+        for group in [OLD, "grp_other"] {
+            fs::write(recap(group), "What was said").unwrap();
+        }
+        fs::create_dir_all(home.join("groups/grp_other")).unwrap();
+        computer.start();
+        computer.delete();
+        assert!(remains(home, &computer.id()));
+        erase(home, &computer.id()).unwrap();
+        assert!(!remains(home, &computer.id()) && !recap(OLD).exists());
+        assert!(home.join("groups/grp_other").exists() && recap("grp_other").exists());
+        computer.start();
+        assert!(computer.gone());
+        // One made today has nothing of this kind.
+        let today: GroupChatId = "group_chat_0123".parse().unwrap();
+        assert!(!remains(home, &today));
+        erase(home, &today).unwrap();
+        assert!(recap("grp_other").exists());
     }
 
     #[test]

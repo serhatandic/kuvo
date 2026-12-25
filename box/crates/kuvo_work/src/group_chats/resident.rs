@@ -125,12 +125,33 @@ impl Drop for Guard {
 }
 
 impl Native {
-    /// What else on this computer was there for a chat that was deleted: its pin, and a meeting it had.
+    /// Whether something of a deleted chat stayed here, as when Kuvo stopped while it went.
+    pub(super) fn remains(&self, id: &GroupChatId) -> bool {
+        old_groups::remains(&self.home, id)
+    }
+
+    /// What else on this computer was there for a chat that was deleted: its pin, a meeting it had and
+    /// all there was of it before it came along.
     pub(super) async fn clear(&self, id: GroupChatId) {
+        let engine = self.engine.work_engine();
+        for (old, bot, seat) in old_groups::seats(&self.home, &id).into_iter()
+            .flat_map(|(old, seats)| seats.into_iter().map(move |(bot, seat)| (old.clone(), bot, seat)))
+        {
+            let made_for_it = |info: serde_json::Value| kuvo_engine::old_seat::note(&info["metadata"]).is_some_and(|note| {
+                kuvo_engine::old_seat::group(note) == Some(&old) && kuvo_engine::old_seat::bot(note) == Some(&bot)
+            });
+            if engine.session_here(&seat).await.ok().flatten().is_some_and(made_for_it)
+                && !engine.delete_agent_session(&seat).await
+            {
+                eprintln!("Kuvo could not delete the conversation {seat} of the deleted group chat {id}");
+            }
+        }
         let home = self.home.clone();
         let cleared = tokio::task::spawn_blocking(move || {
-            if let Err(error) = old_groups::call_off_meeting(&home, &id) {
-                eprintln!("Kuvo could not call off the meeting of the deleted group chat {id}: {error}");
+            if let Err(error) = old_groups::call_off_meeting(&home, &id).and_then(|()| old_groups::erase(&home, &id))
+                .and_then(|()| store::Store::new(&home).erase_earlier(&id))
+            {
+                eprintln!("Kuvo could not remove all of the deleted group chat {id}: {error}");
             }
             kuvo_store::pins::change(&home, |pins| pins.unpin(id.as_str(), &kuvo_store::pins::Now { chief: None, there: &|_| true }))
                 .inspect_err(|error| eprintln!("Kuvo could not unpin the deleted group chat {id}: {error}"))
