@@ -40,6 +40,7 @@ pub mod landing;
 mod library;
 pub mod marketplace;
 mod mentions;
+mod pages;
 pub mod panel;
 pub mod queue;
 mod search;
@@ -190,6 +191,10 @@ struct State {
     feedback_unread: bool,
     /// Conversations its list knows as the coding agents' (`place: agents`), not its engine's.
     agent_sessions: BTreeSet<String>,
+    /// It's from before Find looked through a conversation on its computer.
+    before_find: bool,
+    /// A long conversation's messages as its page says them, until one of them changes.
+    worded: Option<(String, Vec<Value>)>,
     sessions_down: bool,
     sessions: BTreeMap<String, Value>,
     projects: BTreeMap<String, Value>,
@@ -1297,6 +1302,21 @@ impl StandIn {
     /// It's from before it took the release its app carries itself (no `computers.update.here`).
     pub fn from_before_update_here(&self) {
         self.state().before_update_here = true;
+    }
+
+    /// Conversation `session` is the coding agents', with these messages.
+    pub fn hold_messages(&self, session: &str, messages: Vec<Value>) {
+        let mut worded = messages.clone();
+        word_messages(&mut worded);
+        let mut state = self.state();
+        state.agent_sessions.insert(session.to_owned());
+        state.worded = Some((session.to_owned(), worded));
+        state.messages.insert(session.to_owned(), messages);
+    }
+
+    /// It's a box from before Find looked through a conversation on its computer.
+    pub fn before_find(&self) {
+        self.state().before_find = true;
     }
 
     /// A conversation of the coding agents' (Claude Code, Codex…), as its list knows it: read
@@ -3080,12 +3100,15 @@ impl StandIn {
 
     /// `message` (as the engine has one) added at the end of `session`'s conversation.
     pub fn add_message(&self, session: &str, message: Value) {
-        self.state().messages.entry(session.to_owned()).or_default().push(message);
+        let mut state = self.state();
+        state.worded = None;
+        state.messages.entry(session.to_owned()).or_default().push(message);
     }
 
     /// Puts `message` in the place of the one with its id (as a read finds it from now on).
     pub fn replace_message(&self, session: &str, message: Value) {
         let mut state = self.state();
+        state.worded = None;
         let messages = state.messages.entry(session.to_owned()).or_default();
         match messages.iter_mut().find(|each| each["id"] == message["id"]) {
             Some(each) => *each = message,
@@ -6564,15 +6587,15 @@ impl StandIn {
                 if route.starts_with("kuvo/agents/") && state.unread_before_import.remove(*session) {
                     state.agent_sessions.insert((*session).to_owned());
                 }
-                let mut all = state.messages.get(*session).cloned().unwrap_or_default();
-                word_messages(&mut all);
                 let limit: usize = query(path, "limit").and_then(|limit| limit.parse().ok()).unwrap_or(100);
-                // Newest first; the cursor is how many of the newest are behind it.
-                let skip: usize = query(path, "cursor").and_then(|cursor| cursor.parse().ok()).unwrap_or(0);
-                let page: Vec<Value> = all.iter().rev().skip(skip).take(limit).cloned().collect();
-                let next = (skip + page.len() < all.len()).then(|| (skip + page.len()).to_string());
-                let cursor = next.map_or_else(|| json!({}), |next| json!({ "next": next }));
-                let mut said = json!({ "data": page, "cursor": cursor });
+                let mut said = match &state.worded {
+                    Some((of, all)) if of == session && state.messages.get(*session).is_some_and(|now| now.len() == all.len()) => pages::page(all, path, limit, !state.before_find),
+                    _ => {
+                        let mut all = state.messages.get(*session).cloned().unwrap_or_default();
+                        word_messages(&mut all);
+                        pages::page(&all, path, limit, !state.before_find)
+                    }
+                };
                 if let Some(project) = state.placed.get(*session) {
                     said["project"] = project.clone();
                 }
@@ -7206,7 +7229,7 @@ impl StandIn {
             return Ok(Stream { status: 200, content_type: Some("application/x-ndjson".into()), reader: Box::new(Pieces { receiver, piece: Vec::new(), at: 0, sse: false }), closer });
         }
         let lists = route == "kuvo/sessions/list/events";
-        if !lists && route != "api/event" {
+        if !lists && !matches!(route, "api/event" | "kuvo/agents/api/event") {
             let response = self.tabs_route(request).unwrap_or_else(|| self.route(request))?;
             return Ok(Stream { status: response.status, content_type: response.content_type, reader: Box::new(std::io::Cursor::new(response.body)), closer: Closer::nothing() });
         }

@@ -16,7 +16,9 @@ use crate::parts::Parts;
 use crate::paths;
 
 mod activity;
+mod stretch;
 pub use activity::{Activity, Line};
+pub use stretch::{Found, Place, Reader, Way};
 
 /// Where a conversation lives on its box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -692,6 +694,9 @@ pub struct Page {
     /// Its project being put on the computer it runs on, as its nearest box says it (`projects.place`).
     #[serde(default)]
     pub project: Option<crate::project_place::Project>,
+    /// Where the words asked for are, on a page that answers only that.
+    #[serde(default)]
+    pub found: Option<Found>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -737,6 +742,9 @@ pub struct Cursor {
     pub previous: Option<String>,
     #[serde(default)]
     pub next: Option<String>,
+    /// The way on from the newest of a page read round a message, while there may be some.
+    #[serde(default)]
+    pub later: Option<String>,
     /// There's more before the page, though it isn't full: its box left some of it out (a bot's
     /// quiet work).
     #[serde(default)]
@@ -859,6 +867,8 @@ pub struct Conversation {
     pub activity: Option<Activity>,
     /// The way back to messages before these, while there may be some.
     pub earlier: Option<String>,
+    /// The way on to messages after these, where they aren't the newest (a stretch further back).
+    pub later: Option<String>,
     /// The last page shown here, still awaiting a complete newest read.
     pub cached: bool,
     /// Its computer isn't answering: these are its last copy, as the client's own box kept it.
@@ -958,6 +968,7 @@ impl Conversation {
             working_title: None,
             activity: None,
             earlier: None,
+            later: None,
             away: None,
             wake: None,
             project: None,

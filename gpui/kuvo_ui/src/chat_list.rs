@@ -34,6 +34,10 @@ use crate::{
 pub struct ChatListState {
     list: ListState,
     unseen: Rc<Cell<bool>>,
+    /// Whether the reader has scrolled since [`Self::note_place`].
+    moved: Rc<Cell<bool>>,
+    /// Its messages end before the latest: the reader's further back than what's kept of them.
+    apart: Rc<Cell<bool>>,
     /// A navigation waiting on older rows. Any newer user scroll supersedes it.
     pending: Rc<RefCell<Option<(String, Pixels)>>>,
     /// The height of what floats over the list's bottom (the composer, and what's stacked on it).
@@ -68,14 +72,17 @@ impl ChatListState {
         let pending = Rc::new(RefCell::new(None));
         let requested = pending.clone();
         let seen = unseen.clone();
+        let moved = Rc::new(Cell::new(false));
+        let scrolled = moved.clone();
         list.set_scroll_handler(move |event, _window, cx| {
             requested.take();
+            scrolled.set(true);
             if event.is_following_tail {
                 seen.set(false);
             }
             view.update(cx, |_, cx| cx.notify()).ok();
         });
-        Self { list, unseen, pending, inset: Rc::new(Cell::new(px(0.))), covered: Rc::default(), held: Rc::default(), lead: Rc::default(), left: Rc::default(), opened: Rc::default(), spaces: Rc::default(), _sized: sized }
+        Self { list, unseen, moved, apart: Rc::default(), pending, inset: Rc::new(Cell::new(px(0.))), covered: Rc::default(), held: Rc::default(), lead: Rc::default(), left: Rc::default(), opened: Rc::default(), spaces: Rc::default(), _sized: sized }
     }
 
     /// Put inside what floats over the list's bottom, filling it: measures its height as it's laid
@@ -160,8 +167,7 @@ impl ChatListState {
         if !self.list.is_following_tail() || count == 0 {
             return;
         }
-        let (over, under) = self.spaces.get();
-        let room = self.list.viewport_bounds().size.height - over - under - self.inset.get();
+        let room = self.room();
         self.list.scroll_to(gpui::ListOffset { item_ix: count, offset_in_item: px(0.) });
         self.list.scroll_by(-room);
         // (Shorter than the view, it sits at its bottom: the room over it stays.)
@@ -279,6 +285,71 @@ impl ChatListState {
         }
     }
 
+    /// Its messages are now a stretch from further back (`apart`), whose end isn't the latest: nothing
+    /// follows it, more read on goes below without moving what's shown, and the button goes to the
+    /// latest, which [`Self::is_apart`] then says. Or they go on to the latest again, the reader where
+    /// they are.
+    pub fn set_apart(&self, apart: bool) {
+        if self.apart.replace(apart) == apart {
+            return;
+        }
+        if apart {
+            self.list.set_follow_mode(FollowMode::Normal);
+        } else {
+            self.stay();
+            let top = self.list.logical_scroll_top();
+            self.list.set_follow_mode(FollowMode::Tail);
+            self.list.scroll_to(top);
+        }
+    }
+
+    pub fn is_apart(&self) -> bool {
+        self.apart.get()
+    }
+
+    /// From here on [`Self::has_moved`] says whether the reader scrolls themselves.
+    pub fn note_place(&self) {
+        self.moved.set(false);
+    }
+
+    pub fn has_moved(&self) -> bool {
+        self.moved.get()
+    }
+
+    /// At the very end, the list keeps to it as messages come: from here on it keeps to what's there.
+    pub fn stay(&self) {
+        let count = self.item_count();
+        if count > 0 && !self.list.is_following_tail() && self.list.logical_scroll_top().item_ix >= count {
+            self.list.scroll_to(gpui::ListOffset { item_ix: count, offset_in_item: px(0.) });
+            self.list.scroll_by(-self.room());
+        }
+    }
+
+    /// Whether something came that the reader hasn't seen, where the messages here don't say.
+    pub fn set_unseen(&self, unseen: bool) {
+        self.unseen.set(unseen);
+    }
+
+    /// How high the part of the view is that messages show in, all of it.
+    fn room(&self) -> Pixels {
+        let (over, under) = self.spaces.get();
+        self.list.viewport_bounds().size.height - over - under - self.inset.get()
+    }
+
+    /// The messages in view, and laid out next to it.
+    pub fn in_view(&self) -> Range<usize> {
+        let count = self.item_count();
+        let first = self.list.logical_scroll_top().item_ix;
+        if first >= count {
+            // (At the end: from the last one up.)
+            let first = (0..count).rev().take_while(|&ix| self.list.bounds_for_item(ix).is_some()).last().unwrap_or(count);
+            return first..count;
+        }
+        let bottom = self.list.viewport_bounds().bottom();
+        let last = (first..count).take_while(|&ix| self.list.bounds_for_item(ix).is_none_or(|bounds| bounds.top() < bottom)).take(200).last().unwrap_or(first);
+        first..last + 1
+    }
+
     /// Navigate to a message or a saved reading position once it is loaded.
     pub fn request_reveal(&self, row: String, offset: Pixels) {
         self.pending.replace(Some((row, offset)));
@@ -286,6 +357,11 @@ impl ChatListState {
 
     pub fn pending_reveal(&self) -> Option<(String, Pixels)> {
         self.pending.borrow().clone()
+    }
+
+    /// What was to be brought into view isn't there.
+    pub fn forget_reveal(&self) {
+        self.pending.take();
     }
 
     pub fn reveal_at(&self, item_ix: usize) {
@@ -297,6 +373,7 @@ impl ChatListState {
     pub fn jump_to_latest(&self) {
         self.pending.take();
         self.unseen.set(false);
+        self.apart.set(false);
         self.list.set_follow_mode(FollowMode::Tail);
     }
 
@@ -313,6 +390,7 @@ impl ChatListState {
     /// Scrolls by a distance (negative goes back in time), as the keyboard does.
     pub fn scroll_by(&self, distance: gpui::Pixels) {
         self.pending.take();
+        self.moved.set(true);
         let mut distance = distance;
         if self.list.logical_scroll_top().item_ix >= self.list.item_count() {
             if distance >= px(0.) {
@@ -340,7 +418,7 @@ impl ChatListState {
     }
 
     fn note_arrival(&self) {
-        if !self.list.is_following_tail() {
+        if !self.list.is_following_tail() && !self.apart.get() {
             self.unseen.set(true);
         }
     }
@@ -351,6 +429,9 @@ impl ChatListState {
     /// at all (far below), or its end below the view's. (Asked of the whole list alone, a long
     /// conversation never knew, and the button only came with something new.)
     fn away_from_latest(&self) -> bool {
+        if self.apart.get() {
+            return true;
+        }
         if self.list.is_following_tail() {
             return false;
         }

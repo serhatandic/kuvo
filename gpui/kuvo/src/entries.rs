@@ -47,6 +47,8 @@ use crate::time;
 pub enum Entry {
     /// The way back to earlier messages: they load as it comes into view.
     Earlier,
+    /// The way on to later messages, where those shown aren't the newest: they load the same way.
+    Later,
     /// One of its messages (boxed: a message is large, and most rows are one): yours, a note, a
     /// command you ran. (The agent's steps are drawn as their words and their groups.)
     Message(Box<Message>),
@@ -297,6 +299,7 @@ impl Entry {
     pub fn key(&self) -> &str {
         match self {
             Entry::Earlier => "earlier",
+            Entry::Later => "later",
             Entry::Working(_) => "working",
             Entry::Count(count) => &count.key,
             Entry::Message(message) => message.id(),
@@ -544,6 +547,15 @@ fn rows_of(mut conversation: Conversation, bot: bool) -> (Vec<Entry>, Vec<u64>) 
             revisions.push(revision);
             if yours { began = rows.len(); }
         }
+    }
+    // (Further back than its newest: how the last turn went on, and how many steps it took, isn't
+    // here to say.)
+    if conversation.later.is_some() {
+        turn.whole = false;
+        turn.close(true, &mut rows, &mut revisions);
+        rows.push(Entry::Later);
+        revisions.push(0);
+        return (rows, revisions);
     }
     if !conversation.running {
         turn.close(false, &mut rows, &mut revisions);
@@ -1002,7 +1014,7 @@ pub fn render(
         (actions_row(&actions.of, matches!(entry, Entry::Message(_)), &actions, cx), shown)
     });
     let body: AnyElement = match entry {
-        Entry::Earlier => own,
+        Entry::Earlier | Entry::Later => own,
         Entry::Outgoing { words, pasted, files, failed, waits, held, editing, delivery_line, .. } => {
             let sel = Selectable::new(selection.clone(), SharedString::from(entry.key().to_owned()), &[]);
             // (Its words with the names written for its files, as the composer drew them; its files
@@ -1360,7 +1372,7 @@ pub fn bot_rows(rows: &[Entry], there: impl Fn(usize) -> bool, unread: impl Fn(&
                     told = Told::Nothing;
                 }
             },
-            Entry::Earlier => {}
+            Entry::Earlier | Entry::Later => {}
             Entry::Group { .. } => {
                 close(&mut stands, &mut message, false);
                 told = Told::Nothing;
@@ -1543,6 +1555,17 @@ fn letter_units(letter: &Letter, base: &[u32], opened: bool, items: Option<&Item
         units.extend(Notice::units(&[base, &[NOTICE]].concat(), error, ""));
     }
     units
+}
+
+/// The message what's drawn at `path` of `entry` is in: one of its turn's steps', where it's a line
+/// that opens them.
+pub(crate) fn message_at<'a>(entry: &'a Entry, path: &[u32]) -> &'a str {
+    match entry {
+        Entry::Words { step, .. } | Entry::Sent { step, .. } => &step.id,
+        Entry::Steps { items, .. } => path.first().and_then(|&at| items.get(at as usize)).or(items.first()).map_or("", |(step, _)| &step.id),
+        Entry::Count(_) | Entry::Working(_) => entry.line().zip(path.first()).and_then(|((_, did), &at)| did.get(at as usize)).map_or("", |(step, _)| &step.id),
+        _ => entry.key(),
+    }
 }
 
 /// Read the full text without expanding the transcript. When visiting a hit, open only
