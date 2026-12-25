@@ -624,7 +624,8 @@ test("a bot keeping or clearing its own job offers Undo in its conversation", { 
   const since = d.box.agents.prompts().slice(turns);
   assert.equal(since.length, 1, `One turn, the person's: ${since.join("\n--\n")}`);
   assert.match(since[0], /The user undid your change to your job \(1 session at once\)/);
-  assert.match(since[0], /^At most three sessions at once\.$/m, "the old job is in force");
+  // (Its job is again what its agent was last told, so that isn't said once more.)
+  assert.doesNotMatch(since[0], /At most one session/, "the undone job isn't in force");
   assert.equal((await d.call("PATCH", `kuvo/bots/${id}`, { jobDetails: JOB }, app, 30000)).status, 200);
 
   for (const args of [{ summary: "Read", details: "Only read the board." }, { clear: true }]) {
@@ -749,7 +750,7 @@ test("Undo takes back only what the agent changed, whatever the person changes a
   const [changed] = await agents;
   assert.equal(changed.isError, false, changed.text);
   const [step, ...others] = await d.step();
-  assert.deepEqual([step.words, others], ["Job changed", []]);
+  assert.deepEqual([step.words, others], ["Mine’s job changed", []]);
   assert.equal((await d.answer(step, { answer: "undo" })).status, 200);
   let bot = await d.bot(id);
   assert.deepEqual([bot.name, bot.jobDetails], ["Mine", JOB]);

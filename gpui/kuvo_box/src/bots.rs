@@ -961,10 +961,10 @@ impl BoxClient {
     pub fn bot_seen(&self, bot: &str, visit: Visit) -> Result<()> {
         let visit = match visit {
             Visit { arrived: None, .. } => String::new(),
-            Visit { arrived: Some(came), left: None } => format!("?visit={came}"),
-            Visit { arrived: Some(came), left: Some(left) } => format!("?visit={came}&left={left}"),
+            Visit { arrived: Some(came), left: None } => format!("visit={came}"),
+            Visit { arrived: Some(came), left: Some(left) } => format!("visit={came}&left={left}"),
         };
-        let response = self.send(&Request::post(format!("kuvo/bots/{}/seen{visit}", crate::paths::segment(bot)), serde_json::json!({})))?;
+        let response = self.send(&Request::post(format!("kuvo/bots/{}/seen?{visit}", crate::paths::segment(bot)), serde_json::json!({})))?;
         if !response.is_success() {
             return Err(Error::Refused(Refusal::from_answer(response.status, &response.body)));
         }

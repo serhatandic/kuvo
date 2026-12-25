@@ -106,7 +106,9 @@ export const withoutPersonLine = text =>
 
 /** The rows of conversation `id` as `home` keeps them, a bot's quiet turns too, which its page leaves out. */
 export function keptRows(home, id) {
-  const db = new DatabaseSync(path.join(home, "agents/sessions", id, "messages-v1.sqlite"), { readOnly: true });
+  const file = path.join(home, "agents/sessions", id, "messages-v1.sqlite");
+  if (!fs.existsSync(file)) return [];
+  const db = new DatabaseSync(file, { timeout: 5000 });
   try {
     return db.prepare("SELECT body FROM message ORDER BY position").all().map(row => JSON.parse(row.body))
       .filter(row => row.metadata?.kuvo?.steerPending !== true);
