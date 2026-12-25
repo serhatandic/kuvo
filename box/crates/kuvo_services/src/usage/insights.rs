@@ -55,6 +55,8 @@ mod keep;
 mod slim;
 #[path = "insight_rollup.rs"]
 mod rollup;
+#[path = "insight_projects.rs"]
+mod projects;
 pub(crate) use views::register_views;
 use views::*;
 #[cfg(test)]
@@ -551,6 +553,7 @@ impl Service {
         super::repricing::schema(&db, &[super::repricing::EVENTS])?;
         lineage::schema(&db)?;
         rollup::schema(&db)?;
+        projects::schema(&db)?;
         Ok(db)
     }
     /// `db` again if the index it's on has moved since it was opened (`keep`, #5574). Called with

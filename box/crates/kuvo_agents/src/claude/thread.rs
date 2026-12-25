@@ -757,6 +757,15 @@ impl Thread for Conversation {
     fn resolve_steer(&self, receipt: SteerReceipt) -> AdapterCall<'_, Option<bool>> {
         Box::pin(self.send(|reply| Command::Resolve(receipt, reply)))
     }
+
+    fn has_message<'a>(&'a self, id: &'a str) -> AdapterCall<'a, Option<bool>> {
+        self.resolve_steer(SteerReceipt {
+            thread: self.session.clone(),
+            turn: String::new(),
+            message: prompt_id(&self.session, id.to_owned()),
+            holder: None,
+        })
+    }
 }
 
 struct Turn {

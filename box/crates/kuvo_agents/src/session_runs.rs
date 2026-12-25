@@ -372,6 +372,8 @@ struct Conversation {
     // Resuming the queue lets routine timers run again while a late
     // autonomous continuation from the stopped turn is still declined.
     routine_stopped: bool,
+    /// Its line couldn't be read as this resident started (`Service::restored`).
+    unrestored: bool,
     routine_timer: Option<u64>,
     routine_ready: u64,
     routine_judging: Option<Vec<routine::Candidate>>,
@@ -3281,6 +3283,7 @@ impl Service {
             .directory()
             .map(PathBuf::from)
             .ok_or(ErrorKind::NotFound)?;
+        policy.own_skills = crate::bot_memory::skills_folder(&self.settings.home, session, header.shared_fields());
         if matches!(&input.kind, TurnKind::Prompt(prompt) if !prompt.synthetic)
             && header
                 .into_fields()
@@ -3315,7 +3318,7 @@ impl Service {
         };
         if fresh && inside.is_some() {
             // (Its worktree can have come back just now, with something to say about it.)
-            input.instructions = line::with_yours(&self.settings.home, self.store.instructions(session).await.unwrap_or_default());
+            input.instructions = line::with_yours(&self.settings.home, self.store.instructions(session, &self.settings.home).await.unwrap_or_default());
         }
         let folder_here = tokio::fs::metadata(&directory)
             .await
@@ -3455,6 +3458,8 @@ impl Service {
         .await?
         .with_limits(self.limits.clone())
         .telling(self.tell(session));
+        #[cfg(debug_assertions)]
+        kuvo_store::test_stop::at("start-shown");
         // The user row now durably confirms the handoff. Until that write,
         // the selected input remains in the saved line. The agent hasn't
         // received the prompt, so the repository capture is still before it.
@@ -3473,12 +3478,18 @@ impl Service {
         };
         let immediate_start = !retry && pending_start.is_some() && matches!(input.kind, TurnKind::Prompt(_));
         match input.kind {
-            TurnKind::Prompt(_) | TurnKind::Compact { .. } if !immediate_start && !retry => {
+            TurnKind::Prompt(_) if !immediate_start && !retry => {
+                let starts = crate::inbox::Left::Starts(input.model.provider.clone());
+                self.leave_line(session, &input.id, row.clone(), starts).await?;
+            }
+            TurnKind::Compact { .. } => {
                 self.leave_line(session, &input.id, row.clone(), crate::inbox::Left::Began).await?;
             }
             TurnKind::AgentStarted => self.delivered(session, &input.id, row.clone()).await,
             _ => {}
         }
+        #[cfg(debug_assertions)]
+        kuvo_store::test_stop::at("start-left");
         let mut writer = writer.with_snapshots(snapshots);
         let id = input.id.clone();
         let compacting = matches!(input.kind, TurnKind::Compact { .. });

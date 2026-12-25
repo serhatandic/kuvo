@@ -492,7 +492,6 @@ async fn an_event_for_each_dashboard_arrives_checked() {
     let analytics = noted(home.path().join("analytics"), config(&url, 0)).await;
     let events: Vec<Event> = vec![
         TurnFinished { agent: Some(Agent::OpenCode), end: Some(TurnEnd::Completed), started_by: Some(StartedBy::User), ..Default::default() }.into(),
-        ComputerAdded { outcome: Some(Outcome::Succeeded), ..Default::default() }.into(),
         UpdateStep { step: Some(UpdateStage::Failed), code: Some(UpdateCode::Network), from_version: Version::new("0.8.0"), to_version: Version::new("0.8.1") }.into(),
         SystemCrashed { commit: None, phase: Some(CrashPhase::Turn), uptime_s: Seconds::new(75) }.into(),
         SystemUncleanExit { previous_version: Version::new("0.8.0"), previous_uptime_s: Seconds::new(30) }.into(),

@@ -200,13 +200,13 @@ fn the_note_waits_for_whats_new(cx: &mut TestAppContext) {
     let (home, cx) = open(cx, stand_in.clone(), folder.path());
     assert!(shown(cx, "usage-note"));
     let workspace = home.read_with(cx, |home, _| home.workspace().clone());
-    workspace.update(cx, |workspace, cx| workspace.show_whats_new(cx));
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_whats_new(window, cx));
     cx.run_until_parked();
     if !workspace.read_with(cx, |workspace, _| workspace.whats_new_shown()) {
         panic!("What's New didn't open over the stand-in");
     }
     assert!(!shown(cx, "usage-note"), "not both at once: What's New first");
-    workspace.update(cx, |workspace, cx| workspace.close_whats_new(cx));
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_area(kuvo::area::Area::Sessions, window, cx));
     cx.run_until_parked();
     assert!(shown(cx, "usage-note"), "then the note");
 }
@@ -339,14 +339,14 @@ fn after_an_update_under_the_app_the_new_box_is_asked_again(cx: &mut TestAppCont
     stand_in.analytics_unnoted();
     stand_in.here_kuvo("0.8.0-beta.34");
     let workspace = home.read_with(cx, |home, _| home.workspace().clone());
-    workspace.update(cx, |workspace, cx| workspace.show_whats_new(cx));
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_whats_new(window, cx));
     home.update_in(cx, |home, _, cx| home.read_at_once(cx));
     cx.run_until_parked();
     assert_eq!(asked(), at_launch + 1, "its box on another version is asked again");
     assert_eq!(stand_in.seen_at("GET", "kuvo/box/at-work").len(), menu_bar + 1, "and whether it's in the menu bar");
     assert!(workspace.read_with(cx, |workspace, _| workspace.whats_new_shown()), "What's New didn't open over the stand-in");
     assert!(!shown(cx, "usage-note"), "What's New first");
-    workspace.update(cx, |workspace, cx| workspace.close_whats_new(cx));
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_area(kuvo::area::Area::Sessions, window, cx));
     cx.run_until_parked();
     assert!(shown(cx, "usage-note"), "then the note, without a relaunch");
     click(cx, "usage-note-close");

@@ -41,8 +41,6 @@ pub enum SharedKind {
     /// Whether agents use the Work Queue by default.
     SetupQueueUse,
     SetupSubagents,
-    /// Releases whose What’s New has been seen anywhere in the setup.
-    SetupWhatsNewSeen,
     /// The setup's once-only Chief: its bot id, or settled when it was already deleted.
     SetupPrimaryBot,
     /// What each computer found on its disk about Chief and whether its person was welcomed.

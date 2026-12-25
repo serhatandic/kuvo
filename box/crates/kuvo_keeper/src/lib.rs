@@ -7,6 +7,7 @@ pub mod app;
 pub mod build_stamp;
 #[cfg(unix)]
 pub mod crontab;
+mod fetch;
 pub mod fleet;
 mod lease;
 pub mod own;

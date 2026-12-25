@@ -159,14 +159,13 @@ pub(super) fn make_view(
         analytics_here: super::analytics::Here::of(link, own.map(|own| own.public.as_str())),
         queue_use_revision: super::queue_use::revision(link),
         subagents_revision: super::subagents::revision(link),
-        whats_new_seen: super::whats_new::kept(link),
         primary_bot,
         model_stars: link
             .value(SharedKind::SetupStarredModels)
             .map(|value| model_stars::list(Some(value))),
         local_wipe: crate::wipe::ready_for_shutdown(files.root(), link),
         pending_wipes: removal::pending_wipes(link),
-        manage: manage_facts::manage_facts(files, link, own, lease, kind),
+        manage: manage_facts::manage_facts(files, link, own, kind),
         personalities: match preferences::library(files, link) {
             Ok(library) => Ok(library.document()),
             Err(Error::PersonalityVersion(version)) => Err(PersonalityProblem::Version(version)),

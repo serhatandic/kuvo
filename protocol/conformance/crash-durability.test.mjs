@@ -90,6 +90,8 @@ test("seeded resident crashes preserve confirmed work, messages, wakes and outpu
         if (released && saved.steered) {
           return heard(saved.words)===1 || queued.some(row=>/not confirmed/i.test(row.deliveryLine ?? ""));
         }
+        // (Shown in the conversation isn't enough: its agent heard it, or it still waits.)
+        if (released) return heard(saved.words)===1 || queued.length===1;
         return sent.length===1 || queued.length===1;
       }, () => `confirmed message lost: ${saved.message}; queue=${JSON.stringify(snapshot)} messages=${JSON.stringify(messages)} heard=${JSON.stringify(said())}\n${child.log()}`,15000);
       if (saved.woken || saved.wakeRetried) {
@@ -101,7 +103,7 @@ test("seeded resident crashes preserve confirmed work, messages, wakes and outpu
           const queued = (wakeQueue.items ?? []).filter(row=>row.words?.includes(saved.wakeNote));
           const sent = wakeRows.filter(row=>row.type==="user" && row.text?.includes(saved.wakeNote));
           assert.ok(queued.length<=1 && sent.length<=1 && heard(saved.wakeNote)<=1, "duplicate wake");
-          return heard(saved.wakeNote)===1 || queued.length===1 || sent.length===1;
+          return heard(saved.wakeNote)===1 || queued.length===1;
         },()=>`confirmed wake lost: ${saved.wakeNote}; prompts=${JSON.stringify(said())} queue=${JSON.stringify(wakeQueue)} rows=${JSON.stringify(wakeRows)}\n${child.log()}`,15000);
       }
       assert.ok(heard(saved.wakeNote)<=1, "duplicate wake");
