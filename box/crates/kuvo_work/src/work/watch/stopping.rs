@@ -66,7 +66,7 @@ impl Work {
 
     /// Whether a session may have wake-ups or watches of its own waiting: also where that can't be read.
     pub fn has_wake_ups(&self, session: &str) -> bool {
-        let count = wakes::Database::of(&self.home).read(|tables| wakes::from_files::known(tables).and_then(|()| tables.count(session)));
+        let count = wakes::Database::of(&self.home).read(|tables| wakes::from_files::known_of(tables, session).and_then(|()| tables.count(session)));
         !count.is_ok_and(|count| count == (0, 0))
     }
 
@@ -78,8 +78,9 @@ impl Work {
         if let Err(error) = wakes::Database::of(&self.home).write(|tables| tables.cancel_all(session)) {
             eprintln!("Kuvo could not cancel the wake-ups of {session}: {error}");
         }
-        // (Those the version before finds, should it come back.)
-        if wakes::from_files::tried(&self.home).unwrap_or(true) {
+        // (Those the version before finds, should it come back, and those that couldn't be read yet.)
+        let unread = || wakes::Database::of(&self.home).read(|tables| wakes::from_files::known_of(tables, session)).is_err();
+        if wakes::from_files::tried(&self.home).unwrap_or(true) || unread() {
             for kind in ["wakes", "watches"] {
                 let _ = std::fs::remove_dir_all(self.home.join("wakes").join(session).join(kind));
             }

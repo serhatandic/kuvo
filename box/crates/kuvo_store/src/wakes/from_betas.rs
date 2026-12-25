@@ -3,12 +3,12 @@
 //!
 //! COMPAT(0.8.1): Goes with 0.8.1, when every computer on a beta has 0.8.0.
 
-use std::{fs, io, path::{Path, PathBuf}, time::{Duration, UNIX_EPOCH}};
+use std::{fs, io::{self, Read}, path::{Path, PathBuf}, time::{Duration, UNIX_EPOCH}};
 
 use serde::{Deserialize, Serialize};
 
 use crate::files;
-use super::{Alert, Contents, Sent, from_files::{letters, names, parsed, text, written}};
+use super::{Alert, Contents, Reading, Sent, Watch, from_files::{letters, names, parsed, text, written}};
 
 /// The last delivery of a wake-up, by its letters (`.occurrences`).
 #[derive(Deserialize, Serialize)]
@@ -29,9 +29,17 @@ fn completion(folder: &Path, key: &str) -> io::Result<Option<Completion>> {
 /// one that's a link is no place of theirs.)
 pub(super) fn roots(folder: &Path) -> Vec<PathBuf> {
     let stages = [".took", ".taking", "inbox"].iter().map(|name| folder.join(name))
-        .filter(|stage| fs::symlink_metadata(stage).is_ok_and(|stage| stage.is_dir()));
+        .filter(|stage| real_folder(stage));
     std::iter::once(folder.to_owned()).chain(stages).collect()
 }
+
+/// Whether a sandbox's folder is one, no link to another's.
+pub(super) fn real_folder(folder: &Path) -> bool {
+    fs::symlink_metadata(folder).is_ok_and(|folder| folder.is_dir())
+}
+
+/// The most a sandbox's file has.
+const LARGEST: u64 = 65_536;
 
 /// Whether a sandbox's file is one: no link to another's, and not too large for a note.
 pub(super) fn plain(file: &Path) -> bool {
@@ -40,7 +48,30 @@ pub(super) fn plain(file: &Path) -> bool {
     let one = std::os::unix::fs::MetadataExt::nlink(&found) == 1;
     #[cfg(not(unix))]
     let one = true;
-    found.is_file() && found.len() <= 65_536 && one
+    found.is_file() && found.len() <= LARGEST && one
+}
+
+/// What a sandbox's file says, as `text`; none for what isn't `plain`.
+pub(super) fn plain_text(file: &Path) -> Option<String> {
+    if !plain(file) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    kuvo_os::files::open_plain(file).ok()?.take(LARGEST).read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).trim_end_matches(['\n', '\r']).to_owned()).filter(|text| !text.is_empty())
+}
+
+/// A watch as a sandbox asks for one: how often, its check, what for, and how it's shown. Nothing
+/// else there is its to say.
+pub(super) fn staged_watch(folder: &Path, key: &str) -> Option<Watch> {
+    if !real_folder(folder) {
+        return None;
+    }
+    let field = |name: &str| plain_text(&folder.join(name));
+    Some(Watch {
+        letters: key.to_owned(), every: field("every")?.trim().to_owned(), check: field("check")?, note: field("note")?,
+        summary: field("summary"), next: 0, reading: Reading::default(),
+    })
 }
 
 pub(super) fn cancelled(folder: &Path, key: &str) -> bool {

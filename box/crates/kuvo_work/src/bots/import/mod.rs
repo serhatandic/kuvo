@@ -249,7 +249,7 @@ fn mark_have(bots: &Bots, bot: &mut BotPlan, existing: &str, id: &str) -> Result
     };
     let details = job_of(&here, false).details;
     let memory = fs::read_to_string(here.folder.join(MEMORY)).unwrap_or_default();
-    let wakes: Vec<Wake> = bots.wakes().places().read(|tables| tables.wakes(existing))
+    let wakes: Vec<Wake> = bots.wakes().places().read_of(existing, |tables| tables.wakes(existing))
         .map_err(|_| "The wake-ups of a bot you imported before could not be read. Try again in a moment.")?
         .into_iter()
         .filter(|wake| linked.wakes.contains(&wake.letters))

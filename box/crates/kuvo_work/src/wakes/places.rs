@@ -30,6 +30,11 @@ impl Places {
         self.database.read(|tables| from_files::known(tables).and_then(|()| read(tables)))
     }
 
+    /// The same of the bot or conversation `id`: an error also where its own aren't known yet.
+    pub(crate) fn read_of<T>(&self, id: &str, read: impl FnOnce(&Tables<'_>) -> Kept<T>) -> Kept<T> {
+        self.database.read(|tables| from_files::known_of(tables, id).and_then(|()| read(tables)))
+    }
+
     /// Where a place's clock is set, and a bot's other things are. (A conversation has no folder:
     /// its clock is the one above it.)
     pub(crate) fn folder(&self, place: &Place) -> PathBuf {
@@ -68,7 +73,7 @@ impl Places {
         }
         let bot = names(&self.bots).into_iter().find(|id| text(&self.bots.join(id).join("session")).trim() == session);
         let id = bot.as_deref().unwrap_or(session);
-        let kept = self.read(|tables| tables.place(id))?;
+        let kept = self.read_of(id, |tables| tables.place(id))?;
         Ok(kept.or_else(|| bot.map(|id| Place { id, ..Place::default() })).filter(|place| self.stays(place, session)))
     }
 
@@ -116,7 +121,7 @@ impl Places {
 
     /// A bot's or a conversation's own, by its ID.
     pub(crate) fn listing(&self, id: &str, detail: Detail) -> Kept<Listing> {
-        Ok(self.read(|tables| tables.all(id))?.map(|all| Listing::of(&all, detail)).unwrap_or_default())
+        Ok(self.read_of(id, |tables| tables.all(id))?.map(|all| Listing::of(&all, detail)).unwrap_or_default())
     }
 }
 

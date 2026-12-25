@@ -176,9 +176,12 @@ impl Contents {
 
     /// What `folder` brings for `id`; none where it brings none.
     pub fn carried(folder: &Path, id: &str) -> io::Result<Option<Self>> {
-        let Some(kept) = CARRIED_FORMAT.read(&folder.join(CARRIED)).map_err(io::Error::other)? else {
-            return from_files::read(folder, id, !id.starts_with("ses_"));
-        };
+        Self::saved_in(folder, id)?.map_or_else(|| from_files::read(folder, id, !id.starts_with("ses_")), |all| Ok(Some(all)))
+    }
+
+    /// What `save` left in `folder`, for `id`.
+    fn saved_in(folder: &Path, id: &str) -> io::Result<Option<Self>> {
+        let Some(kept) = CARRIED_FORMAT.read(&folder.join(CARRIED)).map_err(io::Error::other)? else { return Ok(None) };
         let mut all: Self = serde_json::from_value(kept.fields.into())?;
         all.place.id = id.to_owned();
         Ok(Some(all))
@@ -207,7 +210,7 @@ pub type Database = sqlite::Database<Wakes>;
 
 /// Whether the bot or conversation `id` is on its way to another computer.
 pub fn moving(home: &Path, id: &str) -> Result<bool, sqlite::Error> {
-    let place = Database::of(home).read(|tables| from_files::known(tables).and_then(|()| tables.place(id)))?;
+    let place = Database::of(home).read(|tables| from_files::known_of(tables, id).and_then(|()| tables.place(id)))?;
     Ok(place.is_some_and(|place| place.moving()))
 }
 

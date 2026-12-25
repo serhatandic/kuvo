@@ -281,7 +281,7 @@ pub(crate) fn keep_with(folder: &std::path::Path, wakes: Vec<Wake>) -> std::io::
 pub(crate) fn plan_for(places: &Places, bot: &str, letters: &str, due: i64, every: Option<&str>, summary: String, note: &str) -> Result<(), Not> {
     from_files::take_brought(&places.home, bot)?;
     places.database.write(|tables| {
-        from_files::known(tables)?;
+        from_files::known_of(tables, bot)?;
         if tables.named(bot, letters)? {
             return Ok(());
         }
@@ -305,7 +305,7 @@ pub(crate) fn plan_for(places: &Places, bot: &str, letters: &str, due: i64, ever
 /// Takes a bot's planned one away, if it still has it.
 pub(crate) fn call_off(places: &Places, bot: &str, letters: &str) -> Result<(), Not> {
     from_files::take_brought(&places.home, bot)?;
-    if places.read(|tables| tables.wake(bot, letters))?.is_some() {
+    if places.read_of(bot, |tables| tables.wake(bot, letters))?.is_some() {
         places.database.write(|tables| tables.remove_wake(bot, letters))?;
     }
     Ok(())

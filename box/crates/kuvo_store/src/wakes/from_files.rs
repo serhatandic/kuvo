@@ -5,20 +5,28 @@
 //! They're taken in as Kuvo starts. Until its version is confirmed the files stay as they are, for
 //! the version it may go back to, and each start takes them in afresh; then they go to the trash.
 //!
+//! Each bot's and each conversation's are read on their own: one whose files can't be read keeps them
+//! and has none meanwhile, which is said where its own are asked for, and is tried again by itself.
+//!
 //! COMPAT(2027-06-25): Goes when no version before 0.8.0 is updated from, moved from or restored.
 
-use std::{collections::BTreeSet, fs, io, path::Path, time::UNIX_EPOCH};
+use std::{collections::{BTreeSet, HashSet}, fs, io, path::{Path, PathBuf}, sync::{LazyLock, Mutex, PoisonError}, time::UNIX_EPOCH};
 
 use super::{Alert, CARRIED, Contents, Database, Place, Reading, Tables, Wake, Watch, from_betas};
 use crate::{at_computer::BACK, files, sqlite};
 use kuvo_protocol::display_words::WHEN_BACK;
 
 /// `state`'s record of the files: `TRIED` while they're the ones that count, `TAKEN` once they
-/// aren't, `AWAY` once they're in the trash too. Empty where they couldn't be read.
+/// aren't, `AWAY` once they're in the trash too.
 const FILES: &str = "files";
 const TRIED: &str = "tried";
 const TAKEN: &str = "taken";
 const AWAY: &str = "away";
+/// `state`'s list (JSON) of those whose files couldn't be read yet: by ID, or a whole `ROOTS` folder
+/// (`bots/`). They have no place in the database until then.
+const UNREAD: &str = "unread";
+/// Where the files are, and whether they're bots'.
+const ROOTS: [(&str, bool); 2] = [("bots", true), ("wakes", false)];
 /// How long what's in the trash stays there.
 pub const TRASH: std::time::Duration = std::time::Duration::from_secs(30 * 86_400);
 /// A bot's folder has other things too.
@@ -30,38 +38,96 @@ const OF_A_BOT: [&str; 11] =
 #[must_use]
 pub struct TakenIn(());
 
-/// Takes in the files of the home at `home`, all of them or none, unless they were before. They
+/// What a folder has: all that can be kept, and what in it can't be understood, each as it's said.
+#[derive(Default)]
+struct Found {
+    all: Option<Contents>,
+    damaged: Vec<String>,
+}
+
+impl Found {
+    fn say_damaged(&self, id: &str) {
+        if !self.damaged.is_empty() {
+            say(format!("Some of the older wake-ups and watches of {id} can't be understood, and go to the trash as they are: {}", self.damaged.join(", ")));
+        }
+    }
+}
+
+/// Said once: each is come across again and again.
+fn say(line: String) {
+    static SAID: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+    if !SAID.lock().unwrap_or_else(PoisonError::into_inner).contains(&line) {
+        eprintln!("{line}");
+        SAID.lock().unwrap_or_else(PoisonError::into_inner).insert(line);
+    }
+}
+
+fn say_unread(id: &str, error: &io::Error) {
+    say(format!("The older wake-ups and watches of {id} can't be read yet, and are tried again: {error}"));
+}
+
+/// Takes in the files of the home at `home`, all that can be read, unless they were before. They
 /// count until `settle`.
 pub fn take_in(home: &Path, now_ms: i64) -> Result<TakenIn, sqlite::Error> {
     if !tried(home)? {
         return Ok(TakenIn(()));
     }
-    let database = Database::of(home);
-    let found = match found(home) {
-        Ok(found) => found,
-        Err(error) => {
-            // (Once: each change wakes what follows them, and this is tried again and again.)
-            if database.read(|tables| tables.state(FILES))?.as_deref() != Some("") {
-                database.write(|tables| tables.put_state(FILES, ""))?;
-            }
-            return Err(error.into());
-        }
+    let (mut taken, mut unread) = (Vec::new(), BTreeSet::new());
+    let mut hold_back = |id: String, error: &io::Error| {
+        say_unread(&id, error);
+        unread.insert(id);
     };
-    database.write(|tables| {
+    for (root, bot) in ROOTS {
+        let folder = home.join(root);
+        let ids = listed(&folder).unwrap_or_else(|error| {
+            hold_back(whole(root), &error);
+            Vec::new()
+        });
+        for id in ids {
+            match look(&folder.join(&id), &id, bot) {
+                Ok(found) => {
+                    found.say_damaged(&id);
+                    taken.extend(found.all);
+                }
+                Err(error) => hold_back(id, &error),
+            }
+        }
+    }
+    Database::of(home).write(|tables| {
         for place in tables.places()? {
             tables.remove_place(&place.id)?;
         }
-        found.iter().try_for_each(|all| tables.put_all(all))?;
+        taken.iter().try_for_each(|all| tables.put_all(all))?;
         tables.forget_sent(now_ms - TRASH.as_millis() as i64)?;
+        put_unread(tables, &unread)?;
         tables.put_state(FILES, TRIED)
     })?;
     Ok(TakenIn(()))
 }
 
+/// How `UNREAD` names all of a `ROOTS` folder.
+fn whole(root: &str) -> String {
+    format!("{root}/")
+}
+
+fn unread(tables: &Tables<'_>) -> Result<BTreeSet<String>, sqlite::Error> {
+    Ok(tables.state(UNREAD)?.map(|kept| serde_json::from_str(&kept)).transpose().map_err(io::Error::from)?.unwrap_or_default())
+}
+
+fn put_unread(tables: &Tables<'_>, unread: &BTreeSet<String>) -> Result<(), sqlite::Error> {
+    tables.put_state(UNREAD, &serde_json::to_string(unread).map_err(io::Error::from)?)
+}
+
+/// What came for `id` is kept: what's still in its older files is no longer waited for.
+pub fn superseded(tables: &Tables<'_>, id: &str) -> Result<(), sqlite::Error> {
+    let mut unread = unread(tables)?;
+    if unread.remove(id) { put_unread(tables, &unread) } else { Ok(()) }
+}
+
 /// All that a home's older files have.
 fn found(home: &Path) -> io::Result<Vec<Contents>> {
     let mut found = Vec::new();
-    for (root, bot) in [("bots", true), ("wakes", false)] {
+    for (root, bot) in ROOTS {
         for id in listed(&home.join(root))? {
             found.extend(read(&home.join(root).join(&id), &id, bot)?);
         }
@@ -69,11 +135,15 @@ fn found(home: &Path) -> io::Result<Vec<Contents>> {
     Ok(found)
 }
 
-/// What a home keeps, as it was last saved: by its files, where those are the ones that count.
+/// What a home keeps, as it was last saved: by its files, where those are the ones that count. An
+/// error where some can't be read: that isn't that there are none.
 pub fn saved(home: &Path) -> Result<Vec<Contents>, sqlite::Error> {
     let kept = Database::saved(home, |tables| {
         if counted(tables)? {
             return Ok::<_, sqlite::Error>(None);
+        }
+        if !unread(tables)?.is_empty() {
+            return Err(not_read());
         }
         tables.places()?.iter().filter_map(|place| tables.all(&place.id).transpose()).collect::<Result<Vec<_>, _>>().map(Some)
     })?;
@@ -95,7 +165,7 @@ fn cleared(home: &Path, now_ms: i64) -> Result<bool, sqlite::Error> {
         return Ok(true);
     }
     if let Err(error) = put_away(home, now_ms) {
-        eprintln!("The older files of the wake-ups couldn't go to the trash yet: {error}");
+        say(format!("The older files of the wake-ups couldn't go to the trash yet: {error}"));
         return Ok(false);
     }
     database.write(|tables| tables.put_state(FILES, AWAY))?;
@@ -115,7 +185,7 @@ fn counted(tables: &Tables<'_>) -> Result<bool, sqlite::Error> {
 /// couldn't be read yet.
 pub(super) fn let_go(tables: &Tables<'_>, home: &Path, id: &str) -> Result<(), sqlite::Error> {
     let paused = home.join("wakes").join(id).join("paused");
-    if counted(tables)? && Path::new(id).file_name() == Some(id.as_ref())
+    if (counted(tables)? || unread(tables)?.contains(id)) && Path::new(id).file_name() == Some(id.as_ref())
         && files::read(&paused)?.is_some_and(|hold| matches!(hold.trim_ascii(), b"archived" | b""))
     {
         files::remove_file_synced(&paused)?;
@@ -125,74 +195,161 @@ pub(super) fn let_go(tables: &Tables<'_>, home: &Path, id: &str) -> Result<(), s
 
 /// An error until they were taken in: nothing is known of them, which isn't that there are none.
 pub fn known(tables: &Tables<'_>) -> Result<(), sqlite::Error> {
-    match tables.state(FILES)?.is_none_or(|state| state.is_empty()) {
-        true => Err(io::Error::other("the files of the version before couldn't be read yet. That's tried again by itself.").into()),
-        false => Ok(()),
-    }
+    if tables.state(FILES)?.is_none() { Err(not_read()) } else { Ok(()) }
+}
+
+/// The same for those of the bot or conversation `id`.
+pub fn known_of(tables: &Tables<'_>, id: &str) -> Result<(), sqlite::Error> {
+    known(tables)?;
+    let unread = unread(tables)?;
+    let root = ROOTS[usize::from(id.starts_with("ses_"))].0;
+    if unread.contains(id) || unread.contains(&whole(root)) { Err(not_read()) } else { Ok(()) }
+}
+
+fn not_read() -> sqlite::Error {
+    io::Error::other("the files of the version before can't be read yet. That's tried again by itself.").into()
 }
 
 /// What folders brought with them (`Contents::carried`): a bot's as it was just made or put back from
-/// the trash, or an older home's that was moved here. `leaves`: a bot not looked at now. False where
-/// some couldn't be taken in yet.
+/// the trash, or an older home's that was moved here. And what couldn't be read before. `leaves`: a bot
+/// not looked at now. False where some couldn't be taken in yet.
 pub fn take_carried(home: &Path, leaves: impl Fn(&str) -> bool) -> Result<bool, sqlite::Error> {
     // (On trial, those of a bot made meanwhile are shown, and stay for the version before.)
     let stay = tried(home)?;
-    if !stay && !cleared(home, crate::now_ms())? {
-        return Ok(false);
-    }
-    let (database, mut whole) = (Database::of(home), true);
-    for (root, bot) in [("bots", true), ("wakes", false)] {
-        if stay && !bot {
-            continue;
-        }
-        for id in listed(&home.join(root))? {
-            let folder = home.join(root).join(&id);
-            if !bot && !id.starts_with("ses_") || bot && (!brings(&folder) || leaves(&id)) {
+    let away = stay || cleared(home, crate::now_ms())?;
+    let database = Database::of(home);
+    let before = database.read(unread)?;
+    let (mut left, mut gone) = (BTreeSet::new(), true);
+    for (root, bot) in ROOTS {
+        let folder = home.join(root);
+        let ids = match listed(&folder) {
+            Ok(ids) => ids,
+            Err(error) => {
+                say_unread(&whole(root), &error);
+                left.insert(whole(root));
                 continue;
             }
-            if let Err(error) = take_one(&database, &folder, &id, stay) {
-                eprintln!("The wake-ups that came with {id} couldn't be taken in yet: {error}");
-                whole = false;
+        };
+        for id in ids {
+            let from = folder.join(&id);
+            let held = before.contains(&id) || before.contains(&whole(root));
+            // (Until the files that were taken in are away, others there may be theirs.)
+            let brought = away && if bot { brings(&from) } else { !stay && id.starts_with("ses_") };
+            if !held && !brought {
+                continue;
+            }
+            if bot && leaves(&id) {
+                if held {
+                    left.insert(id);
+                }
+                continue;
+            }
+            match take_one(home, &from, &id, Taking { bot, stay, held }) {
+                Ok(done) => gone &= done,
+                Err(error) => {
+                    say_unread(&id, &error.into());
+                    left.insert(id);
+                }
             }
         }
     }
-    Ok(whole)
+    if left != before {
+        database.write(|tables| {
+            // (Another may have done the same meanwhile.)
+            let mut now = unread(tables)?;
+            now.retain(|id| !before.contains(id));
+            now.extend(left.iter().cloned());
+            put_unread(tables, &now)
+        })?;
+    }
+    Ok(away && gone && left.is_empty())
 }
 
 /// Takes in what the folder of the bot `id` brought, before anything else is kept for it: an error
 /// where that can't be yet.
 pub fn take_brought(home: &Path, id: &str) -> Result<(), sqlite::Error> {
-    let folder = home.join("bots").join(id);
-    if Database::of(home).read(|tables| tables.place(id))?.is_some() || !brings(&folder)
-        // (On trial they stay where they are, for the version before.)
-        || take_carried(home, |other| other != id)? && (tried(home)? || !brings(&folder))
-    {
+    let (database, folder) = (Database::of(home), home.join("bots").join(id));
+    let there = || database.read(|tables| tables.place(id)).map(|place| place.is_some());
+    if there()? || !brings(&folder) {
         return Ok(());
     }
-    Err(io::Error::other("those the bot came with couldn't be read yet. That's tried again by itself.").into())
+    take_carried(home, |other| other != id)?;
+    // (On trial they stay where they are, for the version before.)
+    let read = || database.read(|tables| Ok::<_, sqlite::Error>(counted(tables)? && known_of(tables, id).is_ok()));
+    if there()? || !brings(&folder) || read()? {
+        return Ok(());
+    }
+    Err(not_read())
 }
 
+/// (What can't be looked at may be some.)
 fn brings(folder: &Path) -> bool {
-    [CARRIED].iter().chain(&OF_A_BOT).any(|part| fs::symlink_metadata(folder.join(part)).is_ok())
+    [CARRIED].iter().chain(&OF_A_BOT).any(|part| !matches!(present(fs::symlink_metadata(folder.join(part))), Ok(None)))
 }
 
-fn take_one(database: &Database, folder: &Path, id: &str, stay: bool) -> Result<(), sqlite::Error> {
+#[derive(Clone, Copy)]
+struct Taking {
+    bot: bool,
+    /// The files stay, for the version before.
+    stay: bool,
+    /// They couldn't be read before.
+    held: bool,
+}
+
+/// Whether its files are gone from there too, where they don't `stay`.
+fn take_one(home: &Path, folder: &Path, id: &str, how: Taking) -> Result<bool, sqlite::Error> {
+    let database = Database::of(home);
     // (One that has a place already: left by a move that was given up as Kuvo ended.)
     let mut place = database.read(|tables| tables.place(id))?;
-    if place.is_none() && let Some(all) = Contents::carried(folder, id)? {
-        // (Another may have taken them in meanwhile, and their files with them.)
-        place = database.write(|tables| match tables.place(id)? {
-            None => tables.put_all(&all).map(|()| None),
-            place => Ok(place),
-        })?;
+    let mut keep = how.held || place.is_some();
+    if place.is_none() {
+        let found = match Contents::saved_in(folder, id)? {
+            Some(all) => Found { all: Some(all), ..Found::default() },
+            None => look(folder, id, how.bot)?,
+        };
+        found.say_damaged(id);
+        keep |= !found.damaged.is_empty();
+        if let Some(all) = found.all {
+            // (Another may have taken them in meanwhile, and their files with them.)
+            place = database.write(|tables| match tables.place(id)? {
+                None => tables.put_all(&all).map(|()| None),
+                place => Ok(place),
+            })?;
+        }
     }
-    if stay || place.is_some_and(|place| place.moving()) {
-        return Ok(());
+    if how.stay || place.is_some_and(|place| place.moving()) {
+        return Ok(true);
     }
-    if id.starts_with("ses_") {
-        return Ok(files::remove_tree_synced(folder)?);
+    let gone = match (keep, how.bot) {
+        (true, bot) => set_aside(home, folder, id, bot),
+        (false, true) => Contents::leave(folder),
+        (false, false) => files::remove_tree_synced(folder),
+    };
+    if let Err(error) = &gone {
+        say(format!("The older files of the wake-ups of {id} couldn't go yet: {error}"));
     }
-    Ok(Contents::leave(folder)?)
+    Ok(gone.is_ok())
+}
+
+/// The files `folder` has of them go to the trash as they are.
+fn set_aside(home: &Path, folder: &Path, id: &str, bot: bool) -> io::Result<()> {
+    let trash = (crate::now_ms()..).map(|at| trash(home, at)).find(|trash| fs::symlink_metadata(trash).is_err()).expect("a time without any");
+    if !bot {
+        return away(folder, &trash.join("wakes").join(id));
+    }
+    [CARRIED].iter().chain(&OF_A_BOT).try_for_each(|part| match present(fs::symlink_metadata(folder.join(part)))? {
+        Some(_) => away(&folder.join(part), &trash.join("bots").join(id).join(part)),
+        None => Ok(()),
+    })
+}
+
+fn trash(home: &Path, at: i64) -> PathBuf {
+    home.join("trash").join(format!("wakes-{at}"))
+}
+
+fn away(from: &Path, to: &Path) -> io::Result<()> {
+    files::create_private_dirs(files::parent(to)?)?;
+    files::replace_synced(from, to)
 }
 
 pub(super) fn remove(folder: &Path) -> io::Result<()> {
@@ -207,28 +364,35 @@ pub(super) fn remove(folder: &Path) -> io::Result<()> {
 }
 
 fn put_away(home: &Path, now_ms: i64) -> io::Result<()> {
-    let trash = home.join("trash").join(format!("wakes-{now_ms}"));
-    let away = |from: &Path, to: &Path| {
-        files::create_private_dirs(files::parent(to)?)?;
-        files::replace_synced(from, to)
-    };
-    let taken = Database::of(home).read(|tables| tables.places()).map_err(io::Error::other)?;
-    for id in listed(&home.join("bots"))? {
-        // (One that came since brings its own: `take_carried`.)
-        if !taken.iter().any(|place| place.id == id) {
+    let trash = trash(home, now_ms);
+    let (taken, unread) = Database::of(home).read(|tables| Ok::<_, sqlite::Error>((tables.places()?, unread(tables)?)))?;
+    // (One that can't go doesn't keep the others there.)
+    let mut stays = Ok(());
+    for (root, bot) in ROOTS {
+        if unread.contains(&whole(root)) {
             continue;
         }
-        let folder = home.join("bots").join(&id);
-        for part in OF_A_BOT {
-            if fs::symlink_metadata(folder.join(part)).is_ok() {
-                away(&folder.join(part), &trash.join("bots").join(&id).join(part))?;
+        for id in listed(&home.join(root))? {
+            let (folder, to) = (home.join(root).join(&id), trash.join(root).join(&id));
+            if unread.contains(&id) {
+                continue;
+            }
+            if !bot {
+                stays = stays.and(away(&folder, &to));
+                continue;
+            }
+            // (One that came since brings its own: `take_carried`.)
+            if !taken.iter().any(|place| place.id == id) {
+                continue;
+            }
+            for part in OF_A_BOT {
+                if fs::symlink_metadata(folder.join(part)).is_ok() {
+                    stays = stays.and(away(&folder.join(part), &to.join(part)));
+                }
             }
         }
     }
-    for id in listed(&home.join("wakes"))? {
-        away(&home.join("wakes").join(&id), &trash.join("wakes").join(&id))?;
-    }
-    Ok(())
+    stays
 }
 
 /// What's at `path`, links followed; none where nothing is.
@@ -245,14 +409,10 @@ fn present<T>(found: io::Result<T>) -> io::Result<Option<T>> {
     }
 }
 
-/// The folders of a folder, dot-files left out, sorted.
+/// The folders of a folder, dot-files left out, sorted, with those that can't be looked at.
 fn listed(folder: &Path) -> io::Result<Vec<String>> {
-    let mut folders = Vec::new();
-    for name in names(folder)? {
-        if kind(&folder.join(&name))?.is_some_and(|kind| kind.is_dir()) {
-            folders.push(name);
-        }
-    }
+    let mut folders = names(folder)?;
+    folders.retain(|name| kind(&folder.join(name)).map_or(true, |kind| kind.is_some_and(|kind| kind.is_dir())));
     Ok(folders)
 }
 
@@ -262,7 +422,7 @@ pub(super) fn names(folder: &Path) -> io::Result<Vec<String>> {
         return Ok(Vec::new());
     }
     let mut names: Vec<_> = files::list_checked(folder)?
-        .into_iter().filter_map(|name| name.into_string().ok()).filter(|name| !name.starts_with('.')).collect();
+        .into_iter().map(|name| name.to_string_lossy().into_owned()).filter(|name| !name.starts_with('.')).collect();
     names.sort();
     Ok(names)
 }
@@ -297,12 +457,21 @@ pub(super) fn parsed(name: &str) -> Option<(i64, &str, Option<&str>)> {
 
 /// All a bot's or a conversation's folder has of them; none where it has nothing to keep.
 pub fn read(folder: &Path, id: &str, bot: bool) -> io::Result<Option<Contents>> {
+    look(folder, id, bot).map(|found| found.all)
+}
+
+/// One that can't be understood, by the letters it's known by.
+fn unclear(kind: &str, key: &str) -> String {
+    if letters(key) { format!("{kind} {key}") } else { format!("a {kind} without its letters") }
+}
+
+fn look(folder: &Path, id: &str, bot: bool) -> io::Result<Found> {
     let hold = files::read(&folder.join("paused"))?.map(|hold| String::from_utf8_lossy(&hold).trim().to_owned());
     // (A conversation held before it had any, as while it moves, has no `session` there yet.)
     let session = text(&folder.join("session"))?.map(|session| session.trim().to_owned())
         .or_else(|| (hold.is_some() && id.starts_with("ses_")).then(|| id.to_owned()));
     if !bot && session.is_none() {
-        return Ok(None);
+        return Ok(Found::default());
     }
     let to = session.clone().unwrap_or_default();
     let retry = text(&folder.join(".retry"))?.unwrap_or_default();
@@ -315,24 +484,36 @@ pub fn read(folder: &Path, id: &str, bot: bool) -> io::Result<Option<Contents>> 
         retry: retry.next().map(|at| (at, retry.next().unwrap_or(30))),
     };
     let mut all = Contents { place, sent: from_betas::sent(folder, &to)?, ..Contents::default() };
-    let mut known = BTreeSet::new();
+    let (mut known, mut damaged) = (BTreeSet::new(), Vec::new());
     for root in from_betas::roots(folder) {
-        for name in names(&root.join("wakes"))? {
-            let file = root.join("wakes").join(&name);
-            let Some((_, key, _)) = parsed(&name) else { continue };
-            let stage = root != folder;
-            if !kind(&file)?.is_some_and(|kind| kind.is_file()) || stage && !from_betas::plain(&file) || letters(key) && (known.contains(key) || from_betas::cancelled(folder, key)) {
+        // (A sandbox wrote the others: only real folders and plain files of those.)
+        let stage = root != folder;
+        let [wakes, watches, summaries] = ["wakes", "watches", "summaries"].map(|part| root.join(part));
+        let is_there = |part: &Path| !stage || from_betas::real_folder(part);
+        let read = |file: &Path| if stage { Ok(from_betas::plain_text(file)) } else { text(file) };
+        for name in if is_there(&wakes) { names(&wakes)? } else { Vec::new() } {
+            let file = wakes.join(&name);
+            let key = parsed(&name).map_or("", |parsed| parsed.1);
+            if letters(key) && (known.contains(key) || from_betas::cancelled(folder, key)) {
+                continue;
+            }
+            let whole = if stage { from_betas::plain(&file) && letters(key) } else { kind(&file)?.is_some_and(|kind| kind.is_file()) };
+            if !whole || parsed(&name).is_none() {
+                damaged.push(unclear("wake-up", key));
                 continue;
             }
             // (One without letters of its own gets some. It keeps its name, by which it's delivered.)
             let key = if letters(key) { key.to_owned() } else { format!("Old{}", known.len()) };
             let Some(name) = from_betas::still_due(folder, &name, &key)? else { continue };
-            let Some((due, _, repeat)) = parsed(&name) else { continue };
+            let Some((due, _, repeat)) = parsed(&name) else {
+                damaged.push(unclear("wake-up", &key));
+                continue;
+            };
             all.wakes.push(Wake {
                 due: (repeat != Some(BACK) || due != WHEN_BACK).then_some(due),
                 repeat: repeat.map(str::to_owned),
-                note: text(&file)?.unwrap_or_default(),
-                summary: if stage && !from_betas::plain(&root.join("summaries").join(&key)) { None } else { text(&root.join("summaries").join(&key))? },
+                note: read(&file)?.unwrap_or_default(),
+                summary: if is_there(&summaries) { read(&summaries.join(&key))? } else { None },
                 made: written(&file),
                 sending: text(&folder.join(".delivering").join(&name))?,
                 letters: key.clone(),
@@ -340,21 +521,29 @@ pub fn read(folder: &Path, id: &str, bot: bool) -> io::Result<Option<Contents>> 
             });
             known.insert(key);
         }
-        for key in listed(&root.join("watches"))? {
-            if !letters(&key) || known.contains(&key) || from_betas::cancelled(folder, &key) {
+        for key in if is_there(&watches) { names(&watches)? } else { Vec::new() } {
+            if known.contains(&key) || letters(&key) && from_betas::cancelled(folder, &key) {
                 continue;
             }
-            if let Some(watch) = watch(&root.join("watches").join(&key), &key)? {
-                all.watches.push(watch);
-                known.insert(key);
-            }
+            let folder = watches.join(&key);
+            let found = match letters(&key) {
+                true if stage => from_betas::staged_watch(&folder, &key),
+                true if kind(&folder)?.is_some_and(|kind| kind.is_dir()) => watch(&folder, &key)?,
+                _ => None,
+            };
+            let Some(watch) = found else {
+                damaged.push(unclear("watch", &key));
+                continue;
+            };
+            all.watches.push(watch);
+            known.insert(key);
         }
     }
     all.wakes.sort_by(|a, b| (a.due.is_none(), a.due, &a.name).cmp(&(b.due.is_none(), b.due, &b.name)));
     // (A conversation that has none needs no word on being archived: its first one asks.)
     let held = all.place.hold.as_deref().is_some_and(|hold| bot || !["archived", ""].contains(&hold));
     let empty = all.wakes.is_empty() && all.watches.is_empty() && all.sent.is_empty() && !held;
-    Ok((!empty).then_some(all))
+    Ok(Found { all: (!empty).then_some(all), damaged })
 }
 
 fn watch(folder: &Path, key: &str) -> io::Result<Option<Watch>> {

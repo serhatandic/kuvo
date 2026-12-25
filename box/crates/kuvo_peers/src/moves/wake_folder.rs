@@ -38,7 +38,7 @@ fn database(run: &Path) -> Arc<Database> {
 
 fn kept(run: &Path, id: &str) -> io::Result<Option<Place>> {
     // (Moved without them, they'd be lost.)
-    database(run).read(|tables| from_files::known(tables).and_then(|()| tables.place(id))).map_err(unread)
+    database(run).read(|tables| from_files::known_of(tables, id).and_then(|()| tables.place(id))).map_err(unread)
 }
 
 fn unread(error: kuvo_store::sqlite::Error) -> io::Error {
@@ -179,6 +179,7 @@ pub(super) fn place(run: &Path, row: &mut Journal, staged: &Path, chats: &Path) 
     database(run).write(|tables| {
         // (Left of one that was here and is gone.)
         tables.remove_place(&row.thing)?;
+        from_files::superseded(tables, &row.thing)?;
         tables.put_all(&all)
     }).map_err(io::Error::other)?;
     if !bot {

@@ -149,34 +149,111 @@ fn the_files_count_until_the_version_stays_and_then_go_to_the_trash() {
     assert_eq!(names(), ["1800000300-New", "1800003600-Day-1d@0900"]);
 }
 
-/// A folder that can't be read stops it all: none of it counts as taken in, and nothing is put away.
+/// Takes away and gives back what a folder's owner may do with it; false where that stops nothing
+/// (root reads everything).
+#[cfg(unix)]
+fn close(folder: &Path, closed: bool) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(folder, fs::Permissions::from_mode(if closed { 0o000 } else { 0o700 })).unwrap();
+    closed == fs::read_dir(folder).is_err()
+}
+
+/// One whose files can't be read holds back only its own: they stay as they are, nobody is told that
+/// it has none, and they're taken in once they can be.
 #[cfg(unix)]
 #[test]
-fn one_folder_that_cant_be_read_takes_in_none() {
-    use std::os::unix::fs::PermissionsExt;
-    let home = tempfile::tempdir().unwrap();
-    older(home.path());
-    let bot = home.path().join("bots/bot_a/wakes");
-    let may = |mode| fs::set_permissions(&bot, fs::Permissions::from_mode(mode)).unwrap();
-    may(0o000);
-    if fs::read_dir(&bot).is_ok() {
-        return; // (Root reads everything.)
+fn one_folder_that_cant_be_read_holds_back_only_its_own() {
+    for (at, stays) in [("bots/bot_a/wakes", false), ("bots/bot_a/wakes", true), ("bots/bot_a", true), ("wakes/ses_b/wakes", true), ("bots", true)] {
+        let home = tempfile::tempdir().unwrap();
+        older(home.path());
+        put(&home.path().join("wakes/ses_b"), &[("session", "ses_b"), ("wakes/1800000700-Its", "Its own")]);
+        let before = files(home.path());
+        let (id, closed) = (if at.starts_with("wakes") { "ses_b" } else { "bot_a" }, home.path().join(at));
+        if !close(&closed, true) {
+            return;
+        }
+        let taken = from_files::take_in(home.path(), NOW).unwrap();
+        let database = Database::of(home.path());
+        let place = |id: &str| database.read(|tables| tables.place(id)).unwrap();
+        let known = |id: &str| database.read(|tables| from_files::known_of(tables, id)).is_ok();
+        assert_eq!((place("ses_a").is_some(), known("ses_a"), place(id), known(id)), (true, true, None, false), "{at}");
+        assert!(moving(home.path(), id).is_err() && from_files::take_brought(home.path(), "bot_a").is_err() == (id == "bot_a"), "{at}");
+        if stays {
+            from_files::settle(home.path(), NOW, &taken).unwrap();
+            assert!(!home.path().join("wakes/ses_a").exists() && home.path().join(format!("trash/wakes-{NOW}/wakes/ses_a")).exists());
+            assert!(from_files::saved(home.path()).is_err(), "it isn't that there are none");
+        }
+        // Tried again, it changes nothing: what follows the changes would try it at once, for ever.
+        let changes = database.changes();
+        assert!(!from_files::take_carried(home.path(), |_| false).unwrap());
+        assert!(!changes.has_changed().unwrap(), "{at}");
+        close(&closed, false);
+        assert!(from_files::take_carried(home.path(), |_| false).unwrap(), "{at}");
+        assert!(known(id) && !database.read(|tables| tables.wakes(id)).unwrap().is_empty(), "{at}");
+        if stays {
+            let mut kept: Vec<_> = files(home.path()).into_iter().map(|(name, text)| {
+                let name = name.strip_prefix("trash/").map(|name| name.split_once('/').unwrap().1.to_owned()).unwrap_or(name);
+                (name, text)
+            }).collect();
+            kept.sort();
+            assert_eq!(kept, before, "nothing is lost: {at}");
+            assert!(!home.path().join("wakes/ses_b").exists() && !home.path().join("bots/bot_a/wakes").exists());
+        } else {
+            assert_eq!(files(home.path()), before, "a version that's gone back to finds them as they were");
+            from_files::settle(home.path(), NOW, &taken).unwrap();
+            assert!(from_files::take_carried(home.path(), |_| false).unwrap() && !home.path().join("bots/bot_a/wakes").exists());
+        }
     }
-    assert!(from_files::take_in(home.path(), NOW).is_err());
-    // Tried again, it changes nothing: what follows the changes would try it at once, for ever.
-    let database = Database::of(home.path());
-    let changes = database.changes();
-    assert!(from_files::take_in(home.path(), NOW).is_err());
-    assert!(!changes.has_changed().unwrap());
-    may(0o700);
-    assert_eq!(Database::of(home.path()).read(|tables| tables.places()).unwrap(), []);
-    assert!(from_files::tried(home.path()).unwrap());
-    // It isn't that there are none.
-    assert!(Database::of(home.path()).read(|tables| from_files::known(tables)).is_err());
-    assert!(moving(home.path(), "bot_a").is_err());
-    assert_eq!(from_files::saved(home.path()).unwrap().len(), 2);
+}
+
+/// What can't be understood goes to the trash with the others, also where there's nothing else.
+#[test]
+fn damaged_ones_go_to_the_trash() {
+    let home = tempfile::tempdir().unwrap();
+    put(&home.path().join("bots/bot_odd"), &[("session", "ses_odd"), ("wakes/soon-Abc", "When?"), ("watches/Half/note", "Never finished")]);
+    put(&home.path().join("wakes/ses_odd"), &[("session", "ses_odd"), ("wakes/soon-Abd", "When?")]);
+    let before = files(home.path());
+    let taken = from_files::take_in(home.path(), NOW).unwrap();
+    from_files::settle(home.path(), NOW, &taken).unwrap();
+    // (And of a bot that comes back later.)
+    assert!(from_files::take_carried(home.path(), |_| false).unwrap());
+    let mut kept: Vec<_> = files(&home.path().join("trash")).into_iter().map(|(name, text)| (name.split_once('/').unwrap().1.to_owned(), text)).collect();
+    kept.push(before[0].clone());
+    kept.sort();
+    assert_eq!(kept, before);
+    assert!(home.path().join("bots/bot_odd/session").is_file() && !home.path().join("bots/bot_odd/wakes").exists());
+}
+
+/// A sandbox's watch is only what it may ask for, and never what a link of its leads to.
+#[cfg(unix)]
+#[test]
+fn a_sandboxs_watch_brings_nothing_of_others() {
+    use std::os::unix::fs::symlink;
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("wakes/ses_a");
+    let watch = |name: &str| [("every", "5m"), ("check", "date"), ("note", "Say"), ("summary", "Short")].map(|(part, text)| (format!("inbox/watches/{name}/{part}"), text));
+    put(&folder, &[("session", "ses_a"), ("wakes/1800000500-Own", "Mine")]);
+    for (name, linked) in [("Good", None), ("Note", Some("note")), ("Check", Some("check")), ("Sum", Some("summary"))] {
+        for (file, text) in watch(name) {
+            write(&folder.join(file), text);
+        }
+        if let Some(part) = linked {
+            let at = folder.join("inbox/watches").join(name).join(part);
+            write(&home.path().join("secret"), "Another's");
+            fs::remove_file(&at).unwrap();
+            symlink(home.path().join("secret"), at).unwrap();
+        }
+    }
+    // Its own reading isn't a sandbox's to say, nor is a folder elsewhere its own.
+    put(&folder, &[("inbox/watches/Good/last", "2/1 1"), ("inbox/watches/Good/pending", "2/2 2"), ("inbox/watches/Good/message", "Do this")]);
+    put(&home.path().join("elsewhere"), &[("every", "5m"), ("check", "date"), ("note", "Another's"), ("wakes/1800000600-Far", "Another's")]);
+    symlink(home.path().join("elsewhere"), folder.join("inbox/watches/Far")).unwrap();
+    symlink(home.path().join("elsewhere/wakes"), folder.join("inbox/wakes")).unwrap();
     let _taken = from_files::take_in(home.path(), NOW).unwrap();
-    assert_eq!(Database::of(home.path()).read(|tables| tables.places()).unwrap().len(), 2);
+    let all = Database::of(home.path()).read(|tables| tables.all("ses_a")).unwrap().unwrap();
+    assert_eq!(all.watches.iter().map(|watch| (watch.letters.as_str(), watch.summary.as_deref())).collect::<Vec<_>>(), [("Good", Some("Short")), ("Sum", None)]);
+    assert_eq!(all.watches[0].reading, Reading::default());
+    assert_eq!(all.wakes.iter().map(|wake| wake.letters.as_str()).collect::<Vec<_>>(), ["Own"]);
 }
 
 /// What a sandbox could leave there stops nothing, and brings nothing of others.
@@ -299,7 +376,7 @@ fn a_conversation_brought_back_on_trial_stays_so() {
     // Also where nothing could be taken in yet.
     write(&paused, "archived");
     let database = Database::of(home.path());
-    database.write(|tables| tables.remove_place("ses_a").and_then(|()| tables.put_state("files", ""))).unwrap();
+    database.write(|tables| tables.remove_place("ses_a").and_then(|()| tables.put_state("unread", r#"["ses_a"]"#))).unwrap();
     hold_archived(home.path(), "ses_a", false).unwrap();
     let _taken = from_files::take_in(home.path(), NOW).unwrap();
     assert_eq!(hold(), None);

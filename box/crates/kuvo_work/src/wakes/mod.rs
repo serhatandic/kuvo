@@ -180,6 +180,8 @@ impl Wakes {
         let places = self.places();
         files.set_targets(["previous", "keeper-rollback"].map(|mark| places.run.join(mark)).into(), vec![(places.bots.clone(), false)]);
         let mut said = String::new();
+        // Whether all older files were taken in.
+        let mut all_in = true;
         // Whether the next round is the first since this computer started or woke. (What came due as
         // it slept goes as it wakes: the time asleep isn't in the wait below.)
         let mut first = true;
@@ -192,6 +194,7 @@ impl Wakes {
             let delay = match upcoming {
                 Ok(Ok((due, watches, whole))) => {
                     said.clear();
+                    all_in = whole;
                     let next = match *self.inner.taken.borrow() {
                         Taken::Yes => pace.delay(due, now, watches),
                         // (Watches wait on, and so do those that wait for the person.)
@@ -217,6 +220,11 @@ impl Wakes {
                 () = async { match delay { Some(delay) => timer_fires::sleep(Timer::WakesDue, delay).await, None => std::future::pending().await } } => {
                     if !said.is_empty() || matches!(*self.inner.taken.borrow(), Taken::No) {
                         continue;
+                    }
+                    if !all_in {
+                        // (What can be read by now goes in this round.)
+                        let wakes = self.clone();
+                        let _ = tokio::task::spawn_blocking(move || wakes.take_carried()).await;
                     }
                     let now = fire::now();
                     pace.ran(Instant::now(), now);
