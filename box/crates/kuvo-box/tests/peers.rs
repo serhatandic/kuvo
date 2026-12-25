@@ -2237,10 +2237,14 @@ fn seed_usage(home: &Path) {
     tx.commit().unwrap();
 }
 
+/// Run before a release on the program people get (docs/testing.md): a debug build, linked with
+/// another C library on Linux, needs twice the memory and says nothing about it.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
+#[ignore = "measures a release's own program: set KUVO_TEST_BIN and run it with --ignored"]
 async fn a_busy_computer_starts_and_catches_up_within_its_memory_budget() {
     use std::io::{BufWriter, Write};
+    assert!(std::env::var_os("KUVO_TEST_BIN").is_some(), "KUVO_TEST_BIN names the release's kuvo-box");
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
     fixture(home, "", 1, None);
