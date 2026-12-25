@@ -84,7 +84,7 @@ pub(super) struct Catalogue {
     #[serde(skip)]
     pub since: BTreeMap<String, At>,
     #[serde(skip)]
-    pub gone: BTreeMap<String, At>,
+    pub gone: BTreeMap<String, (At, Option<u64>)>,
 }
 
 impl Catalogue {
@@ -231,6 +231,19 @@ impl GrantChange {
             None => self.current(catalogue).is_none(),
         };
         target && (!self.replace_scope || !catalogue.grants.iter().any(|grant| grant.item == self.item && grant.who.broad()))
+    }
+    /// What's stricter counts whatever the list said as it was asked for: the change then goes on from
+    /// what the list says now.
+    fn stricter_on(&mut self, catalogue: &Catalogue) -> bool {
+        let Some((how, at)) = self.current(catalogue).map(|grant| (grant.how, grant.at)) else { return false };
+        if !(self.how.is_none() || self.how == Some(How::Ask) && how == How::Own) {
+            return false;
+        }
+        (self.before, self.before_at) = (Some(how), Some(at));
+        if self.replace_scope {
+            (self.bots_before, self.everyone_before) = (broad_at(catalogue, &self.item, true), broad_at(catalogue, &self.item, false));
+        }
+        true
     }
     fn fits(&self, catalogue: &Catalogue) -> bool {
         self.current(catalogue).map(|grant| grant.how) == self.before
@@ -875,7 +888,8 @@ impl Fleet {
         }
         let previous = catalogue.item(&proposal.id);
         if previous.is_none() && proposal.item.is_some() {
-            self.takes_add(setup, &proposal.id, proposal.at, proposal.changed)?;
+            let changed = proposal.changed.zip(proposal.item.as_ref().map(|item| item.changed));
+            self.takes_add(setup, &proposal.id, proposal.at, changed)?;
         }
         if let Some(item) = proposal.item.as_mut() {
             if item.local_original.is_some()
@@ -1622,6 +1636,10 @@ impl Fleet {
         let Some(setup) = setup else {
             return Ok(false);
         };
+        // (Its members follow none of what it signs before that, so not only once the Vault is open.)
+        if self.sign_above(&setup).await? {
+            return Ok(true);
+        }
         if blocking(resident, |vault| Ok(vault.locked())).await? {
             return Ok(false);
         }
@@ -1697,13 +1715,17 @@ impl Fleet {
         let mut vain = false;
         let names = Names::of(&catalogue);
         let pause_intents = blocking(resident, |vault| vault.pending_pauses()).await?;
-        for pending in pause_intents {
+        for mut pending in pause_intents {
             if pending.change.setup != setup.id {
                 blocking(resident, move |vault| vault.drop_pending_pause(&pending.change.revision)).await?;
+            } else if let PauseTarget::Item(id) = &pending.change.target
+                && self.returns_first(&setup, &catalogue, id).await?
+            {
+                again = true;
             } else if pending.change.accepted(&catalogue) {
                 blocking(resident, move |vault| vault.settle_pending_pause(&pending)).await?;
                 resident.vault_changed();
-            } else if pending.change.fits(&catalogue) && pending.change.target.valid(&catalogue) {
+            } else if (pending.change.fits(&catalogue) || pending.change.stricter_on(&catalogue)) && pending.change.target.valid(&catalogue) {
                 if !may_ask {
                     again = true;
                     continue;
@@ -1718,16 +1740,18 @@ impl Fleet {
             }
         }
         let grant_intents = blocking(resident, |vault| vault.pending_grants()).await?;
-        for pending in grant_intents {
+        for mut pending in grant_intents {
             if pending.change.setup != setup.id {
                 blocking(resident, move |vault| {
                     vault.drop_pending_grant(&pending.change.revision)
                 })
                 .await?;
+            } else if self.returns_first(&setup, &catalogue, &pending.change.item).await? {
+                again = true;
             } else if pending.change.accepted(&catalogue) {
                 blocking(resident, move |vault| vault.settle_pending_grant(&pending)).await?;
                 resident.vault_changed();
-            } else if pending.change.fits(&catalogue)
+            } else if (pending.change.fits(&catalogue) || pending.change.stricter_on(&catalogue))
                 && catalogue.item(&pending.change.item).is_some()
             {
                 if !may_ask {
@@ -1739,9 +1763,6 @@ impl Fleet {
                     return Ok(true);
                 }
                 (again, vain, may_ask) = (true, true, !unanswered(&asked));
-            } else if self.still_unheard(&setup, &pending.change.item).await? {
-                // (What the main lacks of the item goes to it first.)
-                again = true;
             } else {
                 blocking(resident, move |vault| {
                     vault.drop_pending_grant(&pending.change.revision)
@@ -1756,6 +1777,10 @@ impl Fleet {
                 blocking(resident, move |vault| vault.quarantine_fleet_pending(&proposal)).await?;
                 continue;
             }
+            if self.returns_first(&setup, &catalogue, &proposal.id).await? {
+                again = true;
+                continue;
+            }
             if proposal.accepted(&catalogue) {
                 let (catalogue, here) = (catalogue.clone(), here.clone());
                 blocking(resident, move |vault| {
@@ -1766,17 +1791,12 @@ impl Fleet {
                 continue;
             }
             // (What it changes may be what the main lacks. The change isn't let go of for that: it goes
-            // on from the older one the list has, or waits until the item is back.)
-            if let (false, Some(before)) = (proposal.fits(&catalogue), &proposal.before)
-                && let Some(at) = self.unheard_as(&setup, &proposal.id, before).await?
+            // on from the older one the list has.)
+            if let (false, Some(before), Some(listed)) = (proposal.fits(&catalogue), &proposal.before, catalogue.item(&proposal.id))
+                && let Some((at, time)) = self.unheard_as(&setup, &proposal.id, before).await?
+                && self.older_than(&proposal.id, at, proposal.item.as_ref().map_or(time, |item| item.changed)).await?
             {
-                let Some(listed) = catalogue.item(&proposal.id) else {
-                    again = true;
-                    continue;
-                };
-                if self.older_than(&proposal.id, at).await? {
-                    proposal.before = listed.revision.clone();
-                }
+                proposal.before = listed.revision.clone();
             }
             if proposal.fits(&catalogue) {
                 if !may_ask {
@@ -1834,7 +1854,15 @@ impl Fleet {
                 }
                 return Ok(true);
             } else {
-                blocking(resident, move |vault| vault.drop_fleet_pending(&proposal.id)).await?;
+                // (An item nobody can say anything of any more is kept with what was typed for it.)
+                let kept = setup.list.is_some() && proposal.item.is_some() && catalogue.item(&proposal.id).is_none() && !self.removed(&setup, &proposal.id)?;
+                let here = here.clone();
+                blocking(resident, move |vault| {
+                    if kept {
+                        vault.keep_unlisted(&proposal, &here)?;
+                    }
+                    vault.drop_fleet_pending(&proposal.id)
+                }).await?;
             }
         }
         if vain {

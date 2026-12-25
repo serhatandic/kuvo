@@ -207,6 +207,12 @@ impl Behind {
     }
 }
 
+/// Whether one change came before another, by its number and when it was. A main that was put back to
+/// an earlier day counts on from there in the same turn, so there the higher number may be the older.
+fn earlier((at, time): (At, Option<u64>), (other, then): (At, Option<u64>)) -> bool {
+    at < other && !(at.0 == other.0 && time.zip(then).is_some_and(|(time, then)| time > then))
+}
+
 impl List {
     pub fn open(home: &std::path::Path, setup: &str) -> Result<Self> {
         let (db, lost) = VaultList::open_mended(home, setup).map_err(broken)?;
@@ -256,13 +262,15 @@ impl List {
     }
 
     /// Whether the person removed this item before this: whoever changed it later hadn't heard.
-    pub fn removed_before(&self, id: &str, at: At) -> Result<bool> {
-        Ok(self.row(id)?.is_some_and(|json| vault_list::removal(&json).is_some() && vault_list::made(&json) < at))
+    /// (`time` is when that was: see `earlier`.)
+    pub fn removed_before(&self, id: &str, at: At, time: u64) -> Result<bool> {
+        Ok(self.row(id)?.is_some_and(|json| vault_list::removal(&json).is_some()
+            && earlier((vault_list::made(&json), vault_list::removal_time(&json)), (at, Some(time)))))
     }
 
     /// Whether the item itself last changed before this. (Every number of a later main is higher.)
-    pub fn older_than(&self, id: &str, at: At) -> Result<bool> {
-        Ok(self.row(id)?.and_then(|json| login(&json)).is_none_or(|(_, _, now)| now < at))
+    pub fn older_than(&self, id: &str, at: At, time: Option<u64>) -> Result<bool> {
+        Ok(self.row(id)?.and_then(|json| login(&json)).is_none_or(|(item, _, now)| earlier((now, Some(item.changed)), (at, time))))
     }
 
     /// Whether the person removed this item, as the last whole list says.

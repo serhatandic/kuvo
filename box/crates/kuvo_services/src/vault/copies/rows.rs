@@ -2,7 +2,7 @@
 //! whether it's paused, so those change together; and one for each other thing that can be paused.
 //! What a newer Kuvo put in a row stays in it, and a row this one can't read stays as it is.
 use super::*;
-use kuvo_store::vault_list::{At, Change, Row, made, removal};
+use kuvo_store::vault_list::{At, Change, Row, made, removal, removal_time};
 use std::collections::BTreeSet;
 
 /// The row of what's paused as a whole, and what a bot's starts with. (An item's is its ID.)
@@ -134,7 +134,8 @@ impl Catalogue {
                 Some(json) if old.as_ref() != Some(&json) => change.rows.push(Row { id: id.clone(), json }),
                 Some(_) => {}
                 None if old.as_deref().map_or(self.gone.contains_key(id), |old| removal(old).is_none()) => {
-                    change.rows.push(Row::late_removal(id, self.gone.get(id).copied().unwrap_or(at), at, day));
+                    let (made, time) = self.gone.get(id).copied().unwrap_or_else(|| (at, Some(super::super::helper::millis())));
+                    change.rows.push(Row::late_removal(id, made, at, day).timed(time));
                 }
                 None => {}
             }
@@ -175,6 +176,9 @@ pub(super) struct Late {
     /// The login was removed, as this number: one that changed later stays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed: Option<At>,
+    /// When that was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<u64>,
     /// Who could use it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grants: Option<Vec<Grant>>,
@@ -184,10 +188,10 @@ pub(super) struct Late {
 
 /// `since`, none: the main never had the row at all.
 pub(super) fn late(row: &Row, since: Option<At>) -> Option<Late> {
-    let nothing = Late { id: row.id.clone(), removed: None, grants: None, paused: None };
+    let nothing = Late { id: row.id.clone(), removed: None, time: None, grants: None, paused: None };
     let news = |at: At| since.is_none_or(|since| at > since);
     if let Some((at, _)) = removal(&row.json) {
-        return news(at).then(|| Late { removed: Some(made(&row.json)), ..nothing });
+        return news(at).then(|| Late { removed: Some(made(&row.json)), time: removal_time(&row.json), ..nothing });
     }
     if is_pause(&row.id) {
         let pause: PauseRow = serde_json::from_str(&row.json).ok()?;
@@ -252,11 +256,11 @@ impl Late {
         }
         if list.item(&self.id).is_none() {
             // (Another computer that still has it isn't to bring it back.)
-            return self.removed.is_some_and(|at| list.gone.insert(self.id.clone(), at).is_none());
+            return self.removed.is_some_and(|at| list.gone.insert(self.id.clone(), (at, self.time)).is_none());
         }
         if let Some(at) = self.removed {
             list.remove(&self.id);
-            list.gone.insert(self.id.clone(), at);
+            list.gone.insert(self.id.clone(), (at, self.time));
             return true;
         }
         changed |= paused(&mut list.paused_items, &self.id);

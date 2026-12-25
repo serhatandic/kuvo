@@ -45,6 +45,7 @@ pub(crate) mod primary_bot;
 mod vault_catalog;
 mod model_stars;
 mod predecessor;
+mod put_back;
 mod removal;
 mod replication;
 pub mod analytics;
@@ -732,9 +733,8 @@ struct Owner {
     next_unlink: Instant,
     unlink_tries: u32,
     unlink_back: Option<Instant>,
-    /// Since when the main seems to be from an earlier day, when it was last given what it signed
-    /// since, and how often.
-    handed_back: Option<(Instant, Instant, u32)>,
+    /// While the main seems to be from an earlier day.
+    handed_back: Option<put_back::HandedBack>,
 }
 
 impl Owner {
@@ -1384,7 +1384,7 @@ impl Owner {
         self.can_write()?;
         let mut next = self.link.clone();
         let receipt = next.put(self.own()?, kind, value, expected, operation)?;
-        if kind == SharedKind::VaultList {
+        if kind == SharedKind::VaultList && vault_catalog::later(&next) <= vault_catalog::number(&next.shared[&kind].value["at"]) {
             next.extra.shift_remove(vault_catalog::LATER);
         }
         next.shared.one_vault_list();

@@ -59,6 +59,13 @@ impl PauseChange {
     pub(super) fn fits(&self, catalogue: &Catalogue) -> bool {
         self.version(catalogue) == self.before.as_ref()
     }
+    /// A pause counts whatever the list said as it was asked for: it goes on from what that says now.
+    pub(super) fn stricter_on(&mut self, catalogue: &Catalogue) -> bool {
+        if self.paused {
+            self.before = self.version(catalogue).cloned();
+        }
+        self.paused
+    }
     fn apply(&self, catalogue: &mut Catalogue) {
         let change = |values: &mut BTreeMap<String, String>, id: &str| {
             if self.paused {

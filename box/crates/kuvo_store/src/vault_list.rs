@@ -94,6 +94,16 @@ impl Row {
         Self { id: id.into(), json: format!(r#"{{"made":[{},{}],"on":{day},"removed":[{},{}]}}"#, made.0, made.1, at.0, at.1) }
     }
 
+    /// The same with the moment it was removed (in milliseconds): two changes in the turn of one main
+    /// are told apart by that where it was put back to an earlier day in between.
+    pub fn timed(mut self, time: Option<u64>) -> Self {
+        if let Some(time) = time {
+            self.json.truncate(self.json.len() - 1);
+            self.json += &format!(r#","time":{time}}}"#);
+        }
+        self
+    }
+
     fn let_go(at: At) -> Self {
         Self { id: LET_GO.into(), json: format!(r#"{{"before":[{},{}]}}"#, at.0, at.1) }
     }
@@ -120,6 +130,16 @@ pub fn removal(json: &str) -> Option<(At, u64)> {
         on: u64,
     }
     json.contains(r#""removed":["#).then(|| serde_json::from_str::<Removal>(json).ok()).flatten().map(|row| (row.removed, row.on))
+}
+
+/// When the login of this row was removed, where that was kept.
+pub fn removal_time(json: &str) -> Option<u64> {
+    #[derive(Deserialize)]
+    struct Removal {
+        time: u64,
+    }
+    removal(json)?;
+    serde_json::from_str::<Removal>(json).ok().map(|row| row.time)
 }
 
 /// What the list here once said and its main doesn't know of: its row as it was, and why.
@@ -981,6 +1001,9 @@ mod tests {
         sign(&mut list, &put([row(1, "Bank"), row(2, "Shop")]));
         let late = Row::late_removal(&row(1, "").id, At(0, 6), At(3, 4), 20_000);
         assert_eq!((removal(&late.json), made(&late.json)), (Some((At(3, 4), 20_000)), At(0, 6)));
+        let timed = late.clone().timed(Some(5));
+        assert_eq!((removal(&timed.json), made(&timed.json), removal_time(&timed.json)), (removal(&late.json), made(&late.json), Some(5)));
+        assert_eq!((removal_time(&late.json), late.clone().timed(None)), (None, late.clone()));
         sign(&mut list, &Change { rows: vec![late, Row::let_go(At(3, 50))], gone: Vec::new() });
         let all = Change { rows: (10..10 + REMOVALS as usize).map(|n| Row::removal(&row(n, "").id, At(4, 1), 20_000)).collect(), gone: Vec::new() };
         sign(&mut list, &all);

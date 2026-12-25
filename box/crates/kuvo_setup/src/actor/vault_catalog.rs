@@ -31,6 +31,15 @@ pub struct VaultSetup {
 
 pub(crate) const LATER: &str = "vaultListLater";
 
+/// A list's number as it's written.
+pub(crate) fn number(at: &Value) -> Option<(u64, u64)> {
+    Some((at[0].as_u64()?, at[1].as_u64()?))
+}
+
+pub(crate) fn later(link: &Link) -> Option<(u64, u64)> {
+    number(link.extra.get(LATER)?)
+}
+
 pub(super) fn accepted(link: &Link) -> Option<VaultSetup> {
     let setup = link.setup().ok()?;
     Some(VaultSetup {
@@ -45,8 +54,7 @@ pub(super) fn accepted(link: &Link) -> Option<VaultSetup> {
             .map_or(0, |entry| entry.sequence),
         value: link.value(SharedKind::VaultCatalog).filter(|_| !link.shared.contains_key(&SharedKind::VaultList)).cloned().map(Arc::new),
         list: link.shared.get(&SharedKind::VaultList).map(|entry| (entry.sequence, Arc::new(entry.value.clone()))),
-        later: link.extra.get(LATER).filter(|_| setup.role == Role::Primary)
-            .and_then(|at| Some((at[0].as_u64()?, at[1].as_u64()?))),
+        later: later(link).filter(|_| setup.role == Role::Primary),
     })
 }
 

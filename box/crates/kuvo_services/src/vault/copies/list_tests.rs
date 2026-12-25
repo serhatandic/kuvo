@@ -554,7 +554,7 @@ fn a_list_thats_moved_twice_keeps_what_was_said_in_between() {
     for missing in &missing {
         assert_eq!(missing.why, Why::Since(At::default()));
         assert!(rows::late(&missing.row, Some(At::default())).is_some());
-        assert!(setup.computers[1].list.older_than(&missing.row.id, At(1, 2)).unwrap());
+        assert!(setup.computers[1].list.older_than(&missing.row.id, At(1, 2), None).unwrap());
     }
 }
 
