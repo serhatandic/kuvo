@@ -191,3 +191,26 @@ fn lists_read_in_part_are_asked_for_once_after_an_update() {
     let again = start(run.path());
     assert_eq!(again.view.lists[&KEY].at, 20, "asked for once");
 }
+
+/// Its fingerprint is of all it told, so only the version that read it can tell what it left out.
+#[test]
+fn a_later_computers_models_are_asked_for_once_more_after_an_update_here() {
+    let run = tempfile::tempdir().unwrap();
+    let mut told = serde_json::to_value(lists::ToldModels::new(lists::Catalog::default())).unwrap();
+    told["at"] = json!(1);
+    told["catalog"]["agents"] = json!([{"id": "codex", "name": "Codex"}, {"later": 1}]);
+    let named = json!({"modelsAre": told["fingerprint"]});
+    let mut here = start(run.path());
+    here.receive(mail(json!({"models": told})), 10).unwrap();
+    assert_eq!(here.view.models[&KEY].catalog.agents.len(), 1, "what it can read stays");
+    for mut here in [start(run.path()), here] {
+        assert!(here.receive(mail(named.clone()), 20).unwrap().reply.is_none(), "asked again by the version that read it");
+    }
+    let file = copy_path(run.path(), &KEY, MODELS_FILE);
+    let mut kept = kept::read::<Value>(&file).unwrap();
+    kept["short"] = json!("0.0.1");
+    kept::write(&file, &kept).unwrap();
+    let mut updated = start(run.path());
+    assert!(updated.receive(mail(named.clone()), 30).unwrap().reply.is_some());
+    assert!(updated.receive(mail(named), 40).unwrap().reply.is_none(), "once");
+}

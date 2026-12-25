@@ -280,6 +280,11 @@ impl Settings {
             if let Some(cant) = said.cant.get(&id) {
                 row["line"] = json!(cant);
             }
+            for choice in row.get_mut("choices").and_then(Value::as_array_mut).into_iter().flatten() {
+                if let Some(place) = choice["id"].as_str().and_then(|id| said.places.get(id)) {
+                    choice["place"] = json!(place);
+                }
+            }
         }
         let theirs = match section {
             "permissions" => "permissions",

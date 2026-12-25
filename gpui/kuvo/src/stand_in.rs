@@ -267,7 +267,7 @@ struct State {
     suggestions: HashMap<String, (String, String)>,
     /// It's from before there were any (`sessions.suggestion`).
     no_suggestions: bool,
-    /// Why nothing is suggested, in Settings: its words, and its Sign In.
+    /// Why the picked model makes no suggestions here, in Settings: its words, and its Sign In.
     suggestions_stopped: Option<(String, Option<Value>)>,
     /// The answered proposals' cards, for Show Again; and how the next answer to one is turned down.
     proposals_kept: HashMap<String, Value>,
@@ -3340,7 +3340,7 @@ impl StandIn {
         self.state().settings.archive_unread = unread;
     }
 
-    /// Settings says why nothing is suggested, with `sign_in`'s Sign In where that helps.
+    /// Settings says why the picked model makes no suggestions here, with `sign_in`'s Sign In where that helps.
     pub fn stop_suggestions(&self, why: &str, sign_in: Option<(&str, &str)>) {
         let sign_in = sign_in.map(|(account, name)| json!({ "id": "signIn", "title": "Sign In", "placement": "button", "style": "default", "busyWords": "Signing in…",
             "accountAction": { "kind": "signIn", "account": account, "side": "agents", "name": name, "label": name } }));

@@ -103,6 +103,30 @@ pub struct Queued {
     pub actions: Vec<GetKuvoSetupQueuesEventsStatus200QueuesItemActionsItem>,
 }
 
+/// What a computer says that tells the others its models as they are. One that doesn't may still send
+/// a list from long ago.
+pub const MODELS_FEATURE: &str = "models.told";
+
+/// A computer's models as the others keep them (`run/peers/<key>/models-v1.json`), under a short
+/// fingerprint of what they are: two lists with the same one are the same, whenever they were told.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct ToldModels {
+    pub fingerprint: String,
+    /// The version here that couldn't read all of it: a later one asks for it once more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short: Option<String>,
+    pub catalog: Catalog,
+}
+
+impl ToldModels {
+    pub fn new(catalog: Catalog) -> Self {
+        use sha2::{Digest, Sha256};
+        let hash = Sha256::digest(serde_json::to_vec(&catalog).expect("models serialize"));
+        Self { fingerprint: hash[..8].iter().map(|byte| format!("{byte:02x}")).collect(), short: None, catalog }
+    }
+}
+
+/// The models a computer can run (`models.told`).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Catalog {
     #[serde(deserialize_with = "later::field")]
@@ -194,6 +218,7 @@ pub struct Lists {
     pub waiting: Vec<Waiting>,
     #[serde(deserialize_with = "later::rows")]
     pub queues: Vec<Queued>,
+    /// Empty from a computer with `models.told`, which tells its models by themselves (`ToldModels`).
     #[serde(deserialize_with = "later::part")]
     pub catalog: Catalog,
     /// A confirmed account on this computer, independent of whether its model catalog is ready.
@@ -434,8 +459,8 @@ impl LocalList {
 #[derive(Clone, Debug, Default)]
 pub struct Local {
     pub list: Option<LocalList>,
-    pub catalog: Catalog,
-    pub catalog_pending: bool,
+    /// The models it can run. None until they're read.
+    pub models: Option<std::sync::Arc<ToldModels>>,
     pub agent_signed_in: Option<bool>,
     pub accounts: Option<std::sync::Arc<accounts::Accounts>>,
     pub asked: Option<std::sync::Arc<asked::Week>>,
@@ -481,11 +506,8 @@ impl Local {
     }
 
     pub fn load_with_list(run: &Path, list: Option<LocalList>) -> Self {
-        let catalog = kept::read(&run.join("lists/runs-on.json"));
         Self {
             list,
-            catalog_pending: catalog.is_some(),
-            catalog: catalog.unwrap_or_default(),
             ownership: load_ownership(run),
             ..Self::default()
         }
@@ -609,7 +631,7 @@ impl Local {
             projects,
             waiting,
             queues,
-            catalog: self.catalog.clone(),
+            catalog: Catalog::default(),
             agent_signed_in: self.agent_signed_in,
             accounts: self.accounts.clone(),
             asked: self.asked.clone(),
@@ -1054,27 +1076,34 @@ impl View {
     }
 
     pub fn runs_on(&self, now: Millis) -> routes::get_kuvo_setup_runs_on_events::Status200 {
+        let models = |told: Option<&std::sync::Arc<ToldModels>>| told.map(|told| told.catalog.clone()).unwrap_or_default();
+        let own = models(self.local.models.as_ref());
         let here = GetKuvoSetupRunsOnEventsStatus200ComputersItem {
             computer: self.roster.local(),
-            agents: self.local.catalog.agents.clone(),
-            offered: self.local.catalog.offered.clone(),
+            agents: own.agents,
+            offered: own.offered,
             here: Some(true),
-            pending: self.local.catalog_pending.then_some(true),
+            pending: self.local.models.is_none().then_some(true),
             away: None,
             last_seen: None,
             updating: None,
         };
         let computers = std::iter::once(here)
-            .chain(self.list_origins(now).map(|(lists, origin)| {
+            .chain(self.list_origins(now).map(|(_, origin)| {
                 let catching_up = self.in_bridge_handoff(&origin.computer.id);
                 let standing = match origin.standing {
                     Standing::Live if catching_up => Standing::Updating,
                     current => current,
                 };
+                // (What its lists carry may be from long ago.)
+                let told = kuvo_wire::keys::decode_exact::<32>(&origin.computer.id)
+                    .filter(|key| self.advertises(key, MODELS_FEATURE))
+                    .and_then(|key| self.models.get(&key));
+                let catalog = models(told);
                 GetKuvoSetupRunsOnEventsStatus200ComputersItem {
                     computer: origin.computer.clone(),
-                    agents: lists.catalog.agents.clone(),
-                    offered: lists.catalog.offered.clone(),
+                    agents: catalog.agents,
+                    offered: catalog.offered,
                     here: None,
                     pending: None,
                     away: (standing != Standing::Live && !(origin.rental && standing.away())).then_some(true),

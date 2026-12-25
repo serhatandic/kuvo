@@ -1621,8 +1621,8 @@ impl ModelPicker {
                         item.line(from).line_selector(selector)
                     }
                     Some(detail) => {
-                        let item = item.detail(detail);
-                        if unset_row { item.detail_selector("model-unset-line") } else { item }
+                        let selector = if unset_row { "model-unset-line".to_owned() } else { format!("{}-{detail}", item_selector.replacen("model-row-", "model-detail-", 1)) };
+                        item.detail(detail).detail_selector(selector)
                     }
                     None => item,
                 };
@@ -2283,7 +2283,8 @@ pub fn setting_button(key: &str, shown: String, open: impl Fn(&mut Window, &mut 
 
 /// The shared trigger for a setting whose current value opens a picker.
 pub(crate) fn setting_trigger(key: &str, shown: String) -> AnyElement {
-    kuvo_ui::Dropdown::new(format!("{key}-menu"), shown).min_width(px(160.)).max_width(px(280.)).into_any_element()
+    let name = format!("{key}-menu");
+    crate::shot_points::capture(name.clone(), div().child(kuvo_ui::Dropdown::new(name, shown).min_width(px(160.)).max_width(px(280.)))).into_any_element()
 }
 
 #[cfg(test)]

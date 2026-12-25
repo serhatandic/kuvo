@@ -283,6 +283,7 @@ async fn publish_round(
     let mut projected = OlderLists::new();
     previous.copies.retain(|(key, _), _| view.roster.member(key).is_some());
     previous.activity.retain(|key, _| view.roster.member(key).is_some());
+    previous.models.retain(|key, _| view.roster.member(key).is_some());
     let activity = activity::local(&view.local);
     let activity_digest: [u8; 32] =
         Sha256::digest(serde_json::to_vec(&activity).expect("activity serializes")).into();
@@ -557,6 +558,18 @@ async fn publish_round(
         } else {
             before.is_some_and(|(_, at, _)| now.saturating_sub(at) >= 60_000)
         };
+        // A computer is told what models run here by their fingerprint: once a connection, and now
+        // and then with what goes anyway. The list goes to one that keeps another, and when it changed.
+        let models = view.local.models.as_ref().filter(|_| known.is_some_and(|known| known.supports(lists::MODELS_FEATURE)));
+        let told = previous.models.get(&peer.key);
+        let list = models.filter(|models| needs("models") || told.is_some_and(|(told, _)| *told != models.fingerprint));
+        let named = models.filter(|_| list.is_none() && (forced
+            || told.is_none_or(|(_, at)| due && now.saturating_sub(*at) >= ANNOUNCEMENT_REFRESH)));
+        if let Some(models) = named {
+            fields["modelsAre"] = json!(models.fingerprint);
+            previous.models.insert(peer.key, (models.fingerprint.clone(), now));
+        }
+        let due = due || named.is_some();
         // Keep the original publication order for older readers. New readers
         // can check all complete copies in the first activity part.
         if !revisions && due {
@@ -588,6 +601,13 @@ async fn publish_round(
                 now, needs("noticeMarks") || forced && !revisions, revisions, deltas, previous).await
         {
             fields["noticeMarksAt"] = json!(at);
+        }
+        if let Some(models) = list {
+            let mut content = serde_json::to_value(models.as_ref()).expect("models serialize");
+            content["at"] = json!(now);
+            if send_content(relay, &host, "models", &content, now).await {
+                previous.models.insert(peer.key, (models.fingerprint.clone(), now));
+            }
         }
         if revisions && due {
             if refresh.heartbeat {
@@ -705,6 +725,8 @@ impl Publication {
 struct Sent {
     activity: BTreeMap<ComputerKey, ([u8; 32], Millis, bool)>,
     copies: BTreeMap<(ComputerKey, &'static str), (Arc<[u8]>, Millis)>,
+    /// The fingerprint of the models each was last told, and when.
+    models: BTreeMap<ComputerKey, (String, Millis)>,
 }
 
 async fn send_activity(
