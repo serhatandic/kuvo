@@ -332,7 +332,7 @@ pub fn take(
             };
             mirror.set("bot", text(&bot).as_deref());
             mirror.set("botName", text(&bot_name).as_deref());
-            let stored = super::stored(db, &body, &mirror);
+            let stored = super::slim::slim(&body, &mirror);
             db.execute(
                 "UPDATE event SET seq=?1,body=?2,bot=?3,bot_name=?4 WHERE key=?5",
                 params![revision, stored, bot, bot_name, key],

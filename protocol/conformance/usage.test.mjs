@@ -320,7 +320,7 @@ test('Insights with an index that cannot be opened says so in plain words',async
   const box=await computer('Insights',undefined,isolated);
   // (A folder where its index goes: nothing can open it.)
   const {mkdirSync}=await import('node:fs');
-  mkdirSync(path.join(box.home,'agents','usage','insights.sqlite'),{recursive:true});
+  mkdirSync(path.join(box.home,'agents','usage','insights-2.sqlite'),{recursive:true});
   const call=box.connect(await box.start().ready());
   for(const route of ['kuvo/agents/api/kuvo/insights?period=7&zone=UTC','kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC']){
     const answer=await call('GET',route);

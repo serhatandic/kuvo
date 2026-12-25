@@ -500,7 +500,7 @@ fn a_pass_stopped_after_any_batch_leaves_every_view_the_same_and_a_later_pass_fi
     usage(&db, &mut 0, fixture.cutoff() - DAY, "late", "ses_old", "first", json!({}));
     {
         let tx = db.transaction().unwrap();
-        assert!(let_go(&tx, fixture.now, 10, &mut Default::default(), false, true).unwrap());
+        assert!(let_go(&tx, fixture.now, 10, &mut Default::default(), true).unwrap());
     }
     assert_eq!(fixture.count("SELECT COUNT(*) FROM event"), records + 1);
     assert_eq!(fixture.views(), before);
@@ -725,18 +725,6 @@ fn fixture_with_old(rows: usize) -> Fixture {
     fixture
 }
 
-/// The index where a box from before #5574 kept it, its records' bodies whole.
-fn make_older(fixture: &Fixture) {
-    make_whole(fixture);
-    fixture.db().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
-    let folder = fixture.service.home.join("agents/usage");
-    std::fs::rename(folder.join(INDEX), folder.join(OLDER_INDEX)).unwrap();
-    for suffix in ["-wal", "-shm"] {
-        let _ = std::fs::remove_file(folder.join(format!("{INDEX}{suffix}")));
-    }
-    assert_eq!(index_path(&fixture.service.home), folder.join(OLDER_INDEX));
-}
-
 /// Another computer of the person's, in touch with this one.
 fn with_a_peer(service: &Service) {
     use crate::usage::insight_mail::Scope;
@@ -771,105 +759,17 @@ fn at_work(service: &Service, now: i64, n: u64) {
     service.take_page("second", page).unwrap().expect("the page is taken where the last one ended");
 }
 
-/// A computer that's never quiet: it counts usage of its own, takes another computer's, answers
-/// that one and draws its views without a pause, from before the move until after it. The older
-/// index still moves, shrinks and goes, and every number is what a computer that did the same
-/// without moving has.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_computer_that_is_never_quiet_moves_its_older_index_and_loses_nothing() {
-    use crate::usage::insight_mail::Cursor;
-    let fixture = std::sync::Arc::new(fixture());
-    old_usage(&fixture, 3000, 30);
-    make_older(&fixture);
-    with_a_peer(&fixture.service);
-    let folder = fixture.service.home.join("agents/usage");
-    let size = std::fs::metadata(folder.join(OLDER_INDEX)).unwrap().len();
-    // The same computer, which never moves.
-    let still = {
-        let home = tempfile::tempdir().unwrap();
-        let usage = home.path().join("agents/usage");
-        std::fs::create_dir_all(&usage).unwrap();
-        std::fs::copy(folder.join(OLDER_INDEX), usage.join(OLDER_INDEX)).unwrap();
-        let service = Service::new(home.path().into(), "Studio".into(), "first".into(), "fixture");
-        for flag in [&service.caught_up, &service.native_ready, &service.engine_ready] {
-            flag.store(true, Ordering::Release);
-        }
-        with_a_peer(&service);
-        Fixture { _home: home, service, now: fixture.now }
-    };
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (began, begun) = tokio::sync::oneshot::channel();
-    let writer = {
-        let (fixture, stop) = (fixture.clone(), stop.clone());
-        tokio::task::spawn_blocking(move || {
-            let mut began = Some(began);
-            // (How much was done with the older index in use, and how much in all.)
-            let (mut older, mut n) = (0, 0);
-            while !stop.load(Ordering::SeqCst) {
-                let before = index_path(&fixture.service.home).ends_with(OLDER_INDEX);
-                at_work(&fixture.service, fixture.now, n);
-                n += 1;
-                older += u64::from(before);
-                if let Some(began) = began.take() {
-                    began.send(()).unwrap();
-                }
-            }
-            (older, n)
-        })
-    };
-    let asker = {
-        let (fixture, stop) = (fixture.clone(), stop.clone());
-        tokio::task::spawn_blocking(move || {
-            while !stop.load(Ordering::SeqCst) {
-                let from_the_start = Cursor { after: 0, epoch: None };
-                assert!(fixture.service.peer_page("second", from_the_start, true).unwrap().is_some());
-                let ask = [("period", "30"), ("zone", "UTC")].map(|(k, v)| (k.to_string(), v.to_string()));
-                fixture.service.view(ask.into_iter().collect(), View::Overview).unwrap();
-            }
-        })
-    };
-    begun.await.unwrap();
-    let bounds = Bounds { floor: 1 << 20, ..Bounds::default() };
-    let pass = fixture.service.keep_pass(Duration::from_millis(1), bounds);
-    tokio::time::timeout(Duration::from_secs(300), pass)
-        .await
-        .expect("the pass never finished on a busy computer")
-        .unwrap();
-    // (And something after it.)
-    stop.store(true, Ordering::SeqCst);
-    let (older, done) = writer.await.unwrap();
-    asker.await.unwrap();
-    assert!(older > 0 && done > older, "{done} done, {older} before the move");
-    assert_eq!(index_path(&fixture.service.home), folder.join(INDEX));
-    for left in [OLDER_INDEX.to_owned(), format!("{OLDER_INDEX}-wal"), format!("{INDEX}.partial")] {
-        assert!(!folder.join(&left).exists(), "{left} is still there");
-    }
-    assert_eq!(fixture.count("SELECT COUNT(*) FROM event WHERE session='ses_busy'") as u64, done);
-    assert_eq!(fixture.count("SELECT COUNT(*) FROM event WHERE session='ses_peer_busy'") as u64, done);
-    for n in 0..done {
-        at_work(&still.service, still.now, n);
-    }
-    assert_eq!(fixture.views(), still.views());
-    fixture.whole();
-    let (kept, pages) = file(&fixture);
-    assert!(kept < size * 2 / 3 && pages.incremental, "{size} → {kept} {pages:?}");
-}
-
-/// The box killed (a real process, aborted) in the middle of the move, and of the rebuild after it:
+/// The box killed (a real process, aborted) in the middle of the rebuild once its bodies are slimmed:
 /// every view reads the same, usage counted then is kept, and the next start finishes it.
 #[test]
-fn a_move_killed_at_any_point_loses_nothing_and_is_finished_by_the_next_start() {
-    for point in ["copied", "moved", "rebuilding", "rebuilt"] {
+fn a_rebuild_killed_at_any_point_loses_nothing_and_is_finished_by_the_next_start() {
+    for point in ["rebuilding", "rebuilt"] {
         let fixture = fixture();
         old_usage(&fixture, 1500, 30);
-        make_older(&fixture);
-        let folder = fixture.service.home.join("agents/usage");
-        // (What an earlier copy cut short in the middle left.)
-        std::fs::write(folder.join(format!("{INDEX}.partial")), b"half a copy").unwrap();
-        let size = std::fs::metadata(folder.join(OLDER_INDEX)).unwrap().len();
+        make_whole(&fixture);
+        let (size, _) = file(&fixture);
         let before = fixture.views();
         killed_at(point, &fixture);
-        assert_eq!(folder.join(INDEX).exists(), point != "copied", "killed at {point}");
         assert_eq!(fixture.views(), before, "killed at {point}");
         // Usage goes on until the next pass.
         with_a_peer(&fixture.service);
@@ -878,26 +778,9 @@ fn a_move_killed_at_any_point_loses_nothing_and_is_finished_by_the_next_start() 
         fixture.keep(Bounds { floor: 1 << 20, ..Bounds::default() });
         assert_eq!(fixture.views(), before, "finished after a kill at {point}");
         fixture.whole();
-        assert!(!folder.join(OLDER_INDEX).exists() && !folder.join(format!("{INDEX}.partial")).exists());
         let (kept, pages) = file(&fixture);
         assert!(kept < size * 2 / 3 && pages.incremental, "{size} → {kept} after a kill at {point}");
     }
-}
-
-/// Stopped in the middle of every copy, a box makes it again at its next starts, then once a day.
-#[test]
-fn a_move_cut_short_every_time_is_made_once_a_day() {
-    let fixture = fixture();
-    old_usage(&fixture, 200, 30);
-    make_older(&fixture);
-    let home = &fixture.service.home;
-    let tried = |at: i64| set(&fixture.db(), MOVE_TRIES, &json!([MOST_TRIES, at])).unwrap();
-    tried(fixture.now - DAY / 2);
-    fixture.keep(Bounds::default());
-    assert!(index_path(home).ends_with(OLDER_INDEX));
-    tried(fixture.now - DAY);
-    fixture.keep(Bounds::default());
-    assert!(index_path(home).ends_with(INDEX));
 }
 
 /// A file read while the database is being gone through for longer than SQLite waits: it's
@@ -1023,73 +906,16 @@ fn bodies_written_before_they_were_slimmed_are_slimmed_in_batches_and_read_the_s
     assert_eq!(fixture.views(), before);
 }
 
+/// An older beta's index that was never moved is left as it is, on trial and after.
 #[test]
-fn the_older_index_is_moved_to_its_new_path_once_the_release_is_confirmed_and_a_rollback_loses_nothing() {
+fn an_index_an_earlier_beta_kept_is_never_touched() {
     let fixture = fixture();
-    old_usage(&fixture, 1500, 30);
-    let whole = make_whole(&fixture);
-    // An index from before #5574, its bodies whole, where an older box reads it.
-    let folder = fixture.service.home.join("agents/usage");
-    std::fs::rename(folder.join(INDEX), folder.join(OLDER_INDEX)).unwrap();
-    for suffix in ["-wal", "-shm"] {
-        let _ = std::fs::remove_file(folder.join(format!("{INDEX}{suffix}")));
-    }
-    assert_eq!(index_path(&fixture.service.home), folder.join(OLDER_INDEX));
-    let before = fixture.views();
-    // Written to while it's the one in use, it keeps whole bodies.
-    usage(
-        &fixture.db(),
-        &mut 0,
-        fixture.now - HOUR,
-        "on-the-older",
-        "ses_today",
-        "first",
-        json!({}),
-    );
-    let mut written = whole.clone();
-    written.extend(bodies(&fixture));
-    assert_eq!(fixture.count("SELECT COUNT(*) FROM event WHERE body LIKE '%\"key\":0%'"), 0);
-    assert!(before != fixture.views());
-    // A release that can still be gone back from (on trial, or going back) keeps it bounded as
-    // before, the year let go there, and never moves it.
-    let run = fixture.service.home.join("run");
-    std::fs::create_dir_all(&run).unwrap();
-    for marker in ["previous", "keeper-rollback"] {
-        std::fs::write(run.join(marker), "release").unwrap();
-        fixture.keep(Bounds { floor: 1 << 20, ..Bounds::default() });
-        assert_eq!(index_path(&fixture.service.home), folder.join(OLDER_INDEX), "{marker}");
-        assert!(!folder.join(INDEX).exists(), "{marker}");
-        std::fs::remove_file(run.join(marker)).unwrap();
-    }
-    // The trial went back: the earlier release goes on writing to the older index. (Moved on
-    // trial, this record was missing once a later release came back to the moved index, and was
-    // gone with the older one.)
-    let older_db = kuvo_store::sqlite::open_wal(
-        &folder.join(OLDER_INDEX),
-        kuvo_store::sqlite::INSIGHTS_BUSY,
-        "Insights database",
-        &[|db| db.execute_batch(SQL)],
-    )
-    .unwrap();
-    let mut seq = older_db.query_row("SELECT COALESCE(MAX(seq),0) FROM event", [], |r| r.get::<_, i64>(0)).unwrap() as u64;
-    usage(&older_db, &mut seq, fixture.now - HOUR / 2, "while-gone-back", "ses_today", "first", json!({}));
-    drop(older_db);
-    written.extend(bodies(&fixture));
-    let before_written = fixture.views();
-    assert!(written.keys().any(|key| key.contains("while-gone-back")));
-    // Confirmed: it moves, with everything the older index held.
-    fixture.keep(Bounds { floor: 1 << 20, ..Bounds::default() });
-    assert_eq!(index_path(&fixture.service.home), folder.join(INDEX));
-    assert_eq!(fixture.views(), before_written);
-    for (key, body) in bodies(&fixture) {
-        assert_eq!(written[&key], body, "{key}");
-    }
-    assert!(bodies(&fixture).keys().any(|key| key.contains("while-gone-back")));
-    assert!(fixture.count("SELECT COUNT(*) FROM event WHERE body LIKE '%\"key\":0%'") > 1000);
-    // No longer needed for going back, the older index goes.
+    let older = fixture.service.home.join("agents/usage/insights.sqlite");
+    std::fs::write(&older, "kept").unwrap();
+    old_usage(&fixture, 10, 30);
     fixture.keep(Bounds::default());
-    assert!(!folder.join(OLDER_INDEX).exists());
-    assert_eq!(fixture.views(), before_written);
+    assert_eq!(std::fs::read(&older).unwrap(), b"kept");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM event WHERE key LIKE '%bulk%'"), 10);
 }
 
 /// Whether a view reads the same once its records older than 40 days are folded: a sum of costs
@@ -1114,13 +940,12 @@ fn reads_the_same(before: &Value, after: &Value) -> bool {
 /// The Mini's own index, copied (never the original), as #5574 slims it: every view and route,
 /// across periods, zones, filters and its busiest conversations, answers the same before and
 /// after, and every record's body reads as it was written. `INSIGHTS_SLIM_TEST_COPY` names a
-/// scratch home holding the copy at `agents/usage/insights.sqlite`, the index from before #5574:
-/// it's moved to its new path, and slimmed there.
+/// scratch home holding the copy at `agents/usage/insights-2.sqlite`.
 #[test]
 #[ignore = "needs a copy of a real index"]
 fn a_real_index_reads_the_same_once_slimmed() {
     let home = std::path::PathBuf::from(std::env::var("INSIGHTS_SLIM_TEST_COPY").unwrap());
-    let path = home.join("agents/usage").join(OLDER_INDEX);
+    let path = index_path(&home);
     let (own, others, sessions, filters) = {
         let db = Connection::open(&path).unwrap();
         let list = |sql: &str| -> Vec<String> {
@@ -1251,7 +1076,7 @@ fn a_real_index_reads_the_same_once_slimmed() {
 
 /// The Mini's own index, copied (never the original): before and after sizes and the time a
 /// pass takes. `INSIGHTS_KEEP_TEST_COPY` names a scratch home holding the copy at
-/// `agents/usage/insights.sqlite`; `INSIGHTS_KEEP_TEST_NOW` is the day to pretend it is.
+/// `agents/usage/insights-2.sqlite`; `INSIGHTS_KEEP_TEST_NOW` is the day to pretend it is.
 #[test]
 #[ignore = "needs a copy of a real index"]
 fn a_real_index_shrinks_in_small_steps() {
