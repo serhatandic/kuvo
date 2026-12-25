@@ -1030,7 +1030,7 @@ impl Workspace {
             if view.read(cx).selected() != Some(key.as_str()) {
                 continue;
             }
-            match view.read(cx).still_there(&key) {
+            match view.read(cx).still_there(&key, cx) {
                 None => left.push((area, key)),
                 Some(true) => {}
                 Some(false) => {
@@ -1052,7 +1052,7 @@ impl Workspace {
         let Some(key) = self.place_key.clone() else { return };
         self.kept_area = Some(self.area.slug().to_owned());
         // (What only lasts while it's open isn't a place to open on: New Bot, Add a Machine.)
-        let keeps = |key: &str| !matches!(key, "new" | "add" | crate::group_chats::NEW) && !key.starts_with("edit-group:");
+        let keeps = |key: &str| !matches!(key, "new" | "add" | crate::group_chats::NEW);
         let mut picked = std::collections::BTreeMap::new();
         for area in [Area::Bots, Area::Queue, Area::Settings] {
             if let Some(selected) = self.area_view(area).and_then(|view| view.read(cx).selected()).filter(|key| keeps(key)) {

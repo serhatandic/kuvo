@@ -73,13 +73,13 @@ fn quiet() -> StandIn {
 #[gpui::test]
 fn opening_the_one_new_thing_leaves_the_column_plain(cx: &mut TestAppContext) {
     let stand_in = quiet();
-    stand_in.group_rests("grp_launch");
+    stand_in.group_chat_rests("group_chat_grplaunch");
     let (_workspace, cx) = open(cx, stand_in, Area::Sessions);
     // Only a group chat has something you haven't read: its row says so, and nothing else does.
-    assert!(shown(cx, "group-grp_launch-unread"));
+    assert!(shown(cx, "group-group_chat_grplaunch-unread"));
     assert!(!shown(cx, "column-queue-dot") && says_hidden(cx).is_none(), "a new reply isn't waiting on you");
-    click(cx, "group-grp_launch");
-    assert!(!shown(cx, "group-grp_launch-unread"));
+    click(cx, "group-group_chat_grplaunch");
+    assert!(!shown(cx, "group-group_chat_grplaunch-unread"));
 }
 
 #[gpui::test]

@@ -175,7 +175,7 @@ impl Render for Workspace {
         }
         // The side panel shows the tabs of the conversation beside it: a bot's in Bots, the open
         // one in Sessions (nothing changes where it's that one's already).
-        if self.panel_here(cx) && (self.panel_open || self.panel_key.as_deref() != self.panel_group(cx).or_else(|| self.panel_session())) {
+        if self.panel_here() && (self.panel_open || self.panel_key.as_deref() != self.panel_session()) {
             self.place_panel(cx);
         }
         let in_insights = self.area == Area::Insights;
@@ -262,7 +262,7 @@ impl Render for Workspace {
         let column = layout.sidebar.map(|width| self.draw_column(width, window, cx));
         // (What was just done to a row is said over the page where the column has no room for it.)
         let toast = (compact || column.is_none() || self.settings_in_column()).then(|| sidebar::action_error(self, true, cx).or_else(|| self.column_toast(cx).map(IntoElement::into_any_element))).flatten();
-        let back = crate::restart::went_back(cx).filter(|_| !self.noted).map(|(version, words)| crate::restart::back_card(words, version, self.bar_over_conversation(cx), cx));
+        let back = crate::restart::went_back(cx).filter(|_| !self.noted).map(|(version, words)| crate::restart::back_card(words, version, self.composer_in_view(cx), cx));
         let docks = layout.docks;
         let activity = self.activity.as_ref().zip(layout.activity).map(|((_, card), width)| crate::work_bars::column(card, width));
         let panel = (self.panel_shown(cx) && docks).then(|| self.panel_card(cx));
@@ -296,19 +296,19 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &DeleteSession, window, cx| this.run_shortcut("delete", window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
             .on_action(cx.listener(|this, _: &TogglePanel, window, cx| {
-                if !this.panel_here(cx) {
+                if !this.panel_here() {
                     this.show_area(Area::Sessions, window, cx);
                 }
                 this.toggle_panel(cx);
             }))
             .on_action(cx.listener(|this, _: &ShowChanges, window, cx| {
-                if !this.panel_here(cx) {
+                if !this.panel_here() {
                     this.show_area(Area::Sessions, window, cx);
                 }
                 this.show_panel(Kind::Changes, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowFiles, window, cx| {
-                if !this.panel_here(cx) {
+                if !this.panel_here() {
                     this.show_area(Area::Sessions, window, cx);
                 }
                 this.show_panel(Kind::Files, cx);

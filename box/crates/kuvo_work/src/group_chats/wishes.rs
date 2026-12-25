@@ -10,7 +10,7 @@ const MOST: usize = 48 * 1024;
 /// What the person typed in `text`, without the parts of it they pasted (`pasted`, in UTF-8 bytes)
 /// or quoted.
 pub(super) fn typed(text: &str, pasted: &[(usize, usize)]) -> Option<String> {
-    kuvo_engine::group_turn::typed_words(text, pasted)
+    kuvo_engine::turn_origin::typed_words(text, pasted)
 }
 
 impl GroupChat {

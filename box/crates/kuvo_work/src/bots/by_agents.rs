@@ -233,7 +233,7 @@ impl Bots {
     }
 
     fn zone_here(&self) -> jiff::tz::TimeZone {
-        self.group_zone().and_then(|zone| jiff::tz::TimeZone::get(&zone).ok()).unwrap_or_else(jiff::tz::TimeZone::system)
+        self.set_zone().and_then(|zone| jiff::tz::TimeZone::get(&zone).ok()).unwrap_or_else(jiff::tz::TimeZone::system)
     }
 
     /// The planned bot, made with its first piece of work begun. Its id is the plan's, so asked

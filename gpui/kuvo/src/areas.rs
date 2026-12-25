@@ -5,7 +5,7 @@
 //! list its title bar draws too.
 //!
 //! Bots' main view is its own (`crate::bots`): a bot's page, New Bot; and a group chat's
-//! (`crate::groups`): its conversation and its editor. So is the Work Queue's
+//! (`crate::group_chats`). So is the Work Queue's
 //! (`crate::queue`): the queue and an item's page; and Computers' (`crate::computers`).
 
 use gpui::{
@@ -15,7 +15,7 @@ use gpui::{
 use kuvo_box::BoxClient;
 use kuvo_box::bot_words::{self, Line};
 use kuvo_box::moves::{Kind as MoveKind, Target as MoveTarget};
-use kuvo_box::areas::{Bot, Computer, Group, Look};
+use kuvo_box::areas::{Bot, Computer, Look};
 use kuvo_ui::bot::State;
 use kuvo_box::work_queue::QueueSaid;
 use kuvo_box::bots::{BotsSaid, Elsewhere, Held, Refused};
@@ -31,7 +31,6 @@ use crate::bot_face::SidebarMark;
 use crate::bots::{BotsEvent, BotsView, There};
 use crate::computers::{ComputersEvent, ComputersView};
 use crate::group_chats::{self, GroupChats};
-use crate::groups::{GroupsEvent, GroupsView};
 use crate::moves::RemoteSource;
 use crate::queue::{QueueEvent, QueueView};
 use crate::settings::{Opened, Pick, SettingsView};
@@ -88,9 +87,6 @@ pub struct Bots {
     pub refused: Vec<Refused>,
     /// The box couldn't say what it holds just now: what it last said is kept.
     pub held_unsaid: bool,
-    pub groups: Vec<Group>,
-    /// Why the group chats couldn't be read just now (those last read are kept meanwhile).
-    pub groups_failed: Option<String>,
     /// The setup's main bot, Chief, where the box names one.
     pub primary: Option<kuvo_box::bots::Primary>,
     /// What's pinned on top; none: it couldn't be read, or an older box keeps none.
@@ -100,9 +96,9 @@ pub struct Bots {
 }
 
 impl Bots {
-    fn of(said: BotsSaid, groups: Vec<Group>, groups_failed: Option<String>) -> Bots {
+    fn of(said: BotsSaid) -> Bots {
         let BotsSaid { pending_computers, bots, elsewhere, held, refused, held_unsaid, primary, pins, order } = said;
-        Bots { pending_computers, bots, elsewhere, held, refused, held_unsaid, groups, groups_failed, primary, pins, order }
+        Bots { pending_computers, bots, elsewhere, held, refused, held_unsaid, primary, pins, order }
     }
 
     /// The bots' part of it, as the box says it.
@@ -237,15 +233,12 @@ pub struct AreaView {
     /// Bots' main view: a bot's page and New Bot.
     page: Option<gpui::Entity<BotsView>>,
     _page: Vec<gpui::Subscription>,
-    /// The group chats' main view, in Bots: a chat and its editor.
+    /// The group chats' main view, in Bots.
     group_chats: Option<gpui::Entity<GroupChats>>,
-    groups: Option<gpui::Entity<GroupsView>>,
     _groups: Vec<gpui::Subscription>,
     /// The Work Queue's main view: the queue and an item's page.
     queue_page: Option<gpui::Entity<QueueView>>,
     _queue_page: Vec<gpui::Subscription>,
-    /// The group chats followed, in Bots (the app): the list as it changes.
-    _groups_follow: Option<(kuvo_box::Follow<kuvo_box::follow::Followed<kuvo_box::groups::Groups>>, Task<()>)>,
     /// The bots followed, in Bots (the app): what each is doing, as it changes.
     _bots_follow: Option<(kuvo_box::Follow<kuvo_box::follow::Followed<BotsSaid>>, Task<()>)>,
     reachability: Reachability,
@@ -332,26 +325,6 @@ impl AreaView {
                 ]
             })
             .unwrap_or_default();
-        let groups = (area == Area::Bots).then(|| cx.new(|cx| GroupsView::new(client.clone(), live, cx)));
-        let groups_subscriptions = groups
-            .as_ref()
-            .map(|groups| {
-                vec![
-                    cx.subscribe(groups, |this: &mut AreaView, _, event: &GroupsEvent, cx| match event {
-                        GroupsEvent::BotChat { bot, session } => cx.emit(Go::BotChat { bot: bot.clone(), session: session.clone(), draft: None }),
-                        GroupsEvent::Select(Some(key)) => this.pick(key.clone(), cx),
-                        GroupsEvent::Select(None) => {
-                            this.select(None, cx);
-                            cx.emit(Picked);
-                        }
-                        GroupsEvent::Deleted(key) => this.pick_after_delete(key, cx),
-                        // The chats as the box lists them now (a change's answer shows meanwhile).
-                        GroupsEvent::Changed => this.read_list(cx),
-                    }),
-                    cx.observe(groups, |_, _, cx| cx.notify()),
-                ]
-            })
-            .unwrap_or_default();
         let queue_page = (area == Area::Queue).then(|| cx.new(|cx| QueueView::new(client.clone(), live, cx)));
         let queue_subscriptions = queue_page
             .as_ref()
@@ -405,20 +378,6 @@ impl AreaView {
                 })]
             })
             .unwrap_or_default();
-        let groups_follow = (area == Area::Bots && live && client.advertises("groups")).then(|| {
-            let follow = client.follow_groups();
-            let updates = follow.updates().clone();
-            let task = cx.spawn(async move |this, cx| {
-                while let Ok(update) = updates.recv().await {
-                    if let kuvo_box::follow::Followed::Now(list) = update
-                        && this.update(cx, |this, cx| this.take_groups(list.groups, cx)).is_err()
-                    {
-                        break;
-                    }
-                }
-            });
-            (follow, task)
-        });
         let bots_follow = (area == Area::Bots && live).then(|| {
             let follow = client.follow_bots();
             let updates = follow.updates().clone();
@@ -430,16 +389,16 @@ impl AreaView {
             (follow, task)
         });
         let group_chats = (area == Area::Bots).then(|| cx.new(|cx| GroupChats::new(client.clone(), live, cx)));
-        let mut groups_subscriptions: Vec<_> = groups_subscriptions;
+        let mut groups_subscriptions = Vec::new();
         if let Some(view) = &group_chats {
-            groups_subscriptions.push(cx.observe(view, |_, _, cx| cx.notify()));
+            groups_subscriptions.push(cx.observe(view, |this: &mut Self, _, cx| { this.pick_earlier(cx); cx.notify() }));
             groups_subscriptions.push(cx.subscribe(view, |this: &mut Self, _, event: &group_chats::Event, cx| match event {
                 group_chats::Event::Pick(key) => this.pick(key.clone(), cx),
                 group_chats::Event::Back => cx.emit(Go::Back),
                 group_chats::Event::Session(id) => cx.emit(Go::Session(id.clone())),
             }));
         }
-        AreaView { group_chats, moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, window_away: false, arrived: None, left: Default::default(), followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, in_column: InColumn::default(), client, live, bots: Reading::NotYet, sandbox_bots: Default::default(), queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_shortcuts: shortcuts, _settings_changes: changes, row_bounds: Default::default(), pins: Default::default() }
+        AreaView { group_chats, moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, window_away: false, arrived: None, left: Default::default(), followed_meanwhile: None, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, in_column: InColumn::default(), client, live, bots: Reading::NotYet, sandbox_bots: Default::default(), queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_shortcuts: shortcuts, _settings_changes: changes, row_bounds: Default::default(), pins: Default::default() }
     }
 
     /// Settings' view, in the Settings area; a computer's settings, in Computers while they're
@@ -465,34 +424,11 @@ impl AreaView {
         if let Some(page) = &self.page {
             page.update(cx, |page, cx| page.set_moves(moves.clone(), cx));
         }
-        if let Some(groups) = &self.groups {
-            groups.update(cx, |groups, cx| groups.set_moves(moves.clone(), cx));
-        }
         self.moves = Some(moves);
     }
 
     /// The group chats' main view, in the Bots area.
     pub(crate) fn group_chats(&self) -> Option<&gpui::Entity<GroupChats>> { self.group_chats.as_ref() }
-
-    pub fn groups(&self) -> Option<&gpui::Entity<GroupsView>> {
-        self.groups.as_ref()
-    }
-
-    /// The group chats as the box lists them now (followed): drawn in the sidebar and handed to
-    /// their view. Before the bots are read, they wait for the list's next read.
-    fn take_groups(&mut self, groups: Vec<Group>, cx: &mut Context<Self>) {
-        let Reading::Ready(bots) = &mut self.bots else { return };
-        if bots.groups == groups && bots.groups_failed.is_none() {
-            return;
-        }
-        bots.groups = groups.clone();
-        bots.groups_failed = None;
-        let all = bots.bots.clone();
-        if let Some(view) = &self.groups {
-            view.update(cx, |view, cx| view.set_listed(groups, all, &bots.elsewhere, cx));
-        }
-        cx.notify();
-    }
 
     fn take_followed_bots(&mut self, update: Followed<BotsSaid>, cx: &mut Context<Self>) {
         let bots = match update {
@@ -501,10 +437,7 @@ impl AreaView {
                     self.followed_meanwhile = Some(FollowedDuringRead { said, newer_than_read: true });
                     return;
                 }
-                let before = ready(&self.bots);
-                let groups = before.map(|bots| bots.groups.clone()).unwrap_or_default();
-                let groups_failed = before.and_then(|bots| bots.groups_failed.clone());
-                let bots = Bots::of(said, groups, groups_failed);
+                let bots = Bots::of(said);
                 if self.has_fresh_bots() && matches!(&self.bots, Reading::Ready(before) if before == &bots) {
                     return;
                 }
@@ -706,9 +639,6 @@ impl AreaView {
         if let Some(group_chats) = &self.group_chats {
             group_chats.update(cx, |group_chats, cx| group_chats.on_screen(on, cx));
         }
-        if let Some(groups) = &self.groups {
-            groups.update(cx, |groups, cx| groups.set_on_screen(on, cx));
-        }
     }
 
     /// The Work Queue's main view, in the Work Queue area.
@@ -729,11 +659,6 @@ impl AreaView {
         }
         if self.selected.as_deref().is_some_and(group_chats::is_group_chat) {
             return self.group_chats.clone().map(Into::into);
-        }
-        if self.selected.as_deref().is_some_and(is_group_key)
-            && let Some(groups) = &self.groups
-        {
-            return Some(groups.clone().into());
         }
         self.page.as_ref().map(|page| page.clone().into())
     }
@@ -769,9 +694,6 @@ impl AreaView {
             }
             if let Some(page) = &self.page {
                 page.update(cx, |page, cx| page.set_this_box(&name, cx));
-            }
-            if let Some(groups) = &self.groups {
-                groups.update(cx, |groups, cx| groups.set_this_box(&name, cx));
             }
             if let Some(page) = &self.queue_page {
                 page.update(cx, |page, cx| page.set_this_box(&name, cx));
@@ -843,9 +765,6 @@ impl AreaView {
         if let Some(page) = &self.page {
             page.update(cx, |page, cx| page.read(cx));
         }
-        if let Some(groups) = &self.groups {
-            groups.update(cx, |groups, cx| groups.read(cx));
-        }
         if let Some(page) = &self.queue_page {
             page.update(cx, |page, cx| page.read(cx));
         }
@@ -883,12 +802,6 @@ impl AreaView {
                     .filter(|update| update.newer_than_read || bots.is_err());
                 // What the box couldn't say it holds just now stays as it last said it.
                 let bots = bots.map(|mut bots| {
-                    // Chats that couldn't be read just now stay as they were last read.
-                    if bots.groups_failed.is_some()
-                        && let Reading::Ready(before) = &self.bots
-                    {
-                        bots.groups = before.groups.clone();
-                    }
                     if bots.held_unsaid
                         && let Reading::Ready(before) = &self.bots
                     {
@@ -907,9 +820,7 @@ impl AreaView {
                     self.reachability = Reachability::Reached;
                     let before = ready(&self.bots);
                     let kept = before.map(|bots| BotsSaid { held_unsaid: false, ..bots.said() });
-                    let groups = before.map(|bots| bots.groups.clone()).unwrap_or_default();
-                    let groups_failed = before.and_then(|bots| bots.groups_failed.clone());
-                    self.bots = Reading::Ready(Bots::of(said.keeping(kept.as_ref()), groups, groups_failed));
+                    self.bots = Reading::Ready(Bots::of(said.keeping(kept.as_ref())));
                 }
                 let rehomed = match (self.selected.as_deref().and_then(|key| key.split_once(':')), &self.bots) {
                     (Some((kind, id)), Reading::Ready(bots)) => {
@@ -933,13 +844,6 @@ impl AreaView {
                 };
                 if let Some(page) = &self.page {
                     page.update(cx, |page, cx| page.set_said(said, cx));
-                }
-                // (Chats that couldn't be read aren't said to be gone: what was there stays.)
-                if let (Some(groups), Reading::Ready(bots)) = (&self.groups, &self.bots)
-                    && bots.groups_failed.is_none()
-                {
-                    let (chats, all) = (bots.groups.clone(), bots.bots.clone());
-                    groups.update(cx, |groups, cx| groups.set_listed(chats, all, &bots.elsewhere, cx));
                 }
                 if let Some(view) = &self.group_chats {
                     view.update(cx, |group_chats, cx| group_chats.refresh(self.selected(), self.has_fresh_bots(), cx));
@@ -1005,21 +909,24 @@ impl AreaView {
     /// Whether the row `key` names is still in the area's list, as the box last said it (none:
     /// not read yet). One the list can't say of (a filter, this computer, a list that couldn't
     /// be read) counts as there.
-    pub fn still_there(&self, key: &str) -> Option<bool> {
+    pub fn still_there(&self, key: &str, cx: &App) -> Option<bool> {
         let (kind, id) = key.split_once(':').unwrap_or((key, ""));
         match (self.area, kind) {
-            (Area::Bots, "bot" | "elsewhere" | "group") => match &self.bots {
+            (Area::Bots, "group") => {
+                let list = self.group_chats.as_ref()?.read(cx).list.as_ref()?;
+                Some(kuvo_box::group_chats::GroupChatId::of_earlier(id).is_some_and(|id| list.group_chats.iter().any(|chat| chat.group_chat.id == id.as_str())))
+            }
+            (Area::Bots, "bot" | "elsewhere") => match &self.bots {
                 Reading::NotYet => None,
                 Reading::Failed(_) => Some(true),
                 Reading::Ready(bots) => {
                     let listed = match kind {
                         "bot" => bots.bots.iter().any(|bot| bot.id == id) || bots.elsewhere.iter().any(|bot| bot.id == id),
-                        "elsewhere" => bots.elsewhere.iter().any(|bot| bot.id == id) || bots.bots.iter().any(|bot| bot.id == id),
-                        _ => bots.groups.iter().any(|group| group.id == id),
+                        _ => bots.elsewhere.iter().any(|bot| bot.id == id) || bots.bots.iter().any(|bot| bot.id == id),
                     };
                     // (A bot not listed while another computer's first copy is still coming
                     // isn't known to be gone yet.)
-                    if !listed && kind != "group" && !bots.pending_computers.is_empty() { None } else { Some(listed) }
+                    if !listed && !bots.pending_computers.is_empty() { None } else { Some(listed) }
                 }
             },
             // (A status was a sidebar row before its chips: one picked then, kept from an earlier
@@ -1040,8 +947,19 @@ impl AreaView {
     /// Picks a row (or none: the area's own page), as going back or forward does.
     pub fn select(&mut self, key: Option<String>, cx: &mut Context<Self>) {
         self.selected = key;
+        self.pick_earlier(cx);
         self.show_section(cx);
         cx.notify();
+    }
+
+    /// A group chat picked by the id it had in 0.7.2: picked as it is now, once the list has it.
+    fn pick_earlier(&mut self, cx: &mut Context<Self>) {
+        let old = self.selected.as_deref().and_then(group_chats::earlier_id);
+        let now = old.zip(self.group_chats.as_ref()).and_then(|(old, chats)| chats.read(cx).earlier(old));
+        if now.is_some() {
+            self.selected = now;
+            self.show_section(cx);
+        }
     }
 
     /// After the bot or group chat `key` names was deleted: the one below it in the sidebar's list
@@ -1080,15 +998,11 @@ impl AreaView {
             self.selected = Some(settings.read(cx).place());
         }
         if let Some(page) = &self.page {
-            let key = self.selected.clone().filter(|key| !is_group_key(key) && !group_chats::is_group_chat(key));
+            let key = self.selected.clone().filter(|key| group_chats::earlier_id(key).is_none() && !group_chats::is_group_chat(key));
             page.update(cx, |page, cx| page.show(key.as_deref(), cx));
         }
         if let Some(view) = &self.group_chats {
             view.update(cx, |group_chats, cx| group_chats.show(self.selected(), cx));
-        }
-        if let Some(groups) = &self.groups {
-            let key = self.selected.clone();
-            groups.update(cx, |groups, cx| groups.show(key.as_deref(), cx));
         }
         if let Some(page) = &self.queue_page {
             let key = self.selected.clone();
@@ -1110,9 +1024,8 @@ impl AreaView {
             _ if key == crate::workspace::IMPORT_PAGE => Some("Bring Your Bots Over".into()),
             group_chats::NEW => Some("Create Group Chat".into()),
             "group_chat" => self.group_chats.as_ref().and_then(|v| v.read(cx).title(cx)).or_else(|| Some("Group Chat".into())),
-            "edit-group" => ready(&self.bots).and_then(|bots| bots.groups.iter().find(|group| group.id == id).map(|group| format!("Edit {}", group.name))),
             _ if key == "add" => Some("Add a Computer".into()),
-            "group" => ready(&self.bots).and_then(|bots| bots.groups.iter().find(|group| group.id == id).map(|group| group.name.clone())),
+            "group" => Some("Group Chat".into()),
             "label" => ready(&self.queue).and_then(|queue| queue.labels.iter().find(|label| label.id == id).map(|label| label.name.clone())),
             _ if key == crate::queue::NO_LABEL_KEY => Some("No Label".into()),
             "computer" => ready(&self.computers).and_then(|computers| computers.iter().find(|computer| computer.key == id).map(|computer| computer.name.clone())),
@@ -1136,14 +1049,7 @@ enum Read {
 
 fn read(area: Area, client: &BoxClient) -> Read {
     match area {
-        Area::Bots => Read::Bots(client.bots_said().map(|said| {
-            // Group chats come from the same box; a box whose chats can't be read still lists its bots.
-            let (groups, groups_failed) = match client.advertises("groups").then(|| client.groups()).unwrap_or(Ok(Vec::new())) {
-                Ok(groups) => (groups, None),
-                Err(error) => (Vec::new(), Some(kuvo_box::accounts::said(&error))),
-            };
-            Bots::of(said, groups, groups_failed)
-        })),
+        Area::Bots => Read::Bots(client.bots_said().map(Bots::of)),
         Area::Queue => Read::Queue(Box::new(client.work_queue_view())),
         _ => Read::Nothing,
     }
@@ -1157,11 +1063,6 @@ pub fn reading<T: Clone + Default>(read: kuvo_box::Result<T>, before: &Reading<T
         (Err(kuvo_box::Error::NeedsUpdating { .. }), _) => Reading::Ready(T::default()),
         (Err(error), _) => Reading::Failed(error.to_string()),
     }
-}
-
-/// Whether a sidebar key picks one of the group chats' pages.
-pub fn is_group_key(key: &str) -> bool {
-    key.starts_with("group:") || key.starts_with("edit-group:")
 }
 
 fn ready<T>(reading: &Reading<T>) -> Option<&T> {

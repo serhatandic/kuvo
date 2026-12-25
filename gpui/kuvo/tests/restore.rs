@@ -552,7 +552,7 @@ fn conversation_panels_reopen_on_their_own_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn conversation_panel_is_separate_for_a_bot_and_a_group(cx: &mut TestAppContext) {
+fn a_bots_panel_comes_back_after_a_group_chat(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
     let (home, cx) = open(cx, &path);
     let here = workspace(&home, cx);
@@ -566,16 +566,10 @@ fn conversation_panel_is_separate_for_a_bot_and_a_group(cx: &mut TestAppContext)
     here.update(cx, |view, cx| view.toggle_panel(cx));
     cx.run_until_parked();
     assert!(shown(cx, "side-panel"));
+    // A group chat has no side panel.
     here.update_in(cx, |view, window, cx| view.open_group("grp_launch", window, cx));
     cx.run_until_parked();
-    assert!(shown(cx, "group-strip"));
-    assert!(!shown(cx, "side-panel"));
-    assert!(shown(cx, "toggle-panel"));
-    here.update(cx, |view, cx| view.toggle_panel(cx));
-    cx.run_until_parked();
-    assert!(shown(cx, "side-panel"));
-    assert!(!shown(cx, "tile-side-chat"));
-    here.update(cx, |view, cx| view.toggle_panel(cx));
+    assert!(shown(cx, "group-chat-page") && !shown(cx, "side-panel"));
     here.update_in(cx, |view, window, cx| view.open_bot_chat("bot_mira", "ses_mira", None, window, cx));
     cx.run_until_parked();
     assert!(shown(cx, "side-panel"));

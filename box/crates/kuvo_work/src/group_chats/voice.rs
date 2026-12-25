@@ -215,7 +215,7 @@ pub(super) async fn turn_end(engine: &Engine, session: &str, prompt: &str, share
                     }
                 }
                 Some("user") if held => {
-                    if !kuvo_engine::group_turn::goes_on(row) {
+                    if !kuvo_engine::turn_origin::goes_on(row) {
                         return Ok(Settlement::Failed);
                     }
                     held = false;
@@ -285,7 +285,7 @@ impl Voice for GroupChatVoice {
                 // (One that went on after a limit is the same turn: only what the person or anyone
                 // else wrote since is another.)
                 let ends = page.iter().position(|row| {
-                    let another = over && row["type"] == "user" && !kuvo_engine::group_turn::goes_on(row);
+                    let another = over && row["type"] == "user" && !kuvo_engine::turn_origin::goes_on(row);
                     over |= row["type"] == "idle";
                     another
                 });

@@ -382,18 +382,6 @@ pub struct News<'a> {
     pub names: &'a ProjectNames,
 }
 
-/// `notice` of something asked in a group chat's turn: it names the group and opens it.
-fn asked_in(mut notice: Notice, group: Option<&str>, name: Option<&str>) -> Notice {
-    if let Some(group) = group {
-        if let Some(name) = name {
-            notice.subtitle = Some(name.to_owned());
-        }
-        notice.data.insert("group".into(), json!(group));
-        notice.data.insert("open".into(), json!(format!("group:{group}")));
-    }
-    notice
-}
-
 /// The notice of what a group chat itself asks. It's answered in the chat, where it opens.
 pub(crate) fn group_chat_notice(ask: &crate::group_chats::OpenAsk) -> Notice {
     let chat = &ask.group_chat;
@@ -484,24 +472,6 @@ impl News<'_> {
         (rows, whole)
     }
 
-    /// A notice about what a group chat's turn asks: it names the group after its bot and opens
-    /// the group, where it's answered too (`data.group`, `data.open`).
-    async fn in_group(&self, notice: Notice, asked: &Value) -> Notice {
-        let mut notice = notice;
-        let Some(session) = notice.data.get("session").and_then(Value::as_str).map(str::to_owned) else {
-            return notice;
-        };
-        let at = asked["time"]["created"].as_u64().unwrap_or_default();
-        if let Some(group) = self.engine.asked_group(&session, at).await {
-            if let Some(name) = group.name {
-                notice.subtitle = Some(name);
-            }
-            notice.data.insert("group".to_owned(), json!(group.id));
-            notice.data.insert("open".to_owned(), json!(format!("group:{}", group.id)));
-        }
-        notice
-    }
-
     /// A Vault ask's notice, as the other asks have theirs: an item to give is a `question`, one
     /// to use a `permission`. It says who asks for what by name, never a value (and what the agent
     /// wrote is masked as a notice's words are). It's answered on its card, where it opens.
@@ -538,7 +508,7 @@ impl News<'_> {
             VaultNeed::Use => "permission",
         };
         let notice = self.about(&shown, category, body, extra, false, "Kuvo Code");
-        Some(asked_in(notice, ask.group.as_deref(), ask.group_name.as_deref()))
+        Some(notice)
     }
 
     /// The notice of what a tool asks before it acts (a project, a limit reset): `title` as its
@@ -558,7 +528,7 @@ impl News<'_> {
         let title = masked(title);
         let body = if title.ends_with('?') { title } else { format!("{title}.") };
         let notice = self.about(&shown, "permission", body, extra, false, "Kuvo Code");
-        Some(asked_in(notice, ask["group"].as_str(), ask["groupName"].as_str()))
+        Some(notice)
     }
 
     /// The notice for an event, or none for one that isn't news.
@@ -590,7 +560,7 @@ impl News<'_> {
                     always_title(action, &data["resources"], &data["save"], home.as_deref());
                 extra.insert("alwaysTitle".to_owned(), json!(masked(&title)));
                 let answerable = whole && shows_all(&body);
-                Some(self.in_group(self.about(&shown, "permission", body, extra, answerable, "Kuvo Code"), data).await.into())
+                Some(self.about(&shown, "permission", body, extra, answerable, "Kuvo Code").into())
             }
             "form.created" => {
                 let form = if data["form"].is_object() {
@@ -628,7 +598,7 @@ impl News<'_> {
                     request_session(&shown, form["sessionID"].as_str().unwrap_or_default());
                 extra.insert("request".to_owned(), form["id"].clone());
                 let answerable = !body.ends_with('…') && shows_all(&body) && choices_shown;
-                Some(self.in_group(self.about(&shown, "question", body, extra, answerable, "Kuvo Code"), form).await.into())
+                Some(self.about(&shown, "question", body, extra, answerable, "Kuvo Code").into())
             }
             "session.execution.succeeded" | "session.execution.failed" => {
                 let id = data["sessionID"].as_str()?;

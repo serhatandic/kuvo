@@ -31,7 +31,6 @@ pub mod entries;
 pub mod limit_header;
 pub mod first_run;
 pub mod fleet;
-pub mod groups;
 pub mod group_chats;
 pub mod help;
 pub mod home;

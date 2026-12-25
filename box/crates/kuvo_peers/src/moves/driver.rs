@@ -79,7 +79,6 @@ pub(crate) struct Handle(
     mpsc::Sender<Begin>,
     Arc<OnceLock<AgentMoves>>,
     Arc<tokio::sync::Notify>,
-    Arc<OnceLock<Arc<dyn super::GroupMovePort>>>,
     ownership::Handle,
 );
 
@@ -99,7 +98,6 @@ impl Handle {
         subject(
             engine,
             self.1.get(),
-            self.3.get().map(Arc::as_ref),
             run,
             kind,
             id,
@@ -110,29 +108,22 @@ impl Handle {
         let _ = self.1.set(agents);
         self.2.notify_one();
     }
-    pub(crate) fn bind_groups(&self, groups: Arc<dyn super::GroupMovePort>) {
-        let _ = self.3.set(groups);
-        self.2.notify_one();
-    }
-    pub(super) fn groups(&self) -> Option<&dyn super::GroupMovePort> {
-        self.3.get().map(Arc::as_ref)
-    }
     /// Whether `to` is a rented computer on standby: a move there wakes it first.
     pub(super) fn sleeping_rental(&self, to: &str) -> bool {
-        decode_exact(to).is_some_and(|key| self.4.sleeping_rental(&key))
+        decode_exact(to).is_some_and(|key| self.3.sleeping_rental(&key))
     }
 
     pub(super) async fn begin(&self, request: Request) -> Result<Journal, Refusal> {
         // A move to a rented computer on standby wakes it, and begins once it answers: nothing
         // of it leaves here before. (One that doesn't wake in time is refused as away.)
         if let Some(key) = decode_exact(&request.to)
-            && self.4.sleeping_rental(&key)
+            && self.3.sleeping_rental(&key)
         {
             let needs: &[&str] = match request.kind {
                 Kind::Chat => &["moves"],
                 Kind::Bot | Kind::Group => &["moves", "moves.agents"],
             };
-            self.4.wake_and_wait(key, needs, ownership::WakeStatus::WORK_WAITS).await;
+            self.3.wake_and_wait(key, needs, ownership::WakeStatus::WORK_WAITS).await;
         }
         let (result, receive) = oneshot::channel();
         self.0
@@ -156,11 +147,9 @@ pub(crate) fn start(
     files::create_private_dirs(&reader.run.join("moves"))?;
     let (tx, commands) = mpsc::channel(16);
     let agents = Arc::new(OnceLock::new());
-    let groups = Arc::new(OnceLock::new());
     let ready = Arc::new(tokio::sync::Notify::new());
     let driver = Driver {
         agents: agents.clone(),
-        groups: groups.clone(),
         agent_ready: ready.clone(),
         starting: Some(reader.now()),
         interrupted: HashSet::new(),
@@ -182,7 +171,7 @@ pub(crate) fn start(
         asked_trash: HashMap::new(),
     };
     Ok((
-        Handle(tx, agents, ready, groups, ownership),
+        Handle(tx, agents, ready, ownership),
         tokio::spawn(driver.run(events, commands)),
     ))
 }
@@ -208,7 +197,6 @@ enum RetryState {
 
 struct Driver {
     agents: Arc<OnceLock<AgentMoves>>,
-    groups: Arc<OnceLock<Arc<dyn super::GroupMovePort>>>,
     agent_ready: Arc<tokio::sync::Notify>,
     starting: Option<Millis>,
     interrupted: HashSet<String>,
@@ -231,12 +219,6 @@ struct Driver {
 }
 
 impl Driver {
-    fn group_port(&self) -> io::Result<&dyn super::GroupMovePort> {
-        self.groups
-            .get()
-            .map(Arc::as_ref)
-            .ok_or_else(|| io::Error::other("Group chats aren't ready on this computer."))
-    }
     async fn target(&self, lane: bool) -> Result<Session, kuvo_engine::MoveEngineError> {
         // (Every conversation's the coding agents': an engine one, of another lane, is gone.)
         match lane {
@@ -394,7 +376,6 @@ impl Driver {
         let subject = subject(
             &self.engine,
             self.agents.get(),
-            self.groups.get().map(Arc::as_ref),
             self.run_dir(),
             request.kind,
             &request.id,
@@ -406,17 +387,15 @@ impl Driver {
             lane,
             model,
             sides,
-            project_refusal,
-            group_members,
+            in_project: project,
             folder_refusal,
         } = subject;
-        if let Some(reason) = project_refusal {
-            return Err(Refusal::new(StatusCode::CONFLICT, reason.words()));
+        if let Some(name) = project {
+            return Err(Refusal::new(StatusCode::CONFLICT, in_project(&name)));
         }
         // (Its side chats go with it: what keeps one here keeps it here.)
         let family = || std::iter::once(root.as_str()).chain(sides.iter().map(|side| side.id.as_str()));
-        if request.kind != Kind::Group
-            && let Some(reason) = background::refusal(self.run_dir(), family(), &name, self.reader.now())
+        if let Some(reason) = background::refusal(self.run_dir(), family(), &name, self.reader.now())
         {
             return Err(Refusal::new(StatusCode::CONFLICT, reason));
         }
@@ -455,44 +434,19 @@ impl Driver {
         if !self.is_relay_connected(&view) {
             return Err(unavailable());
         }
-        let held = if request.kind == Kind::Group {
-            let fences = super::BackupFences::read(self.run_dir()).map_err(|error| {
-                Refusal::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string())
-            })?;
-            !fences.permits(&root, |owner| owner == encode(&here))
-                || view
-                    .owner_of(
-                        crate::directory::RecordScope::Group,
-                        &root,
-                        self.reader.now(),
-                    )
-                    .is_some_and(|owner| !owner.local)
-        } else {
-            let scope = self.ownership.scope(&root, None).map_err(|error| {
-                Refusal::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string())
-            })?;
-            scope.held || scope.owner.is_some_and(|owner| !owner.local)
-        };
+        let scope = self.ownership.scope(&root, None).map_err(|error| {
+            Refusal::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string())
+        })?;
+        let held = scope.held || scope.owner.is_some_and(|owner| !owner.local);
         if held {
             return Err(Refusal::new(
                 StatusCode::CONFLICT,
                 "This record is held while its owner changes.",
             ));
         }
-        if let (Some(peer), Some(members)) = (destination, group_members.as_ref())
-            && let Some(port) = self.groups.get()
-        {
-            if !group_bots_can_go(&view, peer, members, port.as_ref()) {
-                return Err(Refusal::new(
-                    StatusCode::CONFLICT,
-                    group_bots_refusal(&name, &listing::plain_name(&peer.name)),
-                ));
-            }
-        }
         if let Some(peer) = destination
             && (!listing::supports_moves(&view, &request.to, listing::checkpointed(self.run_dir()))
-                || lane && !listing::supports_agent_moves(&view, &request.to)
-                || request.kind == Kind::Group && !view.advertises(&peer.key, crate::GROUPS_TAKEN))
+                || lane && !listing::supports_agent_moves(&view, &request.to))
         {
             let name = listing::plain_name(&peer.name);
             let place = if !view.local_work_admitted() {
@@ -515,8 +469,7 @@ impl Driver {
             return Err(Refusal::new(StatusCode::CONFLICT, sides_need_update(&place, &name)));
         }
         let now = self.reader.now();
-        if request.kind != Kind::Group
-            && let Some(reason) = background::refusal(self.run_dir(), family(), &name, now)
+        if let Some(reason) = background::refusal(self.run_dir(), family(), &name, now)
         {
             return Err(Refusal::new(StatusCode::CONFLICT, reason));
         }
@@ -540,14 +493,9 @@ impl Driver {
             now,
         );
         row.kind = Some(request.kind);
-        if request.kind != Kind::Group {
-            row.sessions.push(root);
-        }
-        if let Some(members) = group_members {
-            row.extra.insert("members".into(), json!(members));
-        }
+        row.sessions.push(root);
         row.lane = lane;
-        row.step = (check && request.kind != Kind::Group).then(|| "check".to_owned());
+        row.step = check.then(|| "check".to_owned());
         row.extra.insert("twoComputers".into(), true.into());
         if let Some(model) = model {
             row.extra.insert(
@@ -620,9 +568,8 @@ impl Driver {
             earlier(&mut next, Instant::now() + Duration::from_secs(1));
         }
         for mut row in rows {
-            if row.lane && self.agents.get().is_none()
-                || row.kind == Some(Kind::Group) && self.groups.get().is_none()
-            {
+            // (A group chat's move that an earlier Kuvo began: only that one can end it.)
+            if row.lane && self.agents.get().is_none() || row.kind == Some(Kind::Group) {
                 continue;
             }
             let result = if row.role == Role::From {
@@ -1234,9 +1181,6 @@ impl Driver {
     }
 
     async fn pack(&mut self, view: &View, row: &mut Journal) -> io::Result<()> {
-        if row.kind == Some(Kind::Group) {
-            return self.pack_group(view, row).await;
-        }
         wake_folder::hold(self.run_dir(), row, self.reader.now())?;
         let session = self.target(row.lane).await.map_err(io::Error::other)?;
         session
@@ -1369,7 +1313,6 @@ impl Driver {
                 sessions: row.sessions.clone(),
                 root: root_of(row).to_owned(),
             }),
-            group: None,
             decided: None,
             work_queue: None,
             forward_evidence: None,
@@ -1377,40 +1320,6 @@ impl Driver {
             extra: Default::default(),
         };
         self.stage_manifest(row, manifest, carried, wake, setup, evidence_refused)
-            .await
-    }
-
-    async fn pack_group(&mut self, view: &View, row: &mut Journal) -> io::Result<()> {
-        let group = self.group_port()?.hold(&row.thing).await?;
-        let members = group
-            .group
-            .get("members")
-            .and_then(Value::as_array)
-            .ok_or_else(|| io::Error::other("The group chat didn’t come with its members."))?;
-        row.extra.insert("members".into(), json!(members));
-        row.extra.insert("queueSettled".into(), true.into());
-        row.save(self.run_dir())?;
-        let manifest = Manifest {
-            kind: Kind::Group,
-            thing: row.thing.clone(),
-            name: row.display_name().into(),
-            exports: vec![],
-            was_paused: Some(false),
-            folder: None,
-            group: Some(group),
-            queues: None,
-            decided: None,
-            lane: None,
-            work_queue: None,
-            forward_evidence: None,
-            session_notes: None,
-            session_files: None,
-            was: None,
-            extra: Default::default(),
-        };
-        let setup = self.ownership.setup_id();
-        let evidence_refused = self.lacking(view, row, "data.forward-evidence");
-        self.stage_manifest(row, manifest, None, None, setup, evidence_refused)
             .await
     }
 
@@ -1526,11 +1435,6 @@ impl Driver {
             "safeSwitch":true, "twoComputers":true, "wasPaused":row.extra.get("wasPaused") == Some(&Value::Bool(true)), "kind":row.kind, "thing":row.thing,
             "name":row.name, "size":row.size, "from":row.from,
         });
-        if row.kind == Some(Kind::Group)
-            && let Some(members) = row.extra.get("members")
-        {
-            payload["members"] = members.clone();
-        }
         if row.lane {
             payload["lane"] = true.into();
         }
@@ -1582,56 +1486,26 @@ impl Driver {
         let Some(sending) = self.sending.get(&row.id) else {
             return Ok(());
         };
-        let group = row.kind == Some(Kind::Group);
-        let (queues, changed_conversation) = if group {
-            let held = self.group_port()?.hold(&row.thing).await?;
-            let before = sending
-                .manifest
-                .group
-                .as_ref()
-                .ok_or_else(|| io::Error::other("The group record was not packed."))?;
-            let mut now_group = held.group;
-            let mut before_group = before.group.clone();
-            // A held group's viewed marker can advance without changing its conversation.
-            if let Some(fields) = now_group.as_object_mut() {
-                fields.remove("viewed");
-            }
-            if let Some(fields) = before_group.as_object_mut() {
-                fields.remove("viewed");
-            }
-            (
-                Default::default(),
-                now_group != before_group || held.messages != before.messages,
-            )
+        let session = self.target(row.lane).await.map_err(io::Error::other)?;
+        session
+            .settle(&row.sessions)
+            .await
+            .map_err(io::Error::other)?;
+        let (exports, queues) = snapshot(&session, row).await?;
+        let changed_conversation = if let Some(carry) = session.carrying() {
+            Some(carry.digest(root_of(row), true).await?.as_str()) != row.digest.as_deref()
         } else {
-            let session = self.target(row.lane).await.map_err(io::Error::other)?;
-            session
-                .settle(&row.sessions)
-                .await
-                .map_err(io::Error::other)?;
-            let (exports, queues) = snapshot(&session, row).await?;
-            let changed = if let Some(carry) = session.carrying() {
-                Some(carry.digest(root_of(row), true).await?.as_str()) != row.digest.as_deref()
-            } else {
-                conversation(&exports) != conversation(&sending.manifest.exports)
-            };
-            (queues, changed)
+            conversation(&exports) != conversation(&sending.manifest.exports)
         };
         let before = sending.manifest.queues.clone().unwrap_or_default();
-        let setup = if group {
-            self.ownership.setup_id()
-        } else {
-            self.ownership
-                .scope(root_of(row), None)
-                .map_err(io::Error::other)?
-                .setup
-        };
+        let setup = self.ownership
+            .scope(root_of(row), None)
+            .map_err(io::Error::other)?
+            .setup;
         if changed_conversation
             || without_clocks(&queues)? != without_clocks(&before)?
-            || !group
-                && session_notes::pack(self.run_dir(), &row.sessions)?
-                    != sending.manifest.session_notes
-            || self.forward_evidence.pack(&self.reader.run, setup.as_deref(), &decision_owners(row))?
+            || session_notes::pack(self.run_dir(), &row.sessions)? != sending.manifest.session_notes
+            || self.forward_evidence.pack(&self.reader.run, setup.as_deref(), &row.sessions)?
                 != sending.manifest.forward_evidence
         {
             if row.bundle.generation.unwrap_or_default() >= 3 {
@@ -1718,17 +1592,7 @@ impl Driver {
             row.extra.shift_remove("againAt");
             row.save(self.run_dir())?;
         }
-        if row.kind == Some(Kind::Group) {
-            let port = self.group_port()?;
-            if let Some(group) = port.inspect(&row.thing).await?
-                && group.held
-                && !group.review
-            {
-                port.activate(&row.thing).await?;
-            }
-        } else {
-            wake_folder::release(self.run_dir(), row)?;
-        }
+        wake_folder::release(self.run_dir(), row)?;
 
         let status = row
             .extra
@@ -1786,13 +1650,6 @@ impl Driver {
     }
 
     async fn clean_source(&self, row: &mut Journal) -> io::Result<()> {
-        if row.kind == Some(Kind::Group) {
-            let port = self.group_port()?;
-            if !port.release(&row.thing, None).await? && port.inspect(&row.thing).await?.is_some() {
-                return Err(io::Error::other("The group could not be released."));
-            }
-            return Ok(());
-        }
         let session = self.target(row.lane).await.map_err(io::Error::other)?;
         let home = self.run_dir().parent().expect("resident has a home");
         let backup = wake_folder::original(self.run_dir(), row)?
@@ -2123,46 +1980,17 @@ impl Driver {
             send(&self.relay, view, key, refused(&too_large(name))).await;
             return Ok(());
         }
-        let group = kind == Kind::Group;
+        if kind == Kind::Group {
+            let why = "Group chats don’t move between computers any more.";
+            send(&self.relay, view, key, refused(why)).await;
+            return Ok(());
+        }
         let lane = given["lane"] == true;
-        let engine = if group {
-            if lane || self.groups.get().is_none() {
-                send(
-                    &self.relay,
-                    view,
-                    key,
-                    refused("Group chats aren't ready on this computer."),
-                )
-                .await;
-                return Ok(());
-            }
-            if !listing::is_mac(self.run_dir())
-                && let Some(members) = given["members"].as_array()
-                && members.iter().any(|id| {
-                    id.as_str()
-                        .is_none_or(|id| !self.group_port().is_ok_and(|port| port.has_bot(id)))
-                })
-            {
-                send(
-                    &self.relay,
-                    view,
-                    key,
-                    refused(&group_bots_refusal(name, &place)),
-                )
-                .await;
-                return Ok(());
-            }
-            None
-        } else {
-            // (A computer that has just started may not have its coding agents yet: an offer
-            // waits for them as the check before it does, rather than be refused.)
-            match self.ready_target(lane, Instant::now() + Duration::from_secs(20)).await {
-                Some(engine) => Some(engine),
-                None => {
-                    send(&self.relay, view, key, refused(&self.not_running(view, lane))).await;
-                    return Ok(());
-                }
-            }
+        // (A computer that has just started may not have its coding agents yet: an offer
+        // waits for them as the check before it does, rather than be refused.)
+        let Some(engine) = self.ready_target(lane, Instant::now() + Duration::from_secs(20)).await else {
+            send(&self.relay, view, key, refused(&self.not_running(view, lane))).await;
+            return Ok(());
         };
         let Some(here) = view.roster.here else {
             return Ok(());
@@ -2205,19 +2033,8 @@ impl Driver {
                     return Ok(());
                 }
             }
-            let exists = if group {
-                self.group_port()?.inspect(thing).await?.is_some()
-            } else {
-                wake_folder::at(self.run_dir(), kind, thing)?.try_exists()?
-                    || kind == Kind::Chat
-                        && engine
-                            .as_ref()
-                            .expect("conversation move")
-                            .lookup(thing)
-                            .await
-                            .map_err(io::Error::other)?
-                            .is_some()
-            };
+            let exists = wake_folder::at(self.run_dir(), kind, thing)?.try_exists()?
+                || kind == Kind::Chat && engine.lookup(thing).await.map_err(io::Error::other)?.is_some();
             if exists {
                 send(
                     &self.relay,
@@ -2235,14 +2052,7 @@ impl Driver {
         row.sent = Some(0);
         row.verify_payloads = given["verifyPayloads"] == true;
         row.extra.insert("safeSwitch".into(), true.into());
-        if group {
-            row.extra.insert("importingGroup".into(), false.into());
-            if let Some(members) = given["members"].as_array() {
-                row.extra.insert("members".into(), json!(members));
-            }
-        } else {
-            row.extra.insert("createdSessions".into(), json!([]));
-        }
+        row.extra.insert("createdSessions".into(), json!([]));
         row.extra
             .insert("wasPaused".into(), (given["wasPaused"] == true).into());
         if let Some(paused) = given["pausedAs"].as_str() {
@@ -2314,23 +2124,16 @@ impl Driver {
                 }
                 let last = if row.activation.is_none() && row.complete && row.set_up_since.is_none()
                 {
-                    if row.kind == Some(Kind::Group) {
-                        self.group_port()?
-                            .inspect(&row.thing)
-                            .await?
-                            .and_then(|group| group.last)
-                    } else {
-                        match self.target(row.lane).await {
-                            Ok(engine) => engine
-                                .recent_messages(root_of(row), 1)
-                                .await
-                                .ok()
-                                .flatten()
-                                .and_then(|messages| {
-                                    messages.first()?.get("id")?.as_str().map(str::to_owned)
-                                }),
-                            Err(_) => None,
-                        }
+                    match self.target(row.lane).await {
+                        Ok(engine) => engine
+                            .recent_messages(root_of(row), 1)
+                            .await
+                            .ok()
+                            .flatten()
+                            .and_then(|messages| {
+                                messages.first()?.get("id")?.as_str().map(str::to_owned)
+                            }),
+                        Err(_) => None,
                     }
                 } else {
                     None
@@ -2434,12 +2237,8 @@ impl Driver {
         if manifest.work_queue.is_some() {
             return Err(self.queue_carried(&row.peer));
         }
-        if row.kind == Some(Kind::Group) {
-            return self.place_group(row, bundle, manifest).await;
-        }
         if manifest.thing != row.thing
             || Some(manifest.kind) != row.kind
-            || manifest.group.is_some()
             || manifest.decided.is_some()
             || (row.verify_payloads && manifest.session_files.is_none())
             || manifest
@@ -2624,8 +2423,6 @@ impl Driver {
         self.place_evidence(row, manifest.forward_evidence)
     }
 
-    /// A group has no conversation exports or native files to install. Its
-    /// held record travels in the verified bundle's manifest.
     /// A move from a computer on an older Kuvo Code, which sent its Work Queue items along: the
     /// main computer keeps them now, so that computer updates first and keeps them till then.
     fn queue_carried(&self, peer: &str) -> io::Error {
@@ -2637,79 +2434,6 @@ impl Driver {
         ))
     }
 
-    async fn place_group(
-        &self,
-        row: &mut Journal,
-        bundle: &Path,
-        mut manifest: Manifest,
-    ) -> io::Result<()> {
-        let invalid = || io::Error::other("What came isn’t a group chat move.");
-        if manifest.kind != Kind::Group
-            || manifest.thing != row.thing
-            || !manifest.exports.is_empty()
-            || manifest.folder.is_some()
-            || manifest.lane.is_some()
-            || manifest.session_notes.is_some()
-            || manifest.decided.is_some()
-            || manifest
-                .queues
-                .as_ref()
-                .is_some_and(|queues| !queues.is_empty())
-            || manifest
-                .session_files
-                .as_ref()
-                .is_some_and(|files| !files.is_empty())
-            || row.lane
-            || !row.sessions.is_empty()
-        {
-            return Err(invalid());
-        }
-        let group = manifest.group.take().ok_or_else(invalid)?;
-        if group.group["id"] != row.thing || !group.messages.is_array() {
-            return Err(invalid());
-        }
-        let members = group.group["members"].as_array().ok_or_else(invalid)?;
-        if row
-            .extra
-            .get("members")
-            .is_some_and(|offered| offered != &json!(members))
-        {
-            return Err(invalid());
-        }
-        let port = self.group_port()?;
-        if !listing::is_mac(self.run_dir())
-            && members
-                .iter()
-                .any(|member| member.as_str().is_none_or(|id| !port.has_bot(id)))
-        {
-            return Err(io::Error::other(
-                "Its bots don’t all live on this computer.",
-            ));
-        }
-        if port.inspect(&row.thing).await?.is_some() {
-            return Err(io::Error::other(
-                "The group chat is on this computer already.",
-            ));
-        }
-        let stage = self.staged(&row.id).join("received-files");
-        archive::unpack_chat_files(bundle, &stage, &[], None, None).map_err(io::Error::other)?;
-        row.extra.insert("importingGroup".into(), true.into());
-        row.payloads = Some(Payloads::new(vec![]));
-        row.save(self.run_dir())?;
-        let receipt = row.import_receipt()?;
-        port.import(
-            &row.thing,
-            group,
-            &row.peer,
-            row.to.as_deref().ok_or_else(invalid)?,
-            &receipt,
-        )
-        .await?;
-        row.extra.insert("placed".into(), true.into());
-        row.save(self.run_dir())?;
-        self.place_evidence(row, manifest.forward_evidence)
-    }
-
     fn place_evidence(
         &self,
         row: &Journal,
@@ -2718,15 +2442,12 @@ impl Driver {
         let Some(evidence) = carried else {
             return Ok(());
         };
-        let setup = if row.kind == Some(Kind::Group) {
-            self.ownership.setup_id()
-        } else {
-            self.ownership
-                .scope(root_of(row), None)
-                .map_err(io::Error::other)?
-                .setup
-        };
-        forward_evidence::place(self.run_dir(), setup.as_deref(), &decision_owners(row), evidence)
+        let setup = self
+            .ownership
+            .scope(root_of(row), None)
+            .map_err(io::Error::other)?
+            .setup;
+        forward_evidence::place(self.run_dir(), setup.as_deref(), &row.sessions, evidence)
     }
 
     async fn took(&self, view: &View, key: ComputerKey, row: &Journal) {
@@ -2792,43 +2513,38 @@ impl Driver {
                 session_files::validate(&row.id, &row.sessions, &payloads.sessions)?;
                 session_files::verify(home, &payloads.sessions)?;
             }
-            if row.kind == Some(Kind::Group) {
-                handoff::claim_destination(self.run_dir(), row, &encode(&here))?;
-                self.group_port()?.activate(&row.thing).await?;
-            } else {
-                let engine = self.target(row.lane).await.map_err(io::Error::other)?;
-                let needed = row
-                    .extra
-                    .get("queuesGoOn")
-                    .cloned()
-                    .unwrap_or_else(|| json!([]));
-                let unpaused: Vec<String> = serde_json::from_value(needed)?;
-                handoff::claim_destination(self.run_dir(), row, &encode(&here))?;
-                for prior in left::read(self.run_dir())?
-                    .into_iter()
-                    .filter(|prior| prior.thing == row.thing)
+            let engine = self.target(row.lane).await.map_err(io::Error::other)?;
+            let needed = row
+                .extra
+                .get("queuesGoOn")
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            let unpaused: Vec<String> = serde_json::from_value(needed)?;
+            handoff::claim_destination(self.run_dir(), row, &encode(&here))?;
+            for prior in left::read(self.run_dir())?
+                .into_iter()
+                .filter(|prior| prior.thing == row.thing)
+            {
+                if let Err(error) = left::forget(self.run_dir(), &prior.id) {
+                    eprintln!("Removing a prior move’s retired copy: {error}");
+                } else if let Some(native) =
+                    self.agents.get().filter(|_| !prior.left.is_empty())
                 {
-                    if let Err(error) = left::forget(self.run_dir(), &prior.id) {
-                        eprintln!("Removing a prior move’s retired copy: {error}");
-                    } else if let Some(native) =
-                        self.agents.get().filter(|_| !prior.left.is_empty())
+                    if let Err(error) = native
+                        .carrying
+                        .remove_left(prior.left, prior.sessions.clone(), true)
+                        .await
                     {
-                        if let Err(error) = native
-                            .carrying
-                            .remove_left(prior.left, prior.sessions.clone(), true)
-                            .await
-                        {
-                            eprintln!("Removing an earlier move's memory: {error}");
-                        }
+                        eprintln!("Removing an earlier move's memory: {error}");
                     }
                 }
-                self.tell_moved(&engine, row).await;
-                engine
-                    .activate_queues(&row.id, &unpaused)
-                    .await
-                    .map_err(io::Error::other)?;
-                wake_folder::release(self.run_dir(), row)?;
             }
+            self.tell_moved(&engine, row).await;
+            engine
+                .activate_queues(&row.id, &unpaused)
+                .await
+                .map_err(io::Error::other)?;
+            wake_folder::release(self.run_dir(), row)?;
             handoff::commit_destination(self.run_dir(), row)?;
         }
         handoff::remove_completed(self.run_dir(), row)?;
@@ -2941,20 +2657,6 @@ impl Driver {
     }
 
     async fn clear_copy(&self, row: &Journal) -> io::Result<()> {
-        if row.kind == Some(Kind::Group) {
-            let port = self.group_port()?;
-            if row.extra.get("importingGroup") == Some(&Value::Bool(true)) {
-                let receipt = row.import_receipt()?;
-                if !port.release(&row.thing, Some(&receipt)).await?
-                    && port.inspect(&row.thing).await?.is_some()
-                {
-                    return Err(io::Error::other(
-                        "The group copy has no import ownership receipt",
-                    ));
-                }
-            }
-            return Ok(());
-        }
         if row.sessions.is_empty() {
             return Ok(());
         }
@@ -3066,9 +2768,6 @@ impl Driver {
         view: &View,
         given: &Value,
     ) -> Result<Option<String>, String> {
-        if serde_json::from_value::<Kind>(given["kind"].clone()).ok() == Some(Kind::Group) {
-            return Ok(None);
-        }
         // (By its name: this is read on the computer the conversation is moving from.)
         let place = listing::place_name(Some(&view.roster.name));
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -3609,10 +3308,6 @@ fn unavailable() -> Refusal {
     )
 }
 
-/// Why a group chat can't move while this computer can't read its conversation.
-pub(super) const GROUP_UNREAD: &str =
-    "This computer couldn’t read the group’s conversation. Restart Kuvo and try again.";
-
 fn gone() -> Refusal {
     Refusal::new(StatusCode::NOT_FOUND, "It isn’t on this computer any more.")
 }
@@ -3844,15 +3539,6 @@ fn carry_records(folder: &Path, ids: &[String]) -> io::Result<Vec<Value>> {
     Ok(records)
 }
 
-/// The records a move's forwarded decisions belong to: a group chat's own
-/// id, or a conversation's sessions.
-fn decision_owners(row: &Journal) -> Vec<String> {
-    if row.kind == Some(Kind::Group) {
-        vec![row.thing.clone()]
-    } else {
-        row.sessions.clone()
-    }
-}
 fn root_of(row: &Journal) -> &str {
     row.sessions
         .first()
@@ -3865,70 +3551,13 @@ pub(super) fn movable_id(kind: Kind, id: &str) -> bool {
         Kind::Bot => id.strip_prefix("bot_").is_some_and(|suffix| {
             !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
         }),
-        Kind::Group => id.strip_prefix("grp_").is_some_and(|suffix| {
-            !suffix.is_empty()
-                && suffix
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
-        }),
+        Kind::Group => false,
     }
-}
-pub(super) fn group_bots_refusal(group: &str, place: &str) -> String {
-    format!(
-        "{group}’s bots don’t all live on {place}. Move them there first, then the chat can follow."
-    )
-}
-pub(super) fn group_bots_can_go(
-    view: &View,
-    peer: &crate::directory::Member,
-    members: &[String],
-    port: &dyn super::GroupMovePort,
-) -> bool {
-    if peer.kind == crate::session::ComputerKind::Mac {
-        return true;
-    }
-    if members.iter().any(|member| port.has_bot(member)) {
-        return false;
-    }
-    view.announcement(&encode(&peer.key)).is_none_or(|said| {
-        members.iter().all(|id| {
-            said.list.iter().any(|bot| {
-                bot.kind == crate::directory::AgentKind::Bot && bot.id.as_ref() == Some(id)
-            })
-        })
-    })
 }
 pub(super) fn in_project(name: &str) -> String {
     format!(
         "{name} works in one of your projects, which stays where it is. Only a bot with a folder of its own can move."
     )
-}
-
-/// A local subject that cannot move, shared by the menu and the actual move.
-pub(super) enum SubjectRefusal {
-    GroupUnread,
-    GroupReview,
-    GroupMoving,
-    Project(String),
-}
-
-impl SubjectRefusal {
-    pub(super) fn words(&self) -> String {
-        match self {
-            Self::GroupUnread => GROUP_UNREAD.into(),
-            Self::GroupReview => "Review the recovered group work before starting this chat.".into(),
-            Self::GroupMoving => "That chat is moving.".into(),
-            Self::Project(name) => in_project(name),
-        }
-    }
-
-    pub(super) fn note(&self) -> &'static str {
-        match self {
-            Self::GroupUnread => "Can’t be read now",
-            Self::GroupReview | Self::GroupMoving => "Moving already",
-            Self::Project(_) => "Works in a project",
-        }
-    }
 }
 
 /// One local subject lookup for both the offer and the confirmation page.
@@ -3939,8 +3568,8 @@ pub(super) struct Subject {
     pub model: Option<Model>,
     /// Its side chats (`kuvo.sideOf`), which go with it, in the order they were started.
     pub sides: Vec<SideChat>,
-    pub project_refusal: Option<SubjectRefusal>,
-    pub group_members: Option<Vec<String>>,
+    /// The name of a bot that works in a project, so it can't move.
+    pub in_project: Option<String>,
     pub folder_refusal: Option<super::wake_archive::Odd>,
 }
 /// A side chat going with the conversation it's beside: how its words name it, and its model.
@@ -3969,50 +3598,12 @@ pub(super) fn sides_need_update(place: &str, what: &str) -> String {
 async fn subject(
     engine: &Engine,
     agents: Option<&AgentMoves>,
-    groups: Option<&dyn super::GroupMovePort>,
     run: &Path,
     kind: Kind,
     id: &str,
 ) -> Result<Subject, Refusal> {
     if !movable_id(kind, id) {
         return Err(gone());
-    }
-    if kind == Kind::Group {
-        let group = match groups.ok_or_else(unavailable)?.inspect(id).await {
-            Ok(group) => group.ok_or_else(gone)?,
-            // Every computer is shown as not taking it, with why, rather than the menu failing.
-            Err(error) => {
-                eprintln!("Reading group chat {id} to move it: {error}");
-                return Ok(Subject {
-                    root: id.into(),
-                    name: "This group chat".into(),
-                    lane: false,
-                    model: None,
-                    sides: Vec::new(),
-                    project_refusal: Some(SubjectRefusal::GroupUnread),
-                    group_members: None,
-                    folder_refusal: None,
-                });
-            }
-        };
-        let name = listing::plain_name(&group.name);
-        let reason = if group.review {
-            Some(SubjectRefusal::GroupReview)
-        } else if group.held {
-            Some(SubjectRefusal::GroupMoving)
-        } else {
-            None
-        };
-        return Ok(Subject {
-            root: id.into(),
-            name: format!("“{}”", if name.is_empty() { "Group chat" } else { &name }),
-            lane: false,
-            model: None,
-            sides: Vec::new(),
-            project_refusal: reason,
-            group_members: Some(group.members),
-            folder_refusal: None,
-        });
     }
     let bot = if kind == Kind::Bot {
         Some(
@@ -4032,10 +3623,10 @@ async fn subject(
     if !session_id(&root) {
         return Err(gone());
     }
-    let project_refusal = bot
+    let in_project = bot
         .as_ref()
         .filter(|bot| bot.project)
-        .map(|bot| SubjectRefusal::Project(bot.name.clone()));
+        .map(|bot| bot.name.clone());
     let header = match agents {
         Some(agents) => agents
             .sessions
@@ -4060,7 +3651,7 @@ async fn subject(
         .as_ref()
         .map(|bot| bot.name.clone())
         .unwrap_or_else(|| chat_name(&header));
-    let folder_refusal = if bot.is_some() && project_refusal.is_none() {
+    let folder_refusal = if bot.is_some() && in_project.is_none() {
         let folder = wake_folder::at(run, kind, id).map_err(|_| unavailable())?;
         tokio::task::spawn_blocking(move || super::wake_archive::first_odd(&folder))
             .await
@@ -4085,8 +3676,7 @@ async fn subject(
         lane,
         model,
         sides,
-        project_refusal,
-        group_members: None,
+        in_project,
         folder_refusal,
     })
 }

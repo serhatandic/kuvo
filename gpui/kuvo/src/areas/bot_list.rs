@@ -8,7 +8,7 @@ use kuvo_ui::row::{NARROW_FACE, PINNED_FACE, PinnedFace, narrow_face, pinned_fac
 use kuvo_ui::{LoadingRows, RowShape};
 
 use super::*;
-use crate::groups::avatars::{self, Place};
+use crate::group_chats::avatars::{self, Place};
 
 /// What a row shows as its face.
 enum Face {
@@ -31,7 +31,7 @@ enum Tone {
 
 /// A bot or a group chat of the list.
 pub(super) struct Entry {
-    /// What picking it selects ("bot:…", "elsewhere:…", "group:…", "group_chat:…").
+    /// What picking it selects ("bot:…", "elsewhere:…", "group_chat:…").
     pub(super) key: String,
     pub(super) id: String,
     selector: String,
@@ -137,9 +137,8 @@ enum Why {
     Loading,
     /// No computer heard from has it.
     NotFound,
-    /// An older group chat is listed only on its own computer, and here they can be unread.
+    /// A group chat of a computer that hasn't updated yet.
     ItsComputerOnly,
-    GroupsUnread,
 }
 
 impl Coming {
@@ -152,7 +151,6 @@ impl Coming {
             Why::Loading => "Loading…",
             Why::NotFound => "Kuvo can’t find it on the computers it has heard from. It may be on one that hasn’t been online yet.",
             Why::ItsComputerOnly => "It’s an older group chat, which opens only on its own computer.",
-            Why::GroupsUnread => "Kuvo couldn’t read your older group chats. It shows here once it can.",
         }
     }
 
@@ -190,7 +188,6 @@ impl AreaView {
             // always shown.)
             let why = match id.split_once('_')?.0 {
                 "bot" if !bots.pending_computers.is_empty() => Why::Loading,
-                "grp" if bots.groups_failed.is_some() => Why::GroupsUnread,
                 "grp" => Why::ItsComputerOnly,
                 "group" if self.led_chats_loading(cx) => Why::Loading,
                 _ => Why::NotFound,
@@ -240,7 +237,6 @@ impl AreaView {
         // when, come after them by name.
         let led = self.led_group_chats(cx);
         let mut chats: Vec<(Option<u64>, Entry)> = led.iter().map(|chat| (chat.created_at.as_ref().and_then(|at| at.as_u64()), self.led_chat(chat, bots))).collect();
-        chats.extend(bots.groups.iter().map(|group| (group.created.map(|at| (at * 1000.) as u64), self.group(group, bots))));
         chats.sort_by_cached_key(|(made, chat)| (Reverse(*made), made.is_none().then(|| chat.name.to_lowercase()), chat.id.clone()));
         entries.extend(chats.into_iter().map(|(_, chat)| chat));
         entries
@@ -322,18 +318,6 @@ impl AreaView {
         let key = group_chats::key(&chat.group_chat);
         let id = chat.group_chat.id.clone();
         self.chat_entry(id, key, chat.name.clone(), chat.time_words.clone(), chat.activity.clone(), chat.mark(), avatars::members_of(chat, bots))
-    }
-
-    fn group(&self, group: &Group, bots: &Bots) -> Entry {
-        let last = group.last.as_ref();
-        let when = last.and_then(|last| last.time_short.clone()).unwrap_or_default();
-        // (Nothing said yet: what it's for.)
-        let words = last.and_then(|last| last.line.clone()).or_else(|| group.purpose.clone()).unwrap_or_default();
-        let mut entry = self.chat_entry(group.id.clone(), format!("group:{}", group.id), group.name.clone(), when, words, group.mark(), avatars::places(&group.members, bots));
-        entry.selected |= self.is_selected(&format!("edit-group:{}", group.id));
-        entry.target = Some(MoveTarget::new(MoveKind::Group, &group.id));
-        entry.has_settings = true;
-        entry
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -548,9 +532,6 @@ impl AreaView {
             } else if chats.list.is_none() {
                 list.push(loading("group-chats-loading", "Loading group chats…"));
             }
-        }
-        if bots.groups.is_empty() && let Some(why) = &bots.groups_failed {
-            list.push(self.failed_list("groups-failed", "Group chats couldn’t be read", why, cx));
         }
         rows.push(self.unpins(div().id("bots-rest").debug_selector(|| "bots-rest".into()).children(list), cx));
         rows

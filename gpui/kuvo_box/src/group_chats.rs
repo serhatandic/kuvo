@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 
 pub use kuvo_protocol::bot_words::MarkKind;
 pub use kuvo_protocol::group_chats::{
-    Admission, Candidates, ClientCommand, ClientReceipt, DeliveryStatus, EndKind, CREATED_FEATURE, FEATURE, FILES_FEATURE, MessageKind, GroupChatDetail, GroupChatList, GroupChatState, GroupChatSummary,
+    Admission, Candidates, ClientCommand, ClientReceipt, DeliveryStatus, EndKind, CREATED_FEATURE, FEATURE, FILES_FEATURE, MessageKind, GroupChatDetail, GroupChatId, GroupChatList, GroupChatState, GroupChatSummary,
 };
 pub use kuvo_protocol::routes::types::{
     GetKuvoGroupChatsCandidatesStatus200CandidatesItemPerson as Person, GetKuvoGroupChatsCandidatesStatus200CandidatesItemPersonMember as Member,

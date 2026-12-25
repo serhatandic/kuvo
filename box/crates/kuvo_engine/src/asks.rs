@@ -871,21 +871,6 @@ async fn found_on(
     // on the Vault, though their agent goes on meanwhile.)
     found.retain(|ask| ask.session == session || !started.iter().any(|each| each.session == ask.session)
         || ask.card["posted"] != true || matches!(ask.answer, Answer::Questions(..) | Answer::External(ExternalAskKind::Vault)));
-    // (Asked in a turn a group chat began: that group's, shown and answered there too.)
-    // Group identity is part of a question's draft key. Never publish it as an
-    // ungrouped replacement when its turn couldn't be read.
-    let questions = found.iter().any(|ask| matches!(ask.answer, Answer::Questions(..)));
-    for ask in &mut found {
-        // (These keep which turn asked.)
-        if matches!(ask.answer, Answer::External(_)) || started.iter().any(|each| each.session == ask.session) { continue; }
-        // (By when it asked: a question stays up after its turn, and other turns can follow.)
-        match crate::group_turn::asked_in(agents.as_ref(), session, ask.at).await {
-            Ok(Some(group)) => ask.card["group"] = json!(group.id),
-            Ok(None) => {}
-            Err(_) if questions => return Err(unavailable()),
-            Err(_) => {}
-        }
-    }
     for ask in &mut found {
         let who = started.iter().find(|each| each.session == ask.session).map_or(&who, |each| &each.who);
         // (An agent that went on has other work until its turn ends: then what's left waits.)
@@ -1291,14 +1276,6 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                 source.reply(ExternalReply { kind, session: &found.session, id: &ask, decision, item, folder: given.get("folder"), given: &given,
                     sign_in: private.then_some(&given["answers"]),
                     request: &call.request, cancel: &call.cancel }).await?;
-                let named = choices.iter().find(|choice| choice["answer"].as_str() == answer && choice["item"].as_str() == item)
-                    .and_then(|choice| choice["named"].as_str()).map(str::to_owned);
-                let always = matches!(decision, ExternalDecision::Always);
-                let answered = match (decision, named) {
-                    (ExternalDecision::Reject, _) => crate::group_turn::Answered::Refused,
-                    (_, Some(item)) if found.card["need"] == "item" => crate::group_turn::Answered::Given { item, always },
-                    _ => crate::group_turn::Answered::Allowed { always },
-                };
                 if let Some((tool, row, call)) = step {
                     let said = match (tool, decision) {
                         ("browser_ask_code", ExternalDecision::Reject) | ("browser_ask_user", ExternalDecision::Reject) => "cannot",
@@ -1312,7 +1289,6 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                     };
                     say_on_step(&here, &found.session, &row, &call, said).await;
                 }
-                here.group_answered(&found.card, &session, answered);
                 return Ok(RouteReply::json::<200>(reply::Status200 {}));
             }
             let (method, path, body) = found.response(&given)?;
@@ -1364,16 +1340,6 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                 };
                 say_on_step(&here, &found.session, &row, call, said).await;
             }
-            // (What was chosen, never what was typed: a question's answer stays in its conversation.)
-            let answered = match (&found.answer, given["answer"].as_str()) {
-                (Answer::Questions(..), _) | (Answer::Elicitation(_), Some("accept")) => crate::group_turn::Answered::Answered,
-                (Answer::Permission, Some("once")) => crate::group_turn::Answered::Allowed { always: false },
-                (Answer::WebSearchConsent, Some("once")) => crate::group_turn::Answered::Answered,
-                (Answer::Permission | Answer::WebSearchConsent, Some("always")) => crate::group_turn::Answered::Allowed { always: true },
-                (Answer::Permission, Some("instead")) => crate::group_turn::Answered::Instead,
-                _ => crate::group_turn::Answered::Refused,
-            };
-            here.group_answered(&found.card, &session, answered);
             Ok(RouteReply::json::<200>(reply::Status200 {}))
         }
     });
@@ -1504,7 +1470,7 @@ mod tests {
         use tokio::sync::Notify;
 
         #[derive(Clone, Copy)]
-        enum Lookup { Waiting, Busy, GroupUnreadable, Recovered, Gone }
+        enum Lookup { Waiting, Busy, Recovered, Gone }
         struct Inventory {
             lookup: Mutex<Lookup>,
             failed: Notify,
@@ -1528,12 +1494,7 @@ mod tests {
             }
 
             fn recent<'a>(&'a self, _: &'a str, _: u32) -> AgentCall<'a, Vec<Value>> {
-                Box::pin(async move {
-                    if matches!(*self.lookup.lock().unwrap(), Lookup::GroupUnreadable) {
-                        return Err(std::io::Error::other("temporary transcript failure"));
-                    }
-                    Ok(vec![json!({"type":"user","metadata":{"kuvo":{"groupCard":"grp_blog"}}})])
-                })
+                Box::pin(async { Ok(vec![]) })
             }
         }
 
@@ -1585,7 +1546,6 @@ mod tests {
         assert_eq!(stream.status, StatusCode::OK);
         let first = next(&mut stream).await;
         assert_eq!(first["asks"][0]["id"], "frm_cms");
-        assert_eq!(first["asks"][0]["group"], "grp_blog");
 
         let change = |lookup| {
             *inventory.lookup.lock().unwrap() = lookup;
@@ -1599,14 +1559,9 @@ mod tests {
         }
         let reply = || dispatcher.dispatch(request(Method::POST, "/frm_cms"), Default::default());
         assert_eq!(reply().await.status, StatusCode::SERVICE_UNAVAILABLE);
-        // Losing just the group would change the question's draft key.
-        change(Lookup::GroupUnreadable);
-        let read = dispatcher.dispatch(request(Method::GET, ""), Default::default()).await;
-        assert_eq!(read.status, StatusCode::SERVICE_UNAVAILABLE);
         change(Lookup::Recovered);
         let recovered = next(&mut stream).await;
         assert_eq!(recovered["asks"][0]["id"], "frm_cms");
-        assert_eq!(recovered["asks"][0]["group"], "grp_blog");
         assert_eq!(recovered["asks"][1]["id"], "frm_next");
 
         change(Lookup::Gone);

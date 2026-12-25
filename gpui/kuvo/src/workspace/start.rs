@@ -33,7 +33,7 @@ impl Workspace {
         let picked = |key: String| self.area == Area::Bots && !self.in_bot_chat && self.area_view(Area::Bots).is_some_and(|view| view.read(cx).selected() == Some(key.as_str()));
         match destination {
             Destination::Session(id) => (self.area == Area::Sessions && self.opened() == Some(*id)) || self.bot_chat().is_some_and(|(_, view)| view.read(cx).session() == *id),
-            Destination::Group(id) => picked(format!("group:{id}")),
+            Destination::Group(id) => self.area_view(Area::Bots).and_then(|view| view.read(cx).group_chats()?.read(cx).earlier(id)).is_some_and(picked),
             Destination::GroupChat(group_chat) => picked(crate::group_chats::key(group_chat)),
             _ => false,
         }
@@ -750,7 +750,7 @@ impl Workspace {
             // Its model's Sign In (or Install, Add Key): your accounts, on every computer.
             ComposerEvent::Accounts => self.show_setting(crate::settings::ACCOUNTS, window, cx),
             // (A group chat's composer is its chat's; what's on its way, its conversation's.)
-            ComposerEvent::Submitted | ComposerEvent::StopRequested | ComposerEvent::Wrote | ComposerEvent::Outgoing => {}
+            ComposerEvent::Submitted | ComposerEvent::StopRequested | ComposerEvent::Outgoing => {}
         }
     }
 

@@ -1,5 +1,5 @@
 {
-  "about": "What agents ask for while they browse (kuvo/asks), group chats (kuvo/groups) and the coding agents (kuvo/agents/…, kuvo/sessions/<id>/agents), as each box answers for its own.",
+  "about": "What agents ask for while they browse (kuvo/asks) and the coding agents (kuvo/agents/…, kuvo/sessions/<id>/agents), as each box answers for its own.",
   "retired": {
     "kuvo/named": "No desktop caller; the merged lists supply mentions.",
     "group chats while the coding agents' bridge isn't running": "Groups belong to the resident, not a separate bridge.",
@@ -42,62 +42,6 @@
           "why": "On a machine its browser's keeper takes the answer, over its socket, which this suite doesn't run (bridge.test.js covers it)."
         },
         { "send": "GET kuvo/asks", "only": "mac", "why": "The same answer, taken.", "expect": { "status": 200, "json": { "asks": [ { "id": "ask_step1" } ] } } }
-      ]
-    },
-    {
-      "name": "making a group chat: what can't be is said before anything's made",
-      "steps": [
-        { "given": { "bot": { "id": "bot_ada", "name": "Ada", "session": "ses_ada" } } },
-        { "given": { "bot": { "id": "bot_bo", "name": "Bo", "session": "ses_bo" } } },
-        { "send": "POST kuvo/groups", "headers": { "x-kuvo-from": "app" }, "body": { "members": [ "bot_ada", "bot_bo" ] }, "expect": { "status": 400, "json": { "message": "A group chat needs a name." } } },
-        { "send": "POST kuvo/groups", "headers": { "x-kuvo-from": "app" }, "body": { "name": "Standup", "members": [ "bot_ada", "bot_ada" ] }, "expect": { "status": 400, "json": { "message": "A group chat needs at least two bots." } } },
-        { "send": "POST kuvo/groups", "headers": { "x-kuvo-from": "app" }, "body": { "name": "Standup", "members": [ "bot_ada", "bot_nobody" ] }, "expect": { "status": 404, "json": { "message": "There’s no bot “bot_nobody”." } } },
-        { "send": "POST kuvo/groups", "headers": { "x-kuvo-from": "app" }, "body": "not json", "expect": { "status": 400, "json": { "message": "<string>" } } }
-      ]
-    },
-    {
-      "name": "a group chat made of two bots, listed and changed",
-      "steps": [
-        { "given": { "bot": { "id": "bot_ada", "name": "Ada", "session": "ses_ada" } } },
-        { "given": { "bot": { "id": "bot_bo", "name": "Bo", "session": "ses_bo" } } },
-        {
-          "send": "POST kuvo/groups", "headers": { "x-kuvo-from": "app" }, "body": { "name": "Standup", "members": [ "bot_ada", "bot_bo" ], "purpose": "  Ship it  " },
-          "expect": { "status": 201, "json": { "group": { "id": "<string>", "name": "Standup", "purpose": "Ship it", "discussing": false, "paused": false,
-            "members": [ { "id": "bot_ada", "name": "Ada", "session": "ses_ada", "agents": false }, { "id": "bot_bo", "name": "Bo" } ] } } },
-          "save": { "group": "group.id" }
-        },
-        { "send": "GET kuvo/groups", "expect": { "status": 200, "json": { "groups": [ { "id": "{{group}}", "name": "Standup" } ] } } },
-        { "send": "PATCH kuvo/groups/{{group}}", "headers": { "x-kuvo-from": "app" }, "body": { "name": "Daily", "purpose": "" }, "expect": { "status": 200, "json": { "group": { "id": "{{group}}", "name": "Daily", "purpose": "<absent>" } } } },
-        { "send": "GET kuvo/groups", "why": "A chat without a purpose leaves it out, as one made without one does.", "expect": { "status": 200, "json": { "groups": [ { "id": "{{group}}", "purpose": "<absent>" } ] } } },
-        { "send": "PATCH kuvo/groups/{{group}}", "headers": { "x-kuvo-from": "app" }, "body": { "members": [ "bot_ada" ] }, "expect": { "status": 400, "json": { "message": "A group chat needs at least two bots." } } },
-        { "send": "PATCH kuvo/groups/grp_nothing", "headers": { "x-kuvo-from": "app" }, "body": { "name": "Ghost" }, "expect": { "status": 404, "json": { "message": "<string>" } } },
-        { "send": "DELETE kuvo/groups/{{group}}", "headers": { "x-kuvo-from": "app" }, "expect": { "status": 200, "json": {} } },
-        { "send": "GET kuvo/groups", "expect": { "status": 200, "json": { "groups": [] } } },
-        { "send": "DELETE kuvo/groups/{{group}}", "headers": { "x-kuvo-from": "app" }, "why": "Gone already is as good as deleted: a phone reads a 404 as a computer from before this route.", "expect": { "status": 200, "json": {} } }
-      ]
-    },
-    {
-      "name": "who can be in a group chat made here: the bots that live here",
-      "steps": [
-        { "given": { "bot": { "id": "bot_ada", "name": "Ada", "session": "ses_ada" } } },
-        { "given": { "bot": { "id": "bot_bo", "name": "Bo", "session": "ses_bo" } } },
-        { "send": "GET kuvo/groups/joinable", "expect": { "status": 200, "json": { "bots": [ { "id": "bot_ada", "name": "Ada", "session": "ses_ada", "agents": false, "look": { "color": "mint" } }, { "id": "bot_bo", "name": "Bo" } ] } } }
-      ]
-    },
-    {
-      "name": "a bot of another of your computers in a group chat made here: listed with every field a bot here has",
-      "why": "A phone reads a member's look, session and directory however far away it lives.",
-      "steps": [
-        { "given": { "bot": { "id": "bot_ada", "name": "Ada", "session": "ses_ada" } } },
-        { "given": { "peers": { "boxes": [ { "key": "key_spare", "name": "spare", "seats": true } ],
-          "bots": [ { "id": "bot_far", "name": "Far", "job": "Watches CI", "box": "key_spare", "look": { "color": "sky", "shape": "gem", "face": "happy" } } ] } } },
-        { "send": "GET kuvo/groups/joinable", "expect": { "status": 200, "json": { "bots": [
-          { "id": "bot_ada", "name": "Ada", "session": "ses_ada", "directory": "<string>", "agents": false, "look": { "color": "mint", "shape": "round", "face": "calm" }, "computer": "<absent>" },
-          { "id": "bot_far", "name": "Far", "session": "", "directory": "", "agents": false, "look": { "color": "sky", "shape": "gem", "face": "happy" }, "computer": "spare" } ] } } },
-        { "send": "POST kuvo/groups", "body": { "name": "Across", "members": [ "bot_ada", "bot_far" ] },
-          "expect": { "status": 201, "json": { "group": { "name": "Across", "members": [
-            { "id": "bot_ada", "computer": "<absent>" },
-            { "id": "bot_far", "name": "Far", "session": "", "directory": "", "look": { "color": "sky", "shape": "gem", "face": "happy" }, "computer": "spare" } ] } } } }
       ]
     }
   ]

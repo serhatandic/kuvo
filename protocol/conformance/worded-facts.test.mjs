@@ -64,7 +64,7 @@ test("file metadata, Library and Work Queue use the same words for size and age"
   }
 });
 
-test("group messages and wake-ups carry words on lists and follows", { timeout: 30000 }, async t => {
+test("wake-ups carry words on lists and follows", { timeout: 30000 }, async t => {
   const { computer } = await bench(t, { agents: true });
   const box = await computer("Worded times");
   const at = new Date(Date.now() - 3.5 * 3600000).toISOString();
@@ -78,13 +78,6 @@ test("group messages and wake-ups carry words on lists and follows", { timeout: 
   write(path.join(folder, "via"), "bridge");
   write(path.join(folder, "directory"), folder);
   write(path.join(folder, "wakes", due + "-Words01"), "Check the words");
-  const group = "grp_words";
-  write(path.join(box.home, "groups", group, "group.json"), JSON.stringify({
-    kuvo: 1, status: "active", group: { id: group, name: "Words", members: [bot, "bot_other"], seats: {}, heard: {}, created: at }
-  }));
-  write(path.join(box.home, "groups", group, "messages.json"), JSON.stringify([
-    { kind: "message", id: "gm_words", text: "Hello", time: at }
-  ]));
   const resident = await box.start().ready();
   const ask = box.connect(resident);
   const listed = await ask("GET", "kuvo/bots");
@@ -97,18 +90,13 @@ test("group messages and wake-ups carry words on lists and follows", { timeout: 
   assert.equal(schedule.status, 200, schedule.text);
   assert.deepEqual([schedule.json.wakes[0].due, schedule.json.wakes[0].dueWords, schedule.json.wakes[0].dueShort], [due, "in 3h", "3h"]);
   assert.deepEqual(schedule.json.line, { words: [{ text: "in 3h" }, { text: ", Check the words" }], count: 1 });
-  const groups = await ask("GET", "kuvo/groups");
-  assert.equal(groups.status, 200, groups.text);
-  const last = groups.json.groups.find(row => row.id === group).last;
-  assert.deepEqual([last.time, last.timeWords, last.timeShort], [Date.parse(at) / 1000, "3h ago", "3h"]);
   for (const [route, read] of [
     ["kuvo/wakes/" + session + "/events", state => state.wakes[0].dueWords],
-    ["kuvo/groups/" + group + "/events", state => state.messages[0].timeWords],
   ]) {
     const line = await openLine(resident, "", route);
     try {
       const { value } = await line.frames().next();
-      assert.equal(read(value), route.includes("wakes") ? "in 3h" : "3h ago");
+      assert.equal(read(value), "in 3h");
     } finally {
       line.close();
     }

@@ -246,11 +246,10 @@ fn roots(home: &Path, folder: &str, project: Option<&str>) -> Result<Vec<String>
 /// The engine already has local session titles. Supply the same bot names and peer
 /// announcements as the picker so a picked address also resolves on send and edit.
 pub fn names(home: &Path, peers: &Reader) -> Vec<kuvo_engine::MentionName> {
-    use crate::groups::named::{AgentKind, directory};
+    use crate::named::{AgentKind, directory};
     use kuvo_engine::{MentionKind, MentionName};
 
-    directory(home, &peers.view(), None, false)
-        .agents
+    directory(home, &peers.view(), None)
         .into_iter()
         .map(|agent| MentionName {
             session: agent.session,
@@ -299,9 +298,9 @@ pub fn register(
                     *followed = kuvo_peers::lists::LocalList::follow(followed.as_ref(), &catalog);
                     followed.clone()
                 };
-                let mut directory = crate::groups::named::directory(&home, &view, local.as_ref().or(view.local.list.as_ref()), false);
-                directory.agents.retain(|agent| agent.session != session);
-                serde_json::to_value(crate::groups::named::mentions(typed, &[], &directory.agents, limit)).map_err(|error|Refusal::new(StatusCode::INTERNAL_SERVER_ERROR,error.to_string()))?
+                let mut agents = crate::named::directory(&home, &view, local.as_ref().or(view.local.list.as_ref()));
+                agents.retain(|agent| agent.session != session);
+                serde_json::to_value(crate::named::mentions(typed, &agents, limit)).map_err(|error|Refusal::new(StatusCode::INTERNAL_SERVER_ERROR,error.to_string()))?
             } else {
                 let row = row.ok_or_else(missing)?;
                 let roots = roots(&home, row.directory(), row.text("project"))?;

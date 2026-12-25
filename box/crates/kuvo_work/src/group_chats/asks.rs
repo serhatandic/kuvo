@@ -23,6 +23,15 @@ fn settled() -> GroupChatError {
     GroupChatError::Refused("This has been answered already.".into())
 }
 
+/// Names as a sentence has them: "Mira, Scout and Ben".
+fn joined(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
 fn split_id(result: &str) -> String {
     format!("split:{result}")
 }
@@ -113,7 +122,7 @@ pub(super) fn cards(chat: &GroupChat) -> Vec<Value> {
                         }
                         let after: Vec<_> = t.assignment.depends_on.iter().map(name).collect();
                         if !after.is_empty() {
-                            part["small"] = format!("After {}", crate::groups::view::joined(&after)).into();
+                            part["small"] = format!("After {}", joined(&after)).into();
                         }
                         part
                     }).collect();

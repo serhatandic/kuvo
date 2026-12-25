@@ -518,7 +518,6 @@ impl Workspace {
         let Some(view) = self.area_view(Area::Bots).map(|view| view.read(cx)) else { return true };
         match key.split_once(':') {
             Some(("bot" | "elsewhere", bot)) => self.bot_gone(bot, cx),
-            Some(("group", id)) => view.groups().is_some_and(|groups| groups.read(cx).gone(id)) || view.still_there(key) == Some(false),
             _ => {
                 let list = view.group_chats().and_then(|chats| chats.read(cx).list.as_ref());
                 list.is_some_and(|list| !list.group_chats.iter().any(|chat| group_chats::key(&chat.group_chat) == key))
@@ -547,9 +546,8 @@ impl Workspace {
         }
         self.close_quick_search(window, cx);
         match opens {
-            Opens::InBots(key) => match (group_chats::reference(&key), key.strip_prefix("group:")) {
-                (Some(chat), _) => self.open_group_chat(&chat, window, cx),
-                (_, Some(group)) => self.open_group(group, window, cx),
+            Opens::InBots(key) => match group_chats::reference(&key) {
+                Some(chat) => self.open_group_chat(&chat, window, cx),
                 _ => {
                     let Some(view) = self.area_view(Area::Bots).cloned() else { return };
                     view.update(cx, |view, cx| view.select(Some(key), cx));
