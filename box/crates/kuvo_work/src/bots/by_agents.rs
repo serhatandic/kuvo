@@ -473,15 +473,20 @@ impl Bots {
 
 /// A bot's job as an agent's change to it is kept. (Chief's line isn't its job's.)
 fn job_value(id: &str, job: &Job) -> Value {
-    let line = if primary::is_primary(id) { primary::ROLE_LINE } else { &job.line };
+    let line = if primary::is_primary(id) { primary::ROLE_LINE.to_owned() } else { line_of(job) };
     json!({ "line": line, "details": job.details })
+}
+
+/// A job's line. One written on its page has none: it's the start of its text.
+fn line_of(job: &Job) -> String {
+    if job.line.is_empty() { job_from(&job.details).map(|job| job.line).unwrap_or_default() } else { job.line.clone() }
 }
 
 /// One kept before, as `job_value` has it now: Chief's had its role in it once.
 fn kept_job_value(id: &str, kept: &Value) -> Value {
-    if !primary::is_primary(id) { return kept.clone(); }
-    let details = primary::added(kept["details"].as_str().unwrap_or_default()).to_owned();
-    job_value(id, &Job { line: String::new(), details })
+    let (line, details) = (kept["line"].as_str().unwrap_or_default(), kept["details"].as_str().unwrap_or_default());
+    let details = if primary::is_primary(id) { primary::added(details) } else { details };
+    job_value(id, &Job { line: line.to_owned(), details: details.to_owned() })
 }
 
 /// A job given whole. A short one is only its line, which Chief's own takes the place of.
@@ -507,7 +512,7 @@ fn with_added(id: &str, job: &Job, add: &str, line: Option<&str>) -> Result<Job,
         Some(mark) => format!("{had}\n{mark}{add}"),
         None => format!("{had}\n\n{add}"),
     };
-    Ok(Job { line: line.map_or_else(|| job.line.clone(), str::to_owned), details })
+    Ok(Job { line: line.map_or_else(|| line_of(job), str::to_owned), details })
 }
 
 /// `job` with the one place `passage` stands in it changed.
@@ -528,7 +533,7 @@ fn with_passage(job: &Job, passage: &str, replacement: &str, line: Option<&str>)
     let line = match line {
         Some(line) => line.to_owned(),
         None if job_from(&job.details).is_ok_and(|derived| derived.line == job.line) => job_from(&details)?.line,
-        None => job.line.clone(),
+        None => line_of(job),
     };
     Ok(Job { line, details })
 }
@@ -539,5 +544,24 @@ fn job_from(details: &str) -> Result<Job, (u16, String)> {
         Ok(Some((job, _))) if !job.line.is_empty() => Ok(job),
         Ok(_) => no(400, "Say what it does."),
         Err(why) => no(400, why),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The app's Job page saves only the text of a job.
+    #[test]
+    fn a_job_without_a_line_is_added_to_and_put_back() {
+        let job = Job { line: String::new(), details: "Watch the nightly builds.".into() };
+        let value = json!({ "line": "Watch the nightly builds", "details": "Watch the nightly builds." });
+        let added = with_added("bot_mira", &job, "Never on Fridays.", None).unwrap();
+        assert_eq!((added.line.as_str(), added.details.as_str()), ("Watch the nightly builds", "Watch the nightly builds.\n\nNever on Fridays."));
+        assert_eq!(with_passage(&added, "Fridays", "Mondays", None).unwrap().line, "Watch the nightly builds");
+        let kept = json!({ "line": "", "details": "Watch the nightly builds." });
+        assert_eq!((job_value("bot_mira", &job), kept_job_value("bot_mira", &kept)), (value.clone(), value.clone()));
+        assert!(given_job(&value).is_ok());
+        assert_eq!(kept_job_value("bot_mira", &json!({ "line": "", "details": "" })), json!({ "line": "", "details": "" }));
     }
 }
