@@ -398,7 +398,10 @@ impl SessionStore {
         let recent = tokio::task::spawn_blocking(move || {
             let stamp = ["messages-v1.sqlite-wal", TRANSCRIPT, "messages.json"]
                 .into_iter()
-                .filter_map(|name| std::fs::metadata(folder.join(name)).ok()?.modified().ok())
+                .filter_map(|name| std::fs::metadata(folder.join(name)).ok())
+                // (Only reading a transcript leaves an empty log beside it.)
+                .filter(|about| about.len() > 0)
+                .filter_map(|about| about.modified().ok())
                 .max();
             stamp.is_some_and(|stamp| {
                 // Compare the transcript modification time at its native precision.

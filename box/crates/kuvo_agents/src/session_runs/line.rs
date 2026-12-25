@@ -737,7 +737,7 @@ impl Service {
         )
         .ok()?;
         self.bot_memory(session, &fields, &mut turn).await;
-        turn.instructions = with_yours(&self.settings.home, self.store.instructions(session).await.unwrap_or_default());
+        turn.instructions = with_yours(&self.settings.home, self.store.instructions(session, &self.settings.home).await.unwrap_or_default());
         let shown = crate::session::Prompt {
             id: id.clone(),
             text: String::new(),
@@ -3234,7 +3234,7 @@ impl Service {
             }
         };
         self.bot_memory(session, &fields, &mut turn).await;
-        turn.instructions = with_yours(&self.settings.home, self.store.instructions(session).await.unwrap_or_default());
+        turn.instructions = with_yours(&self.settings.home, self.store.instructions(session, &self.settings.home).await.unwrap_or_default());
         // (Said delivered as it leaves the line, once its agent took it and its row is written.)
         let shown = input.prompt_as_sent();
         self.spawn_start(
@@ -3287,7 +3287,7 @@ impl Service {
             }
         };
         self.bot_memory(session, &header, &mut turn).await;
-        turn.instructions = with_yours(&self.settings.home, self.store.instructions(session).await.unwrap_or_default());
+        turn.instructions = with_yours(&self.settings.home, self.store.instructions(session, &self.settings.home).await.unwrap_or_default());
         if let Some(why) = why {
             let error = io::Error::new(ErrorKind::InvalidInput, why);
             let agent = if turn.plan { "plan" } else { "build" };

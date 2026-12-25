@@ -880,7 +880,7 @@ mod tests {
 
     #[tokio::test]
     async fn group_chats_admit_once_and_only_the_grant_prompts_a_session() {
-        let (_root, _peers, work, agent, store) = setup().await;
+        let (root, _peers, work, agent, store) = setup().await;
         let before = agent.session("ses_existing").await.unwrap().unwrap();
         let voice = work.group_chat_voice();
         let computer = work.group_chat_computer().unwrap();
@@ -1013,13 +1013,16 @@ mod tests {
         }
         voice.inform(group_chat.clone(), leader, None).await.unwrap();
         // It can still read and add to the chat.
-        assert!(
-            store
-                .instructions("ses_lead")
-                .await
-                .unwrap()
-                .contains("group_chat_read")
-        );
+        let skill = root.path().join("bots/bot_lead/skills/notes/SKILL.md");
+        std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+        std::fs::write(&skill, "---\nname: notes\ndescription: Sort notes\n---\nBy plant.").unwrap();
+        let header = root.path().join("agents/sessions/ses_lead/session.json");
+        let mut lead: serde_json::Value = serde_json::from_slice(&std::fs::read(&header).unwrap()).unwrap();
+        lead["metadata"]["kuvo"]["bot"] = json!("bot_lead");
+        std::fs::write(&header, lead.to_string()).unwrap();
+        let told = store.instructions("ses_lead", root.path()).await.unwrap();
+        assert!(told.contains("group_chat_read"));
+        assert!(told.contains(&format!("- notes: Sort notes ({})", skill.display())), "its own skills come along: {told}");
         let told = agent.recent("ses_lead", 10).await.unwrap();
         assert_eq!(told.len(), 1, "one message, however often it's delivered");
         let marks = &told[0]["metadata"]["kuvo"];

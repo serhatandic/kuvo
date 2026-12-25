@@ -256,7 +256,7 @@ pub fn made_bot(id: &str, name: &str, face: Value, job: &str, now: f64) -> Value
         "name": name,
         "look": face,
         "job": job,
-        "jobDetails": "Every morning, read what changed overnight and send a short digest: the few things that matter, a line each.\n\nImported skills live in your workspace at .opencode/skills.",
+        "jobDetails": "Every morning, read what changed overnight and send a short digest: the few things that matter, a line each.",
         "paused": false,
         "watching": 0,
         "agents": false,

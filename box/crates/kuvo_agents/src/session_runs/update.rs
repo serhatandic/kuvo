@@ -465,7 +465,7 @@ impl Service {
         self.bot_memory(session, &fields, &mut input).await;
         input.instructions = with_yours(
             &self.settings.home,
-            self.store.instructions(session).await.unwrap_or_default(),
+            self.store.instructions(session, &self.settings.home).await.unwrap_or_default(),
         );
         self.asks.remembered(session).send_replace(retry.always.clone());
         self.spawn_start(state, session.to_owned(), input, policy, None, None, 0);

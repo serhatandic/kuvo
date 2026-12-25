@@ -3,6 +3,7 @@ use super::*;
 
 impl Owner {
     pub(super) fn refresh(&self) {
+        self.tell_usage();
         if self.kind == ComputerKind::Machine
             && let Ok(Some(zone)) = preferences::follow_carried_zone(&self.files, &self.link, None)
             && let Err(error) = preferences::apply_zone(&self.files, &zone)
@@ -18,6 +19,7 @@ impl Owner {
             &self.name,
             self.welcomed,
         ) {
+            view.analytics_here.heard |= self.usage.heard;
             if self.subagents_dirty && let Some((_, revision)) = view.subagents_revision.as_mut() { *revision = 0; }
             // (Whole: a part left out here would change without its followers hearing of it.)
             self.views.send_if_modified(|old| {
@@ -154,6 +156,7 @@ pub(super) fn make_view(
         ownership,
         insight_origins: link.historical_insight_origins().unwrap_or_default(),
         analytics: super::analytics::Shared::of(link.value(SharedKind::SetupAnalytics)),
+        analytics_here: super::analytics::Here::of(link, own.map(|own| own.public.as_str())),
         queue_use_revision: super::queue_use::revision(link),
         subagents_revision: super::subagents::revision(link),
         whats_new_seen: super::whats_new::kept(link),

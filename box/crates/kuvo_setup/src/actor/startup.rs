@@ -54,7 +54,7 @@ impl SetupRuntime {
         let lease = lease::Client::new(&files, &link, test_clock)?;
         let welcomed = read_welcome(&files)?;
         let custody = identity.as_ref().and_then(|own| {
-            crate::custody::client(link.setup().ok()?.position.id.clone(), link.relay.as_deref()?, own)
+            crate::custody::client(link.setup().ok()?.position.id.clone(), link.relay.as_deref()?, own, &kuvo_keeper::update_status::client_name(files.root()))
         });
         Ok(PreparedSetup {
             custody,
@@ -237,6 +237,8 @@ impl PreparedSetup {
             next_whats_new_offer: pending_whats_new.as_ref().map(|_| Instant::now()),
             pending_whats_new,
             forwarding: computer_requests::Forwarding::default(),
+            changes: changes::Changes::default(),
+            usage: analytics::Heard::default(),
             subagents_dirty,
             ssh,
             forwarded_handover: None,

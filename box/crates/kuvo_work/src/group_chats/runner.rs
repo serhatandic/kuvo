@@ -791,7 +791,7 @@ mod tests {
         assert_eq!(said(&s.group_chat()), "**No database.** The faults have small fixes.\n\n**What happens now:** I fix the first one today.\n\n**Your call:** Should I time saving first? I'd say yes.");
 
         // A leader that left out what happens now still says who does what, and what's open.
-        let mut s = Script::new();
+        let s = Script::new();
         s.open(json!([{"session":"builder"}])).await;
         let builder = s.group_chat().members.iter().find(|m| matches!(&m.admission.member, Some(MemberId::Session(_)))).unwrap().name.clone();
         s.act("group_chat_finish",json!({"summary":"Titles first.","decided":[],

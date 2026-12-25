@@ -4,7 +4,7 @@
 use serde_json::{Map, Value};
 
 use crate::values::{
-    Commit, Count, Domain, Frames, Kind, List, Mb, Minutes, Model, Ms, Percent, Prop, Seconds,
+    Commit, Count, Frames, Kind, List, Mb, Minutes, Model, Ms, Percent, Prop, Seconds,
     Tokens, Usd, Version, Weeks, words,
 };
 
@@ -233,12 +233,12 @@ events! {
         "When Kuvo was unresponsive for 2 seconds or more, with where it was in its own code." {
         duration_ms: Ms, frames: Frames, area: StallArea,
     }
-    Box DailySummary "daily_summary" "Once a day: memory and processor use, pauses and counts." {
+    Box DailySummary "daily_summary" "Once a day: memory and processor use, pauses and counts. `pages_opened` is how many pages Kuvo's browser opened, never which." {
         memory_mb_median: Mb, memory_mb_max: Mb, cpu_percent_mean: Percent,
         cpu_percent_p95: Percent, uptime_minutes: Minutes, pauses_100ms: Count,
         pauses_500ms: Count, pauses_2s: Count, pauses_10s: Count, turns: Count,
         turns_failed: Count, tool_calls: Count, routines: Count, notifications: Count,
-        setup_weeks: Weeks,
+        pages_opened: Count, setup_weeks: Weeks,
     }
     Box DailyInventory "daily_inventory"
         "Once a day on each computer: how many computers your setup has, how many bots, wake-ups and agent accounts this computer has, and which of Kuvo's settings have a saved value here." {
@@ -254,9 +254,6 @@ events! {
     }
     Box ToolUsed "tool_used" "Once per turn for each kind of tool its agent used. Never arguments." {
         agent: Agent, tool: ToolKind, calls: Count,
-    }
-    Box SiteVisited "site_visited" "When Kuvo's browser opens a site, as its registrable domain." {
-        domain: Domain,
     }
     Box TurnReverted "turn_reverted" "When a turn's changes are taken back." {
         agent: Agent,

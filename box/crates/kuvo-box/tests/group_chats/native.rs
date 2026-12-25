@@ -1450,7 +1450,7 @@ async fn a_chat_of_another_computer_is_renamed_and_deleted_and_its_member_there_
         a.plan(json!([{"id":"a","role":"Witness"}])).await;
         a.ask(json!({"session":NEON}), need("a")).await;
         b.take(NEON).await;
-        assert!(b.agent.store.instructions(NEON).await.unwrap().contains(r.id.as_str()));
+        assert!(b.agent.store.instructions(NEON, b.home.path()).await.unwrap().contains(r.id.as_str()));
         let menu = async |m: &Machine| request(m.group_chats.clone(), m.here(), &format!("kuvo/group_chats/{}/actions?host={}", r.id, r.host), None, 200).await;
         let post = async |m: &Machine, what: &str, mut body: Value, status: u16| {
             body["groupChat"] = json!(r);
@@ -1482,10 +1482,10 @@ async fn a_chat_of_another_computer_is_renamed_and_deleted_and_its_member_there_
         post(&b, "delete", json!({}), 200).await;
         listed(&mut list, &|name| name.is_none()).await;
         assert!(a.saved(&r).deleted && a.saved(&r).messages.is_empty());
-        while !kuvo_store::pins::read(a.home.path()).unwrap().order(&here).is_empty() || b.agent.store.instructions(NEON).await.unwrap().contains(r.id.as_str()) {
+        while !kuvo_store::pins::read(a.home.path()).unwrap().order(&here).is_empty() || b.agent.store.instructions(NEON, b.home.path()).await.unwrap().contains(r.id.as_str()) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert!(!a.agent.store.instructions(LEAD).await.unwrap().contains(r.id.as_str()));
+        assert!(!a.agent.store.instructions(LEAD, a.home.path()).await.unwrap().contains(r.id.as_str()));
         // Its members keep their conversations. Nothing else has what was said, or its name, on either.
         for m in [&a, &b] {
             while !holding(&m.home.path().join("group_chats"), &["archive live", "Archive check"]).is_empty() {

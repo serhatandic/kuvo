@@ -4,8 +4,8 @@ use windows_sys::Win32::{
     System::{
         Power::{
             DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, ES_CONTINUOUS, ES_SYSTEM_REQUIRED,
-            PowerRegisterSuspendResumeNotification, PowerUnregisterSuspendResumeNotification,
-            SetThreadExecutionState,
+            GetSystemPowerStatus, PowerRegisterSuspendResumeNotification, PowerUnregisterSuspendResumeNotification,
+            SYSTEM_POWER_STATUS, SetThreadExecutionState,
         },
         WindowsProgramming::{QueryInterruptTimePrecise, QueryUnbiasedInterruptTimePrecise},
     },
@@ -29,6 +29,14 @@ pub fn prevent_idle_sleep(_: Duration) -> io::Result<IdleAssertion> {
     } else {
         Ok(IdleAssertion)
     }
+}
+
+pub fn sparing_battery() -> bool {
+    let mut status = SYSTEM_POWER_STATUS::default();
+    // SAFETY: the call fills the writable status it's given.
+    let told = unsafe { GetSystemPowerStatus(&mut status) } != 0;
+    // (0: not plugged in. 1: Battery Saver is on.)
+    told && status.ACLineStatus == 0 && status.SystemStatusFlag == 1
 }
 
 pub fn suspended_time() -> Option<Duration> {
