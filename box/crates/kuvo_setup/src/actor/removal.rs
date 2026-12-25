@@ -425,6 +425,11 @@ impl Owner {
             next.pending_machine_cleanup
                 .insert(key.clone(), destination);
         }
+        // It may have asked for one of these, or said whom it lets in.
+        // (Ended, not dropped: who tries one is told.)
+        for invite in next.installer_invites.values_mut().filter(|invite| invite.claim.is_none()) {
+            invite.expires = 0;
+        }
         let mut recoveries = installer::recoveries(&next, &roster);
         if recoveries.shift_remove(&key).is_some() {
             installer::keep_recoveries(&mut next, &mut roster, recoveries)?;
