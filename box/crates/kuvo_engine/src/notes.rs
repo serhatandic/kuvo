@@ -100,6 +100,17 @@ impl Engine {
         saved.map(|_| true).ok_or_else(gone)
     }
 
+    /// The group chat the conversation was made for is gone: it's listed as any other from now on.
+    pub async fn outlives_group_chat(&self, session: &str) -> Result<(), Refusal> {
+        let made = self.agent_session(session).await?
+            .is_some_and(|(_, header)| header.get("metadata").is_some_and(|notes| notes["kuvo"]["groupChatAdmission"].is_string()));
+        if made {
+            let gone = BTreeMap::from([("groupChatGone".to_owned(), Some(json!(true)))]);
+            self.edit_notes(session, NoteEdits { kuvo: gone, ..Default::default() }).await?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn note_turn(&self, session: &str) -> NoteTurn {
         let turn = self.turn(session).await;
         let run = self.home.join("run");

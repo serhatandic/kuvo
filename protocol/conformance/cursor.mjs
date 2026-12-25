@@ -384,7 +384,7 @@ export async function scriptedCursor({ signedIn = true, installSdk = true, extra
     },
     go: (name) => write(path.join(control, name), ""),
     heard: () => (fs.existsSync(heardFile)
-      ? fs.readFileSync(heardFile, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line))
+      ? fs.readFileSync(heardFile, "utf8").split("\n").slice(0, -1).map((line) => JSON.parse(line))
       : []),
     sent: () => fixture.heard().filter((e) => e.op === "send"),
     steers: () => fixture.heard().filter((e) => e.op === "steer"),

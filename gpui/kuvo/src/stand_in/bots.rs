@@ -237,8 +237,8 @@ impl Bots {
         self.bots.insert(0, json!({
             "id": "bot_chief", "session": "ses_chief", "name": "Chief",
             "look": { "color": "indigo", "shape": "round", "face": "bright" },
-            "job": "Your main bot: runs things for you across Kuvo, starts and follows sessions, hands work to your other bots and agents, tells you what needs you, and shows new users around",
-            "jobDetails": "Do quick things yourself, and hand bigger work to sessions and the other bots.\n\n- Keep track of it, and say when something needs you.\n- Show new people around.", "paused": false, "watching": 0, "agents": false, "personality": "preset.mentor",
+            "job": "Your main bot",
+            "jobDetails": "", "paused": false, "watching": 0, "agents": false, "personality": "preset.mentor",
             "folder": format!("{HOME}/.kuvo-code/bots/chief"), "created": made_at(now - 60_000.0),
             "now": { "working": 0, "asking": 0, "finished": now - 60_000.0, "state": "done", "since": now - 60_000.0 },
         }));
@@ -446,8 +446,10 @@ impl Bots {
                 }
                 match self.job_changed.get(*id) {
                     Some(at) => answer["jobChanged"] = json!(at),
-                    None if self.primary.as_ref().is_some_and(|primary| primary.bot == *id) => answer["jobBy"] = json!("kuvo"),
                     None => {}
+                }
+                if self.primary.as_ref().is_some_and(|primary| primary.bot == *id) {
+                    answer["role"] = json!(format!("{} is your main bot: it does quick things itself, starts and follows sessions, hands work to your other bots, and tells you what needs you.", bot["name"].as_str().unwrap_or_default()));
                 }
                 (200,answer)
             }

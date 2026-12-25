@@ -395,7 +395,7 @@ impl NewBotPage {
     fn face(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let Some(look) = self.look.clone() else {
-            return div().debug_selector(|| "new-face-blank".into()).child(crate::groups::chat::blank_face(FACE)).into_any_element();
+            return div().debug_selector(|| "new-face-blank".into()).child(kuvo_ui::AvatarFrame::blank(FACE)).into_any_element();
         };
         let drawn = profile_face("new-bot", &look, FACE);
         // (Pressed, the keyboard stays where it was: back in the message box as its card closes.)

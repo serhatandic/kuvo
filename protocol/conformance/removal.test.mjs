@@ -1,6 +1,7 @@
 // The main and departing computer use real residents. The private relay lets
 // the test hold the removed computer offline while the main commits.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash, createHmac, createPublicKey, generateKeyPairSync, verify } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -109,7 +110,15 @@ test("a removed Unix member completes a pending wipe after the main computer han
   skip: process.platform === "win32", timeout: 90000,
 }, t => unixMemberWipe(t, { handover: true }));
 
-async function unixMemberWipe(t, { makesBackup = false, handover = false } = {}) {
+test("a removed member's wipe is done for its main computer where a file can't be deleted, and names it", {
+  // (A Mac's access rule refuses a deletion to its own user; elsewhere that takes an administrator.)
+  skip: process.platform !== "darwin", timeout: 90000,
+}, t => unixMemberWipe(t, { stays: true }));
+
+async function unixMemberWipe(t, { makesBackup = false, handover = false, stays = false } = {}) {
+  // (Before the bench's own cleanup, which couldn't delete it either.)
+  let unlock;
+  t.after(() => unlock?.());
   const { computer, relay, leases } = await bench(t, { handover });
   const studio = await computer("Studio");
   let leader = studio;
@@ -135,6 +144,12 @@ async function unixMemberWipe(t, { makesBackup = false, handover = false } = {})
   write(savedWork, "retire only this work");
   const outside = path.join(path.dirname(lab.home), "keep-outside.txt");
   write(outside, "keep this");
+  const locked = path.join(lab.home, "bots", "bot_locked");
+  if (stays) {
+    write(path.join(locked, "kept.md"), "can't be deleted");
+    execFileSync("/bin/chmod", ["+a", "everyone deny delete_child", locked]);
+    unlock = () => execFileSync("/bin/chmod", ["-R", "-N", path.dirname(lab.home)]);
+  }
   const disk = path.join(path.dirname(lab.home), "backup-disk");
   const configuration = path.join(lab.home, "backup", "configuration.json");
   const source = "b_" + Buffer.alloc(16, 67).toString("base64url");
@@ -188,7 +203,7 @@ async function unixMemberWipe(t, { makesBackup = false, handover = false } = {})
   // The source removed at the primary still starts from its prior, signed roster.
   // The beta.63 source still has automatic backup preparation. Its current main
   // must keep the pending operation until that released source can verify its backup.
-  lab.start(makesBackup ? backupRelease : undefined);
+  const leaving = lab.start(makesBackup ? backupRelease : undefined);
   if (makesBackup) {
     const diagnostic = path.join(lab.home, "run", "uninstall.log");
     await until(() => fs.existsSync(diagnostic) && fs.readFileSync(diagnostic, "utf8").includes(disk),
@@ -204,6 +219,11 @@ async function unixMemberWipe(t, { makesBackup = false, handover = false } = {})
   await until(() => packets.length >= 2, "The erased source did not retry its completion from a fresh relay address.", makesBackup ? 55000 : 30000);
   assert.equal(fs.existsSync(lab.home), false);
   assert.equal(fs.readFileSync(outside, "utf8"), "keep this");
+  if (stays) {
+    const aside = path.join(fs.realpathSync(receipts), `erase-removal-${operation}`), there = path.join(aside, "bots", "bot_locked");
+    assert.deepEqual(fs.readdirSync(aside, { recursive: true }).sort(), ["bots", "bots/bot_locked", "bots/bot_locked/kept.md"], "only what can't be deleted is left");
+    assert.match(leaving.log(), new RegExp(`Wiping this computer: ${there}\\S* stays: `));
+  }
   const kept = readJSON(file);
   assert.equal(kept.deleted, true);
   assert.equal(JSON.stringify(kept).includes(original.key), false);

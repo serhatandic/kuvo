@@ -2,15 +2,15 @@
 //! and its paused queue set going (resume_session). As stop_session and compact_session, every box
 //! answers them alike, for one of its own conversations and for a lead on another computer.
 
-use kuvo_engine::{AfterSwitch, BotEngine, LedQueue};
+use kuvo_engine::{AfterSwitch, BotEngine, LedQueue, SwitchWaits};
 use serde_json::{Map, Value};
 
-use super::tools::{Said, context_of, refusal_words, refused, said, title_of, working_now};
+use super::tools::{Said, context_of, refusal_words, refused, said, title_of};
 use crate::work::Work;
 
 impl Work {
-    /// switch_model: one of `lead`'s sessions put on another model, effort or account from its next
-    /// turn, by the model picker's own way. `by`: the lead's name, as the session shows who
+    /// switch_model: one of `lead`'s sessions put on another model, effort or account. At work, it
+    /// finishes the step it's at and goes on there by itself. `by`: the lead's name, as the session shows who
     /// switched it; `place`: this computer.
     pub async fn switch_model_tool(&self, engine: &BotEngine, lead: &str, by: &str, place: &str, args: &Map<String, Value>) -> Said {
         let session = args.get("session").and_then(Value::as_str);
@@ -35,21 +35,17 @@ impl Work {
             return said(format!("\"{title}\" is already on {}: nothing changed.", new.named));
         }
         let used = context_of(engine, id).await.and_then(|context| context["used"].as_u64()).filter(|used| *used > 0);
-        let line = match current["id"].is_string() {
-            true => format!("{by} switched this session from {} to {}", old.shown, new.shown),
-            false => format!("{by} switched this session to {}", new.shown),
-        };
+        let line = format!("{by} switched to {}", here.switched_to(current, &new).await);
         let after = match engine.switch_model(id, &new.model, line).await {
             Ok(after) => after,
             Err(error) => return refused(format!("Couldn't switch \"{title}\": {}", error.0)),
         };
         self.work_changed(&data, None);
-        let working = working_now(engine).await.contains(id);
         let goes = match after {
             AfterSwitch::WentOn => "It was waiting at a usage limit, so it went on right away on the new model.".to_owned(),
             AfterSwitch::NotSent(why) => format!("It was waiting at a usage limit, and couldn't be set going yet: {why} list_sessions says how it stands."),
             AfterSwitch::StillWaits => "It still waits where its usage limit stopped it: list_sessions says how it stands.".to_owned(),
-            AfterSwitch::AtRest if working => "It's working: this turn ends on the old model, and the next one is on the new one.".to_owned(),
+            AfterSwitch::Working(waits) => goes_on(waits),
             AfterSwitch::AtRest => match engine.led_queue(id).await {
                 Ok(LedQueue::Paused(_)) => "It isn't started by this. Its queue is paused: resume_session lets what waits there go.".to_owned(),
                 Ok(LedQueue::UsersPause) => "It isn't started by this. It's held for the user, so it goes on once they resume it.".to_owned(),
@@ -96,6 +92,21 @@ impl Work {
                 })
             }
         }
+    }
+}
+
+/// When a session at work goes on on its new model, in words.
+fn goes_on(waits: SwitchWaits) -> String {
+    let after = |what: &str| format!("It's working: {what}, it goes on with the same work on the new model by itself. Don't send it a message for that. If its turn ends before, its next turn is on the new model.");
+    match waits {
+        SwitchWaits::Step => after("once the step it's at is done"),
+        SwitchWaits::Answer => after("it waits for the user's answer first; after that step"),
+        SwitchWaits::Summary => after("it's summarizing its conversation first; after its next step"),
+        SwitchWaits::Subagents(1) => after("it waits for its subagent first, which a switch would stop; after its next step"),
+        SwitchWaits::Subagents(count) => after(&format!("it waits for its {count} subagents first, which a switch would stop; after its next step")),
+        SwitchWaits::LeftRunning => after("it waits for what it left running first, which a switch would stop; after its next step"),
+        SwitchWaits::Turn => "It's working, and its agent can't be moved in the middle of a turn: this turn ends on the old model, and the next one is on the new one.".to_owned(),
+        SwitchWaits::Nothing => "Its turn runs on that model already, and goes on.".to_owned(),
     }
 }
 

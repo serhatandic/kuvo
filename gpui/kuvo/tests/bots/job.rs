@@ -241,7 +241,7 @@ fn an_older_computers_job_is_compared_before_its_saved(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn a_job_says_when_it_changed_and_who_wrote_it(cx: &mut TestAppContext) {
+fn a_job_says_when_it_changed(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.with_chief(true);
     let (workspace, page, cx) = job(cx, &stand_in);
@@ -267,9 +267,27 @@ fn a_job_says_when_it_changed_and_who_wrote_it(cx: &mut TestAppContext) {
     assert!(shown(cx, "bot-standing-Changed just now"));
     changed("Watch the stock.", 3.0, cx);
     assert!(shown(cx, "bot-standing-Changed 3 hours ago"));
+}
 
-    // Chief's own is Kuvo's until it's changed.
-    bot(&workspace, cx, "bot_chief");
+#[gpui::test]
+fn chiefs_role_stays_above_what_the_person_adds_to_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.with_chief(true);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let page = bot(&workspace, cx, "bot_chief");
     click(cx, "bot-tab-job");
-    assert!(shown(cx, "bot-standing-Written by Kuvo"));
+    assert!(shown(cx, "bot-job-role") && shown(cx, "job-empty") && !shown(cx, "bot-job-edit"));
+
+    // Only what's added is written on, and only that is sent.
+    click(cx, "bot-job-write");
+    assert!(shown(cx, "bot-job-role") && field(&page, cx).is_empty());
+    cx.simulate_input("Never more than two sessions at once.");
+    click(cx, "bot-job-save");
+    assert_eq!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_chief"), vec![json!({ "jobDetails": "Never more than two sessions at once.", "jobBase": "" })]);
+    assert!(shown(cx, "bot-job-role") && shown(cx, "bot-job-text") && shown(cx, "bot-standing-Changed just now"));
+
+    // Another bot has no role but its job.
+    bot(&workspace, cx, "bot_mira");
+    click(cx, "bot-tab-job");
+    assert!(shown(cx, "bot-job-text") && !shown(cx, "bot-job-role"));
 }

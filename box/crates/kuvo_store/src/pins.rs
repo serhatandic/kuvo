@@ -125,6 +125,14 @@ impl Pins {
         self.0.insert(id.to_owned(), None);
     }
 
+    /// What was `old` is `new` from now on, in the same place.
+    pub fn renamed(&mut self, old: &str, new: &str) {
+        if !self.0.contains_key(new) && let Some(place) = self.0.get(old).copied().flatten() {
+            self.0.insert(new.to_owned(), Some(place));
+            self.0.insert(old.to_owned(), None);
+        }
+    }
+
     /// Each as it goes to the other computers.
     pub fn said(&self) -> impl Iterator<Item = (&str, Value)> {
         self.0.iter().map(|(id, place)| (id.as_str(), place.map_or(Value::Bool(false), Value::from)))

@@ -4,9 +4,9 @@
 use kuvo_server::Refusal;
 use serde_json::Value;
 
-use crate::{BotEngine, Engine, disk, queue, start_session, wake_port::Unreachable};
+use crate::{BotEngine, Engine, SwitchWaits, disk, queue, start_session, wake_port::Unreachable};
 
-/// A model as a session takes it, with how it's named: to the person (`shown`, with its account),
+/// A model as a session takes it, with how it's named: to the person (`shown`, with its effort),
 /// and to an agent (`named`, with its `provider/model` and effort).
 pub struct PickedModel {
     pub model: Value,
@@ -19,6 +19,8 @@ pub struct PickedModel {
 pub enum AfterSwitch {
     /// It wasn't waiting at a limit: nothing of it started.
     AtRest,
+    /// It's at work, and goes on there after this.
+    Working(SwitchWaits),
     /// It waited at a usage limit, and went on by itself on the new model.
     WentOn,
     /// It waited at a usage limit, and what it was to go on with couldn't be sent: why.
@@ -67,6 +69,25 @@ impl Engine {
         self.name_model(model.clone(), &self.offered_models().await.models)
     }
 
+    /// How a session put on `new` says it: the model and its effort, and the account where only
+    /// that changes. (By the name it was given: a login or a plan isn't for a conversation.)
+    pub async fn switched_to(&self, old: &Value, new: &PickedModel) -> String {
+        let same = |field: &str| old[field] == new.model[field];
+        if same("providerID") || !same("id") || !same("variant") {
+            return new.shown.clone();
+        }
+        let label = match &self.agent_models {
+            Some(models) => models.known_catalog().await.ok().and_then(|catalog| {
+                catalog.accounts.into_iter().find(|account| new.model["providerID"] == account.provider.as_str())?.label
+            }),
+            None => None,
+        };
+        match label.filter(|label| !label.trim().is_empty() && !label.contains('@')) {
+            Some(label) => format!("{} on {}", new.shown, label.trim()),
+            None => format!("{} on another account", new.shown),
+        }
+    }
+
     fn name_model(&self, model: Value, offered: &[Value]) -> PickedModel {
         let text = |field: &str| model[field].as_str().unwrap_or_default();
         let (provider, id) = (text("providerID"), text("id"));
@@ -75,10 +96,12 @@ impl Engine {
         });
         let name = row.and_then(|row| row["name"].as_str()).unwrap_or(id);
         let effort = Some(text("variant")).filter(|effort| !effort.is_empty());
-        let account = self.agent_models.as_ref().and_then(|models| models.plan_account(provider)).map(|account| account.title);
         let effort_shown = effort.map(|effort| format!(", {effort} effort")).unwrap_or_default();
         PickedModel {
-            shown: format!("{name} ({}{effort_shown})", account.as_deref().unwrap_or(provider)),
+            shown: match effort {
+                Some(effort) => format!("{name} · {}", kuvo_protocol::bot_words::effort_title(effort)),
+                None => name.to_owned(),
+            },
             named: format!("{name} ({provider}/{id}{effort_shown})"),
             model,
         }
@@ -103,17 +126,17 @@ fn signed_out(given: Option<&Value>, signed_out: &std::collections::BTreeSet<Str
 }
 
 impl BotEngine {
-    /// The conversation put on `model` from its next turn, by the same way as the model picker,
-    /// with `said` as the line it shows of it; and what its queue did then.
+    /// The conversation put on `model`, with `said` as the line it shows of it: from the next step
+    /// of a turn under way, or its next turn; and what it did then.
     pub async fn switch_model(&self, session: &str, model: &Value, said: String) -> Result<AfterSwitch, Unreachable> {
         let failed = |error: std::io::Error| Unreachable(error.to_string());
         let source = self.theirs(session).await.ok_or_else(|| Unreachable("That conversation isn't here.".into()))?;
         let waited = self.engine.queues.get(session).await.map_err(failed)?.has_limit_stop();
-        if !source.select_model(session, model.clone(), Some(said)).await.map_err(failed)? {
+        let Some(turn) = source.switch_model(session, model.clone(), said).await.map_err(failed)? else {
             return Err(Unreachable("That conversation isn't here.".into()));
-        }
+        };
         if !waited {
-            return Ok(AfterSwitch::AtRest);
+            return Ok(turn.map_or(AfterSwitch::AtRest, AfterSwitch::Working));
         }
         // (The queue hears of it by itself too: done here first, so what it did can be said.)
         // (It's on the new model by now, whatever comes of that.)

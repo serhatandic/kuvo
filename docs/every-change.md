@@ -8,6 +8,20 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - A file you send to a session on another computer can be up to 50 MB, instead of about 4 MB. If the connection drops, it goes on from where it stopped.
+- Chief stays your main bot whatever you ask of it. What it’s for is Kuvo’s now, and a request can’t replace it: its **Job** page shows it, with what you added under it. A Chief that lost its role to a request has it back.
+- A bot takes what you ask as a task and keeps its job. It adds to its job only what should hold from now on, and asks you on a card before another job takes the place of its own.
+- When a bot or another session puts a session that’s working on another model, it finishes the step it’s at and goes on with the same work there by itself. It used to end its whole turn on the old model first. It waits for its subagents, a question to you and a summary under way. Grok Build can’t be moved in the middle of its work: its next turn is on the new model.
+- The line about such a switch is short (“Kuvo Foreman switched to Opus 5.6 · Low”) and never runs out of the chat, also in a narrow window.
+- **Unlink + wipe** of a computer without the app finishes on your main computer too when a file there can’t be deleted. It stayed “pending” for good. The rest is erased, and the next Kuvo installed there tries that file again.
+- Group chats from earlier versions are today’s group chats now, with their bots and messages. They rest until you write in them. A planned meeting is in a bot’s schedule from then on.
+- Rename or delete a group chat: right-click it, or press **⋯** beside its title. Deleting takes its messages and results. Its bots and sessions keep their own conversations.
+- An agent’s answer that’s very long (over 256 KB) no longer keeps a group chat from opening: the chat shows its beginning, and all of it comes with it as a file.
+- On Linux, Kuvo needs two to five times less of the processor while many conversations are at work, and gets through them faster.
+- A group chat is saved piece by piece, however long it is: one with thousands of messages wrote all of itself again for each new one. If a single message or chat can’t be read, all others still open.
+- A long group chat opens at its latest messages, and earlier ones load as you scroll back. Following one on another computer sends only what changed.
+- When a group chat on another computer doesn’t open, it says why: that computer isn’t connected, didn’t answer or couldn’t open it.
+- Moving a conversation works on a computer that’s in use, however much it has done before. It was refused for a minute or more with “still indexing the receipts”, and on a busy computer every time.
+- What you never allow counts on all your computers, however many rules there are. With over 500 on one computer, its rules weren’t shared at all, and nothing said so. The page now names the rules there’s no room for on the others.
 - Files you attach stay as long as their conversation. They used to go after 14 days, and a picture pasted into something you hadn’t sent yet after a week.
 - On a Mac, a picture that a conversation, your Library and an agent’s files all have takes its space on the disk once. Deleting it in one place leaves the others as they are.
 - Deleting a conversation that has files no longer reads all your other conversations each time, which took up to a minute with thousands of them.
@@ -22,6 +36,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - What Claude Code left running in the background goes on when Kuvo updates or starts again just as a turn ends. It could be stopped, and stay shown as running.
 - Saving is lighter on the disk: folders that haven’t changed aren’t written out again with every save.
 - Kuvo installs with one line in a terminal on Windows and the Mac too: `irm https://kuvo.run/install.ps1 | iex` in PowerShell, `curl -fsSL https://kuvo.run/install.sh | sh` on a Mac. It downloads Kuvo for your computer, checks it and opens it. On a Mac that has Kuvo already, it only opens it.
+- Right after you sign in to Codex, its models are in the model picker. The list could stay empty when Kuvo looked at what it knew of them while Codex was still listing them.
 - What’s New is a page beside your sidebar now, with every version since 0.8.0, newest first. After an update that moves things it opens once, when you start Kuvo, and each thing that moved opens its new place. After a smaller one a note says what’s new for a few seconds, and after fixes alone nothing shows. It works offline, marks the version you had when you skipped a few, and says which of your computers hasn’t updated yet. It’s in **⋯** › Help, and the update card and Help no longer list changes of their own.
 - If Kuvo can’t get an update from GitHub, it looks for it at a second address of Kuvo’s own. Every update is checked as before, wherever it comes from.
 - Kuvo gets its updates also on a network that uses its own certificates, such as a company’s, if your computer trusts them.
@@ -40,6 +55,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Usage from your other computers comes when you look at it, and Insights says **Updating…** until it’s all there. For a computer that’s offline it shows the last numbers and says from when they are.
 - Only a computer you approved can join your computers. Your main computer now checks that itself, also when a computer that hasn’t updated yet made the code. If it refuses one, update Kuvo on the computer that showed the code and get a new code there.
 - A Linux computer you had already worked on joins with the number you compared in **Add a Computer**. It used to join with another key than the one you approved.
+- A change to the Work Queue saves sooner on a very busy computer: it no longer waits behind another change that’s itself waiting for the computer.
 - The Work Queue is saved more safely and with less work for your disk. A change to an item, with its links and history, is saved whole or not at all, even if your computer goes off in the middle of it, and it’s never made twice.
 - What a session asks the bot or session that started it no longer asks you too. You see it, and hear of it once, when its starter gives it to you, ends its turn without an answer, or can’t run. In the session itself you can always see and answer it.
 - A bot’s work can be read again while the bot itself is at work.

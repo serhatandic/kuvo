@@ -55,6 +55,8 @@ One WebSocket per device, binary messages, the first byte the kind (`relay/`).
 | `0x03` unreachable | relay | `to(16)` | Nothing is connected at `to`; what you sent is dropped. |
 | `0x04`–`0x06` | | | Retired: the phone app's push registration and pushes. The relay drops a `0x04` or `0x05` unread and never sends `0x06`. |
 | `0x07` gone | relay | `address(16) reason(1)` | A device you sent to on this connection has a new connection (0) or none (1, or any other value). Your sessions with it are over. |
+| `0x08` renew | device | `pass(16) at(8)` | Renews the setup's lease on this connection ("Your setup"). `at`: the device's wall time in milliseconds. |
+| `0x08` lease | relay | `at(8) expires(8) remaining(4)`, or `at(8)` | The lease as renewed: when it ends by the relay's clock and in how many milliseconds. With `at` alone it isn't renewed. |
 
 - Known kinds keep their lengths. Once welcomed, a device skips a kind it doesn't know, so a new
   kind goes only after the welcome.
@@ -445,6 +447,14 @@ goes down on any box. The setup's id is `set_` followed by 16 random bytes. The 
 on its own makes epoch 1. See [membership](../docs/architecture/membership-lifecycle.md).
 
 - **Lease.** The main holds a 60-second relay lease (`POST /setup-lease`) and renews it every 40 s.
+  While it's connected its signed renewal names its address (`connection`), and the relay answers
+  with a `pass`. It then renews with a `0x08` on that connection, which stands for the last signed
+  renewal and moves only the time. The relay renews by the same rules as for a request, `at` within
+  30 s of its clock and later than the last one. The main counts from before it said so.
+  A changed roster or more numbers, a new connection, no pass (an earlier relay), a refusal or no
+  answer in 3 s: it signs a request, at once. A pass is good for one relay process, connection and
+  term, until the next. Only a relay that gave one on this connection gets a `0x08`: an earlier one
+  closes on it. A connection that renewed isn't pinged as well.
   It tells each member that's there (`lease-changed`), which then needn't read the lease itself: a
   member reads it as it connects, when it hears of another grant, and once the main has said nothing
   for the length of a lease. The main's word never lets a member claim or lead.
@@ -720,13 +730,20 @@ agent's `settings_read` and `settings_change` of the page `app`.
   32 at rest (`state: "resting"`) to the live list. For more of those, call
   `GET kuvo/group_chats?host=<key>&before=<id>` with the ID of that host’s resting
   group chat that spoke longest ago (`activityAt`; of those equally long ago, the last by ID). Continue with
-  the last ID of each full page. The list is in name order, here and in `kuvo/groups`. A client draws both
-  kinds together, the one made last on top, and those that don’t say when after them. With
+  the last ID of each full page. The list is in name order. A client draws
+  the one made last on top, and those that don’t say when after them. With
   `group_chats.created`, `?created=1` (on the list and its stream) says when each chat was made
-  (`createdAt`, milliseconds; `created` in `kuvo/groups`, seconds). An app from before refuses a list that
+  (`createdAt`, milliseconds). An app from before refuses a list that
   says it, so the box says it only where it’s asked; to another computer, only where that one has
   `group_chats.created` too. The detail route still accepts
   any saved group chat link. Use the detail revision for actions.
+  With `group_chats.newest`, `&newest=1` (on the detail and its events) begins at the last page, up to
+  50 messages or 64 KB, where more than that came after `after`; `page.after` says where it begins.
+  `&before=<n>` (on the detail) is the page that ends before message `n`, with only its own `results`.
+  With `newest`, `results` has only the latest one and those `asks` is about.
+  A chat’s computer from before answers both with the first page after `after`.
+  Between computers, a `read` with `changes: true` is answered with `changed`: the detail `whole`
+  first, then only what differs from the frame before (`delta`, as in `line.copy-deltas`).
   Every group chat takes messages, also at rest. `results` lists each result, oldest first, and
   `result` is the latest one. In `page`, a result is its leader's message (`kind` `result`): its
   `text` holds the conclusion, what happens now, what's still open and what's the person's call. `rest` says why nothing goes on.
@@ -749,38 +766,22 @@ agent's `settings_read` and `settings_change` of the page `app`.
   turn on the serving computer, else from the lists its computer tells anyway: at work, or
   `look: "you"` where it stands still for the person. Then `whyWords` is empty, and a client shows what that conversation
   asks (`kuvo/sessions/<id>/asks`) right there, answered on its own computer.
-- **Group chat turns** (`groups.own`). A chat runs on its host box. A member bot whose home is
-  another box takes its turn in its own conversation there, and only words travel: the home tells
-  that conversation the chat's new lines once per turn id and sends back its answer. A bot busy
-  with its own task answers after it, and the home says so (`busy`). The host asks again every
-  15 s and stops the turn after 45 s of silence. A home without `groups.own` (earlier releases
-  made a separate seat, `groups.seats`) is said to need an update.
-- **A round** is what one message from you (or a meeting starting, or Keep Going) opens on the
-  host: the bots it names first, then each member once in order, the lead first. A bot's &name
-  in its own turn gives the bot named one reply (a guest, one answer); a name in a reply opens
-  nothing. Then the chat waits for you. The turn limit only guards against a runaway.
-- **Group cards.** A group's incoming card in a bot's conversation is an entry of
-  `metadata.kuvo.news` with `{group, title, said}`. `group` is the group's id, also when
+  With `group_chats.manage`, `GET kuvo/group_chats/:id/actions?host=` says what its menu offers beside
+  its pin, in the shape of a session’s: `rename` and `delete`, with what’s asked first, and `held` while
+  its computer is away or needs an update. `POST …/rename` takes `name`, and its leader’s plans don’t
+  name it after that. `POST …/delete` stops it and deletes its messages and results. For a chat of another
+  computer both go as a client command, only to one that has the feature and is there now, and the
+  receipt is `pending` until that computer did it. The chat then leaves every list. Its members’
+  computers are told (kind `forget`) to take it out of their conversations; one without the feature isn’t.
+- **Group chats of before `group_chats.v2`** (`groups/<id>/`) become today's once, when the box starts:
+  `grp_x` is `group_chat_grpx` from then on (`GroupChatId::of_earlier`). A computer that hasn't updated
+  still runs its own, and is told that a bot here needs an update for a turn in one.
+- **Group cards.** The incoming card of such a chat in a bot's conversation is an entry of
+  `metadata.kuvo.news` with `{group, title, said}`. `group` is the chat's earlier id, also when
   that conversation is read from another computer. On older stored cards the box supplies it
   when the resumed turn or its posted answer identifies the group; otherwise it is absent, never guessed
   from a group name.
-- **What a group's turn asks.** An ask raised in a turn that a group's message began (permission,
-  question, Vault, any card of `sessions.asks`) carries that group's id as `group`; one from the
-  bot's other work never does. A client shows those cards in that group too, with the bot's name,
-  read and answered on the bot's own computer as its conversation's are, so one answer answers it
-  everywhere. Its notice has `data.group` and `data.open: "group:<id>"` (its bell row opens the
-  group, with no `session`); `kuvo/groups` says `asking: true` while the bell has one. Once one is
-  answered, the box adds the group one `note` saying what was chosen (never what was typed), which
-  the group's bots don't read; a host from before this leaves none.
-- **A split that waits for your yes** is the group's own ask: `asks` on `kuvo/groups/:id` has it as
-  `split:<message id>`, a card with `proposal` whose `changes` are the bots' parts (`bot` for the face,
-  `small` for whose part comes first). `POST kuvo/groups/:id/start {message}` answers it. Show it with
-  the bots' asks, and the message's `tasks` in the chat once it isn't asked any more. A host from
-  before this says no `asks`: offer the start at the message's `tasks`.
-- **Posted answers.** A bot is never told its own lines again: its conversation has them. Once
-  the host posts a bot's answer it marks the rows the words came from (`metadata.kuvo.posted`,
-  `{group, title}`) where the bot lives, by word (`posted`, once, to a home that knows it) for a
-  bot on another computer, and that box tells clients `session.message.updated` to read it again.
+- **Posted answers.** A row whose words such a chat posted says so (`metadata.kuvo.posted`, `{group, title}`).
 
 ## Moves
 
@@ -1363,8 +1364,7 @@ say the speaker is busy. Missing IDs give no activity. A group gets fixed words 
 files”, “Searching” or “Running a command”, the same timing and nods, and no tool input, reasoning,
 call ID, description or step count.
 
-On `kuvo/groups/:id`, `activity[].said` and the older `call.line` use those same words. Peers ignore
-activity from older senders without the `by_kind` marker. On `kuvo/group_chats/:id` the host supplies
+Peers ignore activity from older senders without the `by_kind` marker. On `kuvo/group_chats/:id` the host supplies
 the grant’s `speakerPrompt` to the serving computer, which removes it before replying and supplies
 `line` when the speaker runs there. An event of `kuvo/group_chats/:id/events` that only changes
 the line has an empty message page and the next `sequence`. A gap means something was missed.
@@ -1482,10 +1482,6 @@ included (to Claude Code too, which runs none of its own commands on it). A clie
   and a quote, leaving out any outside them, off a character's bounds or out of order, and all of
   them when it keeps other words. Clients draw each apart (monospaced, folded); without them a
   long message folds as words. The Rust box only; an edit in place drops them.
-  A group chat's message takes them the same way (`POST kuvo/groups/<id>`, `{text, pasted}`): the
-  chat's computer keeps them with the message (the words trimmed, so moved the same), lists them as
-  `pasted` on it in `GET kuvo/groups/<id>` and its events, and a move of the chat carries them. A
-  box before drops them and its messages fold as words; an older app sends none.
 - **Whose a message is.** `metadata.kuvo.person` on a waiting message and its transcript row: `true`
   for what the person wrote or answered in one of their own apps, on any of their computers and
   phones; `false` for everything else, also of a kind a client doesn't know. The box that takes the
@@ -1572,8 +1568,12 @@ and another ask names its own news. Other computers receive the same Activity fa
   reset or on another model.
 - **Another model for a session.** `switch_model` is the model picker's own change
   (`POST kuvo/agents/api/session/<id>/model`), made by the session's starter, and adds a `system` row
-  to the conversation that says who switched it. Nothing starts, except a queue that waits at the old
-  model's usage limit, as with the picker. A usage limit is the model's its turn ran on: a turn that
+  to the conversation that says who switched it. A turn under way goes on on the new model once its
+  step is done, as another attempt of the same turn: it doesn't end, so nothing is told of a stop and
+  the queue stays as it is (the picker's own change counts from the next turn). It waits for a
+  summary, an open question and what the turn left running; where the agent can't be stopped
+  between steps, it counts from the next turn too, and the answer says so. At rest nothing starts,
+  except a queue that waits at the old model's usage limit, as with the picker. A usage limit is the model's its turn ran on: a turn that
   ends at one after the switch goes on at once on the new model, and its starter isn't told it paused.
 - **Limits you set** (`atOnce`, `perDay`, `depth`, `tokensPerDay`). Each start is noted before the
   check, so starts at the same moment count each other.

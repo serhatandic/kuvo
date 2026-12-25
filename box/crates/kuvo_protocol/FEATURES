@@ -45,6 +45,7 @@ bots.held
 bots.import
 bots.import.reminders
 bots.job
+bots.job-asks
 bots.job-base
 bots.job-fields
 bots.make
@@ -149,15 +150,9 @@ group_chats
 group_chats.created
 group_chats.files
 group_chats.from
+group_chats.manage
+group_chats.newest
 group_chats.wishes
-groups
-groups.delete
-groups.edit
-groups.joinable
-groups.make
-groups.mentions
-groups.seats
-groups.task-title
 help
 help.feedback
 info

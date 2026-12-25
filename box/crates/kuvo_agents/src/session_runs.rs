@@ -11,7 +11,7 @@ use crate::{
     },
     resident::ResidentAgents,
     runtime::AdoptedTurn,
-    session::{Decision, Outcome, PermissionMode, PermissionReply, Prompt, Thread, TurnInput, TurnKind},
+    session::{Again, Decision, Outcome, PermissionMode, PermissionReply, Prompt, Thread, TurnInput, TurnKind},
     session_store::SessionStore,
     turn_projection::{Projection, record_failed_start},
     turn_runtime::RunningTurn,
@@ -39,6 +39,7 @@ pub(crate) use routine::cheap_model;
 mod update;
 
 pub use update::{HandedRetry, HandedTurn, Handover, NoticeRequests, Update};
+pub use crate::turn_runtime::SwitchWaits;
 
 /// What a message to a conversation still on the retired Grok agent is told.
 const RETIRED: &str =
@@ -401,6 +402,8 @@ struct Conversation {
     own: Option<line::OwnStart>,
     /// Explicit Stop also declines an agent's late autonomous continuation.
     decline_own: bool,
+    /// The model its turn was put on while it got ready (none: it stays on its own).
+    switching: Option<Option<crate::session::ModelRef>>,
     /// A Stop went at once, and its place among what waits for the conversation hasn't come yet
     /// (`Command::Stopped`): nothing starts before it.
     stopped_ahead: bool,
@@ -1405,7 +1408,24 @@ impl SessionRuns {
             .as_str()
             .and_then(Provider::of_model)
             .is_some_and(|provider| agents.roster().find(&provider).is_some());
-        self.store.select_model(session, model, said, connected).await
+        let by_person = said.is_none();
+        let changed = self.store.select_model(session, model, said, connected).await?;
+        // (Picked by its person, it's the model of its next turn, whatever was to come before.)
+        if by_person && matches!(changed, Some(Some(_))) && self.running.borrow().contains(session) {
+            self.line(|reply| line::Request::Switch { session: session.to_owned(), model: None, reply }).await?;
+        }
+        Ok(changed)
+    }
+
+    /// The turn under way in `session` goes on on `model`, once the step it's at is done: the
+    /// conversation is on it already (`select_model`). What it does first, or `None` with no turn
+    /// under way.
+    pub async fn switch_turn(&self, session: &str, model: Value) -> io::Result<Option<SwitchWaits>> {
+        let model = serde_json::from_value(model)?;
+        match self.line(|reply| line::Request::Switch { session: session.to_owned(), model: Some(model), reply }).await? {
+            Some((turn, subagents)) => Ok(Some(turn.waits(subagents).await)),
+            None => Ok(None),
+        }
     }
 
     pub async fn select_agent(
@@ -2675,6 +2695,7 @@ impl Service {
             conversation.routine_stopped = false;
         }
         conversation.asked = None;
+        conversation.switching = None;
         conversation.doing = Doing::Starting {
             stop: input.start_cancel.clone(),
             id: input.id.clone(),
@@ -2735,6 +2756,9 @@ impl Service {
         } else {
             Doing::Running(live)
         };
+        if let Some(model) = state.conversation(&session).switching.take() {
+            turn.switch_to(model);
+        }
         let ended = session.clone();
         state
             .turns
@@ -3166,13 +3190,14 @@ impl Service {
         mut input: TurnInput,
         policy: Policy,
         remembered: watch::Sender<Vec<Allowance>>,
+        why: Again,
     ) -> io::Result<crate::turn_runtime::Attempt> {
         // A held turn taken up by this resident has no Prompt in its input.
         // If it loses its process too, reconstruct the original request and
         // attachments for the native fallback that cannot resume that thread.
         if let TurnKind::Prompt(prompt) = &mut input.kind
             && prompt.id != input.id
-            && prompt.text == crate::session::PROCESS_CARRY_ON
+            && Again::original(&prompt.text).is_none()
             && let Some(open) = self.store.open_turn_for(session, &input.id).await?
         {
             let files = open.start["files"].as_array().into_iter().flatten()
@@ -3183,7 +3208,7 @@ impl Service {
                 files,
                 Delivery::Steer,
             ).prompt();
-            prompt.text = format!("{}\n\nOriginal message:\n{}", prompt.text, original.text);
+            prompt.text = why.asks(Some(&original.text));
             prompt.files = original.files;
         }
         let request = match &input.kind {
@@ -3220,7 +3245,7 @@ impl Service {
         if let TurnKind::Prompt(prompt) = &input.kind
             && prompt.id != input.id
         {
-            ResidentSink::anchor_recovery(&mut sink, &prompt.id, &input.id);
+            ResidentSink::anchor_recovery(&mut sink, &prompt.id, &input.id, why);
         }
         Ok(crate::turn_runtime::Attempt {
             thread,
@@ -3228,6 +3253,32 @@ impl Service {
             sink,
             writes,
         })
+    }
+
+    /// Why no turn can run on `provider` now, if none can: its kind, and in words.
+    async fn unusable(&self, provider: &str) -> Option<(&'static str, String)> {
+        if Provider::retired(provider) {
+            // (Its composer says the same and offers the picker: this is for what a bot, a wake-up
+            // or an older app sends it.)
+            return Some(("agent", RETIRED.to_owned()));
+        }
+        if let Some(kind) = Provider::of_model(provider).map(|provider| provider.kind).filter(|kind| self.agents.removed().has(*kind)) {
+            // Its agent removed from this computer: added back from Accounts first (#993).
+            return Some((
+                "removed",
+                format!("{} was removed from this computer: add it back in Accounts to go on with this conversation.", kind.display_name()),
+            ));
+        }
+        let name = self.signed_out(provider).await?;
+        // (Each computer signs in on its own: the one it runs on is named.)
+        let computer = match self.computer.trim() {
+            "" => "this computer",
+            name => name,
+        };
+        Some((
+            "signin",
+            format!("{name} isn’t signed in on {computer}. Sign in there in Accounts or choose another model."),
+        ))
     }
 
     async fn capture_snapshot(
@@ -3336,36 +3387,8 @@ impl Service {
                     directory.display()
                 ),
             ))
-        } else if Provider::retired(&input.model.provider) {
-            // (Its composer says the same and offers the picker: this is for what a bot, a wake-up
-            // or an older app sends it.)
-            Some((
-                "agent",
-                ErrorKind::PermissionDenied,
-                RETIRED.to_owned(),
-            ))
-        } else if let Some(kind) = Provider::of_model(&input.model.provider).map(|provider| provider.kind).filter(|kind| self.agents.removed().has(*kind)) {
-            // Its agent removed from this computer: added back from Accounts first (#993).
-            Some((
-                "removed",
-                ErrorKind::PermissionDenied,
-                format!("{} was removed from this computer: add it back in Accounts to go on with this conversation.", kind.display_name()),
-            ))
-        } else if let Some(name) = self.signed_out(&input.model.provider).await {
-            // (Each computer signs in on its own: the one it runs on is named.)
-            let computer = match self.computer.trim() {
-                "" => "this computer",
-                name => name,
-            };
-            Some((
-                "signin",
-                ErrorKind::PermissionDenied,
-                format!(
-                    "{name} isn’t signed in on {computer}. Sign in there in Accounts or choose another model."
-                ),
-            ))
         } else {
-            None
+            self.unusable(&input.model.provider).await.map(|(kind, message)| (kind, ErrorKind::PermissionDenied, message))
         };
         if let Some((kind, why, message)) = turned_away {
             if shown.is_some() || retry {
@@ -3410,16 +3433,26 @@ impl Service {
             let session = session.to_owned();
             let policy = policy.clone();
             let remembered = remembered.clone();
-            Box::new(move |input| {
+            Box::new(move |input, why| {
                 let (service, session, policy, remembered) =
                     (service.clone(), session.clone(), policy.clone(), remembered.clone());
                 Box::pin(async move {
-                    service.make_attempt(&session, input, policy, remembered).await
+                    if why == Again::Switched
+                        && let Some((_, message)) = service.unusable(&input.model.provider).await
+                    {
+                        return Err(io::Error::new(ErrorKind::PermissionDenied, message));
+                    }
+                    service.make_attempt(&session, input, policy, remembered, why).await
                 })
             })
         };
+        // (One an earlier resident left as it was put on another model goes on there.)
+        let why = match &input.kind {
+            TurnKind::Prompt(prompt) if prompt.text == crate::session::SWITCH_CARRY_ON => Again::Switched,
+            _ => Again::Process,
+        };
         let attempt = match self
-            .make_attempt(session, input.clone(), policy, remembered)
+            .make_attempt(session, input.clone(), policy, remembered, why)
             .await
         {
             Ok(attempt) => attempt,
@@ -3494,6 +3527,7 @@ impl Service {
         let id = input.id.clone();
         let compacting = matches!(input.kind, TurnKind::Compact { .. });
         let agent_started = matches!(input.kind, TurnKind::AgentStarted);
+        let recovered = matches!(input.kind, TurnKind::Recover { .. });
         // Stop on a command it waits on stops the turn, as Stop does.
         let (commands, stopped, stopped_turn) = (self.commands.clone(), session.to_owned(), id.clone());
         let stop: crate::foreground::StopTurn = Arc::new(move || {
@@ -3568,6 +3602,10 @@ impl Service {
             boundary,
             reopen,
         );
+        // Taken up from an earlier resident, it may wait to go on on another model still.
+        if recovered && let Some(model) = self.store.switching(session, &id).await? {
+            turn.switch_to(Some(model));
+        }
         Ok(Live {
             _rental: rental,
             _inside: inside,
