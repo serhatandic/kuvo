@@ -101,7 +101,7 @@ impl Early {
             kind,
             tags,
             build: build?,
-            on: EarlyVersions::at(&home.join("agents")).has(kind),
+            on: EarlyVersions::of(home).has(kind),
         })
     }
 }

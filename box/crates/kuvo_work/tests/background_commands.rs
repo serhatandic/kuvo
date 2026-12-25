@@ -625,19 +625,7 @@ async fn a_wake_during_a_limit_pause_is_delivered_after_the_conversation_resumes
     let home = tempfile::tempdir().unwrap();
     let project = home.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
-    std::fs::create_dir_all(home.path().join("run")).unwrap();
-    std::fs::write(
-        home.path().join("run/queues.json"),
-        json!({
-            "ses_test": {
-                "formatVersion": 1,
-                "paused": true,
-                "limitStop": { "message": "Usage limit reached." }
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
+    kuvo_store::test_queue::save(home.path(), "ses_test", json!({ "paused": true, "limitStop": { "message": "Usage limit reached." } }));
     let agent = Agent::new();
     let engine = Engine::new(home.path().to_owned(), Default::default())
         .unwrap()
@@ -666,14 +654,10 @@ async fn a_wake_during_a_limit_pause_is_delivered_after_the_conversation_resumes
     )
     .await;
     assert!(agent.prompts().is_empty(), "a wake at a limit pause was sent anyway");
-    let queues: Value = serde_json::from_slice(&std::fs::read(home.path().join("run/queues.json")).unwrap()).unwrap();
-    let waiting = queues["ses_test"]["waiting"].as_array().cloned().unwrap_or_default();
-    assert_eq!(waiting.len(), 1, "{queues}");
-    let message_id = waiting[0]["id"].as_str().unwrap();
-    let payload: Value = serde_json::from_slice(
-        &std::fs::read(home.path().join("run/waiting").join(format!("{message_id}.json"))).unwrap(),
-    )
-    .unwrap();
+    let queue = kuvo_store::test_queue::saved(home.path(), "ses_test");
+    let waiting = queue["waiting"].as_array().cloned().unwrap_or_default();
+    assert_eq!(waiting.len(), 1, "{queue}");
+    let payload = &waiting[0]["message"];
     assert!(payload["text"].as_str().unwrap_or_default().contains("Note: Limit paused"), "{payload}");
     assert!(payload["text"].as_str().unwrap_or_default().contains("Background command ended"), "{payload}");
 

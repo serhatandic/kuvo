@@ -103,7 +103,7 @@ impl SessionStore {
     }
 
     /// Take rows out of a conversation's transcript.
-    pub(crate) async fn remove_messages(&self, id: &str, ids: Vec<String>) -> io::Result<bool> {
+    pub async fn remove_messages(&self, id: &str, ids: Vec<String>) -> io::Result<bool> {
         if ids.is_empty() {
             return Ok(true);
         }

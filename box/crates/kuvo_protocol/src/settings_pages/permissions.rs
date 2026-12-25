@@ -462,6 +462,16 @@ pub fn page(computers: &[Computer], mode: Result<&str, Value>, own: Rules, agent
     super::page(SECTION, TITLE, groups)
 }
 
+/// Says of each of `rules` that it holds only on this computer, called `title`: there's no room for it
+/// on the others.
+pub fn holds_only_here(page: &mut Value, rules: &[Value], title: &str) {
+    let ids: std::collections::BTreeSet<_> = rules.iter().filter(|rule| is_shown(rule)).map(|rule| rule_id(rule["action"].as_str().unwrap_or_default(), rule["resource"].as_str().unwrap_or_default())).collect();
+    let title = super::in_words(title);
+    for row in super::rows_mut(page).filter(|row| row["id"].as_str().is_some_and(|id| ids.contains(id))) {
+        row["said"] = json!({ "words": format!("Only on {title}: your other computers have no room for more rules.") });
+    }
+}
+
 /// What an agent may do on this page by itself (`marks`): each gives agents more power, or less.
 pub const MARKS: &[super::marks::Marked] = &[
     super::marks::asks(START, None),

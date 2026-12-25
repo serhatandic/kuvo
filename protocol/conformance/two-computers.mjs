@@ -6,7 +6,8 @@
 // connected. Then it takes one command a line, `{id, on, call, args}`, `call` being a method of that
 // computer's scripted agent (`agents.script`, `agents.go`, `agents.seed`: acp.mjs `agentsOn`) or of
 // its box (`box.stop`, `box.start`: that computer gone and back, in the same home) or its saved Work
-// Queue (`queue.saveItems`, `queue.savedItem`: queue-store.mjs), and answers each with `{id, ok}` or `{id, error}`. When its input ends, at any point, or it's
+// Queue (`queue.saveItems`, `queue.savedItem`: queue-store.mjs) or its saved list of
+// agents' files (`artifacts.seedMade`: artifacts-db.mjs), and answers each with `{id, ok}` or `{id, error}`. When its input ends, at any point, or it's
 // interrupted, it stops what it started and removes its folders; killed outright, what it started
 // goes with it all the same (adapter.mjs `tied`), and only its folder under /tmp stays.
 //
@@ -27,6 +28,7 @@ import { boxBinary, relayAddress, readJSON, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { claudeEnvironment, seedSession } from "./claude.mjs";
 import { standInCodex } from "./codex.mjs";
+import * as artifacts from "./artifacts-db.mjs";
 import * as queue from "./queue-store.mjs";
 
 const cleanups = [];
@@ -166,6 +168,9 @@ try {
           running[on] = computers[on].start();
           await running[on].ready();
         }
+      } else if (object === "artifacts") {
+        assert.ok(typeof artifacts[method] === "function", `There's no ${call}.`);
+        result = artifacts[method](computers[on].home, ...args);
       } else if (object === "queue") {
         assert.ok(typeof queue[method] === "function", `There's no ${call}.`);
         result = queue[method](path.join(computers[on].home, "run/work-queue"), ...args);

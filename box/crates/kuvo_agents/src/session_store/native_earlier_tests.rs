@@ -102,6 +102,16 @@ async fn deleting_a_conversation_takes_the_threads_it_had_before_starting_fresh(
 }
 
 #[tokio::test]
+async fn a_deleted_conversations_saved_outputs_go_with_it() {
+    let (home, store) = box_home();
+    let outputs = crate::saved_outputs::root(home.path());
+    let [own, other] = [ID, OTHER].map(|id| crate::saved_outputs::save(&outputs, Some(id), "output", b"printed", true).unwrap());
+    create(&store, ID).await;
+    assert!(store.delete(ID).await.unwrap());
+    assert!(!own.exists() && other.exists());
+}
+
+#[tokio::test]
 async fn a_thread_another_conversation_names_stays_until_the_last_of_them_goes() {
     for other_has_it_now in [true, false] {
         let (home, store) = box_home();

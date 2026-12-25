@@ -1241,12 +1241,10 @@ impl View {
                 .projects
                 .iter()
                 .map(|row| {
+                    let name = row.facts.name.clone();
                     (
                         project_key(&row.directory),
-                        row.facts
-                            .name
-                            .clone()
-                            .unwrap_or_else(|| base_name(&row.directory).to_owned()),
+                        (name.unwrap_or_else(|| base_name(&row.directory).to_owned()), row.facts.id.clone()),
                     )
                 })
                 .collect();
@@ -1908,7 +1906,7 @@ fn page_of(
 
 fn peer_projects(
     sessions: &BTreeMap<String, Facts>,
-    mut names: BTreeMap<String, String>,
+    mut names: BTreeMap<String, (String, Option<String>)>,
     origin: &Origin,
 ) -> BTreeMap<String, ProjectFacts> {
     let mut totals = BTreeMap::<String, (Option<Number>, usize, usize)>::new();
@@ -1944,10 +1942,12 @@ fn peer_projects(
                 Nullable::Null(_) => None,
             };
             let directory = project.strip_prefix(origin.computer.id.as_str()).and_then(|rest| rest.strip_prefix(':')).unwrap_or(&project);
+            let (name, id) = names.remove(&project).unzip();
             let facts = named_project(directory, ProjectFacts {
+                id: id.flatten(),
                 folders: None,
                 display_name: None,
-                name: names.remove(&project),
+                name,
                 updated,
                 asking: asking.into(),
                 working: working.into(),

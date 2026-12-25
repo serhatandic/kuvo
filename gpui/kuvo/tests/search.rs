@@ -133,7 +133,7 @@ fn each_kind_is_found_by_name_under_its_heading_in_one_order(cx: &mut TestAppCon
     stand_in.add_bots_session("ses_theirs", "Launch checklist", "bot_mira", Some("website"), NOW - DAY, "Ask before tagging.");
     let (_, cx) = open(cx, stand_in);
     search(cx, "LAUNCH");
-    in_order(cx, &["search-bots/bot:bot_mira", "search-bots/group:grp_launch", "search-sessions/ses_signup", "search-sessions/ses_theirs", "search-sessions/ses_dark", "search-queue/item:wqi_235"]);
+    in_order(cx, &["search-bots/bot:bot_mira", "search-bots/group_chat:group_chat_grplaunch:keyA", "search-sessions/ses_signup", "search-sessions/ses_theirs", "search-sessions/ses_dark", "search-queue/item:wqi_235"]);
 }
 
 #[gpui::test]
@@ -276,12 +276,13 @@ fn an_older_kuvo_leaves_out_what_it_cannot_name(cx: &mut TestAppContext) {
 fn nothing_typed_shows_what_waits_then_where_you_were(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, sample());
     search(cx, "Launch");
-    click(cx, "search-bots/group:grp_launch");
+    click(cx, "search-bots/group_chat:group_chat_grplaunch:keyA");
     workspace.update_in(cx, |workspace, window, cx| workspace.open_session_now("ses_dark", window, cx));
     workspace.update_in(cx, |workspace, window, cx| workspace.open_session_now("ses_limits", window, cx));
     cx.run_until_parked();
     keys(cx, "cmd-k");
-    in_order(cx, &["search-waiting/ses_cms", "search-waiting/bot:bot_inbox", "search-waiting/item:wqi_232", "search-been/ses_dark", "search-been/group:grp_launch"]);
+    click(cx, "search-waiting/more");
+    in_order(cx, &["search-waiting/ses_cms", "search-waiting/bot:bot_inbox", "search-waiting/group_chat:group_chat_grpplanning:keyA", "search-waiting/item:wqi_232", "search-been/ses_dark", "search-been/group_chat:group_chat_grplaunch:keyA"]);
     assert!(!shown(cx, "search-been/ses_limits"), "not where you are");
     click(cx, "search-been/ses_dark");
     assert_eq!(opened(&workspace, cx).as_deref(), Some("ses_dark"));
@@ -377,8 +378,8 @@ fn a_bot_a_group_chat_and_an_archived_session_open_from_any_area(cx: &mut TestAp
     assert_eq!(picked(&workspace, Area::Bots, cx).as_deref(), Some("bot:bot_mira"));
     workspace.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Library, window, cx));
     search(cx, "Launch");
-    click(cx, "search-bots/group:grp_launch");
-    assert_eq!(picked(&workspace, Area::Bots, cx).as_deref(), Some("group:grp_launch"));
+    click(cx, "search-bots/group_chat:group_chat_grplaunch:keyA");
+    assert_eq!(picked(&workspace, Area::Bots, cx).as_deref(), Some("group_chat:group_chat_grplaunch:keyA"));
     search(cx, "Dark mode");
     click(cx, "search-sessions/ses_dark");
     assert_eq!(opened(&workspace, cx).as_deref(), Some("ses_dark"));

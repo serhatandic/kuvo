@@ -197,11 +197,12 @@ for _ in 1 2 3; do
     rm -f "$home/opened"; run 0 new; was_opened "$new"; set_up; run 0 new --uninstall --all-data; sleep 1
     left=$(find "$home" -iname '*kuvo*' -not -path "$home/projects/*"); [[ -z "$left" ]] || fail "removed at once, it left: $left"
 done; step 'All Data, as soon as it’s set up'
-# What a person put there that Kuvo may not delete: said, and never "nothing is left".
+# A folder no one may write to (Go's cache, files unpacked read-only) goes with the rest.
 rm -f "$home/opened"; run 0 new; was_opened "$new"; set_up; mkdir -p "$home/.kuvo-code/locked/in"; echo x > "$home/.kuvo-code/locked/in/file"; chmod 500 "$home/.kuvo-code/locked/in"
-run 1 new --uninstall --all-data; said 'but not all of it'; said 'stays'; ! grep -q 'is gone' "$work/said" || fail 'it said all of it is gone'
-[[ ! -e "$app" && ! -e "$home/.kuvo-code" ]] || fail 'the rest is still there'
-chmod -R u+w "$home/.kuvo-code-removal-receipts"; run 0 new --uninstall; left=$(find "$home" -iname '*kuvo*' -not -path "$home/projects/*"); [[ -z "$left" ]] || fail "the second time left: $left"; step 'what can’t be deleted is said, and goes the next time'
+run 0 new --uninstall --all-data; left=$(find "$home" -iname '*kuvo*' -not -path "$home/projects/*"); [[ -z "$left" ]] || fail "All Data left: $left"; step 'what no one may write to goes too'
+# Cut short, as where the computer went off: the next install finishes it.
+mkdir -p "$home/.kuvo-code-removal-receipts/erase-removal-1/box/vault"; echo x > "$home/.kuvo-code-removal-receipts/erase-removal-1/box/vault/key.json"
+run 0 new; [[ ! -e "$home/.kuvo-code-removal-receipts" ]] || fail 'an install left what a removal had left'; run 0 new --uninstall --all-data; step 'a removal that was cut short is finished by an install'
 run 0 new --uninstall; said 'Kuvo isn’t installed here.'
 run 0 new; mkdir -p "$home/.kuvo-code/desktop"; echo mine > "$home/.kuvo-code/desktop/settings.json"; run 0 new --uninstall --keep-data
 [[ ! -e "$app" && -f "$home/.kuvo-code/desktop/settings.json" ]] || fail 'the app alone, its settings kept'

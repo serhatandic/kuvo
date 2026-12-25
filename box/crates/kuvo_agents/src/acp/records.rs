@@ -651,6 +651,14 @@ impl Records {
         };
         matches.then_some(latest.index)
     }
+    /// Whether a command or subagent left running since `from` goes on, as the prompt sent at
+    /// `mark` works. `None` where the record doesn't have that prompt: it can't say.
+    pub fn left_running(&self, from: i64, mark: i64) -> Option<bool> {
+        let steps = &self.parent.steps;
+        let input = steps.iter().rev().find(|step| step.kind == Kind::UserInput && step.index > mark)?;
+        let since: Vec<Step> = steps.iter().filter(|step| step.index > from.min(input.index)).cloned().collect();
+        Some(tasks_running(&since))
+    }
     /// Whether the prompt sent at `mark` has had its say and only waits on a command or subagent
     /// left running since `from`: as `agy` then takes another prompt, answering this one at once,
     /// and that work's end comes within the newest (#5776).

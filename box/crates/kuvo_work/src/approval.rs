@@ -3,7 +3,7 @@
 //! with this computer's Settings › Permissions, so a Don't Allow there holds in every one.
 //!
 //! Auto needs the sandbox; this box runs none yet, so a conversation set to Auto asks first, and
-//! says why. Full Access is had once you confirmed it here (`box/approval.json`).
+//! says why. Full Access is had once you confirmed it here.
 
 use std::path::{Path, PathBuf};
 
@@ -174,7 +174,7 @@ pub struct Kept {
     pub pending: bool,
 }
 
-/// This computer's approvals: what you confirmed and how sessions start (`box/approval.json`), and its
+/// This computer's approvals: what you confirmed and how sessions start, and its
 /// Settings › Permissions.
 #[derive(Clone)]
 pub struct Approvals {
@@ -191,10 +191,6 @@ impl Approvals {
             owns_settings_by_file: !is_mac,
             is_mac,
         }
-    }
-
-    pub fn file(&self) -> PathBuf {
-        self.home.join(kuvo_store::new_sessions::APPROVALS)
     }
 
     fn kept(&self) -> Map<String, Value> {
@@ -346,21 +342,6 @@ impl Approvals {
             .cloned()
             .unwrap_or_default();
         Some(Rule::all(&rules).unwrap_or_default())
-    }
-
-    /// Group settings are received as one whole set. A malformed rule must
-    /// not replace the last set the group kept, even though ordinary approval
-    /// views tolerate incomplete rules.
-    pub(crate) fn group_permissions_here(&self) -> Option<Vec<Rule>> {
-        let settings = self.local_settings()?;
-        let Some(rules) = settings.get("permissions").filter(|rules| !rules.is_null()) else {
-            return Some(vec![]);
-        };
-        rules
-            .as_array()?
-            .iter()
-            .map(|rule| serde_json::from_value(rule.clone()).ok())
-            .collect()
     }
 
     /// The rules a conversation runs with for `approval`: made with Settings › Permissions as they

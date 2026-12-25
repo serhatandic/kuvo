@@ -183,7 +183,7 @@ impl Workspace {
             Area::Sessions => self.opened(),
             Area::Bots if self.bot_chat().is_some() => self.bot_chat.as_ref().map(|chat| chat.session.as_str()),
             Area::Bots => {
-                return self.area_view(Area::Bots).and_then(|view| view.read(cx).selected()).is_some_and(|key| crate::group_chats::is_group_chat(key) || crate::areas::is_group_key(key));
+                return self.area_view(Area::Bots).and_then(|view| view.read(cx).selected()).is_some_and(crate::group_chats::is_group_chat);
             }
             _ => None,
         };

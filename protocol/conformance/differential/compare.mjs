@@ -108,7 +108,7 @@ function normalise(value, name, home, enginePort, field = "") {
 // checks that the journal and its rebuildable shared-memory index paths exist.
 const insights = "agents/usage/insights.sqlite";
 const databases = new Set([
-  insights, "agents/usage/insights-2.sqlite", "data/opencode/opencode.db", "artifacts/index-v1.sqlite",
+  insights, "agents/usage/insights-2.sqlite", "data/opencode/opencode.db", "artifacts/artifacts.db",
   // Chrome uses an extensionless SQLite cookie database in either of these locations.
   "browser/profile/Default/Network/Cookies", "browser/profile/Default/Cookies",
 ]);

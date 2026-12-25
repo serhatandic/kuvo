@@ -25,6 +25,22 @@ pub fn open<'a>(
 ) -> Pending<'a, Arc<dyn GroupChatService>> {
     Box::pin(async move {
         let store = Arc::new(store::Store::new(home));
+        let here = peers.reader().view().roster.local();
+        let (host, computer) = (here.id, here.name);
+        let checked = store.clone();
+        let aside = tokio::task::spawn_blocking(move || checked.set_damaged_aside()).await.map_err(std::io::Error::other)??;
+        if let Some(aside) = aside {
+            eprintln!("The group chats kept here were damaged. Kuvo began anew and keeps them in {}", aside.display());
+            tell(work, format!("Group chats on {computer} couldn’t be read"),
+                format!("Their file is damaged, so Kuvo began a new one. The damaged one stays until you delete it: {}", aside.display()));
+        }
+        let (at, saved) = (home.to_owned(), store.clone());
+        let left = tokio::task::spawn_blocking(move || old_files::bring(&at, &saved)).await.map_err(std::io::Error::other)??;
+        let (at, saved, key, name) = (home.to_owned(), store.clone(), host.clone(), computer.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            old_groups::OldGroups { home: &at, store: &saved, host: key, computer: name, now: kuvo_store::now_ms() as u64 }.bring();
+        }).await;
+        old_groups::follow_trial(home.to_owned(), store.clone(), host, computer.clone());
         let host = Arc::new(Native {
             home: home.to_owned(),
             reader: peers.reader(),
@@ -48,9 +64,19 @@ pub fn open<'a>(
         let _ = host.chats.set(Arc::downgrade(&group_chats.0));
         let service: Arc<dyn GroupChatService> = group_chats.clone();
         work.attach_group_chats(&service);
-        group_chats.resume().await?;
+        match group_chats.resume().await? + left {
+            0 => {}
+            1 => tell(work, format!("A group chat on {computer} couldn’t be opened"), KEPT.into()),
+            n => tell(work, format!("{n} group chats on {computer} couldn’t be opened"), KEPT.into()),
+        }
         Ok(service)
     })
+}
+
+const KEPT: &str = "Kuvo couldn’t read what it kept. Nothing was deleted, and Kuvo tries again when it next starts.";
+
+fn tell(work: &Work, title: String, body: String) {
+    work.notices.tell(crate::notices::Notice { title, body: Some(body), category: "group-chats".into(), ..Default::default() });
 }
 
 pub(super) struct Native {
@@ -114,6 +140,50 @@ impl Drop for Guard {
             .lock()
             .unwrap()
             .retain(|v| !Arc::ptr_eq(v, &self.1));
+    }
+}
+
+impl Native {
+    /// Whether something of a deleted chat stayed here, as when Kuvo stopped while it went.
+    pub(super) fn remains(&self, id: &GroupChatId) -> bool {
+        old_groups::remains(&self.home, id)
+    }
+
+    /// What else on this computer was there for a chat that was deleted: its pin, a meeting it had and
+    /// all there was of it before it came along.
+    pub(super) async fn clear(&self, id: GroupChatId) {
+        let engine = self.engine.work_engine();
+        let mut kept = false;
+        for (old, bot, seat) in old_groups::seats(&self.home, &id).into_iter()
+            .flat_map(|(old, seats)| seats.into_iter().map(move |(bot, seat)| (old.clone(), bot, seat)))
+        {
+            let made_for_it = |info: serde_json::Value| kuvo_engine::old_seat::note(&info["metadata"]).is_some_and(|note| {
+                kuvo_engine::old_seat::group(note) == Some(&old) && kuvo_engine::old_seat::bot(note) == Some(&bot)
+            });
+            let gone = match engine.session_here(&seat).await {
+                Ok(found) => !found.is_some_and(made_for_it) || engine.delete_agent_session(&seat).await,
+                Err(_) => false,
+            };
+            if !gone {
+                kept = true;
+                eprintln!("Kuvo could not delete the conversation {seat} of the deleted group chat {id}");
+            }
+        }
+        let home = self.home.clone();
+        let cleared = tokio::task::spawn_blocking(move || {
+            if let Err(error) = old_groups::call_off_meeting(&home, &id)
+                .and_then(|()| old_files::erase(&home, &id))
+                // (The old one names its conversations: it stays until the last of them is gone.)
+                .and_then(|()| if kept { Ok(()) } else { old_groups::erase(&home, &id) })
+            {
+                eprintln!("Kuvo could not remove all of the deleted group chat {id}: {error}");
+            }
+            kuvo_store::pins::change(&home, |pins| pins.unpin(id.as_str(), &kuvo_store::pins::Now { chief: None, there: &|_| true }))
+                .inspect_err(|error| eprintln!("Kuvo could not unpin the deleted group chat {id}: {error}"))
+        }).await;
+        if matches!(cleared, Ok(Ok(()))) {
+            kuvo_services::setup_choices::look();
+        }
     }
 }
 

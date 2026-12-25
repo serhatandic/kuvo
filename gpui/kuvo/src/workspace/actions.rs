@@ -50,6 +50,10 @@ impl Workspace {
     }
 
     fn action_client(&self, session: &str) -> kuvo_box::Result<BoxClient> {
+        // (This computer passes on what's asked of another's group chat.)
+        if crate::group_chats::reference(session).is_some() {
+            return Ok(self.client.clone());
+        }
         if let Some(facts) = self.listing.sessions().get(session) {
             let Some(on) = &facts.on else { return Ok(self.client.clone()) };
             if !on.manages() {
@@ -102,7 +106,7 @@ impl Workspace {
         }
         let Ok(client) = self.action_client(session) else { return };
         if !self.live {
-            let result = client.session_actions(session);
+            let result = session_menu::read_actions(&client, session);
             let seq = self.session_menu.begin_fetch(session);
             self.session_menu.finish_fetch(session, seq, result);
             return;
@@ -113,7 +117,7 @@ impl Workspace {
             let fetch_id = id.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { client.session_actions(&fetch_id) })
+                .spawn(async move { session_menu::read_actions(&client, &fetch_id) })
                 .await;
             this.update(cx, |this, cx| {
                 if this.session_menu.finish_fetch(&id, seq, result) {
@@ -155,12 +159,19 @@ impl Workspace {
         }
     }
 
-    pub(super) fn prune_session_popover(&mut self) {
+    pub(super) fn prune_session_popover(&mut self, cx: &App) {
         let Some(popover) = &self.session_menu.active_popover else {
             return;
         };
         let keep = !self.client.gate().is_held() && {
             match popover.anchor() {
+                PopoverAnchor::TitleBar if crate::group_chats::reference(popover.session()).is_some() => {
+                    self.group_chat_here(cx) == Some(popover.session()) && self.lists_group_chat(popover.session(), cx)
+                }
+                PopoverAnchor::Row(key) if crate::group_chats::reference(key).is_some() => {
+                    self.sidebar_shown() && !self.settings_in_column()
+                        && self.area_view(Area::Bots).is_some_and(|view| view.read(cx).listed_group_chat(key, cx).is_some())
+                }
                 PopoverAnchor::TitleBar => self.opened_here().is_some_and(|open| {
                     open == popover.session() && self.listing.facts(open).is_some()
                 }),
@@ -302,7 +313,47 @@ impl Workspace {
         self.open_session_menu(session, PopoverAnchor::TitleBar, window, cx)
     }
 
+    /// The group chat open in Bots, by its row's key.
+    pub(crate) fn group_chat_here<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
+        let view = self.area_view(Area::Bots).filter(|_| self.area == Area::Bots && !self.in_bot_chat)?;
+        view.read(cx).selected().filter(|key| crate::group_chats::reference(key).is_some())
+    }
+
+    /// The one open, where its title has a menu: while it's listed, and there's something to do.
+    pub(crate) fn group_chat_with_menu<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
+        let key = self.group_chat_here(cx).filter(|key| !self.client.gate().is_held() && self.lists_group_chat(key, cx))?;
+        let view = self.area_view(Area::Bots)?;
+        (self.client.advertises(kuvo_box::group_chats::MANAGE_FEATURE) || !view.read(cx).group_chat_pin(key, view, cx).is_empty()).then_some(key)
+    }
+
+    fn lists_group_chat(&self, key: &str, cx: &App) -> bool {
+        self.area_view(Area::Bots).is_some_and(|view| view.read(cx).group_chat_row(key, cx).is_some())
+    }
+
+    /// Whether what `anchor` stands at still shows `of`: the title bar has one open conversation.
+    fn stands(&self, of: &str, anchor: &PopoverAnchor, cx: &App) -> bool {
+        *anchor != PopoverAnchor::TitleBar || self.opened() == Some(of) || self.group_chat_here(cx) == Some(of)
+    }
+
+    /// The menu of a group chat's row, or of its title: its pin, then what its computer offers.
+    pub(crate) fn open_group_chat_menu(&mut self, key: &str, anchor: PopoverAnchor, window: &mut Window, cx: &mut Context<Self>) -> Entity<Menu> {
+        let Some(view) = self.area_view(Area::Bots).cloned() else { return cx.new(Menu::new) };
+        let above: session_menu::Above = {
+            let key = key.to_owned();
+            std::rc::Rc::new(move |cx| view.read(cx).group_chat_pin(&key, &view, cx))
+        };
+        if !self.client.advertises(kuvo_box::group_chats::MANAGE_FEATURE) {
+            let items = above(cx);
+            return crate::areas::pins::pin_menu(items, cx);
+        }
+        self.open_menu(key, anchor, Some(above), window, cx)
+    }
+
     fn open_session_menu(&mut self, session: &str, anchor: PopoverAnchor, window: &mut Window, cx: &mut Context<Self>) -> Entity<Menu> {
+        self.open_menu(session, anchor, None, window, cx)
+    }
+
+    fn open_menu(&mut self, session: &str, anchor: PopoverAnchor, above: Option<session_menu::Above>, window: &mut Window, cx: &mut Context<Self>) -> Entity<Menu> {
         let options = session_menu::MenuOptions {
             elsewhere: matches!(anchor, PopoverAnchor::Row(_)) && self.listing.facts(session).is_some_and(|facts| facts.kind.is_chat()),
             owner: self.action_owner(session).map(str::to_owned),
@@ -310,13 +361,13 @@ impl Workspace {
         let workspace = cx.entity().downgrade();
         let client = self.action_client(session);
         if self.live && let Ok(client) = client {
-            return session_menu::open_actions_menu(client, session.to_owned(), anchor, workspace, options, window, cx);
+            return session_menu::open_actions_menu(client, session.to_owned(), anchor, workspace, options, above, window, cx);
         }
-        let result = client.and_then(|client| client.session_actions(session));
+        let result = client.and_then(|client| session_menu::read_actions(&client, session));
         if let Ok(actions) = &result {
             self.session_menu.cache_actions(session, actions.clone());
         }
-        session_menu::menu_from_actions(result, session.to_owned(), anchor, workspace, options, cx)
+        session_menu::menu_from_actions(result, session.to_owned(), anchor, workspace, options, above, cx)
     }
 
     #[cfg(not(feature = "stand-in"))]
@@ -456,7 +507,7 @@ impl Workspace {
     }
 
     pub fn start_rename(&mut self, session: &str, anchor: PopoverAnchor, window: &mut Window, cx: &mut Context<Self>) {
-        if anchor == PopoverAnchor::TitleBar && self.opened() != Some(session) {
+        if !self.stands(session, &anchor, cx) {
             return;
         }
         let Some(client) = self.begin_session_action(session, cx) else { return };
@@ -464,9 +515,10 @@ impl Workspace {
             self.ensure_row_actions(session, false, cx);
         }
         let original = self
-            .listing
-            .facts(session)
-            .and_then(|facts| facts.title.clone())
+            .area_view(Area::Bots)
+            .and_then(|view| view.read(cx).group_chat_row(session, cx))
+            .map(|chat| chat.name)
+            .or_else(|| self.listing.facts(session).and_then(|facts| facts.title.clone()))
             .filter(|title| !title.trim().is_empty())
             .unwrap_or_default();
         let target = session_menu::PopoverTarget {
@@ -493,7 +545,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if anchor == PopoverAnchor::TitleBar && self.opened() != Some(session) {
+        if !self.stands(session, &anchor, cx) {
             return;
         }
         let Some(client) = self.begin_session_action(session, cx) else { return };
@@ -542,6 +594,7 @@ impl Workspace {
             self.session_menu.invalidate_session(&session);
         }
         self.session_menu.active_popover = None;
+        self.reread_group_chats(cx);
         self.refresh_list_after_action(cx);
         self.refresh_active_row_actions(cx);
         if let Some(target) = return_to {
@@ -555,13 +608,31 @@ impl Workspace {
             self.session_menu.invalidate_session(&session);
         }
         self.session_menu.active_popover = None;
+        self.reread_group_chats(cx);
         self.refresh_list_after_action(cx);
         self.refresh_active_row_actions(cx);
         cx.notify();
     }
 
+    /// (Followed while live.)
+    fn reread_group_chats(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.area_view(Area::Bots).filter(|_| !self.live).cloned() {
+            view.update(cx, |view, cx| view.reread_group_chats(cx));
+        }
+    }
+
     pub fn finish_delete(&mut self, session: &str, return_to: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
         self.session_menu.active_popover = None;
+        if crate::group_chats::reference(session).is_some() {
+            self.session_menu.remove_actions(session);
+            // (The next one takes the keyboard, as a press on its row gives it.)
+            let picks = self.area_view(Area::Bots).cloned().is_some_and(|view| view.update(cx, |view, cx| view.group_chat_deleted(session, cx)));
+            if let Some(target) = return_to.filter(|_| !picks) {
+                window.focus(&target, cx);
+            }
+            cx.notify();
+            return;
+        }
         self.clear_row_target(session);
         self.archive.forget(session);
         self.session_menu.remove_actions(session);
@@ -587,13 +658,22 @@ impl Workspace {
         if self.client.gate().is_held() {
             return None;
         }
+        if let Some(key) = self.walked_group_chat(window, cx) {
+            return self.client.advertises(kuvo_box::group_chats::MANAGE_FEATURE).then(|| (key.clone(), PopoverAnchor::Row(key)));
+        }
         if let Some((key, session)) = self.walked_session(window, cx) {
             return Some((session, PopoverAnchor::Row(key)));
         }
         if self.column_focused(window, cx) {
             return None;
         }
-        self.opened_here().map(|id| (id.to_owned(), PopoverAnchor::TitleBar))
+        if let Some(session) = self.opened_here() {
+            return Some((session.to_owned(), PopoverAnchor::TitleBar));
+        }
+        let chat = self.group_chat_here(cx).filter(|key| self.client.advertises(kuvo_box::group_chats::MANAGE_FEATURE) && self.lists_group_chat(key, cx))?.to_owned();
+        let listed = self.area_view(Area::Bots).is_some_and(|view| view.read(cx).listed_group_chat(&chat, cx).is_some());
+        let anchor = if self.session_menu.title_crowded && listed { PopoverAnchor::Row(chat.clone()) } else { PopoverAnchor::TitleBar };
+        Some((chat, anchor))
     }
 
     pub(super) fn run_shortcut(&mut self, kind: &'static str, window: &mut Window, cx: &mut Context<Self>) {
@@ -618,7 +698,7 @@ impl Workspace {
         let Some(client) = self.begin_session_action(session, cx) else { return };
         let session = session.to_owned();
         if !self.live {
-            match client.session_actions(&session) {
+            match session_menu::read_actions(&client, &session) {
                 Ok(actions) => {
                     self.session_menu.cache_actions(&session, actions.clone());
                     self.apply_shortcut(kind, &session, anchor, actions, window, cx);
@@ -635,7 +715,7 @@ impl Workspace {
         let target_session = session.clone();
         self.session_menu.shortcut_read = Some(cx.spawn(async move |this, cx| {
             let fetch_session = target_session.clone();
-            let result = cx.background_executor().spawn(async move { client.session_actions(&fetch_session) }).await;
+            let result = cx.background_executor().spawn(async move { session_menu::read_actions(&client, &fetch_session) }).await;
             let _ = window_handle.update(cx, |_, window, cx| {
                 this.update(cx, |this, cx| match result {
                     Ok(actions) => {
@@ -663,7 +743,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         // (Asked of the one open: only while it still shows.)
-        if anchor == PopoverAnchor::TitleBar && self.opened_here() != Some(session) || self.session_menu.active_popover.is_some() {
+        if anchor == PopoverAnchor::TitleBar && self.opened_here() != Some(session) && self.group_chat_here(cx) != Some(session) || self.session_menu.active_popover.is_some() {
             return;
         }
         if let Some(held) = actions.held {

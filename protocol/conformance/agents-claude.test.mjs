@@ -101,13 +101,13 @@ test("Claude's definitive model and window catalog is kept through a restart", {
     // A completed turn also asks Claude for its plan usage. Count that process
     // before the restart, not as a new catalog probe after it.
     const heard=path.join(env.HOME,"claude-heard.jsonl");
-    await until(()=>fs.readFileSync(heard,"utf8").trim().split("\n").map(JSON.parse)
+    await until(()=>fs.readFileSync(heard,"utf8").split("\n").slice(0, -1).map(JSON.parse)
       .some(row=>row.request?.subtype==="get_usage"),"The completed turn did not request its plan usage.");
     const models=async box=>(await request(box,"GET",picker,undefined,headers)).json.models.filter(model=>model.providerID===provider);
     const before=await models(listener);
     assert.ok(before.length&&before.every(model=>!model.provisional));
     const launched=path.join(env.HOME,"claude-processes.jsonl");
-    const reads=()=>fs.readFileSync(launched,"utf8").trim().split("\n").map(JSON.parse).filter(process=>process.args[0]!=="--version").length;
+    const reads=()=>fs.readFileSync(launched,"utf8").split("\n").slice(0, -1).map(JSON.parse).filter(process=>process.args[0]!=="--version").length;
     const count=reads();
     assert.deepEqual(await models(await restart()),before);
     assert.equal(reads(),count);
@@ -123,7 +123,7 @@ test("opening the picker refreshes an old Claude list for the same sign-in", { t
     await warmCatalog(listener);
     // The turn also launches a usage read. Let it initialize before changing the CLI's list.
     const heard = path.join(env.HOME, "claude-heard.jsonl");
-    await until(() => fs.readFileSync(heard, "utf8").trim().split("\n").map(JSON.parse)
+    await until(() => fs.readFileSync(heard, "utf8").split("\n").slice(0, -1).map(JSON.parse)
       .some(row => row.request?.subtype === "get_usage"), "The completed turn did not request its plan usage.");
     const saved = path.join(home, "run/agents/claude/catalogs/default.json");
     const yesterday = new Date(Date.now() - 86_400_000);
@@ -318,7 +318,7 @@ async function heldBy(listener, env, sessions) {
     const answer = await request(listener, "GET", picker, undefined, headers, 45000);
     return answer.json?.models?.some(model => model.providerID === provider && model.id === "claude-haiku-4-5" && !model.provisional);
   }, "Claude Code never listed its models.", 45000);
-  const heard = () => fs.readFileSync(path.join(env.HOME, "claude-heard.jsonl"), "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line));
+  const heard = () => fs.readFileSync(path.join(env.HOME, "claude-heard.jsonl"), "utf8").split("\n").slice(0, -1).map(line => JSON.parse(line));
   const held = {};
   for (const [session, model] of Object.entries(sessions)) {
     const route = `kuvo/agents/api/session/${session}`;
@@ -413,7 +413,7 @@ test("a session already on its default goes on: Claude Code's own default is wha
       return rows.some(row => row.type === "idle") && rows;
     }, "The turn never ended.");
     assert.equal(rows.find(row => row.type === "idle").outcome, "succeeded");
-    const heard = fs.readFileSync(path.join(env.HOME, "claude-heard.jsonl"), "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line));
+    const heard = fs.readFileSync(path.join(env.HOME, "claude-heard.jsonl"), "utf8").split("\n").slice(0, -1).map(line => JSON.parse(line));
     const pid = heard.find(line => line.type === "user")?.pid;
     // Never told which model: Claude Code runs its own default.
     assert.ok(!heard.some(line => line.pid === pid && (line.request?.subtype === "set_model" && line.request.model
@@ -520,7 +520,7 @@ test("signed out, the Claude Code a conversation has open goes: its next message
   const session = "ses_claude_signed_out";
   const route = `kuvo/agents/api/session/${session}`;
   await withClaude(t, { signedIn: false, turns: true }, async (listener, _home, env) => {
-    const heard = () => fs.readFileSync(path.join(env.HOME, "claude-heard.jsonl"), "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line));
+    const heard = () => fs.readFileSync(path.join(env.HOME, "claude-heard.jsonl"), "utf8").split("\n").slice(0, -1).map(line => JSON.parse(line));
     const took = text => heard().find(line => line.type === "user" && line.message?.content?.some(part => part.text?.startsWith(text)))?.pid;
     const answered = async (id, text, turns) => {
       const sent = await request(listener, "POST", route + "/prompt", { id, text }, headers, 45000);
@@ -830,7 +830,7 @@ for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Claud
         } else {
           // A predecessor that can stall on a full journal is not reused after its turn.
           const lifecycle = path.join(home, "run", "agents", "hold", "lifecycle.log");
-          await until(() => fs.existsSync(lifecycle) && fs.readFileSync(lifecycle, "utf8").trim().split("\n").map(JSON.parse)
+          await until(() => fs.existsSync(lifecycle) && fs.readFileSync(lifecycle, "utf8").split("\n").slice(0, -1).map(JSON.parse)
             .some(row => row.event === "controller attached" && row.holder === initial.pid && row.child === initial.child && row.generation === initial.generation + 1),
             "The same legacy holder must finish its turn.");
           await until(() => heldClaude(home, session)?.pid !== initial.pid, "The legacy holder stayed after its turn.", 15000);

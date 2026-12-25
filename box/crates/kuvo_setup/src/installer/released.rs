@@ -170,7 +170,7 @@ fn work_stamp(files: &Files, omit_usage: bool) -> io::Result<(String, Option<Str
 }
 
 fn pending_work(files: &Files) -> Result<bool, Error> {
-    if super::queue_work::queue_kept(files)? {
+    if super::queue_work::queue_kept(files)? || files.messages_wait()? {
         return Ok(true);
     }
     for folder in [
@@ -179,7 +179,7 @@ fn pending_work(files: &Files) -> Result<bool, Error> {
         "run/work-queue/forward",
         "run/outbox",
         "run/outbox/sending",
-        "run/waiting",
+        "run/waiting", // (BETA ONLY, as is `run/queues.json`: `Files::messages_wait` says it since.)
     ] {
         if files.names(folder)?.iter().any(|name| {
             (name.ends_with(".json") || name.ends_with(".failed"))
@@ -246,9 +246,10 @@ fn inventory_matches(
     Ok(false)
 }
 
-/// The artifact index is disposable and rewritten while its store is open, so
-/// baselines leave it out. Those kept before that still stamp it. A lazy
-/// resident can also have no key until the first storage read after unlink.
+/// The artifacts' database changes whenever it's open, so baselines leave it out (a new
+/// artifact's copy still counts), as they do the index a beta kept. Those kept before that
+/// still stamp the index. A lazy resident can also have no key until the first storage read
+/// after unlink.
 #[derive(Clone, Copy, PartialEq)]
 enum Index {
     Left,
@@ -298,7 +299,8 @@ fn inventory(files: &Files, omit_usage: bool, index: Index) -> io::Result<Invent
     }
     let skip = Skip {
         bots: files.path("bots"),
-        artifacts: (index != Index::Stamped).then(|| files.path("artifacts")),
+        artifacts: files.path("artifacts"),
+        index: index != Index::Stamped,
     };
     let mut hash = Sha256::new();
     // Same traversal order as existing-work.ts. Headers and usage scope files
@@ -402,10 +404,11 @@ fn names(folder: &Path) -> io::Result<Vec<String>> {
     Ok(names)
 }
 
-/// Folders whose entries the inventory leaves out: bots' workspaces and the artifact index.
+/// Folders whose entries the inventory leaves out: bots' workspaces and the artifacts' database.
 struct Skip {
     bots: std::path::PathBuf,
-    artifacts: Option<std::path::PathBuf>,
+    artifacts: std::path::PathBuf,
+    index: bool,
 }
 
 fn stamp(path: &Path, skip: &Skip, hash: &mut Sha256) -> io::Result<()> {
@@ -416,11 +419,11 @@ fn stamp(path: &Path, skip: &Skip, hash: &mut Sha256) -> io::Result<()> {
     };
     if info.is_dir() {
         for name in names(path)? {
-            let index = name.starts_with("index-v1.sqlite")
-                && skip.artifacts.as_deref() == Some(path);
+            let database = skip.artifacts == path
+                && (name.starts_with("artifacts.db") || skip.index && name.starts_with("index-v1.sqlite"));
             if name != ".DS_Store"
                 && !(name == "workspace" && path.parent() == Some(skip.bots.as_path()))
-                && !index
+                && !database
             {
                 stamp(&path.join(name), skip, hash)?;
             }
@@ -453,4 +456,25 @@ fn file_entry(path: &Path) -> io::Result<Option<(String, u64)>> {
         ])),
         file.size,
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kuvo_store::messages::{Messages, line::{self, Message, Of, State}};
+
+    #[test]
+    fn a_message_that_waits_in_a_conversation_is_pending_work() {
+        let home = tempfile::tempdir().unwrap();
+        let files = Files::new(home.path().to_owned());
+        assert!(!pending_work(&files).unwrap());
+        for (of, state) in [(Of::Queue, State::Kept), (Of::Line, State::Waiting)] {
+            let set = |waits: Vec<Message>| Messages::of(home.path())
+                .change_blocking(move |db| line::set_messages(db, of, "ses_a", &waits, &["msg_a".into()])).unwrap();
+            set(vec![Message { id: "msg_a".into(), state, input: "{}".into() }]);
+            assert!(pending_work(&files).unwrap(), "{of:?}");
+            set(Vec::new());
+            assert!(!pending_work(&files).unwrap(), "{of:?}");
+        }
+    }
 }

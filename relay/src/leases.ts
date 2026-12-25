@@ -5,7 +5,13 @@
 // those only moves the time, and stays in memory: losing it in a crash grants nobody else the
 // lease, because after a start nobody may take over until every lease the last run could have
 // granted has ended (`RESTART_GRACE_MS`), and each is taken to last as long as it could (`floor`).
-import { createPublicKey, verify } from 'node:crypto';
+//
+// A holder that's connected here renews with a few bytes on that connection instead of a signed
+// request (`renewOnConnection`): each signed one gives it a pass for that, which says "as I last
+// signed", so it can move the time and nothing else. The connection itself keeps the pass, and it
+// goes with it: after a restart, a new connection or another holder's claim, the next renewal is a
+// signed request again. A pass is never logged or saved.
+import { createPublicKey, randomBytes, timingSafeEqual, verify } from 'node:crypto';
 import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { open, rename, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -17,6 +23,10 @@ const DOMAIN = 'kuvo-link setup lease v1\0';
 const LEASE_MS = 60_000;
 const RESTART_GRACE_MS = 120_000;
 const MAX_REQUEST = 24_000;
+// How far a computer's clock may be from this one's: also what keeps a change that was held up on
+// its way from counting as said now.
+const MAX_SKEW_MS = 30_000;
+export const PASS_LENGTH = 16;
 // Saves under way or waiting, of all setups; changes waiting behind one setup's save; and setups
 // whose last save may or may not have reached the disk. Past any, a change is refused (503) and
 // its computer asks again; routine renewals of other setups go on.
@@ -32,7 +42,14 @@ type Roster = Record<string, string>;
 type Lease = { holder: string; term: number; starts: number; expires: number; high: number; roster: Roster; lastWrite: number; relayHost: boolean };
 // What a routine renewal moved, over the setup's record on disk.
 type Renewal = Pick<Lease, 'term' | 'expires' | 'lastWrite' | 'relayHost'>;
-type Outcome = { status: number; lease?: Lease; now?: number };
+// What a pass renews: one computer's lease of one setup, in one term.
+type Pass = { secret: Buffer; setup: string; computer: string; sign: string; term: number };
+// A connection's passes, the newest last: one a setup. A computer has one setup; more are only from
+// others who signed with its address, and they can push out its pass at worst.
+export type Passes = Pass[];
+const PASSES_AT_MOST = 4;
+// `made`: the change asked for was made (not the lease as it was).
+type Outcome = { status: number; lease?: Lease; now?: number; made?: boolean };
 type ObjectValue = Record<string, unknown>;
 const object = (value: unknown): value is ObjectValue => typeof value === 'object' && value !== null && !Array.isArray(value);
 const key = (value: unknown): value is string => typeof value === 'string' && KEY.test(value);
@@ -78,6 +95,14 @@ export interface SetupLeaseOptions {
   log?: (line: string) => void;
   // How records are saved (the tests make it slow or failing).
   disk?: Disk;
+}
+
+function givePass(passes: Passes, holder: Omit<Pass, 'secret'>): string {
+  const secret = randomBytes(PASS_LENGTH), before = passes.findIndex(pass => pass.setup === holder.setup);
+  if (before >= 0) passes.splice(before, 1);
+  else if (passes.length >= PASSES_AT_MOST) passes.shift();
+  passes.push({ secret, ...holder });
+  return secret.toString('base64url');
 }
 
 export class SetupLeases {
@@ -261,9 +286,22 @@ export class SetupLeases {
     return 'unavailable';
   }
 
+  /** The holder's renewal on its connection, with one of that connection's `passes`, by the rules of a
+      signed one that changes nothing but the time. Undefined when it isn't one: the computer then
+      asks with a request. */
+  async renewOnConnection(passes: Passes, secret: Buffer, at: number): Promise<{ expires: number; remaining: number } | undefined> {
+    const pass = passes.find(pass => secret.length === PASS_LENGTH && timingSafeEqual(pass.secret, secret));
+    if (!pass || !counter(at) || Math.abs(at - this.now()) > MAX_SKEW_MS) return undefined;
+    const { setup, computer, sign, term } = pass;
+    const { made, lease, now } = await this.inTurn(setup, () => this.change({ term, high: 0 }, { action: 'renew', setup, computer, sign, at }));
+    if (!made || !lease || now === undefined) return undefined;
+    return { expires: lease.expires, remaining: Math.max(0, lease.expires - now) };
+  }
+
   // `mayStart`: whether the sender may start a new setup now (it's counted if so); asked only
-  // for a valid first claim.
-  async handle(request: IncomingMessage, response: ServerResponse, relayHost: boolean, mayStart: () => boolean = () => true) {
+  // for a valid first claim. `connection`: the passes of the device connected here at that address.
+  async handle(request: IncomingMessage, response: ServerResponse, relayHost: boolean, mayStart: () => boolean = () => true,
+    connection: (address: Buffer) => Passes | undefined = () => undefined) {
     function reply(status: number, value: unknown) {
       response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(value));
     }
@@ -288,18 +326,21 @@ export class SetupLeases {
     const { action, setup, computer, sign, at, term, high } = body;
     const now = this.now();
     if (typeof setup !== 'string' || !SETUP.test(setup) || !key(computer) || !key(sign) ||
-        !counter(at) || Math.abs(at - now) > 30_000 ||
+        !counter(at) || Math.abs(at - now) > MAX_SKEW_MS ||
         (action !== 'read' && action !== 'claim' && action !== 'renew' && action !== 'transfer')) return reply(400, {});
     if (action !== 'read' && (!counter(term) || !counter(high))) return reply(400, {});
     const publicKey = createPublicKey({ key: Buffer.concat([ED_SPKI, Buffer.from(sign, 'base64url')]), format: 'der', type: 'spki' });
     if (!verify(null, Buffer.concat([Buffer.from(DOMAIN), bytes]), publicKey, Buffer.from(envelope.signature, 'base64url')))
       return reply(403, {});
 
-    const { status, lease, now: decided = now } = await (action === 'read' ? this.read(setup, computer, sign)
-      : this.inTurn(setup, () => this.change(body, { action, setup, computer, sign, at }, relayHost, mayStart)));
+    const { status, lease, made, now: decided = now } = await (action === 'read' ? this.read(setup, computer, sign)
+      : this.inTurn(setup, () => this.change(body, { action, setup, computer, sign, at }, { relayHost, mayStart })));
     if (status !== 200) return reply(status, {});
     if (!lease) return reply(200, { lease: null });
+    const passes = made && lease.holder === computer && lease.starts <= decided && typeof body.connection === 'string'
+      ? connection(Buffer.from(body.connection, 'base64url')) : undefined;
     return reply(200, {
+      ...(passes ? { pass: givePass(passes, { setup, computer, sign, term: lease.term }) } : {}),
       lease: { holder: lease.holder, sign: lease.roster[lease.holder], term: lease.term, expires: lease.expires, high: lease.high },
       remaining: Math.max(0, lease.expires - decided),
       startsIn: Math.max(0, lease.starts - decided),
@@ -317,25 +358,26 @@ export class SetupLeases {
     return lease && lease.roster[computer] !== sign ? { status: 403 } : { status: 200, lease };
   }
 
-  // One signed change, in its setup's turn: the lease as it is after it (or as it was, when the
-  // change isn't this computer's to make).
+  // One change, in its setup's turn: the lease as it is after it (or as it was, when the change isn't
+  // this computer's to make). Without `signed`, a renewal with a pass: the roster stays as it is.
   private change(body: ObjectValue, { action, setup, computer, sign, at }: { action: string; setup: string; computer: string; sign: string; at: number },
-    relayHost: boolean, mayStart: () => boolean): Outcome | Promise<Outcome> {
+    signed?: { relayHost: boolean; mayStart: () => boolean }): Outcome | Promise<Outcome> {
     const { term, high, target } = body;
     const now = this.now();
     const lease = this.load(setup);
     if (lease && lease.roster[computer] !== sign) return { status: 403 };
     if (this.closing) return { status: 503 };
-    const roster = authorizedRoster(body.roster, computer, sign);
+    const roster = signed ? authorizedRoster(body.roster, computer, sign) : lease?.roster;
+    const relayHost = signed?.relayHost ?? lease?.relayHost === true;
     let updated: Lease | undefined;
-    if (!lease && action === 'claim' && term === 0 && body.bootstrap === true && roster && counter(high)) {
+    if (signed && !lease && action === 'claim' && term === 0 && body.bootstrap === true && roster && counter(high)) {
       if (this.kept >= this.max && !this.inDoubt.has(setup)) {
         if (!this.saidFull) this.log(`Setup leases are full (${this.max}): new setups are refused.`);
         this.saidFull = true;
         return { status: 503 };
       }
       if (!this.roomToSave(setup)) return { status: 503 };
-      if (!mayStart()) return { status: 429 };
+      if (!signed.mayStart()) return { status: 429 };
       updated = { holder: computer, term: 1, starts: now, expires: now + LEASE_MS, high, roster, lastWrite: at, relayHost };
     } else if (lease && lease.term === term && counter(high)) {
       if (action === 'claim' && now >= this.takeoverAt(lease, body.alwaysOn === true)) {
@@ -355,10 +397,10 @@ export class SetupLeases {
       const { term, expires, lastWrite, relayHost } = updated;
       this.renewals.delete(setup);
       this.renewals.set(setup, { term, expires, lastWrite, relayHost });
-      return { status: 200, lease: updated, now };
+      return { status: 200, lease: updated, now, made: true };
     }
     if (!this.roomToSave(setup)) return { status: 503 };
     const saved = updated;
-    return this.save(setup, lease, saved).then(() => ({ status: 200, lease: saved, now }));
+    return this.save(setup, lease, saved).then(() => ({ status: 200, lease: saved, now, made: true }));
   }
 }

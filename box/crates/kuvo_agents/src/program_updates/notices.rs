@@ -13,12 +13,15 @@ use std::{
 };
 
 use kuvo_protocol::settings_pages::updates::AgentUpdates;
-use kuvo_store::files;
+use kuvo_store::{files, settings_store::{self, AGENT_UPDATES}};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::removed::EarlyVersions;
 use super::{Maintenance, UpdateResult, compare_versions, lock, now_ms};
+
+/// Whether the agents update themselves, among what's kept of their updates.
+const THEMSELVES: &str = "themselves";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -176,57 +179,36 @@ impl Kept {
     }
 }
 
-/// Where it's kept that the agents update themselves (`true`), under Kuvo's home.
-pub const THEMSELVES: &str = "box/agents-update-themselves.json";
-
 /// The box's setting, as Settings › Updates saves it: the agents update themselves.
 pub fn agents_update_themselves(home: &Path) -> bool {
-    std::fs::read(home.join(THEMSELVES))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        == Some(Value::Bool(true))
+    agent_updates(home) != AgentUpdates::Asks
 }
 
 /// How the coding agents get new versions here, as Settings › Updates says it.
 pub fn agent_updates(home: &Path) -> AgentUpdates {
-    match (agents_update_themselves(home), EarlyVersions::at(&home.join("agents")).chosen()) {
-        (false, _) => AgentUpdates::Asks,
-        (true, false) => AgentUpdates::Itself,
-        (true, true) => AgentUpdates::Early,
-    }
+    chosen_agent_updates(home).unwrap_or_default().unwrap_or(AgentUpdates::Asks)
 }
 
 /// The same as somebody chose it. Nothing until then: what holds without a choice is nobody's.
 pub fn chosen_agent_updates(home: &Path) -> std::io::Result<Option<AgentUpdates>> {
-    match std::fs::read(home.join(THEMSELVES)) {
-        Ok(bytes) => {
-            serde_json::from_slice::<bool>(&bytes).map_err(std::io::Error::other)?;
-            Ok(Some(agent_updates(home)))
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
+    let kept = settings_store::read(home, AGENT_UPDATES)?;
+    Ok(kept.get(THEMSELVES).and_then(Value::as_bool).map(|themselves| match (themselves, kept.get("all") == Some(&Value::Bool(true))) {
+        (false, _) => AgentUpdates::Asks,
+        (true, false) => AgentUpdates::Itself,
+        (true, true) => AgentUpdates::Early,
+    }))
 }
 
 /// Keeps what was chosen, also where it's what held anyway. Nothing takes a choice back.
 pub fn choose_agent_updates(home: &Path, chosen: Option<AgentUpdates>) -> std::io::Result<()> {
-    let Some(chosen) = chosen else {
-        return match std::fs::remove_file(home.join(THEMSELVES)) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
+    settings_store::change(home, AGENT_UPDATES, |kept| {
+        let Some(chosen) = chosen else {
+            kept.remove(THEMSELVES);
+            return Ok(());
         };
-    };
-    let early = || EarlyVersions::at(&home.join("agents")).choose(chosen == AgentUpdates::Early);
-    let themselves = chosen != AgentUpdates::Asks;
-    // (Whoever reads between the two finds the one before or the one chosen, never a third.)
-    if themselves {
-        early()?;
-    }
-    if !matches!(chosen_agent_updates(home), Ok(Some(now)) if (now != AgentUpdates::Asks) == themselves) {
-        std::fs::create_dir_all(home.join("box"))?;
-        files::write_atomic(&home.join(THEMSELVES), if themselves { b"true" } else { b"false" })?;
-    }
-    if themselves { Ok(()) } else { early() }
+        kept.insert(THEMSELVES.into(), (chosen != AgentUpdates::Asks).into());
+        EarlyVersions::choose_in(kept, chosen == AgentUpdates::Early)
+    })
 }
 
 /// What `note` decided: a notice made just now (to be told once), and whether what's served
@@ -644,7 +626,7 @@ mod tests {
             assert_eq!(agent_updates(home.path()), chosen);
             assert_eq!(chosen_agent_updates(home.path()).unwrap(), Some(chosen));
             assert_eq!(agents_update_themselves(home.path()), chosen != AgentUpdates::Asks);
-            assert_eq!(EarlyVersions::at(&home.path().join("agents")).has(crate::accounts::AgentKind::Codex), chosen == AgentUpdates::Early);
+            assert_eq!(EarlyVersions::of(home.path()).has(crate::accounts::AgentKind::Codex), chosen == AgentUpdates::Early);
         }
         choose_agent_updates(home.path(), None).unwrap();
         assert_eq!((chosen_agent_updates(home.path()).unwrap(), agent_updates(home.path())), (None, AgentUpdates::Asks));

@@ -73,7 +73,7 @@ impl Work {
     /// What's asked now (not answered), as clients list them: of bots still here, and of other
     /// conversations.
     pub fn asks(&self) -> Vec<Value> {
-        let root = self.settings.projects_folder();
+        let root = self.settings.projects_folder().unwrap_or_default();
         let mut listed: Vec<Value> = self.work_asks.open()
             .into_iter()
             .map(|kept| {

@@ -86,6 +86,7 @@ fn move_app(
     if wipe.waiting() {
         return Ok(wipe_waiting(&home, restart));
     }
+    super::finish_earlier_removal(kuvo_setup::leaving::finish_left_held(home.root()));
     let app = profile.join("Library/Application Support").join(&app_id);
     let before = install::judge(&home, Some(&app), Platform::Mac, None)?;
     if let Some(message) = before.unreadable_move() {

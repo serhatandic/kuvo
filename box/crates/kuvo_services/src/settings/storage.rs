@@ -285,6 +285,7 @@ pub async fn read(ctx: &Context) -> Value {
             age.bytes = age.each.iter().try_fold(0u64, |sum, each| Some(sum + sizes.as_ref()?.session(&ctx.settings.home, each["id"].as_str()?)?));
         }
     }
+    let older_most = kept.as_ref().and_then(|kept| kept.as_ref().ok()).and_then(|kept| kept["budget"].as_u64()).unwrap_or_default();
     let older = match kept {
         None => None,
         Some(Ok(kept)) => Some(Ok(kept["older"].as_u64().unwrap_or(0))),
@@ -306,6 +307,7 @@ pub async fn read(ctx: &Context) -> Value {
         trees,
         old,
         older,
+        older_most,
         downloads: (!ctx.searching).then(|| Inventory::read(&ctx.settings.home)
             .map(|files| files.summary())
             .map_err(|e| format!("Kuvo couldn’t check downloads. {e}"))),
@@ -501,6 +503,7 @@ mod reading_tests {
                 trees: None,
                 old: Some(Ok(vec![storage::Old { days: 30, each, ..Default::default() }])),
                 older: None,
+                older_most: 0,
                 downloads: None,
                 yours: Vec::new(),
                 worth_a_row: storage::WORTH_A_ROW,

@@ -1,12 +1,9 @@
-//! Keep inline attachments in the conversation's folder and pass what its model can read.
+//! Keep inline attachments in the conversation's folder and pass what its model can read. They stay
+//! as long as the conversation (`attachment_retention`).
 
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -20,8 +17,6 @@ use crate::{Engine, lifetime::Demand};
 
 const MODEL_BYTES: usize = 20 * 1024 * 1024;
 const MODEL_WAIT: Duration = Duration::from_secs(1);
-const KEEP_FOR: Duration = Duration::from_secs(14 * 24 * 60 * 60);
-const SWEEP_EVERY_MS: u64 = 60 * 60 * 1000;
 
 #[derive(Default)]
 pub(crate) struct Attachments {
@@ -43,8 +38,7 @@ impl Attachments {
     ) -> Self {
         let mut kept = Self::default();
         let mut input = None;
-        let root = engine.home.join("attachments");
-        let mut folder = root.clone();
+        let mut folder = engine.home.join("attachments");
         if session_folder(session) {
             folder.push(session);
         }
@@ -55,7 +49,6 @@ impl Attachments {
             };
             if input.is_none() {
                 input = Some(model_input(engine, session, headers).await);
-                engine.attachment_expiry.schedule(root.clone());
             }
             let formats = input.as_ref().and_then(Option::as_deref);
             let text = text_mime(&mime);
@@ -152,7 +145,7 @@ pub(crate) fn session_folder(name: &str) -> bool {
 }
 
 impl Engine {
-    /// Keep a file requested by a running tool alongside the session's other temporary
+    /// Keep a file requested by a running tool alongside the session's other
     /// attachments. The tool gets its own copy, never the queue's original.
     pub async fn keep_tool_attachment(
         &self,
@@ -163,16 +156,13 @@ impl Engine {
         if !session_folder(session) {
             return None;
         }
-        let root = self.home.join("attachments");
-        self.attachment_expiry.schedule(root.clone());
-        save(&root.join(session), name, bytes).await
+        save(&self.home.join("attachments").join(session), name, bytes).await
     }
 
-    /// Keeps a file as it is now for this computer's and others' agents to get, by its SHA-256,
-    /// as long as other attachments. Shared again, that time starts over.
+    /// Keeps a file as it is now for this computer's and others' agents to get, by its SHA-256. It
+    /// stays, as the group chat it's shared in does.
     pub async fn share_attachment(&self, name: &str, bytes: Vec<u8>) -> std::io::Result<String> {
         let root = self.home.join("attachments");
-        self.attachment_expiry.schedule(root.clone());
         let name = attachment_name(name).to_owned();
         tokio::task::spawn_blocking(move || {
             use sha2::Digest as _;
@@ -194,7 +184,6 @@ impl Engine {
 
     /// A whole file brought to `from`, in the conversation's folder, under its own name.
     pub async fn keep_brought(&self, from: &Path, to: &Path) -> std::io::Result<()> {
-        self.attachment_expiry.schedule(self.home.join("attachments"));
         let (from, to) = (from.to_owned(), to.to_owned());
         tokio::task::spawn_blocking(move || {
             let _change = kuvo_store::attachment_changes::begin();
@@ -228,79 +217,6 @@ pub(crate) async fn for_edit(home: &Path, removed: &Value, mut files: Vec<Value>
         }
     }
     files
-}
-
-#[derive(Clone, Default)]
-pub(crate) struct Expiry(Arc<AtomicU64>);
-
-impl Expiry {
-    fn schedule(&self, root: PathBuf) {
-        let at = crate::disk::now();
-        if self
-            .0
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
-                (at >= next).then_some(u64::MAX)
-            })
-            .is_err()
-        {
-            return;
-        }
-        let next = self.0.clone();
-        tokio::spawn(async move {
-            sweep_expired(&root).await;
-            next.store(
-                crate::disk::now().saturating_add(SWEEP_EVERY_MS),
-                Ordering::Relaxed,
-            );
-        });
-    }
-}
-
-async fn sweep_expired(root: &Path) {
-    // The cutoff is compared with native SystemTime modification times.
-    let Some(before) = SystemTime::now().checked_sub(KEEP_FOR) else {
-        return;
-    };
-    let Ok(mut entries) = fs::read_dir(root).await else {
-        return;
-    };
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        let folder = entry.path();
-        if entry.file_name().to_str().is_some_and(session_folder)
-            && entry.file_type().await.is_ok_and(|kind| kind.is_dir())
-        {
-            if let Ok(mut files) = fs::read_dir(&folder).await {
-                while let Ok(Some(file)) = files.next_entry().await {
-                    let name = file.file_name();
-                    let name = name.to_string_lossy();
-                    if name == "transcript-pictures"
-                        || name.strip_prefix("move-mov_").is_some_and(|id| {
-                            (1..=40).contains(&id.len())
-                                && id.bytes().all(|ch| ch.is_ascii_alphanumeric())
-                        })
-                    {
-                        continue;
-                    }
-                    expire(&file.path(), before).await;
-                }
-            }
-            let _ = fs::remove_dir(&folder).await;
-        } else {
-            expire(&folder, before).await;
-        }
-    }
-}
-
-async fn expire(file: &Path, before: SystemTime) {
-    if let Ok(metadata) = fs::symlink_metadata(file).await
-        && metadata.modified().is_ok_and(|modified| modified < before)
-    {
-        if metadata.is_dir() {
-            let _ = fs::remove_dir_all(file).await;
-        } else {
-            let _ = fs::remove_file(file).await;
-        }
-    }
 }
 
 /// COMPAT(2027-03-11): Keep inline payloads on legacy prompt and command routes, using the caller's model folder.

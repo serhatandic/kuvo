@@ -65,7 +65,12 @@ impl Workspace {
                 Area::Sessions if narrow => Marked::Bot(self.opened().and_then(|id| self.listing.facts(id)).and_then(|facts| facts.bot.clone())),
                 _ => Marked::Bot(None),
             };
-            view.update(cx, |view, cx| view.set_in_column(InColumn { narrow, marked }, cx));
+            // (A session's is on its own row.)
+            let popover = self.session_menu.active_popover.as_ref().and_then(|popover| match popover.anchor() {
+                PopoverAnchor::Row(key) if crate::group_chats::reference(key).is_some() => Some((key.clone(), popover.view())),
+                _ => None,
+            });
+            view.update(cx, |view, cx| view.set_in_column(InColumn { narrow, marked, popover }, cx));
         }
         let walks = self.marks_walked(&self.list_focus, window, cx);
         let sessions = if narrow { Vec::new() } else { sidebar::rows(self, walks, cx) };

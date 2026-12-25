@@ -815,11 +815,7 @@ fn active_row_popover(workspace: &Workspace, row_key: &str) -> Option<AnyElement
     if !popover.is_at_row(row_key) {
         return None;
     }
-    let content = match popover {
-        crate::session_menu::ActivePopover::Rename { view, .. } => view.clone().into_any_element(),
-        crate::session_menu::ActivePopover::Delete { view, .. } => view.clone().into_any_element(),
-    };
-    Some(row_anchored_popover(content))
+    Some(row_anchored_popover(popover.view().into_any_element()))
 }
 
 fn hover_action_specs(actions: &Actions) -> Vec<Action> {

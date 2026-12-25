@@ -197,28 +197,6 @@ fn bot_move_controls_also_open_for_chats_and_group_chats(cx: &mut TestAppContext
     );
     cx.simulate_keystrokes("escape");
 
-    workspace.update_in(cx, |workspace, window, cx| {
-        workspace.show_area(Area::Bots, window, cx);
-        workspace
-            .area_view(Area::Bots)
-            .cloned()
-            .unwrap()
-            .update(cx, |bots, cx| {
-                bots.select(Some("group:grp_launch".into()), cx);
-            });
-    });
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("group-computer-menu").is_none());
-    click(cx, "group-edit");
-    click(cx, "group-computer-menu");
-    assert!(cx.debug_bounds("menu-item-This Mac").is_some());
-    assert!(cx.debug_bounds("menu-item-Studio").is_some());
-    assert!(
-        stand_in
-            .seen_at("GET", "kuvo/moves/places")
-            .iter()
-            .any(|request| request.path == "kuvo/moves/places?kind=group&id=grp_launch")
-    );
 }
 
 #[gpui::test]

@@ -15,6 +15,7 @@ import { bench } from "./bench.mjs";
 import { offShape } from "./match.mjs";
 import { provider as claudeProvider, scriptedClaude } from "./claude.mjs";
 import { provider, scriptedCodex } from "./codex.mjs";
+import { choose } from "./settings-store.mjs";
 import { registry } from "./stand-ins/npm-registry.mjs";
 
 const headers = { "x-kuvo-from": "app" };
@@ -1487,7 +1488,7 @@ test("a PATH-only OpenCode gets leases and background notices without a private 
     await box.stop();
     const latest = npm.said.latest = "2.4.5";
     write(path.join(box.root,"opencode-next"),good(latest),{mode:0o700});
-    write(path.join(box.home,"box","agents-update-themselves.json"),"true");
+    choose(box.home,"agent-updates",{themselves:true});
     // Force the normal four-hour cache to expire rather than wait for it.
     const cache = path.join(box.home,"run","agents","program-cache");
     for (const file of fs.readdirSync(cache)) {

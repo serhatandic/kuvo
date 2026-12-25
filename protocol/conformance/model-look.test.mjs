@@ -107,7 +107,7 @@ test("Claude Code is asked again however lately it listed its models, and never 
     const partly = await box.press(claude);
     assert.equal(partly.tone, "plain", JSON.stringify(partly));
 
-    const heard = fs.readFileSync(file("claude-heard.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+    const heard = fs.readFileSync(file("claude-heard.jsonl"), "utf8").split("\n").slice(0, -1).map(line => JSON.parse(line));
     assert.deepEqual(heard.filter(line => line.type === "user"), [], "A look started a turn.");
   } finally {
     await agent.close();
@@ -374,6 +374,7 @@ for (const kind of early) {
       fs.writeFileSync(ran, "");
       return lines.filter(line => line.args[0] !== "--version");
     };
+    const isConversation = line => ["stream-json", "app-server", "stdio"].some(arg => line.args.includes(arg));
     try {
       // Agents may update themselves here: Kuvo's own copy keeps its version all the same.
       write(path.join(agent.home, "box", "agents-update-themselves.json"), "true");
@@ -417,7 +418,7 @@ for (const kind of early) {
       const used = runs();
       assert.ok(used.length > 0, "Nothing ran.");
       assert.deepEqual([...new Set(used.map(line => line.version))], [first], JSON.stringify(used));
-      const conversations = used.filter(line => ["stream-json", "app-server", "stdio"].some(arg => line.args.includes(arg)));
+      const conversations = used.filter(isConversation);
       assert.ok(conversations.length > 0 && conversations.every(line => line.fixed), JSON.stringify(used));
       assert.deepEqual(fs.readFileSync(installed), before, "The installed program was changed.");
 
@@ -445,9 +446,9 @@ for (const kind of early) {
       await shown((chip, offers) => !chip && !offers.includes("goBack"));
       assert.equal((await page("GET")).value, "early", "The others still get theirs.");
       assert.ok(!npm.asked.some(url => url.endsWith(".tgz")), JSON.stringify(npm.asked));
-      runs();
+      // (Codex's conversations share a server: a look at its models can have started it before the turn.)
       await turn("ses_normal");
-      assert.deepEqual([...new Set(runs().map(line => line.version))], ["1.0.0"]);
+      assert.equal(runs().findLast(isConversation).version, "1.0.0");
       assert.deepEqual(fs.readFileSync(installed), before, "The installed program was changed.");
     } finally {
       await agent.close();

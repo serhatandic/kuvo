@@ -118,7 +118,7 @@ pub(super) fn plan(group_chat: &mut GroupChat, mut plan: Plan, fresh: bool) -> R
             group_chat.agenda.push(entry);
         }
     }
-    if let Some(name) = plan.name.filter(|n| !n.trim().is_empty()) {
+    if let Some(name) = plan.name.filter(|n| !group_chat.named && !n.trim().is_empty()) {
         group_chat.name = name
     }
     Ok(plan.points)

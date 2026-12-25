@@ -114,6 +114,9 @@ pub struct Placement {
     pub from: String,
     /// Its folder there.
     pub source: String,
+    /// The project's own ID there, once that computer said it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
     pub name: String,
     /// The address it's cloned from, as listed there (or given).
     #[serde(default)]

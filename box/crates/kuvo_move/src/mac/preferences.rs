@@ -4,6 +4,7 @@ use crate::{Disk, Error, entries, json_at, metadata, save_json};
 use kuvo_store::{
     files,
     format::{Fields, ObjectFormat, check_version},
+    settings_store,
 };
 use serde_json::{Value, json};
 use std::{collections::HashSet, io::Cursor, path::Path, process::Command};
@@ -533,10 +534,10 @@ fn take_git(stage: &Disk, prefs: &Fields, fields: &mut Fields) -> Result<bool, E
 
 fn box_preferences(stage: &Disk, prefs: &Fields) -> Result<(), Error> {
     if prefs.get("keepsAwake").and_then(Value::as_bool) == Some(false) {
-        let file = stage.path("box/work.json")?;
-        let mut fields: Fields = json_at(&file)?.unwrap_or_default();
-        fields.insert("keepsAwake".into(), false.into());
-        pretty(&file, &fields.into(), false)?;
+        settings_store::change(&stage.0, settings_store::WORK, |work| {
+            work.insert("keepsAwake".into(), false.into());
+            Ok(())
+        })?;
     }
     if let Some(keys) = prefs.get("favoriteModels").and_then(Value::as_str) {
         let mut seen = HashSet::new();
@@ -558,12 +559,10 @@ fn box_preferences(stage: &Disk, prefs: &Fields) -> Result<(), Error> {
         }
     }
     if prefs.get("toolApproval").and_then(Value::as_str) == Some("askFirst") {
-        let file = stage.path("box/approval.json")?;
-        let mut fields: Fields = json_at(&file)?.unwrap_or_default();
-        if !fields.get("last").is_some_and(Value::is_string) {
-            fields.insert("last".into(), "askFirst".into());
-            pretty(&file, &fields.into(), false)?;
-        }
+        settings_store::change(&stage.0, settings_store::APPROVAL, |approvals| {
+            approvals.entry("last").or_insert_with(|| "askFirst".into());
+            Ok(())
+        })?;
     }
     let marks: Vec<_> = [
         ("engine.defaultsAdded", "websearch"),

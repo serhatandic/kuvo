@@ -16,6 +16,7 @@ import { sessionOf } from "./engine.mjs";
 import { scriptedCodex, seedCodexSession, standInCodex } from "./codex.mjs";
 import { headers as agentHeaders, claudeEnvironment, seedSession as seedClaudeSession, askFirst, sessionAsks } from "./claude.mjs";
 import { parkedTimers } from "./idle-counter.mjs";
+import { breakMessages, holdMessages, savedLine, savedQueue, saveLine, saveQueue } from "./line.mjs";
 
 test("the move driver parks when there are no transfer journals", { timeout: 30000 }, async t => {
   await parkedTimers(t, ["moves.round"], 3500);
@@ -804,7 +805,7 @@ test("a Codex conversation brings its native rollout and portable rows to anothe
   assert.equal(sent.status, 200, sent.text);
   const heard = path.join(target.env.HOME, "codex-heard.jsonl");
   const resumed = await until(() => {
-    try { return fs.readFileSync(heard,"utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)).find(line => line.message?.method === "thread/resume"); }
+    try { return fs.readFileSync(heard,"utf8").split("\n").slice(0, -1).map(line => JSON.parse(line)).find(line => line.message?.method === "thread/resume"); }
     catch { return false; }
   }, () => targetProcess.log(), 20000);
   assert.equal(resumed.message.params.threadId, native);
@@ -833,7 +834,7 @@ test("a Codex conversation brings its native rollout and portable rows to anothe
   }, () => targetProcess.log() + "\n" + srcProcess.log(), 60000);
   assert.equal(returned.state, "done", JSON.stringify(returned));
   await moveRetired(target, back.json.move.id, () => targetProcess.log() + "\n" + srcProcess.log());
-  const closed = fs.readFileSync(heard, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line))
+  const closed = fs.readFileSync(heard, "utf8").split("\n").slice(0, -1).map(line => JSON.parse(line))
     .some(line => line.message?.method === "thread/unsubscribe" && line.message.params?.threadId === native);
   assert.ok(closed, "The source's native conversation was not closed before carrying it back.");
   assert.equal(fs.readFileSync(path.join(source.env.CODEX_HOME, relative), "utf8"), later);
@@ -1009,7 +1010,7 @@ test("a native conversation keeps its paused path-only queued attachment on the 
   assert.equal(waiting.status, 200, waiting.text);
   assert.equal(waiting.json.waiting[0]?.id, item);
   assert.equal(waiting.json.paused, true);
-  const pending = readJSON(path.join(target.home, "run", "waiting", item + ".json"));
+  const pending = savedQueue(target.home, id).waiting[0].message;
   const file = pending.text.split("\n").find(line => line.endsWith(path.sep + "native.lock"));
   assert.ok(file?.startsWith(path.join(target.home, "attachments") + path.sep), pending.text);
   const opened = await request(dest, "GET", `kuvo/file?withMode=1&uri=${encodeURIComponent(pathToFileURL(file).href)}`);
@@ -1253,7 +1254,7 @@ test("a source resumes the original only after the destination proves it dropped
   const restored = await request(source, "GET", queue);
   assert.equal(restored.json?.paused, true, restored.text);
   assert.deepEqual(restored.json.waiting.map(item => item.id), waiting);
-  for (const id of waiting) assert.ok(fs.existsSync(path.join(here.home, "run/waiting", id + ".json")));
+  assert.deepEqual(savedQueue(here.home, session).waiting.map(row => row.id), waiting);
   const removed = await request(source, "DELETE", queue + "/" + waiting[0]);
   assert.equal(removed.status, 200, removed.text);
   assert.deepEqual((await request(source, "GET", queue)).json.waiting.map(item => item.id), [waiting[1]]);
@@ -2727,12 +2728,12 @@ test("a moved conversation's submitted-message receipt stays with its original i
   assert.ok(there.agents.sent("session/prompt").length === 0);
 });
 
-test("a cold move receipt index resumes its bounded scan after a restart", {
+test("a conversation moves at the first try from a computer that has done much and goes on writing receipts", {
   timeout: 90000,
 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("move-receipt-index"), there = await computer("move-index-destination");
-  const { main, member } = seedPeerSetup(here.home, relay.url);
+  const { member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const setup = readJSON(path.join(here.home, "run/link.json")).setup.id;
   const session = "ses_indexedMove", directory = path.join(here.home, "chats");
@@ -2740,16 +2741,16 @@ test("a cold move receipt index resumes its bounded scan after a restart", {
   here.agents.seed(session, { title: "Indexed chat", directory });
   const key = value => createHash("sha256").update(JSON.stringify(value)).digest("base64url");
   const store = path.join(here.home, "run/owned-data/mutations");
-  for (let index = 0; index < 135; index++) {
-    write(path.join(store, key(["unrelated", index]) + ".json"), JSON.stringify({ digest: "d".repeat(43) }));
-  }
+  let written = 0;
+  const receipt = () => write(path.join(store, key(["unrelated", written++]) + ".json"), JSON.stringify({ digest: "d".repeat(43) }));
+  while (written < 3000) receipt();
   const message = "msg_beforeIndexedMove";
   const shadow = key(["typed-draft", setup, session, message]);
   const fence = { formatVersion: 1, digest: "scoped:" + "C".repeat(43), draftReplayFence: { setup, session, id: message } };
   write(path.join(store, shadow + ".json"), JSON.stringify(fence));
-  let source = here.start();
+  const source = here.start();
   const destination = there.start();
-  let [original] = await Promise.all([source.ready(), destination.ready()]);
+  const [original] = await Promise.all([source.ready(), destination.ready()]);
   await readyToMove(original, session, member);
   const start = () => request(original, "POST", "kuvo/moves", { kind: "chat", id: session, to: member.key, receipt: true });
   const settled = async id => {
@@ -2758,22 +2759,12 @@ test("a cold move receipt index resumes its bounded scan after a restart", {
     assert.equal(receipt.status, 200, receipt.text);
     return receipt.json;
   };
+  const goesOn = setInterval(receipt, 250);
+  t.after(() => clearInterval(goesOn));
   const first = await start();
   assert.equal(first.status, 202, first.text);
   const outcome = await settled(first.json.move.id);
-  assert.equal(outcome.state, "failed", JSON.stringify(outcome));
-  assert.ok(hasAgentSession(here, session));
-  assert.ok(!hasAgentSession(there, session));
-
-  await source.stop();
-  await until(() => !relay.has(Buffer.from(main.address, "base64url")), "The old source did not disconnect");
-  source = here.start();
-  original = await source.ready();
-  await readyToMove(original, session, member);
-  const retry = await start();
-  assert.equal(retry.status, 202, retry.text);
-  const retried = await settled(retry.json.move.id);
-  assert.equal(retried.state, "done", JSON.stringify(retried));
+  assert.equal(outcome.state, "done", JSON.stringify(outcome));
   assert.deepEqual(readJSON(path.join(there.home, "run/owned-data/mutations", shadow + ".json")), fence);
 });
 
@@ -2929,10 +2920,7 @@ for (const reverse of [false, true]) {
     const transcript = [{ id: "msg_originalMessage", type: "user", text: "Keep this conversation.", time: { created: 1 } }];
     const queued = { id: waiting, text: "Wait for a resume after the move.", delivery: "queue" };
     source.agents.seed(job, { title: "Live transfer", directory: chats, messages: transcript });
-    write(path.join(source.home, "run/queues.json"), JSON.stringify({
-      [job]: { formatVersion: 1, paused: true, held: [], userPaused: true, waiting: [{ id: waiting, text: queued.text, at: 1 }] },
-    }));
-    write(path.join(source.home, `run/waiting/${waiting}.json`), JSON.stringify({ ...queued, formatVersion: 1 }));
+    saveQueue(source.home, job, { paused: true, held: [], userPaused: true, waiting: [{ id: waiting, text: queued.text }] });
     const noteFile = path.join("run/work/notes", `${job}.ordinary.json`);
     const notes = { version: 1, notes: { carried: {
       versions: [{ revision: "R".repeat(43), deleted: false, fields: { text: "Keep this ordinary note." } }],
@@ -3002,8 +2990,9 @@ for (const reverse of [false, true]) {
     // 60 seconds, so it still fails here.
     await moveRetired(source, id, () => srcProcess.log() + "\n" + destProcess.log(), 45000);
     assert.deepEqual(agentSessionIds(source), [], "The retired original was not removed\n" + srcProcess.log());
-    assert.deepEqual(readJSON(path.join(destination.home, `run/waiting/${waiting}.json`)), { ...queued, metadata: { kuvo: { person: true } }, formatVersion: 1 });
-    assert.equal(readJSON(path.join(destination.home, "run/queues.json"))[job].heldBy, "person");
+    const arrived = savedQueue(destination.home, job);
+    assert.deepEqual(arrived.waiting.map(row => row.message), [{ ...queued, metadata: { kuvo: { person: true } } }]);
+    assert.equal(arrived.heldBy, "person");
     assert.deepEqual(readJSON(path.join(destination.home, noteFile)), {
       ...notes, move: `${id}:${decision.generation}:${decision.hash}`,
     });
@@ -4447,33 +4436,27 @@ test("a paused queue moves with its messages in order and resumes the first one"
     id: second, text: next, before: "msg_notPresent",
     files: [{ name: "notes.txt", uri: "data:text/plain;base64,RG9jcyBmaXJzdC4=" }],
   };
-  const blocked = path.join(here.home, "run/waiting", second + ".json");
-  let writer;
+  let release;
   // Leave a real prompt claim whose queue write failed. The retry checks
   // that message ID in the engine after admission.
-  fs.mkdirSync(blocked, { recursive: true });
+  const other = new DatabaseSync(path.join(here.home, "run/messages/messages.db"));
+  t.after(() => { release?.(); if (other.isOpen) other.close(); });
+  other.exec("PRAGMA busy_timeout = 5000; CREATE TRIGGER refuse BEFORE INSERT ON message BEGIN SELECT RAISE(FAIL, 'refused'); END");
   const failed = await request(a, "POST", queue + "/add", draft);
   assert.equal(failed.status, 500, failed.text);
   assert.deepEqual(failed.json, { message: "This computer couldn’t save the message. Try sending it again." });
-  fs.rmdirSync(blocked);
-  // Hold the real queue file's read after the request has registered its
-  // durable write admission. A pipe reader cannot finish until we supply
-  // the old file's bytes and close our end.
-  const made = spawnSync("mkfifo", [blocked], { encoding: "utf8", timeout: 5000 });
-  assert.equal(made.status, 0, made.stderr);
-  t.after(() => {
-    if (writer !== undefined) { try { fs.closeSync(writer); } catch {} }
-  });
+  other.exec("DROP TRIGGER refuse");
+  other.close();
+  // Hold the message's save after the request has registered its durable
+  // write admission.
+  release = holdMessages(here.home);
   let finishedWrite = false;
   const pending = request(a, "POST", queue + "/add", draft)
     .then(response => { finishedWrite = true; return response; });
-  const gate = until(() => {
-    try {
-      writer = fs.openSync(blocked, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
-      return true;
-    } catch (error) { if (error.code !== "ENXIO") throw error; return false; }
-  }, "The admitted queue write did not open its waiting file");
-  await Promise.race([gate, pending.then(response => assert.fail("The admitted write did not reach the gate: " + response.text))]);
+  const writes = () => fs.readdirSync(path.join(here.home, "run/move-prompt-writes"))
+    .some(name => name.startsWith(createHash("sha256").update(session).digest("hex") + "-"));
+  await Promise.race([until(writes, "The queue write was not admitted"),
+    pending.then(response => assert.fail("The admitted write did not reach the gate: " + response.text))]);
   const move = await request(a, "POST", "kuvo/moves", { kind: "chat", id: session, to: member.key, receipt: true });
   assert.equal(move.status, 202, move.text);
   const journal = path.join(here.home, "run/moves", move.json.move.id + ".json");
@@ -4482,15 +4465,13 @@ test("a paused queue moves with its messages in order and resumes the first one"
     return row.stage === "holding" && row.step !== "check";
   }, "The source did not hold the conversation");
   const late = request(a, "POST", queue + "/add", { id: "msg_queueTooLate", text: "Keep this on the source." });
-  // A real admission marker exists while the native file read is outstanding.
-  assert.ok(fs.readdirSync(path.join(here.home, "run/move-prompt-writes")).some(name => name.startsWith(createHash("sha256").update(session).digest("hex") + "-")));
-  assert.equal(finishedWrite, false, "The admitted queue write was not held at its read");
+  // A real admission marker exists while the save is outstanding.
+  assert.ok(writes());
+  assert.equal(finishedWrite, false, "The admitted queue write was not held");
   assert.equal(offeredEarly, false, "The source offered a copy before the admitted write finished");
   released = true;
-  fs.unlinkSync(blocked);
-  fs.writeSync(writer, JSON.stringify({ id: second, text: next, delivery: "queue" }));
-  fs.closeSync(writer);
-  writer = undefined;
+  release();
+  release = undefined;
   const [kept, rejected] = await Promise.all([pending, late]);
   assert.equal(kept.json?.waits, true, kept.text);
   assert.equal(rejected.status, 409, rejected.text);
@@ -4499,12 +4480,12 @@ test("a paused queue moves with its messages in order and resumes the first one"
   await moveRetired(here, move.json.move.id, () => source.log() + "\n" + destination.log(), 45000);
   const old = await request(a, "GET", queue);
   assert.deepEqual(old.json, { paused: false, held: [] });
-  for (const id of [first, second]) assert.ok(!fs.existsSync(path.join(here.home, "run/waiting", id + ".json")));
+  assert.equal(savedQueue(here.home, session), undefined);
   const arrived = await request(b, "GET", queue);
   assert.equal(arrived.json?.paused, true, arrived.text);
   assert.deepEqual(arrived.json.waiting.map(item => [item.id, item.from ?? null, item.text, item.files ?? []]),
     [[first, "Ada", heading, []], [second, "Kuvo", next, ["notes.txt"]]]);
-  const saved = readJSON(path.join(there.home, "run/waiting", second + ".json"));
+  const saved = savedQueue(there.home, session).waiting[1].message;
   assert.ok(saved.text.includes(path.join(there.home, "attachments")));
   assert.ok(!saved.text.includes(path.join(here.home, "attachments")));
   assert.deepEqual(await agentUsers(there, session), []);
@@ -4553,9 +4534,8 @@ test("a paused agent inbox moves in delivery order with its file", { timeout: 65
     [waiting, "Kuvo", "Then the docs.", []],
   ]);
   assert.deepEqual(await agentUsers(there, session), []);
-  const copied = readJSON(path.join(there.home, "run/waiting", queued + ".json"));
+  const [, copied, added] = savedQueue(there.home, session).waiting.map(row => row.message);
   assert.deepEqual(copied.files, [{ name: "log.txt", uri: data }]);
-  const added = readJSON(path.join(there.home, "run/waiting", waiting + ".json"));
   for (const [index, id] of [steer, queued, waiting].entries()) {
     const resumed = await request(b, "POST", queue + "/resume", {});
     assert.equal(resumed.status, 200, resumed.text);
@@ -4590,7 +4570,7 @@ test("a missing or unreadable queued payload leaves the conversation on its sour
   const key = peer => Buffer.from(peer.key, "base64url");
   const moveFrom = (packet, peer, seed) => packet.payload[0] === Frame.mail &&
     JSON.parse(openOneWay(packet.payload.subarray(5), Buffer.alloc(32, seed), key(peer)).payload).move;
-  let frames, alter, selected;
+  let frames, alter, restore;
   t.after(relay.intercept(a, b, packet => {
     const move = moveFrom(packet, main, 2);
     if (move) frames.push(move.op);
@@ -4598,8 +4578,8 @@ test("a missing or unreadable queued payload leaves the conversation on its sour
   }));
   t.after(relay.intercept(b, a, packet => {
     if (alter && moveFrom(packet, member, 1)?.op === "arrived") {
-      fs.writeFileSync(selected, "This is not a queued payload.");
-      alter = false;
+      restore = breakMessages(here.home, "id = ?", alter);
+      alter = undefined;
     }
     return false;
   }));
@@ -4615,11 +4595,9 @@ test("a missing or unreadable queued payload leaves the conversation on its sour
     assert.equal(stopped.json?.paused, true, stopped.text);
     const queued = await request(resident, "POST", base + "/queue/add", { id: item, text: "Keep this queued prompt." });
     assert.equal(queued.json?.waits, true, queued.text);
-    selected = path.join(here.home, "run/waiting", item + ".json");
-    const original = fs.readFileSync(selected);
     frames = [];
-    if (early) fs.unlinkSync(selected);
-    else alter = true;
+    if (early) restore = breakMessages(here.home, "id = ?", item);
+    else alter = item;
     try {
       const begun = await request(resident, "POST", "kuvo/moves", { kind: "chat", id, to: member.key, receipt: true });
       assert.equal(begun.status, 202, begun.text);
@@ -4631,20 +4609,19 @@ test("a missing or unreadable queued payload leaves the conversation on its sour
       else assert.ok(outcome.message);
       assert.deepEqual([frames.includes("offer"), frames.includes("switch")], [!early, false]);
       assert.ok(hasAgentSession(here, id));
-      assert.deepEqual((await request(resident, "GET", base + "/queue")).json.waiting.map(item => item.id), [item]);
     } finally {
-      fs.writeFileSync(selected, original);
+      restore?.();
     }
+    assert.deepEqual((await request(resident, "GET", base + "/queue")).json.waiting.map(item => item.id), [item]);
   }
   const root = "ses_childInboxRoot", child = "ses_childInboxChild";
   here.agents.seed(root, { title: "A conversation with a child", directory, updated: Date.now() });
   here.agents.seed(child, { title: "Child with queued work", parent: root, directory, updated: Date.now() });
   await readyToMove(resident, root, member);
   const item = { id: "msg_childInbox", text: "Keep the child busy.", delivery: "queue" };
-  const childState = path.join(agentFolder(here), child, "agent.json");
   for (const fault of ["unpaused", "unavailable"]) {
-    const inbox = fault === "unavailable" ? [null] : [item];
-    write(childState, JSON.stringify({ inbox, inboxHeld: [item.id], inboxInTurn: true }));
+    const waits = fault === "unavailable" ? [null] : [item];
+    saveLine(here.home, child, waits, { held: [item.id], inTurn: true });
     frames = [];
     const move = await request(resident, "POST", "kuvo/moves", { kind: "chat", id: root, to: member.key, receipt: true });
     assert.equal(move.status, 202, move.text);
@@ -4656,7 +4633,7 @@ test("a missing or unreadable queued payload leaves the conversation on its sour
     assert.ok(hasAgentSession(here, root));
     assert.ok(hasAgentSession(here, child));
     assert.ok(!hasAgentSession(there, root) && !hasAgentSession(there, child));
-    assert.deepEqual(readJSON(childState).inbox, inbox);
+    assert.deepEqual(savedLine(here.home, child), waits);
   }
 
 });
@@ -4740,14 +4717,11 @@ test("a managed attachment moves with both its typed references and its receipt"
   for (const [file, contents] of payloads) write(file, contents);
   seedReference([original, duplicate], macOnly);
   const waiting = "msg_attachmentWaiting";
-  write(path.join(source.home, "run/queues.json"), JSON.stringify({
-    [session]: { formatVersion: 1, paused: true, held: [], userPaused: true, waiting: [{ id: waiting, text: "Here is the file.", at: 1 }] },
-  }));
-  write(path.join(source.home, "run/waiting", waiting + ".json"), JSON.stringify({
-    formatVersion: 1, id: waiting, delivery: "queue", text: block(original, duplicate),
+  saveQueue(source.home, session, { paused: true, held: [], userPaused: true, waiting: [{ id: waiting, text: "Here is the file.", message: {
+    text: block(original, duplicate),
     metadata: { kuvo: { parts: { words: "Here is the file.", paths: [original, duplicate] } } },
     files: [original, duplicate].map(file => ({ name: path.basename(file), uri: fileUrl(file) })),
-  }));
+  } }] });
   const move = await begin("available attachment");
   const completed = await outcome(move);
   assert.equal(completed.state, "done", JSON.stringify(completed));
@@ -4773,7 +4747,7 @@ test("a managed attachment moves with both its typed references and its receipt"
   assert.deepEqual(copied.files.map(part => part.source.uri), [fileUrl(first), fileUrl(second)]);
   assert.equal((await target.agents.rows(reopened, session)).find(row => row.id === "msg_quotedAttachment").content[0].text, block(original, duplicate));
   assert.equal((await agentUsers(target, child))[0].files[0].source.uri, fileUrl(third));
-  const saved = readJSON(path.join(target.home, "run/waiting", waiting + ".json"));
+  const saved = savedQueue(target.home, session).waiting[0].message;
   assert.equal(saved.text, block(first, second));
   assert.deepEqual(saved.files.map(file => file.uri), payloads.slice(0, 2).map(([, contents]) =>
     "data:text/plain;base64," + Buffer.from(contents).toString("base64")));

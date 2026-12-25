@@ -183,7 +183,7 @@ async function onBox(t, environment, seed) {
   return { env, home, listener, box, route: "kuvo/agents/api/session/ses_finder" };
 }
 
-const heard = file => fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
+const heard = file => fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").slice(0, -1).map(line => JSON.parse(line)) : [];
 
 /** While the step that runs call_tool is running, its call through the given server is the conversation's own. */
 async function runsWhileItsStepRuns(t, { env, listener, route, box }, given, go) {

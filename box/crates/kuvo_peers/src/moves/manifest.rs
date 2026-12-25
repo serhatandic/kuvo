@@ -51,12 +51,6 @@ pub struct Origin {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Group {
-    pub group: Value,
-    pub messages: Value,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Manifest {
     pub kind: Kind,
@@ -68,8 +62,6 @@ pub struct Manifest {
     pub was_paused: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub group: Option<Group>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queues: Option<BTreeMap<String, Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]

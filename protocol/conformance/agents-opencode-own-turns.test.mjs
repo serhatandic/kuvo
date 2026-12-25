@@ -24,7 +24,7 @@ async function scripted(check, extra = {}, model = {providerID: "opencode-agent"
   write(openCodeProgram(root, home), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} ${quote(log)} "$@"\n`, {mode: 0o755});
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, "box/opencode.json"), JSON.stringify(settings));
-  const heard = kind => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)) : [])
+  const heard = kind => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").slice(0, -1).map(line => JSON.parse(line)) : [])
     .filter(row => !kind || row.kind === kind);
   const server = () => JSON.parse(fs.readFileSync(path.join(home, "run/agents/opencode/server.json"), "utf8"));
   const relay = await localRelay();

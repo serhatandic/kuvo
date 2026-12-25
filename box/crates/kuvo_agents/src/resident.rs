@@ -474,7 +474,7 @@ impl ResidentAgents {
         let (removed, home) = (self.removed.clone(), self.home.clone());
         tokio::task::spawn_blocking(move || {
             crate::program_updates::store::forget_program(&home, kind.name());
-            crate::removed::EarlyVersions::at(&home.join("agents")).keep_from(kind, false)?;
+            crate::removed::EarlyVersions::of(&home).keep_from(kind, false)?;
             crate::runtime_packages::forget_agent(&home.join("agents/runtime"), kind.name())?;
             removed.set(kind, true)
         })

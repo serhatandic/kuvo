@@ -78,6 +78,11 @@ impl Foreground {
         }
     }
 
+    /// Its session's subagents at work now, in the turn or in the background.
+    pub fn subagents(&self) -> usize {
+        self.background.subagents_of(&self.session)
+    }
+
     /// The turn is over: what's still listed goes with it.
     pub fn end_all(&mut self) {
         for (_, (shell, _, _)) in self.commands.drain() {

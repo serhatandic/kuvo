@@ -221,6 +221,14 @@ impl Workspace {
         focus.contains_focused(window, cx) || self.session_menu.active_popover.as_ref().is_some_and(|popover| matches!(popover.anchor(), PopoverAnchor::Row(key) if self.walked.as_ref() == Some(key)))
     }
 
+    /// The group chat whose row has the keyboard, by that row's key.
+    pub(super) fn walked_group_chat(&self, window: &Window, cx: &mut Context<Self>) -> Option<String> {
+        match self.walking(window, cx) {
+            Walking::Bot(key) => crate::group_chats::reference(&key).map(|_| key),
+            _ => None,
+        }
+    }
+
     /// The session the arrows are on, while the keyboard is there: its row, and it.
     pub(super) fn walked_session(&self, window: &Window, cx: &mut Context<Self>) -> Option<(String, String)> {
         let line = self.walked_here(window, cx)?;
@@ -639,7 +647,7 @@ impl Workspace {
                 }
             }
         }
-        self.prune_session_popover();
+        self.prune_session_popover(cx);
         self.show_composer_on_screen(cx);
         if area == Area::Settings {
             self.note_settings_place(cx);
@@ -710,7 +718,7 @@ impl Workspace {
             self.folded = !self.folded;
             self.keep_place(cx);
         }
-        self.prune_session_popover();
+        self.prune_session_popover(cx);
         if !self.sidebar_shown() {
             self.rings.update(cx, |rings, cx| rings.gone(cx));
             self.end_sidebar_resize(cx);
@@ -1029,7 +1037,7 @@ impl Workspace {
             if view.read(cx).selected() != Some(key.as_str()) {
                 continue;
             }
-            match view.read(cx).still_there(&key) {
+            match view.read(cx).still_there(&key, cx) {
                 None => left.push((area, key)),
                 Some(true) => {}
                 Some(false) => {
@@ -1054,7 +1062,7 @@ impl Workspace {
             self.kept_area = Some(self.area.slug().to_owned());
         }
         // (What only lasts while it's open isn't a place to open on: New Bot, Add a Machine.)
-        let keeps = |key: &str| !matches!(key, "new" | "add" | crate::group_chats::NEW) && !key.starts_with("edit-group:");
+        let keeps = |key: &str| !matches!(key, "new" | "add" | crate::group_chats::NEW);
         let mut picked = std::collections::BTreeMap::new();
         for area in [Area::Bots, Area::Queue, Area::Settings] {
             if let Some(selected) = self.area_view(area).and_then(|view| view.read(cx).selected()).filter(|key| keeps(key)) {
@@ -1176,6 +1184,9 @@ impl Workspace {
         match nav {
             Nav::Session(session) => self.listing.is_read() && kuvo_box::sessions::place(self.listing.facts(session)).is_none() && !self.started.contains_key(session),
             Nav::BotChat { bot } => self.bot_gone(bot, cx),
+            Nav::Area(Area::Bots, Some(key)) if crate::group_chats::reference(key).is_some() => {
+                self.area_view(Area::Bots).is_some_and(|view| view.read(cx).still_there(key, cx) == Some(false))
+            }
             Nav::Area(Area::Bots, Some(key)) => key.strip_prefix("bot:").or_else(|| key.strip_prefix("elsewhere:")).is_some_and(|bot| self.bot_gone(bot, cx)),
             _ => false,
         }

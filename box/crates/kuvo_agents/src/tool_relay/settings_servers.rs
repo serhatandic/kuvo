@@ -49,6 +49,18 @@ impl SettingsServers {
         Self { home, engine, read: Mutex::default(), signing: Mutex::default(), sign_ins }
     }
 
+    /// The conversation an engine session belongs to (its parent, for a subagent's), and its folder.
+    async fn engine_session(&self, session: &str) -> Option<(String, PathBuf)> {
+        let path = format!("/api/session/{}", encode(session));
+        let answer = self.engine.call(Method::GET, &path, None, Duration::from_secs(5)).await.ok()?;
+        let row = &answer["data"];
+        if row["id"] != session {
+            return None;
+        }
+        let folder = row["location"]["directory"].as_str().or_else(|| row["directory"].as_str()).map(PathBuf::from).filter(|p| p.is_absolute())?;
+        Some((row["parentID"].as_str().unwrap_or(session).to_owned(), folder))
+    }
+
     async fn read(&self, directory: &Path) -> Result<ComputerServers, String> {
         let (home, folder) = (self.home.clone(), directory.to_owned());
         let layers = tokio::task::spawn_blocking(move || layers(&home, &folder)).await.map_err(|error| error.to_string())??;
@@ -115,15 +127,15 @@ impl ServerHost for SettingsServers {
     fn integration_directory<'a>(&'a self, session: &'a str, engine: bool) -> BoxFuture<'a, Option<PathBuf>> {
         async move {
             if engine {
-                let path = format!("/api/session/{}", encode(session));
-                let answer = self.engine.call(Method::GET, &path, None, Duration::from_secs(5)).await.ok()?;
-                let row = &answer["data"];
-                if row["id"] != session { return None; }
-                return row["location"]["directory"].as_str().or_else(|| row["directory"].as_str()).map(PathBuf::from).filter(|p| p.is_absolute());
+                return Some(self.engine_session(session).await?.1);
             }
             let store = crate::session_store::SessionStore::new(self.home.join("agents/sessions"));
             store.read(session).await.ok().flatten()?.directory().map(PathBuf::from).filter(|p| p.is_absolute())
         }.boxed()
+    }
+
+    fn conversation<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>> {
+        async move { Some(self.engine_session(session).await?.0) }.boxed()
     }
 
     fn integrations<'a>(&'a self, directory: &'a Path) -> BoxFuture<'a, ComputerServers> {

@@ -318,22 +318,19 @@ impl SessionStore {
         let same = |one: &Value, other: &Value| {
             one["providerID"] == other["providerID"] && one["id"] == other["id"]
         };
-        let identical = previous.as_ref().is_some_and(|previous| {
-            same(previous, &model) && previous["variant"] == model["variant"]
+        let identical = move |previous: Option<&Value>, model: &Value| previous.is_some_and(|previous| {
+            same(previous, model) && previous["variant"] == model["variant"]
         });
         if header
             .get("parentID")
             .is_some_and(|parent| !parent.is_null())
             && previous.is_some()
-            && !identical
+            && !identical(previous.as_ref(), &model)
         {
             return Err(invalid("A subagent's model is its agent's to pick."));
         }
         if !connected {
             return Err(invalid("That model's agent isn't connected."));
-        }
-        if identical {
-            return Ok(Some(None));
         }
         let kind = model["providerID"]
             .as_str()
@@ -362,9 +359,15 @@ impl SessionStore {
             Ok(())
         })
         .await?;
-        let (chosen, before) = (model.clone(), previous.clone());
+        // Whether it changes is looked at as it's written: another pick may be on its way there.
+        let (session, chosen) = (id.to_owned(), model.clone());
         let changed = self
-            .change_header(id, move |header| {
+            .mutate_existing_with(id, move |folder| {
+                let mut header = read_header(folder, &session)?.ok_or(ErrorKind::NotFound)?.into_fields();
+                let before = header.get("model").cloned();
+                if identical(before.as_ref(), &chosen) {
+                    return Ok(None);
+                }
                 if !before.as_ref().is_some_and(|before| same(before, &chosen)) {
                     header.remove("context");
                     header.remove("contextWindow");
@@ -379,11 +382,15 @@ impl SessionStore {
                         metadata.insert("kuvoAgent".into(), kind.into());
                     }
                 }
+                files::write_atomic(&folder.join("session.json"), &serde_json::to_vec(&FORMAT.encode(header))?)?;
+                Ok(Some(before))
             })
             .await?;
-        if !changed {
-            return Ok(None);
-        }
+        let previous = match changed {
+            None => return Ok(None),
+            Some(None) => return Ok(Some(None)),
+            Some(Some(previous)) => previous,
+        };
         let mut row = serde_json::json!({
             "type": "model-switched", "id": Self::make_id("msg")?,
             "time": {"created": crate::turn_projection::now()}, "model": model,

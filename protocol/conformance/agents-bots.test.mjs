@@ -103,6 +103,31 @@ for (const [name, providerID, id, scripted] of agents) {
         assert.deepEqual(effort.json.bot.model, { providerID, id, variant: "high" });
         assert.equal((await ask("PATCH", `kuvo/bots/${bot.id}`, { effort: "max" })).status, 400, "not one of its efforts");
       }
+      // The model is its conversation's: one picked in its chat is what its settings name and what
+      // goes along to another computer, whatever was saved with the bot before.
+      const savedBot = () => readJSON(path.join(folder, "bot.json"));
+      const follows = async wanted => {
+        let row;
+        await until(async () => {
+          row = (await ask("GET", "kuvo/bots")).json.bots.find(each => each.id === bot.id);
+          return JSON.stringify([row.model, savedBot().model].map(each => [each.providerID, each.id, each.variant])) === JSON.stringify([wanted, wanted]) && row.modelWords;
+        }, () => `The bot never followed its conversation: ${JSON.stringify([row, savedBot()])}`, 20000, 100);
+        return row.modelWords;
+      };
+      if (providerID === codex) {
+        const picked = await ask("POST", `kuvo/agents/api/session/${session}/model`, { model: { providerID, id, variant: "low" } });
+        assert.ok(picked.status < 300, picked.text);
+        assert.match(await follows([providerID, id, "low"]), /^GPT Test/);
+        const again = await ask("PATCH", `kuvo/bots/${bot.id}`, { effort: "high" });
+        assert.deepEqual(again.json.bot.model, { providerID, id, variant: "high" });
+      }
+      const runs = readJSON(path.join(harness.home, "agents", "sessions", session, "session.json")).model;
+      const rightly = await follows([runs.providerID, runs.id, runs.variant]);
+      // (Saved with an account that's gone since, as before accounts had names of their own.)
+      write(path.join(folder, "bot.json"), JSON.stringify({ ...savedBot(), model: { providerID: `${providerID}@gone`, id } }));
+      assert.equal((await ask("PATCH", `kuvo/bots/${bot.id}`, { work: { limits: { atOnce: 2 } } })).status, 200);
+      assert.equal(await follows([runs.providerID, runs.id, runs.variant]), rightly);
+      assert.notEqual(rightly, "Model unavailable");
       // Brought here (Move to Computer); and told again what it is as its words change (an update).
       const arrived = await ask("POST", `kuvo/bots/${bot.id}/arrived`, {});
       assert.equal(arrived.status, 200, arrived.text);

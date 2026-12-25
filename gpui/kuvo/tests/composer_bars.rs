@@ -308,6 +308,20 @@ fn activity_lists_this_conversations_outputs_and_opens_the_recorded_version(cx: 
     assert!(shown(cx, "activity-lines") && !shown(cx, "activity-all-outputs"));
 }
 
+#[gpui::test]
+fn a_deleted_file_without_a_last_copy_stays_listed_and_says_why(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.add_output("ses_signup", json!({
+        "id": "art_went", "path": "/tmp/went.md", "name": "went.md", "kind": "document", "type": "text/markdown",
+        "gone": 1_760_000_000., "latest": { "n": 1, "reason": "cleared" },
+    }), b"");
+    let (_, cx) = conversation(cx, &stand_in, "ses_signup");
+    click(cx, "conversation-activity-button");
+    click(cx, "activity-outputs");
+    click(cx, "activity-output-art_went");
+    assert!(shown(cx, "activity-preview-none") && !shown(cx, "activity-preview-failed"));
+}
+
 /// The button's dot says what's most pressing while the column is closed: something waits on you,
 /// else something runs.
 #[gpui::test]

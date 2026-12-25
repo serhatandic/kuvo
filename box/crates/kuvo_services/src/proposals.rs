@@ -385,8 +385,6 @@ struct Record {
     bot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    group: Option<String>,
     payload: Value,
     /// (Of an `und_` file) nothing was done yet: `ProposalKind::offered` answers it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -551,10 +549,6 @@ impl Proposals {
     }
 
     async fn put(&self, asker: Asker, draft: Draft, of: Option<&Open>) -> Result<Proposed, String> {
-        let group = match self.0.engine.get() {
-            Some(engine) => engine.turn_group(&asker.session).await.map(|group| group.id),
-            None => None,
-        };
         let unsaved = |error: std::io::Error| format!("Couldn't keep the proposal: {error}");
         let made = {
             let _writing = self.0.writing.lock().expect("proposals");
@@ -584,7 +578,6 @@ impl Proposals {
                 reason: draft.reason.filter(|reason| !reason.trim().is_empty()),
                 bot: asker.bot,
                 name: asker.name,
-                group,
                 payload: draft.payload,
                 offer: false,
                 answered: None,
@@ -626,7 +619,6 @@ impl Proposals {
             reason: None,
             bot: asker.bot,
             name: asker.name,
-            group: None,
             payload: done.payload,
             offer: done.show.is_some(),
             answered: None,
@@ -893,7 +885,7 @@ impl Proposals {
     /// The open ones the person is told of, as the bell has them.
     pub fn offers(&self) -> Vec<Value> {
         self.open().iter().filter(|record| !record.quiet)
-            .map(|record| json!({ "id": record.id, "session": record.session, "at": record.at, "group": record.group }))
+            .map(|record| json!({ "id": record.id, "session": record.session, "at": record.at }))
             .collect()
     }
 
@@ -1000,7 +992,6 @@ impl Proposals {
                     told: &answered.told,
                     line: &answered.line,
                     card: Some(&answered.card),
-                    group: record.group.as_deref(),
                 };
                 told = match answered.then {
                     Then::NextTurn => wake.keep_unanswered(&answer).await.is_ok() && wake.tell_with_next(&answer).await.is_ok(),
@@ -1195,7 +1186,7 @@ fn card(record: &Record, view: Result<View, String>) -> Value {
     };
     filled(json!({
         "id": record.id, "session": record.session, "kind": "other", "posted": true,
-        "title": record.title, "message": message, "dismiss": true, "group": record.group,
+        "title": record.title, "message": message, "dismiss": true,
         "shown": filled(json!({
             "title": view.asks.as_ref().map_or(&record.title, |(asks, _)| asks),
             "line": view.asks.as_ref().map(|(_, line)| line).or(view.line.as_ref()), "why": record.reason, "waits": false, "note": view.note,

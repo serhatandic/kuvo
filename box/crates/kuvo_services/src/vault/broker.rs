@@ -182,8 +182,6 @@ impl Broker {
     }
 
     pub async fn question(&self, kind: AskKind, caller: &Identity) -> Question {
-        let turn_group = self.reader.turn_group(&caller.root).await;
-        let group = caller.group.clone().or_else(|| turn_group.as_ref().map(|group| group.id.clone()));
         Question {
             kind,
             session: (!caller.root.is_empty()).then(|| caller.root.clone()),
@@ -192,9 +190,8 @@ impl Broker {
             bot: caller.bot.as_ref().map(|bot| bot.id.clone()),
             bot_name: caller.bot.as_ref().map(|bot| bot.name.clone()),
             machine: self.machine.clone(),
-            group_name: turn_group.and_then(|group| group.name),
-            always: group.is_none() && caller.always_for(&self.account).is_some(),
-            group,
+            always: caller.group.is_none() && caller.always_for(&self.account).is_some(),
+            group: caller.group.clone(),
             ..Question::default()
         }
     }

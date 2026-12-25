@@ -383,7 +383,7 @@ pub enum MoveEngineError {
     MissingOwnership,
     Busy,
     WaitingQueue,
-    UnreadableQueue(Option<io::Error>),
+    UnreadableQueue(io::Error),
     Storage(io::Error),
     Upstream(Box<dyn std::error::Error + Send + Sync>),
 }
@@ -541,7 +541,7 @@ impl std::error::Error for MoveEngineError {
         match self {
             Self::Upstream(error) => Some(error.as_ref()),
             Self::Storage(error) => Some(error),
-            Self::UnreadableQueue(Some(error)) => Some(error),
+            Self::UnreadableQueue(error) => Some(error),
             _ => None,
         }
     }
@@ -756,7 +756,7 @@ impl Engine {
         });
         let kept = self
             .queues
-            .keep_for_turn(
+            .keep(
                 session,
                 queued.as_ref().unwrap_or(&prompt),
                 Some(&letter.words),

@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use kuvo_store::work_queue;
+use kuvo_store::{messages, work_queue};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::Error;
@@ -34,6 +34,13 @@ impl Files {
     pub fn queue_state<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, Error> {
         let Some(kept) = self.queue(|tables| tables.state(name))?.flatten() else { return Ok(None) };
         serde_json::from_value(kept).map(Some).map_err(|error| file_error(&self.path(work_queue::FILE), "read", error.into()))
+    }
+
+    /// Whether a message waits in any conversation here.
+    pub fn messages_wait(&self) -> Result<bool, Error> {
+        messages::read_in(&self.home, messages::line::any)
+            .map(Option::unwrap_or_default)
+            .map_err(|error| file_error(&self.path(messages::FOLDER), "read", io::Error::other(error)))
     }
 
     pub fn path(&self, relative: &str) -> PathBuf {

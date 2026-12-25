@@ -38,20 +38,17 @@ test('a device that takes in nothing of what waits for it is dropped, though the
     const closed = closeCode(client);
     await hello(client, secret);
     // It stops reading and sends itself more than the network between holds: the relay keeps
-    // what it can't pass on, and stops reading the device until that goes.
+    // what it can't pass on, and stops reading the device until that goes. When the network is full
+    // shows nowhere: until then something may wait for a moment at a check, and be gone by the next.
     client.pause();
     const chunk = bytes([2], addressOf(secret), randomBytes(60_000));
     for (let i = 0; i < 200; i++) client.send(chunk);
-    let last = -1, same = 0;
-    await until('the relay holds back its reading', () => {
-      const now = client.bufferedAmount;
-      same = now > 0 && now === last ? same + 1 : 0;
-      last = now;
-      return same >= 5;
-    });
-    for (let window = 0; window < 6; window++) t.mock.timers.tick(100);
-    const outcome = await Promise.race([closed, pause(2000).then(() => 'still connected')]);
-    assert.equal(outcome, 1006);
+    for (let check = 0; check < 60 && relay.connections() > 0; check++) {
+      await pause(100);
+      t.mock.timers.tick(100);
+    }
+    assert.equal(relay.refusals().slow, 1, 'dropped for what waits for it');
+    assert.equal(await Promise.race([closed, pause(5000).then(() => 'still connected')]), 1006);
     await until('the relay lets it go', () => relay.connections() === 0);
   } finally {
     await relay.close();

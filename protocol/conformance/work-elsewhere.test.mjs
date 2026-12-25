@@ -513,8 +513,8 @@ test("a letter from another computer honors now and explicitly queued delivery",
   const queued = await tool("send_message", { to: "ses_docs", text: "After this turn.", delivery: "queue" });
   assert.equal(queued.isError, false, queued.text);
   await until(async () => {
-    const queue = await labCall("GET", "kuvo/sessions/ses_docs/queue?items=1", undefined, { "x-kuvo-from": "app" });
-    return queue.json?.items?.some(item => JSON.stringify(item).includes("After this turn."));
+    const queue = await labCall("GET", "kuvo/agents/api/session/ses_docs/inbox", undefined, { "x-kuvo-from": "app" });
+    return queue.json?.data?.some(item => JSON.stringify(item).includes("After this turn."));
   }, "The queued letter did not arrive", 60000, 250);
   assert.equal(lab.agents.sent("session/cancel").length, 0);
   lab.agents.go("letter-done");

@@ -21,6 +21,7 @@ pub mod hooks;
 pub mod inbox;
 pub mod live_asks;
 pub mod login_path;
+mod saved_outputs;
 pub mod opencode;
 pub(crate) mod output_tail;
 pub mod permissions;

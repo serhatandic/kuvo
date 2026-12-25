@@ -1,6 +1,6 @@
 //! Where a conversation's messages go: the line the coding agents keep for theirs.
 
-use std::{io, sync::Arc, time::Duration};
+use std::{io, sync::Arc};
 
 use http::StatusCode;
 use serde_json::{Map, Value};
@@ -55,11 +55,6 @@ fn io_status(error: &io::Error) -> StatusCode {
 }
 
 impl Target<'_> {
-    /// The process a handoff to it depends on: one that ends can't take it.
-    pub(crate) fn pid(self) -> u32 {
-        std::process::id()
-    }
-
     pub(crate) async fn inbox(self, _engine: &Engine, session: &str) -> Result<Vec<Inbox>, api::Error> {
         let rows = self
             .0
@@ -147,14 +142,13 @@ impl Target<'_> {
         engine: &Engine,
         session: &str,
         prompt: &Prompt,
-        _wait: Duration,
     ) -> Result<Value, api::Error> {
         let header = self.0.session(session).await.map_err(answered)?;
         let named = |header: &Map<String, Value>| header.get("model").is_some_and(|model| model["providerID"].is_string());
         if header.as_ref().is_some_and(|header| !named(header))
             && let Some(model) = crate::start_session::starting_model(engine).await
         {
-            self.0.select_model(session, model, None).await.map_err(answered)?;
+            self.0.select_model(session, model).await.map_err(answered)?;
         }
         self.0
             .put_in_line(

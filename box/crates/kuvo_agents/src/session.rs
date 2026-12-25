@@ -339,6 +339,22 @@ pub trait ActiveTurn: Send + Sync {
     fn abort_start(&self) -> AdapterCall<'_, ()> {
         self.interrupt()
     }
+
+    /// Whether stopping it now, between two steps, ends nothing it started: then its work can go
+    /// on from here on another model. (Its subagents, and what it asks, Kuvo knows itself.)
+    fn leave(&self) -> AdapterCall<'_, Leave> {
+        Box::pin(async { Ok(Leave::Now) })
+    }
+}
+
+/// Whether a turn can be left between two steps (`ActiveTurn::leave`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Leave {
+    Now,
+    /// Not while what it left running goes on: stopping the turn would end that too.
+    LeftRunning,
+    /// Its agent doesn't say what a stop would end: only its next turn can run elsewhere.
+    Never,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -379,6 +395,41 @@ pub(crate) fn is_process_lost(error: &io::Error) -> bool {
 
 pub(crate) const PROCESS_CARRY_ON: &str = "Your previous step was interrupted when your process stopped. Carry on with the user's request and any added messages from where you left off; check what already happened before repeating any actions.";
 
+/// What an agent that has the message already is told as the turn goes on on another model.
+pub(crate) const SWITCH_CARRY_ON: &str = "Carry on with my last message from where you left off: you're on another model now.";
+
+/// Why a turn has another native attempt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Again {
+    /// Its process went.
+    Process,
+    /// It was put on another model.
+    Switched,
+}
+
+impl Again {
+    /// What its agent is asked: the message the turn began with, as `original` where it's known,
+    /// for one that never saw it.
+    pub(crate) fn asks(self, original: Option<&str>) -> String {
+        match (self, original.filter(|text| !text.is_empty())) {
+            (Self::Process, Some(text)) => format!("{PROCESS_CARRY_ON}{ORIGINAL}{text}"),
+            (Self::Process, None) => PROCESS_CARRY_ON.to_owned(),
+            (Self::Switched, Some(text)) => text.to_owned(),
+            (Self::Switched, None) => SWITCH_CARRY_ON.to_owned(),
+        }
+    }
+
+    /// The message itself in what an earlier attempt was asked (`asks`), if it had it.
+    pub(crate) fn original(asked: &str) -> Option<&str> {
+        match asked.strip_prefix(PROCESS_CARRY_ON) {
+            Some(rest) => rest.strip_prefix(ORIGINAL),
+            None => (asked != SWITCH_CARRY_ON).then_some(asked),
+        }
+    }
+}
+
+const ORIGINAL: &str = "\n\nOriginal message:\n";
+
 /// What a native maker needs before the original user prompt. A maker that took the same
 /// message in an earlier attempt is asked to carry on, not to run it twice.
 #[derive(Default)]
@@ -393,7 +444,7 @@ impl Handover {
             prompt.text = if self.process_recovery {
                 PROCESS_CARRY_ON
             } else {
-                "Carry on with my last message from where you left off: you're on another model now."
+                SWITCH_CARRY_ON
             }.into();
             prompt.files.clear();
         }

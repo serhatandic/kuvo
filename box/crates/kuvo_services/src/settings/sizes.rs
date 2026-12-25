@@ -122,6 +122,8 @@ fn real(path: &Path) -> PathBuf {
 }
 /// Where the coding agents keep each session's own folder, under Kuvo's home.
 const SESSIONS: &str = "agents/sessions";
+/// Where the files that came with each session's messages are kept, as long as it is.
+const ATTACHMENTS: &str = "attachments";
 /// Where a bot keeps its files, in its own folder.
 pub(super) const BOT_FILES: &str = "workspace";
 /// The folders Kuvo makes in its own, all of them: one that isn't here is somebody else's.
@@ -162,7 +164,10 @@ async fn measure_sizes(home: &Path) -> io::Result<Sizes> {
         let folders = entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
         folders.filter_map(|entry| Some((entry.file_name().into_string().ok()?, entry.path()))).collect::<Vec<_>>()
     };
-    let sessions = folders(&root.join(SESSIONS)).into_iter().map(|(id, path)| (id, of(&path))).collect();
+    let mut sessions = BTreeMap::<String, u64>::new();
+    for (id, path) in [SESSIONS, ATTACHMENTS].iter().flat_map(|kept| folders(&root.join(kept))) {
+        if id.starts_with("ses_") { *sessions.entry(id).or_default() += of(&path); }
+    }
     let bots = folders(&root.join("bots")).into_iter().map(|(id, path)| (id, of(&path.join(BOT_FILES)))).collect();
     // (None hidden: those are a program's, like Finder's. Nor the folder someone chose for worktrees.)
     let unknown = folders(&root)
@@ -200,6 +205,7 @@ mod tests {
         write(&home.join("bots/bot_a/workspace/notes/film"), 400_000);
         write(&home.join("bots/bot_a/memory/one"), 100_000);
         write(&home.join("agents/sessions/ses_a/log"), 50_000);
+        write(&home.join("attachments/ses_a/film"), 300_000);
         write(&home.join("build/debug/thing"), 500_000);
         let kept = json!({"worktrees": [{"root": inside}, {"root": elsewhere}, {"root": folder.path().join("gone")}]});
         write(&home.join("box/worktrees.json"), 0);
@@ -210,6 +216,6 @@ mod tests {
         assert_eq!(sizes.trees.len(), 2, "one that’s gone has no size");
         assert!((400_000..500_000).contains(&sizes.bots["bot_a"]), "its files, not what it remembers");
         assert_eq!(sizes.unknown.keys().collect::<Vec<_>>(), ["build"]);
-        assert!(sizes.session(&home, "ses_a").unwrap() >= 50_000);
+        assert!(sizes.session(&home, "ses_a").unwrap() >= 350_000, "with what was attached to it");
     }
 }

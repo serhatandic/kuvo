@@ -1,6 +1,6 @@
 //! Mark all as read on one computer, as a client asks for it. Session marks use the
-//! same path as opening a conversation; group marks use the group's own durable actor.
-use std::collections::BTreeSet;
+//! same path as opening a conversation, group marks the group chat's own.
+use std::{collections::BTreeSet, sync::Arc};
 
 use futures_util::{StreamExt, stream};
 use http::StatusCode;
@@ -8,24 +8,21 @@ use kuvo_engine::{Engine, LocalSessions, Read};
 use kuvo_protocol::routes::post_kuvo_sessions_read as route;
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
 
-use crate::{
-    bots::{Bots, here::BotHere},
-    groups::{runner::Request, service::Groups},
-};
+use crate::{bots::{Bots, here::BotHere}, group_chats::GroupChatService};
 
 pub fn register(
     routes: &mut Registry,
     engine: Engine,
     sessions: LocalSessions,
     bots: Bots,
-    groups: Option<Groups>,
+    group_chats: Option<Arc<dyn GroupChatService>>,
 ) {
     routes.register::<route::Spec, _, _>(Access::Any, move |call| {
-        let (engine, mut sessions, bots, groups) = (
+        let (engine, mut sessions, bots, group_chats) = (
             engine.clone(),
             sessions.clone(),
             bots.clone(),
-            groups.clone(),
+            group_chats.clone(),
         );
         async move {
             let query = call
@@ -98,24 +95,14 @@ pub fn register(
                 incomplete = true;
             }
 
-            // Groups are not filed under projects. Read them only for the all-computer scope.
+            // Group chats are in no project. Read them only for everything here.
             if project.is_none()
-                && let Some(groups) = groups
+                && let Some(group_chats) = &group_chats
             {
-                available = true;
-                let listed = groups.list().await;
-                for group in listed["groups"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|group| group["unread"] == true)
-                {
-                    let Some(id) = group["id"].as_str() else {
-                        continue;
-                    };
-                    if groups.request(id, Request::Viewed).await.is_ok() {
-                        read += 1;
-                    } else {
+                match group_chats.read_all().await {
+                    Ok(chats) => read += chats,
+                    Err(error) => {
+                        eprintln!("Could not mark the group chats read: {error}");
                         incomplete = true;
                     }
                 }

@@ -2,7 +2,7 @@
 
 use std::{path::Path, time::Duration};
 
-use kuvo_agents::session_store::SessionStore;
+use kuvo_agents::{cursor::folders, session_store::SessionStore};
 use kuvo_os::timer_fires::{self, Timer};
 use kuvo_store::home::Home;
 use tokio::task::JoinHandle;
@@ -14,23 +14,37 @@ const EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// and that macOS was asking something.
 const RETIRED: [&str; 2] = ["work/sent.json", ".system-asking"];
 
-/// The retired files at once, and the agents' old temporary files some time after the start and
-/// then once a day.
+/// The retired files and what Grok Build kept of deleted conversations at once, and again with the
+/// agents' old temporary files some time after the start and then once a day.
 pub(super) fn follow(home: Home, sessions: SessionStore) -> JoinHandle<()> {
     tokio::spawn(async move {
         let run = home.run();
         if let Err(error) = tokio::task::spawn_blocking(move || retire(&run)).await {
             eprintln!("Couldn't remove files nothing uses any more: {error}");
         }
+        let_go(&home, &sessions).await;
         let mut wait = FIRST;
         loop {
             timer_fires::sleep(Timer::AgentScratchDaily, wait).await;
             wait = EVERY;
+            let_go(&home, &sessions).await;
             if let Err(error) = kuvo_agents::scratch::sweep(&home, &sessions).await {
                 eprintln!("The agents' old temporary files stay for now: {error}");
             }
         }
     })
+}
+
+/// What Grok Build kept of conversations that are gone, and what they all shared before each had a
+/// folder of its own. (Just updated, that's too early: it goes with a later pass.)
+async fn let_go(home: &Home, sessions: &SessionStore) {
+    let run = home.run();
+    if let Err(error) = folders::sweep(home, sessions, move || kuvo_peers::moves::keeping(&run)).await {
+        eprintln!("What Grok Build kept of deleted conversations stays for now: {error}");
+    }
+    if let Err(error) = folders::retire_shared(home).await {
+        eprintln!("What Grok Build's conversations shared before stays for now: {error}");
+    }
 }
 
 fn retire(run: &Path) {

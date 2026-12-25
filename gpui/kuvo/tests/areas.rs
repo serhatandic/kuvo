@@ -77,11 +77,11 @@ fn the_column_keeps_bots_and_sessions_and_each_opens_beside_it(cx: &mut TestAppC
     cx.dispatch_action(kuvo::area::ShowBots);
     assert_eq!(area(&workspace, cx), Area::Bots);
     assert!(bounds(cx, "bot-bot_mira").is_some());
-    assert!(bounds(cx, "group-grp_launch").is_some(), "group chats under the bots");
-    assert!(bounds(cx, "group-grp_launch").unwrap().bottom() < bounds(cx, "session-project-ses_signup").expect("the sessions stay listed").top());
+    assert!(bounds(cx, "group-group_chat_grplaunch").is_some(), "group chats under the bots");
+    assert!(bounds(cx, "group-group_chat_grplaunch").unwrap().bottom() < bounds(cx, "session-project-ses_signup").expect("the sessions stay listed").top());
     assert!(bounds(cx, "bots-empty").is_some(), "nothing picked yet");
-    click(cx, "group-grp_launch");
-    assert!(bounds(cx, "group-chat").is_some());
+    click(cx, "group-group_chat_grplaunch");
+    assert!(bounds(cx, "group-chat-page").is_some());
     assert_eq!(title(&workspace, cx).as_deref(), Some("Launch crew"));
     click(cx, "bot-bot_mira");
     assert_eq!(title(&workspace, cx).as_deref(), Some("Mira"));
@@ -972,10 +972,10 @@ fn resizable_sidebar_switches_to_avatars_below_the_threshold(cx: &mut TestAppCon
     assert!(bounds(cx, "bot-avatar-at-work").is_some());
     assert!(bounds(cx, "bot-avatar-needs-you").is_some());
     // The compact sidebar keeps group chats below the bots, in tiles like theirs, marked as they are.
-    let group = bounds(cx, "bot-avatar-group:grp_launch").expect("compact group chat");
+    let group = bounds(cx, "bot-avatar-group_chat:group_chat_grplaunch:keyA").expect("compact group chat");
     assert_eq!(group.size.width, px(48.));
-    assert!(bounds(cx, "group-grp_launch-at-work").is_some());
-    assert!(bounds(cx, "group-grp_launch-when-12m").is_none());
+    assert!(bounds(cx, "group-group_chat_grplaunch-at-work").is_some());
+    assert!(bounds(cx, "group-group_chat_grplaunch-when-12m").is_none());
     let mira = bounds(cx, "bot-avatar-bot:bot_mira").unwrap();
     let inbox = bounds(cx, "bot-avatar-bot:bot_inbox").unwrap();
     assert_eq!(mira.size.width, px(48.));

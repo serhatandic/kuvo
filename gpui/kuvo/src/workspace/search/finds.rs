@@ -12,7 +12,7 @@ use crate::area::Area;
 use crate::areas::{Bots, Reading};
 use crate::bots::There;
 use crate::group_chats;
-use crate::groups::avatars;
+use crate::group_chats::avatars;
 use crate::settings::{box_key, layout, rows::YOURS, yours_key};
 use crate::sidebar::matched_sessions;
 use crate::time;
@@ -215,7 +215,7 @@ impl Workspace {
     pub(super) fn names_failed(&self, cx: &App) -> Vec<&'static str> {
         let sessions = matches!(self.lists(), Lists::Failed(_)) && !self.listing().is_read();
         let bots = matches!(self.area_view(Area::Bots).map(|view| view.read(cx).bots()), Some(Reading::Failed(_)));
-        let groups = self.group_chats_read(cx) == Some(Some(false)) || self.bots_now(cx).is_some_and(|bots| bots.groups_failed.is_some() && bots.groups.is_empty());
+        let groups = self.group_chats_read(cx) == Some(Some(false));
         [(sessions, "sessions"), (bots, "bots"), (groups, "group chats")].into_iter().filter(|(failed, _)| *failed).map(|(_, name)| name).collect()
     }
 
@@ -296,8 +296,7 @@ impl Workspace {
         let listed = self.area_view(Area::Bots).and_then(|view| view.read(cx).group_chats()).and_then(|chats| chats.read(cx).list.as_ref());
         let led = listed.into_iter().flat_map(|list| &list.group_chats).filter(|chat| waits(chat.mark()));
         let led = led.map(|chat| hit(&chat.group_chat.id, group_chats::key(&chat.group_chat), &chat.name, avatars::members_of(chat, bots)));
-        let here = bots.groups.iter().filter(|group| waits(group.mark()));
-        led.chain(here.map(|group| hit(&group.id, format!("group:{}", group.id), &group.name, avatars::places(&group.members, bots)))).collect()
+        led.collect()
     }
 
     /// The window's places and Settings' pages, each with what it's found by besides its name.
@@ -352,7 +351,7 @@ fn been_key(nav: &Nav) -> Option<String> {
         Nav::Landing | Nav::List(_) | Nav::Area(Area::Sessions | Area::Bots, None) => return None,
         Nav::Session(id) => format!("session {id}"),
         Nav::BotChat { bot } => format!("bots bot:{bot}"),
-        Nav::Area(Area::Bots, Some(key)) if bot_of(key).is_some() || key.starts_with("group:") || group_chats::reference(key).is_some() => match bot_of(key) {
+        Nav::Area(Area::Bots, Some(key)) if bot_of(key).is_some() || group_chats::reference(key).is_some() => match bot_of(key) {
             Some(bot) => format!("bots bot:{bot}"),
             None => format!("bots {key}"),
         },

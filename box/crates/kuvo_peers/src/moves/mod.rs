@@ -8,8 +8,6 @@ mod attachment_paths;
 mod background;
 mod driver;
 mod forward_evidence;
-mod group_moves;
-pub use group_moves::{GroupCall, GroupMove, GroupMovePort};
 mod handoff;
 mod left;
 mod listing;
@@ -551,6 +549,19 @@ fn retention_journals(run: &Path) -> io::Result<Vec<Journal>> {
         records.push(record);
     }
     Ok(records)
+}
+
+/// The conversations whose files a move from here still keeps: one under way, or one that arrived
+/// lately enough that what it left here hasn't gone yet. An error if that can't all be read.
+pub fn keeping(run: &Path) -> io::Result<BTreeSet<String>> {
+    // The journals first: a move that ends meanwhile notes what it left before its journal goes.
+    let mut sessions: BTreeSet<_> =
+        retention_journals(run)?.into_iter().flat_map(|journal| journal.sessions).collect();
+    if read_json(&run.join("moves/left.json"))?.is_some_and(|left: Value| !left.is_array()) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "What moves left here can't be read."));
+    }
+    sessions.extend(left::read(run)?.into_iter().flat_map(|left| left.sessions));
+    Ok(sessions)
 }
 
 fn retention_departures(run: &Path) -> io::Result<Vec<Departure>> {

@@ -88,6 +88,26 @@ fn it_opens_on_the_models_provider_and_a_pick_puts_the_conversation_on_it(cx: &m
     assert_eq!(chip(&workspace, cx).as_deref(), Some("GPT-6"));
 }
 
+// Picked quickly one after another, its box hears of them in turn, and of the last one last.
+#[gpui::test]
+fn of_quick_picks_the_last_is_the_last_its_box_hears_of(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = conversation(cx, stand_in.clone());
+    let composer = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).composer().clone());
+    let model = |provider: &str, id: &str| kuvo_box::typed::ModelRef { provider_id: provider.into(), id: id.into(), variant: None };
+    composer.update(cx, |composer, cx| {
+        composer.pick(model("openai", "gpt-6"), cx);
+        composer.pick(model("google", "gemini-3-pro"), cx);
+        composer.pick(model("anthropic", "claude-opus-5-5"), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(picked(&stand_in), vec![
+        json!({ "providerID": "openai", "id": "gpt-6" }),
+        json!({ "providerID": "anthropic", "id": "claude-opus-5-5" }),
+    ]);
+    assert_eq!(chip(&workspace, cx).as_deref(), Some("Claude Opus 5.5"));
+}
+
 #[gpui::test]
 fn shift_command_m_opens_it_and_what_is_typed_is_found_and_picked_with_return(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

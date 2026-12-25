@@ -17,6 +17,9 @@ pub struct ToolCall {
     pub grant: Option<GrantKey>,
     pub work_source: Option<WorkSource>,
     pub tool: GroupChatTool,
+    /// All of an answer that was too long for a message. Only the group chat's computer sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole: Option<SharedFile>,
 }
 
 /// How a member's computer got on with a file. No `why`: the member has it.
@@ -170,14 +173,31 @@ pub enum MailKind {
     Older {
         before: GroupChatId,
     },
+    // (A host from before `newest` and `before` answers with the first page after `after`.)
     Read {
         group_chat: GroupChatRef,
         after: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        newest: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<u64>,
+        // Reads `Changed`, which a host from before never sends.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        changes: bool,
     },
     Detail {
         request: String,
         #[serde(deserialize_with = "crate::later::field")]
         detail: GroupChatDetail,
+    },
+    // A `Detail` as JSON: whole, or as what differs from the frame before it. One that doesn't fit
+    // the frame the reader has is never applied: it asks for a whole one.
+    Changed {
+        request: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        whole: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delta: Option<serde_json::Value>,
     },
     // Serving computer forwards an authenticated user command. A stop
     // overtakes what the person did before it and names those deliveries: they're void.
@@ -267,6 +287,13 @@ pub enum MailKind {
         // How its work went, once all of it has ended.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         ended: Vec<Ending>,
+    },
+    // The chat was deleted, so nothing of it is kept and its member there isn't told of it any more. Without
+    // a member, to a computer the person used it from. Only to one with MANAGE_FEATURE.
+    Forget {
+        group_chat: GroupChatRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        member: Option<MemberId>,
     },
     CheckTask {
         part: GroupChatAssignment,

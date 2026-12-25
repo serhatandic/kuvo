@@ -5,8 +5,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, readJSON, until } from "./adapter.mjs";
+import { setTimeout as delay } from "node:timers/promises";
+import { boxBinary, readJSON, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { chosen } from "./settings-store.mjs";
 
 const app = { "x-kuvo-from": "app" };
 const slow = 60000;
@@ -157,6 +159,40 @@ test("a model only one computer has says where it is on both, before and after i
   }, "It still says that a computer lacks Orbit 2.", slow, 200);
 });
 
+test("with more rules than every computer can have, one that never allows something counts on all of them", { timeout: 240000 }, async t => {
+  const { computer, leases } = await bench(t);
+  const [a, b] = [await computer("Studio"), await computer("Lab")];
+  const tool = n => "rule-" + Buffer.from(`shell tool-${n} *`).toString("base64url");
+  fs.mkdirSync(path.dirname(file(a)), { recursive: true });
+  fs.writeFileSync(file(a), JSON.stringify({ permissions: [
+    ...Array.from({ length: 502 }, (_, n) => ({ action: "shell", resource: `tool-${n} *`, effect: "allow" })),
+    { action: "webfetch", resource: "old.example.com", effect: "deny" },
+  ] }));
+  const studio = a.connect(await a.start().ready());
+  const lab = await joins(leases, studio, b);
+  await has(lab.ask, "permissions", site("old.example.com"), "deny", "What Studio never allows didn't come to Lab.");
+
+  await never(lab.ask, "lab.example.com");
+  await has(studio, "permissions", site("lab.example.com"), "deny", "What Lab never allows didn't come to Studio.");
+  await never(studio, "studio.example.com");
+  await has(lab.ask, "permissions", site("studio.example.com"), "deny", "What Studio never allows since didn't come to Lab.");
+
+  // What there's no room for goes on holding on its own computer, and says so.
+  const only = await has(studio, "permissions", tool(501), "allow", "A rule there's no room for elsewhere went from Studio too.");
+  assert.match(only.said?.words ?? "", /^Only on this (Mac|PC|computer): your other computers have no room for more rules\.$/);
+  assert.equal((await rowOf(studio, "permissions", tool(1))).said, undefined);
+  assert.equal(await rowOf(lab.ask, "permissions", tool(501)), undefined);
+  const { form } = (await rowOf(studio, "permissions", "add")).actions[0];
+  const more = await studio("POST", "kuvo/settings/permissions/add/add", { was: form.revision, values: { does: "webfetch", "which-webfetch": "docs.rs", effect: "allow" } }, app);
+  assert.deepEqual([more.status, more.json.message], [409, "There’s no room for another rule that allows something, so it wasn’t added. Remove one first."]);
+
+  // Making one stricter works however many there are, and so does removing one.
+  await choose(studio, "permissions", tool(2), "deny");
+  await has(lab.ask, "permissions", tool(2), "deny", "A rule made stricter on Studio didn't come to Lab.");
+  await choose(studio, "permissions", tool(3), "remove");
+  await until(async () => !await rowOf(lab.ask, "permissions", tool(3)), "A rule removed on Studio stayed on Lab.", slow, 200);
+});
+
 test("three computers keep every choice while the main one is away, and agree once it's back", { timeout: 300000 }, async t => {
   const { computer, leases } = await bench(t);
   const [a, b, c] = [await computer("Studio"), await computer("Lab"), await computer("Attic")];
@@ -265,4 +301,26 @@ test("a choice made while the main computer is on an earlier Kuvo counts here, a
   await main.stop();
   const updated = a.connect(await a.start(boxBinary()).ready());
   await has(updated, "new-sessions", "branch-prefix", "lab/", "The updated main computer never had it.");
+});
+
+test("a computer whose update can still be taken back exchanges no choices until it's kept", { timeout: 240000 }, async t => {
+  const { computer, leases } = await bench(t);
+  const [a, b] = [await computer("Studio"), await computer("Lab")];
+  const studio = a.connect(await a.start().ready());
+  // Lab as a beta left it, trying its update.
+  const old = "true", kept = name => path.join(b.home, name);
+  write(kept("box/agents-update-themselves.json"), old);
+  write(kept("run/previous"), "versions/older/bin");
+  const lab = await joins(leases, studio, b);
+  await choose(studio, "updates", "agent-versions", "early");
+  await choose(studio, "instructions", "instructions", "Said after it.");
+  await has(lab.ask, "instructions", "instructions", "Said after it.", "Lab never had what Studio said last.");
+  await delay(3000);
+  // Going back now, the beta would find nothing agreed on that it doesn't have itself.
+  assert.equal(fs.existsSync(kept("box/setup-choices.json")), false);
+  assert.equal(chosen(b.home, "agent-updates").themselves, true);
+  fs.rmSync(kept("run/previous"));
+  await has(lab.ask, "updates", "agent-versions", "early", "The setup's choice never came once the update was kept.");
+  assert.equal(fs.readFileSync(kept("box/agents-update-themselves.json"), "utf8"), old);
+  assert.equal((await rowOf(studio, "updates", "agent-versions")).value, "early");
 });

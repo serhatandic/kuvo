@@ -849,3 +849,33 @@ fn sessions_made_for_a_group_chat_are_in_no_list_of_yours() {
         assert_eq!(merged.wholes, 1);
     }
 }
+
+/// A project's ID is told with its row, and one from a computer that doesn't say it has none.
+#[test]
+fn a_peers_project_says_its_id_only_where_its_computer_does() {
+    let run = tempfile::tempdir().unwrap();
+    let member = Member { id: None, key: PEER, address: None, name: "Other".into(), kind: ComputerKind::Machine };
+    let roster = Roster { here: Some([1; 32]), main: Some([1; 32]), name: "Here".into(), members: vec![member] };
+    let bridge = BridgeAdmission { release: PreparedRelease { version: "0.8.0".into(), sha256: "fixture".into() }, local_trial: false };
+    let (reader, _published) = controlled_reader(run.path().to_owned(), roster, bridge, NOW);
+    let mut view = (*reader.view()).clone();
+    let before = json!({"directory": "/work/before", "facts": {"name": "Before", "asking": 0, "working": 0, "shown": [], "total": 0}});
+    let mut newer = before.clone();
+    newer["directory"] = json!("/work/newer");
+    newer["facts"]["id"] = json!("project_0123456789abcdef");
+    let read = |row: &serde_json::Value| serde_json::from_value::<Project>(row.clone()).unwrap();
+    // What it adds to a row, each time that row is sent.
+    let size = |row: &serde_json::Value| serde_json::to_string(&read(row)).unwrap().len();
+    let mut without = newer.clone();
+    without["facts"].as_object_mut().unwrap().remove("id");
+    assert_eq!(size(&newer) - size(&without), 32);
+
+    view.local = Arc::new(Local { list: Some(LocalList { epoch: "fixture".into(), seq: 1, needs_you: Some(vec![]), ..LocalList::default() }), ..(*view.local).clone() });
+    view.lists.insert(PEER, Arc::new(ListCopy::new(NOW, NOW, Lists {
+        sessions: vec![], projects: vec![read(&before), read(&newer)], waiting: vec![], queues: vec![], catalog: Catalog::default(),
+        agent_signed_in: None, accounts: None, asked: None, bots: None, pull_reason: None,
+    })));
+    let line = view.sidebar(NOW).unwrap();
+    let id = |folder: &str| line.projects.iter().find(|(key, _)| key.ends_with(folder)).unwrap().1.id.clone();
+    assert_eq!((id("/work/before"), id("/work/newer")), (None, Some("project_0123456789abcdef".into())));
+}

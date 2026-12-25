@@ -1,0 +1,32 @@
+{
+  "kuvo": 1,
+  "status": "active",
+  "talking": true,
+  "group": {
+    "id": "grp_7k2m9x",
+    "name": "Release",
+    "purpose": "Ship it",
+    "members": [
+      "bot_mira",
+      "bot_scout"
+    ],
+    "seats": {
+      "bot_mira": "ses_s1",
+      "bot_scout": "ses_s2"
+    },
+    "agentSeats": [],
+    "heard": {
+      "bot_mira": "gm_6",
+      "bot_scout": "gm_6"
+    },
+    "created": "2026-12-14T08:59:00Z",
+    "viewed": "2026-12-20T00:00:00Z",
+    "meeting": {
+      "next": "2030-01-07T06:00:00Z",
+      "every": "1w",
+      "topic": "Where things stand",
+      "at": 540,
+      "weekday": 2
+    }
+  }
+}

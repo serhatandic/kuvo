@@ -129,7 +129,7 @@ impl BotsView {
         // (As it is now, also where the list and the page haven't come again yet.)
         if let Some(key) = self.page_key().filter(|key| key.1 == bot) && let Some((page, _)) = self.overview.cache.get_mut(&key) {
             page.bot.job_details = changed.text.clone();
-            (page.job_changed, page.job_by) = (None, None);
+            page.job_changed = None;
         }
         if let Reading::Ready(said) = &mut self.said && let Some(listed) = said.bots.iter_mut().find(|each| each.id == bot) {
             listed.job_details = changed.text.clone();

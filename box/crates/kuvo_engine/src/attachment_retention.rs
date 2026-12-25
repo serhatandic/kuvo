@@ -13,6 +13,9 @@ use serde_json::Value;
 
 use crate::{Engine, attachments::session_folder};
 
+/// Where a deleted conversation's files go on their way out.
+const TRASH: &str = ".sweep-";
+
 pub type AttachmentRead<'a, T> = Pin<Box<dyn Future<Output = io::Result<T>> + Send + 'a>>;
 pub type AttachmentVisitor = Box<dyn FnMut(&[Value]) + Send + 'static>;
 
@@ -48,10 +51,12 @@ pub(crate) async fn sweep(
     match tokio::fs::read_dir(&attachments).await {
         Ok(mut entries) => {
             while let Some(entry) = entries.next_entry().await? {
-                if let Ok(session) = entry.file_name().into_string()
-                    && session_folder(&session)
-                {
-                    candidates.insert(session);
+                let Ok(name) = entry.file_name().into_string() else { continue };
+                if session_folder(&name) {
+                    candidates.insert(name);
+                } else if name.starts_with(TRASH) {
+                    // (A removal that was cut off.)
+                    let _ = tokio::fs::remove_dir_all(entry.path()).await;
                 }
             }
         }
@@ -152,7 +157,7 @@ fn detach(root: &Path, session: &str, removed: &mut Vec<tempfile::TempDir>) -> i
         return Ok(());
     }
     let trash = tempfile::Builder::new()
-        .prefix(".sweep-")
+        .prefix(TRASH)
         .tempdir_in(root)?;
     std::fs::rename(path, trash.path().join(session))?;
     removed.push(trash);
@@ -199,6 +204,14 @@ impl Engine {
         self.attachment_source = Some(source);
         self.legacy_attachments = legacy_attachments;
         self
+    }
+
+    /// What reads every conversation here, whole or not at all.
+    pub fn attachment_source(&self) -> Option<std::sync::Arc<dyn AttachmentSource>> { self.attachment_source.clone() }
+
+    /// Whether the conversation is on another of the person's computers, or that can't be told.
+    pub async fn may_be_elsewhere(&self, session: &str) -> bool {
+        !crate::session_move::action_state(self, session).await.is_ok_and(|now| !now.held && now.elsewhere.is_none())
     }
 
     /// A deletion has already committed; failures keep the attachments for the

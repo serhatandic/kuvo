@@ -22,9 +22,6 @@ function sqlite(file, normalize) {
         const table = db.prepare('SELECT * FROM "' + name.replaceAll('"', '""') + '"');
         table.setReadBigInts(true);
         return table.all().map(row => {
-          if (file.endsWith("/artifacts/index-v1.sqlite") && name === "state") {
-            row.stamp = JSON.parse(row.stamp).map(([name, , size]) => [name, "<inode>", size, "<mtime>"]);
-          }
           return normalize(JSON.stringify(row, (_, value) => typeof value === "bigint" ? { integer: value.toString() } : value));
         }).sort();
       });

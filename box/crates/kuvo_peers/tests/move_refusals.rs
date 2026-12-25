@@ -24,9 +24,7 @@ struct MovesHere {
 }
 
 impl MovesHere {
-    async fn start(
-        groups: Option<std::sync::Arc<dyn kuvo_peers::moves::GroupMovePort>>,
-    ) -> (Self, TestRelay) {
+    async fn start() -> (Self, TestRelay) {
         use kuvo_peers::{
             devices::Devices,
             directory::{Member, Roster},
@@ -69,9 +67,6 @@ impl MovesHere {
         let engine =
             kuvo_engine::Engine::new(home.path().to_owned(), Default::default()).unwrap();
         resident.attach_moves(engine.clone(), owner).await.unwrap();
-        if let Some(groups) = groups {
-            resident.bind_group_moves(groups);
-        }
         let mut registry = kuvo_server::Registry::new();
         resident.register_moves(&mut registry, engine);
         let dispatcher = registry.build(kuvo_server::LineTiming::default());
@@ -128,7 +123,7 @@ impl MovesHere {
 
 #[tokio::test]
 async fn a_move_asked_while_this_computer_is_offline_says_to_try_again_once_its_back() {
-    let (here, wire) = MovesHere::start(None).await;
+    let (here, wire) = MovesHere::start().await;
     drop(wire);
     let mut reader = here.reader.clone();
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -151,76 +146,4 @@ async fn a_move_asked_while_this_computer_is_offline_says_to_try_again_once_its_
         said["message"],
         "This computer is offline, and a move needs both computers online. Try again once it’s back online."
     );
-}
-
-/// Group chats whose conversations this computer can't read now.
-struct UnreadableGroups;
-
-impl kuvo_peers::moves::GroupMovePort for UnreadableGroups {
-    fn inspect<'a>(
-        &'a self,
-        _: &'a str,
-    ) -> kuvo_peers::moves::GroupCall<'a, Option<kuvo_peers::moves::GroupMove>> {
-        Box::pin(async { Err(std::io::Error::other("the group's record is damaged")) })
-    }
-    fn hold<'a>(
-        &'a self,
-        _: &'a str,
-    ) -> kuvo_peers::moves::GroupCall<'a, kuvo_peers::moves::manifest::Group> {
-        Box::pin(async { Err(std::io::Error::other("not held in this test")) })
-    }
-    fn import<'a>(
-        &'a self,
-        _: &'a str,
-        _: kuvo_peers::moves::manifest::Group,
-        _: &'a str,
-        _: &'a str,
-        _: &'a str,
-    ) -> kuvo_peers::moves::GroupCall<'a, ()> {
-        Box::pin(async { Err(std::io::Error::other("not imported in this test")) })
-    }
-    fn activate<'a>(&'a self, _: &'a str) -> kuvo_peers::moves::GroupCall<'a, ()> {
-        Box::pin(async { Ok(()) })
-    }
-    fn release<'a>(
-        &'a self,
-        _: &'a str,
-        _: Option<&'a str>,
-    ) -> kuvo_peers::moves::GroupCall<'a, bool> {
-        Box::pin(async { Ok(false) })
-    }
-    fn has_bot(&self, _: &str) -> bool {
-        false
-    }
-}
-
-#[tokio::test]
-async fn a_group_chat_that_cant_be_read_greys_every_computer_with_the_reason() {
-    const UNREAD: &str =
-        "This computer couldn’t read the group’s conversation. Restart Kuvo and try again.";
-    let (here, _wire) = MovesHere::start(Some(std::sync::Arc::new(UnreadableGroups))).await;
-    let (status, said) = here
-        .ask(
-            http::Method::GET,
-            "kuvo/moves/places?kind=group&id=grp_unreadable",
-            json!(null),
-        )
-        .await;
-    assert_eq!(status, http::StatusCode::OK, "{said}");
-    let places = said["places"].as_array().unwrap();
-    assert_eq!(places.len(), 1, "{said}");
-    assert_eq!(places[0]["key"], keys::encode(&here.peer));
-    assert_eq!(places[0]["ok"], false);
-    assert_eq!(places[0]["why"], UNREAD);
-    assert_eq!(places[0]["note"], "Can’t be read now");
-    let to = keys::encode(&here.peer);
-    let (status, said) = here
-        .ask(
-            http::Method::POST,
-            "kuvo/moves",
-            json!({"kind":"group","id":"grp_unreadable","to":to}),
-        )
-        .await;
-    assert_eq!(status, http::StatusCode::CONFLICT, "{said}");
-    assert_eq!(said["message"], UNREAD);
 }

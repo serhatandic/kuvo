@@ -293,7 +293,7 @@ export async function scriptedOpenCode() {
     },
     hold: held => held ? write(log + ".hold", "") : fs.rmSync(log + ".hold", { force: true }),
     log: () => resident?.log() ?? "",
-    heard: () => fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [],
+    heard: () => fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").slice(0, -1).map(line => JSON.parse(line)) : [],
   };
   return opencode;
 }

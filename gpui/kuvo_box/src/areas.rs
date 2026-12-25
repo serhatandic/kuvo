@@ -1,5 +1,5 @@
 //! What the app's areas list, as a box says it (PROTOCOL.md): its bots with what each is doing now
-//! (`kuvo/bots`) and group chats (`kuvo/groups`), the Work Queue's counts
+//! (`kuvo/bots`), the Work Queue's counts
 //! (`kuvo/work-queue` with `counts=1`), your computers (`kuvo/computers`), the plan limits of every
 //! account across them with each one's rings and levels (`kuvo/agents/api/kuvo/limits`'s `rows`),
 //! and how many things wait on you in each area (`kuvo/waiting`). The box counts, levels and picks
@@ -370,8 +370,6 @@ pub struct DeleteLine {
     pub kept: bool,
 }
 
-/// One group chat, as `kuvo/groups` lists it.
-pub use crate::groups::Group;
 
 // MARK: Computers
 

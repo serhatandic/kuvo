@@ -125,11 +125,31 @@ fn addresses_frames_and_messages_match_the_link_vectors() {
                     replaced: case["reads"] == "replaced"
                 })
             ),
+            ("device", "renew") => assert_eq!(
+                frames::relay_renew(
+                    &hex(case["pass"].as_str().unwrap()).try_into().unwrap(),
+                    case["at"].as_u64().unwrap()
+                ),
+                bytes
+            ),
+            ("relay", "lease") => assert_eq!(
+                frames::read_relay(&bytes),
+                Some(frames::FromRelay::Lease {
+                    at: case["at"].as_u64().unwrap(),
+                    renewed: case["expires"]
+                        .as_u64()
+                        .map(|expires| (expires, case["remaining"].as_u64().unwrap() as u32)),
+                })
+            ),
             _ => panic!("unexpected relay vector {name}"),
         }
     }
     // The retired phone app's `pushed` answer (0x06) reads as a kind this client doesn't know.
     assert_eq!(frames::read_relay(&[6; 18]), None);
+    // A lease answer of any other length is no answer.
+    for length in [1, 8, 10, 20, 22] {
+        assert_eq!(frames::read_relay(&vec![8; length]), None);
+    }
     for case in link["frames"].as_array().unwrap() {
         let bytes = hex(case["bytes"].as_str().unwrap());
         let (kind, session, body) = frames::read_frame(&bytes).expect("a frame");

@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { boxBinary, boxCommand, isolatedEnv, openLine, request, scratch, until } from "./adapter.mjs";
+import { seedArtifacts, seedNewerArtifacts } from "./artifacts-db.mjs";
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 
@@ -29,19 +30,6 @@ test("an unused artifact store and empty background inventory do not write files
   assert.equal(artifacts.status, 200, artifacts.text);
   assert.ok(existsSync(path.join(artifactRoot, "key")));
 });
-
-function seedArtifacts(home, entries, copies = []) {
-  mkdirSync(path.join(home, "artifacts", "log"), { recursive: true });
-  mkdirSync(path.join(home, "artifacts", "copies"), { recursive: true });
-  writeFileSync(path.join(home, "artifacts", "key"), Buffer.alloc(32, 0x24));
-  for (const [hex, bytes] of copies) {
-    const dir = path.join(home, "artifacts", "copies", hex.slice(0, 2));
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(path.join(dir, hex), bytes);
-  }
-  const lines = entries.map(e => JSON.stringify({ ...e, formatVersion: 1 })).join("\n") + "\n";
-  writeFileSync(path.join(home, "artifacts", "log", "2026-10.jsonl"), lines);
-}
 
 function seedLibrary(home, items) {
   mkdirSync(path.join(home, "library"), { recursive: true });
@@ -297,18 +285,38 @@ test("library routes: list, filter, hide, gone fallback, backfill and format ref
   assert.equal(unhidden.json.hidden, undefined);
 });
 
-test("future artifact index formatVersion is refused with 409 without touching the log", async t => {
+test("a deleted file whose last copy went stays in its list and says why", async t => {
+  const { computer } = await bench(t);
+  const box = await computer("CopyWent");
+  const file = path.join(box.home, "went.txt"), id = artId(file), at = "2026-10-26T10:00:00.000Z";
+  const version = (n, rest) => ({ n, at, by: { kind: "agent", session: "ses_1" }, via: ["write"], edits: 1, size: 5, ...rest });
+  const a = {
+    id, path: file, name: "went.txt", kind: "document", type: "text/plain",
+    where: { bots: [], sessions: ["ses_1"], groups: [] }, pinned: null, gone: at, updated: at,
+  };
+  seedArtifacts(box.home, [
+    { a, v: version(1, { status: "added", hash: "sha256:" + sha256("words"), kept: false, reason: "cleared" }) },
+    { a, v: version(2, { status: "deleted", hash: null, size: 0, kept: false }) },
+  ]);
+  const ask = box.connect(await box.start().ready());
+  const listed = await ask("GET", "kuvo/setup/outputs?session=ses_1");
+  assert.deepEqual(listed.json.artifacts.map(each => each.name), ["went.txt"], listed.text);
+  for (const n of [1, 2]) {
+    const opened = await ask("GET", `kuvo/artifacts/${id}/versions/${n}`);
+    assert.equal(opened.status, 410);
+    assert.equal(opened.json.message, "This file was deleted. Kuvo keeps a deleted file’s last copy for 30 days, then clears it.");
+  }
+});
+
+test("artifacts from a newer Kuvo are refused with 409 and stay as they are", async t => {
   const { computer } = await bench(t);
   const box = await computer("FutureFormat");
-  const logFile = path.join(box.home, "artifacts", "log", "2026-08.jsonl");
-  mkdirSync(path.dirname(logFile), { recursive: true });
-  const futureLine = '{"formatVersion":2}\n';
-  writeFileSync(logFile, futureLine);
+  const newer = seedNewerArtifacts(box.home);
   const ask = box.connect(await box.start().ready());
   const reply = await ask("GET", "kuvo/artifacts?bot=bot_ada");
   assert.equal(reply.status, 409, reply.text);
   assert.equal(reply.json.code, "unsupportedFormatVersion");
-  assert.equal(readFileSync(logFile, "utf8"), futureLine);
+  assert.deepEqual(readFileSync(path.join(box.home, "artifacts/artifacts.db")), newer);
 });
 
 test("library backfill runs once from saved sessions", async t => {

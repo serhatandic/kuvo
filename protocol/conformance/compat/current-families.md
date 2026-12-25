@@ -25,7 +25,8 @@ the writer is the desktop, a provider, Chromium or the retired Mac app.
 | Work Queue | Captured item, in the current database | `machine/run/work-queue/queue.db` | Item kept, and detail answer |
 | Managed attachment files | `keptFiles` | `machine/attachments/ses_golden/*/golden.txt` | Preserved attachment bytes |
 | Engine database | OpenCode 2.2.6 SQL fixture loaded through SQLite | `machine/data/opencode/opencode.db` | Preserved database |
-| Conversation metadata and queue | `Store`, `changeQueue`, `keepWaiting` | `machine/run/waiting/msg_goldenqueued.json` | Preserved queued message and readable transcript |
+| Messages | `changeQueue`, `keepWaiting` | `machine/run/waiting/msg_goldenqueued.json` | Queued message taken into the database |
+| Conversation metadata and queue | `Store` | `machine/agents/sessions/ses_golden/messages-v1.sqlite` | Readable transcript |
 | Coding agent native storage | `Accounts.add` and synthetic Codex auth input | `machine/agents/codex/accounts/golden/auth.json` | Preserved provider bytes |
 | Letters, receipts and calls | `leaveLetter` | `machine/run/outbox/sending/ltr_golden.json` | Expired letter removed |
 | Pending work and work status | `noteStopped` | `machine/run/work/stopped.json` | Preserved stop marker |
@@ -42,13 +43,13 @@ the writer is the desktop, a provider, Chromium or the retired Mac app.
 | Search database | Synthetic Grok search index built with SQLite FTS5 | `machine/agents/grok/accounts/golden/sessions/session_search.sqlite` | Preserved external index |
 | Moves and handoffs | `noteMovedAway`, `noteEnded` | `machine/run/moves/decisions/mov_golden.json` | Preserved switch receipt |
 | Automatic conversation summaries | Synthetic additive native settings alongside the older capture | `machine/box/conversation-compaction-*.json` | Preserved computer summary settings |
-| Computer settings and local tools | `setProjectsFolder` | `machine/box/work.json` | Preserved project root preference |
+| Computer settings and local tools | `setProjectsFolder` | `machine/box/work.json` | Project root preference brought into the settings' database, file preserved |
 | Engine/plugin/MCP configuration | `adoptBox`, `changeSettings` | `machine/box/opencode.json` | Preserved settings and disabled MCP entry |
 | Local fences and audit | `addRule` | `machine/box/sandbox-allowed.json` | Preserved folder rule |
 | Personalities | `changePersonalities` | `machine/bots/personalities.json` | Preserved library and list answer |
 | Time zone | `setZone` | `machine/box/time-zone.json` | Preserved zone setting |
 | Choices for every computer | Synthetic local choices saved before sharing | `machine/box/choices-before.json` | Preserved original choices |
-| Pinned bots and group chats | Synthetic native record added after the capture | `machine/box/pins.json` | Preserved places and what isn't known |
+| Pinned bots and group chats | Synthetic native record added after the capture | `machine/box/pins.json` | Places and what isn't known brought into the settings' database, file preserved |
 | Vault key wrapper | `makeVault` | `machine/box/vault/key.json` | Preserved key wrapper |
 | Vault integrity records | `addItem`, `setGrant` | `machine/box/vault/grants.json` | Preserved authenticated grant |
 | Vault values, activity and pause | `addItem`, `setPaused` | `machine/box/vault/values/*` | Preserved sealed value |

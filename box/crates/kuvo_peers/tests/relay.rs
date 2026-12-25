@@ -365,7 +365,7 @@ async fn a_computer_that_hears_nothing_checks_its_connection_and_leaves_a_dead_o
     // after which a proxy ends a quiet connection.
     let check = frames::relay_send(&keys::address_of(&RUST_SECRET), &[]);
     for _ in 0..3 {
-        pass(41).await;
+        pass(46).await;
         let said = tokio::time::timeout(Duration::from_secs(3), wire.binary()).await.expect("it checks");
         assert_eq!(said, check);
         wire.send(said).await;
@@ -373,9 +373,9 @@ async fn a_computer_that_hears_nothing_checks_its_connection_and_leaves_a_dead_o
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     // Nothing comes back: over within 90 seconds of the last thing heard.
-    pass(41).await;
+    pass(46).await;
     assert_eq!(tokio::time::timeout(Duration::from_secs(3), wire.binary()).await.unwrap(), check);
-    pass(47).await;
+    pass(42).await;
     assert!(relay.events.try_recv().is_err(), "a slow answer has its time");
     pass(3).await;
     let over = tokio::time::timeout(Duration::from_secs(3), relay.events.recv()).await.expect("a dead connection is left");
@@ -464,9 +464,15 @@ async fn a_full_relay_event_queue_pauses_input_without_stopping_the_connection()
                 if envelope.0["pressureSequence"] == sequence));
         }
 
+        // A lease renewal's answer wouldn't be read either: it isn't said, and that's known at once.
+        let connection = relay.handle().connection().expect("connected");
+        let asked = std::time::Instant::now();
+        assert!(matches!(relay.handle().renew_lease(connection, [7; 16], 1).await, Err(kuvo_peers::relay::Error::Offline)));
+        assert!(asked.elapsed() < Duration::from_secs(2), "{:?}", asked.elapsed());
+
         // What it sends isn't read meanwhile, its pings too: it still hears from this computer in time.
         for _ in 0..3 {
-            pass(41).await;
+            pass(46).await;
             let said = tokio::time::timeout(Duration::from_secs(1), wire.binary()).await.expect("the relay would take it to be gone");
             assert_eq!(said, frames::relay_send(&keys::address_of(&RUST_SECRET), &[]));
         }
@@ -3180,6 +3186,34 @@ mod reconnect {
         let mut damaged = patch;
         damaged["pieces"][0] = json!([0, 1]);
         assert!(copy_delta::apply(&before, damaged).is_none());
+    }
+
+    /// What's at work stands beside thousands of bytes of features, and one more conversation
+    /// moves every digest after its own.
+    #[test]
+    fn a_field_that_changed_goes_without_what_stands_beside_it() {
+        use kuvo_peers::copy_delta;
+        let features: Vec<_> = (0..400).map(|n| format!("feature.number-{n}")).collect();
+        let owns: Vec<_> = (0..3000).map(|n| format!("{:08x}", n * 2_654_435_761_u64 % 4_294_967_291)).collect();
+        let copy = |working: usize, owns: &[String], title: &str| serde_json::to_vec(&json!({
+            "list": [{"session":"ses_a","name":title}], "owns": owns.concat(), "features": features,
+            "computer": {"working": working, "atWork": vec![json!({"id":"ses_a","title":title}); working], "waiting": 0},
+        })).unwrap();
+        let size = |before: &[u8], after: &[u8]| {
+            let patch = copy_delta::between(before, after).unwrap();
+            assert_eq!(copy_delta::apply(before, patch.clone()).unwrap(), after);
+            serde_json::to_vec(&patch).unwrap().len()
+        };
+        let before = copy(0, &owns, "Booking 📖 page");
+        assert!(size(&before, &copy(1, &owns, "Booking 📖 page")) < 300);
+        assert!(size(&copy(1, &owns, "Booking 📖 page"), &before) < 300);
+        let mut more = owns.clone();
+        more.insert(1200, "0badcafe".into());
+        assert!(size(&before, &copy(0, &more, "Booking 📖 page")) < 300);
+        more.remove(2400);
+        assert!(size(&before, &copy(2, &more, "Booking 📕 page")) < 25_000);
+        // (Two characters whose bytes begin alike.)
+        assert!(size(&before, &copy(0, &owns, "Booking 📕 page")) < 300);
     }
 
     #[tokio::test]

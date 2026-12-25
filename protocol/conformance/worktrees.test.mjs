@@ -6,6 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { boxBinary, isolatedEnv, openLine, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { savedQueue } from "./line.mjs";
 import { providers, seedAcpSession } from "./acp.mjs";
 import { allowFixtureGit, git } from "./engine.mjs";
 
@@ -713,7 +714,7 @@ test("Storage keeps an old session while a message waits for its side chat", {ti
   const sent=await ask("POST",at+"/send",{id:"msg_storageSideWaits",words,delivery:"queue"});
   assert.equal(sent.status,200,sent.text);
   assert.deepEqual(sent.json,{waits:true});
-  const waiting=()=>fs.existsSync(path.join(here.home,"run/waiting/msg_storageSideWaits.json"));
+  const waiting=()=>savedQueue(here.home,side)?.waiting.some(row=>row.id==="msg_storageSideWaits")??false;
   // (Read with the message there already: Storage leaves the session out, and says no more.)
   const whole=await remove(await shown());
   assert.deepEqual([whole.status,...kept(),waiting()],[200,true,true,true],whole.text);

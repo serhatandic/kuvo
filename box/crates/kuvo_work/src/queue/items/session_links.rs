@@ -308,13 +308,9 @@ impl StartLink {
             self.start_if_running(session).await;
             return;
         }
-        let Ok(guard) = writer.lock().await else {
-            return;
-        };
         let session_id = session.to_owned();
-        let _ = tokio::task::spawn_blocking(move || {
+        let _ = writer.in_turn(move |writer| {
             let session = session_id;
-            let _guard = guard;
             let now = kuvo_store::now_ms();
             let (all, compaction) = writer.changes()?;
             let found = writer.refs.parse(&reference).and_then(|parsed| {

@@ -34,7 +34,7 @@ pub fn stand_in(stand_in: &StandIn, slug: &str, now: f64) {
     match slug.trim_start_matches("pins-") {
         "one" => pin(&["bot_mira"]),
         "two" | "dragging" | "row-menu" => pin(&["bot_mira", "bot_inbox"]),
-        "nine" | "narrow" => pin(&["bot_mira", "bot_inbox", "bot_docs", "grp_launch", "bot_release", "bot_ops", "bot_wren", "bot_scout", "grp_design"]),
+        "nine" | "narrow" => pin(&["bot_mira", "bot_inbox", "bot_docs", "group_chat_search", "bot_release", "bot_ops", "bot_wren", "bot_scout"]),
         "same-name" => {
             stand_in.add_bot("bot_wren_here", "Wren", json!({ "color": "sky", "shape": "bloom", "face": "calm" }));
             pin(&["bot_wren_here", "bot_wren", "bot_mira"]);

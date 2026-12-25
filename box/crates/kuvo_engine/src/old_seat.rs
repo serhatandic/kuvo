@@ -1,7 +1,7 @@
 //! COMPAT(2027-03-11): (since 2026-11-30) seats. Before bots answered group chats in their own conversations
 //! (#5242), a group gave each bot a seat there: a conversation of its own, marked `kuvo.seat`
-//! with the group and bot it was made for. A box makes none now and retires each on its bot's
-//! next turn in that group. Until then this is the one place that knows a conversation is one,
+//! with the group and bot it was made for. A box makes none now, and what was a group is one of
+//! today's group chats: a seat only goes with that. Until then this is the one place that knows a conversation is one,
 //! and what a seat may not do; everything else asks here. Goes once no computer of a setup runs
 //! a release with seats.
 use serde_json::Value;

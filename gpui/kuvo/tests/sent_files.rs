@@ -100,6 +100,41 @@ fn a_sent_pdf_and_picture_are_the_composers_tiles_over_the_bubble_with_no_folder
     assert!(bounds(cx, &format!("sent-name-{ix}-kasım.pdf-0")).is_some() && bounds(cx, &format!("sent-name-{ix}-Pasted Image 01.22.28.png-0")).is_some(), "both names drawn as the composer drew them");
 }
 
+/// A sent picture's tile is its box's small picture of it, as the composer's was: the whole file is
+/// read only once it's opened, or where its box has no small one.
+#[gpui::test]
+fn a_sent_pictures_tile_doesnt_read_the_whole_picture(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let folder = tempfile::tempdir().unwrap();
+    let shot = folder.path().join("a shot.png");
+    std::fs::write(&shot, picture()).unwrap();
+    let uri = kuvo_box::pictures::file_uri(&shot.to_string_lossy());
+    stand_in.put_file(&shot.to_string_lossy(), picture());
+    let odd = "/home/sam/odd.tiff";
+    stand_in.put_file(odd, picture());
+    for (id, name, uri) in [("msg_sent", "a shot.png", uri), ("msg_odd", "odd.tiff", kuvo_box::pictures::file_uri(odd))] {
+        stand_in.add_message("ses_recipes", json!({
+            "type": "user", "id": id, "time": { "created": NOW - 60_000.0 }, "text": format!("[{name}] look"),
+            "files": [{ "mime": "image/png", "name": name, "source": { "type": "uri", "uri": uri } }],
+            "attachments": [{ "name": name, "kind": "picture", "kindLabel": "PNG", "uri": null, "file": 0, "written": { "start": 0, "end": name.len() + 2 } }],
+        }));
+    }
+    let (view, cx) = open(cx, stand_in.clone());
+    let whole = |name: &str| stand_in.seen().iter().filter(|seen| seen.path.starts_with("kuvo/file?") && seen.path.contains(name)).count();
+    let at = (row(&view, "msg_sent", cx) + 1) * 1000;
+    assert!(bounds(cx, &format!("tile-picture-{at}")).is_some() && bounds(cx, &format!("attached-detail-{at}-PNG · {}", kuvo_box::display_words::file_size(picture().len() as u64))).is_some());
+    assert_eq!(whole("shot.png"), 0, "{:?}", stand_in.seen().iter().map(|seen| seen.path.clone()).collect::<Vec<_>>());
+    // (This one's tile couldn't be said.)
+    let other = (row(&view, "msg_odd", cx) + 1) * 1000;
+    assert!(bounds(cx, &format!("tile-picture-{other}")).is_some());
+    assert_eq!(whole("odd.tiff"), 1);
+
+    let tile = bounds(cx, &format!("attached-{at}")).unwrap();
+    cx.simulate_click(tile.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(whole("shot.png"), 1, "opened, it's read whole");
+}
+
 /// The same PDF in the composer and sent: the same name, kind and pages.
 #[gpui::test]
 fn a_sent_pdfs_tile_says_what_the_composers_did(cx: &mut TestAppContext) {

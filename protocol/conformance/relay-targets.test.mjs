@@ -59,8 +59,9 @@ test("two computers stay within what they may say at rest and while one follows 
     t.diagnostic(`${situation}: ${JSON.stringify(said)}`);
     for (const [what, limit] of Object.entries(most)) assert.ok(said[what] <= limit, `${situation}: ${said[what]} ${what} in ${seconds} s, at most ${limit}\n${JSON.stringify(by)}`);
   };
-  // About 240 messages an hour from each, and the main's lease every 40 seconds.
-  await within("at rest", 120, { messages: 22, requests: 4, bytes: 14_000 });
+  // About 240 messages an hour from each, the main's lease among them: it goes on its connection, in
+  // place of an answer to a ping. (One request: a renewal not answered in time is asked for that way.)
+  await within("at rest", 120, { messages: 22, requests: 1, bytes: 12_000 });
 
   const topics = Object.fromEntries(["events", "asks/events", "queue/events", "suggestion/events"].map(what => [what, `kuvo/peer-session/${key}/ses_far/${what}`]));
   const line = await openLine(main.record, "?watch=" + Buffer.from(JSON.stringify(topics)).toString("base64url"), "kuvo/line", app, 400000);
@@ -69,13 +70,13 @@ test("two computers stay within what they may say at rest and while one follows 
   (async () => { try { for await (const event of line.frames()) heard += JSON.stringify(event); } catch { /* closed */ } })();
   await until(() => heard.includes("server.connected"), "the conversation was never followed", 20000);
   await delay(5000);
-  await within("a quiet conversation followed", 60, { messages: 18, requests: 3, bytes: 10_000 });
+  await within("a quiet conversation followed", 60, { messages: 18, requests: 1, bytes: 9_000 });
 
   // Words five times a second come twice a second.
   lab.agents.script("talk", Array.from({ length: 220 }, (_, n) => [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Part ${n} looks right. ` } } }, { wait: 200 }]).flat());
   const sent = await other.ask("POST", "kuvo/agents/api/session/ses_far/prompt", { id: "msg_talk", text: "talk" }, app);
   assert.ok(sent.status < 300, sent.text);
   await until(() => heard.includes("Part 10 looks"), "no word came", 20000);
-  await within("an agent at work in it", 30, { messages: 80, requests: 3, bytes: 45_000 });
+  await within("an agent at work in it", 30, { messages: 80, requests: 1, bytes: 44_000 });
   line.close();
 });

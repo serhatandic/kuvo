@@ -728,7 +728,7 @@ fn tools(
     directory: Option<&str>,
     features: &[String],
 ) -> GetKuvoSessionsSessionLocationStatus200ObjectTools {
-    let directory = directory.filter(|directory| directory.starts_with('/'));
+    let directory = directory.filter(|directory| kuvo_os::platform::absolute_anywhere(directory));
     let supports = |feature| features.iter().any(|each| each == feature);
     GetKuvoSessionsSessionLocationStatus200ObjectTools {
         directory: directory.map_or(Nullable::Null(Null), |path| Nullable::Value(path.into())),
@@ -1658,6 +1658,24 @@ mod stale_tests {
             assert!(failed["lines"][0]["retry"].is_string());
             assert!(lines(&format!("&computer=k_ended&seen={seen}")).is_empty(), "ended, {seen}");
             assert_eq!(lines(&format!("&computer=k_failed&seen={seen}")), ["k_failed"]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tools_tests {
+    use super::*;
+
+    #[test]
+    fn files_and_changes_open_in_a_folder_of_any_computer() {
+        let features = ["folders.files".to_owned(), "git.status".to_owned()];
+        for folder in ["/work/app", r"C:\work\app", "d:/work/app", r"\\server\share\app"] {
+            let tools = tools(Some(folder), &features);
+            assert!(tools.ready.files && tools.ready.changes, "{folder}");
+        }
+        for folder in [None, Some(""), Some("app"), Some("C:app")] {
+            let tools = tools(folder, &features);
+            assert!(!tools.ready.files && !tools.ready.changes, "{folder:?}");
         }
     }
 }

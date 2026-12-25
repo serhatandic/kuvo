@@ -113,13 +113,16 @@ test("a project is kept by its given folder, edited and brought back", async t =
   ] }));
   const ask = box.connect(await box.start().ready());
   const route = "kuvo/projects?directory=" + encodeURIComponent(folder);
-  const project = { directory: folder, name: "My project", folders: [other], run: "make" };
   const changed = await ask("PUT", route, { name: " My project ", folders: [other, other, ".", folder], run: " make " });
+  // (It had no ID: the one it got stays through every edit.)
+  const { id } = changed.json.project;
+  assert.match(id, /^project_[0-9a-f]{16}$/);
+  const project = { id, directory: folder, name: "My project", folders: [other], run: "make" };
   assert.deepEqual([changed.status, changed.json], [200, { project }]);
   const updated = await ask("PUT", route, { name: "Not there", run: "" });
-  assert.deepEqual([updated.status, updated.json], [200, { project: { directory: folder, folders: [other] } }]);
+  assert.deepEqual([updated.status, updated.json], [200, { project: { id, directory: folder, folders: [other] } }]);
   const listed = await ask("GET", "kuvo/projects");
-  assert.deepEqual(listed.json, { projects: [{ directory: folder, displayName: "Not there", folders: [other] }], worktrees: { [other]: folder } });
+  assert.deepEqual(listed.json, { projects: [{ id, directory: folder, displayName: "Not there", folders: [other] }], worktrees: { [other]: folder } });
   const added = await ask("PUT", "kuvo/projects?directory=" + encodeURIComponent(other), {});
   assert.deepEqual([added.status, added.json], [200, { project: { directory: other, folders: [] } }]);
 });

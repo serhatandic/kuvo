@@ -59,6 +59,37 @@ const MOST_SITES: usize = 1000;
 /// A list goes to every computer with each copy of the setup.
 const MOST_BYTES: usize = 48 * 1024;
 
+/// The rules every computer can have of `kept`, one computer's own list, and those there's no room
+/// for, which hold on that computer alone. The last that allow something stay behind first, then those
+/// that ask: one that never allows something goes before any other. None: it's no list of rules.
+pub fn shared_rules(kept: &Value) -> Option<(Value, Vec<Value>)> {
+    if kept.is_null() {
+        return Some((Value::Null, Vec::new()));
+    }
+    let rules = kept.as_array().filter(|rules| rules.iter().all(Value::is_object))?;
+    let bytes = |rule: &Value| rule.to_string().len() + 1;
+    let (mut count, mut size) = (rules.len(), 1 + rules.iter().map(bytes).sum::<usize>());
+    let mut stays = vec![false; rules.len()];
+    let strict = |rule: &Value| match rule["effect"].as_str() {
+        Some("allow") | None => 0,
+        Some("ask") => 1,
+        Some(_) => 2,
+    };
+    for tier in 0..3 {
+        for (rule, stays) in rules.iter().zip(&mut stays).rev().filter(|(rule, _)| strict(rule) == tier) {
+            if count <= MOST_RULES && size <= MOST_BYTES {
+                break;
+            }
+            *stays = true;
+            count -= 1;
+            size -= bytes(rule);
+        }
+    }
+    let (alone, shared): (Vec<_>, Vec<_>) = rules.iter().cloned().zip(stays).partition(|(_, stays)| *stays);
+    let only = |rules: Vec<(Value, bool)>| rules.into_iter().map(|(rule, _)| rule).collect::<Vec<_>>();
+    Some((Value::Array(only(shared)), only(alone)))
+}
+
 /// Where `name` of the computer with `key` is.
 pub fn of_computer(name: &str, key: &str) -> String {
     format!("{name}:{key}")
@@ -221,6 +252,31 @@ mod tests {
         fields.insert(setting, made(json!(false), KEY, 4));
         fields.insert(BRANCH_PREFIX.into(), made(json!("dev/"), KEY, 5));
         assert!(!only_own(&fields, KEY));
+    }
+
+    #[test]
+    fn what_is_never_allowed_goes_to_every_computer_before_what_is() {
+        let of = |n: usize, effect: &str| json!({ "action": "shell", "resource": format!("tool-{n} *"), "effect": effect });
+        let some = json!([of(1, "allow"), of(2, "deny")]);
+        assert_eq!(shared_rules(&some), Some((some, vec![])));
+        assert_eq!(shared_rules(&Value::Null), Some((Value::Null, vec![])));
+        assert_eq!(shared_rules(&json!(["edit"])), None);
+
+        let mut many: Vec<_> = (0..MOST_RULES).map(|n| of(n, if n % 2 == 0 { "allow" } else { "ask" })).collect();
+        many.extend([of(900, "deny"), of(901, "deny")]);
+        let (shared, alone) = shared_rules(&json!(many)).unwrap();
+        assert_eq!(alone, [of(496, "allow"), of(498, "allow")]);
+        assert!(checked(PERMISSIONS, &shared).is_some());
+        assert_eq!(shared.as_array().unwrap()[498..], [of(900, "deny"), of(901, "deny")]);
+        // What another computer had taken from that comes to the same again beside those.
+        let beside: Vec<_> = shared.as_array().unwrap().iter().cloned().chain(alone.clone()).collect();
+        assert_eq!(shared_rules(&json!(beside)), Some((shared, alone)));
+
+        let long = |n: usize, effect: &str| json!({ "action": "edit", "resource": format!("{n}{}", "a".repeat(600)), "effect": effect });
+        let large: Vec<_> = (0..100).map(|n| long(n, if n < 90 { "deny" } else { "ask" })).collect();
+        let (shared, alone) = shared_rules(&json!(large)).unwrap();
+        assert!(checked(PERMISSIONS, &shared).is_some());
+        assert!(alone.iter().filter(|rule| rule["effect"] == "ask").count() == 10, "all that ask, before one that never allows");
     }
 
     #[test]

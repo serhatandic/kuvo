@@ -46,8 +46,13 @@ impl From<sqlite::Error> for Error {
 
 /// The turn of one that changes the queue: from the items it's planned from to the change saved.
 /// One held a second or more is logged with what held it and for how long.
+///
+/// It stays on the thread that took it (it isn't `Send`): the thread comes first, then the turn,
+/// and it's let go once that thread's work is done. Held while waiting for another thread, for the
+/// setup or for a lock, it kept every writer waiting as long.
 #[must_use]
 pub(crate) struct QueueLock {
+    _here: std::marker::PhantomData<*const ()>,
     turn: Option<Turn>,
     since: std::time::Instant,
     by: &'static std::panic::Location<'static>,
@@ -63,7 +68,7 @@ impl QueueLock {
     /// Waits behind the ones that asked before it. Without `waits`: only if no one has it.
     pub(super) fn take_by(root: &Path, waits: bool, by: &'static std::panic::Location<'static>) -> io::Result<Self> {
         let turn = Turn::take(&root.join(".turn"), if waits { LINE_LIMIT } else { Duration::ZERO })?;
-        Ok(Self { turn: Some(turn), since: std::time::Instant::now(), by })
+        Ok(Self { _here: std::marker::PhantomData, turn: Some(turn), since: std::time::Instant::now(), by })
     }
 }
 

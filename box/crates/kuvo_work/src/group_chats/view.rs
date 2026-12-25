@@ -80,6 +80,19 @@ pub fn bot_elsewhere(reader: &Reader, bot: &str) -> Reply<Option<kuvo_peers::dir
     found.map(Some).ok_or_else(|| GroupChatError::Unavailable("Checking where this conversation is…".into()))
 }
 
+fn reconnecting(name: &str) -> String {
+    format!("Reconnecting to {name}…")
+}
+
+/// Why a group chat on `computer`, which can't be asked for it now, doesn't open.
+pub(super) fn not_here(computer: Computer) -> String {
+    let Computer { name, notice, .. } = computer;
+    match notice {
+        Some(notice) if notice != reconnecting(&name) => notice,
+        _ => format!("{name} isn’t connected. This opens once it’s back."),
+    }
+}
+
 pub fn computers(reader: &Reader) -> Vec<Computer> {
     let v = reader.view();
     let here = v.roster.local();
@@ -98,7 +111,7 @@ pub fn computers(reader: &Reader) -> Vec<Computer> {
             _ if rental.is_some() => (Freshness::Unavailable, rental.map(|said| said.words)),
             _ if !v.relay_connected || v.away(&m.key) => (
                 Freshness::Unavailable,
-                Some(format!("Reconnecting to {name}…")),
+                Some(reconnecting(&name)),
             ),
             Some(a) if a.supports(PEER_FEATURE) => (Freshness::Fresh, None),
             Some(a) if !a.features_cut => (
@@ -251,7 +264,8 @@ fn status(group_chat: &GroupChat) -> &'static str {
 /// Said only when something that was expected didn't happen.
 fn rest_words(group_chat: &GroupChat) -> Option<String> {
     let rest = group_chat.rest.as_ref()?;
-    let name = rest.member.as_ref().and_then(|id| group_chat.member(id)).map_or("The leader", |m| &m.name);
+    let name = rest.member.as_ref().and_then(|id| group_chat.member(id)).map(|m| m.name.as_str())
+        .filter(|name| !name.is_empty()).unwrap_or("The leader");
     let what = match rest.reason {
         RestReason::NoAnswer if !group_chat.messages.iter().any(|m| m.kind == MessageKind::Question) => {
             format!("{name} stopped before it asked anyone.")
@@ -320,6 +334,8 @@ pub(super) fn waiting_for(group_chat: &GroupChat, lookup: impl Fn(&str, Option<&
     }
     let (m, since) = group_chat.joining().find_map(|m| Some((m, m.invited_at?)))?;
     let computer = place(m);
+    let id = m.admission.member.as_ref()?;
+    let leads = *id == group_chat.leader_id();
     let (why, words) = if away(&computer) {
         (Why::Offline, format!("{} is offline", computer.name))
     } else {
@@ -328,15 +344,15 @@ pub(super) fn waiting_for(group_chat: &GroupChat, lookup: impl Fn(&str, Option<&
     Some(WaitingFor {
         id: m.admission.operation.clone(),
         kind: WaitingKind::Joining,
-        member: pick(m.admission.member.as_ref()?),
-        leads: false,
+        member: pick(id),
+        leads,
         since: since.into(),
         since_words: moment(since),
         why,
         why_words: words,
         until: None,
-        go_on: true,
-        leaders: vec![],
+        go_on: !leads,
+        leaders: if leads { group_chat.leaders().map(pick).collect() } else { vec![] },
     })
 }
 
@@ -382,7 +398,7 @@ fn last_line(group_chat: &GroupChat) -> Option<String> {
             MessageKind::User => Some("You"),
             MessageKind::Speech | MessageKind::Question => message.author.as_ref().and_then(|author| {
                 group_chat.members.iter().find(|m| m.admission.member.as_ref() == Some(author)).map(|m| m.name.as_str())
-            }),
+            }).filter(|name| !name.is_empty()),
             _ => None,
         };
         crate::preview::said_by(name, &files::said(message))
@@ -527,25 +543,42 @@ fn result(
     })
 }
 
+/// How many of `messages` are a page, by their number and their size as they're sent.
+fn fits<'a>(messages: impl Iterator<Item = &'a Message>, most: usize, most_bytes: usize) -> usize {
+    let mut bytes = 0;
+    messages
+        .take(most)
+        .take_while(|m| {
+            let first = bytes == 0;
+            bytes += serde_json::to_vec(m).map_or(most_bytes, |sent| sent.len());
+            first || bytes <= most_bytes
+        })
+        .count()
+}
+
 /// Bound both the number and size of rows. The cursor names the last row
 /// actually sent, including when a new speaker has a long backlog.
 pub fn page(group_chat: &GroupChat, after: u64) -> (&[Message], bool) {
     let start = group_chat.messages.partition_point(|m| m.sequence <= after);
     let rest = &group_chat.messages[start..];
-    let mut bytes = 0;
-    let count = rest
-        .iter()
-        .take(100)
-        .take_while(|m| {
-            let first = bytes == 0;
-            bytes += m.text.len() + 128;
-            first || bytes <= 192 * 1024
-        })
-        .count();
+    let count = fits(rest.iter(), 100, 192 * 1024);
     (&rest[..count], count < rest.len())
 }
 
-pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64, facts: &Facts) -> Reply<GroupChatDetail> {
+/// The message after which `reading` begins, as the chat is now.
+pub(super) fn starts(group_chat: &GroupChat, reading: Reading) -> u64 {
+    if !reading.newest && reading.before.is_none() {
+        return reading.after;
+    }
+    let end = reading.before.map_or(group_chat.messages.len(), |before| group_chat.messages.partition_point(|m| m.sequence < before));
+    let said = &group_chat.messages[..end];
+    let first = said.len() - fits(said.iter().rev(), 50, 64 * 1024);
+    let start = first.checked_sub(1).map_or(0, |last| said[last].sequence);
+    if reading.before.is_some() { start } else { start.max(reading.after) }
+}
+
+/// With the messages after `after`, up to the one before `before`.
+pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64, before: Option<u64>, facts: &Facts) -> Reply<GroupChatDetail> {
     let computers = computers(reader);
     let lookup = |key: &str, name: Option<&String>| {
         computers
@@ -576,6 +609,12 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64, facts: &Facts
                 current.as_deref().or(a.computer.as_deref()).unwrap_or(""),
                 m.computer_name.as_ref(),
             );
+            // (A bot of another computer in a chat from an earlier version, until it joins.)
+            let known = match &id {
+                MemberId::Bot(bot) if m.name.is_empty() => bot_elsewhere(reader, bot).ok().flatten().map(|bot| bot.name),
+                _ => None,
+            };
+            let name = known.unwrap_or_else(|| if m.name.is_empty() { "A bot".into() } else { m.name.clone() });
             let available = current.is_some()
                 && computer.freshness == Freshness::Fresh
                 && a.status == Admission::Joined
@@ -587,16 +626,16 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64, facts: &Facts
                 .or_else(|| computer.notice.clone())
                 .or_else(|| match a.status {
                     Admission::Starting => {
-                        Some(format!("Starting {} on {}…", m.name, computer.name))
+                        Some(format!("Starting {name} on {}…", computer.name))
                     }
-                    Admission::Pending => Some(format!("Checking {}…", m.name)),
-                    Admission::Joined if !available => Some(format!("Checking {}…", m.name)),
+                    Admission::Pending => Some(format!("Checking {name}…")),
+                    Admission::Joined if !available => Some(format!("Checking {name}…")),
                     _ => None,
                 });
             Some(Seat {
                 person: Person {
                     member: pick(&id),
-                    name: m.name.clone(),
+                    name,
                     conversation: a.conversation.clone(),
                     look: match &id {
                         MemberId::Bot(bot) => view.bot_look(&computer.key, bot)
@@ -614,7 +653,10 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64, facts: &Facts
             })
         })
         .collect();
-    let (rows, more) = page(group_chat, after);
+    let (mut rows, mut more) = page(group_chat, after);
+    if let Some(before) = before {
+        (rows, more) = (&rows[..rows.partition_point(|m| m.sequence < before)], false);
+    }
     let messages = rows
         .iter()
         .map(|m| Line {
@@ -630,7 +672,7 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64, facts: &Facts
             } else if let Some(r) = m.result_id.as_ref().and_then(|id| group_chat.recorded(id)) {
                 super::result::words(group_chat, &r.result)
             } else {
-                m.text.clone()
+                files::words(&m.text)
             },
             reply_to: m.reply_to.map(Into::into),
             mentions: (!m.mentions.is_empty()).then(|| m.mentions.iter().map(pick).collect()),

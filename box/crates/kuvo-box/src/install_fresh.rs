@@ -148,6 +148,9 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     if verb != InstallVerb::Status && being_removed(&home)? {
         return Ok(answer("waits", Verdict::Waits, "Kuvo is being removed from this computer. Wait until that’s done, then try again.", 4));
     }
+    if !matches!(verb, InstallVerb::Status | InstallVerb::Move) {
+        super::finish_earlier_removal(kuvo_setup::leaving::finish_left(home.root()));
+    }
     // (Its data was kept for this, and it doesn't run yet, also where taking it up was cut short.)
     let resumes = !pending
         && judgement.verdict == Verdict::Machine

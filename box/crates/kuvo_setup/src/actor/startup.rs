@@ -164,9 +164,10 @@ impl PreparedSetup {
             identity,
             kind,
             name,
-            lease,
+            mut lease,
             welcomed,
         } = self;
+        lease.relay = network.as_ref().map(|network| network.relay.clone());
         if let Err(error) = super::subagents::prepare_scope(&files, &link) { eprintln!("keeping local subagents: {error}"); }
         let subagents_dirty = super::subagents::mirror(&files, &link).inspect_err(|error| eprintln!("keeping your subagents: {error}")).is_err();
         if let Err(error) = super::queue_use::mirror(&files, &link) {

@@ -6,7 +6,7 @@ import { createServer, type Server } from 'node:http';
 import type { IncomingMessage } from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { Custody } from './custody.ts';
-import type { SetupLeases } from './leases.ts';
+import { PASS_LENGTH, type Passes, type SetupLeases } from './leases.ts';
 import { SetupCodes } from './setup-code.ts';
 import { addressGroup, PerHour } from './limits.ts';
 
@@ -17,7 +17,7 @@ export const MAX_PAYLOAD = 65_600;
 // How many shares the connections are checked and pinged in, one after the other.
 const PING_SHARES = 20;
 
-export const Kind = { Hello: 1, Send: 2, Unreachable: 3, Left: 7 } as const;
+export const Kind = { Hello: 1, Send: 2, Unreachable: 3, Left: 7, Lease: 8 } as const;
 // The retired phone app's push registration (4) and pushes (5, answered by 6): an old phone or
 // box may still send them, so they're read and dropped, never kept or answered.
 const RETIRED_KINDS: ReadonlySet<number> = new Set([4, 5]);
@@ -99,6 +99,8 @@ interface Device {
   // On this connection: the devices that sent to it, told when it leaves, and those it sent to.
   heardFrom: Set<Device>;
   sentTo: Set<Device>;
+  // What its computer may renew its setup's lease with on this connection.
+  passes: Passes;
 }
 
 // Where a connection comes from, for counting connections per address.
@@ -191,7 +193,7 @@ export function createRelay(options: RelayOptions): { server: Server; connection
         refused.setups += 1;
         return false;
       };
-      void options.leases.handle(request, response, relayHost, mayStart).catch(() => {
+      void options.leases.handle(request, response, relayHost, mayStart, address => address.length === ADDRESS_LENGTH ? devices.get(addressKey(address, 0))?.passes : undefined).catch(() => {
         log('Could not read or save a setup lease.');
         if (!response.headersSent) response.writeHead(503).end();
       });
@@ -212,7 +214,8 @@ export function createRelay(options: RelayOptions): { server: Server; connection
   const pingClock = options.pingClock ?? (() => performance.now());
   // Each connection's line: when it was last heard from, and what went out to it (`sent`, of
   // which `out` had left the relay at the last check, and for how many checks that didn't move).
-  interface Line { heard: number; sent: number; out: number; stuck: number }
+  // `renewed`: when it last got the answer to a lease renewal on it.
+  interface Line { heard: number; sent: number; out: number; stuck: number; renewed: number }
   const lines = new WeakMap<WebSocket, Line>();
   const noteActivity = (socket: WebSocket) => { const line = lines.get(socket); if (line) line.heard = pingClock(); };
   const deliver = (socket: WebSocket, bytes: Buffer) => {
@@ -259,6 +262,8 @@ export function createRelay(options: RelayOptions): { server: Server; connection
         socket.terminate();
         continue;
       }
+      // A renewal and its answer within the interval were a ping and its answer.
+      if (now - line.renewed < pingInterval) continue;
       socket.ping();
     }
   }, pingInterval / PING_SHARES);
@@ -302,6 +307,25 @@ export function createRelay(options: RelayOptions): { server: Server; connection
     }
   }
 
+  // The main computer's lease renewed on its own connection. Told with the time it said, or with
+  // nothing but that when it isn't renewed: it then asks with a signed request.
+  async function renewLease(device: Device, said: Buffer) {
+    let renewed: { expires: number; remaining: number } | undefined;
+    try { renewed = await options.leases?.renewOnConnection(device.passes, said.subarray(1, 1 + PASS_LENGTH), Number(said.readBigUInt64BE(1 + PASS_LENGTH))); }
+    catch { log('Could not read or save a setup lease.'); }
+    if (device.socket.readyState !== device.socket.OPEN || devices.get(device.address) !== device) return;
+    const answer = Buffer.alloc(renewed ? 21 : 9);
+    answer[0] = Kind.Lease;
+    said.copy(answer, 1, 1 + PASS_LENGTH);
+    if (renewed) {
+      answer.writeBigUInt64BE(BigInt(renewed.expires), 9);
+      answer.writeUInt32BE(renewed.remaining, 17);
+      const line = lines.get(device.socket);
+      if (line) line.renewed = pingClock();
+    }
+    deliver(device.socket, answer);
+  }
+
   function holdBack(device: Device) {
     if (device.held) return;
     device.socket.pause();
@@ -332,7 +356,7 @@ export function createRelay(options: RelayOptions): { server: Server; connection
       refused.connections += 1;
       return socket.close(Close.TooMany, 'too many connections');
     }
-    lines.set(socket, { heard: pingClock(), sent: 0, out: -Infinity, stuck: 0 });
+    lines.set(socket, { heard: pingClock(), sent: 0, out: -Infinity, stuck: 0, renewed: -Infinity });
     joinShare(socket);
     socket.on('pong', () => noteActivity(socket));
     let device: Device | undefined;
@@ -359,7 +383,7 @@ export function createRelay(options: RelayOptions): { server: Server; connection
           leave(replaced, Left.Replaced);
           replaced.socket.close(Close.Replaced, 'replaced');
         }
-        device = { socket, address, addressBytes, tokens: rate * 2, refilled: Date.now(), heardFrom: new Set(), sentTo: new Set() };
+        device = { socket, address, addressBytes, tokens: rate * 2, refilled: Date.now(), heardFrom: new Set(), sentTo: new Set(), passes: [] };
         devices.set(address, device);
         deliver(socket, Buffer.concat([Buffer.from([Kind.Hello]), addressBytes]));
         return;
@@ -412,6 +436,11 @@ export function createRelay(options: RelayOptions): { server: Server; connection
           }
           return;
         }
+        case Kind.Lease:
+          if (message.length !== 1 + PASS_LENGTH + 8) return socket.close(Close.Malformed, 'lease');
+          // (Copied: it waits, and what was read with it would wait along.)
+          void renewLease(from, Buffer.from(message));
+          return;
         default:
           if (RETIRED_KINDS.has(kind!)) return;
           return socket.close(Close.Malformed, 'unknown kind');

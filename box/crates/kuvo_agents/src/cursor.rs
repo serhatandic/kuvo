@@ -2,6 +2,7 @@
 //! Nothing downloads or starts until Cursor is set up or used.
 
 pub mod bun;
+pub mod folders;
 mod generate;
 pub(crate) mod projection;
 mod settings;
@@ -46,7 +47,8 @@ use worker::{CURSOR_SDK, PREVIOUS_CURSOR_SDK};
 /// none, so it's read again.
 const CATALOG_VERSION: u8 = 2;
 const SIDECAR_TIMEOUT: Duration = Duration::from_secs(15);
-const CURSOR_ADAPTER: u64 = 3;
+/// 4: each conversation in a folder of its own (`folders`).
+const CURSOR_ADAPTER: u64 = folders::OWN_FOLDERS;
 
 #[derive(Clone)]
 pub struct CursorFactory {
@@ -674,7 +676,14 @@ impl Agent for Cursor {
     }
 
     fn shutdown(&self) -> AdapterCall<'_, ()> {
-        Box::pin(async move { self.stop_all().await })
+        Box::pin(async move {
+            let stopped = self.stop_all().await;
+            // Its folder may go next: a worker still ending would make it again.
+            if let Err(error) = folders::stop_workers(&self.shared.home, "provider", &self.shared.provider).await {
+                eprintln!("Grok Build's account may not have stopped: {error}");
+            }
+            stopped
+        })
     }
 }
 
@@ -716,13 +725,16 @@ impl Adoption for Cursor {
             // its current turn, then let a new worker load this release's sidecar and SDK.
             // COMPAT(2027-03-11): Recognize Cursor holders without bounded journals. Goes once no supported old holder can remain or be resumed.
             let legacy_holder = !record.bounded_journal();
+            // One that kept its conversation with all others' isn't gone on with: at rest it stops
+            // now, so what they shared can go (`folders::retire_shared`).
+            let shared_folder = !folders::keeps_own_folders(&record.meta);
             let outdated = legacy_holder
                 || record.meta.get("sdk").and_then(Value::as_str) != Some(CURSOR_SDK)
                 || record.meta.get("cursorAdapter").and_then(Value::as_u64) != Some(CURSOR_ADAPTER)
                 || store::is_outdated_executable(self.shared.home.root(), "bun", &record.program);
             let idle = note.is_none();
             let recovery = thread::Recovery::new(controller, note, record.meta, outdated);
-            if legacy_holder && idle {
+            if (legacy_holder || shared_folder) && idle {
                 drop(t);
                 recovery.stop().await?;
             } else {

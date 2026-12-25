@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::paths;
+pub use kuvo_words::said::{Pasted, pasted_in};
 
 /// What a box answers `kuvo/sessions/<id>/send` and `kuvo/messages/parts` with in `features`.
 pub const FEATURE: &str = "messages.send";
@@ -80,19 +81,6 @@ pub struct Parts {
     pub pasted: Vec<Pasted>,
 }
 
-/// A part of a message's words that was pasted: where it is in them, as UTF-8 byte offsets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Pasted {
-    pub start: usize,
-    pub end: usize,
-}
-
-impl Pasted {
-    pub fn range(self) -> std::ops::Range<usize> {
-        self.start..self.end
-    }
-}
-
 /// The most lines a paste has and is still words: one longer is marked as pasted, and drawn
 /// monospaced, folded (as a message this long that has none is folded as words).
 pub const PASTE_LINES_MOST: usize = 14;
@@ -102,22 +90,6 @@ pub const PASTE_CHARACTERS_MOST: usize = 1_500;
 /// Whether `text`, pasted, is marked as pasted: over 14 lines, or 1,500 characters.
 pub fn is_long_paste(text: &str) -> bool {
     text.trim_matches('\n').split('\n').count() > PASTE_LINES_MOST || text.chars().count() > PASTE_CHARACTERS_MOST
-}
-
-/// `pasted` as they are in `words` (each inside them, on character bounds, after the one before
-/// it; one that isn't is left out), as a box keeps them.
-pub fn pasted_in(words: &str, pasted: impl IntoIterator<Item = Pasted>) -> Vec<Pasted> {
-    let mut after = 0;
-    pasted
-        .into_iter()
-        .filter(|each| {
-            let fits = each.start >= after && each.start < each.end && each.end <= words.len() && words.is_char_boundary(each.start) && words.is_char_boundary(each.end);
-            if fits {
-                after = each.end;
-            }
-            fits
-        })
-        .collect()
 }
 
 /// `pasted`, of what was typed, for `words`, what's sent: the same where they're the same; moved

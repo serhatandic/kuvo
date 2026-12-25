@@ -182,7 +182,7 @@ pub(super) struct ResidentLibraryArtifacts {
     tasks: Vec<JoinHandle<()>>,
     recorder: Recorder,
     agents: Arc<AgentsSource>,
-    artifacts: ArtifactHandle,
+    pub(super) artifacts: ArtifactStore,
     news: Arc<PeerNews>,
 }
 
@@ -209,7 +209,7 @@ impl ResidentLibraryArtifacts {
             StoreOptions { bots: Some(bots_dir.clone()), ..Default::default() },
             Some(sessions_dir.clone()),
         );
-        let mut tasks = Vec::new();
+        let mut tasks = vec![tokio::spawn(kuvo_services::artifacts::beta_log::settle(store.clone(), home.to_owned()))];
         let lib_res = LibraryService::open(
             &library_root,
             LibraryOptions {
@@ -227,6 +227,9 @@ impl ResidentLibraryArtifacts {
                         backfill.backfill();
                     }).await;
                 }));
+                tasks.push(tokio::spawn(kuvo_services::artifacts::gone::follow(
+                    store.clone(), service.store().clone(), home.to_owned(), engine.clone(),
+                )));
                 let svc = service.clone();
                 (LibraryHandle::Ready(service), Some(Arc::new(move |h| svc.handed(h)) as _))
             }
@@ -249,7 +252,7 @@ impl ResidentLibraryArtifacts {
             let folders = folders.clone();
             tasks.push(tokio::spawn(async move { folders.start(Some(&WatchHub::default())).await }));
         }
-        let artifact_handle = ArtifactHandle::Ready(store);
+        let artifact_handle = ArtifactHandle::Ready(store.clone());
 
         let news = Arc::new(PeerNews::default());
         let (peer_tx, peer_rx) = watch::channel(0u64);
@@ -265,7 +268,7 @@ impl ResidentLibraryArtifacts {
         kuvo_services::library::register(routes, library_handle.clone(), Some(adapter));
         let agents = Arc::new(AgentsSource::new(engine));
         tasks.push(tokio::spawn(follow_agents(recorder.clone(), agents.clone())));
-        Self { library: library_handle, folders, tasks, recorder, agents, artifacts: artifact_handle, news }
+        Self { library: library_handle, folders, tasks, recorder, agents, artifacts: store, news }
     }
 
     pub(super) fn library(&self) -> LibraryHandle { self.library.clone() }
@@ -302,7 +305,7 @@ impl ResidentLibraryArtifacts {
             return Answer { status: 400, value: json!({ "message": "Say whose outputs, or what to look for." }) };
         };
         let unreadable = || Answer { status: 503, value: json!({ "message": "This computer’s outputs can’t be read right now. Try again in a moment." }) };
-        let ArtifactHandle::Ready(store) = &self.artifacts else { return unreadable() };
+        let store = &self.artifacts;
         if store.ensure_history().is_err() { return unreadable(); }
         self.news.asked_by(from);
         let store = store.clone();
@@ -317,7 +320,7 @@ impl ResidentLibraryArtifacts {
         if let Some(folders) = self.folders { folders.stop(); }
         for task in self.tasks { task.abort(); let _ = task.await; }
         // (Pictures not recorded yet stay where they are, and are found again by the next start.)
-        if let ArtifactHandle::Ready(store) = &self.artifacts { store.stop_recording_pictures().await; }
+        self.artifacts.stop_recording_pictures().await;
     }
 }
 

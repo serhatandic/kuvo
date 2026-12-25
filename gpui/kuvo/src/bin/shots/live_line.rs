@@ -83,6 +83,28 @@ fn turn(session: &str, line: Option<&Value>) -> Conversation {
     conversation
 }
 
+/// A turn its lead put on another model twice as it worked, the second by a long name: the lines
+/// that say so, and the turn still at work (`line-<who>-switched`, at the narrowest window).
+fn switched(session: &str, line: &Value) -> Conversation {
+    let mut conversation = Conversation::new(session, Where::Agents);
+    let said = |id: &str, ago: f64, text: &str| json!({ "type": "system", "id": id, "time": { "created": NOW - ago }, "text": text });
+    let answer = |id: &str, ago: f64, text: &str| json!({ "type": "assistant", "id": id, "time": { "created": NOW - ago }, "agent": "build", "content": [
+        { "type": "text", "text": text },
+        { "type": "tool", "id": format!("{id}_t"), "name": "shell", "state": { "status": "completed", "input": { "command": "npm test" }, "content": [{ "type": "text", "text": "ok" }] } },
+    ] });
+    conversation.catch_up(serde_json::from_value(json!([
+        answer("line_a", 20_000., "Two of the four places are left. I'm on the sidebar's now."),
+        said("line_s2", 30_000., "The release captain for the website and its docs switched to Qwen 3 Coder 480B Instruct Turbo · Extra High on Work account"),
+        answer("line_b", 60_000., "The page names its own greys in four places. I'm moving them onto the theme's tokens."),
+        said("line_s1", 70_000., "Kuvo Foreman switched to Opus 5.6 · Low"),
+        answer("line_c", 90_000., "I'll look at how the settings page picks its colours first."),
+        json!({ "type": "user", "id": "line_u", "time": { "created": NOW - 95_000. }, "text": "Move the settings page onto the dark mode tokens." }),
+    ])).expect("messages"), None, &[], Some(true));
+    conversation.working_title = Some("Working…".into());
+    say(&mut conversation, session, line, 1);
+    conversation
+}
+
 fn say(conversation: &mut Conversation, session: &str, line: &Value, order: u64) {
     let title = format!("{} {}", line["verb"].as_str().unwrap_or_default(), line["object"].as_str().unwrap_or_default());
     conversation.apply(&json!({ "type": "session.activity.updated", "data": { "sessionID": session, "assistantMessageID": "line_a",
@@ -118,6 +140,8 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
         cases.extend(states().into_iter().filter(|(state, _)| matches!(*state, "hour" | "after" | "subagent" | "you" | "quiet")).map(|(state, line)| (format!("line-{who}-{state}-narrow"), 420., line)));
         cases.push((format!("line-nod-{who}"), 1080., None));
         cases.push((format!("line-{who}-reduced"), 1080., None));
+        // (720 is the narrowest the window goes.)
+        cases.push((format!("line-{who}-switched"), 720., states().into_iter().find(|(state, _)| *state == "running").and_then(|(_, line)| line)));
         for (slug, width, line) in cases.into_iter().filter(|(slug, ..)| wanted(slug)) {
             for appearance in [Appearance::Light, Appearance::Dark] {
                 cx.update(|cx| {
@@ -155,7 +179,10 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
                 // (What the box says began some time ago, by this computer's own clock, which has gone on.)
                 let ahead = Instant::now().saturating_duration_since(cx.background_executor().now());
                 cx.advance_clock(ahead);
-                let mut conversation = turn(session, first.as_ref());
+                let mut conversation = match first.as_ref().filter(|_| slug.ends_with("-switched")) {
+                    Some(line) => switched(session, line),
+                    None => turn(session, first.as_ref()),
+                };
                 show(conversation.clone(), window, cx)?;
                 cx.update(|cx| cx.set_reduce_motion(reduced));
                 for _ in 0..90 {

@@ -98,7 +98,7 @@ fn a_bots_group_answer_shows_once_as_a_line_to_the_chat_and_it_opens_the_chat(cx
         (workspace.area(), workspace.area_view(Area::Bots).and_then(|view| view.read(cx).selected().map(str::to_owned)))
     });
     assert_eq!(area, Area::Bots);
-    assert_eq!(picked.as_deref(), Some("group:grp_launch"));
+    assert_eq!(picked.as_deref(), Some("group_chat:group_chat_grplaunch:keyA"));
 }
 
 #[gpui::test]

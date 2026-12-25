@@ -173,10 +173,7 @@ impl Writer {
     }
 
     async fn edit_view(&self, target: Target, id: Identity) -> Result<Reply, Refusal> {
-        let _guard = self.lock().await?;
-        let writer = self.clone();
-        tokio::task::spawn_blocking(move || {
-            let _guard = _guard;
+        self.in_turn(move |writer| {
             let (all, compaction) = writer.changes()?;
             let item = all.iter().find(|item| item.id == target.id);
             let deletion = if item.is_none() {
@@ -210,7 +207,6 @@ impl Writer {
             Ok(Reply { status: 200, value })
         })
         .await
-        .map_err(internal)?
     }
 
     async fn submit_edit(

@@ -2,8 +2,9 @@
 
 Forwards encrypted traffic between box peers and between paired clients and
 boxes. The relay cannot read the traffic. It also serves signed setup lease
-requests at `POST /setup-lease`, keeping the main-computer lease, authorized
-roster and Work Queue number floor in `DATA_DIR/setup-leases`. The retired phone app's push
+requests at `POST /setup-lease`, and renewals on the main computer's own connection,
+keeping the main-computer lease, authorized roster and Work Queue number floor in
+`DATA_DIR/setup-leases`. The retired phone app's push
 registrations and pushes are closed: an old phone or box may still send them, and they're dropped unread.
 Signed setup members can also hold a peer-encrypted owner request at `POST /custody` while a
 rented computer wakes. The relay verifies the current setup signing roster, cannot read the
@@ -87,7 +88,8 @@ that closes leaves these renewals in `DATA_DIR/setup-lease-renewals.json`, which
 up and removes. After a crash there's no such file: every lease is then taken to last until a
 minute after the start, the latest the crashed relay can have granted, and is reported so (a
 computer refuses a lease whose end goes back). Nobody can take over for two minutes after any start,
-as before. Leases that ended are written to their records within a few minutes.
+as before. The passes main computers renew with on their connections are only in memory: after any start
+each signs one request. Leases that ended are written to their records within a few minutes.
 
 One relay at a time may use a `DATA_DIR`. An earlier relay reads these records as its own and
 ignores the renewals file, so going back to one shows leases in use ending when they were last

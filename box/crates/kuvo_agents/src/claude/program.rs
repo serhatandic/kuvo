@@ -232,6 +232,34 @@ impl Program {
         config_home(directory, self.managed.as_deref())
     }
 
+    /// Whether the person set how much of a command's output Claude Code gives its agent, in their
+    /// environment or in any of the settings it reads in `directory`: then it's left to that.
+    pub(crate) fn own_output_limit(&self, directory: &Path) -> bool {
+        const NAME: &str = "BASH_MAX_OUTPUT_LENGTH";
+        let env = crate::login_path::agent_environment();
+        if env_value(Platform::current(), &env, NAME).is_some_and(|value| !value.is_empty()) {
+            return true;
+        }
+        let managed = if cfg!(target_os = "macos") {
+            "/Library/Application Support/ClaudeCode"
+        } else if cfg!(windows) {
+            r"C:\Program Files\ClaudeCode"
+        } else {
+            "/etc/claude-code"
+        };
+        let project = directory.join(".claude");
+        [
+            self.config_home(directory).map(|folder| folder.join("settings.json")),
+            Some(project.join("settings.json")),
+            Some(project.join("settings.local.json")),
+            Some(Path::new(managed).join("managed-settings.json")),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(|file| serde_json::from_slice::<serde_json::Value>(&fs::read(file).ok()?).ok())
+        .any(|settings| !settings["bashOutputMaxChars"].is_null() || !settings["env"][NAME].is_null())
+    }
+
     /// The files `local_status` reads. (On a Mac the sign-in itself is in the Keychain, and
     /// `.claude.json` says who it is.)
     pub fn sign_in_files(&self) -> Vec<PathBuf> {
@@ -692,6 +720,26 @@ pub(crate) fn config_home(directory: &Path, managed: Option<&Path>) -> Option<Pa
 mod plan_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_limit_the_person_set_in_any_settings_is_seen() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("project");
+        fs::create_dir_all(project.join(".claude")).unwrap();
+        let config = home.path().join("config");
+        fs::create_dir_all(&config).unwrap();
+        let program = Program::new(Home::new(home.path().to_owned()).unwrap(),
+            home.path().join("unused"), "default".into(), Some(config.clone()));
+        assert!(!program.own_output_limit(&project));
+        for file in [config.join("settings.json"), project.join(".claude/settings.json"), project.join(".claude/settings.local.json")] {
+            for set in [json!({"bashOutputMaxChars":20000}), json!({"env":{"BASH_MAX_OUTPUT_LENGTH":"20000"}})] {
+                fs::write(&file, set.to_string()).unwrap();
+                assert!(program.own_output_limit(&project), "{file:?} {set}");
+            }
+            fs::write(&file, r#"{"env":{"OTHER":"1"}}"#).unwrap();
+            assert!(!program.own_output_limit(&project));
+        }
+    }
 
     #[tokio::test]
     async fn a_new_usage_tier_renames_the_same_saved_claude_account() {

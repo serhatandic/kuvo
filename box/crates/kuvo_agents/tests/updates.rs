@@ -3,6 +3,9 @@
 //! approved; the rest closed, and what waited behind them kept. Real
 //! sessions, store and asks; a scripted agent.
 
+#[path = "inbox/queue.rs"]
+mod queue;
+
 use kuvo_agents::{
     account_check::{AccountStatus, CheckFailure},
     accounts::{Account, AgentKind, Provider},
@@ -655,11 +658,7 @@ async fn a_queue_reordered_before_an_update_waits_for_the_residents_selection() 
     send("msg_a", "a", Delivery::Queue).await.unwrap();
     send("msg_b", "b", Delivery::Queue).await.unwrap();
     let order = ["msg_b", "msg_a"];
-    std::fs::create_dir_all(case.root.join("run")).unwrap();
-    std::fs::write(
-        case.root.join("run/queues.json"),
-        json!({(session): {"formatVersion": 1, "order": order}}).to_string(),
-    ).unwrap();
+    queue::save(&case.root, session, json!({"order": order})).await;
     let handover = runs.hand_over(Default::default()).await.unwrap();
     assert!(handover.sessions.is_empty());
     send("msg_c", "c", Delivery::Queue).await.unwrap();

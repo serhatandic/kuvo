@@ -175,6 +175,12 @@ pub fn day_at(ms: f64, now: f64) -> String {
     format!("{day} at {}", clock(ms))
 }
 
+/// When a message was written: its time of day today, else with its day ("Yesterday at 23:41").
+pub fn said_at(ms: f64, now: f64) -> String {
+    let at = day_at(ms, now);
+    at.strip_prefix("Today at ").map(str::to_owned).unwrap_or(at)
+}
+
 /// A day on a usage card: "Nov 30", with its year in another year ("Jan 2, 2027").
 pub fn date(ms: f64, now: f64) -> String {
     let local = |ms: f64| {

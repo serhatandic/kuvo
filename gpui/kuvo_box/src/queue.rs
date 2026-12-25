@@ -266,6 +266,11 @@ pub fn route(session: &str) -> String {
 }
 
 impl BoxClient {
+    /// Resumes a conversation's queue, stopped: what waits in it goes on.
+    pub fn resume_queue(&self, session: &str) -> Result<()> {
+        self.done(&Request::post(format!("{}/resume", route(session)), serde_json::json!({})))
+    }
+
     /// The queue with every message waiting (`?items=1`: a client that doesn't draw them isn't
     /// slowed by the engine's being asked).
     pub fn queue(&self, session: &str) -> Result<Queue> {

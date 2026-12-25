@@ -132,7 +132,8 @@ impl Two {
                 break;
             }
             before = now;
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            // (Longer than changes wait for the ones right after them.)
+            tokio::time::sleep(Duration::from_millis(600)).await;
         }
         self.link.sent.lock().unwrap().drain(..).flat_map(|sent| {
             let bytes = sent.bytes;
@@ -276,6 +277,35 @@ async fn a_restart_sends_only_what_changed_meanwhile() {
     two.minutes(2).await;
     two.has(0, &studio).unwrap();
     two.has(1, &lab).unwrap();
+}
+
+/// `lists`, its first session at work, made of what a turn changes one after another.
+fn at_work(name: &str, seq: usize, updated: usize) -> Local {
+    let mut local = lists(name, seq, &[]);
+    let mut row = session(0, updated, "Conversation 0 about the release");
+    row["facts"]["running"] = json!(true);
+    local.list.as_mut().unwrap().sessions.insert(format!("ses_{name}0000"), serde_json::from_value(row).unwrap());
+    local
+}
+
+#[tokio::test]
+async fn a_turn_that_begins_is_told_once_and_by_what_changed() {
+    let (two, studio, _) = both().await;
+    two.at(0).local(at_work("studio", 2, 1)).await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let last = at_work("studio", 3, 9_000);
+    two.at(0).local(last.clone()).await;
+    let said = two.settled().await;
+    two.has(0, &last).unwrap();
+    assert_eq!(kinds(&said, 0, "setupListsDelta").len(), 1, "{said:?}");
+    assert_eq!(kinds(&said, 0, "agentsDelta").len(), 1, "{said:?}");
+    assert_eq!(kinds(&said, 0, "activity").len(), 1, "{said:?}");
+    let bytes = |said: &[(usize, String, usize)], kind: &str| kinds(said, 0, kind)[0].2;
+    assert!(bytes(&said, "setupListsDelta") < 700 && bytes(&said, "agentsDelta") < 1_600, "{said:?}");
+    two.at(0).local(studio.clone()).await;
+    let said = two.settled().await;
+    two.has(0, &studio).unwrap();
+    assert!(bytes(&said, "agentsDelta") < 1_600, "{said:?}");
 }
 
 #[tokio::test]

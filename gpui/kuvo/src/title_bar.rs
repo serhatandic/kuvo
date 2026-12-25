@@ -16,7 +16,7 @@ use kuvo_ui::{
 };
 
 use crate::area::{Area, Back, Forward};
-use crate::session_menu::{ActivePopover, title_anchored_popover};
+use crate::session_menu::title_anchored_popover;
 use crate::workspace::Workspace;
 use crate::workspace::update_reads::{HERE_ROW, HereSays};
 
@@ -27,6 +27,9 @@ use words::Words;
 pub const HEIGHT: f32 = 44.;
 /// The room for macOS's traffic lights.
 pub const LIGHTS: f32 = 76.;
+
+/// The least room over the page that has a group chat's menu beside its title.
+const CROWDED: Pixels = px(375.);
 
 /// The room the window's own buttons take at the left of its top: none in full screen, where macOS
 /// hides them.
@@ -44,7 +47,15 @@ pub fn render(workspace: &mut Workspace, column: Option<Pixels>, narrow: bool, w
     let (title, beside) = workspace.title(cx);
     let in_sessions = workspace.area() == Area::Sessions && !workspace.client().gate().is_held();
     let archived = in_sessions && workspace.opened_is_archived();
-    let more_menu = (in_sessions).then(|| workspace.opened().map(|session| session_more_menu(workspace, session, cx))).flatten();
+    let more_menu = if in_sessions {
+        workspace.opened().map(|session| session_more_menu(workspace, session, cx))
+    } else {
+        // (Its members are up here too: with the least room, its menu is on its row alone.)
+        let taken = column.filter(|_| !narrow).unwrap_or_default() + if mac { px(0.) } else { crate::chrome::SLOT * 3. };
+        let open = workspace.session_menu().active_popover.as_ref().is_some_and(|popover| popover.is_at_title_bar()) || workspace.session_menu().title_menu.is_open();
+        workspace.session_menu_mut().title_crowded = viewport.width - taken < CROWDED && !open;
+        workspace.group_chat_with_menu(cx).filter(|_| !workspace.session_menu().title_crowded).map(|chat| session_more_menu(workspace, chat, cx))
+    };
     // (Hidden, the column still says on its toggle that something in it waits on you.)
     let waits = column.is_none().then(|| workspace.waits_in_column(cx)).flatten();
     let toggle = workspace.sidebar_available().then(|| {
@@ -90,7 +101,7 @@ pub fn render(workspace: &mut Workspace, column: Option<Pixels>, narrow: bool, w
     if over.is_none() {
         column_buttons.truncate(1);
     }
-    let panel_button = workspace.panel_here(cx).then(|| {
+    let panel_button = workspace.panel_here().then(|| {
         Button::icon_only("toggle-panel", IconName::PanelRight, if workspace.is_panel_open() { "Hide Panel" } else { "Show Panel" })
             .ghost()
             .size(ButtonSize::Medium)
@@ -355,24 +366,25 @@ fn session_more_menu(workspace: &Workspace, session: &str, cx: &Context<Workspac
         .active_popover
         .as_ref()
         .filter(|popover| popover.is_at_title_bar())
-        .map(|popover| {
-            let content = match popover {
-                ActivePopover::Rename { view, .. } => view.clone().into_any_element(),
-                ActivePopover::Delete { view, .. } => view.clone().into_any_element(),
-            };
-            title_anchored_popover(content)
-        });
+        .map(|popover| title_anchored_popover(popover.view().into_any_element()));
+    let chat = crate::group_chats::reference(session).is_some();
+    let says = if chat { "Group chat actions" } else { "Session actions" };
     let selected = menu_handle.is_open() || popover.is_some();
     let trigger = Button::icon_only("session-more", IconName::More, "Session actions")
+        .when(chat, |button| button.accessible_name(says))
         .ghost()
         .size(ButtonSize::Medium)
                 .icon_size(IconSize::Large)
         .selected(selected)
-        .tooltip("Session actions");
+        .tooltip(says);
     let session_id = session.to_owned();
     let workspace_handle = cx.entity();
     let menu = PopoverMenu::new("session-menu", trigger, move |window, cx| {
-        workspace_handle.update(cx, |workspace, cx| workspace.open_title_menu(&session_id, window, cx))
+        workspace_handle.update(cx, |workspace, cx| if chat {
+            workspace.open_group_chat_menu(&session_id, crate::session_menu::PopoverAnchor::TitleBar, window, cx)
+        } else {
+            workspace.open_title_menu(&session_id, window, cx)
+        })
     })
     .with_handle(menu_handle)
     .align_right();

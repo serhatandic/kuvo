@@ -94,6 +94,20 @@ fn with_nothing_waiting_there_is_only_the_row(cx: &mut TestAppContext) {
     assert!(bounds(cx, "queue-limit").is_none(), "no header with nothing waiting");
 }
 
+/// What others told a bot isn't listed, and may wait for you all the same: its box says so.
+#[gpui::test]
+fn where_only_what_isnt_listed_waits_you_can_still_send_it(cx: &mut TestAppContext) {
+    let (workspace, stand_in, cx) = open(cx, "folder", 1080.);
+    stand_in.set_queue("ses_dark", Vec::new());
+    stand_in.queue_bar("ses_dark", json!({ "running": {}, "idle": { "line": "Queue paused", "go": { "id": "resume", "title": "Send All Now" } } }));
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
+    let queue = workspace.read_with(cx, |workspace, _| workspace.client().clone()).queue("ses_dark").expect("the queue");
+    view.update(cx, |view, cx| view.take_queue(queue, cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "queue-limit").is_some() && bounds(cx, "queue-send-all").is_some());
+    assert!(bounds(cx, "queue-says").is_none(), "said once");
+}
+
 #[gpui::test]
 fn where_it_wont_go_on_by_itself_it_says_it_waits_for_you_and_why(cx: &mut TestAppContext) {
     let (workspace, _stand_in, cx) = open(cx, "you", 1080.);

@@ -146,11 +146,14 @@ fn saved_command_text(saved: &str, stderr: &str) -> Option<String> {
 
 /// The last [`OUTPUT_LIMIT`] characters of a result Claude Code saved whole (its
 /// `persistedOutputPath`, never a path a command printed): only a file, where it keeps them
-/// (`…/projects/<project>/<session>/tool-results/<file>`, links followed), and only its end read.
+/// (`…/projects/<project>/<session>/tool-results/<file>`, links followed) or where Kuvo does
+/// (`…/run/agents/tool-results/<conversation>/<file>`), and only its end read.
 fn saved_end(path: &str) -> Option<String> {
     let path = fs::canonicalize(path).ok()?;
-    let mut up = path.ancestors().skip(1).map(Path::file_name);
-    if up.next()?? != "tool-results" || up.nth(2)?? != "projects" {
+    let mut up = path.ancestors().skip(1).map(|folder| folder.file_name().unwrap_or_default());
+    let up: [_; 4] = std::array::from_fn(|_| up.next().unwrap_or_default());
+    let own = up[0] == "tool-results" && up[3] == "projects";
+    if !own && up[1..] != ["tool-results", "agents", "run"] {
         return None;
     }
     // (Checked before it's opened too: a pipe's opening waits for a writer.)

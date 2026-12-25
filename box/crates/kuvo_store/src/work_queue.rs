@@ -368,22 +368,25 @@ pub fn notify_numbers() {
     NUMBERS.send_modify(|count| *count = count.wrapping_add(1));
 }
 
-/// Reads a home's Work Queue as it was last saved, whether or not Kuvo runs there. None: it has none.
+/// Reads a home's Work Queue as it was last saved, whether or not Kuvo runs there. None: it has
+/// none, or it's just being made and nothing is saved in it yet.
 pub fn read<T, E: From<sqlite::Error>>(home: &Path, read: impl FnOnce(&Tables<'_>) -> Result<T, E>) -> Result<Option<T>, E> {
     let path = home.join(FILE);
     if !path.try_exists().map_err(sqlite::Error::from)? {
         return Ok(None);
     }
     let connection = sqlite::open_index(&path, BUSY)?;
-    checked(&connection)?;
+    if checked(&connection)? == 0 {
+        return Ok(None);
+    }
     let transaction = connection.unchecked_transaction().map_err(sqlite::Error::from)?;
     read(&Tables(&transaction)).map(Some)
 }
 
-fn checked(connection: &Connection) -> Result<(), sqlite::Error> {
+/// Its version: 0 until its tables are there, as both are saved together.
+fn checked(connection: &Connection) -> Result<u32, sqlite::Error> {
     let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    crate::format::check_version(FAMILY, Some(&Value::from(version)), 1, STEPS.len() as u32)?;
-    Ok(())
+    Ok(crate::format::check_version(FAMILY, Some(&Value::from(version)), 1, STEPS.len() as u32)?)
 }
 
 #[cfg(test)]
@@ -456,6 +459,22 @@ mod tests {
             Database::of(home.path()).read(|tables| tables.items(OWN)),
             Err(sqlite::Error::Format(crate::format::Error::Unsupported { .. }))
         ));
+    }
+
+    #[test]
+    fn one_just_being_made_reads_as_none_until_its_tables_are_saved() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(FILE);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // As `sqlite::open_wal` makes it: the file is there first, then its tables and version at once.
+        let mut making = Connection::open(&path).unwrap();
+        let tables = making.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
+        assert_eq!(read(home.path(), |tables| tables.has_items(OWN)).unwrap(), None);
+        STEPS.iter().for_each(|step| step(&tables).unwrap());
+        assert_eq!(read(home.path(), |tables| tables.has_items(OWN)).unwrap(), None);
+        tables.pragma_update(None, "user_version", STEPS.len() as u32).unwrap();
+        tables.commit().unwrap();
+        assert_eq!(read(home.path(), |tables| tables.has_items(OWN)).unwrap(), Some(false));
     }
 
     #[test]

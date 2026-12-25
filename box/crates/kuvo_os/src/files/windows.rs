@@ -568,21 +568,29 @@ pub fn opened_file_stamp(file: &File) -> io::Result<super::FileStamp> {
 }
 
 pub fn remove_tree(path: &Path) -> io::Result<()> {
-    use std::os::windows::fs::FileTypeExt;
-
     // Readers of a SQLite transcript may briefly hold a file without delete
     // sharing. As for single-file retirement, retry within the platform's
     // bounded sharing-error window, including partially removed trees.
-    retry(None, || {
-        let kind = fs::symlink_metadata(path)?.file_type();
-        if kind.is_symlink_dir() {
-            fs::remove_dir(path)
-        } else if kind.is_dir() {
-            fs::remove_dir_all(path)
-        } else {
-            fs::remove_file(path)
-        }
-    })
+    retry(None, || remove_tree_once(path))
+}
+
+/// One attempt at it. (What's deleted is never followed through a link.)
+pub fn remove_tree_once(path: &Path) -> io::Result<()> {
+    use std::os::windows::fs::FileTypeExt;
+
+    let kind = fs::symlink_metadata(path)?.file_type();
+    if kind.is_symlink_dir() {
+        fs::remove_dir(path)
+    } else if kind.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+/// Nothing to do here: Windows deletes what's marked read-only as it is.
+pub fn let_delete(_path: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 /// How Node reads an error's kind: libuv takes ERROR_INVALID_NAME (a name too long, a bad

@@ -338,11 +338,11 @@ impl Workspace {
         }
     }
 
-    /// Opens group chat `group` in Bots, its row picked (from a bot's answer posted there). One
-    /// this window's computer doesn't list (deleted, or kept on another computer) isn't opened.
+    /// Opens the group chat that was `group` in 0.7.2 in Bots, its row picked (from a bot's answer posted
+    /// there, or a notice). One no longer listed isn't opened.
     pub fn open_group(&mut self, group: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = self.area_view(Area::Bots).cloned() else { return };
-        if view.read(cx).groups().is_some_and(|groups| groups.read(cx).gone(group)) {
+        if view.read(cx).still_there(&format!("group:{group}"), cx) == Some(false) {
             return;
         }
         self.restoring.bot = None;

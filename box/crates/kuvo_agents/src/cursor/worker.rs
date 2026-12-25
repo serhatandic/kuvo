@@ -52,12 +52,12 @@ async function inspect(apiKey) {
 }
 async function answer(method, params) {
   if (method === "create") {
-    const { workerPrewarm, ...options } = params.options
+    const { workerPrewarm, stateRoot, ...options } = params.options
     if (workerPrewarm && !warmed) {
       warmed = true
       try {
         const cwd = options.local.cwd
-        const p = await sdk.createAgentPlatform({ workspaceRef: cwd })
+        const p = await sdk.createAgentPlatform({ workspaceRef: cwd, stateRoot })
         await (await p.prewarmLocalWorkspace({ apiKey: options.apiKey, local: { cwd, settingSources: [], sandboxOptions: { enabled: true } } }))?.()
       } catch {}
     }
@@ -243,18 +243,25 @@ pub(crate) fn launch_args(script: &Path, config: &Path) -> Vec<OsString> {
     ]
 }
 
+/// Where the SDK keeps what's no conversation's. (Each conversation's worker and one-off answer
+/// has a data folder of its own: `keep_data_in`.)
 pub(crate) fn apply_cursor_dirs(env: &mut Environment, home_root: &Path) {
-    let cursor = home_root.join("agents/cursor");
-    for (name, sub) in [
-        ("CURSOR_DATA_DIR", "data"),
-        ("CURSOR_SANDBOX_POLICY_DIR", "sandbox-policies"),
-        ("CUA_APP_SUPPORT_DIR", "computer-use"),
+    for (name, folder) in [
+        ("CURSOR_DATA_DIR", "run/agents/cursor/data"),
+        ("CURSOR_SANDBOX_POLICY_DIR", "agents/cursor/sandbox-policies"),
+        ("CUA_APP_SUPPORT_DIR", "agents/cursor/computer-use"),
     ] {
         if env_value(Platform::current(), env, name).is_none() {
-            env.insert(name.into(), cursor.join(sub).into_os_string());
+            env.insert(name.into(), home_root.join(folder).into_os_string());
         }
     }
     crate::tool_relay::unproxied_loopback(env);
+}
+
+/// Has the SDK keep its transcripts in `folder`, whatever the user's own environment says.
+pub(crate) fn keep_data_in(env: &mut Environment, folder: PathBuf) {
+    env.retain(|name, _| !name.eq_ignore_ascii_case("CURSOR_DATA_DIR"));
+    env.insert("CURSOR_DATA_DIR".into(), folder.into_os_string());
 }
 
 fn spawn_sidecar(bun: PathBuf, runtime_dir: PathBuf, env: Environment) -> io::Result<ChildGroup> {

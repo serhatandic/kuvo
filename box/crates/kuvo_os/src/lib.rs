@@ -1,5 +1,6 @@
 //! Platform facts, process ownership, local IPC, and file watching.
 
+pub mod clock;
 pub mod disk_usage;
 pub mod display;
 pub mod files;

@@ -57,7 +57,7 @@ impl Change {
     }
 }
 
-fn pin_menu(items: Vec<MenuItem>, cx: &mut App) -> gpui::Entity<Menu> {
+pub(crate) fn pin_menu(items: Vec<MenuItem>, cx: &mut App) -> gpui::Entity<Menu> {
     cx.new(|cx| {
         let mut menu = Menu::new(cx).width(px(220.));
         menu.set_items(items, cx);
@@ -398,10 +398,20 @@ impl AreaView {
     }
 
     pub(super) fn with_menu(&self, entry: &Entry, row: impl IntoElement, pinned: bool, cx: &mut Context<Self>) -> AnyElement {
-        if self.pins_said().is_none() && entry.target.is_none() && !entry.has_settings {
+        let manages = entry.is_chat() && self.client.advertises(kuvo_box::group_chats::MANAGE_FEATURE);
+        if self.pins_said().is_none() && entry.target.is_none() && !entry.has_settings && !manages {
             return row.into_any_element();
         }
         let handle = self.pins.menus.borrow_mut().entry(entry.key.clone()).or_default().clone();
+        if let Some(workspace) = self.workspace.clone().filter(|_| manages) {
+            let key = entry.key.clone();
+            let area = ContextMenuArea::new(SharedString::from(format!("bot-menu-{key}")), row, move |window, cx| {
+                let anchor = crate::session_menu::PopoverAnchor::Row(key.clone());
+                let menu = workspace.update(cx, |workspace, cx| workspace.open_group_chat_menu(&key, anchor, window, cx));
+                menu.unwrap_or_else(|_| pin_menu(Vec::new(), cx))
+            }).with_handle(handle);
+            return if pinned { area.stretch() } else { area }.into_any_element();
+        }
         let view = cx.entity().downgrade();
         let (key, id, target, source, has_settings, chat) = (entry.key.clone(), entry.id.clone(), entry.target.clone(), entry.source.clone(), entry.has_settings, entry.is_chat());
         let area = ContextMenuArea::new(SharedString::from(format!("bot-menu-{key}")), row, {
@@ -434,6 +444,13 @@ impl AreaView {
             }
         }).with_handle(handle);
         if pinned { area.stretch() } else { area }.into_any_element()
+    }
+
+    /// The pin of a group chat, by its row's key, for its menu.
+    pub(crate) fn group_chat_pin(&self, key: &str, view: &gpui::Entity<Self>, cx: &App) -> Vec<MenuItem> {
+        let Some(chat) = self.group_chat_row(key, cx) else { return Vec::new() };
+        let id = chat.group_chat.id;
+        self.pin_items(&id, self.pin_order().contains(&id), &view.downgrade())
     }
 
     fn pin_items(&self, id: &str, pinned: bool, view: &WeakEntity<Self>) -> Vec<MenuItem> {

@@ -1,0 +1,199 @@
+//! The messages' database, in real files.
+
+use kuvo_store::{
+    messages::{FILE, FOLDER, Messages, damaged, done::{self, Claim, Row}},
+    sqlite::Error,
+};
+use rusqlite::Connection;
+use serde_json::json;
+use std::{io, path::{Path, PathBuf}, time::Duration};
+
+fn put(db: &Connection, id: &str, words: &str) -> Result<(), Error> {
+    db.execute("INSERT INTO message (session, id, state, place, input, at) VALUES ('ses_a', ?1, 'waiting', 1, ?2, 1)", [id, words])?;
+    Ok(())
+}
+
+fn ids(db: &Connection) -> Result<Vec<String>, Error> {
+    let mut query = db.prepare("SELECT id FROM message ORDER BY id")?;
+    Ok(query.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?)
+}
+
+/// Lets go of the home's database, and waits until its thread closed it.
+fn close(messages: std::sync::Arc<Messages>, home: &Path) -> PathBuf {
+    drop(messages);
+    let path = home.join(FOLDER).join(FILE);
+    let log = path.with_file_name(format!("{FILE}-wal"));
+    for _ in 0..500 {
+        if !log.exists() {
+            return path;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("It's still open.");
+}
+
+fn beside(home: &Path) -> Vec<String> {
+    let mut names = std::fs::read_dir(home.join("run")).unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name != "messages").collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn a_change_is_all_there_or_not_at_all() {
+    let home = tempfile::tempdir().unwrap();
+    let messages = Messages::of(home.path());
+    messages.change(|db| put(db, "a", "First")).await.unwrap();
+    let failed = messages.change(|db| {
+        put(db, "b", "Second")?;
+        Err::<(), _>(io::Error::from(io::ErrorKind::NotFound).into())
+    }).await;
+    assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::NotFound);
+    let cut = messages.change(|db| {
+        put(db, "c", "Third")?;
+        if db.is_autocommit() { return Ok(()) }
+        panic!("a bug in what was asked")
+    }).await;
+    assert!(cut.is_err());
+    // (Nobody waits for this one's answer.)
+    drop(tokio::spawn({
+        let messages = messages.clone();
+        async move { messages.change(|db| put(db, "d", "Fourth")).await }
+    }));
+    tokio::task::yield_now().await;
+    assert_eq!(messages.read(ids).await.unwrap(), ["a", "d"]);
+}
+
+#[tokio::test]
+async fn changes_asked_at_once_are_done_one_after_another() {
+    let home = tempfile::tempdir().unwrap();
+    let all = (0..40).map(|_| {
+        let messages = Messages::of(home.path());
+        tokio::spawn(async move { messages.change(|db| done::claim(db, "tool", "same", Some("asked"))).await.unwrap() })
+    }).collect::<Vec<_>>();
+    let mut new = 0;
+    for claim in all {
+        new += usize::from(claim.await.unwrap() == Claim::New);
+    }
+    assert_eq!(new, 1);
+}
+
+#[test]
+fn a_full_disk_refuses_the_change_and_keeps_the_rest() {
+    let home = tempfile::tempdir().unwrap();
+    let messages = Messages::of(home.path());
+    messages.change_blocking(|db| put(db, "before", "Kept")).unwrap();
+    let full = messages.change_blocking(|db| {
+        put(db, "small", "Goes with it")?;
+        let pages: i64 = db.pragma_query_value(None, "page_count", |row| row.get(0))?;
+        db.pragma_update_and_check(None, "max_page_count", pages + 2, |_| Ok(()))?;
+        put(db, "large", &"x".repeat(100_000))
+    });
+    assert_eq!(full.unwrap_err().kind(), io::ErrorKind::StorageFull);
+    assert_eq!(messages.read_blocking(ids).unwrap(), ["before"]);
+    close(messages, home.path());
+    let messages = Messages::of(home.path());
+    messages.change_blocking(|db| put(db, "large", &"x".repeat(100_000))).unwrap();
+    assert_eq!(messages.read_blocking(ids).unwrap(), ["before", "large"]);
+    assert_eq!(beside(home.path()), [""; 0], "a full disk isn't damage");
+}
+
+#[test]
+fn a_damaged_database_goes_on_with_what_can_still_be_read() {
+    let home = tempfile::tempdir().unwrap();
+    let messages = Messages::of(home.path());
+    messages.change_blocking(|db| {
+        for number in 0..400 {
+            put(db, &format!("m{number:03}"), &"words ".repeat(100))?;
+        }
+        done::answer(db, "tool", "a", Some("asked"), &json!("Done."), 5)
+    }).unwrap();
+    assert_eq!(messages.read_blocking(damaged).unwrap(), None);
+    let path = close(messages, home.path());
+    let whole = std::fs::read(&path).unwrap();
+    // One page in the middle of the messages: those around it are still there.
+    let mut bytes = whole.clone();
+    let at = whole.windows(11).position(|some| some == b"m200waiting").unwrap() / 4096 * 4096;
+    bytes[at..at + 4096].fill(7);
+    std::fs::write(&path, &bytes).unwrap();
+
+    let messages = Messages::of(home.path());
+    let kept = messages.read_blocking(ids).unwrap();
+    assert!(kept.len() > 380 && kept.len() < 400, "{} of 400", kept.len());
+    assert_eq!((kept.first().unwrap().as_str(), kept.last().unwrap().as_str()), ("m000", "m399"));
+    let answered = messages.read_blocking(|db| done::find(db, "tool", "a")).unwrap().unwrap();
+    assert_eq!(answered.answer, Some(json!("Done.")));
+    assert!(messages.read_blocking(damaged).unwrap().is_some(), "it says that something may be missing");
+    let aside = beside(home.path());
+    assert_eq!(aside.len(), 1);
+    assert_eq!(std::fs::read(home.path().join("run").join(&aside[0]).join(FILE)).unwrap(), bytes);
+
+    // Nothing of it can be read: it's still kept, in the earlier one's place, and it still says so.
+    let path = close(messages, home.path());
+    std::fs::write(&path, [7u8; 9000]).unwrap();
+    let messages = Messages::of(home.path());
+    messages.change_blocking(|db| put(db, "after", "Goes on")).unwrap();
+    assert_eq!(messages.read_blocking(ids).unwrap(), ["after"]);
+    assert!(messages.read_blocking(damaged).unwrap().is_some());
+    let last = beside(home.path());
+    assert_eq!(last.len(), 1);
+    assert_ne!(last, aside);
+}
+
+#[test]
+fn a_mended_one_takes_its_place_also_after_a_stop_in_between() {
+    let home = tempfile::tempdir().unwrap();
+    let messages = Messages::of(home.path());
+    messages.change_blocking(|db| put(db, "a", "First")).unwrap();
+    let folder = close(messages, home.path()).parent().unwrap().to_owned();
+    std::fs::rename(&folder, folder.with_file_name("messages-mended")).unwrap();
+    assert_eq!(Messages::of(home.path()).read_blocking(ids).unwrap(), ["a"]);
+}
+
+#[test]
+fn a_newer_kuvos_database_is_left_as_it_is() {
+    let home = tempfile::tempdir().unwrap();
+    let messages = Messages::of(home.path());
+    messages.change_blocking(|db| put(db, "a", "First")).unwrap();
+    let path = close(messages, home.path());
+    Connection::open(&path).unwrap().pragma_update(None, "user_version", 99).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let messages = Messages::of(home.path());
+    assert!(messages.change_blocking(|db| put(db, "b", "Second")).is_err());
+    assert!(messages.read_blocking(ids).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert!(beside(home.path()).is_empty());
+}
+
+#[test]
+fn a_thing_is_begun_once_and_keeps_its_answer_across_a_restart() {
+    let home = tempfile::tempdir().unwrap();
+    let messages = Messages::of(home.path());
+    let claim = |messages: &Messages, kind: &'static str, digest: &'static str| {
+        messages.change_blocking(move |db| done::claim(db, kind, "a", Some(digest))).unwrap()
+    };
+    assert_eq!(claim(&messages, "tool", "asked"), Claim::New);
+    messages.change_blocking(|db| done::progress(db, "tool", "a", &json!({ "making": "w1" }))).unwrap();
+    close(messages, home.path());
+
+    let messages = Messages::of(home.path());
+    let begun = Row { digest: Some("asked".into()), progress: Some(json!({ "making": "w1" })), ..Row::default() };
+    assert_eq!(claim(&messages, "tool", "asked"), Claim::Known(begun));
+    assert_eq!(claim(&messages, "tool", "something else"), Claim::Other);
+    assert_eq!(claim(&messages, "answer", "asked"), Claim::New, "another kind's ID is its own");
+    messages.change_blocking(|db| {
+        done::answer(db, "tool", "a", Some("asked"), &json!("Done."), 5)?;
+        done::progress(db, "tool", "a", &json!("too late"))
+    }).unwrap();
+    let answered = Row { digest: Some("asked".into()), answer: Some(json!("Done.")), at: Some(5), ..Row::default() };
+    assert_eq!(claim(&messages, "tool", "asked"), Claim::Known(answered.clone()));
+
+    messages.change_blocking(|db| done::let_answers_go(db, "tool", 5)).unwrap();
+    assert_eq!(claim(&messages, "tool", "asked"), Claim::Known(answered.clone()));
+    messages.change_blocking(|db| done::let_answers_go(db, "tool", 6)).unwrap();
+    assert_eq!(claim(&messages, "tool", "asked"), Claim::Known(Row { answer: None, ..answered }));
+    assert_eq!(claim(&messages, "tool", "something else"), Claim::Other);
+    messages.change_blocking(|db| done::forget(db, "tool", "a")).unwrap();
+    assert_eq!(claim(&messages, "tool", "asked"), Claim::New);
+}

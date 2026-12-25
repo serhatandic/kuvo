@@ -67,7 +67,7 @@ impl SessionStore {
     }
 }
 
-fn candidate(row: &Value) -> bool {
+pub(super) fn candidate(row: &Value) -> bool {
     matches!(row["metadata"]["kuvo"]["note"].as_str(), Some("askAnswer" | "askDismissed"))
         || row["content"].as_array().is_some_and(|parts| {
             parts.iter().any(|part| {
@@ -93,7 +93,7 @@ fn question_tool(part: &Value) -> bool {
         )
 }
 
-struct Answer {
+pub(super) struct Answer {
     message: String,
     turn: Option<String>,
     id: Option<String>,
@@ -159,7 +159,7 @@ fn card(question: &str, reply: Option<(&str, &str)>) -> Value {
     json!({"title": question, "status": "Answered", "said": said})
 }
 
-fn answers(folder: &Path, session: &str) -> io::Result<Vec<Answer>> {
+pub(super) fn answers(folder: &Path, session: &str) -> io::Result<Vec<Answer>> {
     let path = folder.join(TRANSCRIPT);
     if !path.try_exists()? {
         return Ok(Vec::new());
@@ -344,7 +344,7 @@ fn legacy(session: &str, message: &str, text: &Value, audit: &Value) -> Option<A
     Some(result)
 }
 
-fn show(row: &mut Value, session: &str, answers: &[Answer]) {
+pub(super) fn show(row: &mut Value, session: &str, answers: &[Answer]) {
     if row["type"] == "user" {
         if let Some(answer) = answers.iter().find(|answer| row["id"] == answer.message) {
             let kuvo = &mut row["metadata"]["kuvo"];

@@ -5,8 +5,7 @@
 //! Code only: its program, wherever it was installed (Kuvo Code's Install included), and its own
 //! sign-in stay, as they work without Kuvo Code (`docs/footprint.md`).
 //!
-//! Whether the agents get their early versions here is kept beside it, in
-//! `agents/early-versions.json` (`EarlyVersions`).
+//! Whether the agents get their early versions here is one of the settings (`EarlyVersions`).
 
 use std::{
     fs, io,
@@ -14,12 +13,13 @@ use std::{
     sync::Mutex,
 };
 
-use kuvo_store::files;
+use kuvo_store::{files, settings_store::{self, AGENT_UPDATES}};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::accounts::AgentKind;
 
-/// One change at a time to the files below, in this process.
+/// One change at a time to the file below, in this process.
 static WRITING: Mutex<()> = Mutex::new(());
 
 #[derive(Default, Deserialize, Serialize)]
@@ -36,9 +36,6 @@ fn known<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<AgentKind>, D:
         .filter_map(|agent| serde_json::from_value(agent).ok())
         .collect())
 }
-
-/// Where the choice of early versions is kept, under Kuvo's home.
-pub const EARLY: &str = "agents/early-versions.json";
 
 /// The agents removed here, in a box's `agents` folder.
 #[derive(Clone, Debug)]
@@ -80,22 +77,34 @@ impl Removed {
 #[derive(Clone, Debug)]
 pub struct EarlyVersions(PathBuf);
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Default, Deserialize)]
 struct Early {
     #[serde(default)]
     all: bool,
-    #[serde(default, deserialize_with = "known", skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, deserialize_with = "known")]
     except: Vec<AgentKind>,
 }
 
+impl Early {
+    fn of(settings: Map<String, Value>) -> io::Result<Self> {
+        Ok(serde_json::from_value(settings.into())?)
+    }
+
+    fn keep(&self, settings: &mut Map<String, Value>) -> io::Result<()> {
+        settings.insert("all".into(), self.all.into());
+        settings.insert("except".into(), serde_json::to_value(&self.except)?);
+        Ok(())
+    }
+}
+
 impl EarlyVersions {
-    /// Those of a box whose agents' folder is `agents` (`<home>/agents`).
-    pub fn at(agents: &Path) -> Self {
-        Self(agents.join("early-versions.json"))
+    /// Those of the box at `home`.
+    pub fn of(home: &Path) -> Self {
+        Self(home.to_owned())
     }
 
     fn read(&self) -> Early {
-        files::read_state(&self.0).ok().flatten().unwrap_or_default()
+        settings_store::read(&self.0, AGENT_UPDATES).and_then(Early::of).unwrap_or_default()
     }
 
     /// Whether they were chosen.
@@ -111,27 +120,29 @@ impl EarlyVersions {
 
     /// Chosen for every agent, or for none.
     pub fn choose(&self, all: bool) -> io::Result<()> {
-        let _one = WRITING.lock().unwrap_or_else(|error| error.into_inner());
-        let file = self.read();
-        if file.all == all && file.except.is_empty() {
-            return Ok(());
-        }
-        write(&self.0, &Early { all, except: Vec::new() })
+        settings_store::change(&self.0, AGENT_UPDATES, |kept| Self::choose_in(kept, all))
     }
 
     /// `kind` kept from them (it was taken back to its normal version), or no longer. Nothing where
     /// they aren't chosen.
     pub fn keep_from(&self, kind: AgentKind, kept: bool) -> io::Result<()> {
-        let _one = WRITING.lock().unwrap_or_else(|error| error.into_inner());
-        let mut file = self.read();
-        if !file.all || file.except.contains(&kind) == kept {
-            return Ok(());
-        }
-        file.except.retain(|each| *each != kind);
-        if kept {
-            file.except.push(kind);
-        }
-        write(&self.0, &file)
+        settings_store::change(&self.0, AGENT_UPDATES, |settings| {
+            let mut early = Early::of(settings.clone())?;
+            if early.all && early.except.contains(&kind) != kept {
+                early.except.retain(|each| *each != kind);
+                if kept {
+                    early.except.push(kind);
+                }
+                early.keep(settings)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// `choose`, with what else is kept of the agents' updates.
+    pub(crate) fn choose_in(settings: &mut Map<String, Value>, all: bool) -> io::Result<()> {
+        let early = Early::of(settings.clone())?;
+        if early.all == all && early.except.is_empty() { Ok(()) } else { Early { all, except: Vec::new() }.keep(settings) }
     }
 }
 
@@ -160,8 +171,9 @@ mod tests {
     fn early_versions_are_one_choice_that_one_agent_can_be_kept_from() {
         let scratch = tempfile::tempdir().unwrap();
         // (An earlier Kuvo could turn them on for one agent alone: that's no choice of today's.)
-        fs::write(scratch.path().join("early-versions.json"), r#"{"agents":["codex"]}"#).unwrap();
-        let early = EarlyVersions::at(scratch.path());
+        fs::create_dir(scratch.path().join("agents")).unwrap();
+        fs::write(scratch.path().join("agents/early-versions.json"), r#"{"agents":["codex"]}"#).unwrap();
+        let early = EarlyVersions::of(scratch.path());
         assert!(!early.chosen() && !early.has(AgentKind::Codex));
         // Taken back where they aren't chosen: nothing to keep.
         early.keep_from(AgentKind::Codex, true).unwrap();
@@ -196,8 +208,9 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         fs::write(scratch.path().join("removed.json"), r#"{"agents":["grok","codex"]}"#).unwrap();
         assert!(Removed::at(scratch.path()).has(AgentKind::Codex));
-        fs::write(scratch.path().join("early-versions.json"), r#"{"all":true,"except":["grok","codex"]}"#).unwrap();
-        let early = EarlyVersions::at(scratch.path());
+        fs::create_dir(scratch.path().join("agents")).unwrap();
+        fs::write(scratch.path().join("agents/early-versions.json"), r#"{"all":true,"except":["grok","codex"]}"#).unwrap();
+        let early = EarlyVersions::of(scratch.path());
         assert!(early.has(AgentKind::Claude) && !early.has(AgentKind::Codex));
     }
 }

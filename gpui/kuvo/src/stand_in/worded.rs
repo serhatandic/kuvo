@@ -53,17 +53,6 @@ pub(super) fn word(route: &str, value: &mut Value, now: f64) {
                 bot_words::word(bot, true, now);
             });
         }
-        ["kuvo", "groups"] => each(value, "groups", |group| {
-            if let Some(last) = group.get_mut("last") {
-                time_fields(last, "time", Seconds, now, Past);
-            }
-            if let Some(meeting) = group.get_mut("meeting") {
-                time_fields(meeting, "next", Seconds, now, Future);
-            }
-        }),
-        ["kuvo", "groups", _] => each(value, "messages", |message| {
-            time_fields(message, "time", Seconds, now, Past);
-        }),
         ["kuvo", "wakes"] => each(value, "sessions", |schedule| self::schedule(schedule, now)),
         ["kuvo", "wakes", _] => schedule(value, now),
         ["kuvo", "work-queue"] => {

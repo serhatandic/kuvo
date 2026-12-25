@@ -312,13 +312,10 @@ fn rust_box_fields_are_in_the_route_contract() {
         "standby":"key_a"});
     let listing = json!({"at":"1","sessions":{},"projects":{"/repo":{"asking":0,"working":0,"folders":["/work"]}},
         "archivedGroups":[],"needsYou":[]});
-    let group = json!({"messages":[],"discussing":true,"paused":false,"busy":true});
     let queue = json!({"paused":false,"held":[],"items":[],"deliveryLine":"Waiting"});
     let work = json!({"bot":"bot_a","sessions":[],"answered":[],"today":{"started":0,"working":0,"tokens":0},"limits":null,"activity":{"working":1,"asking":0,"sessions":[
         {"session":"ses_a","title":"Work","state":"working","folder":"/repo"}]}});
     for (method, path, status, body) in [
-        ("GET","kuvo/groups/group_a",200,group.clone()),
-        ("GET","kuvo/groups/group_a/events",200,group),
         ("GET","kuvo/settings/new-sessions",200,settings.clone()),
         ("PATCH","kuvo/settings/new-sessions",409,json!({"message":"Changed","page":settings})),
         ("GET","kuvo/setup",200,setup),

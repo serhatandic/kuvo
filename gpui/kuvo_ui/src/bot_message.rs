@@ -1,5 +1,5 @@
-//! A message of a bot's in its own chat: its face where the message starts, its words in a column
-//! beside it, in line with those of the [`crate::WorkingLine`]; and what can be done with it, in a row
+//! A message of a bot's in its own chat: its face and its time where the message starts, its words
+//! under the time, in line with those of the [`crate::WorkingLine`]; and what can be done with it, in a row
 //! under it that shows while it's pointed at or the keyboard is in it. And what it
 //! has a part in elsewhere, as one line.
 
@@ -12,7 +12,7 @@ use crate::{
     bot::{Face, Look},
     button::line_focus,
     chat_list::{OnReach, Reached},
-    theme::{ActiveTheme, StyledType as _, TypeSize, radius, scaled, space},
+    theme::{ActiveTheme, StyledType as _, TextRole, TypeSize, radius, scaled, space},
     working_line::{FACE, FACE_GAP, Worker},
 };
 
@@ -53,6 +53,30 @@ impl RenderOnce for MessageFace {
             }
         };
         canvas(|_, _, _| (), paints).size(scaled(px(self.size))).flex_none()
+    }
+}
+
+/// Where a bot's message starts: its face, and when it was written.
+#[derive(IntoElement)]
+pub struct MessageHead {
+    /// Its message's.
+    key: SharedString,
+    worker: Worker,
+    time: SharedString,
+}
+
+impl MessageHead {
+    pub fn new(key: impl Into<SharedString>, worker: Worker, time: impl Into<SharedString>) -> Self {
+        Self { key: key.into(), worker, time: time.into() }
+    }
+}
+
+impl RenderOnce for MessageHead {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (face, time) = (format!("face-{}", self.key), format!("message-time-{}", self.key));
+        div().h(TextRole::Reading.line_height()).min_w_0().flex().items_center().gap(scaled(px(FACE_GAP)))
+            .child(div().flex_none().debug_selector(move || face).child(MessageFace::new(self.worker)))
+            .child(div().min_w_0().truncate().debug_selector(move || time).text_ui(TypeSize::Caption).text_color(cx.theme().colors.text_faint).tabular().child(self.time))
     }
 }
 

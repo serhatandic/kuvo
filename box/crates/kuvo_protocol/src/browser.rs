@@ -42,14 +42,11 @@ pub fn passkey_card(ask: &Value) -> Option<PermissionCard> {
     let message = format!(
         "{host} asked for a passkey, which Kuvo Code’s browser can’t use yet. Choose another way to sign in, like a password, a code or an email link."
     );
-    let mut card = json!({
+    let card = json!({
         "id":word("id")?, "session":word("session")?, "kind":"permission",
         "title":title, "message":message,
         "command":null, "files":[], "resources":[], "choices":choices
     });
-    if let Some(group) = word("group") {
-        card["group"] = json!(group);
-    }
     serde_json::from_value(card).ok()
 }
 

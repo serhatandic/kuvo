@@ -562,3 +562,66 @@ async fn a_message_that_goes_again_by_itself_isnt_told_with_another() {
         assert_eq!(told.contains("Cut off."), !again, "{told}");
     }
 }
+
+/// Grok Build's conversation of `turns` requests, which its own agent has all seen.
+async fn seen_by_grok_build(home: &Path, turns: usize) -> SessionStore {
+    let store = SessionStore::new(home.to_owned());
+    let header = json!({"id":ID, "location":{"directory":home}, "model":{"providerID":"cursor","id":"test"},
+        "time":{"created":1,"updated":1}});
+    store.create(header.as_object().unwrap().clone()).await.unwrap();
+    let mut rows = Vec::new();
+    for turn in 0..turns {
+        let filler = if turn == 0 || turn + 1 == turns { String::new() } else { "More about it. ".repeat(12) };
+        rows.push(json!({"type":"user","id":format!("ask{turn}"),"text":format!("Request {turn}. {filler}")}));
+        rows.push(json!({"type":"assistant","id":format!("reply{turn}"),"model":{"providerID":"cursor","id":"test"},
+            "content":[{"type":"text","text":format!("Answer {turn}. {filler}")}],"time":{"completed":1}}));
+        rows.push(json!({"type":"idle","id":format!("end{turn}"),"outcome":"succeeded"}));
+    }
+    store.write_messages(ID, rows).await.unwrap();
+    let state = json!({"cursorAgent":"agent-shared"}).as_object().unwrap().clone();
+    // (An imported state has seen all there is.)
+    store.save_imported_state(ID, "cursor", state).await.unwrap();
+    store.write_messages(ID, vec![json!({"type":"user","id":"now","text":"And now?"})]).await.unwrap();
+    store
+}
+
+/// What Grok Build is told of the conversation as it starts fresh, and what it would be told once
+/// the conversation had moved to another computer: there its slot is empty.
+async fn told_afresh(turns: usize) -> (String, String) {
+    let home = tempfile::tempdir().unwrap();
+    let store = seen_by_grok_build(home.path(), turns).await;
+    assert!(store.handover(ID, "cursor", "now", false, None).await.unwrap().history.is_none(), "it had seen all of it");
+    let state = json!({"cursorAgent":"agent-own","cursorFolderAgent":"agent-own"}).as_object().unwrap().clone();
+    store.save_fresh_state(ID, "cursor", state).await.unwrap();
+    let afresh = store.handover(ID, "cursor", "now", true, None).await.unwrap().history.unwrap();
+
+    let there = tempfile::tempdir().unwrap();
+    let store = seen_by_grok_build(there.path(), turns).await;
+    let record = there.path().join(ID).join("agent.json");
+    std::fs::write(&record, json!({"threads":{"cursor":{"state":{}}}}).to_string()).unwrap();
+    let moved = store.handover(ID, "cursor", "now", true, None).await.unwrap().history.unwrap();
+    (afresh, moved)
+}
+
+#[tokio::test]
+async fn an_agent_that_starts_fresh_is_given_the_whole_conversation_so_far() {
+    let (told, moved) = told_afresh(12).await;
+    assert_eq!(told, moved);
+    assert!(told.starts_with("This conversation so far"), "{told}");
+    for turn in 0..12 {
+        assert!(told.contains(&format!("Request {turn}.")) && told.contains(&format!("Answer {turn}.")), "{turn}");
+    }
+    assert!(!told.contains("left out") && !told.contains("And now?"));
+}
+
+/// One too long to be given word for word comes as the same summary as after a move.
+#[tokio::test]
+async fn an_agent_that_starts_fresh_is_given_a_very_long_conversation_as_after_a_move() {
+    let (told, moved) = told_afresh(2_000).await;
+    assert_eq!(told, moved);
+    assert!(told.len() < 32_000, "{}", told.len());
+    for kept in ["Request 0.", "Request 1999.", "Answer 1999.", "Request 1998."] {
+        assert!(told.contains(kept), "{kept} isn't in it");
+    }
+    assert!(told.contains("Details are omitted"), "it says it isn't all of it");
+}

@@ -1063,7 +1063,7 @@ async fn the_persons_turn_after_what_it_did_by_itself_isnt_told() {
         fixture.agent.leave(None);
         fixture.hears(1).await;
         tokio::time::sleep(SETTLED).await;
-        assert_eq!(fixture.told().len(), 1, "{left} {now}: {:?}", fixture.told());
+        assert_eq!(fixture.told().len(), 1, "{left} {now}: {:?} {:?}", fixture.told(), fixture.agent.told_ids);
         assert!(fixture.told()[0].ends_with(":\nword-two"), "{left} {now}: {:?}", fixture.told());
     }
 }

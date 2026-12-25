@@ -692,7 +692,7 @@ test('a sandbox sleeps with the Mac connected and following Work Queue copies af
     // The line and each topic go through the resident dispatcher. Keep them open across stop.
     const watch=Buffer.from(JSON.stringify({work:'kuvo/work/events',background:'kuvo/work/background/events',
       waiting:'kuvo/waiting/events',wakes:'kuvo/wakes/events',asks:'kuvo/asks/events',menu:'kuvo/box/at-work/events',
-      groups:'kuvo/groups/events',marks:'kuvo/work/oversight/events',projects:'kuvo/work/asks/events',
+      groups:'kuvo/group_chats/events',marks:'kuvo/work/oversight/events',projects:'kuvo/work/asks/events',
       queue:'kuvo/work-queue/events?owner=all&glance=1'})).toString('base64url');
     line=await openLine(guest.running().record,'?watch='+watch,'kuvo/line',{'x-kuvo-from':'app'},120000);
     assert.equal(line.status,200);

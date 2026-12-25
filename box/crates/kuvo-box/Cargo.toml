@@ -33,6 +33,7 @@ kuvo_setup = { path = "../kuvo_setup" }
 kuvo_telemetry = { path = "../kuvo_telemetry" }
 kuvo_store = { path = "../kuvo_store" }
 kuvo_wire = { path = "../kuvo_wire" }
+kuvo_words = { path = "../kuvo_words" }
 kuvo_work = { path = "../kuvo_work" }
 async-stream = "0.3"
 bytes = "1"
@@ -47,6 +48,10 @@ tokio = { version = "1", features = ["fs", "io-util", "io-std", "net", "process"
 tokio-util = "0.7"
 tempfile = "3"
 tar = "0.4"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+mimalloc = "3.7"
 
 [dev-dependencies]
 ed25519-dalek = "3"

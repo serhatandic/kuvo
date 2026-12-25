@@ -94,7 +94,7 @@ fn drag_sidebar(cx: &mut VisualTestContext, by: f32) {
 
 /// The pinned faces that are drawn, in reading order.
 fn pinned(cx: &mut VisualTestContext) -> Vec<&'static str> {
-    let mut there: Vec<_> = ["bot_chief", "bot_mira", "bot_release", "bot_inbox", "bot_docs", "bot_wren", "bot_scout", "grp_launch", "grp_design", "grp_planning"].into_iter()
+    let mut there: Vec<_> = ["bot_chief", "bot_mira", "bot_release", "bot_inbox", "bot_docs", "bot_wren", "bot_scout", "group_chat_grplaunch", "group_chat_grpdesign", "group_chat_grpplanning"].into_iter()
         .filter_map(|id| bounds(cx, &format!("pin-{id}")).map(|at| (f32::from(at.top()) as i32, f32::from(at.left()) as i32, id)))
         .collect();
     there.sort_unstable();
@@ -103,7 +103,7 @@ fn pinned(cx: &mut VisualTestContext) -> Vec<&'static str> {
 
 /// The rows under the faces, from the top.
 fn rows(cx: &mut VisualTestContext) -> Vec<&'static str> {
-    let mut there: Vec<_> = ["bot-bot_chief", "bot-bot_mira", "bot-bot_release", "bot-bot_inbox", "bot-bot_docs", "elsewhere-bot_wren", "elsewhere-bot_scout", "group-grp_launch", "group-grp_design", "group-grp_planning"].into_iter()
+    let mut there: Vec<_> = ["bot-bot_chief", "bot-bot_mira", "bot-bot_release", "bot-bot_inbox", "bot-bot_docs", "elsewhere-bot_wren", "elsewhere-bot_scout", "group-group_chat_grplaunch", "group-group_chat_grpdesign", "group-group_chat_grpplanning"].into_iter()
         .filter_map(|row| bounds(cx, row).map(|at| (f32::from(at.top()) as i32, row)))
         .collect();
     there.sort_unstable();
@@ -129,37 +129,37 @@ fn a_rows_menu_pins_moves_and_unpins_bots_and_group_chats_of_every_computer(cx: 
     assert!(!shown(cx, "pins"), "nothing pinned: nothing over the list");
     let before = rows(cx);
 
-    for row in ["bot-bot_mira", "elsewhere-bot_wren", "group-grp_design"] {
+    for row in ["bot-bot_mira", "elsewhere-bot_wren", "group-group_chat_grpdesign"] {
         menu(cx, row);
         click(cx, "menu-item-Pin");
         assert!(!shown(cx, row), "{row} is listed once: as a face");
     }
-    assert_eq!(pinned(cx), ["bot_mira", "bot_wren", "grp_design"]);
-    let (first, last) = (bounds(cx, "pin-bot_mira").unwrap(), bounds(cx, "pin-grp_design").unwrap());
+    assert_eq!(pinned(cx), ["bot_mira", "bot_wren", "group_chat_grpdesign"]);
+    let (first, last) = (bounds(cx, "pin-bot_mira").unwrap(), bounds(cx, "pin-group_chat_grpdesign").unwrap());
     assert_eq!((first.top(), first.size.height), (last.top(), last.size.height), "three across, each as tall");
 
-    menu(cx, "pin-grp_design");
+    menu(cx, "pin-group_chat_grpdesign");
     assert!(!shown(cx, "menu-item-Pin"));
     click(cx, "menu-item-Move Earlier");
-    assert_eq!(pinned(cx), ["bot_mira", "grp_design", "bot_wren"]);
+    assert_eq!(pinned(cx), ["bot_mira", "group_chat_grpdesign", "bot_wren"]);
     menu(cx, "pin-bot_mira");
     click(cx, "menu-item-Move Later");
-    assert_eq!(pinned(cx), ["grp_design", "bot_mira", "bot_wren"]);
+    assert_eq!(pinned(cx), ["group_chat_grpdesign", "bot_mira", "bot_wren"]);
     // (The first can't go earlier.)
-    menu(cx, "pin-grp_design");
+    menu(cx, "pin-group_chat_grpdesign");
     click(cx, "menu-item-Move Earlier");
-    assert_eq!(pinned(cx), ["grp_design", "bot_mira", "bot_wren"]);
+    assert_eq!(pinned(cx), ["group_chat_grpdesign", "bot_mira", "bot_wren"]);
     cx.simulate_keystrokes("escape");
 
-    for face in ["pin-grp_design", "pin-bot_mira", "pin-bot_wren"] {
+    for face in ["pin-group_chat_grpdesign", "pin-bot_mira", "pin-bot_wren"] {
         menu(cx, face);
         click(cx, "menu-item-Unpin");
     }
     assert!(!shown(cx, "pins"));
     assert_eq!(rows(cx), before, "each is back where it was");
     assert_eq!(stand_in.pin_changes(), [
-        "PUT bot_mira -", "PUT bot_wren -", "PUT grp_design -", "PUT grp_design bot_wren", "PUT bot_mira bot_wren",
-        "DELETE grp_design -", "DELETE bot_mira -", "DELETE bot_wren -",
+        "PUT bot_mira -", "PUT bot_wren -", "PUT group_chat_grpdesign -", "PUT group_chat_grpdesign bot_wren", "PUT bot_mira bot_wren",
+        "DELETE group_chat_grpdesign -", "DELETE bot_mira -", "DELETE bot_wren -",
     ]);
 }
 
@@ -182,27 +182,27 @@ fn dragging_pins_a_row_moves_a_face_and_unpins_it(cx: &mut TestAppContext) {
 
     // Onto a face: pinned in its place.
     let release = center(cx, "pin-bot_release");
-    drag(cx, "group-grp_launch", release);
+    drag(cx, "group-group_chat_grplaunch", release);
     drop_at(cx, release);
-    assert_eq!(pinned(cx), ["bot_mira", "grp_launch", "bot_release", "bot_wren", "bot_docs"]);
+    assert_eq!(pinned(cx), ["bot_mira", "group_chat_grplaunch", "bot_release", "bot_wren", "bot_docs"]);
 
     // A face onto a later one, and onto an earlier one, takes its place.
     let release = center(cx, "pin-bot_release");
     drag(cx, "pin-bot_mira", release);
     drop_at(cx, release);
-    assert_eq!(pinned(cx), ["grp_launch", "bot_release", "bot_mira", "bot_wren", "bot_docs"]);
-    let first = center(cx, "pin-grp_launch");
+    assert_eq!(pinned(cx), ["group_chat_grplaunch", "bot_release", "bot_mira", "bot_wren", "bot_docs"]);
+    let first = center(cx, "pin-group_chat_grplaunch");
     drag(cx, "pin-bot_docs", first);
     drop_at(cx, first);
-    assert_eq!(pinned(cx), ["bot_docs", "grp_launch", "bot_release", "bot_mira", "bot_wren"]);
+    assert_eq!(pinned(cx), ["bot_docs", "group_chat_grplaunch", "bot_release", "bot_mira", "bot_wren"]);
 
     // Down into the list: unpinned.
     let list = center(cx, "bot-bot_inbox");
-    drag(cx, "pin-grp_launch", list);
+    drag(cx, "pin-group_chat_grplaunch", list);
     assert!(!shown(cx, "pin-slot"), "it has a place already");
     drop_at(cx, list);
     assert_eq!(pinned(cx), ["bot_docs", "bot_release", "bot_mira", "bot_wren"]);
-    assert!(shown(cx, "group-grp_launch"));
+    assert!(shown(cx, "group-group_chat_grplaunch"));
 }
 
 #[gpui::test]
@@ -223,10 +223,10 @@ fn escape_lets_go_of_what_is_dragged_and_a_press_still_opens_it(cx: &mut TestApp
 
 #[gpui::test]
 fn the_keyboard_opens_moves_and_unpins_what_is_pinned(cx: &mut TestAppContext) {
-    let stand_in = with_pins(&["bot_mira", "bot_wren", "grp_design"]);
+    let stand_in = with_pins(&["bot_mira", "bot_wren", "group_chat_grpdesign"]);
     let (workspace, cx) = open(cx, stand_in.clone());
     let places = if cfg!(target_os = "macos") { "cmd" } else { "alt" };
-    for (place, key) in [(2, "elsewhere:bot_wren"), (3, "group:grp_design"), (1, "bot:bot_mira")] {
+    for (place, key) in [(2, "elsewhere:bot_wren"), (3, "group_chat:group_chat_grpdesign:keyA"), (1, "bot:bot_mira")] {
         // (From anywhere.)
         cx.dispatch_action(kuvo::area::ShowSessions);
         cx.simulate_keystrokes(&format!("{places}-{place}"));
@@ -242,10 +242,10 @@ fn the_keyboard_opens_moves_and_unpins_what_is_pinned(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.simulate_keystrokes("alt-right");
     cx.run_until_parked();
-    assert_eq!(pinned(cx), ["bot_wren", "bot_mira", "grp_design"]);
+    assert_eq!(pinned(cx), ["bot_wren", "bot_mira", "group_chat_grpdesign"]);
     cx.simulate_keystrokes("alt-left alt-left");
     cx.run_until_parked();
-    assert_eq!(pinned(cx), ["bot_mira", "bot_wren", "grp_design"], "it stops at the start");
+    assert_eq!(pinned(cx), ["bot_mira", "bot_wren", "group_chat_grpdesign"], "it stops at the start");
     cx.simulate_keystrokes("shift-f10");
     cx.run_until_parked();
     assert!(shown(cx, "menu-item-Unpin"));
@@ -258,7 +258,7 @@ fn the_keyboard_opens_moves_and_unpins_what_is_pinned(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn nine_can_be_pinned_and_a_tenth_says_why_not(cx: &mut TestAppContext) {
-    let stand_in = with_pins(&["bot_mira", "bot_release", "bot_inbox", "bot_docs", "bot_wren", "bot_scout", "grp_launch", "grp_design", "grp_planning"]);
+    let stand_in = with_pins(&["bot_mira", "bot_release", "bot_inbox", "bot_docs", "bot_wren", "bot_scout", "group_chat_grplaunch", "group_chat_grpdesign", "group_chat_grpplanning"]);
     stand_in.add_bot("bot_ops", "Ops", json!({"color":"orange","shape":"capsule","face":"bright"}));
     let (_, cx) = open(cx, stand_in.clone());
     assert_eq!(pinned(cx).len(), 9);
@@ -391,14 +391,11 @@ fn a_pinned_place_opened_from_another_area_is_the_only_step_back(cx: &mut TestAp
 
 #[gpui::test]
 fn settings_open_from_a_rows_menu(cx: &mut TestAppContext) {
-    let (workspace, cx) = open(cx, with_pins(&["grp_launch"]));
+    let (workspace, cx) = open(cx, with_pins(&[]));
     menu(cx, "bot-bot_mira");
     click(cx, "menu-item-Bot Settings");
     assert_eq!(selected(&workspace, cx).as_deref(), Some("bot:bot_mira"));
     assert!(workspace.read_with(cx, |workspace, _| workspace.bot_chat().is_none()), "its page, not its conversation");
-    menu(cx, "pin-grp_launch");
-    click(cx, "menu-item-Group Chat Settings");
-    assert_eq!(selected(&workspace, cx).as_deref(), Some("edit-group:grp_launch"));
 }
 
 #[gpui::test]
@@ -420,7 +417,7 @@ fn a_box_from_before_pins_lists_its_bots_and_offers_none(cx: &mut TestAppContext
     stand_in.set_lacks(&[kuvo_box::bots::PINS]);
     let (_, cx) = open(cx, stand_in.clone());
     assert!(!shown(cx, "pins") && !shown(cx, "pins-failed"));
-    assert!(shown(cx, "bot-bot_mira") && shown(cx, "elsewhere-bot_wren") && shown(cx, "group-grp_launch"));
+    assert!(shown(cx, "bot-bot_mira") && shown(cx, "elsewhere-bot_wren") && shown(cx, "group-group_chat_grplaunch"));
     menu(cx, "bot-bot_mira");
     assert!(!shown(cx, "menu-item-Pin") && shown(cx, "menu-item-Bot Settings"));
     cx.simulate_keystrokes("escape");

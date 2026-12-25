@@ -46,12 +46,5 @@ pub const WORK_QUEUE_MAIN: &str = "work-queue.main";
 /// A computer that moves its own older Work Queue items to the main once, and takes another's
 /// move as the main (#5340).
 pub const WORK_QUEUE_MOVE: &str = "work-queue.move";
-/// A computer whose bots take part in group chats held elsewhere: their turns, work and memory
-/// come to it, and a group can move to it. Named for the seats earlier releases made them.
-pub const GROUPS_TAKEN: &str = "groups.seats";
-/// A computer whose bots answer group chats held elsewhere in their own conversations (earlier
-/// ones made each a separate seat).
-pub const GROUPS_OWN_TURNS: &str = "groups.own";
-pub const GROUPS_DURABLE_TURNS: &str = "groups.durable-turns";
 /// Peer-only capability. A resident announces it only while serving Group chats.
 pub const GROUP_CHATS_PEER: &str = kuvo_protocol::group_chats::PEER_FEATURE;

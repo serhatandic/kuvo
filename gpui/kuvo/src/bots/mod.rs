@@ -1777,7 +1777,7 @@ impl BotsView {
             && let Some((page, _)) = self.overview.cache.get_mut(&key)
         {
             if page.bot.job_details != now.job_details {
-                (page.job_changed, page.job_by) = (Some(at), None);
+                page.job_changed = Some(at);
             }
             page.bot = (**now).clone();
         }

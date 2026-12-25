@@ -8,6 +8,8 @@ pub const FEATURE: &str = "line.setup-list-deltas";
 pub(super) const REVISION: &str = "line.setup-lists-revision";
 /// Lists kept from before a restart are compared with these before anything is sent again.
 pub(super) const CHECK: &str = "line.setup-lists-check";
+/// Reads which bots and projects changed, where one before gets all of them (`Delta::by_rows`).
+pub(super) const ROWS: &str = "line.setup-list-rows";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Delta {
@@ -34,6 +36,14 @@ pub(super) struct Delta {
     // A delta is sent only after the sender's bot inventory is ready.
     #[serde(default, deserialize_with = "later::rows", skip_serializing_if = "Option::is_none")]
     bots: Option<BTreeMap<String, BotActivity>>,
+    #[serde(default, rename = "projectRows", deserialize_with = "later::rows", skip_serializing_if = "Vec::is_empty")]
+    project_rows: Vec<Project>,
+    #[serde(default, rename = "projectsGone", skip_serializing_if = "Vec::is_empty")]
+    projects_gone: Vec<String>,
+    #[serde(default, rename = "botRows", deserialize_with = "later::rows", skip_serializing_if = "BTreeMap::is_empty")]
+    bot_rows: BTreeMap<String, BotActivity>,
+    #[serde(default, rename = "botsGone", skip_serializing_if = "Vec::is_empty")]
+    bots_gone: Vec<String>,
     // The empty string clears a previously reported reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pull_reason: Option<String>,
@@ -78,7 +88,57 @@ fn changed_rows(before: &[Arc<Session>], after: &[Arc<Session>]) -> (Vec<Arc<Ses
     (changed, gone)
 }
 
+/// Each project by its folder, or none where their order isn't that of their folders.
+fn by_folder(projects: &[Project]) -> Option<BTreeMap<&str, &Project>> {
+    projects.is_sorted_by(|a, b| a.directory < b.directory).then(|| projects.iter().map(|row| (row.directory.as_str(), row)).collect())
+}
+
+/// The rows of `now` that `was` hasn't as they are, and the names of those only `was` has.
+fn differing<'a, T: PartialEq>(was: &BTreeMap<&'a str, &'a T>, now: &BTreeMap<&'a str, &'a T>) -> (Vec<(&'a str, &'a T)>, Vec<&'a str>) {
+    (
+        now.iter().filter(|(name, row)| was.get(*name) != Some(*row)).map(|(name, row)| (*name, *row)).collect(),
+        was.keys().filter(|name| !now.contains_key(*name)).copied().collect(),
+    )
+}
+
 impl Delta {
+    /// The same change, with only the bots and projects that differ from `before`.
+    fn by_rows(mut self, before: &Lists) -> Self {
+        if let (Some(was), Some(now)) = (&before.bots, &self.bots) {
+            let (rows, gone) = differing(
+                &was.iter().map(|(id, bot)| (id.as_str(), bot)).collect(),
+                &now.iter().map(|(id, bot)| (id.as_str(), bot)).collect(),
+            );
+            self.bot_rows = rows.into_iter().map(|(id, bot)| (id.to_owned(), bot.clone())).collect();
+            self.bots_gone = gone.into_iter().map(str::to_owned).collect();
+            self.bots = None;
+        }
+        if let Some(now) = self.projects.take() {
+            let rows = by_folder(&before.projects).zip(by_folder(&now)).map(|(was, now)| {
+                let (rows, gone) = differing(&was, &now);
+                (rows.into_iter().map(|(_, row)| row.clone()).collect(), gone.into_iter().map(str::to_owned).collect())
+            });
+            match rows {
+                Some((rows, gone)) => (self.project_rows, self.projects_gone) = (rows, gone),
+                None => self.projects = Some(now),
+            }
+        }
+        self
+    }
+
+    /// As every Kuvo reads it, made from what it led to: what's kept on disk outlives this version.
+    fn whole(mut self, after: &Lists) -> Self {
+        if !self.bot_rows.is_empty() || !self.bots_gone.is_empty() {
+            self.bots.clone_from(&after.bots);
+            (self.bot_rows, self.bots_gone) = Default::default();
+        }
+        if !self.project_rows.is_empty() || !self.projects_gone.is_empty() {
+            self.projects = Some(after.projects.clone());
+            (self.project_rows, self.projects_gone) = Default::default();
+        }
+        self
+    }
+
     pub fn between(before: &Lists, after: &Lists, base: Millis, at: Millis) -> Self {
         let (sessions, gone) = changed_rows(&before.sessions, &after.sessions);
         Self {
@@ -97,6 +157,10 @@ impl Delta {
             bots: (before.bots != after.bots)
                 .then(|| after.bots.clone())
                 .flatten(),
+            project_rows: vec![],
+            projects_gone: vec![],
+            bot_rows: BTreeMap::new(),
+            bots_gone: vec![],
             pull_reason: (before.pull_reason != after.pull_reason).then(|| after.pull_reason.clone().unwrap_or_default()),
         }
     }
@@ -157,6 +221,17 @@ impl Delta {
         }
         if let Some(bots) = self.bots {
             value.bots = Some(bots);
+        }
+        if !self.bot_rows.is_empty() || !self.bots_gone.is_empty() {
+            let bots = value.bots.get_or_insert_default();
+            bots.retain(|id, _| !self.bots_gone.contains(id));
+            bots.extend(self.bot_rows);
+        }
+        if !self.project_rows.is_empty() || !self.projects_gone.is_empty() {
+            let mut rows: BTreeMap<_, _> = value.projects.into_iter().map(|row| (row.directory.clone(), row)).collect();
+            rows.retain(|folder, _| !self.projects_gone.contains(folder));
+            rows.extend(self.project_rows.into_iter().map(|row| (row.directory.clone(), row)));
+            value.projects = rows.into_values().collect();
         }
         if let Some(reason) = self.pull_reason {
             value.pull_reason = (!reason.is_empty()).then_some(reason);
@@ -303,6 +378,10 @@ fn difference(lists: &Lists, check: &Check, has: &Has, at: Millis) -> Option<Del
         accounts: lists.accounts.clone().filter(|_| differs("accounts")),
         asked: lists.asked.clone().filter(|_| differs("asked")),
         bots: lists.bots.clone().filter(|_| differs("bots")),
+        project_rows: vec![],
+        projects_gone: vec![],
+        bot_rows: BTreeMap::new(),
+        bots_gone: vec![],
         pull_reason: differs("pullReason").then(|| lists.pull_reason.clone().unwrap_or_default()),
     })
 }
@@ -405,7 +484,8 @@ impl SendState {
         }
     }
 
-    /// Return a revision the activity heartbeat can confirm without advancing the list.
+    /// Return a revision the activity heartbeat can confirm without advancing the list. With
+    /// `along`, a small change is left there for a mail that goes right after this.
     pub async fn publish(
         &mut self,
         relay: &relay::Sender,
@@ -414,6 +494,7 @@ impl SendState {
         now: Millis,
         repeat: Repeat,
         peer: &Announcement,
+        along: Option<&mut Option<Value>>,
     ) -> Option<Millis> {
         self.legacy = None;
         let forced = repeat != Repeat::No;
@@ -480,6 +561,7 @@ impl SendState {
             if !refresh && delta.empty() {
                 return confirm.then_some(*base);
             }
+            let delta = if peer.supports(ROWS) { delta.by_rows(old) } else { delta };
             (
                 "setupListsDelta",
                 serde_json::to_value(delta).expect("delta serializes"),
@@ -492,7 +574,14 @@ impl SendState {
         self.asked = false;
         // Only retransmissions of identical content reuse a revision.
         self.latest_revision = at;
-        if send_content(relay, host, field, &content, now, peer.supports(crate::parts::LONG_FEATURE)).await {
+        let sent = match along.filter(|_| field == "setupListsDelta" && content.to_string().len() <= ALONG) {
+            Some(along) => {
+                *along = Some(content);
+                true
+            }
+            None => send_content(relay, host, field, &content, now, peer.supports(crate::parts::LONG_FEATURE)).await,
+        };
+        if sent {
             self.pending = Some((at, first_sent, current));
         } else {
             // Some parts might have landed; don't try another delta until a
@@ -613,7 +702,7 @@ pub(super) fn take(
         if let Some(mut copy) = delta.clone().apply(before, now) {
             let short = partly.then(|| KNOWS.to_owned());
             copy.short = short.clone().or(copy.short);
-            journals.append(run, key, &Entry { seen: now, short, delta }, &copy)?;
+            journals.append(run, key, &Entry { seen: now, short, delta: delta.whole(&copy.value) }, &copy)?;
             copies.insert(key, Arc::new(copy));
             return Ok(Some(copies[&key].at));
         }
@@ -714,6 +803,52 @@ mod tests {
         Journals::default().replay(scratch.path(), &mut restarted);
         assert_eq!(restarted[&key].value.sessions[7].agent.as_deref(), Some("claude-code"));
         assert_eq!(restarted[&key].value.sessions[8].agent, None);
+    }
+
+    /// One bot of many at work, one project fewer: only those are told, and what's kept on disk is
+    /// what every Kuvo reads.
+    #[test]
+    fn only_the_bots_and_projects_that_changed_are_told() {
+        let scratch = tempfile::tempdir().unwrap();
+        let key = [1; 32];
+        let (mut parts, mut copies, mut journals) = (BTreeMap::new(), BTreeMap::new(), Journals::default());
+        let bot = |n: usize, state: &str| -> BotActivity {
+            serde_json::from_value(json!({"session":format!("ses_{n}"),"created":"2026-10-01T09:00:00Z","now":{"state":state,"working":0,"asking":0,"since":1}})).unwrap()
+        };
+        let mut before = inventory();
+        before.bots = Some((0..12).map(|n| (format!("bot_{n:02}"), bot(n, "idle"))).collect());
+        before.projects = (0..9).map(|n| serde_json::from_value(json!({"directory":format!("/work/{n}"),"facts":{"name":format!("Project {n}"),"updated":1,"asking":0,"working":0}})).unwrap()).collect();
+        let mut full = serde_json::to_value(&before).unwrap();
+        full["at"] = json!(10);
+        take_copy(scratch.path(), key, LIST_FILE, Some(full), 10, &mut parts, &mut copies).unwrap();
+        let mut after = before.clone();
+        let bots = after.bots.as_mut().unwrap();
+        bots.insert("bot_03".into(), bot(3, "working"));
+        bots.insert("bot_99".into(), bot(99, "idle"));
+        bots.remove("bot_05");
+        after.projects.remove(4);
+        after.projects[0] = serde_json::from_value(json!({"directory":"/work/0","facts":{"name":"Its later name","updated":2,"asking":0,"working":1}})).unwrap();
+
+        let told = serde_json::to_value(Delta::between(&before, &after, 10, 11).by_rows(&before)).unwrap();
+        assert_eq!(told["botRows"].as_object().unwrap().keys().collect::<Vec<_>>(), ["bot_03", "bot_99"]);
+        assert_eq!((&told["botsGone"], &told["projectsGone"]), (&json!(["bot_05"]), &json!(["/work/4"])));
+        assert_eq!(told["projectRows"].as_array().unwrap().len(), 1);
+        assert!(told.get("bots").is_none() && told.get("projects").is_none());
+        assert_eq!(take(scratch.path(), key, told, 11, &mut parts, &mut copies, &mut journals).unwrap(), Some(11));
+        assert_eq!(copies[&key].value, after);
+
+        let kept = fs::read_to_string(copy_path(scratch.path(), &key, JOURNAL_FILE)).unwrap();
+        assert!(!kept.contains("botRows") && !kept.contains("projectRows") && kept.contains("bot_07"));
+        let mut restarted = BTreeMap::from([(key, Arc::new(Copy::<Lists>::load(&copy_path(scratch.path(), &key, LIST_FILE)).unwrap()))]);
+        Journals::default().replay(scratch.path(), &mut restarted);
+        assert_eq!(restarted[&key].value, after);
+
+        // An order that isn't by folder can't be told by rows.
+        let mut turned = after.clone();
+        turned.projects.reverse();
+        let told = Delta::between(&after, &turned, 11, 12).by_rows(&after);
+        assert_eq!(told.projects.as_ref().unwrap().len(), after.projects.len());
+        assert_eq!(told.apply(&copies[&key], 12).unwrap().value, turned);
     }
 
     #[test]

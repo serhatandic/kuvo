@@ -684,8 +684,10 @@ impl ActivityCard {
                         match load_client.artifact_bytes(&artifact) {
                             Ok(bytes) => crate::pictures::shown(bytes),
                             Err(kuvo_box::Error::NotFound) => crate::pictures::Read::Missing,
-                            Err(kuvo_box::Error::Refused(refusal)) if matches!(refusal.status, 404 | 410) => {
-                                crate::pictures::Read::Missing
+                            Err(kuvo_box::Error::Refused(refusal)) if refusal.status == 404 => crate::pictures::Read::Missing,
+                            // (Its computer says why it has none.)
+                            Err(kuvo_box::Error::Refused(refusal)) if refusal.status == 410 => {
+                                crate::pictures::Read::Failed { why: refusal.message, again: false }
                             }
                             Err(_) => crate::pictures::Read::Failed {
                                 why: "Couldn’t load this image.".into(),
@@ -716,7 +718,7 @@ impl ActivityCard {
         );
     }
 
-    pub(super) fn open_output(&mut self, artifact: &Artifact, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_output(&mut self, artifact: &Artifact, window: &mut Window, cx: &mut Context<Self>) {
         if is_picture(artifact) {
             self.open_picture(&artifact.id, window, cx);
             return;

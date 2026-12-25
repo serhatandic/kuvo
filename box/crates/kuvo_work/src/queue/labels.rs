@@ -463,12 +463,9 @@ async fn managed_once(
         tokio::task::spawn_blocking(move || changed_library(&fixture, selection, &edit))
             .await
             .map_err(super::routes::internal)??;
-    let prepared = if removal {
-        let store = store.clone();
-        Some(super::routes::blocking(move || turn(&store)).await?)
-    } else {
-        None
-    };
+    // (Until the items are without it, so the round that follows the setup's labels doesn't take it
+    // off them first, in no one's name.)
+    let _removing = if removal { Some(store.removing_labels().await) } else { None };
     let receipt = if let Some(caller) = caller {
         setup
             .save_queue_labels(caller, selected, library.clone())
@@ -478,11 +475,11 @@ async fn managed_once(
             .save_queue_labels_on_this_computer(selected, library.clone())
             .await?
     };
-    if let Some(guard) = prepared {
+    if removal {
         let gone = done.id.clone();
         let store = store.clone();
         super::routes::blocking(move || {
-            let _guard = guard;
+            let _turn = turn(&store)?;
             strip_in_turn(&store, &[gone], actor.as_ref())
         })
         .await?;

@@ -1,5 +1,5 @@
 {
-  "kuvo": 2,
+  "kuvo": 1,
   "groupChat": {"host":"keyA","id":"group_chat_wait"},
   "creator": "user",
   "leader": "bot_ivy",
@@ -10,7 +10,6 @@
   "updatedAt": 1800000000000,
   "revision": 1,
   "state": "awaitingPurpose",
-  "rest": null,
   "members": [{
     "spec": {"bot":"bot_ivy"},
     "name": "Ivy",
@@ -20,21 +19,19 @@
       "operation":"op_leader","member":{"bot":"bot_ivy"},"status":"joined",
       "computer":"keyA","conversation":"ses_ivy","reason":null
     },
-    "invitedAt": null,
+    "answerBy": null,
     "unavailable": null,
     "readThrough": 0
   }],
   "agenda": [],
   "messages": [],
   "viewedThrough": 0,
-  "asked": [],
+  "mentions": [],
   "grant": null,
-  "reserved": [],
-  "scopes": [],
-  "leaderDue": false,
   "requests": [],
   "checks": [],
-  "results": [],
+  "result": null,
+  "tasks": [],
   "outbox": [],
   "receipts": [{
     "origin":"keyA","operation":"op_create","digest":"draft",

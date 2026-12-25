@@ -1,0 +1,36 @@
+{
+  "kuvo": 2,
+  "groupChat": {"host":"keyA","id":"group_chat_wait"},
+  "creator": "user",
+  "leader": "bot_ivy",
+  "name": "New Group Chat",
+  "createdAt": 1800000000000,
+  "updatedAt": 1800000000001,
+  "revision": 1,
+  "state": "awaitingPurpose",
+  "members": [{
+    "spec": {"bot":"bot_ivy"},
+    "name": "Ivy",
+    "computerName": "Studio",
+    "admission": {
+      "operation":"op_leader","member":{"bot":"bot_ivy"},"status":"joined",
+      "computer":"keyA","conversation":"ses_ivy"
+    },
+    "readThrough": 0
+  }],
+  "agenda": [],
+  "messages": [],
+  "viewedThrough": 0,
+  "asked": [],
+  "scopes": [],
+  "reserved": [],
+  "leaderDue": false,
+  "requests": [],
+  "checks": [],
+  "results": [],
+  "outbox": [],
+  "receipts": [{
+    "origin":"keyA","operation":"op_create","digest":"draft",
+    "response":{"client":{"operation":"op_create","groupChat":{"host":"keyA","id":"group_chat_wait"},"revision":1,"status":"accepted"}}
+  }]
+}

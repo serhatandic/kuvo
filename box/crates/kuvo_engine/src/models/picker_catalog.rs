@@ -282,7 +282,7 @@ async fn a_default_this_computer_cant_run_starts_as_if_none_were_chosen() {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(home.path().join("box")).unwrap();
         std::fs::write(home.path().join("box/kuvo-settings-v1.json"), json!({"model":default}).to_string()).unwrap();
-        kuvo_store::new_sessions::write(home.path(), &kuvo_store::new_sessions::NewSessions { agent: agent.map(str::to_owned), thinking: Some("high".into()), last: None }).unwrap();
+        kuvo_store::new_sessions::change(home.path(), |kept| *kept = kuvo_store::new_sessions::NewSessions { agent: agent.map(str::to_owned), thinking: Some("high".into()), last: None }).unwrap();
         if opencode {
             let accounts = vec![json!({"id":"openai","name":"OpenAI"})];
             kept::keep(home.path(), &kept::Raw { providers: accounts.clone(), accounts, models: vec![json!({"providerID":"openai","id":"gpt-6","name":"GPT-6"})], fallback: Some(openai.clone()) });
@@ -315,7 +315,7 @@ async fn a_new_session_starts_on_the_model_used_last_here() {
             std::fs::write(home.path().join("box/kuvo-settings-v1.json"), json!({"model":default}).to_string()).unwrap();
         }
         let last = last.map(|(provider, id)| kuvo_store::new_sessions::Used { provider: provider.into(), id: id.into(), variant: None });
-        kuvo_store::new_sessions::write(home.path(), &kuvo_store::new_sessions::NewSessions { agent: agent.map(str::to_owned), thinking: None, last: last.clone() }).unwrap();
+        kuvo_store::new_sessions::change(home.path(), |kept| *kept = kuvo_store::new_sessions::NewSessions { agent: agent.map(str::to_owned), thinking: None, last: last.clone() }).unwrap();
         let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_model_source(std::sync::Arc::new(Agents));
         let list = LocalSessions::start(engine.clone());
         let case = format!("{default:?} {last:?} {agent:?}");
@@ -381,7 +381,7 @@ async fn fresh_setup_starts_the_picker_and_first_message_on_the_signed_in_agent(
         assert_eq!(starting_here_with(&engine, None, "", StartFor::Welcome).await, Some(Some(signed_in.clone())));
         assert_eq!(crate::start_session::starting_model(&engine).await, Some(signed_in));
         assert_eq!(engine.offered_here(&list, Some(&other), false).await.unwrap()["starting"], other);
-        kuvo_store::new_sessions::write(home.path(), &kuvo_store::new_sessions::NewSessions {
+        kuvo_store::new_sessions::change(home.path(), |kept| *kept = kuvo_store::new_sessions::NewSessions {
             agent: Some("opencode".into()), thinking: None, last: None,
         }).unwrap();
         assert_eq!(crate::start_session::starting_model(&engine).await, Some(other));

@@ -64,9 +64,9 @@ pub fn went_back(cx: &App) -> Option<(String, String)> {
     (crate::yours::now(cx).went_back_seen.as_deref() != Some(back.0.as_str())).then_some(back)
 }
 
-/// The card of it, in the main view, beside the side panel. With a conversation it's at the top right, away from the
-/// composer, under the conversation's own `bar`; on another page at the bottom right, whose buttons are at its top.
-pub fn back_card(words: String, version: String, bar: Option<gpui::Pixels>, cx: &App) -> AnyElement {
+/// The card of it, in the main view, beside the side panel. Over a `composer` it's at the top right, away
+/// from it; on another page at the bottom right, whose buttons are at its top.
+pub fn back_card(words: String, version: String, composer: bool, cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
     let close = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| crate::yours::change(crate::yours::Change::WentBackSeen(version.clone()), cx);
     let card = div()
@@ -81,14 +81,10 @@ pub fn back_card(words: String, version: String, bar: Option<gpui::Pixels>, cx: 
         .popover_content(cx)
         .child(div().min_w_0().py(space::S1).text_ui(TypeSize::Small).text_color(c.text).child(words))
         .child(Button::icon_only("went-back-close", IconName::Close, "Close").size(ButtonSize::Small).on_click(close))
-        .animate_in(if bar.is_some() { Direction::FromTop } else { Direction::FromBottom }, true);
+        .animate_in(if composer { Direction::FromTop } else { Direction::FromBottom }, true);
     let at = div().absolute().right(space::S4);
-    match bar {
-        Some(bar) => at.top(bar + space::S3),
-        None => at.bottom(space::S4),
-    }
-    .child(card)
-    .into_any_element()
+    let at = if composer { at.top(space::S3) } else { at.bottom(space::S4) };
+    at.child(card).into_any_element()
 }
 
 #[cfg(test)]

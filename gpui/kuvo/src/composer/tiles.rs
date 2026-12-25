@@ -38,6 +38,8 @@ pub struct Previews {
     requested: HashSet<PathBuf>,
     /// Sent files that couldn't be read or opened: gone, or their computer didn't answer.
     trouble: HashMap<PathBuf, Trouble>,
+    /// Files whose box has no small picture of them to give, or didn't answer.
+    without: HashSet<PathBuf>,
 }
 
 /// What went wrong with a sent file, said on its tile as a picture's is.
@@ -76,13 +78,22 @@ impl Previews {
         self.pictures.get(path)
     }
 
+    /// Whether a picture's tile is drawn from its box's small picture of it: not where that's known
+    /// to be missing, and the picture is read whole for its tile.
+    pub fn has_small(&self, client: &BoxClient, path: &Path) -> bool {
+        client.advertises(kuvo_box::attachments::PREVIEW_FEATURE) && !self.without.contains(path)
+    }
+
     /// What `path`'s box said of it; its preview's picture read from there, where it has one.
     pub fn take(&mut self, path: PathBuf, tile: Tile, client: &BoxClient, cx: &mut Context<Self>) {
         let address = tile.preview.picture.clone();
         self.trouble.remove(&path);
         self.said.insert(path.clone(), tile);
         cx.notify();
-        let Some(address) = address else { return };
+        let Some(address) = address else {
+            self.without.insert(path);
+            return;
+        };
         if self.asked.get(&path) == Some(&address) {
             return;
         }
@@ -92,13 +103,19 @@ impl Previews {
             client.attachment_picture(&address).ok().and_then(|(bytes, _)| crate::pictures::small(bytes, (TILE * 3.) as u32))
         });
         cx.spawn(async move |this, cx| {
-            if let Some(picture) = read.await {
-                this.update(cx, |this, cx| {
-                    this.pictures.insert(path, picture);
-                    cx.notify();
-                })
-                .ok();
-            }
+            let picture = read.await;
+            this.update(cx, |this, cx| {
+                match picture {
+                    Some(picture) => {
+                        this.pictures.insert(path, picture);
+                    }
+                    None => {
+                        this.without.insert(path);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
         })
         .detach();
     }
@@ -144,6 +161,9 @@ impl Previews {
                         }
                         Err(_) => {
                             this.requested.remove(&path);
+                            if this.without.insert(path) {
+                                cx.notify();
+                            }
                         }
                     }
                 }
@@ -428,9 +448,17 @@ const KEYWORDS: &[&str] = &[
     "for", "while", "match", "type", "interface", "var", "package", "func",
 ];
 
+/// Where a sent picture is on its conversation's computer, where it's a file there.
+pub fn sent_path(picture: &kuvo_box::pictures::Picture) -> Option<PathBuf> {
+    match &picture.source {
+        kuvo_box::pictures::Source::File(uri) => kuvo_box::pictures::path_of(uri).map(PathBuf::from),
+        _ => None,
+    }
+}
+
 /// What a sent message carried, as the tiles the composer showed it as: in a row at its end that
-/// wraps, over its bubble. A picture is as the conversation has read it, and opens in the viewer
-/// as its pictures do; the rest are as their box said them (`Previews::read_new`) and open as a
+/// wraps, over its bubble. A picture is its box's small one, else as the conversation has read it, and
+/// opens in the viewer as its pictures do; the rest are as their box said them (`Previews::read_new`) and open as a
 /// file it shows does. None with nothing carried.
 pub fn sent_row(ix: usize, carried: &[Carried], looks: &Looks, cx: &App) -> Option<AnyElement> {
     if carried.is_empty() {
@@ -444,7 +472,19 @@ pub fn sent_row(ix: usize, carried: &[Carried], looks: &Looks, cx: &App) -> Opti
             How::Picture(id) => {
                 face.picture_kind = true;
                 let (id, open, retry) = (id.clone(), looks.open.clone(), looks.again.clone());
+                let path = looks.shown.iter().find(|picture| picture.id == id).and_then(sent_path);
+                let there = looks.previews.zip(path.as_deref());
+                let gone = there.is_some_and(|(previews, path)| previews.trouble(path) == Some(&Trouble::Missing));
                 match looks.read.get(&id) {
+                    // (The whole is read as it's opened.)
+                    _ if let Some((said, small)) = there.and_then(|(previews, path)| previews.tile(path).zip(previews.picture(path))) => {
+                        (face.said, face.picture) = (Some(said.clone()), Some(small.clone()));
+                        Some(Box::new(move |_, window, cx| open(&id, window, cx)))
+                    }
+                    None if gone => {
+                        face.trouble = Some(("Not found".into(), "This picture is no longer there.".into()));
+                        None
+                    }
                     Some(Read::Shown { thumb, image, .. }) => {
                         face.picture = Some(thumb.clone());
                         let label = Path::new(&each.name).extension().map(|extension| extension.to_string_lossy().to_uppercase());

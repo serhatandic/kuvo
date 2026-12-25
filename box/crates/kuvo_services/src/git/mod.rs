@@ -31,7 +31,7 @@ use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use serde_json::{Value, json};
 
 pub use projects::{
-    ChangeFailed, ProjectNames, Tidied, Unsupported, change_projects, read_projects_for_edit, read_projects, tidy_once,
+    ChangeFailed, ProjectNames, Tidied, Unsupported, change_projects, give_ids, id_of, move_to, read_projects_for_edit, read_projects, tidy_once,
 };
 use trees::LinkedTrees;
 

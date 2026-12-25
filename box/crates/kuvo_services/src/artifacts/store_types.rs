@@ -92,6 +92,11 @@ pub struct Version {
     pub handoff: Option<Handoff>,
 }
 
+impl Version {
+    /// The hash of the copy it keeps.
+    pub fn copy(&self) -> Option<&str> { self.hash.as_deref().filter(|_| self.kept) }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Where {
     #[serde(default)]
@@ -230,6 +235,17 @@ pub enum StoreError {
     UnsupportedFormat(String),
     #[error(transparent)]
     Io(#[from] io::Error),
+    #[error(transparent)]
+    Sql(#[from] rusqlite::Error),
+}
+
+impl From<kuvo_store::sqlite::Error> for StoreError {
+    fn from(error: kuvo_store::sqlite::Error) -> Self {
+        match error {
+            kuvo_store::sqlite::Error::Format(error) => error.into(),
+            other => Self::Io(io::Error::other(other)),
+        }
+    }
 }
 
 impl From<kuvo_store::format::Error> for StoreError {

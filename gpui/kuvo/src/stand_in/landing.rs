@@ -182,7 +182,7 @@ impl StandIn {
         self.landing_world(scene, now);
         match scene {
             "hero" => self.landing_hero(now),
-            "bots" => self.landing_group_night(now),
+            "bots" => self.landing_group_night(),
             "plans" => self.landing_limit(now),
             _ => {}
         }
@@ -205,7 +205,7 @@ impl StandIn {
         bots.held.clear();
         bots.elsewhere.clear();
         state.bots = bots;
-        state.groups = super::groups::Groups::none();
+        state.group_chat_rows.clear();
         // (Agents that work on their own: Full Access, confirmed here.)
         state.settings.approval.full_access = true;
         state.settings.approval.default = "fullAccess".into();
@@ -299,38 +299,36 @@ impl StandIn {
     }
 
     /// Bots: the "Release 2.4" group chat, overnight.
-    fn landing_group_night(&self, now: f64) {
-        // (Times on this computer's clock: last night, and this morning.)
-        let midnight = {
-            let seconds = (now / 1000.0) as i64;
-            let offset = crate::pasted::utc_offset(seconds);
-            ((seconds + offset).div_euclid(86_400) * 86_400 - offset) as f64
-        };
-        let at = |hour: f64, minute: f64| midnight + hour * 3600.0 + minute * 60.0;
-        let steps = |calls: &[(&str, &str, Value)]| json!(calls.iter().map(|(id, name, input)| json!({ "type": "tool", "id": id, "name": name, "state": { "status": "completed", "input": input, "content": [] } })).collect::<Vec<_>>());
-        let said = |id: &str, author: Option<&str>, time: f64, words: &str| {
-            let mut message = json!({ "id": id, "text": words, "time": time, "kind": "message" });
+    fn landing_group_night(&self) {
+        self.live_group_chat();
+        let bot = |id: &str, name: &str| json!({ "person": { "member": { "bot": id }, "name": name, "conversation": format!("ses_{}", id.trim_start_matches("bot_")), "computer": { "key": "keyA", "name": "Studio", "freshness": "fresh" } }, "admission": "joined", "available": true });
+        let said = |sequence: u64, author: Option<&str>, time: &str, words: &str| {
+            let mut message = json!({ "sequence": sequence, "at": 120 + sequence, "timeWords": time, "kind": if author.is_some() { "speech" } else { "user" }, "text": words });
             if let Some(author) = author {
-                message["author"] = json!(author);
+                message["author"] = json!({ "bot": author });
             }
             message
         };
-        let chief = said("gm_r2", Some("bot_chief"), at(-1.0, 41.0) + 40.0,
-            "On it. @Keeper, take the webhook flake on build-server. @Lens, review the billing diff since 2.3. I’ll pull it together for the morning.");
-        let mut keeper = said("gm_r3", Some("bot_keeper"), at(2.0, 14.0),
-            "Fixed: a race in `retry.rs:84` let two retries take the same delivery. It’s on `fix/webhook-retry`, and **148/148** tests are green, 200 runs in a row.");
-        keeper["steps"] = steps(&[("st_r3", "shell", json!({ "command": "cargo test -p acorn-webhooks" }))]);
-        let mut lens = said("gm_r4", Some("bot_lens"), at(2.0, 41.0),
-            "Billing diff reviewed. `checkout.rs:112` charged without an idempotency key, so a retried request could charge twice. Patched and verified on `fix/checkout-idempotency`.");
-        lens["steps"] = steps(&[("st_r4", "read", json!({ "filePath": format!("{}/crates/billing/src/checkout.rs", acorn()) }))]);
-        let morning = said("gm_r5", Some("bot_chief"), at(7.0, 30.0),
-            "Good morning. **2.4 is green and ready to tag.** Both fixes are merged, CI passed on main at 07:12, and the release notes are drafted.");
         let messages = vec![
-            said("gm_r1", None, at(-1.0, 40.0), "Prep 2.4 for the morning: fix the webhook flake and audit the billing diff."),
-            chief, keeper, lens, morning,
+            said(1, None, "23:40", "Prep 2.4 for the morning: fix the webhook flake and audit the billing diff."),
+            said(2, Some("bot_chief"), "23:41", "On it. Keeper, take the webhook flake on build-server. Lens, review the billing diff since 2.3. I’ll pull it together for the morning."),
+            said(3, Some("bot_keeper"), "02:14", "Fixed: a race in `retry.rs:84` let two retries take the same delivery. It’s on `fix/webhook-retry`, and **148/148** tests are green, 200 runs in a row."),
+            said(4, Some("bot_lens"), "02:41", "Billing diff reviewed. `checkout.rs:112` charged without an idempotency key, so a retried request could charge twice. Patched and verified on `fix/checkout-idempotency`."),
+            said(5, Some("bot_chief"), "07:30", "Good morning. **2.4 is green and ready to tag.** Both fixes are merged, CI passed on main at 07:12, and the release notes are drafted."),
         ];
-        self.state().groups = super::groups::Groups::only("grp_release", "Release 2.4", Some("Ship 2.4 by Friday"), &["bot_chief", "bot_keeper", "bot_lens"], messages);
-        self.state().group_changed("grp_release");
+        self.change_group_chat(|detail| {
+            detail["purpose"] = "Ship 2.4 by Friday".into();
+            detail["members"] = json!([bot("bot_chief", "Chief"), bot("bot_keeper", "Keeper"), bot("bot_lens", "Lens")]);
+            for (field, value) in [("name", json!("Release 2.4")), ("leader", json!("bot_chief")), ("otherMembers", json!([{ "bot": "bot_keeper" }, { "bot": "bot_lens" }])), ("sessionProviders", json!({})), ("state", json!("resting")), ("timeWords", json!("07:30")), ("activity", json!("Chief: Good morning. 2.4 is green and ready to tag."))] {
+                detail["summary"][field] = value;
+            }
+            for over in ["speaker", "line"] {
+                detail.as_object_mut().unwrap().remove(over);
+            }
+            detail["status"] = "".into();
+            detail["actions"]["stop"] = false.into();
+            detail["page"] = json!({ "after": 0, "through": messages.len(), "more": false, "messages": messages });
+        });
     }
 
     /// Plans: the release notes, held at Max's 5-hour limit until it resets, your messages waiting.

@@ -7,6 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { request, until } from "./adapter.mjs";
+import { savedQueue, saveQueue } from "./line.mjs";
 import { headers, result, scriptedClaude, streams, toolResult } from "./claude.mjs";
 
 // (Written from the TypeScript box's rules, `link/lists/rule.ts`.)
@@ -250,11 +251,10 @@ test("a fresh accepted reading releases an unknown-reset Claude plan stop once i
   meter(100);
   await refresh(1);
   await claude.stop();
-  const file = path.join(claude.home, "run", "queues.json");
-  const saved = JSON.parse(fs.readFileSync(file, "utf8"));
-  saved[id].limitStop.stoppedAt -= 16 * 60_000;
-  saved[id].limitStop.pays = true;
-  fs.writeFileSync(file, JSON.stringify(saved));
+  const saved = savedQueue(claude.home, id);
+  saved.limitStop.stoppedAt -= 16 * 60_000;
+  saved.limitStop.pays = true;
+  saveQueue(claude.home, id, saved);
   listener = await claude.start();
   await refresh(1);
   const held = await queue();

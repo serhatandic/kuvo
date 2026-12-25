@@ -71,6 +71,13 @@ mod tests {
     }
 }
 
+/// Which trial it is that's under way in a home's `run`: another each time an update is tried, the
+/// same when Kuvo starts again within it.
+pub fn trial(run: &Path) -> io::Result<Option<String>> {
+    let stamp = crate::files::file_stamp(&run.join("previous"))?;
+    Ok(stamp.map(|stamp| format!("{:x}-{:x}", stamp.file, stamp.modified_ns)))
+}
+
 /// Whether this version can still be gone back from: the keeper keeps the release it would go back
 /// to (`run/previous`), or is going back (`run/keeper-rollback`).
 pub fn on_trial(home: &Path) -> bool {

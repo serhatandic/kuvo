@@ -4,15 +4,16 @@ use crate::{
     foreground::Foreground,
     runtime::AdapterCall,
     session::{
-        ActiveTurn, EventEnvelope, ModelRef, Outcome, Prompt, Steer, SteerReceipt,
-        Thread, TurnEvent, TurnInput, TurnKind, TurnResult, PROCESS_CARRY_ON,
+        ActiveTurn, Again, Delivery, EventEnvelope, Leave, ModelRef, Outcome, Prompt, Steer, SteerReceipt,
+        Thread, ToolState, TurnEvent, TurnInput, TurnKind, TurnResult,
     },
     turn_projection::{Projection, Waits, failed_result},
     turn_sink::{EventWrite, ResidentSink},
 };
 use std::{
+    collections::HashSet,
     io::{self, ErrorKind},
-    sync::{Arc, atomic::{AtomicBool, Ordering}},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::{AtomicBool, Ordering}},
     time::Duration,
 };
 use tokio::sync::{mpsc, watch};
@@ -63,8 +64,68 @@ pub(crate) struct Attempt {
     pub writes: mpsc::Receiver<EventWrite>,
 }
 
-/// Opens another native attempt of the same logical turn, on the same account.
-pub(crate) type Reopen = Box<dyn Fn(TurnInput) -> AdapterCall<'static, Attempt> + Send + Sync>;
+/// Opens another native attempt of the same logical turn, on its input's model.
+pub(crate) type Reopen = Box<dyn Fn(TurnInput, Again) -> AdapterCall<'static, Attempt> + Send + Sync>;
+
+/// The model a turn is on, and the one it goes on with once its step is done.
+struct Models {
+    on: ModelRef,
+    /// The last one picked for it, where that's another.
+    wanted: Option<ModelRef>,
+    /// Its agent summarizes the conversation now: it isn't left meanwhile.
+    summarizing: bool,
+    /// Its agent was told to stop, so that the turn goes on on `wanted`.
+    left: bool,
+}
+
+#[derive(Clone)]
+struct Switch(Arc<Mutex<Models>>);
+
+impl Switch {
+    fn new(on: ModelRef) -> Self {
+        Self(Arc::new(Mutex::new(Models { on, wanted: None, summarizing: false, left: false })))
+    }
+
+    fn models(&self) -> MutexGuard<'_, Models> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn waits(&self) -> bool {
+        let models = self.models();
+        models.wanted.is_some() && !models.summarizing && !models.left
+    }
+
+    /// The model its next attempt is on, and whether that's another.
+    fn take(&self) -> (ModelRef, bool) {
+        let mut models = self.models();
+        (models.left, models.summarizing) = (false, false);
+        let wanted = models.wanted.take();
+        let switched = wanted.is_some();
+        if let Some(model) = wanted {
+            models.on = model;
+        }
+        (models.on.clone(), switched)
+    }
+}
+
+/// What a turn put on another model does first.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SwitchWaits {
+    /// The step it's at.
+    Step,
+    /// The person's answer to what it asks.
+    Answer,
+    /// The summary its agent makes.
+    Summary,
+    /// This many subagents.
+    Subagents(usize),
+    /// What it left running, which ends with its turn.
+    LeftRunning,
+    /// All of it: only its next turn is on that model.
+    Turn,
+    /// Nothing: it's on that model.
+    Nothing,
+}
 
 /// Bound consecutive process crashes, rather than restarting a broken installation forever.
 const PROCESS_RESTARTS: u32 = 3;
@@ -190,6 +251,7 @@ pub struct RunningTurn {
     retries: Retries,
     /// This resident makes way for the next: its writer waits for no held database any more.
     making_way: CancellationToken,
+    switch: Switch,
 }
 
 impl RunningTurn {
@@ -213,6 +275,7 @@ impl RunningTurn {
         let waiting_start = Arc::new(AtomicBool::new(writer.awaiting_start()));
         let retries = Retries::new(watch::channel(RetryGate::default()).0);
         let making_way = CancellationToken::new();
+        let switch = Switch::new(attempt.input.model.clone());
         let writer = writer.waiting(Waits { stop: stop.clone(), making_way: making_way.clone() });
         tokio::spawn(run(
             attempt,
@@ -224,10 +287,47 @@ impl RunningTurn {
             stop.clone(),
             waiting_start.clone(),
             retries.clone(),
+            switch.clone(),
             boundary,
             reopen,
         ));
-        Self { state, stop, waiting_start, retries, making_way }
+        Self { state, stop, waiting_start, retries, making_way, switch }
+    }
+
+    /// The turn goes on on `model` once the step it's at is done. The last one asked for counts:
+    /// back on the one it runs on, it stays where it is.
+    pub(crate) fn switch_to(&self, model: ModelRef) {
+        let mut models = self.switch.models();
+        models.wanted = Some(model).filter(|model| *model != models.on);
+    }
+
+    /// What it does before it goes on on the model it was put on, with `subagents` at work.
+    pub(crate) async fn switch_waits(&self, subagents: usize) -> SwitchWaits {
+        {
+            let models = self.switch.models();
+            if models.left {
+                return SwitchWaits::Step;
+            }
+            if models.wanted.is_none() {
+                return SwitchWaits::Nothing;
+            }
+            if models.summarizing {
+                return SwitchWaits::Summary;
+            }
+        }
+        let state = self.state.borrow().clone();
+        let leave = match state {
+            State::Active(_, turn) => turn.leave().await.unwrap_or(Leave::Never),
+            State::Starting(_) | State::Between(_) => Leave::Now,
+            State::Finishing(_) | State::Done(..) => Leave::Never,
+        };
+        match leave {
+            Leave::Never => SwitchWaits::Turn,
+            _ if subagents > 0 => SwitchWaits::Subagents(subagents),
+            Leave::LeftRunning => SwitchWaits::LeftRunning,
+            Leave::Now if self.control().asks.waits_for_an_answer() => SwitchWaits::Answer,
+            Leave::Now => SwitchWaits::Step,
+        }
     }
 
     /// This resident makes way: no process is started again for this turn here, and its saves
@@ -436,8 +536,8 @@ impl End {
             Self::Unwritable(error) => Err(error),
         }
     }
-    async fn partial_write(self, writer: &mut Projection, result: &TurnResult) -> io::Result<()> {
-        let saved = writer.finish_attempt(result).await;
+    async fn partial_write(self, writer: &mut Projection, result: &TurnResult, why: Again) -> io::Result<()> {
+        let saved = writer.finish_attempt(result, why).await;
         match self {
             Self::Reported(update, _) => {
                 let acknowledged = saved
@@ -466,6 +566,7 @@ async fn run<F, Fut>(
     stop: CancellationToken,
     waiting_start: Arc<AtomicBool>,
     retries: Retries,
+    switch: Switch,
     boundary: F,
     reopen: Reopen,
 ) where
@@ -485,47 +586,65 @@ async fn run<F, Fut>(
             &publish,
             &waiting_start,
             &boundary,
+            &switch,
+            &retries,
+            &stop,
         )
         .await;
         // A native background terminal may already be listed. Remove the
         // temporary foreground entry before the portable idle row can be read.
         foreground.end_all();
         let result = end.result();
-        if let Some(TurnResult { outcome: Outcome::AgentExited(problem), .. }) = result {
-            if !stop.is_cancelled() && let Some(facts) = &mut moments.facts {
+        // Its agent was left for another model: that isn't the turn's end, nor a lost process.
+        let left = switch.models().left
+            && matches!(&result, Some(TurnResult { outcome: Outcome::Interrupted | Outcome::AgentExited(_), .. }));
+        if let Some(TurnResult { outcome: outcome @ (Outcome::AgentExited(_) | Outcome::Interrupted), .. }) = result
+            && (left || matches!(outcome, Outcome::AgentExited(_)))
+        {
+            let why = if left { Again::Switched } else { Again::Process };
+            if !left && !stop.is_cancelled() && let Some(facts) = &mut moments.facts {
                 facts.process_exited();
             }
             if stop.is_cancelled() {
                 end = end.with_outcome(Outcome::Interrupted);
-            } else if process_restarts < PROCESS_RESTARTS {
-                process_restarts += 1;
+            } else if left || process_restarts < PROCESS_RESTARTS {
+                process_restarts += u32::from(!left);
                 retries.send_modify(|gate| gate.retry = Retry::Settling);
                 publish.send_replace(State::Between(controls.clone()));
                 // Keep the partial steps, snapshot and logical turn alive. A new
                 // sink gets its own ask port only after the previous one retires.
                 let result = end.result().expect("process exit result");
-                let saved = end.partial_write(&mut writer, &result).await;
+                let saved = end.partial_write(&mut writer, &result, why).await;
                 let _ = retirement.end().await;
                 if let Err(error) = saved {
                     break Err(Arc::new(error));
                 }
-                let after = match writer.restart_attempt().await {
+                let after = match writer.restart_attempt(why).await {
                     Ok(after) => after,
                     Err(error) => break Err(Arc::new(error)),
                 };
                 retries.send_modify(|gate| gate.retry = Retry::Waiting(after));
-                let input = continuation(previous);
+                let wait = if left { Duration::ZERO } else { retry_wait(process_restarts) };
                 // Stop during the delay or a new start cancels the logical turn.
                 let next = tokio::select! {
                     biased;
                     () = stop.cancelled() => None,
                     next = async {
-                        tokio::time::sleep(retry_wait(process_restarts)).await;
+                        tokio::time::sleep(wait).await;
                         if !begins_retry(&retries) {
                             // This resident makes way: only a Stop still ends the turn here.
                             std::future::pending::<()>().await;
                         }
-                        reopen(input?).await
+                        // (The last model asked for until now. A lost process goes on there too.)
+                        let (model, switched) = switch.take();
+                        if switched {
+                            if let Some(facts) = &mut moments.facts {
+                                facts.switched(&model);
+                            }
+                            writer.go_on_with(model.clone());
+                        }
+                        let why = if switched { Again::Switched } else { why };
+                        reopen(continuation(previous, model, why)?, why).await
                     } => Some(next),
                 };
                 match next {
@@ -552,6 +671,10 @@ async fn run<F, Fut>(
             } else {
                 // No explicit stop was requested. A repeatedly crashing maker
                 // is a failure, not a user-stopped conversation.
+                let problem = match outcome {
+                    Outcome::AgentExited(problem) => problem,
+                    _ => None,
+                };
                 let error = problem.unwrap_or_else(|| crate::session::TurnError {
                     kind: "agent".into(),
                     message: "The agent's process repeatedly stopped before finishing the turn.".into(),
@@ -564,6 +687,8 @@ async fn run<F, Fut>(
                 end = end.with_outcome(Outcome::Failed(error));
             }
         }
+        // (It ended before it could be left: no attempt follows for the next resident to begin.)
+        retries.send_modify(|gate| gate.retry = Retry::No);
         publish.send_replace(State::Finishing(controls.clone()));
         let completion = end.final_write(&mut writer, &stop).await;
         let _ = retirement.end().await;
@@ -598,16 +723,15 @@ fn unreported(error: io::Error) -> End {
 /// avoids a protocol's prompt deduplication, but the logical turn ID stays put.
 /// Keep the original request and attachments in case native resume fails.
 /// The sink's handover removes them if the native thread already saw them.
-fn continuation(mut input: TurnInput) -> io::Result<TurnInput> {
+fn continuation(mut input: TurnInput, model: ModelRef, why: Again) -> io::Result<TurnInput> {
+    input.model = model;
     if matches!(input.kind, TurnKind::Compact { .. }) {
         return Ok(input);
     }
     let (text, files) = match input.kind {
-        TurnKind::Prompt(prompt) if prompt.id != input.id => (prompt.text, prompt.files),
-        TurnKind::Prompt(prompt) => {
-            (format!("{PROCESS_CARRY_ON}\n\nOriginal message:\n{}", prompt.text), prompt.files)
-        }
-        _ => (PROCESS_CARRY_ON.to_owned(), Vec::new()),
+        TurnKind::Prompt(prompt) if prompt.id != input.id => (why.asks(Again::original(&prompt.text)), prompt.files),
+        TurnKind::Prompt(prompt) => (why.asks(Some(&prompt.text)), prompt.files),
+        _ => (why.asks(None), Vec::new()),
     };
     input.kind = TurnKind::Prompt(Prompt {
         id: crate::session_store::SessionStore::make_id("msg")?,
@@ -629,6 +753,9 @@ async fn drive_attempt<F, Fut>(
     publish: &watch::Sender<State>,
     waiting_start: &AtomicBool,
     boundary: &F,
+    switch: &Switch,
+    retries: &Retries,
+    stop: &CancellationToken,
 ) -> End
 where
     F: Fn() -> Fut + Send + Sync,
@@ -659,6 +786,10 @@ where
         .then(|| tokio::time::Instant::now() + start_wait());
     let mut expired = false;
     let mut asked = false;
+    // The tools it runs now: with none left, its step is done.
+    let mut tools = HashSet::new();
+    let mut leave: Option<AdapterCall<'static, Leave>> = None;
+    let mut leaving: Option<AdapterCall<'static, ()>> = None;
     loop {
         let save_at = writer.save_at();
         tokio::select! {
@@ -704,6 +835,27 @@ where
                     eprintln!("Kuvo could not take back an unstarted turn: {error}");
                 }
             }
+            // (Asked and told beside its events: it may have to say one before it answers.)
+            can = async { leave.as_mut().expect("asked whether it can be left").await }, if leave.is_some() => {
+                leave = None;
+                if matches!(can, Ok(Leave::Now)) && tools.is_empty() && !stop.is_cancelled()
+                    && may_leave(switch, controls, foreground)
+                    && let Some(turn) = active.clone()
+                    && begins_leaving(retries)
+                {
+                    switch.models().left = true;
+                    leaving = Some(Box::pin(async move { turn.interrupt().await }));
+                }
+            }
+            told = async { leaving.as_mut().expect("being left").await }, if leaving.is_some() => {
+                leaving = None;
+                if let Err(error) = told {
+                    // (It goes on as it was, and is left after another step.)
+                    eprintln!("Kuvo could not leave a turn for another model: {error}");
+                    switch.models().left = false;
+                    retries.send_modify(|gate| gate.retry = Retry::No);
+                }
+            }
             reply = &mut start, if !started => {
                 match reply {
                     Ok(turn) => {
@@ -744,6 +896,12 @@ where
                         end.with_outcome(failed_result(&start_timeout()).outcome)
                     } else { end };
                 }
+                let settled = settles(&mut tools, &update.event.event) && update.event.delivery == Delivery::Live;
+                match &update.event.event {
+                    TurnEvent::CompactionStarted => switch.models().summarizing = true,
+                    TurnEvent::CompactionEnded { .. } | TurnEvent::StepStarted { .. } => switch.models().summarizing = false,
+                    _ => {}
+                }
                 let step = !native_steer && matches!(&update.event.event, TurnEvent::StepBoundary);
                 // A native execution or model activity proves this is no
                 // longer a silent handoff. Codex and ACP open a display
@@ -762,9 +920,47 @@ where
                 update.finish(result);
                 if let Some(error) = error { return End::Unwritable(error); }
                 if step || newly_started { boundary().await; }
+                if settled && !expired && leave.is_none() && !stop.is_cancelled()
+                    && may_leave(switch, controls, foreground)
+                    && let Some(turn) = active.clone()
+                {
+                    leave = Some(Box::pin(async move { turn.leave().await }));
+                }
             }
         }
     }
+}
+
+/// Whether `event` ends the last of the `tools` its agent runs.
+fn settles(tools: &mut HashSet<String>, event: &TurnEvent) -> bool {
+    match event {
+        TurnEvent::Tool { id, state: ToolState::Streaming(_) | ToolState::Running { .. }, .. } => {
+            tools.insert(id.clone());
+            false
+        }
+        TurnEvent::Tool { id, state: ToolState::Completed { .. } | ToolState::Failed { .. }, .. } => {
+            tools.remove(id);
+            tools.is_empty()
+        }
+        _ => false,
+    }
+}
+
+/// Whether the turn waits to go on on another model, and leaving its agent now ends neither a
+/// subagent nor what it asks.
+fn may_leave(switch: &Switch, controls: &Controls, foreground: &Foreground) -> bool {
+    switch.waits() && !controls.asks.waits_for_an_answer() && foreground.subagents() == 0
+}
+
+/// Its agent is about to be left, unless this resident makes way: then the next one does it. One
+/// that makes way meanwhile waits for what the agent did to be saved, as for a lost process.
+fn begins_leaving(retries: &Retries) -> bool {
+    retries.send_if_modified(|gate| {
+        if !gate.closed {
+            gate.retry = Retry::Settling;
+        }
+        !gate.closed
+    })
 }
 
 /// A turn its agent couldn't start ends failed with why, or stopped if you
@@ -815,6 +1011,7 @@ mod tests {
             waiting_start: Arc::default(),
             retries: Retries::new(watch::channel(gate).0),
             making_way: CancellationToken::new(),
+            switch: Switch::new(controls.model.clone()),
         };
         (turn, controls, publish)
     }

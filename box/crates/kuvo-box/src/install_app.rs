@@ -82,6 +82,7 @@ fn install(release: &Path, older: bool) -> Result<(), Stopped> {
     let Some(lock) = app.lock(WAITING)? else {
         return Err(stopped("Kuvo is being installed or removed already. Wait until that’s done, then try again."));
     };
+    super::finish_earlier_removal(kuvo_setup::leaving::finish_left_held(&home.join(".kuvo-code")));
     let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
     let entries = Entries::new(&home, data.as_deref());
     let unversioned = std::fs::read(app.folder().join(RELEASE).join("boxes.json")).ok().and_then(|envelope| claimed_version(&envelope));

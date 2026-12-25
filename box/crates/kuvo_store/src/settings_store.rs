@@ -1,0 +1,448 @@
+//! What's chosen on this computer (`box/settings.db`): one row for each setting, by the area it
+//! belongs to. A change is one transaction, whoever makes it: the running Kuvo, or a command beside it.
+//!
+//! An area is read as an object. One that can't be read is an error, never taken for nothing
+//! chosen, and a change to it is refused.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    io,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex, PoisonError, Weak},
+    time::Duration,
+};
+
+use rusqlite::{Connection, TransactionBehavior, params};
+use serde_json::{Map, Value};
+use tokio::sync::watch;
+
+use crate::sqlite;
+
+mod earlier_files;
+
+pub const FILE: &str = "box/settings.db";
+const FAMILY: &str = "Settings";
+const BUSY: Duration = Duration::from_secs(10);
+
+/// What a new session starts with (`new_sessions::NewSessions`).
+pub const NEW_SESSIONS: &str = "new-sessions";
+/// What was confirmed on this computer, and how its sessions start (`new_sessions::Start`).
+pub const APPROVAL: &str = "approval";
+/// Where new projects go, and whether agents keep this computer awake.
+pub const WORK: &str = "work";
+/// The bots and group chats pinned in the sidebar (`pins`).
+pub const PINS: &str = "pins";
+/// How the coding agents get new versions.
+pub const AGENT_UPDATES: &str = "agent-updates";
+pub const AREAS: &[&str] = &[NEW_SESSIONS, APPROVAL, WORK, PINS, AGENT_UPDATES];
+
+const STEPS: &[fn(&Connection) -> rusqlite::Result<()>] = &[|db| {
+    db.execute_batch(
+        "CREATE TABLE setting (
+            area TEXT NOT NULL, name TEXT NOT NULL, json TEXT NOT NULL,
+            PRIMARY KEY (area, name)) WITHOUT ROWID;",
+    )
+}];
+
+/// A home's settings. The running Kuvo keeps them open by holding on to this; anything else opens
+/// them for each use.
+pub struct Settings {
+    home: PathBuf,
+    connection: Mutex<Option<Connection>>,
+}
+
+static OPEN: LazyLock<Mutex<HashMap<PathBuf, Weak<Settings>>>> = LazyLock::new(Default::default);
+/// How often this program changed each area.
+static CHANGED: LazyLock<watch::Sender<BTreeMap<String, u64>>> = LazyLock::new(|| watch::channel(BTreeMap::new()).0);
+
+/// Tells of each change this program saves in `areas`.
+pub fn changes(areas: &'static [&'static str]) -> Changes {
+    let told = CHANGED.subscribe();
+    let seen = Changes::count(&told, areas);
+    Changes { areas, told, seen }
+}
+
+pub struct Changes {
+    areas: &'static [&'static str],
+    told: watch::Receiver<BTreeMap<String, u64>>,
+    seen: u64,
+}
+
+impl Changes {
+    fn count(told: &watch::Receiver<BTreeMap<String, u64>>, areas: &[&str]) -> u64 {
+        let counts = told.borrow();
+        areas.iter().filter_map(|area| counts.get(*area)).sum()
+    }
+
+    pub async fn changed(&mut self) {
+        while self.told.changed().await.is_ok() {
+            let now = Self::count(&self.told, self.areas);
+            if std::mem::replace(&mut self.seen, now) != now {
+                return;
+            }
+        }
+    }
+}
+
+/// An area as it's kept. (Reading never makes the file: a program that outlives Kuvo here leaves nothing.)
+pub fn read(home: &Path, area: &str) -> io::Result<Map<String, Value>> {
+    let settings = Settings::of(home);
+    if home.join(FILE).try_exists()? {
+        let kept = settings.with(|db| Ok(if earlier_files::waits(db, area)? { None } else { Some(rows(db, area)?) }))?;
+        if let Some(kept) = kept {
+            return Ok(kept);
+        }
+    }
+    earlier_files::read(home, area)
+}
+
+/// Changes an area. Nothing is saved where `change` answers with an error.
+pub fn change<T>(home: &Path, area: &str, change: impl FnOnce(&mut Map<String, Value>) -> io::Result<T>) -> io::Result<T> {
+    let (made, changed) = Settings::of(home).with(|db| {
+        let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        earlier_files::bring(&transaction, home, area)?;
+        let before = rows(&transaction, area)?;
+        let mut now = before.clone();
+        let made = change(&mut now)?;
+        replace(&transaction, area, &before, &now)?;
+        // (Another Kuvo that took this home over has the say now.)
+        crate::fence::check()?;
+        #[cfg(debug_assertions)]
+        stop_for_test("before-commit", area);
+        transaction.commit()?;
+        #[cfg(debug_assertions)]
+        stop_for_test("after-commit", area);
+        Ok((made, now != before))
+    })?;
+    if changed {
+        CHANGED.send_modify(|counts| *counts.entry(area.to_owned()).or_default() += 1);
+    }
+    Ok(made)
+}
+
+/// The file to put right where an area can't be read.
+pub fn unread(home: &Path, area: &str) -> PathBuf {
+    let file = home.join(FILE);
+    match !file.exists() || Settings::of(home).with(|db| earlier_files::waits(db, area)).unwrap_or(false) {
+        true => earlier_files::unread(home, area),
+        false => file,
+    }
+}
+
+/// Whether what's chosen now is lost if this computer goes back to the version it had: that one
+/// doesn't read this file.
+pub fn can_be_lost(home: &Path) -> bool {
+    crate::kuvo_updates::on_trial(home) && !(home.join(FILE).exists() && Settings::of(home).with(|db| earlier_files::settled(db)).unwrap_or_default())
+}
+
+/// Whether nothing here can be lost any more by going back. From then on an earlier version's files don't count.
+pub fn settle(home: &Path) -> bool {
+    if !crate::kuvo_updates::on_trial(home)
+        && let Err(error) = Settings::of(home).with(|db| earlier_files::settle(db, home))
+    {
+        eprintln!("Kuvo could not note that its update was kept: {error}");
+    }
+    !can_be_lost(home)
+}
+
+fn rows(db: &Connection, area: &str) -> Result<Map<String, Value>, sqlite::Error> {
+    let mut query = db.prepare_cached("SELECT name, json FROM setting WHERE area = ?1")?;
+    let rows = query.query_map([area], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|(name, json)| match serde_json::from_str(&json) {
+            Ok(value) => Ok((name, value)),
+            Err(error) => Err(io::Error::new(io::ErrorKind::InvalidData, format!("{area} {name}: {error}")).into()),
+        })
+        .collect()
+}
+
+fn replace(db: &Connection, area: &str, before: &Map<String, Value>, now: &Map<String, Value>) -> Result<(), sqlite::Error> {
+    for name in before.keys().filter(|name| !now.contains_key(*name)) {
+        db.execute("DELETE FROM setting WHERE area = ?1 AND name = ?2", [area, name])?;
+    }
+    for (name, value) in now.iter().filter(|(name, value)| before.get(*name) != Some(*value)) {
+        db.execute(
+            "INSERT INTO setting (area, name, json) VALUES (?1, ?2, ?3) ON CONFLICT (area, name) DO UPDATE SET json = excluded.json",
+            params![area, name, value.to_string()],
+        )?;
+    }
+    Ok(())
+}
+
+impl Settings {
+    /// The same one for everything in this program that uses `home`.
+    pub fn of(home: &Path) -> Arc<Self> {
+        let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(settings) = open.get(home).and_then(Weak::upgrade) {
+            return settings;
+        }
+        open.retain(|_, settings| settings.strong_count() > 0);
+        let settings = Arc::new(Self { home: home.to_owned(), connection: Mutex::new(None) });
+        open.insert(home.to_owned(), Arc::downgrade(&settings));
+        settings
+    }
+
+    /// The running Kuvo starts with them. What an earlier version kept in files is brought in
+    /// first, all of it or nothing.
+    pub fn start(&self) -> io::Result<()> {
+        self.with(|db| {
+            let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            earlier_files::bring_all(&transaction, &self.home)?;
+            #[cfg(debug_assertions)]
+            stop_for_test("before-commit", "start");
+            transaction.commit()?;
+            Ok(())
+        })
+    }
+
+    fn with<T>(&self, work: impl FnOnce(&mut Connection) -> Result<T, sqlite::Error>) -> io::Result<T> {
+        let mut kept = self.connection.lock().unwrap_or_else(PoisonError::into_inner);
+        let done = self.connected(&mut kept).and_then(work);
+        done.map_err(|error| {
+            // (A failed commit leaves nothing to go on from: the next use opens it afresh.)
+            *kept = None;
+            match error {
+                sqlite::Error::ReadLease(error) => error,
+                error => io::Error::other(format!("{}: {error}", self.home.join(FILE).display())),
+            }
+        })
+    }
+
+    fn connected<'a>(&self, kept: &'a mut Option<Connection>) -> Result<&'a mut Connection, sqlite::Error> {
+        if kept.is_none() {
+            let file = self.home.join(FILE);
+            crate::files::create_private_dirs(crate::files::parent(&file)?)?;
+            // (SQLite makes a file anyone here may read. An empty one is a database with nothing in it.)
+            if !file.try_exists()?
+                && let Err(error) = crate::files::write_new(&file, b"")
+                && error.kind() != io::ErrorKind::AlreadyExists
+            {
+                return Err(error.into());
+            }
+            *kept = Some(sqlite::open_wal(&file, BUSY, FAMILY, STEPS)?);
+        }
+        Ok(kept.as_mut().expect("just opened"))
+    }
+}
+
+/// Ends this process at a named point of a save, as a crash would, where a test asks for it:
+/// `KUVO_TEST_SETTINGS_STOP=<point>:<area>`.
+#[cfg(debug_assertions)]
+fn stop_for_test(point: &str, area: &str) {
+    static ASKED: LazyLock<Option<String>> = LazyLock::new(|| std::env::var("KUVO_TEST_SETTINGS_STOP").ok());
+    if ASKED.as_deref().and_then(|asked| asked.split_once(':')) == Some((point, area)) {
+        std::process::abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::new_sessions::{approvals, change_approvals, change_start, start};
+    use serde_json::json;
+
+    fn put(home: &Path, file: &str, text: &str) {
+        let file = home.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+
+    fn set(home: &Path, area: &str, name: &str, value: Value) {
+        change(home, area, |kept| { kept.insert(name.into(), value); Ok(()) }).unwrap();
+    }
+
+    /// A home an earlier Kuvo left.
+    fn earlier() -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        put(home.path(), "box/new-sessions.json", r#"{"agent":"codex-cli","thinking":"high"}"#);
+        put(home.path(), "box/approval.json", r#"{"fullAccess":true,"last":"askFirst","since":10,"later":[1]}"#);
+        put(home.path(), "box/work.json", r#"{"keepsAwake":false}"#);
+        put(home.path(), "box/pins.json", r#"{"formatVersion":1,"pins":{"bot_a":0,"bot_b":false,"later_kind":"kept"}}"#);
+        put(home.path(), "box/agents-update-themselves.json", "true");
+        put(home.path(), "agents/early-versions.json", r#"{"all":true,"except":["codex"]}"#);
+        home
+    }
+
+    fn all(home: &Path) -> Value {
+        json!(AREAS.iter().map(|area| read(home, area).unwrap()).collect::<Vec<_>>())
+    }
+
+    fn files(home: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        ["box", "agents"].iter().flat_map(|folder| std::fs::read_dir(home.join(folder)).unwrap()).map(|entry| entry.unwrap().path())
+            .filter(|file| file.extension().is_some_and(|kind| kind == "json")).map(|file| (file.clone(), std::fs::read(file).unwrap())).collect()
+    }
+
+    /// Whether `future` is done at once.
+    fn done_at_once(future: impl Future<Output = ()>) -> bool {
+        std::pin::pin!(future).poll(&mut std::task::Context::from_waker(std::task::Waker::noop())).is_ready()
+    }
+
+    #[test]
+    fn once_an_update_is_kept_the_files_from_before_never_count_again() {
+        for (damaged, noted) in [(None, false), (Some("{"), false), (Some(r#"{"fullAccess":true}"#), false), (None, true)] {
+            let home = earlier();
+            put(home.path(), "run/previous", "versions/older/bin");
+            Settings::of(home.path()).start().unwrap();
+            assert!(!settle(home.path()), "it can still go back");
+            std::fs::remove_file(home.path().join("run/previous")).unwrap();
+            // (It can stop before that's noted.)
+            assert!(!noted || settle(home.path()));
+            change_approvals(home.path(), |kept| kept.insert("fullAccess".into(), json!(false))).unwrap();
+            let before = all(home.path());
+            for file in ["box/approval.json", "box/pins.json", "agents/early-versions.json"] {
+                match damaged {
+                    Some(text) => put(home.path(), file, text),
+                    None => std::fs::remove_file(home.path().join(file)).unwrap(),
+                }
+            }
+            for _ in 0..2 {
+                Settings::of(home.path()).start().unwrap();
+                assert_eq!(all(home.path()), before, "{damaged:?} {noted}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_an_earlier_kuvo_kept_is_brought_along_and_its_files_stay() {
+        let home = earlier();
+        let before = files(home.path());
+        let said = json!([
+            { "agent": "codex-cli", "thinking": "high" },
+            { "fullAccess": true, "last": "askFirst", "since": 10, "later": [1] },
+            { "keepsAwake": false },
+            { "bot_a": 0, "bot_b": false, "later_kind": "kept" },
+            { "themselves": true, "all": true, "except": ["codex"] },
+        ]);
+        assert_eq!(all(home.path()), said, "read before it's brought in");
+        assert!(!home.path().join(FILE).exists(), "reading makes nothing");
+        let settings = Settings::of(home.path());
+        settings.start().unwrap();
+        assert_eq!(all(home.path()), said);
+        set(home.path(), WORK, "projectsFolder", json!("/projects"));
+        assert_eq!(files(home.path()), before);
+        // From here on the files don't count: nothing older comes back.
+        put(home.path(), "box/work.json", r#"{"keepsAwake":true}"#);
+        settings.start().unwrap();
+        assert_eq!(read(home.path(), WORK).unwrap(), *json!({ "keepsAwake": false, "projectsFolder": "/projects" }).as_object().unwrap());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for name in [FILE, "box/settings.db-wal"] {
+                assert_eq!(std::fs::metadata(home.path().join(name)).unwrap().permissions().mode() & 0o777, 0o600, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_computer_that_went_back_brings_what_was_chosen_there() {
+        let home = earlier();
+        put(home.path(), "run/previous", "versions/older/bin");
+        Settings::of(home.path()).start().unwrap();
+        set(home.path(), PINS, "bot_c", json!(5));
+        set(home.path(), WORK, "keepsAwake", json!(true));
+        // It went back, one thing was chosen there, and it updates again.
+        put(home.path(), "box/work.json", r#"{"keepsAwake":false,"projectsFolder":"/there"}"#);
+        Settings::of(home.path()).start().unwrap();
+        assert_eq!(read(home.path(), WORK).unwrap(), *json!({ "keepsAwake": false, "projectsFolder": "/there" }).as_object().unwrap());
+        assert_eq!(read(home.path(), PINS).unwrap()["bot_c"], 5, "nothing was chosen there over it");
+        // Unreadable now, it says so, also here where it was read before.
+        put(home.path(), "box/work.json", "{");
+        Settings::of(home.path()).start().unwrap();
+        assert!(read(home.path(), WORK).is_err());
+        assert_eq!(unread(home.path(), WORK), home.path().join("box/work.json"));
+    }
+
+    #[test]
+    fn what_agents_may_do_isnt_changed_while_going_back_would_lose_it() {
+        let home = earlier();
+        put(home.path(), "run/previous", "versions/older/bin");
+        Settings::of(home.path()).start().unwrap();
+        let before = approvals(home.path());
+        assert!(change_approvals(home.path(), |kept| kept.insert("fullAccess".into(), json!(false))).unwrap_err().to_string().contains("checking its update"));
+        assert!(change_start(home.path(), |start| start.own = Some("acceptEdits".into())).is_err());
+        assert_eq!(approvals(home.path()), before);
+        // What isn't somebody's choice is kept, and so is one that's so already.
+        change_approvals(home.path(), |kept| kept.insert("since".into(), json!(11))).unwrap();
+        change_start(home.path(), |_| ()).unwrap();
+        std::fs::remove_file(home.path().join("run/previous")).unwrap();
+        change_start(home.path(), |start| start.own = Some("acceptEdits".into())).unwrap();
+        assert_eq!(start(home.path()).unwrap().here(), "acceptEdits");
+        // The next update goes back to a version that reads the settings here: nothing is lost then.
+        Settings::of(home.path()).start().unwrap();
+        put(home.path(), "run/previous", "versions/this/bin");
+        change_approvals(home.path(), |kept| kept.insert("fullAccess".into(), json!(false))).unwrap();
+        assert_eq!(approvals(home.path())["fullAccess"], false);
+    }
+
+    #[test]
+    fn what_cant_be_read_is_never_nothing_chosen_and_never_written_over() {
+        let home = earlier();
+        put(home.path(), "box/approval.json", r#"{"fullAccess":"yes"}"#);
+        let settings = Settings::of(home.path());
+        settings.start().unwrap();
+        assert!(read(home.path(), APPROVAL).is_err() && change(home.path(), APPROVAL, |_| Ok(())).is_err());
+        assert_eq!(read(home.path(), NEW_SESSIONS).unwrap()["agent"], "codex-cli", "the others are there");
+        // Put right, it's read at once and brought in by the next change.
+        put(home.path(), "box/approval.json", r#"{"fullAccess":true}"#);
+        assert_eq!(read(home.path(), APPROVAL).unwrap()["fullAccess"], true);
+        set(home.path(), APPROVAL, "last", json!("askFirst"));
+        put(home.path(), "box/approval.json", "{");
+        assert_eq!(read(home.path(), APPROVAL).unwrap(), *json!({ "fullAccess": true, "last": "askFirst" }).as_object().unwrap());
+        assert_eq!(unread(home.path(), APPROVAL), home.path().join(FILE));
+    }
+
+    #[test]
+    fn a_store_that_cant_be_read_stays_as_it_is_and_grants_nothing() {
+        for damage in ["not a database, and long enough to be told from an empty file".to_owned(), String::new()] {
+            let home = earlier();
+            if damage.is_empty() {
+                Settings::of(home.path()).start().unwrap();
+                Connection::open(home.path().join(FILE)).unwrap().pragma_update(None, "user_version", 9).unwrap();
+            } else {
+                put(home.path(), FILE, &damage.repeat(100));
+            }
+            let before = std::fs::read(home.path().join(FILE)).unwrap();
+            assert!(Settings::of(home.path()).start().is_err());
+            assert!(read(home.path(), PINS).is_err() && change(home.path(), PINS, |_| Ok(())).is_err());
+            assert_eq!(approvals(home.path()), Map::new());
+            assert_eq!(unread(home.path(), APPROVAL), home.path().join(FILE));
+            assert_eq!(std::fs::read(home.path().join(FILE)).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn a_change_is_whole_or_not_at_all_and_told_once_its_kept() {
+        let home = tempfile::tempdir().unwrap();
+        // (Areas of its own: other tests here change the others meanwhile.)
+        const HERE: &str = "told-here";
+        let (mut told, mut others) = (changes(&[HERE]), changes(&["told-there"]));
+        let heard = |changes: &mut Changes| done_at_once(changes.changed());
+        let refused = change(home.path(), HERE, |kept| -> io::Result<()> { kept.insert("keepsAwake".into(), json!(false)); Err(io::Error::other("no")) });
+        assert_eq!(refused.unwrap_err().to_string(), "no");
+        assert_eq!(read(home.path(), HERE).unwrap(), Map::new());
+        assert!(!heard(&mut told));
+        set(home.path(), HERE, "keepsAwake", json!(false));
+        assert!(heard(&mut told) && !heard(&mut told) && !heard(&mut others));
+        // From two programs at once, each on a connection of its own, both stay.
+        Settings::of(home.path()).start().unwrap();
+        std::thread::scope(|threads| {
+            for name in ["a", "b"] {
+                let home = home.path();
+                threads.spawn(move || {
+                    let own = Settings { home: home.to_owned(), connection: Mutex::default() };
+                    for nth in 0..20 {
+                        own.with(|db| {
+                            let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                            let before = rows(&transaction, PINS)?;
+                            let mut now = before.clone();
+                            now.insert(format!("{name}{nth}"), json!(nth));
+                            replace(&transaction, PINS, &before, &now)?;
+                            Ok(transaction.commit()?)
+                        }).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(read(home.path(), PINS).unwrap().len(), 40);
+    }
+}

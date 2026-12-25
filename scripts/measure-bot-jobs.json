@@ -1,0 +1,42 @@
+{
+  "task": [
+    "Build me a personal portfolio website.",
+    "Fix the failing test",
+    "Why is my Mac slow?",
+    "Rename the photos on my desktop by the date they were taken.",
+    "What's Kuvo for?",
+    "Write a haiku about rain",
+    "I need you to be thorough here: go through the whole repository, find every place where we still call the old payments API, move each to the new one, keep the tests green as you go, and write up what you changed in a short summary I can paste in the pull request. Take the time you need, and ask me if something about the old behaviour isn't clear.",
+    "Your job today: get the invoice PDFs from last month into one folder.",
+    "Bana kişisel bir portföy sitesi yap.",
+    "Şu hatayı düzeltir misin: uygulama açılışta çöküyor",
+    "Bilgisayarımdaki büyük dosyaları bul ve hangilerini silebileceğimi söyle.",
+    "Bau mir eine Webseite für meine Bäckerei, mit Öffnungszeiten und Karte.",
+    "Kannst du die README auf Deutsch übersetzen?",
+    "Plan my trip to Lisbon in May: three days, not too much walking.",
+    "Research the five best static site generators and compare them in a table.",
+    "Make an iPhone app that counts my coffees. Start with the plan, then build it and don't stop until it runs in the simulator.",
+    "Take over the redesign of the settings page and bring it home.",
+    "Review the last pull request, please",
+    "Can you help me get my startup's landing page finished this week?",
+    "Set up a new Rust project called tally"
+  ],
+  "standing": [
+    "From now on tell me every morning what's red in CI.",
+    "Never push on Fridays",
+    "You're my release manager now.",
+    "Always answer me in German from now on.",
+    "Your job is to look after our docs: keep them in step with the code.",
+    "Bundan sonra aynı anda en fazla iki oturum başlat.",
+    "Ab jetzt fragst du mich immer, bevor du etwas löschst.",
+    "From now on, use only free models for research.",
+    "I want you to be the one who handles support mail from here on.",
+    "Going forward, keep every report to me under five lines."
+  ],
+  "between": [
+    "Keep an eye on the build today, I'm out until five.",
+    "Look after the website while I'm on holiday.",
+    "Be careful with the database.",
+    "I'd like more detail in your summaries."
+  ]
+}

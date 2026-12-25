@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use ed25519_dalek::{Signer, SigningKey};
-use kuvo_wire::keys::encode;
+use kuvo_peers::relay::{RelayHandle, renewal::{Connection, Renewed}};
+use kuvo_wire::{frames::Pass, keys::encode};
 use serde::{Deserialize, Serialize};
-use tokio::time::Instant;
 
 use crate::{
     Error,
@@ -25,9 +25,10 @@ pub(crate) struct Timestamp {
     uptime: f64,
 }
 
+/// Two clocks, and a lease is over by whichever says so first. `uptime` counts since the computer
+/// started, asleep too, and nobody can set it (`kuvo_os::clock`). `wall` shows a restart in between.
 #[derive(Clone)]
 pub(crate) struct Clock {
-    started: Instant,
     offset_file: Option<Files>,
 }
 
@@ -41,11 +42,18 @@ impl Clock {
         })
     }
 
+    /// How much further than the wall clock a test's computer slept (one set back meanwhile).
+    fn test_slept(&self) -> i64 {
+        self.offset_file.as_ref()
+            .and_then(|files| files.read::<serde_json::Value>("run/test-setup-clock.json").ok().flatten()?.get("slept")?.as_i64())
+            .unwrap_or_default()
+    }
+
     fn now(&self) -> Timestamp {
         let offset = self.test_offset().unwrap_or_default();
         Timestamp {
             wall: wall().saturating_add_signed(offset),
-            uptime: self.started.elapsed().as_secs_f64() * 1000.0 + offset as f64,
+            uptime: kuvo_os::clock::since_start().as_secs_f64() * 1000.0 + (offset + self.test_slept()) as f64,
         }
     }
 }
@@ -104,7 +112,7 @@ impl Observation {
 
 /// A lease reading kept for later. Whether it's still fresh is judged when asked, by the lease's
 /// own clock: by wall time and uptime both, so a sleep since it was read counts (a monotonic
-/// clock alone stops while a computer sleeps).
+/// clock alone stops while a computer sleeps, and a wall clock can be set back).
 #[derive(Clone)]
 pub(crate) struct Reading {
     observation: Observation,
@@ -144,6 +152,26 @@ struct Request<'a> {
     high: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     roster: Option<std::collections::BTreeMap<String, String>>,
+    /// Its relay address while it's connected, for a pass to renew on that connection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connection: Option<String>,
+}
+
+/// What a renewal says besides the time. One that would say the same as the last signed one needs
+/// no signature of its own (`Client::renew_on_connection`).
+#[derive(Clone, PartialEq)]
+struct Terms {
+    setup: String,
+    term: u64,
+    high: u64,
+    roster: String,
+}
+
+/// The relay's leave to renew on `connection` as long as `terms` stay what they are.
+struct Renewable {
+    connection: Connection,
+    pass: Pass,
+    terms: Terms,
 }
 
 #[derive(Deserialize)]
@@ -167,6 +195,8 @@ struct Reply {
     takeover_in: u64,
     #[serde(default)]
     relay_host: bool,
+    #[serde(default)]
+    pass: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -178,6 +208,9 @@ struct TakeoverSettings {
 pub(crate) struct Client {
     http: reqwest::Client,
     clock: Clock,
+    /// This computer's connection to the relay.
+    pub(crate) relay: Option<RelayHandle>,
+    renewable: Option<Renewable>,
     pub seen: Option<Observation>,
     /// The same lease as `seen`, renewed since: by the word of the main that renewed it, which
     /// spares each member a request to the relay every 40 seconds. Shows that the main is there.
@@ -194,6 +227,7 @@ impl Client {
     pub(crate) fn forget_setup(&mut self) {
         self.seen = None;
         self.vouched = None;
+        self.renewable = None;
         self.observed_here = false;
         self.skill_wait = None;
     }
@@ -215,9 +249,10 @@ impl Client {
                 .no_proxy()
                 .build()?,
             clock: Clock {
-                started: Instant::now(),
                 offset_file: test_clock.then(|| files.clone()),
             },
+            relay: None,
+            renewable: None,
             seen,
             vouched: None,
             observed_here: false,
@@ -284,6 +319,11 @@ impl Client {
                         && lease.fresh(&self.clock)
                 })
             })
+    }
+
+    /// The lease as last heard from the relay here, to ask again whether it still holds.
+    pub(crate) fn current(&self) -> Option<Reading> {
+        self.observed_here.then(|| self.latest().map(|seen| self.reading(seen))).flatten()
     }
 
     pub(crate) fn needs_number_reserve(&self, files: &Files, link: &Link) -> bool {
@@ -363,6 +403,45 @@ impl Client {
             })
     }
 
+    /// The lease renewed on the open connection, when it would say what the last signed renewal said:
+    /// the same answer as a request gets. None for whatever reason: to be asked with a request, which
+    /// brings another pass.
+    async fn renew_on_connection(&mut self, identity: &Identity, terms: &Terms) -> Option<Reply> {
+        let renewable = self.renewable.take().filter(|renewable| renewable.terms == *terms)?;
+        let relay = self.relay.as_ref().filter(|relay| relay.connection() == Some(renewable.connection))?;
+        let seen = self.seen.as_ref().filter(|seen| {
+            seen.setup == terms.setup && seen.term == terms.term && seen.holder == identity.public && seen.sign == identity.sign
+        })?;
+        let Renewed { expires, remaining } =
+            relay.renew_lease(renewable.connection, renewable.pass, wall()).await.ok().flatten()?;
+        let remaining = remaining.into();
+        let reply = Reply {
+            lease: Some(Lease { holder: seen.holder.clone(), sign: seen.sign.clone(), term: seen.term, expires, high: seen.high }),
+            remaining,
+            starts_in: 0,
+            takeover_in: remaining,
+            relay_host: seen.relay_host,
+            pass: None,
+        };
+        self.renewable = Some(renewable);
+        Some(reply)
+    }
+
+    async fn ask(&self, url: reqwest::Url, identity: &Identity, body: &[u8]) -> Result<Reply, Error> {
+        let signature = SigningKey::from_bytes(&identity.seed).sign(&[DOMAIN, body].concat());
+        Ok(self
+            .http
+            .post(url)
+            .json(&serde_json::json!({
+                "data": encode(body), "signature": encode(&signature.to_bytes()),
+            }))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?)
+    }
+
     pub async fn request(
         &mut self,
         files: &Files,
@@ -434,33 +513,46 @@ impl Client {
             }
             _ => Some(high),
         };
-        let since = self.clock.now();
-        let body = serde_json::to_vec(&Request {
-            action,
-            setup: &setup.position.id,
-            computer: &identity.public,
-            sign: &identity.sign,
-            at: wall(),
+        let terms = matches!(action, Action::Renew).then(|| Terms {
+            setup: setup.position.id.clone(),
             term,
-            bootstrap,
-            always_on: self.always_on,
-            target,
-            high: outgoing,
-            roster,
-        })
-        .expect("lease request serializes");
-        let signature = SigningKey::from_bytes(&identity.seed).sign(&[DOMAIN, &body].concat());
-        let reply: Reply = self
-            .http
-            .post(url)
-            .json(&serde_json::json!({
-                "data": encode(&body), "signature": encode(&signature.to_bytes()),
-            }))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+            high: outgoing.unwrap_or_default(),
+            roster: roster_hash.clone().unwrap_or_default(),
+        });
+        // (From before it's said: the relay counts from when it hears it, which is never earlier.)
+        let mut since = self.clock.now();
+        let mut renewed = None;
+        if let Some(terms) = &terms {
+            renewed = self.renew_on_connection(identity, terms).await;
+        }
+        let reply = if let Some(reply) = renewed {
+            reply
+        } else {
+            since = self.clock.now();
+            let connection = terms.as_ref().and_then(|_| self.relay.as_ref()?.connection());
+            let body = serde_json::to_vec(&Request {
+                action,
+                setup: &setup.position.id,
+                computer: &identity.public,
+                sign: &identity.sign,
+                at: wall(),
+                term,
+                bootstrap,
+                always_on: self.always_on,
+                target,
+                high: outgoing,
+                roster,
+                connection: connection.map(|connection| encode(&connection.address)),
+            })
+            .expect("lease request serializes");
+            let reply = self.ask(url, identity, &body).await?;
+            if let (Some(terms), Some(connection), Some(pass)) =
+                (terms, connection, reply.pass.as_deref().and_then(kuvo_wire::keys::decode_exact::<16>))
+            {
+                self.renewable = Some(Renewable { connection, pass, terms });
+            }
+            reply
+        };
         let Some(lease) = reply.lease else {
             return Ok(None);
         };
@@ -708,7 +800,9 @@ mod freshness_tests {
         let files = Files::new(dir.path().to_owned());
         let client = Client {
             http: reqwest::Client::new(),
-            clock: Clock { started: Instant::now(), offset_file: Some(files.clone()) },
+            clock: Clock { offset_file: Some(files.clone()) },
+            relay: None,
+            renewable: None,
             seen: None,
             vouched: None,
             observed_here: true,

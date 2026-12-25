@@ -66,20 +66,11 @@ impl Choice {
     fn well_formed(&self) -> bool {
         match &self.who {
             Who::Bot { bot } => bot.strip_prefix("bot_").is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric())),
-            Who::Project { project } => absolute_anywhere(project),
+            Who::Project { project } => kuvo_os::platform::absolute_anywhere(project),
             Who::Bots { bots } => *bots,
             Who::Everyone { everyone } => *everyone,
         }
     }
-}
-
-/// A folder that's absolute on the computer that named it, whichever system reads it: a Mac's or
-/// Linux's (`/…`) or Windows' (`C:\…`, `\\server\…`). (The main may run another system.)
-fn absolute_anywhere(path: &str) -> bool {
-    let bytes = path.as_bytes();
-    path.starts_with('/')
-        || path.starts_with("\\\\")
-        || bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/')
 }
 
 impl How {

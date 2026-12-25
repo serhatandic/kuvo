@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use kuvo_os::files::same_folder;
 use kuvo_services::git::{first_commit, safe};
 use serde_json::{Map, Value, json};
 use tokio::{process::Command, task::spawn_blocking};
@@ -315,7 +316,7 @@ pub async fn make_project(
         None | Some(Value::Null) => None,
         Some(folder) => Some(named_place(folder.as_str(), home)?),
     };
-    let root = settings.projects_folder();
+    let root = settings.projects_folder()?;
     if named.is_none() && root.is_none() {
         return no(
             403,
@@ -340,7 +341,7 @@ pub async fn make_project(
     let shown = shown_path(&directory, home);
     let kept = kuvo_services::git::read_projects_for_edit(box_home).map_err(failed)?;
     let here = |each: &&Map<String, Value>| {
-        each.get("directory").and_then(Value::as_str) == Some(directory.as_str())
+        each.get("directory").and_then(Value::as_str).is_some_and(|each| same_folder(Path::new(each), &folder))
             && each.get("removed").is_none()
     };
     if let Some(listed) = kept.iter().find(here) {
@@ -391,13 +392,14 @@ pub async fn make_project(
     let renamed = base(&folder) != name;
     let project = kuvo_services::git::change_projects(box_home, |projects| {
         let at = projects.iter().position(|each| {
-            each.get("directory").and_then(Value::as_str) == Some(directory.as_str())
+            each.get("directory").and_then(Value::as_str).is_some_and(|each| same_folder(Path::new(each), &folder))
         });
         let before = at.map(|at| projects.remove(at));
         // (A new one's folders are a client's to set: until one does, those a Mac from before gives
         // its sessions stay theirs, `addedByBox`.)
         let mut project = before.clone().unwrap_or_default();
-        project.insert("directory".into(), json!(directory));
+        // (One removed before keeps the spelling its sessions know.)
+        project.entry("directory").or_insert_with(|| json!(directory));
         let folders = before
             .as_ref()
             .and_then(|before| before.get("folders").cloned());

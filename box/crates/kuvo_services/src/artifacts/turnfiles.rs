@@ -29,13 +29,6 @@ pub const FILE_LIMIT: usize = BULK + 1;
 pub(crate) fn is_skipped(part: &str) -> bool { SKIPPED.contains(&part) }
 pub(crate) fn is_scratch_part(part: &str) -> bool { SCRATCH.contains(&part.to_ascii_lowercase().as_str()) }
 
-/// Whether `path` is inside a scratch folder (`tmp`, `temp`, `.tmp`) of `project`.
-pub(crate) fn in_scratch(path: &str, project: &str) -> bool {
-    let Some(inside) = strip_folder_prefix(path, project) else { return false };
-    let parts: Vec<&str> = inside.split(std::path::MAIN_SEPARATOR).collect();
-    parts.len() > 1 && parts[..parts.len() - 1].iter().any(|p| is_scratch_part(p))
-}
-
 fn own_folders() -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(home) = std::env::var_os("KUVO_HOME").filter(|v| !v.is_empty()) { out.push(PathBuf::from(home)); }

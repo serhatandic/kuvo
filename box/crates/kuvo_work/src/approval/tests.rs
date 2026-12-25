@@ -157,24 +157,18 @@ fn a_new_bot_gets_this_computers_default_and_auto_asks_first_without_the_sandbox
     assert_eq!(made[0], rule("edit", "*", "ask"));
     assert_eq!(made.last(), Some(&rules[0]));
     // (When approvals were first kept here is kept, as it's read.)
-    let file: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(home.path().join("box/approval.json")).unwrap())
-            .unwrap();
-    assert!(file["since"].is_number());
+    assert!(kuvo_store::new_sessions::approvals(home.path())["since"].is_number());
 }
 
 #[test]
 fn full_access_is_had_only_once_confirmed_and_never_holds_env_reads() {
-    let (home, approvals) = machine(None);
+    let (_home, approvals) = machine(None);
     assert_eq!(
         approvals.effective(Approval::FullAccess).0,
         Approval::AskFirst
     );
-    fs::write(
-        home.path().join("box/approval.json"),
-        json!({"fullAccess": true, "last": "fullAccess"}).to_string(),
-    )
-    .unwrap();
+    approvals.change_access(Some(true), None).unwrap();
+    approvals.start_here(Some("fullAccess")).unwrap();
     assert_eq!(approvals.default_approval(), Approval::FullAccess);
     assert_eq!(
         approvals.effective(Approval::FullAccess).0,

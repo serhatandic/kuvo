@@ -1,0 +1,83 @@
+[
+  {
+    "id": "gm_1",
+    "text": "Can we ship on Friday?",
+    "time": "2026-12-14T09:00:00Z",
+    "kind": "message",
+    "named": "private"
+  },
+  {
+    "id": "gm_2",
+    "author": "bot_mira",
+    "text": "The build passes.",
+    "time": "2026-12-14T09:01:00Z",
+    "kind": "message",
+    "steps": [
+      {
+        "type": "tool",
+        "id": "t1",
+        "name": "bash",
+        "state": {
+          "status": "completed",
+          "input": {
+            "command": "make"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "ok"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "gm_3",
+    "text": "Scout couldn’t answer: the coding agents aren’t running.",
+    "time": "2026-12-14T09:02:00Z",
+    "kind": "note"
+  },
+  {
+    "id": "gm_4",
+    "author": "bot_gone",
+    "text": "The notes are missing.",
+    "time": "2026-12-14T09:03:00Z",
+    "kind": "message"
+  },
+  {
+    "id": "gm_5",
+    "author": "bot_mira",
+    "text": "Friday, once the notes are written.",
+    "time": "2026-12-14T09:04:00Z",
+    "kind": "wrapUp",
+    "tasks": [
+      {
+        "id": "gt_1",
+        "bot": "bot_scout",
+        "task": "Write the notes",
+        "state": "waiting"
+      },
+      {
+        "id": "gt_2",
+        "bot": "bot_mira",
+        "task": "Tag the release",
+        "state": "done"
+      }
+    ]
+  },
+  {
+    "id": "gm_6",
+    "text": "Where things stand",
+    "time": "2026-12-21T09:00:00Z",
+    "kind": "meeting"
+  },
+  {
+    "id": "gm_7",
+    "author": "bot_scout",
+    "text": "Notes are half done.",
+    "time": "2026-12-21T09:01:00Z",
+    "kind": "message",
+    "report": "gt_1"
+  }
+]

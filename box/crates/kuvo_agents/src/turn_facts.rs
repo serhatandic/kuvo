@@ -51,6 +51,11 @@ pub(crate) struct TurnFacts {
     model: ModelRef,
     /// Models reported by the agent during this turn, with total output tokens per model.
     reported_models: Vec<(String, u64)>,
+    /// The model that wrote the most before the turn went on on another, what it reported, and
+    /// how much it wrote.
+    earlier: Option<(ModelRef, Vec<(String, u64)>, u64)>,
+    /// What the turn had written as its model now took it over.
+    output_before: u64,
     auto_approvals: AutoApprovals,
     started_by: Option<StartedBy>,
     queue_wait: Option<std::time::Duration>,
@@ -99,6 +104,8 @@ impl TurnFacts {
             began: Instant::now(),
             model: input.model.clone(),
             reported_models: Vec::new(),
+            earlier: None,
+            output_before: 0,
             auto_approvals,
             started_by,
             queue_wait,
@@ -116,6 +123,19 @@ impl TurnFacts {
             context: None,
             last_step_used: None,
             retries_exhausted: false,
+        }
+    }
+
+    /// The turn goes on on `model`.
+    pub(crate) fn switched(&mut self, model: &ModelRef) {
+        let wrote = self.usage.output - self.output_before;
+        let before = (std::mem::replace(&mut self.model, model.clone()), std::mem::take(&mut self.reported_models), wrote);
+        if self.earlier.as_ref().is_none_or(|(.., most)| wrote > *most) {
+            self.earlier = Some(before);
+        }
+        self.output_before = self.usage.output;
+        if let (Some(agent), Ok(mut agents)) = (who(model).0, AGENTS.lock()) {
+            agents.insert(self.session.clone(), agent);
         }
     }
 
@@ -292,6 +312,15 @@ impl TurnFacts {
             None => (TurnEnd::Failed, Some(catalog::Cause::AgentStartFailed)),
         };
         self.after(agent, outcome);
+        // (One turn is counted once: as the model's that wrote the most of it.)
+        let wrote = self.usage.output - self.output_before;
+        let (agent, provider) = match self.earlier.take() {
+            Some((model, reported, most)) if most > wrote => {
+                (self.model, self.reported_models) = (model, reported);
+                who(&self.model)
+            }
+            _ => (agent, provider),
+        };
         kuvo_telemetry::routines::ended(&self.session, end == TurnEnd::Completed);
         let tokens = |n: u64| self.used.then_some(n).and_then(Tokens::new);
         for (tool, calls) in &self.tools {

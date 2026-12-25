@@ -10,6 +10,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { boxBinary, isolatedEnv, launch, readJSON, scratch, until, write } from "./adapter.mjs";
 import { generateRelease } from "./compat/generate.mjs";
+import { chosen } from "./settings-store.mjs";
 
 test("a released Mac move refuses unsafe inputs and can be tried again", {
   skip: process.platform !== "darwin" && "Released Mac app folders require macOS and APFS",
@@ -196,7 +197,7 @@ test("a released Mac move refuses unsafe inputs and can be tried again", {
     assert.equal(install(0).result, "done");
     assert.equal(fs.existsSync(path.join(app.K, "updates/rehome/new")), false);
     assert.equal(fs.readFileSync(path.join(app.K, "box/kind"), "utf8"), "mac\n");
-    assert.deepEqual(readJSON(path.join(app.K, "box/work.json")), { keepsAwake: false });
+    assert.deepEqual(chosen(app.K, "work"), { keepsAwake: false });
     assert.equal(fs.readFileSync(path.join(app.K, engine), "utf8"), "fresh engine");
     assert.equal(fs.readFileSync(path.join(app.S, engine), "utf8"), "fresh engine");
     assert.deepEqual(readJSON(path.join(app.K, "desktop/paired.json")), { kept: true });

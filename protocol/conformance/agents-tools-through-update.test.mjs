@@ -169,7 +169,7 @@ const agents = {
     /** What each conversation was given of Kuvo's tools, in the order they started. */
     given(env) {
       const file = path.join(env.HOME, "claude-heard.jsonl");
-      const heard = fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
+      const heard = fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").slice(0, -1).map(line => JSON.parse(line)) : [];
       const byProcess = new Map();
       for (const line of heard) if (line.request?.subtype === "mcp_set_servers" && line.request.servers?.kuvo) byProcess.set(line.pid, line.request.servers.kuvo);
       return [...byProcess.values()];
@@ -192,7 +192,7 @@ const agents = {
     },
     given(env) {
       const file = path.join(env.HOME, "codex-heard.jsonl");
-      const heard = fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
+      const heard = fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").slice(0, -1).map(line => JSON.parse(line)) : [];
       const threads = heard.filter(line => ["thread/start", "thread/resume"].includes(line.message?.method)).map(line => line.message.params.config?.["mcp_servers.kuvo"]).filter(Boolean);
       return [...new Map(threads.map(each => [JSON.stringify(each.env), each])).values()];
     },

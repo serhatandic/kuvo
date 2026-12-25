@@ -496,6 +496,15 @@ impl Background {
         })
     }
 
+    /// How many subagents work for `session` now: those with a conversation here, or else those
+    /// only its agent knows.
+    pub(crate) fn subagents_of(&self, session: &str) -> usize {
+        match self.children_of(session).len() {
+            0 => self.read(|state| state.tasks.get(session).map_or(0, |tasks| tasks.live.len())),
+            children => children,
+        }
+    }
+
     pub(crate) fn has_helpers(&self, session: &str) -> bool {
         self.read(|state| state.tasks.contains_key(session))
     }

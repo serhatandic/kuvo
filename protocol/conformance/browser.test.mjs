@@ -443,7 +443,7 @@ stream.on("data", chunk => {
   view.send({id:1,method:"Kuvo.go",params:{targetId,input:url}});
   assert.ok((await view.until(m => m.id === 1)).result);
   await view.until(m => m.method === "Kuvo.pages" && m.params.pages.some(p => p.title === "Browser fixture"));
-  const calls = () => fs.existsSync(log) ? fs.readFileSync(log,"utf8").trim().split("\n").map(JSON.parse) : [];
+  const calls = () => fs.existsSync(log) ? fs.readFileSync(log,"utf8").split("\n").slice(0, -1).map(JSON.parse) : [];
   return {box, relay, record, view, targetId, calls, until, hold:() => write(path.join(path.dirname(log),"hold"),"1")};
 }
 
@@ -2545,7 +2545,7 @@ async function stableBrowser(t,{outcome="success",older=false,holdList=false,leg
   const status=async()=>{const reply=await ask("GET","kuvo/browser");assert.equal(reply.status,200);return reply.json;};
   const current=()=>installedBuild(fs,browser);
   const launchLog=path.join(browser,"home","launch-fixture.jsonl");
-  const launches=()=>fs.existsSync(launchLog)?fs.readFileSync(launchLog,"utf8").trim().split("\n").map(JSON.parse):[];
+  const launches=()=>fs.existsSync(launchLog)?fs.readFileSync(launchLog,"utf8").split("\n").slice(0, -1).map(JSON.parse):[];
   const checked=()=>until(async()=>{const state=await status();return state.lastChecked!=null&&state;}, "Stable was not checked",30000);
   const staged=()=>until(()=>fs.readdirSync(browser).filter(name=>name.startsWith(stableVersion+"-")).map(name=>path.join(browser,name)).find(folder=>fs.existsSync(path.join(folder,"chromium-version"))),"The Stable build was not prepared",30000);
   const asleep=()=>until(()=>!fs.existsSync(path.join(box.home,"run","browser.pid")),"Chrome did not sleep",15000);

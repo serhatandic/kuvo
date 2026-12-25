@@ -436,6 +436,7 @@ impl Workspace {
     /// The box's bots were read again: follow a bot's new session or newly reported owner.
     pub(super) fn bots_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.wire_open_workers(cx);
+        self.prune_session_popover(cx);
         self.show_chief_guide(cx);
         if self.chief_when_listed && self.bots_read(cx) {
             // (Read: Chief named or not, the wait is over.)
@@ -681,14 +682,9 @@ impl Workspace {
         self.show_area(Area::Bots, window, cx);
     }
 
-    /// "Bot Settings" or "Group Chat Settings" in its row's menu.
+    /// "Bot Settings" in its row's menu.
     pub(super) fn open_bot_settings(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = self.area_view(Area::Bots).cloned() else { return };
-        if let Some(group) = key.strip_prefix("group:") {
-            self.in_bot_chat = false;
-            view.update(cx, |view, cx| view.select(Some(format!("edit-group:{group}")), cx));
-            return self.show_area(Area::Bots, window, cx);
-        }
         let Some((_, bot)) = key.split_once(':') else { return };
         self.show_bot_page(bot, window, cx);
         if let Some(page) = view.read(cx).page().cloned() {

@@ -2,13 +2,7 @@
 //! A file contains only what that call would have returned, never arguments or MCP metadata.
 use super::ToolRelay;
 use serde_json::{Value, json};
-use std::{
-    fs,
-    io::{self, Write},
-    path::{Path, PathBuf},
-    time::Duration,
-};
-use tokio::time::Instant;
+use std::path::Path;
 
 // Leave room for the path and framing. Byte counts are conservative for most prose. Give
 // punctuation, digits and multibyte text extra weight for schemas, IDs and dense scripts.
@@ -97,31 +91,8 @@ fn preview(tool: &str, text: &str) -> String {
     format!("{head}\n[…]\n{end}")
 }
 
-fn save(folder: &Path, data: &[u8], plain: bool, clean: bool) -> io::Result<PathBuf> {
-    kuvo_store::files::private_folder(folder)?;
-    if clean && let Ok(entries) = fs::read_dir(folder) {
-        for entry in entries.flatten() {
-            if entry.file_name().to_string_lossy().starts_with("answer-")
-                && let Ok(modified) = entry.metadata().and_then(|meta| meta.modified())
-                && modified
-                    .elapsed()
-                    .is_ok_and(|age| age >= Duration::from_secs(86_400))
-            {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
-    }
-    let mut file = tempfile::Builder::new()
-        .prefix("answer-")
-        .rand_bytes(24)
-        .suffix(if plain { ".txt" } else { ".json" })
-        .tempfile_in(folder)?;
-    file.write_all(data)?;
-    file.into_temp_path().keep().map_err(|error| error.error)
-}
-
 impl ToolRelay {
-    pub(super) async fn shorten(&self, tool: &str, result: &mut Value) {
+    pub(super) async fn shorten(&self, session: Option<&str>, engine: bool, tool: &str, result: &mut Value) {
         let Some(folder) = self.0.record.as_deref().and_then(Path::parent) else {
             return;
         };
@@ -172,18 +143,15 @@ impl ToolRelay {
         };
         let short = preview(tool, &data);
         let folder = folder.join("tool-results");
-        let clean = {
-            let mut state = self.state();
-            let due = state
-                .last_result_cleanup
-                .is_none_or(|at| at.elapsed() >= Duration::from_secs(3600));
-            if due {
-                state.last_result_cleanup = Some(Instant::now());
-            }
-            due
+        // (An OpenCode subagent's belong to the conversation it works for.)
+        let session = match session {
+            Some(session) if engine => self.0.host.conversation(session).await,
+            session => session.map(str::to_owned),
         };
-        let saved =
-            tokio::task::spawn_blocking(move || save(&folder, data.as_bytes(), plain, clean)).await;
+        let saved = tokio::task::spawn_blocking(move || {
+            crate::saved_outputs::save(&folder, session.as_deref(), "answer", data.as_bytes(), plain)
+        })
+        .await;
         let note = match saved {
             Ok(Ok(file)) => format!(
                 "Full result on this computer (temporary file):\n{}",
