@@ -109,13 +109,18 @@ impl Section {
 
     /// Which of this computer's settings its page shows.
     fn chosen(self) -> &'static [&'static str] {
-        use kuvo_store::settings_store::{AGENT_UPDATES, APPROVAL, NEW_SESSIONS, WORK};
+        use kuvo_store::settings_store::{AGENT_UPDATES, APPROVAL, BROWSER, NEW_SESSIONS, SETTINGS, SETUP_CHOICES, UPDATES, WORK};
+        // (`SETUP_CHOICES`: who changed a choice, and what waits for the main computer.)
         match self {
-            Self::NewSessions => &[NEW_SESSIONS],
-            Self::Permissions => &[APPROVAL],
+            Self::NewSessions => &[SETTINGS, NEW_SESSIONS, SETUP_CHOICES],
+            Self::Permissions => &[SETTINGS, APPROVAL, SETUP_CHOICES],
             Self::Worktrees => &[WORK],
-            Self::Computer => &[WORK, APPROVAL],
-            Self::Updates => &[AGENT_UPDATES],
+            Self::Computer => &[WORK, APPROVAL, SETUP_CHOICES],
+            Self::Updates => &[UPDATES, AGENT_UPDATES, SETUP_CHOICES],
+            Self::Browser => &[BROWSER, SETUP_CHOICES],
+            Self::Models | Self::Agents => &[SETTINGS, SETUP_CHOICES],
+            Self::Storage | Self::Mcp | Self::Skills => &[SETTINGS],
+            Self::Away => &[SETUP_CHOICES],
             _ => &[],
         }
     }
@@ -161,7 +166,6 @@ struct Settings {
     tabs: tabs::Reads,
     home: PathBuf,
     account: PathBuf,
-    config_file: PathBuf,
     setup: SetupHandle,
     /// The display settings the activity card's switches are kept with.
     usage: crate::usage::settings::Service,
@@ -211,8 +215,7 @@ impl Settings {
             Section::Usage => vec![],
             Section::NewSessions => vec!["run/engine.json"],
             Section::Agents => vec!["run/engine.json", kuvo_store::subagents::FILE],
-            Section::Browser => vec!["browser/settings.json"],
-            Section::Worktrees => vec![],
+            Section::Browser | Section::Worktrees => vec![],
             Section::Storage => vec!["box/worktrees.json", "box/projects.json", "run/storage-sizes.json"],
             Section::Computer => vec!["run/permissions.json"],
             Section::Archived => vec!["run/stopped", "run/engine.json"],
@@ -237,23 +240,7 @@ impl Settings {
             .into_iter()
             .map(|path| self.home.join(path))
             .collect::<Vec<_>>();
-        // (Who changed a choice, and what waits for the main computer.)
-        if everywhere::SHARED.contains(&section) || matches!(section, Section::Computer | Section::Away) {
-            files.push(self.home.join(crate::setup_choices::FILE));
-        }
         let mut folders = Vec::new();
-        if matches!(
-            section,
-            Section::Permissions
-                | Section::NewSessions
-                | Section::Models
-                | Section::Agents
-                | Section::Storage
-                | Section::Mcp
-                | Section::Skills
-        ) {
-            files.push(self.config_file.clone());
-        }
         if matches!(section, Section::Activity | Section::Usage | Section::Models) {
             // (What's kept with them here, where this computer has no setup.)
             files.push(self.usage.file().to_owned());
@@ -469,9 +456,7 @@ impl Context {
         row: &Value,
         body: &Value,
     ) -> Result<Option<Value>, Refusal> {
-        let changed = pages::change(self, section, row, body).await;
-        crate::setup_choices::look();
-        changed
+        pages::change(self, section, row, body).await
     }
 }
 
@@ -792,12 +777,10 @@ pub fn register(
     artifacts: crate::artifacts::ArtifactStore,
 ) -> ArchiveHandle {
     claude::register(routes, home.clone(), account.clone(), is_mac);
-    let config_file = crate::config::ConfigPaths::for_home(&home, is_mac).config_file;
     let settings = Arc::new(Settings {
         tabs: Default::default(),
         home,
         account,
-        config_file,
         setup,
         usage,
         vault,
@@ -881,7 +864,7 @@ pub fn register(
             let section = Section::parse(&decoded(call.param("section")))?;
             let mut changed = ctx.settings.changed.subscribe();
             let mut files = FileSet::new(ctx.settings.watches.clone());
-            let mut chosen = kuvo_store::settings_store::changes(section.chosen());
+            let mut chosen = kuvo_store::settings_store::changes(&ctx.settings.home, section.chosen());
             let mut peer = (everywhere::SHARED.contains(&section) || matches!(section, Section::Archived | Section::Computer | Section::Vault | Section::Away | Section::EveryAccount)).then(|| ctx.settings.peers.clone());
             let mut setup = matches!(section, Section::Clock | Section::Instructions | Section::Activity | Section::Usage | Section::Models | Section::Archived | Section::Computer | Section::Mcp | Section::Away).then(|| ctx.settings.setup.clone());
             let mut sessions = matches!(section, Section::Archived | Section::Worktrees | Section::Storage).then(|| ctx.settings.sessions.clone());

@@ -4,10 +4,13 @@ use crate::format;
 use rusqlite::{Connection, OpenFlags, ffi};
 use serde_json::Value;
 use std::{
+    any::Any,
+    collections::HashMap,
     io,
+    marker::PhantomData,
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak},
     time::Duration,
 };
 use thiserror::Error;
@@ -39,6 +42,15 @@ impl Error {
     pub fn busy(&self) -> bool {
         let (Self::Open { source, .. } | Self::Sql(source)) = self else { return false };
         source.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+    }
+
+    /// There was no room on the disk.
+    pub fn full(&self) -> bool {
+        match self {
+            Self::Open { source, .. } | Self::Sql(source) => source.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull),
+            Self::ReadLease(error) => error.kind() == io::ErrorKind::StorageFull,
+            _ => false,
+        }
     }
 }
 
@@ -337,4 +349,135 @@ pub fn open_for_move(path: &Path, busy: Duration) -> Result<Connection, Error> {
     let connection = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE, busy)?;
     connection.pragma_update(None, "trusted_schema", false)?;
     Ok(connection)
+}
+
+pub type Step = fn(&Connection) -> rusqlite::Result<()>;
+
+/// What a small database of Kuvo's own keeps, and where in a home.
+pub trait Schema: Send + Sync + 'static {
+    const FILE: &'static str;
+    const FAMILY: &'static str;
+    const STEPS: &'static [Step];
+    /// Its tables, on any connection: inside `Database::write` all of it is one transaction.
+    type Tables<'a>;
+    fn tables(db: &Connection) -> Self::Tables<'_>;
+}
+
+const SCHEMA_BUSY: Duration = Duration::from_secs(3);
+
+/// The running Kuvo's one connection to a database of its own, opened when it's first used. It's
+/// the only one that writes there.
+pub struct Database<S> {
+    path: PathBuf,
+    connection: Mutex<Option<Connection>>,
+    changes: tokio::sync::watch::Sender<u64>,
+    schema: PhantomData<S>,
+}
+
+static OPEN: LazyLock<Mutex<HashMap<PathBuf, Weak<dyn Any + Send + Sync>>>> = LazyLock::new(Default::default);
+
+fn guard<T>(kept: &Mutex<T>) -> MutexGuard<'_, T> {
+    kept.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl<S: Schema> Database<S> {
+    /// The same one for everything in this program that uses `home`.
+    pub fn of(home: &Path) -> Arc<Self> {
+        Self::at(home.join(S::FILE))
+    }
+
+    pub fn at(path: PathBuf) -> Arc<Self> {
+        let mut open = guard(&OPEN);
+        if let Some(database) = open.get(&path).and_then(Weak::upgrade).and_then(|database| database.downcast().ok()) {
+            return database;
+        }
+        open.retain(|_, database| database.strong_count() > 0);
+        let database = Arc::new(Self { path: path.clone(), connection: Mutex::new(None), changes: Default::default(), schema: PhantomData });
+        let kept: Arc<dyn Any + Send + Sync> = database.clone();
+        open.insert(path, Arc::downgrade(&kept));
+        database
+    }
+
+    pub fn read<T, E: From<Error>>(&self, read: impl FnOnce(&S::Tables<'_>) -> Result<T, E>) -> Result<T, E> {
+        let mut kept = guard(&self.connection);
+        read(&S::tables(self.connected(&mut kept)?))
+    }
+
+    /// All that `write` does is saved together once it answers, or none of it.
+    pub fn write<T, E: From<Error>>(&self, write: impl FnOnce(&S::Tables<'_>) -> Result<T, E>) -> Result<T, E> {
+        let mut kept = guard(&self.connection);
+        let done = crate::attachment_changes::saving(|| {
+            let transaction = self.connected(&mut kept)?
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(Error::from)?;
+            let done = write(&S::tables(&transaction))?;
+            // (Another Kuvo reads it after it claims the home: none of this comes after that.)
+            crate::fence::check().map_err(Error::from)?;
+            #[cfg(debug_assertions)]
+            stop_for_test(S::FILE, "before-commit");
+            transaction.commit().map_err(Error::from)?;
+            #[cfg(debug_assertions)]
+            stop_for_test(S::FILE, "after-commit");
+            Ok(done)
+        });
+        if done.is_err() {
+            // (A failed commit leaves nothing to go on from: the next use opens it afresh.)
+            *kept = None;
+        } else {
+            self.changed();
+        }
+        done
+    }
+
+    /// Told after each change saved here.
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    /// Something it's read with changed elsewhere.
+    pub fn changed(&self) {
+        self.changes.send_modify(|count| *count = count.wrapping_add(1));
+    }
+
+    fn connected<'a>(&self, kept: &'a mut Option<Connection>) -> Result<&'a mut Connection, Error> {
+        if kept.is_none() {
+            crate::files::create_private_dirs(crate::files::parent(&self.path)?)?;
+            *kept = Some(open_wal(&self.path, SCHEMA_BUSY, S::FAMILY, S::STEPS)?);
+        }
+        Ok(kept.as_mut().expect("just opened"))
+    }
+
+    /// Reads a home's as it was last saved, whether or not Kuvo runs there. None: it has none, or
+    /// it's just being made: its version is 0 until its tables are there, as both are saved together.
+    pub fn saved<T, E: From<Error>>(home: &Path, read: impl FnOnce(&S::Tables<'_>) -> Result<T, E>) -> Result<Option<T>, E> {
+        let path = home.join(S::FILE);
+        if !path.try_exists().map_err(Error::from)? {
+            return Ok(None);
+        }
+        let connection = open_index(&path, SCHEMA_BUSY)?;
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(Error::from)?;
+        if format::check_version(S::FAMILY, Some(&Value::from(version)), 1, S::STEPS.len() as u32).map_err(Error::from)? == 0 {
+            return Ok(None);
+        }
+        let transaction = connection.unchecked_transaction().map_err(Error::from)?;
+        read(&S::tables(&transaction)).map(Some)
+    }
+}
+
+/// Ends this process at a named point of a save, as a crash would, where a test asks for it:
+/// `KUVO_TEST_DATABASE_STOP=<file's name>:<point>:<how many times it's reached first>`.
+#[cfg(debug_assertions)]
+fn stop_for_test(file: &str, point: &str) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static ASKED: LazyLock<Option<(String, usize)>> = LazyLock::new(|| {
+        let asked = std::env::var("KUVO_TEST_DATABASE_STOP").ok()?;
+        let (point, times) = asked.rsplit_once(':')?;
+        Some((point.to_owned(), times.parse().ok()?))
+    });
+    static REACHED: AtomicUsize = AtomicUsize::new(0);
+    if let Some((wanted, times)) = &*ASKED
+        && wanted.split_once(':').is_some_and(|(name, at)| at == point && file.ends_with(name))
+        && REACHED.fetch_add(1, Ordering::SeqCst) == *times
+    {
+        std::process::abort();
+    }
 }

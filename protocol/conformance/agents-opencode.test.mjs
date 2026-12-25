@@ -870,8 +870,6 @@ describe("OpenCode conversations", { skip }, () => {
     assert.equal(added.status, 200, added.text);
     const listed = (await call("GET", `kuvo/wakes/${id}`)).json;
     assert.deepEqual(listed.wakes.map(wake => wake.note), ["Look again.", "From the app."]);
-    // (Kept as a coding agent's, so its round never starts OpenCode's server.)
-    assert.equal(fs.readFileSync(path.join(home, "wakes", id, "via"), "utf8").trim(), "bridge");
     script.push({ text: "Woke up." });
     const now = await call("POST", `kuvo/wakes/${id}/now`, { wake: listed.wakes[0].id });
     assert.equal(now.status, 200, now.text);

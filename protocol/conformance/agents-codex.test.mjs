@@ -13,6 +13,7 @@ import {
   transcript, twoReleases,
 } from "./claude.mjs";
 import { provider, scriptedCodex, seedCodexAuth, seedCodexSession, standInCodex } from "./codex.mjs";
+import { setWakes } from "./wakes.mjs";
 import { savedLine } from "./line.mjs";
 import { choose } from "./settings-store.mjs";
 
@@ -886,10 +887,6 @@ describe("Codex, more of what it does", () => {
       { until: "finish-before-wake" },
     ]);
     const form = await until(async () => (await box.codex.forms(id))[0], "No question.");
-    const home = path.join(box.codex.home, "wakes", id);
-    write(path.join(home, "session"), id);
-    write(path.join(home, "directory"), folder);
-    write(path.join(home, "via"), "bridge");
     const wake = "Inspect the unrelated build result";
     const thread = box.codex.agentState(id).codexThread;
     const heard = (method, text = wake) => box.codex.sent(method).filter(m => m.params.threadId === thread && m.params.input[0].text.includes(text));
@@ -897,7 +894,7 @@ describe("Codex, more of what it does", () => {
     await box.codex.prompt(id, `[Session finished] "Tests" (ses_worker)\n${report}`, {
       delivery: "queue", metadata: { kuvo: { routineAt: Date.now(), note: { sessions: ["ses_worker"] } } },
     });
-    write(path.join(home, "wakes", Math.floor(Date.now() / 1000) - 5 + "-Build1"), wake);
+    setWakes(box.codex.home, id, { wakes: { [Math.floor(Date.now() / 1000) - 5 + "-Build1"]: wake } });
     await until(() => {
       const waits = savedLine(box.codex.home, id);
       return [wake, report].every(text => waits.some(input => input.text.includes(text) && input.metadata.kuvo.routineAt <= Date.now()));

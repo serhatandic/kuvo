@@ -101,6 +101,8 @@ pub async fn run(
             eprintln!("Kuvo could not open the computer's settings: {error}");
         }
     }
+    tokio::spawn(kuvo_store::settings_store::follow_others(home.to_owned()));
+    tokio::spawn(kuvo_store::kuvo_updates::follow(home.to_owned()));
     let analytics = analytics::start(home);
     stop_when_replaced();
     let mut steps = vec![("home", std::time::Instant::now())];
@@ -108,6 +110,7 @@ pub async fn run(
     kuvo_keeper::note_startup(home, generation, "Tidying saved projects");
     tidy_projects(home).await;
     give_projects_ids(home).await;
+    let wakes_taken = kuvo_work::wakes::Taken::at_start(home).await?;
     // What Claude Code saved for each bot on its own, brought into the bot's memory once: before
     // any bot runs here (nothing else writes its memory meanwhile), and before any moves (one
     // moving right after an update takes it along).
@@ -427,6 +430,8 @@ pub async fn run(
         |(runtime, _)| runtime.sessions().clone(),
     );
     let saved_sessions = sessions.clone();
+    let unsettled = kuvo_work::work::unsettled(home);
+    sessions.expect_settled(unsettled.clone());
     tokio::spawn(sessions.clone().settle_arrays());
     // OpenCode's conversations from before it was a coding agent here, read from its database.
     let opencode_history = kuvo_agents::acp::opencode_history::OpenCodeHistory::new(
@@ -983,7 +988,7 @@ pub async fn run(
         native.set_marketplace(&resident_marketplace.service);
     }
     proposals.attach_engine(engine.clone());
-    let wakes = kuvo_work::wakes::Wakes::new(home, engine.clone());
+    let wakes = kuvo_work::wakes::Wakes::new(home, engine.clone(), wakes_taken);
     wakes.register(&mut routes);
     wakes.use_person(at_computer.presence());
     // (A machine names itself on its asks; a Mac's own aren't named.)
@@ -1076,6 +1081,12 @@ pub async fn run(
     work.propose_moves();
     let agent_settings = archives.for_agents(app_settings);
     agent_settings.register(&proposals);
+    if let Some((runs, _)) = &agent_handover {
+        let own = kuvo_work::work::OwnUndo::new(home, saved_sessions.clone(), proposals.clone(), wakes.clone());
+        runs.use_own_changes(Arc::new(own.clone()));
+        // (Its turns wait for it, and nothing else does.)
+        tokio::spawn(async move { own.recover(unsettled).await });
+    }
     work.attach_agent_settings(agent_settings.clone());
     work.follow_settings_cards();
     bots.set_notices(work.notices.clone());

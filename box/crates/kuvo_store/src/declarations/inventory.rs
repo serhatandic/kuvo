@@ -418,20 +418,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         owner: Authority::Fixed(Owner::SessionComputer),
         conflict: Conflict::Fields,
         backup: Backup::Storage(&[
-            Location::bytes("wakes/*/session"),
-            Location::bytes("wakes/*/directory"),
-            Location::bytes("wakes/*/via"),
-            Location::bytes("wakes/*/zone"),
-            Location::bytes("wakes/*/paused"),
-            Location::bytes("wakes/*/wakes/"),
-            Location::bytes("wakes/*/watches/"),
-            Location::bytes("wakes/*/summaries/"),
-            Location::bytes("wakes/*/.cancelled/"),
-            Location::bytes("wakes/*/.occurrences/"),
-            Location::bytes("wakes/*/.delivering/"),
-            Location::bytes("wakes/*/inbox/"),
-            Location::bytes("wakes/*/.taking/"),
-            Location::bytes("wakes/*/.took/"),
+            Location { snapshot: Snapshot::Sqlite, ..Location::bytes("wakes/wakes.db") },
         ]),
         restore: Restore::Portable,
         families: &["Wake-ups and watches"],
@@ -866,16 +853,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         owner: Authority::Fixed(Owner::BotHome),
         conflict: Conflict::Fields,
         backup: Backup::Storage(&[
-            Location::bytes("bots/*/paused"),
-            Location::bytes("bots/*/wakes/"),
-            Location::bytes("bots/*/watches/"),
-            Location::bytes("bots/*/summaries/"),
-            Location::bytes("bots/*/.cancelled/"),
-            Location::bytes("bots/*/.occurrences/"),
-            Location::bytes("bots/*/.delivering/"),
-            Location::bytes("bots/*/inbox/"),
-            Location::bytes("bots/*/.taking/"),
-            Location::bytes("bots/*/.took/"),
+            Location { snapshot: Snapshot::Sqlite, ..Location::bytes("wakes/wakes.db") },
         ]),
         restore: Restore::Portable,
         families: &["Bot metadata and edits", "Wake-ups and watches"],
@@ -1387,12 +1365,8 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         owner: Authority::Fixed(Owner::LocalComputer),
         conflict: Conflict::Fields,
         backup: Backup::Storage(&[
-            Location {
-                // (Its pins are among the setup's choices: an old copy would send old places.)
-                restore: Some(Restore::MachineLocal),
-                snapshot: Snapshot::Sqlite,
-                ..Location::bytes("home/box/settings.db")
-            },
+            // (`box/settings.db` is left out: its MCP servers can embed credentials, and its pins are
+            // among the setup's choices, where an old copy would send old places.)
             // These defaults belong to this computer, not a moved conversation.
             Location::bytes("home/box/conversation-compaction.json"),
             Location::bytes("home/box/conversation-compaction-bots.json"),
@@ -1628,9 +1602,9 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         shared: None,
         external: None,
     },
-    // Where this computer and its setup last agreed (box/setup-choices.json), and what was chosen
-    // here before (box/choices-before.json). An old copy brought back would send old choices to
-    // every computer; the choices themselves are backed up with the settings that hold them.
+    // Where this computer and its setup last agreed, and what was chosen here before (`setup-choices`
+    // and `choices-before` in box/settings.db). An old copy brought back would send old choices to
+    // every computer.
     DataDeclaration {
         kind: "agreedChoices",
         owner: Authority::Fixed(Owner::LocalComputer),
@@ -1691,8 +1665,9 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         kind: "browserSettings",
         owner: Authority::Fixed(Owner::LocalComputer),
         conflict: Conflict::Fields,
-        backup: Backup::Storage(&[Location::bytes("home/browser/settings.json")]),
-        restore: Restore::Portable,
+        // (`browser` in box/settings.db.)
+        backup: Backup::Disabled,
+        restore: Restore::MachineLocal,
         families: &["Browser history and settings"],
         shared: None,
         external: None,

@@ -183,7 +183,7 @@ impl AgentSettings {
             Some("undo") => {
                 let back: Back = serde_json::from_value(part("back")).map_err(|_| UNREADABLE.to_owned())?;
                 match self.put_back(&back, true).await {
-                    Ok(words) => Ok(json!({ "words": words })),
+                    Ok((words, changed)) => Ok(json!({ "words": words, "already": !changed })),
                     Err(refusal) => Err(pages::said(refusal, "It couldn't be put back.").await),
                 }
             }
@@ -242,9 +242,9 @@ impl AgentSettings {
     }
 
     /// Undo in the conversation, wherever the change was made.
-    pub(super) async fn taken_back(&self, payload: &Value) -> Result<Done, Refusal> {
+    pub(super) async fn taken_back(&self, payload: &Value) -> Result<(Done, bool), Refusal> {
         let kept: Kept = serde_json::from_value(payload.clone()).map_err(|_| refused(StatusCode::NOT_FOUND, "This can't be undone any more."))?;
-        let words = match &kept.computer {
+        let (words, changed) = match &kept.computer {
             None => self.put_back(&kept.back, false).await?,
             Some(computer) => {
                 let failed = |why: String| refused(StatusCode::CONFLICT, why);
@@ -253,15 +253,15 @@ impl AgentSettings {
                     return Err(failed(format!("{}.", why.trim_end_matches('.'))));
                 }
                 let came = others.ask(&computer.key, &kept.asker, json!({ "do": "undo", "back": kept.back })).await.map_err(failed)?;
-                came["words"].as_str().unwrap_or("Put back as it was").to_owned()
+                (came["words"].as_str().unwrap_or("Put back as it was").to_owned(), came["already"] != true)
             }
         };
         let place = kept.computer.as_ref().map(|computer| format!(" on {}", computer.name)).unwrap_or_default();
-        Ok(Done {
+        Ok((Done {
             line: format!("You undid the change to {}{place}.", kept.title),
             told: format!("The user undid your change to {}{place}. {words}.", kept.title),
             words,
             ..Done::default()
-        })
+        }, changed))
     }
 }

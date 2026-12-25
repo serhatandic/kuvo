@@ -42,7 +42,6 @@ pub(crate) fn fact_icon(fact: &str) -> FactIcon {
         "computer" => IconName::Computer.into(),
         "project" => IconName::Folder.into(),
         "personality" => IconName::Bot.into(),
-        "approval" => IconName::Shield.into(),
         _ => IconName::Info.into(),
     }
 }

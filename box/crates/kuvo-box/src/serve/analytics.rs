@@ -234,21 +234,17 @@ pub(super) fn inventory(
     home: &Path,
     agents: Option<kuvo_agents::resident::ResidentAgents>,
 ) {
+    use kuvo_store::settings_store;
     use kuvo_telemetry::{catalog::Setting, values::List};
     let (rosters, setup, home) = (setup.rosters(), setup.clone(), home.to_owned());
     analytics.inventory(Arc::new(move || {
         let computers = rosters.borrow().as_ref().map_or(1, |roster| roster.members.len() as u64 + 1);
         let accounts = agents.as_ref().map(|agents| agents.roster().all().len() as u64);
-        let roots = kuvo_work::wakes::Roots::of(&home);
-        let (mut bots, mut wake_ups) = (0, 0);
-        for (kind, folder) in roots.folders() {
-            bots += u64::from(kind == kuvo_work::wakes::folder::Kind::Bot);
-            wake_ups += kuvo_work::wakes::folder::names(&folder.join("wakes")).len() as u64;
-        }
+        let bots = kuvo_work::wakes::folder::names(&home.join("bots")).len() as u64;
+        let wake_ups = kuvo_work::wakes::Places::of(&home).waiting().ok().map(|(wakes, _)| wakes as u64);
         let set = |path: &str| home.join(path).exists();
         let mut changed: Vec<Setting> = [
             ("box/conversation-compaction.json", Setting::Compaction),
-            ("browser/settings.json", Setting::Browser),
             ("box/git.json", Setting::Git),
             ("agents/usage/settings.json", Setting::UsageDisplay),
         ]
@@ -259,6 +255,9 @@ pub(super) fn inventory(
         if kuvo_agents::program_updates::notices::chosen_agent_updates(&home).is_ok_and(|chosen| chosen.is_some()) {
             changed.push(Setting::AgentsUpdate);
         }
+        if settings_store::read(&home, settings_store::BROWSER).is_ok_and(|chosen| !chosen.is_empty()) {
+            changed.push(Setting::Browser);
+        }
         if setup.time_zone().is_some() {
             changed.push(Setting::TimeZone);
         }
@@ -266,7 +265,7 @@ pub(super) fn inventory(
             DailyInventory {
                 computers: Count::new(computers),
                 bots: Count::new(bots),
-                wake_ups: Count::new(wake_ups),
+                wake_ups: wake_ups.and_then(Count::new),
                 agent_accounts: accounts.and_then(Count::new),
                 changed_settings: Some(List(changed)),
             }

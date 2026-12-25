@@ -402,7 +402,7 @@ mod tests {
     use super::*;
     use crate::{
         bots::{Bots, Setting, setup::NoSetup},
-        wakes::Wakes,
+        wakes::{Taken, Wakes},
         work::WorkSettings,
     };
     use kuvo_agents::session_store::{MessageOrder, NewSession, SessionStore};
@@ -660,7 +660,7 @@ mod tests {
                 name: computer.into(),
                 is_mac: false,
             },
-            Wakes::new(home, engine.clone()),
+            Wakes::new(home, engine.clone(), Taken::at_start(home).await.unwrap()),
             peers.reader(),
             sessions.clone(),
             engine,

@@ -237,11 +237,7 @@ async fn defaults_offer_every_agents_models_and_leave_out_retiring_ones() {
 async fn a_configured_agent_default_starts_new_sessions_and_bots_on_that_agent_model() {
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("box")).unwrap();
-    std::fs::write(
-        home.path().join("box/kuvo-settings-v1.json"),
-        r#"{"model":"claude-code/opus"}"#,
-    )
-    .unwrap();
+    kuvo_store::settings::save(home.path(), json!({"model":"claude-code/opus"}).as_object().unwrap()).unwrap();
     std::fs::write(
         home.path().join("box/new-sessions.json"),
         r#"{"agent":"codex-cli"}"#,
@@ -281,7 +277,7 @@ async fn a_default_this_computer_cant_run_starts_as_if_none_were_chosen() {
     ] {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(home.path().join("box")).unwrap();
-        std::fs::write(home.path().join("box/kuvo-settings-v1.json"), json!({"model":default}).to_string()).unwrap();
+        kuvo_store::settings::save(home.path(), json!({"model":default}).as_object().unwrap()).unwrap();
         kuvo_store::new_sessions::change(home.path(), |kept| *kept = kuvo_store::new_sessions::NewSessions { agent: agent.map(str::to_owned), thinking: Some("high".into()), last: None }).unwrap();
         if opencode {
             let accounts = vec![json!({"id":"openai","name":"OpenAI"})];
@@ -312,7 +308,7 @@ async fn a_new_session_starts_on_the_model_used_last_here() {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(home.path().join("box")).unwrap();
         if let Some(default) = default {
-            std::fs::write(home.path().join("box/kuvo-settings-v1.json"), json!({"model":default}).to_string()).unwrap();
+            kuvo_store::settings::save(home.path(), json!({"model":default}).as_object().unwrap()).unwrap();
         }
         let last = last.map(|(provider, id)| kuvo_store::new_sessions::Used { provider: provider.into(), id: id.into(), variant: None });
         kuvo_store::new_sessions::change(home.path(), |kept| *kept = kuvo_store::new_sessions::NewSessions { agent: agent.map(str::to_owned), thinking: None, last: last.clone() }).unwrap();

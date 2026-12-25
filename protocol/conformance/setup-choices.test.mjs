@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { boxBinary, readJSON, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { chosen } from "./settings-store.mjs";
+import { choose as chooseBeside, chosen, saveSettings } from "./settings-store.mjs";
 
 const app = { "x-kuvo-from": "app" };
 const slow = 60000;
@@ -41,7 +41,7 @@ const has = (ask, section, id, value, words) => until(async () => {
   const row = await rowOf(ask, section, id);
   return row?.value === value && row;
 }, words, slow, 200);
-/** As `has`, once the row says who changed it too: that's noted just after the value, and the page told again. */
+/** As `has`, where the row says who changed it too. */
 const says = (ask, section, id, value, said, words) => until(async () => {
   const row = await rowOf(ask, section, id);
   return row?.value === value && row.said?.words === said && row;
@@ -60,7 +60,6 @@ async function joins(leases, main, computer, binary) {
   return { process, ask, key: (await ask("GET", "kuvo/setup")).json.you.key };
 }
 
-const file = computer => path.join(computer.home, "box", "kuvo-settings-v1.json");
 
 test("a computer that joins takes the setup's choices, and what it had is kept and said once", { timeout: 240000 }, async t => {
   const { computer, leases } = await bench(t);
@@ -88,7 +87,7 @@ test("a computer that joins takes the setup's choices, and what it had is kept a
   assert.match(card.title, /branch prefix/);
   assert.doesNotMatch(card.title, /permissions/, "it had chosen no rule");
   assert.equal(card.line, "It had “lab/”. Every computer uses the same now.");
-  assert.equal(readJSON(path.join(b.home, "box", "choices-before.json")).choices.branchPrefix, "lab/");
+  assert.equal(chosen(b.home, "choices-before").branchPrefix, "lab/");
   assert.equal(await rowOf(studio, "computer", "before"), undefined);
   // What it had can count on every computer instead, and Studio says who chose that.
   const used = await lab.ask("POST", "kuvo/settings/computer/before/use", { was: card.revision }, app);
@@ -110,10 +109,9 @@ test("a computer that joins takes the setup's choices, and what it had is kept a
   await choose(studio, "new-sessions", "branch-prefix", changed.said.undo.value);
   await has(lab.ask, "new-sessions", "branch-prefix", "sam/", "Undo never came to Lab.");
 
-  // Changed by hand in a computer's own file, it's a choice made there.
-  const own = file(b);
-  fs.writeFileSync(own, fs.readFileSync(own, "utf8").replace('"sam/"', '"by-hand/"'));
-  await has(studio, "new-sessions", "branch-prefix", "by-hand/", "What was written by hand never came to Studio.");
+  // Changed beside the running Kuvo, it's a choice made there.
+  chooseBeside(b.home, "settings", { branch_prefix: "beside/" });
+  await has(studio, "new-sessions", "branch-prefix", "beside/", "What a command changed never came to Studio.");
 });
 
 test("a model only one computer has says where it is on both, before and after it's picked", { timeout: 240000 }, async t => {
@@ -163,11 +161,10 @@ test("with more rules than every computer can have, one that never allows someth
   const { computer, leases } = await bench(t);
   const [a, b] = [await computer("Studio"), await computer("Lab")];
   const tool = n => "rule-" + Buffer.from(`shell tool-${n} *`).toString("base64url");
-  fs.mkdirSync(path.dirname(file(a)), { recursive: true });
-  fs.writeFileSync(file(a), JSON.stringify({ permissions: [
+  saveSettings(a.home, { permissions: [
     ...Array.from({ length: 502 }, (_, n) => ({ action: "shell", resource: `tool-${n} *`, effect: "allow" })),
     { action: "webfetch", resource: "old.example.com", effect: "deny" },
-  ] }));
+  ] });
   const studio = a.connect(await a.start().ready());
   const lab = await joins(leases, studio, b);
   await has(lab.ask, "permissions", site("old.example.com"), "deny", "What Studio never allows didn't come to Lab.");
@@ -317,10 +314,36 @@ test("a computer whose update can still be taken back exchanges no choices until
   await has(lab.ask, "instructions", "instructions", "Said after it.", "Lab never had what Studio said last.");
   await delay(3000);
   // Going back now, the beta would find nothing agreed on that it doesn't have itself.
-  assert.equal(fs.existsSync(kept("box/setup-choices.json")), false);
+  assert.deepEqual(chosen(b.home, "setup-choices"), {});
   assert.equal(chosen(b.home, "agent-updates").themselves, true);
   fs.rmSync(kept("run/previous"));
   await has(lab.ask, "updates", "agent-versions", "early", "The setup's choice never came once the update was kept.");
   assert.equal(fs.readFileSync(kept("box/agents-update-themselves.json"), "utf8"), old);
   assert.equal((await rowOf(studio, "updates", "agent-versions")).value, "early");
+});
+
+test("a computer that stops while it takes a choice has it whole or not at all, and never sends the old one", { timeout: 240000 }, async t => {
+  const { computer, leases } = await bench(t);
+  const [a, b] = [await computer("Studio"), await computer("Lab")];
+  const studio = a.connect(await a.start().ready());
+  const lab = await joins(leases, studio, b);
+  await choose(studio, "new-sessions", "branch-prefix", "first/");
+  await has(lab.ask, "new-sessions", "branch-prefix", "first/", "Lab never had the first.");
+  await lab.process.stop();
+  const here = () => [chosen(b.home, "settings").branch_prefix, chosen(b.home, "setup-choices").agreed.branchPrefix];
+  let before = "first/";
+  for (const [point, value, later] of [["before-commit", "second/", "third/"], ["after-commit", "fourth/", "fifth/"]]) {
+    await choose(studio, "new-sessions", "branch-prefix", value);
+    await b.start(undefined, { KUVO_TEST_SETTINGS_STOP: point + ":together" }).exited;
+    const kept = point === "after-commit" ? value : before;
+    assert.deepEqual(here(), [kept, kept]);
+    await choose(studio, "new-sessions", "branch-prefix", later);
+    const process = b.start();
+    const ask = b.connect(await process.ready());
+    await has(ask, "new-sessions", "branch-prefix", later, "Lab never had what was chosen while it was away.");
+    await until(() => here()[1] === later, "Lab never agreed on it.", slow);
+    assert.equal((await rowOf(studio, "new-sessions", "branch-prefix")).value, later);
+    await process.stop();
+    before = later;
+  }
 });

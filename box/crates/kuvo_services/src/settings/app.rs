@@ -362,7 +362,7 @@ impl AgentSettings {
     }
 
     /// Undo of what `change_app` did, as long as nothing of it changed since.
-    pub(super) async fn put_app_back(&self, back: &Back) -> Result<String, Refusal> {
+    pub(super) async fn put_app_back(&self, back: &Back) -> Result<(String, bool), Refusal> {
         let failed = |why: String| refused(StatusCode::CONFLICT, why);
         let pairs = |list: &Value| list.as_array().into_iter().flatten().filter_map(|each| Some((each[0].as_str()?.to_owned(), each[1].clone()))).collect::<Vec<_>>();
         let name = self.own_name().await.map_err(failed)?;
@@ -371,12 +371,14 @@ impl AgentSettings {
             Open::Page(_) => self.app_page(&name).await.map_err(failed)?,
             _ => return Err(failed(format!("Kuvo isn’t open on {name}, so this can’t be undone now. Open it there first."))),
         };
-        if pairs(&back.set).iter().any(|(id, set)| find_row(&page, id).is_none_or(|row| row["value"] != *set)) {
+        let is = |values: &Value| pairs(values).iter().all(|(id, value)| find_row(&page, id).is_some_and(|row| row["value"] == *value));
+        if is(&back.before) { return Ok(("Put back as it was".into(), false)); }
+        if !is(&back.set) {
             return Err(failed("It’s been changed again since, so it stays as it is.".into()));
         }
         self.set_app(pairs(&back.before)).await.map_err(failed)?;
         let after = self.app_page(&name).await.map_err(failed)?;
-        Ok(find_row(&after, &back.row).and_then(|row| person_words(row, &row["value"])).map_or_else(|| "Put back as it was".into(), |now| format!("Back to {now}")))
+        Ok((find_row(&after, &back.row).and_then(|row| person_words(row, &row["value"])).map_or_else(|| "Put back as it was".into(), |now| format!("Back to {now}")), true))
     }
 }
 

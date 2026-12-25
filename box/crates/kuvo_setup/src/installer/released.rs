@@ -340,6 +340,9 @@ fn inventory(files: &Files, omit_usage: bool, index: Index) -> io::Result<Invent
     if let Some(labels) = files.queue_state::<Value>(kuvo_store::work_queue::state::LABELS).map_err(io::Error::other)? {
         hash.update(canonical(&labels));
     }
+    for wakes in files.wakes().map_err(io::Error::other)? {
+        hash.update(serde_json::to_vec(&wakes)?);
+    }
     let content = hash.clone();
     let mut stable = hash.clone();
     let mut databases = Vec::new();
@@ -422,6 +425,7 @@ fn stamp(path: &Path, skip: &Skip, hash: &mut Sha256) -> io::Result<()> {
             let database = skip.artifacts == path
                 && (name.starts_with("artifacts.db") || skip.index && name.starts_with("index-v1.sqlite"));
             if name != ".DS_Store"
+                && !name.starts_with("wakes.db")
                 && !(name == "workspace" && path.parent() == Some(skip.bots.as_path()))
                 && !database
             {

@@ -481,6 +481,10 @@ impl Bots {
                 .agent_synthetic(&session, &kit.greeting, "A new bot's first message")
                 .await;
         }
+        // (Those it was made with; the round takes them in where this can't.)
+        if let Err(error) = self.inner.wakes.take_carried() {
+            eprintln!("Kuvo could not take in the wake-ups of {id} yet: {error}");
+        }
         self.changed();
         Ok(json!({ "bot": self.listed_one(&id), "firstMessage": first }))
     }
@@ -530,7 +534,6 @@ impl Bots {
         std::fs::create_dir_all(folder).map_err(fail)?;
         mark_making(folder, None).map_err(fail)?;
         std::fs::create_dir_all(folder.join("workspace")).map_err(fail)?;
-        std::fs::create_dir_all(folder.join("wakes")).map_err(fail)?;
         // (The details of its memory, one file per subject, in its own folder whichever agent runs
         // it and wherever it works: it goes wherever the bot goes.)
         std::fs::create_dir_all(folder.join("memory")).map_err(fail)?;
@@ -667,7 +670,7 @@ impl Bots {
         described.insert("updated".into(), json!(now));
         let text = serde_json::to_string_pretty(&Value::Object(described)).expect("JSON");
         // The final description is the creation receipt. Seal the prepared
-        // tree, including empty workspace and wake folders, before exposing it.
+        // tree, including its empty workspace, before exposing it.
         kuvo_store::files::sync_tree(folder, folder.parent().expect("bot folder has a parent")).map_err(fail)?;
         kuvo_store::files::write_atomic(&folder.join("bot.json"), text.as_bytes()).map_err(fail)?;
         // (Whole now: a marker left behind is cleared as the box starts, the bot kept.)

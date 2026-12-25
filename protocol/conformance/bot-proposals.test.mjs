@@ -6,9 +6,11 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { boxBinary, readJSON, relayAddress, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { wakesOf } from "./wakes.mjs";
 
 const app = { "x-kuvo-from": "app" };
 const SESSION = "ses_chief";
@@ -89,6 +91,8 @@ async function desk(t, { ready = () => {} } = {}) {
         const rows = await d.rows(session);
         return rows.slice(rows.findIndex(row => row.id === id)).some(row => row.type === "idle");
       }, "The turn never ended.", 30000);
+      // (A new thread is told the conversation so far: that isn't this turn again.)
+      box.agents.forget(text);
       return said;
     },
     rows: (session = SESSION) => box.agents.rows(record, session),
@@ -141,7 +145,6 @@ test("an agent on full access can't make or delete a bot: only the person's Crea
   assert.deepEqual([told?.title, told?.now], ["Told each time", "Look at the board"], "what it's told each time, before the person says yes");
   assert.deepEqual([by(card.proposal.changes, "personality").now, by(card.proposal.changes, "personality").more], ["Personality: Pragmatist", true]);
   assert.match(by(card.proposal.changes, "model").now, /^Uses your Antigravity account with /);
-  assert.deepEqual([by(card.proposal.changes, "approval").now, by(card.proposal.changes, "approval").more ?? false], ["Works without asking you at each step (Full Access)", false], "said before it exists");
   assert.equal(card.proposal.edit, undefined, "its texts are changed where they're read");
 
   // Nothing an agent has makes it: its tools, the routes, or the card's own answer. (`answer_ask`
@@ -186,7 +189,7 @@ test("an agent on full access can't make or delete a bot: only the person's Crea
   assert.deepEqual([record.open, record.line, record.changes], [`bot:${id}`, "Weekdays at 09:00", []], "a line of what it is, not the whole card again");
   const bot = await d.bot(id);
   assert.deepEqual([bot.name, bot.jobDetails, bot.look], ["Ranger", JOB, card.proposal.look]);
-  assert.equal(fs.readdirSync(path.join(d.box.home, "bots", id, "wakes")).filter(name => name.endsWith("-weekdays@0900")).length, 1);
+  await until(() => wakesOf(d.box.home, id).wakes.filter(wake => wake.repeat === "weekdays@0900").length === 1, "It has no wake-up.");
   const [first, ...more] = await d.begun(bot);
   assert.ok(first.text.startsWith(JOB) && /Start now/.test(first.text) && /set already[^]*Weekdays at 09:00/.test(first.text), first.text);
   assert.equal(more.length, 0);
@@ -244,16 +247,14 @@ test("Chief and new bots work with Full Access, the sessions they start too, and
   assert.equal(made.status, 201, made.text);
   assert.deepEqual(access(made.json.bot.session), ["fullAccess", "fullAccess"]);
 
-  // Off in Settings: they ask first, and a bot made then does from the start. Its card says nothing of it.
+  // Off in Settings: they ask first, and a bot made then does from the start.
   const off = await d.call("PATCH", "kuvo/approval", { fullAccess: false }, app, 30000);
   assert.equal(off.status, 200, off.text);
   for (const id of [chief.session, made.json.bot.session]) {
     await until(() => access(id)[1] === "askFirst" && asks(id).includes("shell"), () => `Still ${access(id)}`, 30000);
   }
   await d.agent(propose({ name: "Quiet" }));
-  const card = await d.card();
-  assert.equal(by(card.proposal.changes, "approval"), undefined);
-  assert.equal((await d.yes(card)).status, 200);
+  assert.equal((await d.yes(await d.card())).status, 200);
   const quiet = (await d.call("GET", "kuvo/bots", undefined, app)).json.bots.find(bot => bot.name === "Quiet");
   assert.deepEqual(access(quiet.session), ["askFirst", "askFirst"]);
 });
@@ -773,6 +774,205 @@ test("Chief's role is Kuvo's: no tool takes it out, and its job is only what's a
   await d.agentIn(chief.session, ["bot_read", {}]);
   assert.deepEqual([(await now()).job, (await now()).jobDetails], [chief.job, "Build a portfolio."]);
   assert.ok(told().includes(role) && told().includes("Build a portfolio."));
+});
+
+test("going back in a bot's chat takes back what it changed about itself, and Redo brings it back", { timeout: 300000 }, async t => {
+  const d = await desk(t);
+  await d.agent(propose());
+  assert.equal((await d.yes(await d.card())).status, 200);
+  const [id] = d.bots();
+  const bot = await d.bot(id), chat = bot.session;
+  await d.begun(bot);
+  await until(async () => (await d.rows(chat)).at(-1)?.type === "idle", "First job did not end.", 30000);
+  const folder = path.join(d.box.home, "bots", id), journal = path.join(d.box.home, "run/undone", `${chat}.json`);
+  const read = name => fs.existsSync(path.join(folder, name)) ? fs.readFileSync(path.join(folder, name), "utf8") : null;
+  const wakes = () => wakesOf(d.box.home, id).wakes.map(wake => wake.name).sort();
+  const watches = () => wakesOf(d.box.home, id).watches.map(watch => watch.letters);
+  const told = () => readJSON(path.join(d.box.home, "agents/sessions", chat, "agent.json")).kuvoInstructions["kuvo.bot"];
+  const revert = (method, route, body) => d.call(method, `kuvo/agents/api/session/${chat}/revert${route}`, body, app, 45000);
+  // (A watch's check runs without anyone there, so setting one asks otherwise.)
+  assert.equal((await d.call("PATCH", "kuvo/approval", { fullAccess: true }, app, 30000)).status, 200);
+  const full = await d.call("PUT", `kuvo/sessions/${chat}/approval`, { approval: "fullAccess" }, app, 30000);
+  assert.equal(full.status, 200, full.text);
+  // What it was, with a wake-up it set earlier.
+  write(path.join(folder, "MEMORY.md"), "# Memory\n\nBoard: main.\n");
+  write(path.join(folder, "memory/board.md"), "Old notes.\n");
+  const [early] = await d.agentIn(chat, ["schedule_wake_up", { for: "me", when: "+2d", every: "1d", summary: "Look at the board", note: "Look at the board." }]);
+  assert.equal(early.isError, false, early.text);
+  const before = { name: "Scout", job: JOB, personality: undefined, memory: read("MEMORY.md"), board: read("memory/board.md"), made: null, wakes: wakes(), watches: [] };
+  const now = async () => {
+    const { name, jobDetails: job, personality } = await d.bot(id);
+    return { name, job, personality, memory: read("MEMORY.md"), board: read("memory/board.md"), made: read("memory/made.md"), wakes: wakes(), watches: watches() };
+  };
+  assert.deepEqual(await now(), before);
+
+  // One turn in which it changes all of it: some at once, another job on a card, its memory by a command.
+  let turns = 0;
+  const changes = async (job = "Never on Fridays.") => {
+    const text = `Change yourself ${++turns}`, gate = `memory-${turns}`, message = `msg_change${turns}`;
+    const tools = [
+      ["set_job", { add: job }],
+      ["bot_change", { bot: id, name: "Ranger", personality: "Mentor" }],
+      ["schedule_wake_up", { for: "me", when: "+3h", summary: "Check again", note: "Check again." }],
+      ["watch_for_change", { for: "me", check: "date", every: "1h", summary: "The date", note: "It changed." }],
+    ].flatMap(([name, args], at) => calling(`change_${turns}_${at}`, name, args));
+    d.box.agents.script(text, [...tools,
+      { update: { sessionUpdate: "tool_call", toolCallId: `shell_${turns}`, kind: "execute", title: "Write it down", status: "in_progress", rawInput: { command: "write" } } },
+      { until: gate },
+      { update: { sessionUpdate: "tool_call_update", toolCallId: `shell_${turns}`, status: "completed", rawOutput: "" } },
+    ]);
+    assert.equal((await d.call("POST", `kuvo/agents/api/session/${chat}/prompt`, { id: message, text }, app, 45000)).status, 200);
+    await until(async () => (await d.rows(chat)).some(row => JSON.stringify(row).includes(`shell_${turns}`)), () => `It never got to its memory. ${JSON.stringify(d.box.agents.heard().slice(-6))}`.slice(0, 4000), 30000);
+    write(path.join(folder, "MEMORY.md"), "# Memory\n\nBuilds websites.\n");
+    write(path.join(folder, "memory/made.md"), "New notes.\n");
+    fs.rmSync(path.join(folder, "memory/board.md"));
+    d.box.agents.go(gate);
+    await until(async () => (await d.rows(chat)).at(-1)?.type === "idle", "Its turn never ended.", 30000);
+    d.box.agents.forget(text);
+    // (Its files are noted just after.)
+    await until(() => Array.isArray(readJSON(path.join(d.box.home, "agents/sessions", chat, "agent.json")).memoryNotes?.turns?.[message]?.files), "Its memory wasn't noted.", 15000);
+    return message;
+  };
+  const first = await changes();
+  const after = await now();
+  assert.deepEqual([after.name, after.job, after.memory, after.board, after.made], ["Ranger", `${JOB}\n\nNever on Fridays.`, "# Memory\n\nBuilds websites.\n", null, "New notes.\n"]);
+  assert.deepEqual([after.wakes.length, after.watches.length], [2, 1]);
+
+  // Back to before it: all of that is as it was, the earlier wake-up is still there, and it's told so.
+  const undo = await revert("POST", "/stage", { messageID: first });
+  assert.equal(undo.status, 200, undo.text);
+  assert.equal(undo.json.data.left, undefined, undo.text);
+  assert.doesNotMatch(undo.json.data.warning ?? "", /the agent didn’t make/);
+  assert.deepEqual(await now(), before);
+  assert.ok(!told().includes("Never on Fridays."));
+  // (Nothing of it wakes the bot or is said to it.)
+  assert.equal(d.box.agents.prompts().length, d.box.agents.prompts().filter(prompt => !/undid/.test(prompt)).length);
+  const redo = await revert("DELETE", "");
+  assert.equal(redo.status, 200, redo.text);
+  assert.deepEqual([await now(), redo.json.data.warning], [after, undefined]);
+  assert.ok(told().includes("Never on Fridays."));
+  assert.ok(!fs.existsSync(journal));
+
+  // Cut short before it was staged: a Kuvo that starts again puts all of it back.
+  assert.equal((await revert("POST", "/stage", { messageID: first })).status, 200);
+  await d.stop();
+  const header = path.join(d.box.home, "agents/sessions", chat, "session.json"), { revert: staged, ...unstaged } = readJSON(header);
+  assert.equal(staged.messageID, first);
+  assert.ok(fs.existsSync(journal));
+  write(header, JSON.stringify(unstaged));
+  await d.start();
+  await until(() => !fs.existsSync(journal), "It was never settled.", 20000);
+  assert.deepEqual(await now(), after);
+  // So does an edit cut short once its messages were out: they come back, and so does the rest.
+  assert.equal((await revert("POST", "/stage", { messageID: first })).status, 200);
+  await d.stop();
+  const record = path.dirname(header), { revert: again, ...plain } = readJSON(header);
+  assert.equal(again.messageID, first);
+  write(header, JSON.stringify(plain));
+  const agent = Object.fromEntries(Object.entries(readJSON(path.join(record, "agent.json"))).filter(([key]) => !key.startsWith("revert")));
+  const transcript = new DatabaseSync(path.join(record, "messages-v1.sqlite"));
+  const rows = transcript.prepare("SELECT body FROM message ORDER BY position").all().map(row => JSON.parse(row.body));
+  write(path.join(record, "edit-resend-v1.json"), JSON.stringify({ directory: bot.folder, paths: [], agent, rows }));
+  transcript.prepare("DELETE FROM message WHERE position >= (SELECT position FROM message WHERE id=?)").run(first);
+  transcript.close();
+  await d.start();
+  await until(() => !fs.existsSync(journal), "The edit was never settled.", 20000);
+  assert.deepEqual(await now(), after);
+  assert.ok((await d.rows(chat)).some(row => row.id === first));
+  // Staged, it stays so through a restart, and Redo still works.
+  assert.equal((await revert("POST", "/stage", { messageID: first })).status, 200);
+  await d.restart();
+  assert.deepEqual(await now(), before);
+  assert.equal((await revert("DELETE", "")).status, 200);
+  assert.deepEqual(await now(), after);
+  // What the person makes of it meanwhile is theirs, also where it's what the bot had made it.
+  const named = async name => assert.equal((await d.call("PATCH", `kuvo/bots/${id}`, { name }, app, 30000)).status, 200);
+  assert.equal((await revert("POST", "/stage", { messageID: first })).status, 200);
+  await named("Ranger");
+  write(path.join(folder, "memory/made.md"), "New notes.\n");
+  await d.restart();
+  assert.deepEqual(await now(), { ...before, name: "Ranger", made: "New notes.\n" });
+  assert.equal((await revert("DELETE", "")).status, 200);
+  assert.deepEqual(await now(), after);
+  // What they had put back themselves, Redo doesn't change again.
+  await named("Scout");
+  assert.equal((await revert("POST", "/stage", { messageID: first })).status, 200);
+  assert.deepEqual(await now(), before);
+  assert.equal((await revert("DELETE", "")).status, 200);
+  assert.deepEqual(await now(), { ...after, name: "Scout" });
+  await named("Ranger");
+
+  // What the person changed since stays, and is named.
+  assert.equal((await d.call("PATCH", `kuvo/bots/${id}`, { jobDetails: "Mine now." }, app, 30000)).status, 200);
+  write(path.join(folder, "memory/made.md"), "Mine too.\n");
+  const some = await revert("POST", "/stage", { messageID: first });
+  assert.equal(some.status, 200, some.text);
+  assert.match(some.json.data.warning, /Scout’s job and memory\/made\.md stay as they are now/);
+  assert.deepEqual(await now(), { ...before, job: "Mine now.", made: "Mine too.\n" });
+
+  // The next message makes it final, across a stop just after too.
+  const kept = fs.readFileSync(journal);
+  await d.agentIn(chat, ["bot_read", {}]);
+  assert.ok(!fs.existsSync(journal));
+  await d.stop();
+  fs.writeFileSync(journal, kept);
+  await d.start();
+  await until(() => !fs.existsSync(journal), "It was never let go.", 20000);
+  assert.deepEqual(await now(), { ...before, job: "Mine now.", made: "Mine too.\n" });
+
+  // An edited message goes the same way; a yes on a card for another job too.
+  assert.equal((await d.call("PATCH", `kuvo/bots/${id}`, { jobDetails: JOB }, app, 30000)).status, 200);
+  fs.rmSync(path.join(folder, "memory/made.md"));
+  const second = await changes("Never on Mondays.");
+  const [swap] = await d.agentIn(chat, ["set_job", { summary: "Builds a portfolio", details: "Build me a website." }]);
+  assert.match(swap.text, /nothing changed yet/);
+  const card = await d.card(chat);
+  assert.equal((await d.call("POST", `kuvo/sessions/${chat}/asks/${card.id}`, { answer: "once", version: card.proposal.version }, app, 45000)).status, 200);
+  await until(async () => (await d.rows(chat)).at(-1)?.type === "idle", "Its answer's turn never ended.", 30000);
+  assert.equal((await now()).job, "Build me a website.");
+  const edited = await d.call("POST", `kuvo/agents/api/session/${chat}/edit-resend`, { messageID: second, id: "msg_edited", text: "What's Kuvo for?" }, app, 45000);
+  assert.equal(edited.status, 200, edited.text);
+  assert.equal(edited.json.data.warning, undefined, edited.text);
+  assert.deepEqual(await now(), before);
+  assert.ok(!fs.existsSync(journal));
+  await until(async () => (await d.rows(chat)).at(-1)?.type === "idle", "The edited message was never answered.", 30000);
+  assert.ok(told().includes("Watch the release board") && !told().includes("website"));
+
+  // Going further back, stopped before that was staged: only the Undo before it still stands.
+  const third = await changes("Never on Sundays."), between = await now();
+  await named("Ranger");
+  fs.writeFileSync(path.join(folder, "memory/board.md"), "Old notes.\n");
+  fs.rmSync(path.join(folder, "memory/made.md"));
+  const fourth = await changes("Never at night."), last = await now();
+  assert.equal((await revert("POST", "/stage", { messageID: fourth })).status, 200);
+  const staged4 = await now();
+  assert.equal(staged4.job, `${JOB}\n\nNever on Sundays.`);
+  const { revert: stands } = readJSON(header);
+  assert.equal((await revert("POST", "/stage", { messageID: third })).status, 200);
+  assert.equal((await now()).job, JOB);
+  await d.stop();
+  write(header, JSON.stringify({ ...readJSON(header), revert: stands }));
+  await d.start();
+  // (Its record names the Undo that stands once all of it is back.)
+  assert.equal(readJSON(journal).cut, third);
+  await until(() => readJSON(journal).cut === fourth, "The Undo before it doesn't stand any more.", 20000);
+  assert.deepEqual(await now(), staged4);
+  assert.equal((await revert("DELETE", "")).status, 200);
+  assert.deepEqual(await now(), last);
+  assert.equal(between.job, staged4.job);
+
+  // One that can't be read never keeps Undo from working. A file that's a link now is left alone.
+  const outside = path.join(d.box.home, "made-elsewhere.md");
+  fs.renameSync(path.join(folder, "memory/made.md"), outside);
+  fs.symlinkSync(outside, path.join(folder, "memory/made.md"));
+  fs.writeFileSync(journal, "{");
+  const linked = await revert("POST", "/stage", { messageID: fourth });
+  assert.equal(linked.status, 200, linked.text);
+  assert.equal((await now()).job, staged4.job);
+  assert.ok(fs.existsSync(journal.replace(/json$/, "unread")));
+  assert.equal((await revert("DELETE", "")).status, 200);
+  assert.deepEqual([(await now()).job, fs.readFileSync(outside, "utf8")], [last.job, "New notes.\n"]);
+  assert.ok(fs.lstatSync(path.join(folder, "memory/made.md")).isSymbolicLink());
 });
 
 test("a job a bot changed while the person edits it is asked about by the bot's name", { timeout: 200000 }, async t => {

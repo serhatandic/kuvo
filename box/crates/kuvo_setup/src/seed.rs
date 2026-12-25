@@ -17,7 +17,6 @@ use crate::{lease, model::Link, preferences, storage::Files};
 pub(crate) mod source;
 
 const MARK: &str = "run/seeded.json";
-const SETTINGS: &str = kuvo_store::settings::FILE;
 const INVALID: &str =
     "box seed takes JSON on its standard input: {credentials: [{integrationID, label, value}]}.";
 const KEYS_FAILED: &str = "The selected keys could not be saved.";
@@ -391,18 +390,23 @@ fn take_integrations(
     let entries = catalog["integrations"]
         .as_array()
         .ok_or(crate::Error::Invalid("installed integration catalog"))?;
-    let _guard = settings_lock(files).map_err(|source| crate::Error::File {
-        action: "claiming",
-        path: files.path(SETTINGS),
+    kuvo_store::settings::change(files.root(), false, |settings| {
+        add_integrations(files, selected, given, entries, settings).map_err(io::Error::other)
+    })
+    .map_err(|source| crate::Error::File {
+        action: "saving settings in",
+        path: files.path(kuvo_store::settings_store::FILE),
         source,
-    })?;
-    no_redirected_path(&files.path(SETTINGS)).map_err(|source| crate::Error::File {
-        action: "opening",
-        path: files.path(SETTINGS),
-        source,
-    })?;
-    let mut settings = kuvo_store::settings::load(files.root(), false).map_err(|source| crate::Error::File { action: "reading settings at", path: files.path(SETTINGS), source })?.unwrap_or_default();
-    let mut changed = false;
+    })
+}
+
+fn add_integrations(
+    files: &Files,
+    selected: &Map<String, Value>,
+    given: &[Value],
+    entries: &[Value],
+    settings: &mut Map<String, Value>,
+) -> Result<(), crate::Error> {
     for entry in entries {
         let Some(id) = entry["id"]
             .as_str()
@@ -458,15 +462,6 @@ fn take_integrations(
             &files.path("box/keys").to_string_lossy(),
         );
         servers.insert(id.into(), configuration);
-        changed = true;
-    }
-    if changed {
-        kuvo_store::settings::validate(&settings).map_err(|_| crate::Error::Invalid("settings"))?;
-        let mut settings = Value::Object(settings);
-        settings.sort_all_objects();
-        let mut bytes = serde_json::to_vec_pretty(&settings).expect("JSON settings serialize");
-        bytes.push(b'\n');
-        files.write_bytes(SETTINGS, &bytes)?;
     }
     Ok(())
 }

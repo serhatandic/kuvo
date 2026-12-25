@@ -1,33 +1,53 @@
-//! A bot’s folder or chat’s wake-up directory is paused by the move that owns it.
+//! A bot’s folder, and the wake-ups and watches of a bot or chat, held by the move that owns them.
+//! They're kept in this computer's one database, and go along in the folder.
 
 use std::{
     collections::HashSet,
     io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
-use kuvo_store::files;
+use kuvo_store::{
+    files,
+    wakes::{Contents, Database, Place, from_files},
+};
 use serde_json::Value;
 
 use super::{Journal, Kind, journals, move_id};
 use crate::reach::Millis;
 
+/// While the version before may come back, it finds its own files as they were.
+const UPDATED: &str = "Kuvo was just updated, and moves nothing until it’s sure that the new version works. Try again in two minutes.";
+
+/// A bot's folder, or the one a chat's wake-ups go along in.
 pub(super) fn at(run: &Path, kind: Kind, thing: &str) -> io::Result<PathBuf> {
     if !super::driver::movable_id(kind, thing) {
         return Err(invalid());
     }
-    Ok(root(run, kind).join(thing))
+    Ok(home(run).join(if kind == Kind::Bot { "bots" } else { "wakes" }).join(thing))
 }
 
-fn root(run: &Path, kind: Kind) -> PathBuf {
-    let home = run.parent().expect("resident has a home");
-    if kind == Kind::Bot {
-        return home.join("bots");
-    }
-    std::env::var_os("KUVO_WAKES")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join("wakes"))
+fn home(run: &Path) -> &Path {
+    run.parent().expect("resident has a home")
+}
+
+fn database(run: &Path) -> Arc<Database> {
+    Database::of(home(run))
+}
+
+fn kept(run: &Path, id: &str) -> io::Result<Option<Place>> {
+    // (Moved without them, they'd be lost.)
+    database(run).read(|tables| from_files::known(tables).and_then(|()| tables.place(id))).map_err(unread)
+}
+
+fn unread(error: kuvo_store::sqlite::Error) -> io::Error {
+    io::Error::other(format!("Kuvo couldn’t read this computer’s wake-ups: {error}"))
+}
+
+/// Whether this version still has to show that it works.
+fn on_trial(run: &Path) -> io::Result<bool> {
+    from_files::tried(home(run)).map_err(io::Error::other)
 }
 
 pub(super) fn release_orphans(run: &Path) -> io::Result<()> {
@@ -36,26 +56,17 @@ pub(super) fn release_orphans(run: &Path) -> io::Result<()> {
         .into_iter()
         .map(|row| row.thing)
         .collect();
-    for kind in [Kind::Chat, Kind::Bot] {
-        let folders = match std::fs::read_dir(root(run, kind)) {
-            Ok(folders) => folders,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
-        };
-        for entry in folders {
-            let entry = entry?;
-            let name = entry.file_name();
-            if name
-                .to_str()
-                .is_some_and(|id| super::driver::movable_id(kind, id) && !known.contains(id))
-                && entry.file_type()?.is_dir()
-                && before(&entry.path())?.as_deref().and_then(owner) == Some("moving")
-            {
-                files::remove_file_synced(&entry.path().join("paused"))?;
-            }
+    let places = database(run).read(|tables| tables.places()).map_err(io::Error::other)?;
+    for place in places {
+        if place.hold.as_deref().and_then(owner) == Some("moving") && !known.contains(&place.id) {
+            put(run, &Place { hold: None, ..place })?;
         }
     }
     Ok(())
+}
+
+fn put(run: &Path, place: &Place) -> io::Result<()> {
+    database(run).write(|tables| tables.put_place(place)).map_err(io::Error::other)
 }
 
 pub(super) fn original(run: &Path, row: &Journal) -> io::Result<Option<PathBuf>> {
@@ -89,22 +100,23 @@ pub(super) fn hold(run: &Path, row: &mut Journal, now: Millis) -> io::Result<()>
         None
     };
 
+    if on_trial(run)? {
+        return Err(io::Error::other(UPDATED));
+    }
     let folder =
         original(run, row)?.unwrap_or(at(run, row.kind.unwrap_or(Kind::Chat), &row.thing)?);
-    let Some(metadata) = metadata(&folder)? else {
-        return if row.kind == Some(Kind::Bot) {
-            Err(invalid())
-        } else {
-            Ok(())
-        };
-    };
-    if !metadata.is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "The chat’s wake-up folder is unavailable.",
-        ));
+    if row.kind == Some(Kind::Bot) && !metadata(&folder)?.is_some_and(|folder| folder.is_dir()) {
+        return Err(invalid());
     }
-    let paused = before(&folder)?;
+    if row.kind == Some(Kind::Bot) {
+        from_files::take_brought(home(run), &row.thing).map_err(unread)?;
+    }
+    let place = match kept(run, &row.thing)? {
+        Some(place) => place,
+        None if row.kind == Some(Kind::Bot) => Place { id: row.thing.clone(), ..Place::default() },
+        None => return Ok(()),
+    };
+    let paused = place.hold.clone();
     let held = paused.as_deref().and_then(owner);
     if held.is_some_and(|held| {
         held != row.id && !(held == "moving" && row.extra.contains_key("holdSince"))
@@ -123,27 +135,55 @@ pub(super) fn hold(run: &Path, row: &mut Journal, now: Millis) -> io::Result<()>
     row.extra.insert("pauseRecorded".into(), true.into());
     row.extra.insert("holdSince".into(), now.into());
     row.save(run)?;
-    files::write_atomic_through(&folder.join("paused"), marker(row).as_bytes(), &folder)
+    put(run, &Place { hold: Some(marker(row)), ..place })
+}
+
+/// Its wake-ups and watches go in its folder, as they are now.
+pub(super) fn carry(run: &Path, row: &Journal) -> io::Result<()> {
+    let Some(folder) = original(run, row)? else { return Ok(()) };
+    let all = database(run).read(|tables| tables.all(&row.thing)).map_err(io::Error::other)?;
+    Contents::leave(&folder)?;
+    all.map_or(Ok(()), |all| all.save_as_files(&folder))
+}
+
+/// They live on the other computer now, and here in the trash with its folder.
+pub(super) fn forget(run: &Path, row: &Journal) -> io::Result<()> {
+    if original(run, row)?.is_none() {
+        return Ok(());
+    }
+    database(run).write(|tables| tables.remove_place(&row.thing)).map_err(io::Error::other)
 }
 
 pub(super) fn place(run: &Path, row: &mut Journal, staged: &Path, chats: &Path) -> io::Result<()> {
     let place = at(run, row.kind.unwrap_or(Kind::Chat), &row.thing)?;
-    if metadata(&place)?.is_some() {
+    let bot = row.kind == Some(Kind::Bot);
+    if bot && metadata(&place)?.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             "Its wake-up folder is on this computer already.",
         ));
     }
-    files::write_atomic_through(&staged.join("paused"), marker(row).as_bytes(), staged)?;
-    if row.kind != Some(Kind::Bot) {
-        files::write_atomic_through(
-            &staged.join("directory"),
-            chats.to_str().ok_or_else(invalid)?.as_bytes(),
-            staged,
-        )?;
+    if on_trial(run)? {
+        return Err(io::Error::other(UPDATED));
     }
+    let mut all = Contents::carried(staged, &row.thing)?.unwrap_or_default();
+    all.place = Place {
+        id: row.thing.clone(),
+        session: (!bot).then(|| row.thing.clone()),
+        directory: if bot { String::new() } else { chats.to_str().ok_or_else(invalid)?.to_owned() },
+        hold: Some(marker(row)),
+        retry: None,
+    };
     row.extra.insert("placed".into(), true.into());
     row.save(run)?;
+    database(run).write(|tables| {
+        // (Left of one that was here and is gone.)
+        tables.remove_place(&row.thing)?;
+        tables.put_all(&all)
+    }).map_err(io::Error::other)?;
+    if !bot {
+        return Ok(());
+    }
     files::create_private_dirs(place.parent().ok_or_else(invalid)?)?;
     files::replace_synced(staged, &place)
 }
@@ -152,10 +192,8 @@ pub(super) fn release(run: &Path, row: &Journal) -> io::Result<()> {
     if !row.extra.contains_key("folder") && row.extra.get("placed") != Some(&Value::Bool(true)) {
         return Ok(());
     }
-    let folder = at(run, row.kind.unwrap_or(Kind::Chat), &row.thing)?;
-    let paused = before(&folder)?;
-    let path = folder.join("paused");
-    match paused.as_deref().and_then(owner) {
+    let Some(place) = kept(run, &row.thing)? else { return Ok(()) };
+    match place.hold.as_deref().and_then(owner) {
         Some(held) if held == row.id => {}
         Some("moving") if row.extra.get("pauseRecorded") != Some(&Value::Bool(true)) => {
             if journals(run)
@@ -166,51 +204,39 @@ pub(super) fn release(run: &Path, row: &Journal) -> io::Result<()> {
                 return Ok(());
             }
         }
-        Some(_) => return Ok(()),
-        None if paused.is_some() => return files::sync_file_through(&path, &folder),
-        None if folder.is_dir() => return files::sync_folder_through(&folder, &folder),
-        None => return Ok(()),
+        _ => return Ok(()),
     }
-    if row.extra.get("wasPaused") == Some(&Value::Bool(true)) {
-        let was = row
-            .extra
-            .get("pausedAs")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        files::write_atomic_through(&path, was.as_bytes(), &folder)
+    let hold = (row.extra.get("wasPaused") == Some(&Value::Bool(true)))
+        .then(|| row.extra.get("pausedAs").and_then(Value::as_str).unwrap_or("paused").to_owned());
+    let folder = at(run, row.kind.unwrap_or(Kind::Chat), &row.thing)?;
+    if on_trial(run)? {
+        // (Its own files count again should the version before come back.)
+        let paused = folder.join("paused");
+        match &hold {
+            Some(hold) => files::write_atomic_through(&paused, hold.as_bytes(), &folder)?,
+            None => files::remove_file_synced(&paused)?,
+        }
+    } else if row.kind == Some(Kind::Bot) {
+        Contents::leave(&folder)?;
     } else {
-        files::remove_file_synced(&path)
+        files::remove_tree_synced(&folder)?;
     }
+    put(run, &Place { hold, ..place })
 }
 
 pub(super) fn discard(run: &Path, row: &Journal) -> io::Result<()> {
-    if row.extra.get("placed") != Some(&Value::Bool(true)) {
+    if row.extra.get("placed") != Some(&Value::Bool(true))
+        || kept(run, &row.thing)?.and_then(|place| place.hold).as_deref().and_then(owner) != Some(row.id.as_str())
+    {
         return Ok(());
     }
     let folder = at(run, row.kind.unwrap_or(Kind::Chat), &row.thing)?;
-    if before(&folder)?.as_deref().and_then(owner) != Some(row.id.as_str()) {
-        return Ok(());
+    if row.kind == Some(Kind::Bot) && metadata(&folder)?.is_some() {
+        let trash = home(run).join("trash").join(&row.id);
+        files::create_private_dirs(&trash)?;
+        files::replace_synced(&folder, &trash.join(&row.thing))?;
     }
-    let home = run.parent().expect("resident has a home");
-    let trash = home.join("trash").join(&row.id);
-    files::create_private_dirs(&trash)?;
-    files::replace_synced(&folder, &trash.join(&row.thing))
-}
-
-fn before(folder: &Path) -> io::Result<Option<String>> {
-    let Some(meta) = metadata(folder)? else {
-        return Ok(None);
-    };
-    if !meta.is_dir() {
-        return Err(invalid());
-    }
-    let paused = folder.join("paused");
-    if metadata(&paused)?.is_some_and(|meta| !meta.is_file()) {
-        return Err(invalid());
-    }
-    files::read(&paused)?
-        .map(|bytes| String::from_utf8(bytes).map_err(io::Error::other))
-        .transpose()
+    database(run).write(|tables| tables.remove_place(&row.thing)).map_err(io::Error::other)
 }
 
 fn metadata(path: &Path) -> io::Result<Option<std::fs::Metadata>> {
