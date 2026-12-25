@@ -166,6 +166,19 @@ pub fn brought(session: &Value) -> Vec<Rule> {
     held.into_iter().flatten().filter_map(Rule::of).filter(Rule::holds_back).collect()
 }
 
+/// What's never allowed in `session` (as it's kept) of its own, whatever your `settings` say: what it
+/// brought, and, where its approval isn't kept, what else it has.
+pub fn own(session: &Value, settings: &[Rule]) -> Vec<Rule> {
+    let yours = held(settings, kuvo_os::platform::person_home().as_deref());
+    let mut own = brought(session);
+    for rule in now(session, Some(settings)) {
+        if rule.holds_back() && !yours.contains(&rule) && !own.contains(&rule) {
+            own.push(rule);
+        }
+    }
+    own
+}
+
 pub use kuvo_protocol::settings_pages::permissions::is_readable;
 
 /// Your rules as they're kept, each read by itself. What one that can't be read may be for, by what
@@ -308,6 +321,17 @@ mod tests {
         assert_eq!(now(&session, Some(&[shell("git *", "allow"), shell("rm *", "deny")])), kept);
         let now = now(&session, Some(&[shell("rm *", "allow"), shell("npm *", "allow"), shell("git push *", "deny")]));
         assert_eq!(["git push", "git log", "rm a", "npm test"].map(|line| says(&now, line)), [Some("deny"), Some("allow"), Some("deny"), Some("ask")]);
+    }
+
+    #[test]
+    fn what_a_session_never_allows_of_its_own_is_told_from_yours() {
+        let (push, rm, scp) = (shell("git push *", "deny"), shell("rm *", "deny"), shell("scp *", "deny"));
+        let yours = std::slice::from_ref(&push);
+        let without = json!({"permissions": [shell("*", "ask"), rm, push]});
+        assert_eq!(own(&without, yours), [rm.clone()]);
+        // (What an approval's rules have besides is one of yours from before.)
+        let with = json!({"permissions": rules(Approval::AskFirst, &[], &[scp.clone()], Some(&[push.clone(), rm])), "metadata": {"kuvo": {"approval": "askFirst", "applied": "askFirst", "held": [scp]}}});
+        assert_eq!(own(&with, yours), [scp.clone()]);
     }
 
     // By hand, or by a newer Kuvo: one that can't be read takes none of the others with it.

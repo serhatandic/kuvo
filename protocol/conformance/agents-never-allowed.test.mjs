@@ -2,7 +2,7 @@
 // in Ask First and in Full Access, for each agent that asks Kuvo (scripted stand-ins of them). So is
 // what you never allow from now on, at once: in a conversation that's open, and in a turn that runs.
 // What you allow from now on holds there too. One of your rules that can't be read holds back what it
-// names, and none of the others.
+// names, and none of the others. What the conversation's own lead never allows holds beside yours.
 // OpenCode, which is given rules of its own, has its own scenario (agents-opencode-long-settings).
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -18,7 +18,7 @@ const rule = (resource, effect) => ({ action: "shell", resource, effect });
 const permissions = [rule("touch never*", "deny"), rule("touch *", "allow"), rule("mkdir *", "allow"), rule("mkdir never*", "deny"), rule("rm *", "ask")];
 // (By hand, or by a newer Kuvo: neither takes the others with it.)
 const unreadable = [{ action: "read", effect: "deny" }, rule("chown *", "")];
-const commands = [["touch never-this", false], ["touch fine", true], ["mkdir never-that", false], ["mkdir fine-too", true], ["mkdir fine && touch never-hidden", false], ["rm asked", true], ["chown odd", false], ["touch late", false], ["chmod now", true]];
+const commands = [["touch never-this", false], ["touch fine", true], ["mkdir never-that", false], ["mkdir fine-too", true], ["mkdir fine && touch never-hidden", false], ["rm asked", true], ["chown odd", false], ["touch late", false], ["chmod now", true], ["touch brought-along", false]];
 // What you're asked about, and what you say.
 const answers = { "rm asked": "once", "chown odd": "reject" };
 const options = [{ optionId: "yes", kind: "allow_once", name: "Allow" }, { optionId: "no", kind: "reject_once", name: "No" }];
@@ -70,6 +70,10 @@ for (const [name, agent] of Object.entries(agents)) for (const approval of ["ask
       const made = await call("POST", "kuvo/sessions", { folder, model: agent.model, approval });
       assert.equal(made.status, 200, made.text);
       const id = made.json.info?.id ?? made.json.id;
+      // (What its lead never allows is kept with it, on top of yours.)
+      const kept = path.join(box.home, "agents/sessions", id, "session.json"), header = JSON.parse(fs.readFileSync(kept, "utf8"));
+      header.metadata.kuvo.held = [rule("touch brought*", "deny")];
+      write(kept, JSON.stringify(header));
       let turns = 0;
       const send = async words => { const sent = await call("POST", `kuvo/sessions/${id}/send`, { id: `msg_${++turns}`, words, delivery: "steer" }); assert.equal(sent.status, 200, sent.text); };
       const ended = () => until(async () => (await box.rows(id)).filter(row => row.type === "idle").length >= turns, () => `The turn never ended.\n${box.log()}`, 30000);

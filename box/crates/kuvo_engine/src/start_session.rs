@@ -641,11 +641,16 @@ async fn create_as(
             notes["limits"] = limits.clone();
         }
     }
-    // (What's never allowed where its lead's lead is holds for it too, whenever its rules are made again.)
+    // (What its lead never allows of its own holds for it too, whenever its rules are made again.)
     if notes["held"].is_null()
-        && let Some(held) = parent.as_ref().and_then(|parent| parent.notes()?.get("held"))
+        && let Some(parent) = &parent
     {
-        notes["held"] = held.clone();
+        let lead = json!({ "permissions": parent.extra.get("permissions"), "metadata": { "kuvo": parent.notes() } });
+        let yours = kuvo_store::session_rules::read(settings["permissions"].as_array().map(Vec::as_slice).unwrap_or_default());
+        let own = kuvo_store::session_rules::own(&lead, &yours);
+        if !own.is_empty() {
+            notes["held"] = json!(own);
+        }
     }
     let mut body = json!({ "location": { "directory": folder }, "metadata": { "kuvo": notes },
         "permissions": permissions(applied, &settings, parent.as_ref(), &brought, project) });
