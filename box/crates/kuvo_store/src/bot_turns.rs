@@ -22,9 +22,6 @@ use crate::{
     shown::{blank, shown_in_flow},
 };
 
-/// Words along the way longer than this stay in the chat.
-const LONG: usize = 280;
-
 /// What a turn that ended is to the person.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Says {
@@ -420,15 +417,6 @@ fn pictures(text: &str) -> bool {
     PICTURE.is_match(text)
 }
 
-/// Words along the way that stay in the chat: long ones, or with a list, a table, a second
-/// paragraph or a picture.
-pub fn stays(text: &str) -> bool {
-    static BUILT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?m)\S[^\S\n]*\n[^\S\n]*\n\s*\S|^\s*(?:[-*+]|\d{1,9}[.)])\s+\S|^\s*\|.*\|\s*$").expect("a pattern")
-    });
-    text.trim().chars().count() > LONG || BUILT.is_match(text) || pictures(text)
-}
-
 /// One part of a turn's words.
 pub struct Words<'a> {
     pub row: usize,
@@ -437,10 +425,6 @@ pub struct Words<'a> {
     pub noted: bool,
     /// Where what's for the person begins in it, where it's marked so.
     pub meant: Option<usize>,
-    /// The first after a message of the person's that came as the bot worked.
-    pub answers: bool,
-    /// A step follows it, before anything the person wrote.
-    pub stepped: bool,
     /// The step right after it, by its row and where it is in it.
     pub stepped_at: Option<(usize, usize)>,
     /// Those with no step or message of the person's between them are one message.
@@ -450,10 +434,9 @@ pub struct Words<'a> {
 /// The words a turn's `rows` (oldest first) show in its chat, in order.
 pub fn words<'a>(rows: &[&'a Value]) -> Vec<Words<'a>> {
     let mut found: Vec<Words> = Vec::new();
-    let (mut worked, mut answers, mut message) = (false, false, 0);
+    let mut message = 0;
     for (at, row) in rows.iter().enumerate() {
         if persons_word(row) && !waits(row) {
-            answers = worked;
             message += 1;
         }
         if row["type"] != "assistant" {
@@ -463,13 +446,9 @@ pub fn words<'a>(rows: &[&'a Value]) -> Vec<Words<'a>> {
         let posted = kuvo["posted"]["group"].is_string();
         let holds = |mark: &Value, part: usize| mark.as_array().into_iter().flatten().any(|each| *each == part);
         for (part, content) in row["content"].as_array().into_iter().flatten().enumerate() {
-            worked = true;
             match content["type"].as_str() {
                 Some("tool") => {
-                    found.iter_mut().rev().take_while(|words| words.message == message).for_each(|words| {
-                        words.stepped = true;
-                        words.stepped_at = Some((at, part));
-                    });
+                    found.iter_mut().rev().take_while(|words| words.message == message).for_each(|words| words.stepped_at = Some((at, part)));
                     message += 1;
                 }
                 Some("text") if !posted && !blank(&content["text"]) && !holds(&kuvo["limitWords"], part) => found.push(Words {
@@ -479,8 +458,6 @@ pub fn words<'a>(rows: &[&'a Value]) -> Vec<Words<'a>> {
                     noted: holds(&kuvo["noted"], part),
                     meant: kuvo["meant"].as_array().into_iter().flatten().find(|each| each[0] == part)
                         .and_then(|each| usize::try_from(each[1].as_u64()?).ok()).filter(|from| content["text"].as_str().is_some_and(|text| text.is_char_boundary(*from))),
-                    answers: std::mem::take(&mut answers),
-                    stepped: false,
                     stepped_at: None,
                     message,
                 }),

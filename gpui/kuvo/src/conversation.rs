@@ -201,6 +201,8 @@ pub struct ConversationView {
     /// The questions of its sessions still waiting on it, opened for them until they're answered
     /// ([`ConversationView::keep_asks_open`]).
     waiting_asks: Rc<HashSet<Fold>>,
+    /// How the rows of a bot's chat stood when they were last drawn.
+    stood: Vec<(String, Option<f64>, entries::Next)>,
     /// Its composer, which the workspace keeps (with its draft) while you're elsewhere.
     composer: Entity<Composer>,
     /// What it waits on you for, in the composer's place while anything does.
@@ -403,6 +405,7 @@ impl ConversationView {
             asked_earlier: Rc::default(),
             open: HashSet::new(),
             waiting_asks: Rc::default(),
+            stood: Vec::new(),
             asks: cx.new(|cx| AskCard::new(client.clone(), session.clone(), computer, cx)),
             bars: cx.new(|cx| WorkBars::new(client.clone(), nearest.clone(), session.clone(), live, cx)),
             composer,
@@ -1040,8 +1043,10 @@ impl ConversationView {
         .detach();
     }
 
-    /// The rows of the reply that ends at row `end` (its last words), in order.
+    /// The rows of the reply that ends at row `end` (its last words), in order. In a bot's chat
+    /// those words are a message of their own.
     fn reply_rows(&self, end: usize) -> Vec<usize> {
+        if self.bot.is_some() { return vec![end]; }
         entries::reply_ends(&self.entries).into_iter().enumerate().filter(|(_, at)| *at == Some(end)).map(|(ix, _)| ix).collect()
     }
 
@@ -3042,6 +3047,18 @@ impl ConversationView {
         }, |id| self.queued().iter().any(|item| item.id == id && item.shown_in.as_deref() == Some("conversation"))))
     }
 
+    /// Has the rows that stand otherwise now measured again: what comes under a row says how much
+    /// room it has, and a picture that comes can start a message.
+    fn rows_stand(&mut self, now: &[BotRow]) {
+        let now = || self.entries.iter().map(Entry::key).zip(now).map(|(key, row)| (key, row.began, row.next));
+        if self.stood.iter().map(|(key, began, next)| (key.as_str(), *began, *next)).eq(now()) { return; }
+        let was: HashMap<&str, _> = self.stood.iter().map(|(key, began, next)| (key.as_str(), (*began, *next))).collect();
+        for (ix, _) in now().enumerate().filter(|(_, (key, began, next))| was.get(key).is_some_and(|was| *was != (*began, *next))) {
+            self.list.list_state().remeasure_items(ix..ix + 1);
+        }
+        self.stood = now().map(|(key, began, next)| (key.to_owned(), began, next)).collect();
+    }
+
     /// The selectable text of `entry`, as it's drawn. (A bot's line while it works opens nothing.)
     fn units_of(&self, entry: &Entry, open: &HashSet<Fold>, items: Option<&crate::queue::chat_references::Items>) -> Vec<selection::Unit> {
         if self.bot.is_some() && matches!(entry, Entry::Working(_)) { return Vec::new(); }
@@ -3113,6 +3130,7 @@ impl Render for ConversationView {
             let ends = Rc::new(entries::reply_ends(&self.entries));
             let sign_ins = self.sign_ins(window, cx);
             let bot_rows = self.bot_rows(sign_ins.as_ref(), cx).map(Rc::new);
+            if let Some(rows) = &bot_rows { self.rows_stand(rows); }
             let end_of = {
                 let bot_rows = bot_rows.clone();
                 move |ix: usize| match &bot_rows {
@@ -3285,7 +3303,7 @@ impl Render for ConversationView {
                     let (copy_key, quote_key, edit_key) = (key.clone(), key.clone(), key.clone());
                     entries::Actions {
                         of: key.clone(),
-                        time,
+                        time: bot.is_none_or(|row| !row.inset).then_some(time),
                         shown: ends_reply && hovered_end == Some(ix),
                         now: this.now(),
                         copied: this.copied.as_ref().is_some_and(|(copied, _)| *copied == key),
@@ -3302,7 +3320,7 @@ impl Render for ConversationView {
                         let actions = actions.map(|actions| (entries::actions_row(entry.key(), false, &actions, cx), actions.shown));
                         let greeting = crate::chief::greeting(chief, words, cx);
                         match bot {
-                            Some(row) => entries::frame_for_bot(ix, entry.key(), greeting, actions, row, &around.worker, &looks),
+                            Some(row) => entries::frame_for_bot(ix, entry, greeting, space::S5, actions, row, &around, &looks),
                             None => entries::frame_with(ix, entry.key(), greeting, false, actions),
                         }
                     }

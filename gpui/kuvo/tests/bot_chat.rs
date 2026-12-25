@@ -1,7 +1,8 @@
-//! A bot's own chat: open text beside its face, one message a turn, without what it did or what
-//! started it, and while it works there's the one live line. Through the real window, against the
+//! A bot's own chat: everything it wrote apart is a message, with its face and its time over it,
+//! without what it did or what started it, and while it works there's the one live line. Through the real window, against the
 //! stand-in box.
 
+use base64::Engine as _;
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::conversation::ConversationView;
@@ -126,10 +127,14 @@ fn shown(cx: &mut VisualTestContext, selector: &str) -> bool {
     bounds(cx, selector).is_some()
 }
 
-/// The rows a face stands at.
+/// The rows its messages start at, each with its face and its time.
 fn faces(view: &Entity<ConversationView>, cx: &mut VisualTestContext) -> Vec<String> {
     let keys: Vec<String> = view.read_with(cx, |view, _| view.entries().iter().map(|entry| entry.key().to_owned()).collect());
-    keys.into_iter().filter(|key| shown(cx, &format!("face-{key}"))).collect()
+    keys.into_iter().filter(|key| {
+        let face = shown(cx, &format!("face-{key}"));
+        assert_eq!(face, shown(cx, &format!("message-time-{key}")) && !key.starts_with("you"), "{key}");
+        face
+    }).collect()
 }
 
 fn click(cx: &mut VisualTestContext, selector: &str) {
@@ -141,14 +146,15 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
 #[gpui::test]
 fn every_message_starts_at_the_bots_face(cx: &mut TestAppContext) {
     let (view, cx) = open(BOT, &two_turns(), false, cx);
-    assert_eq!(faces(&view, cx), ["answer#1", "report#1"], "a face a turn, at its first words");
-    let (face, answer, report) = (at(cx, "face-answer#1"), at(cx, "words-answer"), at(cx, "words-report"));
+    assert_eq!(faces(&view, cx), ["answer#1", "report#1"], "its face at each");
+    let (face, time, answer, report) = (at(cx, "face-answer#1"), at(cx, "message-time-answer#1"), at(cx, "words-answer"), at(cx, "words-report"));
     let composer = at(cx, "composer-card");
     assert_eq!(face.left(), composer.left(), "the face lines up with the composer");
-    assert_eq!(answer.left(), face.right() + px(10.), "its words stand beside it");
+    assert_eq!(answer.left(), face.right() + px(10.), "its words stand past it");
+    assert_eq!(time.left(), answer.left(), "in line with its time");
     assert_eq!(answer.right(), composer.right());
     assert_eq!(report.left(), answer.left());
-    assert!((face.center().y - (answer.top() + px(10.))).abs() <= px(1.), "level with the first line");
+    assert!((face.center().y - time.center().y).abs() <= px(1.) && time.bottom() <= answer.top(), "level with its time, over the words");
 }
 
 /// Neither what it did, nor what came to it, nor what it sent on: not in the chat, nor under a
@@ -192,7 +198,7 @@ fn while_it_works_there_is_one_line_with_its_face_and_nothing_to_open(cx: &mut T
     let (view, cx) = open(BOT, &messages, true, cx);
     assert!(shown(cx, "entry-working"));
     assert!(!shown(cx, "steps-now") && !shown(cx, "tool-now:0") && !shown(cx, "tool-now:2"), "no count and no steps");
-    assert_eq!(faces(&view, cx), ["answer#1", "report#1"], "its face is on the line that says what it's doing");
+    assert_eq!(faces(&view, cx), ["answer#1", "report#1", "now#1"], "what it said so far is a message already");
     let (said, line) = (at(cx, "words-now"), at(cx, "entry-working"));
     assert!(said.bottom() <= line.top());
     assert_eq!(said.left(), at(cx, "words-report").left());
@@ -205,13 +211,13 @@ fn while_it_works_there_is_one_line_with_its_face_and_nothing_to_open(cx: &mut T
     assert!(shown(cx, "ask-card") && !shown(cx, "waits-for-you") && !shown(cx, "tool-now:2"));
     view.update(cx, |view, cx| view.take_asks(Default::default(), cx));
 
-    // The reply comes: the line is gone, and the message has its face.
+    // The reply comes: the line is gone, and what it said before stays.
     let last = messages.len() - 1;
     messages[last] = said_with("now", 1_000., json!([ran("first"), words("The box half is in."), ran("second"), words("And so is the page.")]));
     messages.push(over("over3", 500.));
     take(&view, conversation(BOT, &messages, false), cx);
     assert!(!shown(cx, "entry-working") && !shown(cx, "steps-now"));
-    assert_eq!(faces(&view, cx).len(), 3);
+    assert_eq!(faces(&view, cx), ["answer#1", "report#1", "now#1", "now#3"]);
 }
 
 #[gpui::test]
@@ -303,29 +309,86 @@ fn a_group_chats_result_is_the_bots_own_message(cx: &mut TestAppContext) {
     assert!(!shown(cx, "letter-result-0-line"));
 }
 
-/// What it said along the way goes as its next words start.
+/// A turn as busy as they get: short words between its steps, pictures with and without words, and
+/// the answer. Each is a message, with its own time, while it works and after; every word stays.
+fn busy() -> Vec<Value> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(320, 200).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let png = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+    let picture = |id: &str| json!({ "type": "tool", "id": id, "name": "generate_image", "state": { "status": "completed", "input": { "prompt": "The page" },
+        "content": [{ "type": "file", "mime": "image/png", "uri": format!("data:image/png;base64,{png}"), "name": "page.png" }] } });
+    vec![
+        you("you", 1_500_000.),
+        said_with("drafts", 1_400_000., json!([picture("p1")])),
+        said_with("verdict", 1_200_000., json!([words("The verdict is in: yes."), ran("read")])),
+        said_with("out", 1_000_000., json!([words("It goes out now."), ran("push")])),
+        said_with("light", 700_000., json!([picture("p2")])),
+        said_with("answer", 690_000., json!([words("Right, none of those lines come back.")])),
+        over("over", 680_000.),
+    ]
+}
+
 #[gpui::test]
-fn words_along_the_way_go_as_the_next_come(cx: &mut TestAppContext) {
-    let along = "Two of its tests fail. I'm looking at the first one.";
-    let mut all = vec![you("you", 90_000.), said_with("on", 80_000., json!([words(along), ran("check")])), said_with("answer", 70_000., json!([words("Halfway.")]))];
+fn everything_it_wrote_apart_is_a_message_with_its_time(cx: &mut TestAppContext) {
+    let all = busy();
+    let (view, cx) = open(BOT, &all[..4], true, cx);
+    assert_eq!(faces(&view, cx), ["drafts", "verdict", "out"], "while it works");
+    let line = at(cx, "entry-working");
+    assert!(at(cx, "words-out").bottom() + px(20.) <= line.top() + px(1.), "the line of what it's doing is under the last");
+
+    take(&view, conversation(BOT, &all, false), cx);
+    assert_eq!(faces(&view, cx), ["drafts", "verdict", "out", "light"], "and after");
+    let apart = |cx: &mut VisualTestContext, words: &str, next: &str| at(cx, &format!("face-{next}")).center().y - px(11.) - at(cx, words).bottom();
+    for (one, next) in [("words-verdict", "out"), ("words-out", "light")] {
+        assert!((apart(cx, one, next) - px(24.)).abs() <= px(1.), "{one}: {:?}", apart(cx, one, next));
+    }
+    assert!(!shown(cx, "face-answer") && at(cx, "words-answer").top() > at(cx, "face-light").bottom(), "pictures and their words are one");
+
+    // Copy is of the one message.
+    let row = at(cx, "words-out").center();
+    cx.simulate_mouse_move(row, None, Modifiers::default());
+    cx.run_until_parked();
+    click(cx, "message-copy-out");
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("It goes out now."));
+    let last = at(cx, "words-answer").center();
+    cx.simulate_mouse_move(last, None, Modifiers::default());
+    cx.run_until_parked();
+    click(cx, "message-copy-answer");
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("Right, none of those lines come back."), "not the whole turn");
+}
+
+/// What it says comes under what it said, which stays where it is.
+#[gpui::test]
+fn what_it_said_stays_as_its_next_words_come(cx: &mut TestAppContext) {
+    let mut all = vec![you("you", 90_000.), said_with("on", 80_000., json!([words("I'm looking at the first one."), ran("check")]))];
     all[1]["finish"] = json!("tool-calls");
-    let (view, cx) = open(BOT, &all[..2], true, cx);
-    assert!(shown(cx, "entry-on"), "the latest it said");
+    let (view, cx) = open(BOT, &all, true, cx);
     view.update(cx, |view, cx| {
-        let mut live = conversation(BOT, &all[..2], true);
-        live.apply(&json!({ "type": "session.step.started", "data": { "sessionID": BOT, "assistantMessageID": "answer" } }));
+        let mut live = conversation(BOT, &all, true);
+        live.apply(&json!({ "type": "session.step.started", "data": { "sessionID": BOT, "assistantMessageID": "answer", "started": NOW } }));
+        // (As a computer with an earlier version says it.)
         live.apply(&json!({ "type": "session.text.started", "data": { "sessionID": BOT, "assistantMessageID": "answer", "ordinal": 0, "folded": { "on": [0] } } }));
         live.apply(&json!({ "type": "session.text.delta", "data": { "sessionID": BOT, "assistantMessageID": "answer", "ordinal": 0, "delta": "Half" } }));
         view.take(ConversationUpdate::Conversation(live), cx);
     });
     cx.run_until_parked();
-    assert!(shown(cx, "entry-answer") && !shown(cx, "note-on:0"));
-    let words = |view: &Entity<ConversationView>, cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.entries().iter().filter(|entry| matches!(entry, Entry::Words { .. })).count());
-    assert_eq!(words(&view, cx), 1);
+    assert_eq!(faces(&view, cx), ["on", "answer"]);
+    assert!(shown(cx, "message-copy-on") && !shown(cx, "message-copy-answer"), "one that's still coming can't be copied");
+    let gap = at(cx, "face-answer").center().y - px(11.) - at(cx, "words-on").bottom();
+    assert!((gap - px(24.)).abs() <= px(1.), "{gap:?}");
+}
 
-    all[1]["metadata"] = json!({ "kuvo": { "folded": [0] } });
-    all.push(over("over1", 60_000.));
-    take(&view, conversation(BOT, &all, false), cx);
-    assert_eq!(words(&view, cx), 1);
-    assert!(!shown(cx, "note-on:0") && !shown(cx, "tool-on:1"));
+/// One from another day says so, and in a narrow window it keeps to its line.
+#[gpui::test]
+fn a_message_from_another_day_says_so(cx: &mut TestAppContext) {
+    const DAY: f64 = 86_400_000.;
+    let (view, cx) = open(BOT, &[you("you", DAY + 90_000.), said_with("answer", DAY, json!([words("Halfway.")])), over("over1", DAY - 1_000.), said_with("report", 1_000., json!([words("Done.")])), over("over2", 500.)], false, cx);
+    assert_eq!(faces(&view, cx), ["answer", "report"]);
+    let (before, today) = (at(cx, "message-time-answer"), at(cx, "message-time-report"));
+    assert!(before.size.width > today.size.width * 2., "Yesterday at …: {before:?}, {today:?}");
+    cx.simulate_resize(size(px(420.), px(700.)));
+    cx.run_until_parked();
+    let narrow = at(cx, "message-time-answer");
+    assert_eq!(narrow.size, before.size);
+    assert!(narrow.bottom() <= at(cx, "words-answer").top());
 }

@@ -139,9 +139,6 @@ fn owed(mut row: Value, key: &str, value: Value) -> Value {
     row["metadata"]["kuvo"][key] = value;
     row
 }
-fn folded(row: &Value) -> Value {
-    row["metadata"]["kuvo"]["folded"].clone()
-}
 
 /// What a bot writes in a turn the person didn't start stays out of its chat, and is no news to
 /// the dot or the notification, unless it's marked for them.
@@ -319,65 +316,54 @@ async fn a_group_chats_turn_that_went_on_after_a_limit_names_it() {
     assert_eq!(chat.last().await.0, Says::Private);
 }
 
-/// What it says along the way gives way to its last message, unless it's long or built of more than a
-/// sentence or two; its last message always stays, whatever it does after it.
+/// Everything a bot says in a turn of the person's stays where it was said, short or long, on its way
+/// or at its end: while it works, once it's over, after a restart, and wherever a page of it is cut
+/// (which is how their other computers read it).
 #[tokio::test]
-async fn words_along_the_way_give_way_to_the_last() {
-    let long = "The relay drops the first message after a wake-up. ".repeat(7);
+async fn every_word_of_a_turn_of_theirs_stays() {
     let rows = vec![
-        you("Fix the relay"),
-        wrote(&[text("Let me look at the relay."), shell()]),
-        wrote(&[text(&long), shell()]),
-        wrote(&[text("Two things are wrong:\n- the timer\n- the retry"), shell()]),
-        wrote(&[text("First this.\n\nThen that."), shell()]),
-        wrote(&[text("| a | b |\n|---|---|\n| 1 | 2 |"), shell()]),
-        wrote(&[text("Now the tests, in\ntwo lines."), shell()]),
-        wrote(&[text("Fixed.")]),
-        wrote(&[text("It holds now."), shell()]),
+        you("I won't be seeing these with the new version, right?"),
+        wrote(&[text("I'm drawing it."), shell()]),
+        wrote(&[tool("show_file", json!({ "path": "/a.png" }))]),
+        wrote(&[text("The verdict is in: yes."), shell()]),
+        news("finished"),
+        wrote(&[text("Everything checks out, so it goes out now."), shell()]),
+        wrote(&[shell()]),
+        wrote(&[text("The first pictures exist."), text("I'm looking at them."), shell()]),
+        you("And the tests?"),
+        wrote(&[text("They run now."), shell()]),
+        wrote(&[text("Right, none of those lines come back."), shell()]),
         ended("succeeded"),
     ];
-    let mine = chat(true, rows.clone());
-    let page = mine.whole().await;
-    let gone: Vec<Value> = page.iter().map(folded).collect();
-    let (stays, goes) = (Value::Null, json!([0]));
-    assert_eq!(gone, [&stays, &goes, &stays, &stays, &stays, &stays, &goes, &stays, &stays, &stays].map(Clone::clone));
-    // A page that ends before the turn does says the same, wherever it's cut.
-    for cut in 2..rows.len() {
-        let (older, newer) = (mine.page(0, cut).await, mine.page(cut, rows.len()).await);
-        let cut_gone: Vec<Value> = older.iter().chain(&newer).map(folded).collect();
-        assert_eq!(cut_gone, gone, "cut at {cut}");
+    let said = [
+        "in: I won't be seeing these with the new version, right?",
+        "I'm drawing it. <shell>",
+        "<show_file>",
+        "The verdict is in: yes. <shell>",
+        "Everything checks out, so it goes out now. <shell>",
+        "<shell>",
+        "The first pictures exist. I'm looking at them. <shell>",
+        "in: And the tests?",
+        "They run now. <shell>",
+        "Right, none of those lines come back. <shell>",
+        "end: succeeded",
+    ];
+    let running = chat(true, rows[..rows.len() - 1].to_vec());
+    assert_eq!(shown(&running.whole().await), said[..said.len() - 1]);
+    let mut over = chat(true, rows.clone());
+    let page = over.whole().await;
+    assert_eq!(shown(&page), said);
+    assert!(page.iter().all(|row| row["metadata"]["kuvo"]["folded"].is_null()), "nor does an app from before hide any");
+    for cut in 1..rows.len() {
+        assert_eq!(shown(&[over.page(0, cut).await, over.page(cut, rows.len()).await].concat()), said, "cut at {cut}");
     }
+    let again = tempfile::tempdir().unwrap();
+    over.engine = Engine::new(again.path().to_owned(), Default::default()).unwrap().with_agent_sessions(over.source.clone());
+    assert_eq!(shown(&over.whole().await), said, "started again");
     // A coding session's words are its own, a bot's marks too.
     let theirs = chat(false, vec![news("finished"), wrote(&[text("Looking."), shell()]), wrote(&[text("[for you] Done.")]), ended("succeeded")]);
     let page = theirs.whole().await;
-    assert_eq!((page.len(), folded(&page[1])), (4, Value::Null));
-    assert_eq!(page[2]["content"][0]["text"], "[for you] Done.");
-}
-
-/// The first words after a message you wrote as it worked stay under it, whatever it writes later.
-#[tokio::test]
-async fn its_first_words_after_yours_stay() {
-    let rows = vec![
-        you("Look at the build"),
-        wrote(&[text("Looking at the build."), shell()]),
-        you("Did you forget the relay?"),
-        wrote(&[shell()]),
-        wrote(&[text("No, the relay is next."), shell()]),
-        wrote(&[text("On it."), shell()]),
-        wrote(&[text("The build is done.")]),
-        you("And the relay?"),
-        wrote(&[text("Done too.")]),
-        ended("succeeded"),
-    ];
-    let chat = chat(true, rows.clone());
-    let gone: Vec<Value> = chat.whole().await.iter().map(folded).collect();
-    assert_eq!(gone[1], json!([0]));
-    assert_eq!(gone[4], Value::Null, "the answer stays");
-    assert_eq!(gone[5], json!([0]));
-    assert_eq!(gone[6], Value::Null, "what you wrote back to stays over it");
-    // (On a page that starts with your message too, where only what's before it says it was mid-work.)
-    let cut: Vec<Value> = chat.page(2, 10).await.iter().map(folded).collect();
-    assert_eq!(cut, gone[2..]);
+    assert_eq!((page.len(), &page[2]["content"][0]["text"]), (4, &json!("[for you] Done.")));
 }
 
 /// A page cut anywhere shows what the whole of it would, however far off a turn began or ends.
@@ -425,17 +411,12 @@ async fn a_running_turn_shows_once_its_for_the_person() {
     assert_eq!(self::chat(false, vec![you("Hi")]).engine.live_turn(CHAT).await, Ok(None));
 }
 
-/// While it works, the words before its next message give way as that one starts, and half a mark
-/// isn't shown.
+/// While it works half a mark isn't shown, and what it said before stays.
 #[tokio::test]
-async fn a_running_turn_shows_its_last_words_only() {
-    let chat = chat(true, vec![you("Look at it"), wrote(&[text("Looking at the build."), shell()]), wrote(&[shell()]), wrote(&[text("[fo")])]);
-    chat.source.rows.lock().unwrap()[3]["time"] = json!({ "created": 4 });
-    let live = chat.engine.live_folded(CHAT, "m003").await;
-    assert_eq!(live, Some(json!({ "m001": [0] })));
-    let page = chat.whole().await;
-    assert_eq!(folded(&page[1]), Value::Null, "the last words that can be read stay");
-    assert_eq!(page[3]["content"][0]["text"], "");
+async fn a_running_turn_shows_no_half_mark() {
+    let chat = chat(true, vec![you("Look at it"), wrote(&[text("Looking at the build."), shell()]), wrote(&[text("[fo")])]);
+    chat.source.rows.lock().unwrap()[2]["time"] = json!({ "created": 3 });
+    assert_eq!(shown(&chat.whole().await), ["in: Look at it", "Looking at the build. <shell>", ""]);
 }
 
 /// A hit in what the chat doesn't show would lead nowhere.

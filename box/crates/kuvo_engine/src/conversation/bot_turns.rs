@@ -1,16 +1,15 @@
 //! A bot's page, as `kuvo_store::bot_turns` decides what of each of its turns is for the person:
-//! only that is on it. In what they asked for, the words along the way that its last ones replace
-//! are named (`metadata.kuvo.folded`). A page that starts in the middle of a group chat's turn names
+//! only that is on it. A page that starts in the middle of a group chat's turn names
 //! the group (`metadata.kuvo.groupTurn`), as the message that began the turn does.
 
-use std::{collections::BTreeMap, hash::{DefaultHasher, Hash, Hasher}, time::Duration};
+use std::{collections::BTreeMap, hash::{DefaultHasher, Hash, Hasher}};
 
 use kuvo_store::{
     bot_note,
-    bot_turns::{Judged, Says, Shows, group_at, judged, last, start_of, stays, waits, went_on_at, words, yours},
+    bot_turns::{Judged, Says, Shows, group_at, judged, start_of, waits, went_on_at, yours},
     message_origin::goes_on,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::turn_words::{kuvo_marks, oldest_first};
 use crate::{AgentSessionSource, Engine};
@@ -21,19 +20,6 @@ const MORE: u32 = 100;
 const MOST: usize = 2_000;
 /// The rows a live turn's words are looked for in.
 const LIVE: u32 = 120;
-/// How long a live event waits for its marks: without them, the read that follows brings them.
-const WAIT: Duration = Duration::from_millis(500);
-
-/// The words of a turn's `rows` that its last ones replace, by row.
-fn folded(rows: &[&Value]) -> BTreeMap<usize, Vec<usize>> {
-    let words = words(rows);
-    let along = words.len() - last(&words).len();
-    let mut folded = BTreeMap::<usize, Vec<usize>>::new();
-    for each in words[..along].iter().filter(|each| each.stepped && !each.answers && !stays(each.text)) {
-        folded.entry(each.row).or_default().push(each.part);
-    }
-    folded
-}
 
 /// The turns in `rows` (oldest first), each from its first row up to its end, or the last one's
 /// last row.
@@ -71,7 +57,7 @@ fn whole_turns(rows: &[&Value]) -> Vec<(usize, usize, bool)> {
 fn mark(rows: &mut Vec<Value>, order: &[usize], before: &[Value], after: &[Value], whole: bool) {
     let all: Vec<&Value> = before.iter().chain(order.iter().map(|at| &rows[*at])).chain(after).collect();
     let on_page = |at: usize| at.checked_sub(before.len()).and_then(|at| order.get(at)).copied();
-    let mut marks: Vec<(usize, &str, Value)> = Vec::new();
+    let mut marks: Vec<(usize, Value)> = Vec::new();
     // (Its first row says whose turn it's in the middle of, and so does what has one go on.)
     for (n, row) in order.iter().enumerate() {
         let at = before.len() + n;
@@ -80,7 +66,7 @@ fn mark(rows: &mut Vec<Value>, order: &[usize], before: &[Value], after: &[Value
         }
         let (start, _) = start_of(&all, at);
         if start < at && let Some(group) = group_at(&all[start..=at], at - start) {
-            marks.push((*row, "groupTurn", group));
+            marks.push((*row, group));
         }
     }
     let mut shows: BTreeMap<usize, Shows> = BTreeMap::new();
@@ -88,13 +74,8 @@ fn mark(rows: &mut Vec<Value>, order: &[usize], before: &[Value], after: &[Value
         let turn = judged(&all[start..=end], begun || whole);
         shows.extend(turn.shows.into_iter().enumerate().filter_map(|(n, shows)| Some((on_page(start + n)?, shows))));
     }
-    for (from, end) in turns(&all) {
-        for (at, parts) in folded(&all[from..=end]) {
-            marks.extend(on_page(from + at).filter(|row| shows.get(row) == Some(&Shows::Whole)).map(|row| (row, "folded", json!(parts))));
-        }
-    }
-    for (row, mark, value) in marks {
-        kuvo_marks(&mut rows[row]).insert(mark.into(), value);
+    for (row, group) in marks {
+        kuvo_marks(&mut rows[row]).insert("groupTurn".into(), group);
     }
     let mut at = 0;
     rows.retain_mut(|row| {
@@ -207,28 +188,6 @@ impl Engine {
         }
         Ok(Some(LiveTurn { theirs: asked.is_some() || says == Says::Private, shown }))
     }
-
-    /// The words of the running turn that its next message replaces as that starts in row `row`, by
-    /// row: a client drops them before the page is read again.
-    pub async fn live_folded(&self, session: &str, row: &str) -> Option<Value> {
-        tokio::time::timeout(WAIT, self.folded_at(session, row)).await.ok().flatten()
-    }
-
-    async fn folded_at(&self, session: &str, row: &str) -> Option<Value> {
-        if !self.is_bots(session).await {
-            return None;
-        }
-        let mut rows = self.agent_source()?.recent(session, LIVE).await.ok()?;
-        rows.reverse();
-        rows.truncate(rows.iter().position(|each| each["id"] == row)? + 1);
-        bot_note::read(&mut rows);
-        // (The message that starts: its words are still to come.)
-        rows.last_mut()?["content"].as_array_mut()?.push(json!({ "type": "text", "text": "…" }));
-        let from = rows.iter().rposition(|row| row["type"] == "idle").map_or(0, |at| at + 1);
-        let turn: Vec<&Value> = rows[from..].iter().collect();
-        let folded: Map<String, Value> = folded(&turn).into_iter().map(|(at, parts)| (id(turn[at]).to_owned(), json!(parts))).collect();
-        (!folded.is_empty()).then_some(Value::Object(folded))
-    }
 }
 
 /// A bot's latest turn as clients that follow it are told of it.
@@ -273,8 +232,8 @@ async fn before(source: &dyn AgentSessionSource, session: &str, rows: &[Value]) 
     }
 }
 
-/// The rows after a page that its last turn goes on in, oldest first: to its end, or, where the
-/// person wrote in it, to its next words, which say whether the page's own are its last.
+/// The rows after a page that its last turn goes on in, oldest first: to its end, but none where the
+/// person wrote in it, as all of it is theirs then.
 async fn after(source: &dyn AgentSessionSource, session: &str, before: &[Value], rows: &[Value]) -> Vec<Value> {
     let page: Vec<&Value> = before.iter().chain(oldest_first(rows).into_iter().map(|at| &rows[at])).collect();
     let mut found: Vec<Value> = Vec::new();
@@ -284,8 +243,7 @@ async fn after(source: &dyn AgentSessionSource, session: &str, before: &[Value],
         // (One that stopped at a usage limit may have gone on.)
         let ends = (last..all.len()).find(|at| all[*at]["type"] == "idle" && (all[*at]["outcome"] != "failed" || all[at + 1..].iter().any(|row| row["type"] == "user" && !waits(row) && !goes_on(row))));
         let (from, _) = start_of(&all, last);
-        let theirs = page[from..].iter().any(|row| yours(row));
-        ends.is_some() || theirs && (words(&page[from..]).is_empty() || !words(&found.iter().collect::<Vec<_>>()).is_empty())
+        ends.is_some() || page[from..].iter().any(|row| yours(row))
     };
     let (mut last, mut limit) = (id(page[page.len() - 1]).to_owned(), FIRST);
     while !over(&found) && found.len() < MOST {

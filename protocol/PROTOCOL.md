@@ -1113,9 +1113,7 @@ full. A client goes back from a full page, or where it says so (OpenCode has a `
 says there's something to read, and `session.execution.*` and the working line go on as in any turn.
 A bot begins what is for the person with `[for you]` (`[note]`, from before, is for quiet work); the
 box takes the marks off every page, event and list, half written too, so a client never sees one.
-`metadata.kuvo.folded` on a step names the parts of its `content` whose words a later message
-replaces, and which don't show; live, `session.text.started` carries the ones that now do as
-`data.folded` (`{message: parts}`). An older box sends every turn whole.
+An older box sends every turn whole.
 
 A successful `start_session` tool step carries optional `startedSession: {session, title, computer:
 {id, name}}`, naming the session it made and the computer it was started on (id is its computer
