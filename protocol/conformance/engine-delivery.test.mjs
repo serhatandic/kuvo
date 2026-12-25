@@ -7,6 +7,7 @@ import path from "node:path";
 import { openLine, readJSON, relayAddress, request, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { parkedTimers } from "./idle-counter.mjs";
+import { receipts } from "./line.mjs";
 import { draw, thinClient } from "./thin-client.mjs";
 
 const headers = { "x-kuvo-from": "app" };
@@ -711,9 +712,7 @@ test("a computer that's asleep holds up no message for another computer's conver
   await committed({ primary }, waiting, "The message for the computer that slept never went once it woke.", 30000);
   await reached(Asleep.agents, "For the one asleep", "The message never reached the woken computer's agent.");
   // Where it waited: which computer it came from, saved there when, and when it came here.
-  const receipts = path.join(Awake.home, "run", "draft-receipts");
-  const kept = fs.readdirSync(receipts).map(name => readJSON(path.join(receipts, name)))
-    .find(receipt => receipt.draft?.id === "msg_forAwake");
+  const kept = receipts(Awake.home, "draft").map(row => row.answer).find(answer => answer?.outcome.message === "msg_forAwake");
   assert.ok(kept, "The awake computer kept no receipt of the message.");
   assert.equal(kept.from?.computer, listingKey, "Its receipt doesn't say which computer it came from.");
   assert.ok(kept.from.savedAt > 0 && kept.from.savedAt <= kept.from.arrivedAt, JSON.stringify(kept.from));

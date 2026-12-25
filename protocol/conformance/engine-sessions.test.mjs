@@ -2123,6 +2123,29 @@ test("durability: a Send Now staged in the transcript but not handed to its adap
   assert.equal((await userRows(here, record, session, 1)).filter(row => row.id === id).length, 1);
 });
 
+test("durability: a start another Kuvo may have made too is only made again by the person", {
+  timeout: 45000,
+}, async t => {
+  const session = "ses_unsureStart";
+  const id = "msg_unsureStart";
+  const text = "Perhaps begun";
+  const { here } = await onAgents(t, "durable-unsure-start", [[session, {
+    messages: [{ id, type: "user", text }],
+  }]], { start: false });
+  write(path.join(here.home, "agents/sessions", session, "agent.json"), JSON.stringify({
+    inbox: [{ id, text, delivery: "steer", held: true, startState: "handing" }],
+  }));
+  const record = await here.start().ready();
+  const route = `kuvo/sessions/${session}/queue`;
+  await until(async () => (await queueItems(record, session))?.some(item => item.id === id && /not confirmed/.test(item.deliveryLine)), "It isn't said to be unconfirmed.", 15000);
+  assert.equal((await request(record, "POST", route + "/resume", {}, desktop)).status, 200);
+  await new Promise(resolve => setTimeout(resolve, 2000));
+  assert.deepEqual(here.agents.prompts(), []);
+  assert.equal((await request(record, "POST", route + "/" + id + "/now", undefined, desktop)).status, 200);
+  await until(() => here.agents.prompts().some(prompt => prompt.includes(text)), "The person couldn't send it again.", 15000);
+  assert.equal(here.agents.prompts().length, 1);
+});
+
 test("durability: when a native steer already appears in the transcript its uncertain line retires", {
   timeout: 45000,
 }, async t => {

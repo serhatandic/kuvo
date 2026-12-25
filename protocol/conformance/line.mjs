@@ -45,6 +45,11 @@ export const savedQueue = (home, session) => fs.existsSync(file(home)) ? within(
   return queue && { ...JSON.parse(queue.queue), waiting: placed(db, session, true).map(({ shown, message }) => ({ ...shown, message })) };
 }) : undefined;
 
+/** What's known of each message offered here (`kind`: "draft" or "send"). */
+export const receipts = (home, kind) => fs.existsSync(file(home)) ? within(home, db =>
+  db.prepare("SELECT id, digest, progress, answer FROM done WHERE kind = ?").all(kind)
+    .map(row => ({ ...row, progress: JSON.parse(row.progress), answer: JSON.parse(row.answer) }))) : [];
+
 /** Has the messages `where` picks unreadable, until what's returned is called. */
 export function breakMessages(home, where, ...values) {
   const rows = within(home, db => {

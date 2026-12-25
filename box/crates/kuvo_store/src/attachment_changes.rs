@@ -63,7 +63,7 @@ pub fn if_unchanged<T>(before: u64, detach: impl FnOnce() -> T) -> Option<T> {
 const DIRECTORIES: &[&str] = &[
     "run/waiting", // (BETA ONLY, as is `run/queues.json`: `messages::beta_queue`.)
     "run/queue-removals",
-    "run/prompt-receipts",
+    "run/prompt-receipts", // (BETA ONLY, as the next: `receipts::beta_files`.)
     "run/draft-receipts",
     "run/owned-data/submissions",
     "run/owned-data/outbox",

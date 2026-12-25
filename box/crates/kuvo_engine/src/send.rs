@@ -1,10 +1,8 @@
-//! A message is sent once by its id. Where it goes keeps it durably: the conversation's line
-//! (or the queue waiting for it), which takes an id once. Its answer is then noted, unflushed,
-//! for a send again to get; a claim an earlier version left without one is checked against
-//! the queue, inbox and transcript before the prompt is offered again. Once answered, the record
-//! no longer has the message itself (`short_receipts`).
+//! A message is sent once by its id (`receipts`). Where it goes keeps it: the conversation's line
+//! (or the queue waiting for it), which takes an id once. One that was begun and has no answer is
+//! looked for in the queue, the line and the transcript before it's offered again.
 
-use std::{io, path::PathBuf, sync::atomic::Ordering};
+use std::{io, sync::atomic::Ordering};
 
 use http::StatusCode;
 use kuvo_protocol::routes::{
@@ -20,7 +18,8 @@ use serde_json::{Map, Value, json};
 use crate::{
     Engine, api, disk, parts,
     queue::{self, Delivery, Prompt},
-    sessions, short_receipts,
+    receipts::{Of, Receipt},
+    sessions,
 };
 
 const BAD_ID: &str = "This message couldn’t be queued. Send it again as a new message.";
@@ -63,16 +62,6 @@ pub(crate) fn new_id_with(engine: &Engine, prefix: &str) -> Result<String, Refus
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Receipt {
-    format_version: u32,
-    request: Send,
-    /// A persisted answer is returned even if the engine has since parked.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    answer: Option<Answer>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
 struct Send {
     prompt: Prompt,
     words: Option<String>,
@@ -91,40 +80,14 @@ enum Form {
     Add,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+/// Given again whenever the message is, even if the engine has since parked.
+#[derive(Serialize, Deserialize)]
 struct Answer {
     value: Value,
     delivered: bool,
-}
-
-impl Receipt {
-    /// An answered one is only asked for its answer: what the message said and carried goes.
-    fn short(mut self) -> Self {
-        if self.answer.is_some() {
-            let Send { prompt, words, from, before, .. } = &mut self.request;
-            prompt.text.clear();
-            prompt.files.clear();
-            prompt.metadata = None;
-            (*words, *from, *before) = (None, None, None);
-        }
-        self
-    }
-}
-
-/// An answered record without its message; None where there's nothing to take out.
-pub(crate) fn shortened(record: &[u8]) -> Option<Vec<u8>> {
-    let receipt = serde_json::from_slice::<Receipt>(record)
-        .ok()
-        .filter(|receipt| receipt.format_version == 1 && receipt.answer.is_some())?;
-    let short = serde_json::to_vec(&receipt.short()).ok()?;
-    (short.len() < record.len()).then_some(short)
-}
-
-fn receipt_path(engine: &Engine, session: &str, id: &str) -> PathBuf {
-    engine
-        .home
-        .join("run/prompt-receipts")
-        .join(format!("{}.json", disk::key(session, id)))
+    /// It was put back after it was taken out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    undo: bool,
 }
 
 fn disk_failure(error: io::Error) -> Refusal {
@@ -157,37 +120,13 @@ fn engine_busy() -> Refusal {
     )
 }
 
-async fn read(engine: &Engine, session: &str, id: &str) -> Result<Option<Receipt>, Refusal> {
-    let saved: Option<Receipt> = disk::read(&receipt_path(engine, session, id))
-        .await
-        .map_err(disk_failure)?;
-    if saved
-        .as_ref()
-        .is_some_and(|saved| saved.format_version != 1)
-    {
-        return Err(Refusal::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Unsupported prompt receipt format.",
-        ));
-    }
-    Ok(saved)
-}
-
 pub(crate) async fn was_sent(engine: &Engine, session: &str, id: &str) -> Result<bool, Refusal> {
-    Ok(read(engine, session, id)
-        .await?
-        .and_then(|receipt| receipt.answer)
-        .is_some_and(|answer| answer.delivered))
+    let known = Receipt::new(engine, Of::Send, session, id).read().await.map_err(disk_failure)?;
+    Ok(known.and_then(|row| row.answer).is_some_and(|answer| answer["delivered"] == true))
 }
 
 pub(crate) async fn forget(engine: &Engine, session: &str, id: &str) -> Result<(), Refusal> {
-    let path = receipt_path(engine, session, id);
-    let removals = engine.receipt_removals.clone();
-    tokio::task::spawn_blocking(move || {
-        let _removing = removals.lock().unwrap_or_else(|error| error.into_inner());
-        kuvo_store::files::remove_file_synced(&path)
-    })
-        .await.map_err(io::Error::other).map_err(disk_failure)?.map_err(disk_failure)
+    Receipt::new(engine, Of::Send, session, id).forget().await.map_err(disk_failure)
 }
 
 struct Arrival {
@@ -457,25 +396,21 @@ async fn take(
 ) -> Result<(Value, bool), Refusal> {
     let _turn = engine.turn(session).await;
     let _admitted = crate::session_move::admit(engine, session, None).await?;
-    let path = receipt_path(engine, session, &arrival.id);
-    let saved = read(engine, session, &arrival.id).await?;
-    if saved.is_some() {
-        disk::seal(path.clone()).await.map_err(disk_failure)?;
-    }
-    if let Some(receipt) = &saved
-        && let Some(answer) = &receipt.answer
-    {
-        if receipt.request.undo {
-            queue::finish_undo(engine, session, &receipt.request.prompt.id)
+    let receipt = Receipt::new(engine, Of::Send, session, &arrival.id);
+    let known = receipt.read().await.map_err(disk_failure)?;
+    let interrupted = known.is_some();
+    if let Some(answer) = known.as_ref().and_then(|row| row.answer.as_ref()) {
+        let answer = Answer::deserialize(answer).map_err(|error| disk_failure(error.into()))?;
+        if answer.undo {
+            queue::finish_undo(engine, session, &arrival.id)
                 .await
                 .map_err(disk_failure)?;
         }
-        return Ok((answer.value.clone(), false));
+        return Ok((answer.value, false));
     }
-    let interrupted = saved.is_some();
     // Resolve a new send before inspecting its attachment capabilities. Those
     // extra reads are optional and have their own shorter deadline.
-    let lease = if saved.is_none()
+    let lease = if !interrupted
         && !engine
             .queues
             .get(session)
@@ -487,15 +422,10 @@ async fn take(
     } else {
         None
     };
-    let mut receipt = match saved {
-        Some(receipt) => receipt,
-        None => Receipt {
-            format_version: 1,
-            request: compose(engine, list, session, arrival).await?,
-            answer: None,
-        },
+    let request: Send = match known.and_then(|row| row.progress) {
+        Some(begun) => serde_json::from_value(begun).map_err(|error| disk_failure(error.into()))?,
+        None => compose(engine, list, session, arrival).await?,
     };
-    let request = &receipt.request;
     let id = &request.prompt.id;
     if request.undo {
         queue::check_undo(engine, session, id)
@@ -504,7 +434,7 @@ async fn take(
     }
     // Claim the composed prompt before the first handoff. A repeat uses the same
     // payload and operation id, even when settings or attachments changed meanwhile.
-    disk::durable(path.clone(), receipt.clone()).await.map_err(disk_failure)?;
+    receipt.begin(None, &request).await.map_err(disk_failure)?;
     #[cfg(debug_assertions)]
     kuvo_store::test_stop::at("message-begun");
     let queue = engine.queues.get(session).await.map_err(disk_failure)?;
@@ -589,22 +519,16 @@ async fn take(
     }
     #[cfg(debug_assertions)]
     kuvo_store::test_stop::at("message-taken");
-    let undo = receipt.request.undo;
-    let id = receipt.request.prompt.id.clone();
-    let persons = message_origin::persons_mark(receipt.request.prompt.metadata.as_ref()) == Some(true);
-    receipt.answer = Some(Answer {
-        value: answer.clone(),
-        delivered,
-    });
-    short_receipts::save(engine, path, receipt, Receipt::short).await.map_err(disk_failure)?;
+    let kept = json!(Answer { value: answer.clone(), delivered, undo: request.undo });
+    receipt.answer(None, &request, kept).await.map_err(disk_failure)?;
     #[cfg(debug_assertions)]
     kuvo_store::test_stop::at("message-answered");
-    if undo {
-        queue::finish_undo(engine, session, &id)
+    if request.undo {
+        queue::finish_undo(engine, session, id)
             .await
             .map_err(disk_failure)?;
     }
-    Ok((answer, persons))
+    Ok((answer, message_origin::persons_mark(request.prompt.metadata.as_ref()) == Some(true)))
 }
 
 async fn delivery_target(engine: &Engine, session: &str) -> Result<queue::Place, Refusal> {

@@ -126,9 +126,15 @@ fn leave(db: &Connection, session: &str, id: &str, state: State) -> Result<(), E
     Ok(())
 }
 
-/// What waits anywhere, as saved, where `wanted` says so.
+/// Forgets a message that nobody was told is here: sent again, it's taken as new.
+pub(super) fn drop_message(db: &Connection, session: &str, id: &str) -> Result<(), Error> {
+    db.prepare_cached("DELETE FROM message WHERE session = ?1 AND id = ?2")?.execute([session, id])?;
+    Ok(())
+}
+
+/// What waits or was begun anywhere, as saved, where `wanted` says so.
 pub fn inputs(db: &Connection, wanted: impl Fn(&[u8]) -> bool) -> Result<Vec<String>, Error> {
-    let mut query = db.prepare("SELECT input FROM message WHERE input IS NOT NULL")?;
+    let mut query = db.prepare("SELECT input FROM message WHERE input IS NOT NULL UNION ALL SELECT progress FROM done WHERE progress IS NOT NULL")?;
     let mut rows = query.query([])?;
     let mut inputs = Vec::new();
     while let Some(row) = rows.next()? {
