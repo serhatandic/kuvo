@@ -431,6 +431,33 @@ async fn a_conversation_that_ran_again_after_its_limit_is_never_held_by_that_old
     assert!(engine.queues.get(SESSION).await.unwrap().is_paused());
 }
 
+// Your message starts a turn that ends at once, at its limit or because you stopped it. On a busy
+// computer the queue can hear of that end before it's done with the message: what came after the
+// message still holds, and a message after it lets it go.
+#[tokio::test]
+async fn a_message_never_lets_go_what_stopped_the_turn_it_started() {
+    use super::{QueueEvent, react};
+    for way in ["limit", "stop"] {
+        let home = tempfile::tempdir().unwrap();
+        let agents = Arc::new(Ran::default());
+        *agents.rows.lock().unwrap() = vec![json!({ "type": "idle", "outcome": "failed" })];
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+        let sent = crate::disk::now() - 5;
+        if way == "limit" {
+            let stop = super::limit::classify(&json!({ "type": "limit", "message": "Usage limit reached.", "limit": { "scope": "provider" } }), sent + 4).unwrap();
+            react(&engine, SESSION, QueueEvent::Failed(Some(stop)), sent + 4).await.unwrap();
+        } else {
+            assert!(engine.stop_work(SESSION, crate::StoppedBy::User, Vec::new(), None).await.is_ok());
+        }
+        react(&engine, SESSION, QueueEvent::Reopen, sent).await.unwrap();
+        let queue = engine.queues.get(SESSION).await.unwrap();
+        assert!(queue.is_paused() && queue.has_limit_stop() == (way == "limit"), "{way}: let go by the message it stopped");
+        react(&engine, SESSION, QueueEvent::Reopen, crate::disk::now() + 1).await.unwrap();
+        let queue = engine.queues.get(SESSION).await.unwrap();
+        assert!(!queue.is_paused() && !queue.has_limit_stop(), "{way}: a message after it lets it go");
+    }
+}
+
 // A session stopped (by its lead or by you) while it waits at a usage limit, with a message waiting
 // and with none: the limit's reset sends nothing, nor does a limit its last turn hit just before
 // the stop and that is heard of only after it. A message, or Resume where one waits, starts it

@@ -3401,6 +3401,12 @@ async fn react_to(engine: &Engine, session: &str, operation: QueueEvent, at: u64
                 if state.limit_stop.as_ref().is_some_and(|stop| stop.cap.is_some()) {
                     return;
                 }
+                // (What stopped it after the message, the end of the very turn it started perhaps,
+                // can be kept first, and holds.)
+                let limited = state.limit_stop.as_ref().and_then(|stop| stop.stopped_at);
+                if state.stopped.max(limited).is_some_and(|stopped| stopped > at) {
+                    return;
+                }
                 // (As Resume leaves it, whoever held it: nothing of that hold counts any more.)
                 if state.is_paused() || state.limit_stop.is_some() {
                     state.release_from(at);
