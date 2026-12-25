@@ -165,7 +165,13 @@ impl GroupChats {
     /// Its row in the list, wherever it's kept.
     pub(super) fn row(&self, group_chat: &GroupChatRef) -> Reply<GroupChatSummary> {
         let link = view::link(group_chat);
-        self.snapshot(true).group_chats.into_iter().find(|row| row.group_chat == link).ok_or(GroupChatError::Missing)
+        let listed = self.snapshot(true).group_chats.into_iter().find(|row| row.group_chat == link);
+        // (Another computer lists only its latest: an older one can still be open here.)
+        let open = || self.0.news.state.lock().unwrap().feeds.iter().find_map(|((_, page), feed)| match (page, &feed.latest) {
+            (Page::Detail(open, _), Some(MailKind::Detail { detail, .. })) if open == group_chat => Some(detail.summary.clone()),
+            _ => None,
+        });
+        listed.or_else(open).ok_or(GroupChatError::Missing)
     }
 
     /// The list as that computer can read it. When a chat was made never changes, so it's never why

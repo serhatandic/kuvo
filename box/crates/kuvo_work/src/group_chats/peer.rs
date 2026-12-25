@@ -712,38 +712,30 @@ impl GroupChats {
     }
 
     /// Takes the words out of the mail of chats that were deleted, once that mail is done with. Its ID
-    /// and digest stay, so one that comes again is still known. The computers the person wrote from hear
-    /// of it, to do the same.
+    /// and digest stay, so one that comes again is still known. The other computers that have mail of one
+    /// kept here hear of it, to do the same.
     pub(super) fn empty_mail(&self, chats: HashSet<GroupChatRef>) {
         let group_chats = self.clone();
         tokio::task::spawn_blocking(move || {
             let here = group_chats.here();
-            let (mail, writers) = {
+            let (mail, others) = {
                 let mut b = group_chats.0.network.book.lock().unwrap();
                 b.deleted.extend(chats.iter().cloned());
                 let mail: Vec<_> = b.sent.values().chain(b.received.values())
                     .filter(|j| group_chats.goes_with(j, &chats))
                     .map(|j| (j.direction, (j.peer.clone(), j.mail.delivery.clone())))
                     .collect();
-                let writers: HashSet<_> = b.received.values()
-                    .filter(|j| matches!(j.mail.body, MailKind::Client { .. }))
+                let others: HashSet<_> = b.sent.values().chain(b.received.values())
                     .filter_map(|j| Some((j.peer.clone(), group_chats.about(j)?)))
                     .filter(|(_, chat)| chat.host == here && chats.contains(chat))
                     .collect();
-                (mail, writers)
+                (mail, others)
             };
-            // (First: once it's empty, nothing says who wrote it.)
-            for (peer, group_chat) in writers {
-                let told = digest(&("forget", &group_chat)).and_then(|id| {
-                    group_chats.enqueue(peer, id, MailKind::Forget { group_chat, member: None })
-                });
-                match told {
-                    // (Or it left, or has no group chats any more.)
-                    Ok(()) | Err(GroupChatError::Missing | GroupChatError::Unavailable(_)) => {}
-                    Err(error) => {
-                        eprintln!("Kuvo could not tell another computer of a deleted group chat: {error}");
-                        return;
-                    }
+            // (First: once it's empty, nothing says who else had it.)
+            for (peer, group_chat) in others {
+                if let Err(error) = group_chats.tell_deleted(peer, group_chat) {
+                    eprintln!("Kuvo could not tell another computer of a deleted group chat: {error}");
+                    return;
                 }
             }
             for (direction, key) in mail {
@@ -753,16 +745,34 @@ impl GroupChats {
         });
     }
 
+    fn tell_deleted(&self, peer: String, group_chat: GroupChatRef) -> Reply<()> {
+        let id = digest(&("forget", &group_chat))?;
+        match self.enqueue(peer, id, MailKind::Forget { group_chat, member: None }) {
+            // (Or it left, or has no group chats.)
+            Err(GroupChatError::Missing | GroupChatError::Unavailable(_)) => Ok(()),
+            told => told,
+        }
+    }
+
     /// The same for mail that may just have been done with.
     fn finished(&self, direction: Direction, key: &Key) {
-        let goes = {
+        let chat = {
             let b = self.0.network.book.lock().unwrap();
             let of = match direction { Direction::Outgoing => &b.sent, Direction::Incoming => &b.received };
-            !b.deleted.is_empty() && of.get(key).is_some_and(|j| self.goes_with(j, &b.deleted))
+            if b.deleted.is_empty() {
+                return;
+            }
+            of.get(key).filter(|j| self.goes_with(j, &b.deleted)).and_then(|j| self.about(j))
         };
-        if goes {
-            self.empty_done(direction, key);
+        let Some(chat) = chat else { return };
+        // (It may be the first that came from there.)
+        if direction == Direction::Incoming && chat.host == self.here()
+            && let Err(error) = self.tell_deleted(key.0.clone(), chat)
+        {
+            eprintln!("Kuvo could not tell another computer of a deleted group chat: {error}");
+            return;
         }
+        self.empty_done(direction, key);
     }
 
     fn empty_done(&self, direction: Direction, key: &Key) {
@@ -1474,11 +1484,11 @@ impl GroupChats {
                 Ok(ack)
             }
             Forget { group_chat, member } if group_chat.host == sender => {
+                self.empty_mail([group_chat.clone()].into());
                 if let Some(member) = member {
                     self.require_owner(member, &self.here())?;
                     self.0.voice.forget(group_chat.clone(), member.clone()).await?;
                 }
-                self.empty_mail([group_chat.clone()].into());
                 Ok(ack)
             }
             Result {

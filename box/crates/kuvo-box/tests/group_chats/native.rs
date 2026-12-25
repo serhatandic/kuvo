@@ -1514,6 +1514,9 @@ async fn a_deleted_chat_leaves_nothing_where_you_only_wrote_from() {
         let post = async |m: &Machine, what: &str, body: Value| {
             request(m.group_chats.clone(), m.here(), &format!("kuvo/group_chats/{}/{what}", r.id), Some(body), 200).await
         };
+        let menu = request(b.group_chats.clone(), b.here(), &format!("kuvo/group_chats/{}/actions?host={}", r.id, r.host), None, 200).await;
+        let asked = menu["actions"][1]["confirm"]["message"].as_str().unwrap();
+        assert!(asked.ends_with("Ivy keeps its own conversation and files. This can’t be undone."), "{asked}");
         post(&b, "send", json!({"operation":"asked","groupChat":r,"text":"Ask the platypus."})).await;
         let kept = |m: &Machine| holding(&m.home.path().join("group_chats"), &["platypus"]);
         assert!(!kept(&a).is_empty() && !kept(&b).is_empty());

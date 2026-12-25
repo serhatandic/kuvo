@@ -528,7 +528,13 @@ impl GroupChats {
                 .await?;
             match response {
                 Some(MailKind::Ack { .. }) => self.confirm(&group_chat.group_chat, delivery).await?,
-                Some(MailKind::Refused { reason, .. }) => return Err(GroupChatError::Refused(reason)),
+                Some(MailKind::Refused { reason, .. }) => {
+                    // (It moved while that waited: its new computer has to forget it.)
+                    if let Effect::Forget(member) = &delivery.effect && self.destination(member).await? != peer {
+                        return Err(GroupChatError::Unavailable("Its conversation has moved.".into()));
+                    }
+                    return Err(GroupChatError::Refused(reason));
+                }
                 _ => return Err(GroupChatError::Unavailable("Waiting for delivery.".into())),
             }
         }

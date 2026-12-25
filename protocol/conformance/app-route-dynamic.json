@@ -85,6 +85,7 @@
   "plan_notices.rs:change_plan_notice POST EDITS": "kuvo/data/edits",
   "queue.rs:queue GET &format!(\"{}?items=1\", route(session))": "kuvo/sessions/:session/queue",
   "queue.rs:follow_queue GET format!(\"{}/events\", route(session))": "kuvo/sessions/:session/queue/events",
+  "queue.rs:resume_queue POST format!(\"{}/resume\", route(session))": "kuvo/sessions/:id/queue/resume",
   "queue.rs:steer_queued POST format!(\"{}/{}/steer\", route(session), paths::segment(item))": "kuvo/sessions/:session/queue/:item/steer",
   "queue.rs:send_queued_now POST format!(\"{}/{}/now\", route(session), paths::segment(item))": "kuvo/sessions/:session/queue/:item/now",
   "queue.rs:reorder_queue POST format!(\"{}/reorder\", route(session))": "kuvo/sessions/:session/queue/reorder",
