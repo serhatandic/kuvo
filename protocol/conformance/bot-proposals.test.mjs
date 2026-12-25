@@ -754,7 +754,9 @@ test("a bot is made and changed on another computer, and undone there", { timeou
   let asked;
   await until(async () => ([asked] = await d.agent(propose({ computer: "Lab" })), !asked.isError), () => `Never proposed for Lab: ${asked?.text}`, 90000, 500);
   const card = await d.card();
-  assert.equal(by(card.proposal.changes, "computer").now, "Runs on Lab");
+  // (Another computer than this one is said at once, not behind Details.)
+  const runsOn = by(card.proposal.changes, "computer");
+  assert.deepEqual([runsOn.now, runsOn.more ?? false], ["Runs on Lab", false]);
   const made = await d.yes(card);
   assert.equal(made.status, 200, made.text);
   assert.deepEqual(d.bots(), []);
@@ -777,6 +779,14 @@ test("a bot is made and changed on another computer, and undone there", { timeou
 
   // Lab's own agent can't make one there either.
   assert.equal((await ask("POST", "kuvo/bots", { name: "Around", job: "Slip in." }, {})).status, 403);
+
+  // One that would run right here says so behind Details.
+  await d.agent(propose({ name: "Nearby" }));
+  const nearby = await d.card();
+  const here = by(nearby.proposal.changes, "computer");
+  assert.match(here.now, /^Runs on (?!Lab$)/);
+  assert.equal(here.more, true);
+  assert.equal((await d.answer(nearby, { answer: "reject", version: nearby.proposal.version })).status, 200);
 
   // With Lab gone there's no Create for one there, and the card says why.
   await d.agent(propose({ name: "Second", computer: "Lab" }));
