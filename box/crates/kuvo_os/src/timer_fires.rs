@@ -56,6 +56,7 @@ timers! {
     LibraryFollow => "library.follow",
     ArtifactsFollow => "artifacts.follow",
     ArtifactsBetaLog => "artifacts.beta-log",
+    ArtifactsGone => "artifacts.gone",
     MarketplaceCatalog => "marketplace.catalog",
     MarketplaceRecovery => "marketplace.recovery",
     MarketplaceWaits => "marketplace.waits",

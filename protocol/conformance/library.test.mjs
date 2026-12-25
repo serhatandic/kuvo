@@ -285,6 +285,29 @@ test("library routes: list, filter, hide, gone fallback, backfill and format ref
   assert.equal(unhidden.json.hidden, undefined);
 });
 
+test("a deleted file whose last copy went stays in its list and says why", async t => {
+  const { computer } = await bench(t);
+  const box = await computer("CopyWent");
+  const file = path.join(box.home, "went.txt"), id = artId(file), at = "2026-10-26T10:00:00.000Z";
+  const version = (n, rest) => ({ n, at, by: { kind: "agent", session: "ses_1" }, via: ["write"], edits: 1, size: 5, ...rest });
+  const a = {
+    id, path: file, name: "went.txt", kind: "document", type: "text/plain",
+    where: { bots: [], sessions: ["ses_1"], groups: [] }, pinned: null, gone: at, updated: at,
+  };
+  seedArtifacts(box.home, [
+    { a, v: version(1, { status: "added", hash: "sha256:" + sha256("words"), kept: false, reason: "cleared" }) },
+    { a, v: version(2, { status: "deleted", hash: null, size: 0, kept: false }) },
+  ]);
+  const ask = box.connect(await box.start().ready());
+  const listed = await ask("GET", "kuvo/setup/outputs?session=ses_1");
+  assert.deepEqual(listed.json.artifacts.map(each => each.name), ["went.txt"], listed.text);
+  for (const n of [1, 2]) {
+    const opened = await ask("GET", `kuvo/artifacts/${id}/versions/${n}`);
+    assert.equal(opened.status, 410);
+    assert.equal(opened.json.message, "This file was deleted. Kuvo keeps a deleted file’s last copy for 30 days, then clears it.");
+  }
+});
+
 test("artifacts from a newer Kuvo are refused with 409 and stay as they are", async t => {
   const { computer } = await bench(t);
   const box = await computer("FutureFormat");

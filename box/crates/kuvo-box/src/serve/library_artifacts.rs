@@ -227,6 +227,9 @@ impl ResidentLibraryArtifacts {
                         backfill.backfill();
                     }).await;
                 }));
+                tasks.push(tokio::spawn(kuvo_services::artifacts::gone::follow(
+                    store.clone(), service.store().clone(), home.to_owned(), engine.clone(),
+                )));
                 let svc = service.clone();
                 (LibraryHandle::Ready(service), Some(Arc::new(move |h| svc.handed(h)) as _))
             }

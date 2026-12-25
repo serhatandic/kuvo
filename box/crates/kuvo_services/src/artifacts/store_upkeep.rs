@@ -1,5 +1,6 @@
 //! Keeping the store within its budget, and catching up with what happened while Kuvo was closed.
 use super::*;
+use jiff::SignedDuration;
 
 impl StoreInner {
     pub(super) fn clear_older(&mut self, before: Option<&str>) -> Result<usize, StoreError> {
@@ -36,6 +37,45 @@ impl StoreInner {
         Ok(cleared)
     }
 
+    /// Keep since when each file was seen gone, or that it's back. Those gone for long enough.
+    pub(super) fn note_gone(&mut self, seen: Vec<(String, bool, Option<String>)>) -> Result<Vec<Due>, StoreError> {
+        let (now, long_ago, mut due, mut told) = (stamp(self.now()), self.kept_since(), Vec::new(), Vec::new());
+        self.artifacts.write(|database| {
+            for (id, gone, since) in seen {
+                if gone == since.is_some() && since.is_none_or(|since| since > long_ago) { continue; }
+                let Some(mut artifact) = database.get(&id)? else { continue };
+                if gone != artifact.gone.is_some() {
+                    artifact.gone = gone.then(|| now.clone());
+                    database.put(&artifact.header)?;
+                    told.push(artifact);
+                } else if gone {
+                    due.push(Due { id, path: artifact.header.path, sessions: artifact.header.where_.sessions });
+                }
+            }
+            Ok(())
+        })?;
+        for artifact in told { self.told(artifact); }
+        Ok(due)
+    }
+
+    /// What's kept of a file that went before this is due to go.
+    fn kept_since(&self) -> String { stamp(self.now() - SignedDuration::from_hours(24 * gone::KEPT_FOR_DAYS)) }
+
+    /// Clear every copy of a file that's still gone, or keep them for good where it was `shown`.
+    pub(super) fn clear_gone(&mut self, id: &str, shown: bool) -> Result<(), StoreError> {
+        let Some(mut artifact) = self.artifacts.get(id)? else { return Ok(()) };
+        let since = self.kept_since();
+        if !goes_with_its_file(&artifact) || artifact.gone.as_ref().is_none_or(|gone| *gone > since) || !is_gone(Path::new(&artifact.path)) {
+            return Ok(());
+        }
+        if shown {
+            artifact.shown = Some(stamp(self.now()));
+            return self.write_entry(&artifact, None);
+        }
+        for version in artifact.versions.iter().filter(|version| version.kept) { self.clear_version(id, version.n, NoCopy::Cleared)?; }
+        Ok(())
+    }
+
     /// Mark the files replies showed since, and correct what this Kuvo knows better: a file's
     /// type, and a copy that isn't there any more.
     pub(super) fn catch_up(&self, shown: &[ShownCitation]) -> Result<(), StoreError> {
@@ -49,28 +89,45 @@ impl StoreInner {
             }
             Ok(())
         })?;
-        let mut after = String::new();
-        loop {
-            let batch = self.artifacts.page(&after)?;
-            let Some(last) = batch.last() else { return Ok(()) };
-            after = last.id.clone();
-            self.artifacts.write(|database| {
-                for mut artifact in batch {
-                    let mime = type_of(&artifact.path, artifact.kind == Kind::File || artifact.mime == "application/octet-stream");
-                    if artifact.mime != mime {
-                        artifact.mime = mime.to_owned();
-                        database.put(&artifact.header)?;
-                    }
-                    for version in &mut artifact.versions {
-                        let Some(copy) = version.copy() else { continue };
-                        if !valid_copy_hash(copy) { return Err(io::Error::from(io::ErrorKind::InvalidData).into()); }
-                        if self.copy_path(copy).try_exists()? { continue; }
-                        version.kept = false;
-                        database.put_version(&artifact.header.id, version)?;
-                    }
-                }
-                Ok(())
-            })?;
+        let here = self.copies_here()?;
+        let (mut types, mut lost, mut valid) = (Vec::new(), Vec::new(), true);
+        self.artifacts.types(|id, path, kind, mime| {
+            let known = type_of(path, kind == Kind::File || mime == "application/octet-stream");
+            if known != mime { types.push((id.to_owned(), known.to_owned())); }
+        })?;
+        self.artifacts.copies(|id, n, copy| {
+            valid &= valid_copy_hash(copy);
+            if !here.contains(copy.trim_start_matches("sha256:")) { lost.push((id.to_owned(), n)); }
+        })?;
+        if !valid { return Err(io::Error::from(io::ErrorKind::InvalidData).into()); }
+        if types.is_empty() && lost.is_empty() { return Ok(()); }
+        self.artifacts.write(|database| {
+            for (id, mime) in types {
+                let Some(mut artifact) = database.get(&id)? else { continue };
+                artifact.mime = mime;
+                database.put(&artifact.header)?;
+            }
+            for (id, n) in lost {
+                let Some(mut version) = database.get(&id)?.and_then(|artifact| artifact.versions.into_iter().find(|version| version.n == n)) else { continue };
+                version.kept = false;
+                database.put_version(&id, &version)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The copies on disk, by their hash.
+    fn copies_here(&self) -> io::Result<HashSet<String>> {
+        let folders = match fs::read_dir(self.root.join("copies")) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(HashSet::new()),
+            folders => folders?,
+        };
+        let mut here = HashSet::new();
+        for folder in folders {
+            let folder = folder?;
+            if !folder.file_type()?.is_dir() { continue; }
+            for copy in fs::read_dir(folder.path())? { here.extend(copy?.file_name().into_string().ok()); }
         }
+        Ok(here)
     }
 }

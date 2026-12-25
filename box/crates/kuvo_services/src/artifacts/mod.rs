@@ -7,6 +7,7 @@ pub mod changes;
 pub mod database;
 pub mod diff;
 pub mod folders;
+pub mod gone;
 pub mod kinds;
 pub mod paths;
 pub mod policy;

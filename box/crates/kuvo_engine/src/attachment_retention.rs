@@ -206,6 +206,14 @@ impl Engine {
         self
     }
 
+    /// What reads every conversation here, whole or not at all.
+    pub fn attachment_source(&self) -> Option<std::sync::Arc<dyn AttachmentSource>> { self.attachment_source.clone() }
+
+    /// Whether the conversation is on another of the person's computers, or that can't be told.
+    pub async fn may_be_elsewhere(&self, session: &str) -> bool {
+        !crate::session_move::action_state(self, session).await.is_ok_and(|now| !now.held && now.elsewhere.is_none())
+    }
+
     /// A deletion has already committed; failures keep the attachments for the
     /// next successful reconciliation rather than failing the conversation deletion.
     pub(crate) async fn deleted_attachments(&self, session: &str) {

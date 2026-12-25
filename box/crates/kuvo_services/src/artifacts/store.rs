@@ -2,7 +2,7 @@
 //! their versions.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fs::{self, File},
     io::{self, Write},
     ops::{Deref, DerefMut},
@@ -31,6 +31,7 @@ mod pictures;
 use super::{
     database::ArtifactDatabase,
     diff::{from_patch, unified},
+    gone::{self, Due, is_gone},
     kinds::{Kind, basename, is_binary, is_text, kind_of, strip_folder_prefix, type_of},
     paths::real_of,
     policy::{CopyPolicy, DiskProbe, NoCopy},
@@ -41,7 +42,7 @@ type HmacSha256 = Hmac<Sha256>;
 pub(crate) const ARTIFACT_SETTINGS_FORMAT: ObjectFormat =
     ObjectFormat::additive("Artifact storage settings");
 pub(crate) const COPY_LIMIT: u64 = 25 * 1024 * 1024;
-pub(crate) const DEFAULT_BUDGET: u64 = 1024 * 1024 * 1024;
+pub(crate) const DEFAULT_BUDGET: u64 = 1_000_000_000;
 const LINE_LIMIT: usize = 1024 * 1024;
 const PATCH_LIMIT: usize = 100_000;
 const OUTSIDE_WINDOW_MS: i64 = 5 * 60_000;
@@ -151,6 +152,12 @@ fn valid_copy_hash(hash: &str) -> bool {
 }
 
 fn kinds_kept_whole(kind: Kind) -> bool { matches!(kind, Kind::Memory | Kind::Skill) }
+
+/// Whether its last copy goes some time after its file did.
+fn goes_with_its_file(artifact: &Artifact) -> bool {
+    artifact.pinned.is_none() && artifact.shown.is_none() && !kinds_kept_whole(artifact.kind)
+        && artifact.versions.iter().any(|version| version.kept)
+}
 
 impl ArtifactStore {
     pub fn open(root: impl AsRef<Path>, options: StoreOptions) -> Result<Self, StoreError> {
@@ -414,6 +421,22 @@ impl ArtifactStore {
         self.history()?.lock().unwrap().check_gone_now(id)
     }
 
+    /// Notes which files are gone and which are back. Those gone for as long as their last copy is
+    /// kept, where it goes then.
+    pub(super) fn look_for_gone(&self) -> Result<Vec<Due>, StoreError> {
+        self.ensure_history()?;
+        let Some(inner) = self.history() else { return Ok(Vec::new()) };
+        let files = inner.lock().unwrap().artifacts.go_with_their_file()?;
+        // (Looked at without holding the store: a file may be on a slow disk.)
+        let seen = files.into_iter().map(|(id, path, gone)| (id, is_gone(Path::new(&path)), gone)).collect();
+        inner.lock().unwrap().note_gone(seen)
+    }
+    /// Clears what's kept of the files in `due`, but for those `named` in a conversation.
+    pub(super) fn clear_gone(&self, due: &[Due], named: &BTreeSet<String>) -> Result<(), StoreError> {
+        let inner = self.inner()?;
+        for file in due { inner.lock().unwrap().clear_gone(&file.id, named.contains(&file.id))?; }
+        Ok(())
+    }
     pub async fn image_preview(&self, id: &str, n: u64) -> Option<Option<Vec<u8>>> {
         if let Some(picture) = self.waiting_original(id, n) { return Some(self.read_original(picture).await); }
         let copy = self.bytes(id, n)?;

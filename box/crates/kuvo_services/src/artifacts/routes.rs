@@ -485,7 +485,7 @@ pub fn register(registry: &mut Registry, handle: ArtifactHandle, peers: Option<A
             } else {
                 store.bytes(&artifact.id, n).flatten()
             }
-            .ok_or_else(|| Refusal::new(StatusCode::GONE, not_kept(version)))?;
+            .ok_or_else(|| Refusal::new(StatusCode::GONE, not_kept(&artifact, version)))?;
             Ok(bytes_reply(&artifact.mime, bytes, false))
         }
     });
@@ -508,7 +508,7 @@ pub fn register(registry: &mut Registry, handle: ArtifactHandle, peers: Option<A
                 None => artifact.versions.iter().rev().find(|v| v.n < n),
             };
             if version.reason.is_some_and(NoCopy::is_private) {
-                return Err(Refusal::new(StatusCode::GONE, not_kept(version)));
+                return Err(Refusal::new(StatusCode::GONE, not_kept(&artifact, version)));
             }
             if let Some(patch) = &version.patch {
                 return Ok(RouteReply::json_as_kept::<200>(json!({
@@ -526,7 +526,7 @@ pub fn register(registry: &mut Registry, handle: ArtifactHandle, peers: Option<A
             let after = read_v(version);
             let before = from.map_or_else(|| Some(Vec::new()), read_v);
             let (Some(before_bytes), Some(after_bytes)) = (before, after) else {
-                let msg = if version.kept { "The version before isn't kept, so what changed can't be shown." } else { not_kept(version) };
+                let msg = if version.kept { "The version before isn't kept, so what changed can't be shown." } else { not_kept(&artifact, version) };
                 return Err(Refusal::new(StatusCode::GONE, msg));
             };
             let mut diff = serde_json::to_value(changes(
@@ -923,7 +923,11 @@ fn timeline_json(store: &ArtifactStore, scope: &Scope, limit: usize, before: Opt
     json!({ "entries": items, "next": next })
 }
 
-fn not_kept(version: &Version) -> &'static str {
+fn not_kept(artifact: &Artifact, version: &Version) -> &'static str {
+    let last = artifact.versions.iter().rfind(|v| v.status != VersionStatus::Deleted);
+    if artifact.gone.is_some() && last.is_some_and(|last| last.reason == Some(NoCopy::Cleared) && last.n <= version.n) {
+        return "This file was deleted. Kuvo keeps a deleted file’s last copy for 30 days, then clears it.";
+    }
     if version.status == VersionStatus::Deleted { return "It was deleted then."; }
     match version.reason {
         Some(NoCopy::Secret) => "It looks like it holds a secret, so no copy is kept.",

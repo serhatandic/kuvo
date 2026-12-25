@@ -2100,6 +2100,7 @@ test("Storage deletes the older versions it showed, and not where they changed s
   const before=await kept();
   assert.ok(before.older>0&&before.older===shown.value,JSON.stringify(before));
   assert.equal(shown.actions[0].confirm.button,"Delete Older Versions");
+  assert.equal(shown.line,"Kuvo keeps up to 1 GB of them. A deleted file’s last copy goes after 30 days, unless it’s pinned or an agent showed it to you.");
   assert.equal((await ask("POST","kuvo/artifacts/storage/clear",{was:before.older+1})).status,409);
   assert.deepEqual(await kept(),before);
   const cleared=await ask("POST","kuvo/settings/storage/older-copies/clear",{was:shown.revision});

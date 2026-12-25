@@ -95,11 +95,34 @@ impl ArtifactDatabase {
         header.map(|header| self.whole(header)).transpose()
     }
 
-    /// The next artifacts by ID, to go through all of them a few at a time.
-    pub fn page(&self, after: &str) -> Result<Vec<Artifact>> {
-        let headers = self.0.prepare_cached("SELECT json FROM artifact WHERE id > ?1 ORDER BY id LIMIT 64")?
-            .query_map([after], |row| record(row, 0))?.collect::<Result<Vec<_>>>()?;
-        headers.into_iter().map(|header| self.whole(header)).collect()
+    /// Every artifact's ID, path, kind and type.
+    pub fn types(&self, mut take: impl FnMut(&str, &str, Kind, &str)) -> Result<()> {
+        let mut all = self.0.prepare("SELECT id, json_extract(json, '$.path'), json_extract(json, '$.kind', '$.type') FROM artifact")?;
+        let mut rows = all.query([])?;
+        while let Some(row) = rows.next()? {
+            let (kind, mime): (Kind, String) = record(row, 2)?;
+            take(row.get_ref(0)?.as_str()?, row.get_ref(1)?.as_str()?, kind, &mime);
+        }
+        Ok(())
+    }
+
+    /// Every version that keeps a copy, as (ID, number, copy).
+    pub fn copies(&self, mut take: impl FnMut(&str, u64, &str)) -> Result<()> {
+        let mut all = self.0.prepare("SELECT id, n, copy FROM version WHERE copy IS NOT NULL")?;
+        let mut rows = all.query([])?;
+        while let Some(row) = rows.next()? {
+            take(row.get_ref(0)?.as_str()?, row.get::<_, i64>(1)?.cast_unsigned(), row.get_ref(2)?.as_str()?);
+        }
+        Ok(())
+    }
+
+    /// The files whose last copy goes some time after they do, as (ID, path, since when it's gone).
+    pub fn go_with_their_file(&self) -> Result<Vec<(String, String, Option<String>)>> {
+        self.0.prepare(
+            "SELECT id, json_extract(json, '$.path'), json_extract(json, '$.gone') FROM artifact
+             WHERE pinned = 0 AND json_extract(json, '$.shown') IS NULL AND json_extract(json, '$.kind') NOT IN ('memory', 'skill')
+                AND EXISTS (SELECT 1 FROM version WHERE version.id = artifact.id AND copy IS NOT NULL)",
+        )?.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.collect()
     }
 
     /// Every artifact's ID and path.
@@ -126,14 +149,12 @@ impl ArtifactDatabase {
     }
 
     /// The versions whose copies may go, oldest first, as (ID, number, when, size): all but the
-    /// newest one kept of a file that's still there. A pinned file keeps all, as do a bot's
-    /// memory and skills.
+    /// newest one kept of each file. A pinned file keeps all, as do a bot's memory and skills.
     pub fn older(&self) -> Result<Vec<(String, u64, String, u64)>> {
         self.0.prepare_cached(
             "SELECT version.id, n, json_extract(version.json, '$.at') AS at, size FROM version JOIN artifact ON artifact.id = version.id
              WHERE copy IS NOT NULL AND pinned = 0 AND json_extract(artifact.json, '$.kind') NOT IN ('memory', 'skill')
-                AND (n < (SELECT max(n) FROM version AS kept WHERE kept.id = version.id AND kept.copy IS NOT NULL)
-                    OR 'deleted' = (SELECT json_extract(json, '$.status') FROM version AS last WHERE last.id = version.id ORDER BY n DESC LIMIT 1))
+                AND n < (SELECT max(n) FROM version AS kept WHERE kept.id = version.id AND kept.copy IS NOT NULL)
              ORDER BY at",
         )?.query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)?.cast_unsigned(), row.get(2)?, row.get::<_, i64>(3)?.cast_unsigned())))?.collect()
     }

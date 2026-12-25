@@ -5057,6 +5057,10 @@ impl StandIn {
             return answer(200, state.outputs_of(&session, query(path, "kind") == Some("picture"), query(path, "before")));
         }
         if method == "GET" && let Some(bytes) = state.output_bytes.get(route) {
+            // (None kept: it's gone, and its last copy after it.)
+            if bytes.is_empty() {
+                return answer(410, json!({ "message": "This file was deleted. Kuvo keeps a deleted file’s last copy for 30 days, then clears it." }));
+            }
             return Ok(Response { status: 200, content_type: Some("application/octet-stream".into()), body: bytes.clone() });
         }
         // An attachment's tile, as a box with `file.preview` says it (read from this computer's
