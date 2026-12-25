@@ -2058,6 +2058,22 @@ async fn until_quiet(pid: u32, consecutive: usize) {
     eprintln!("{pid} was still busy after two minutes: measured as it is");
 }
 
+/// Waits until the search has read `conversations` conversations, which a computer does once, from
+/// 20 seconds after it started and little by little: however soon the rest of its start is done.
+#[cfg(unix)]
+async fn until_searchable(home: &Path, conversations: usize) {
+    let file = home.join("search-index/conversations.sqlite");
+    let read = || -> rusqlite::Result<usize> {
+        rusqlite::Connection::open_with_flags(&file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?
+            .query_row("SELECT count(*) FROM conversation", [], |row| row.get::<_, i64>(0))
+            .map(|count| count as usize)
+    };
+    // (Not there, or not made yet, at first.)
+    while read().unwrap_or(0) < conversations {
+        time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
 /// What a computer shaped like the Mini spent (`busy_computer_measured`).
 #[cfg(unix)]
 struct Spent {
@@ -2161,8 +2177,9 @@ async fn busy_computer_measured(conversations: usize) -> Spent {
         }));
     }
     // (Settled: the first look at everything, the first copies told, and what a computer does as
-    // it starts (its Work Queue's files kept anew, its usage read) done, however long that takes
-    // on a busy computer: measured from then.)
+    // it starts (its Work Queue's files kept anew, its usage read, its conversations read for the
+    // search) done, however long that takes on a busy computer: measured from then.)
+    until_searchable(home.path(), conversations).await;
     // Startup can pause for three seconds between jobs. Let a whole extra five-second
     // window pass before sampling idle CPU, which we also subtract from every change.
     until_quiet(pid, 8).await;
@@ -2232,8 +2249,9 @@ async fn busy_computer_measured(conversations: usize) -> Spent {
         working = working.max(spent);
         *cost = (spent - quiet_second * began.elapsed().as_secs_f64()).max(0.0) / 20.0;
     }
-    costs.sort_by(f64::total_cmp);
-    let per_change = costs[1];
+    let mut sorted = costs;
+    sorted.sort_by(f64::total_cmp);
+    let per_change = sorted[1];
     watching.abort();
     acknowledging.abort();
     for reading in followed {
@@ -4277,7 +4295,7 @@ mod work {
     fn an_away_peer_gets_its_oldest_call_at_each_retry_until_it_returns() {
         use kuvo_peers::calls::{Calls, Home, Outgoing, PeerState};
         let run = tempfile::tempdir().unwrap();
-        let mut outbox = Calls::open(run.path());
+        let mut outbox = Calls::open(&run.path().join("run"));
         let enqueue = |outbox: &mut Calls, session, at| {
             outbox
                 .enqueue(

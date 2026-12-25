@@ -37,7 +37,7 @@ async function transcript(ask, session) {
   return result.json.data;
 }
 
-const welcome = "Hi, I'm Chief. I run things for you in Kuvo: I can do quick things myself, hand bigger work to sessions and your other bots, keep track of it, and tell you when something needs you. What should we get done, or want a quick look around?";
+const welcome = "Hi, I'm Chief. I run things for you in Kuvo: I can do quick things myself, hand bigger work to sessions and your other bots, keep track of it, and tell you when something needs you. I work without stopping to ask at every step, and I ask you before I delete, pay for or send anything. What should we get done, or want a quick look around?";
 const job = "Your main bot";
 function instructions(computer, bot) {
   return readJSON(path.join(computer.home, "agents/sessions", bot.session, "agent.json")).kuvoInstructions["kuvo.bot"];

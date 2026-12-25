@@ -145,6 +145,7 @@ test("an agent on full access can't make or delete a bot: only the person's Crea
   assert.deepEqual([told?.title, told?.now], ["Told each time", "Look at the board"], "what it's told each time, before the person says yes");
   assert.deepEqual([by(card.proposal.changes, "personality").now, by(card.proposal.changes, "personality").more], ["Personality: Pragmatist", true]);
   assert.match(by(card.proposal.changes, "model").now, /^Uses your Antigravity account with /);
+  assert.deepEqual([by(card.proposal.changes, "approval").now, by(card.proposal.changes, "approval").more ?? false], ["Works without asking you at each step (Full Access)", false], "said before it exists");
   assert.equal(card.proposal.edit, undefined, "its texts are changed where they're read");
 
   // Nothing an agent has makes it: its tools, the routes, or the card's own answer. (`answer_ask`
@@ -224,6 +225,41 @@ test("an agent on full access can't make or delete a bot: only the person's Crea
   const deleted = await d.yes(await d.card());
   assert.equal(deleted.status, 200, deleted.text);
   assert.deepEqual(d.bots(), []);
+});
+
+test("Chief and new bots work with Full Access, the sessions they start too, and turning it off here ends it", { timeout: 240000 }, async t => {
+  const d = await desk(t);
+  const saved = session => readJSON(path.join(d.box.home, "agents/sessions", session, "session.json"));
+  const access = session => ["approval", "applied"].map(key => saved(session).metadata.kuvo[key]);
+  const here = () => d.call("GET", "kuvo/approval", undefined, app);
+  const asks = session => saved(session).permissions.filter(rule => rule.effect === "ask").map(rule => rule.action);
+  const chief = await until(async () => (await d.call("GET", "kuvo/bots", undefined, app)).json.bots.find(bot => bot.id.startsWith("bot_primary")), "No Chief.", 30000);
+  assert.deepEqual([access(chief.session), asks(chief.session)], [["fullAccess", "fullAccess"], []]);
+  // The person's own sessions start as they did: asking first, until they choose.
+  assert.equal((await here()).json.default, "askFirst", (await here()).text);
+  const sessions = () => fs.readdirSync(path.join(d.box.home, "agents/sessions")).filter(id => id.startsWith("ses_"));
+  const before = new Set(sessions());
+  const [started] = await d.agentIn(chief.session, ["start_session", { task: "Look at the build", title: "Build", wake: "none" }]);
+  assert.equal(started.isError, false, started.text);
+  const session = sessions().find(id => !before.has(id));
+  assert.deepEqual([access(session), asks(session)], [["fullAccess", "fullAccess"], []]);
+
+  const made = await d.call("POST", "kuvo/bots", { name: "Scout", job: "Watch the board." }, app, 30000);
+  assert.equal(made.status, 201, made.text);
+  assert.deepEqual(access(made.json.bot.session), ["fullAccess", "fullAccess"]);
+
+  // Off in Settings: they ask first, and a bot made then does from the start. Its card says nothing of it.
+  const off = await d.call("PATCH", "kuvo/approval", { fullAccess: false }, app, 30000);
+  assert.equal(off.status, 200, off.text);
+  for (const id of [chief.session, made.json.bot.session]) {
+    await until(() => access(id)[1] === "askFirst" && asks(id).includes("shell"), () => `Still ${access(id)}`, 30000);
+  }
+  await d.agent(propose({ name: "Quiet" }));
+  const card = await d.card();
+  assert.equal(by(card.proposal.changes, "approval"), undefined);
+  assert.equal((await d.yes(card)).status, 200);
+  const quiet = (await d.call("GET", "kuvo/bots", undefined, app)).json.bots.find(bot => bot.name === "Quiet");
+  assert.deepEqual(access(quiet.session), ["askFirst", "askFirst"]);
 });
 
 test("a Create cut short makes that same bot when it's pressed days later", { timeout: 180000 }, async t => {

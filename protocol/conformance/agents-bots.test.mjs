@@ -310,7 +310,7 @@ test("Create Bot starts the saved job once, even when retried", { timeout: 12000
     assert.equal(bot.jobDetails, details);
     assert.equal(firstMessage, null);
     assert.equal((await make(body)).json.bot.id, bot.id);
-    assert.equal(harness.saved(bot.session).metadata.kuvo.approval, "askFirst");
+    assert.equal(harness.saved(bot.session).metadata.kuvo.approval, "fullAccess");
     const rows = await harness.idles(bot.session);
     assert.deepEqual(rows.filter(row => ["user", "synthetic"].includes(row.type)).map(row => row.text), [details]);
     assert.equal(harness.heard().filter(row => row.type === "user" && JSON.stringify(row).includes("Watch the build.")).length, 1);

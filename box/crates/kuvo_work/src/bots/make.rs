@@ -1,5 +1,5 @@
 //! New bots made here (`POST kuvo/bots`), as New Bot makes them: the bot's folder, its
-//! conversation marked as its and kept with this computer's default approval, what it's told, and
+//! conversation marked as its and kept with a new bot's approval, what it's told, and
 //! its first turn on the job you entered, or its greeting when there's no job.
 //!
 //! New Bot sent again with the same `request` (a phone's connection dropped and it tried again)
@@ -565,12 +565,15 @@ impl Bots {
             "permissions": rules,
             "metadata": {"kuvo": {"bot": id}},
         });
+        let approvals = &self.inner.approvals;
+        let approval = approvals.for_new_bot().map_err(fail)?;
+        let (applied, _) = approvals.effective(approval);
         let made = if primary.is_some() {
             // The creation marker names the conversation before any of its files are written.
             let id = format!("ses_{}", id.trim_start_matches("bot_"));
             mark_making(folder, Some(&id)).map_err(fail)?;
             *session = Some(id.clone());
-            engine.agent_create_primary(&id, body, super::primary::GREETING).await
+            engine.agent_create_primary(&id, body, &super::primary::greeting(applied)).await
         } else {
             engine.agent_create(body).await
         }.map_err(|error| error.to_string())?;
@@ -581,15 +584,13 @@ impl Bots {
             .to_owned();
         *session = Some(made.clone());
         mark_making(folder, Some(&made)).map_err(fail)?;
-        // Marked as a bot's, and kept with the approval its rules say (this computer's default),
-        // its rules made for what that comes to here.
-        let approvals = &self.inner.approvals;
-        let kept = approvals.of_bot(&rules, None);
-        let made_rules = approvals.rules(kept.effective, &rules, &[]);
+        // Marked as a bot's, and kept with the approval a new one has, its rules made for what that
+        // comes to here.
+        let made_rules = approvals.rules(applied, &rules, &[]);
         let notes = [
             ("bot", json!(id)),
-            ("approval", json!(kept.approval.word())),
-            ("applied", json!(kept.effective.word())),
+            ("approval", json!(approval.word())),
+            ("applied", json!(applied.word())),
         ];
         engine
             .rewrite(&made, |_| {

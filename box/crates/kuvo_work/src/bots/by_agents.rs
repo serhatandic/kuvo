@@ -173,7 +173,7 @@ impl Bots {
             return no(400, "Give its whole job: what it does, when, and any limit the user gave.");
         };
         let job = job_from(job)?;
-        let mut plan = json!({ "id": new_id(), "name": name, "job": { "line": job.line, "details": job.details } });
+        let mut plan = json!({ "id": new_id(), "name": name, "job": { "line": job.line, "details": job.details }, "approval": self.inner.approvals.of_new_bot() });
         if let Some(id) = text(args, "id").filter(|id| bot_id(id)) {
             plan["id"] = json!(id);
         }

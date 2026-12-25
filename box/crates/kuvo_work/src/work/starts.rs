@@ -1,23 +1,19 @@
 //! A lead on another computer starting a session here (PROTOCOL.md, "Peers", `call`,
-//! `start_session`): started once, kept as it goes (`run/calls/<id>.json`, as the TypeScript box
-//! keeps it), so one cut short is finished from the step it got to when its call comes again, never
-//! made twice; and what it said.
+//! `start_session`): started once. What it got to is kept with its call's claim, so one cut short
+//! is finished from there when its call comes again, never made twice.
 
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::sync::Arc;
 
-use kuvo_engine::{RemoteLead, StartSteps};
+use kuvo_engine::{RemoteLead, StartStep, StartSteps};
 use kuvo_peers::{
     calls::{Answer, MailedCall, known_home, note_homes, plain},
     directory::ComputerKey,
 };
+use kuvo_store::messages::{Messages, done::{self, CALL}};
 use kuvo_wire::keys::{decode_exact, encode};
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::{Work, watch::tools::refusal_words};
+use super::{Work, agent_tools::start::made_without_task, watch::tools::refusal_words};
 
 /// What a start's call may ask for, as start_session takes it here.
 const FIELDS: &[&str] = &[
@@ -27,70 +23,37 @@ const FIELDS: &[&str] = &[
 const APPROVALS: &[&str] = &["askFirst", "acceptEdits", "auto", "fullAccess"];
 const LIMITS: &[&str] = &["atOnce", "perDay", "depth", "tokensPerDay"];
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct Done {
-    text: String,
-    refused: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none", rename = "startedSession")]
-    started_session: Option<kuvo_engine::StartedSession>,
+/// What a start got to, kept with its call's claim: `begun`, `making` and `prompted`, as they come.
+struct Steps {
+    messages: Arc<Messages>,
+    call: String,
 }
 
-/// A start's call, as it's kept here: from whom, what it asked and who it is (`given`, `start`),
-/// when it was made, where it's got to, and once it's done, what it said.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct Journal {
-    id: String,
-    from: String,
-    sender: String,
-    computer: String,
-    name: String,
-    given: Map<String, Value>,
-    start: Value,
-    made: i64,
-    at: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    making: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    session: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    prompted: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    done: Option<Done>,
-}
-
-/// A journal kept on disk as each step is done.
-struct Kept {
-    file: PathBuf,
-    journal: Mutex<Journal>,
-}
-
-impl Kept {
-    fn change(&self, change: impl FnOnce(&mut Journal)) {
-        let mut journal = self.journal.lock().expect("journal");
-        change(&mut journal);
-        let text = serde_json::to_string(&*journal).expect("JSON");
-        if let Some(folder) = self.file.parent() {
-            let _ = std::fs::create_dir_all(folder);
-        }
-        let _ = kuvo_store::files::write_secret(&self.file, text.as_bytes());
+impl Steps {
+    async fn got(&self) -> std::io::Result<Value> {
+        let call = self.call.clone();
+        let row = self.messages.read(move |db| done::find(db, CALL, &call)).await?;
+        Ok(row.and_then(|row| row.progress).unwrap_or_default())
     }
 
-    fn now(&self) -> Journal {
-        self.journal.lock().expect("journal").clone()
+    async fn keep(&self, step: &'static str, value: Value) -> std::io::Result<()> {
+        let call = self.call.clone();
+        self.messages.change(move |db| {
+            let mut got = done::find(db, CALL, &call)?.and_then(|row| row.progress).unwrap_or_else(|| json!({}));
+            got[step] = value;
+            done::progress(db, CALL, &call, &got)
+        }).await
     }
 }
 
-impl StartSteps for Kept {
-    fn making(&self, making: &Value) {
-        self.change(|journal| journal.making = Some(making.clone()));
+impl StartSteps for Steps {
+    fn making<'a>(&'a self, making: Value) -> StartStep<'a, std::io::Result<()>> {
+        Box::pin(self.keep("making", making))
     }
 
-    fn made(&self, session: &str) {
-        self.change(|journal| journal.session = Some(session.to_owned()));
-    }
-
-    fn prompted(&self) {
-        self.change(|journal| journal.prompted = Some(true));
+    // (What fails to be kept here is only that its task arrived: it goes again under its own ID.)
+    fn prompted<'a>(&'a self) -> StartStep<'a> {
+        Box::pin(async move { drop(self.keep("prompted", json!(true)).await) })
     }
 }
 
@@ -303,50 +266,70 @@ impl Work {
     }
 
     /// A start's call from `sender` (checked who it's from, and that this computer takes work from
-    /// your other computers): done once, from the step it got to, and what it said.
+    /// your other computers, and claimed): done once, from the step it got to, and what it said.
     pub async fn take_start(
         &self,
         sender: ComputerKey,
         call: &MailedCall,
     ) -> std::io::Result<Answer> {
-        let file = self
-            .home
-            .join("run/calls")
-            .join(format!("{}.json", call.id.as_str()));
-        let kept = kuvo_store::files::text_of(&file)
-            .and_then(|text| serde_json::from_str::<Journal>(&text).ok());
-        let key = encode(&sender);
-        if let Some(kept) = &kept
-            && (kept.sender != key || kept.from != call.from)
-        {
-            return Ok(Answer::refused(
-                "This call id already belongs to another conversation.",
-            ));
-        }
-        if let Some(done) = kept.as_ref().and_then(|kept| kept.done.clone()) {
-            return Ok(Answer {
-                text: done.text,
-                refused: done.refused,
-                answered_session: None,
-                started_session: done.started_session.or_else(|| {
-                    if done.refused { return None; }
-                    self.started_session(&kept.as_ref()?.making.as_ref()?["started"])
-                }),
-            });
-        }
-        let start = call
-            .request
-            .lead
-            .start
-            .as_ref()
-            .and_then(|start| start_of(start, &call.from));
+        let start = call.request.lead.start.as_ref().and_then(|start| start_of(start, &call.from));
         let start = start.ok_or_else(|| std::io::Error::other("That isn't a call."))?;
+        let steps = Steps { messages: self.messages.clone(), call: call.id.as_str().to_owned() };
+        let answer = match self.go_on_with_start(&steps, call).await? {
+            Some(answer) => answer,
+            None => self.start_for(sender, call, &start, &steps).await,
+        };
+        if !answer.refused {
+            self.note_line_homes(&start);
+        }
+        Ok(answer)
+    }
+
+    /// A start cut short: the session it made, told its task if it wasn't. None where none was made.
+    async fn go_on_with_start(&self, steps: &Steps, call: &MailedCall) -> std::io::Result<Option<Answer>> {
+        let got = steps.got().await?;
+        let engine = self.list.engine();
+        let making = &got["making"];
+        let Some(session) = making["session"].as_str() else {
+            let engine = engine.bot_engine().ok_or_else(|| std::io::Error::other("The coding agents on this computer aren't ready yet."))?;
+            let begun = got["begun"] == true;
+            let made = engine.session_of_call(&steps.call, begun).await?;
+            if made.is_none() && !begun {
+                steps.keep("begun", json!(true)).await?;
+            }
+            return Ok(made.map(|header| {
+                if call.request.args.get("task").and_then(Value::as_str).is_some_and(|task| !task.trim().is_empty()) {
+                    return Answer::refused(made_without_task(&header));
+                }
+                self.started_answer(&json!({ "session": header["id"], "title": header["title"], "startedTitle": header["title"] }))
+            }));
+        };
+        if got["prompted"] != true {
+            let prompt = &making["prompt"];
+            let (message, text) = (prompt["id"].as_str().unwrap_or_default(), prompt["text"].as_str().unwrap_or_default());
+            kuvo_telemetry::origins::mark(session, kuvo_telemetry::catalog::StartedBy::Agent);
+            if !engine.work_engine().agent_prompt(session, message, text).await {
+                return Err(std::io::Error::other("The task didn't reach its conversation."));
+            }
+            steps.prompted().await;
+        }
+        Ok(Some(self.started_answer(&making["started"])))
+    }
+
+    fn started_answer(&self, started: &Value) -> Answer {
+        Answer {
+            text: started_words(started),
+            refused: false,
+            started_session: self.started_session(started),
+            answered_session: None,
+        }
+    }
+
+    async fn start_for(&self, sender: ComputerKey, call: &MailedCall, start: &Value, steps: &Steps) -> Answer {
+        let key = encode(&sender);
         let view = self.peers.view();
-        let computer = view
-            .roster
-            .member(&sender)
-            .map(|member| member.name.clone());
-        let computer = plain(computer.as_deref().unwrap_or_default(), 100);
+        let computer = view.roster.member(&sender).map(|member| plain(&member.name, 100))
+            .filter(|name| !name.is_empty()).unwrap_or_else(|| "another computer".into());
         let mut given: Map<String, Value> = FIELDS
             .iter()
             .filter_map(|field| Some(((*field).to_owned(), call.request.args.get(*field)?.clone())))
@@ -355,76 +338,10 @@ impl Work {
         if given.get("projectFrom").is_some_and(|from| from["from"].as_str() != Some(key.as_str())) {
             given.remove("projectFrom");
         }
-        let journal = kept.unwrap_or_else(|| Journal {
-            id: call.id.as_str().to_owned(),
-            from: call.from.clone(),
-            sender: key.clone(),
-            computer: if computer.is_empty() {
-                "another computer".into()
-            } else {
-                computer
-            },
-            name: call.request.lead.name.clone(),
-            given,
-            start,
-            made: call.made,
-            at: kuvo_store::now_ms(),
-            ..Journal::default()
-        });
-        let kept = Arc::new(Kept {
-            file,
-            journal: Mutex::new(journal),
-        });
-        kept.change(|_| {});
-        let done = self.finish_start(&kept).await?;
-        if !done.refused {
-            self.note_line_homes(&kept.now().start);
-        }
-        kept.change(|journal| journal.done = Some(done.clone()));
-        Ok(Answer {
-            text: done.text,
-            refused: done.refused,
-            started_session: done.started_session,
-            answered_session: None,
-        })
-    }
-
-    // The start, from where it got to: made and told its task as far as it wasn't, or started.
-    async fn finish_start(&self, kept: &Kept) -> std::io::Result<Done> {
-        let journal = kept.now();
-        let engine = self.list.engine();
-        if let (Some(session), Some(making)) = (&journal.session, &journal.making) {
-            if journal.prompted != Some(true) {
-                let prompt = &making["prompt"];
-                let (message, text) = (
-                    prompt["id"].as_str().unwrap_or_default(),
-                    prompt["text"].as_str().unwrap_or_default(),
-                );
-                kuvo_telemetry::origins::mark(session, kuvo_telemetry::catalog::StartedBy::Agent);
-                if !engine.work_engine().agent_prompt(session, message, text).await {
-                    return Err(std::io::Error::other("The task didn't reach its conversation."));
-                }
-                kept.prompted();
-            }
-            return Ok(Done {
-                text: started_words(&making["started"]),
-                refused: false,
-                started_session: self.started_session(&making["started"]),
-            });
-        }
-        let from = From { session: &journal.from, name: &journal.name, call: &journal.id, computer: &journal.computer, key: &journal.sender };
-        let lead = remote_lead(&journal.start, from);
-        match engine.start_for_lead(&journal.given, &lead, kept).await {
-            Ok(started) => Ok(Done {
-                text: started_words(&started),
-                refused: false,
-                started_session: self.started_session(&started),
-            }),
-            Err(refusal) => Ok(Done {
-                text: refusal_words(refusal).await,
-                refused: true,
-                started_session: None,
-            }),
+        let from = From { session: &call.from, name: &call.request.lead.name, call: call.id.as_str(), computer: &computer, key: &key };
+        match self.list.engine().start_for_lead(&given, &remote_lead(start, from), steps).await {
+            Ok(started) => self.started_answer(&started),
+            Err(refusal) => Answer::refused(refusal_words(refusal).await),
         }
     }
 

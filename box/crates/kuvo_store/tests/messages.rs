@@ -194,6 +194,14 @@ fn a_thing_is_begun_once_and_keeps_its_answer_across_a_restart() {
     messages.change_blocking(|db| done::let_answers_go(db, "tool", 6)).unwrap();
     assert_eq!(claim(&messages, "tool", "asked"), Claim::Known(Row { answer: None, ..answered }));
     assert_eq!(claim(&messages, "tool", "something else"), Claim::Other);
+    messages.change_blocking(|db| {
+        done::answer(db, "tool", "b", None, &json!("Kept."), 7)?;
+        done::answer(db, "tool", "c", None, &json!("Gone."), 7)?;
+        done::claim(db, "tool", "d", None)?;
+        done::let_answer_go(db, "tool", "c")
+    }).unwrap();
+    assert_eq!(messages.read_blocking(|db| done::answers(db, "tool")).unwrap(), [("b".to_owned(), json!("Kept."))]);
+    assert_eq!(messages.read_blocking(|db| done::find(db, "tool", "c")).unwrap(), Some(Row { at: Some(7), ..Row::default() }));
     messages.change_blocking(|db| done::forget(db, "tool", "a")).unwrap();
     assert_eq!(claim(&messages, "tool", "asked"), Claim::New);
 }

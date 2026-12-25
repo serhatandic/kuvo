@@ -1948,7 +1948,8 @@ What a client must know that the routes don't say.
 - **Approval.** Kept on the box with the conversation: `askFirst`, `acceptEdits`, or
   `fullAccess` (only once confirmed on that computer). A mode picked in a session is that session's alone; how new
   ones start is picked in Settings, for every computer or for one, and Full Access picked there is
-  confirmed on those. It fails closed: Full Access works as Ask
+  confirmed on those. A new bot starts in Full Access, and making it confirms that there, unless it was
+  turned off there. It fails closed: Full Access works as Ask
   First while it isn't confirmed. Auto isn't offered in this version; a conversation saved in Auto
   keeps it and works as Ask First. It stays set to what you picked, and comes back to that once it
   can. A client draws the modes its box offers.
