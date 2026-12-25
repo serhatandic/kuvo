@@ -259,10 +259,11 @@ impl Names {
         let mut again = None::<u64>;
         loop {
             self.tell().await;
-            if ages.is_empty() && self.service.peer_ages_due() && again.is_none_or(|at| at <= limits::now()) {
+            let read;
+            (read, again) = reads_ages(self.service.peer_ages_due(), !ages.is_empty(), again, limits::now());
+            if read {
                 let service = self.service.clone();
                 ages.spawn(blocking(move || service.peer_ages()));
-                again = None;
             }
             tokio::select! {
                 changed = directory.changed() => if changed.is_err() { return },
@@ -274,6 +275,13 @@ impl Names {
             }
         }
     }
+}
+
+/// Whether the ages are read now, and when to look again after a read that failed: never with
+/// nothing due, and never at a time that's over.
+fn reads_ages(due: bool, reading: bool, again: Option<u64>, now: u64) -> (bool, Option<u64>) {
+    let waits = again.filter(|at| due && *at > now);
+    (due && !reading && waits.is_none(), waits)
 }
 
 pub async fn follow(
@@ -651,6 +659,18 @@ mod tests {
             features: Some(vec![USAGE_FALLBACK_REVISION.into()]),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_failed_read_of_the_ages_is_tried_once_a_minute_and_only_while_any_are_due() {
+        let (now, later) = (1_000, 61_000);
+        assert_eq!(reads_ages(true, false, None, now), (true, None));
+        assert_eq!(reads_ages(true, true, None, now), (false, None));
+        assert_eq!(reads_ages(true, false, Some(later), now), (false, Some(later)));
+        assert_eq!(reads_ages(true, false, Some(later), later), (true, None));
+        // All of it came meanwhile: nothing is left to wake for, now or when the minute is over.
+        assert_eq!(reads_ages(false, false, Some(later), now), (false, None));
+        assert_eq!(reads_ages(false, false, Some(later), later), (false, None));
     }
 
     #[test]
