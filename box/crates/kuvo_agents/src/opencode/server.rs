@@ -424,9 +424,9 @@ pub struct Caller {
 }
 
 impl Caller {
-    /// The file your settings are in.
-    pub fn settings(&self) -> PathBuf {
-        self.inner.root.join(kuvo_store::settings::FILE)
+    /// Tells of each change of your settings.
+    pub fn settings(&self) -> kuvo_store::settings_store::Changes {
+        kuvo_store::settings_store::changes(&self.inner.root, &[kuvo_store::settings_store::SETTINGS])
     }
 
     /// The word its plugin puts to an ask only the box is to answer (`withheld`).

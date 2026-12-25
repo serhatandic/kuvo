@@ -17,7 +17,6 @@ use std::{
 use base64::Engine as _;
 use reqwest::Method;
 use serde_json::{Map, Value, json};
-use kuvo_os::watch::{FileSet, WatchHub};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 
 use crate::{
@@ -1237,8 +1236,7 @@ impl Listener {
         let mut recheck = tokio::time::interval(Duration::from_secs(1));
         recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut printed = self.shells.take_receiver();
-        let mut settings = FileSet::new(WatchHub::default());
-        settings.set_files(vec![self.turn.caller.settings()]);
+        let mut settings = self.turn.caller.settings();
         // (Commands of a turn taken up are followed from here.)
         let sessions: Vec<String> = std::iter::once(self.native.clone())
             .chain(self.children.keys().cloned())
