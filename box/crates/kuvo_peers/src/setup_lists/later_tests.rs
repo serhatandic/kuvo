@@ -186,6 +186,9 @@ fn lists_read_in_part_are_asked_for_once_after_an_update() {
     assert_eq!(updated.view.lists[&KEY].value.sessions.len(), 3, "shown until then");
     updated.receive(mail(check.clone()), 13).unwrap();
     assert_eq!(updated.view.lists[&KEY].at, 0);
+    // One that just started offers to send only what differs: not enough here, whatever that is.
+    let same = json!({"setupListsCheck": delta::Check::of(&updated.view.lists[&KEY].value, 14)});
+    assert_eq!(ack(&mut updated, same, 14), Some(json!(0)));
     updated.receive(mail(json!({"setupLists": at(said, 20)})), 20).unwrap();
     assert_eq!(updated.view.lists[&KEY].at, 20);
     let again = start(run.path());

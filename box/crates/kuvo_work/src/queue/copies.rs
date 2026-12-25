@@ -97,10 +97,7 @@ struct MainSide {
     unsaved: bool,
     /// Each item as last sent: its hash.
     sent: HashMap<String, String>,
-    // The store shares the parsed rows until the files change. An unchanged
-    // exchange round need not hash or clone the whole queue. (Not held: the store moves
-    // what didn't change into its next list rather than copy it, as long as no one holds this
-    // one. Its allocation stays while this does, so its address names it.)
+    // The items at `seq`, as the store has them until its next change. (Not held.)
     items: Option<std::sync::Weak<Vec<Arc<Item>>>>,
     history: VecDeque<Delta>,
     full_offers: HashMap<ComputerKey, Offer>,
@@ -175,7 +172,7 @@ struct CatchUp {
     requested: HashSet<ComputerKey>,
     given: Option<Arc<files::Replica>>,
     // Once discovery ends, retry only the local transition. A failed
-    // attempt (including journal recovery) leaves its input intact.
+    // attempt leaves its input intact.
     retry: Option<(Instant, Duration)>,
     giver: Option<(ComputerKey, Instant)>,
     pages: Pages,
@@ -331,10 +328,6 @@ struct Inner {
     held: watch::Sender<HashMap<ComputerKey, (u64, u64)>>,
 }
 
-fn hash(owner: &str, item: &impl serde::Serialize) -> String {
-    super::store::fingerprint(owner, item)
-}
-
 fn rows_of(value: &Value) -> Result<Vec<Row>, Error> {
     serde_json::from_value(value.clone()).map_err(|error| io::Error::other(error).into())
 }
@@ -416,22 +409,13 @@ impl Copies {
             return None;
         }
         let here = self.0.peers.view().roster.name.clone();
-        if files::read_main(&self.0.store).is_some_and(|mark| mark.setup == setup && mark.term == term && mark.ready) {
-            return Some(format!("{here} is still recovering the Work Queue. Try again in a moment."));
-        }
         Some(format!(
             "{here} has just become the main computer and is catching up on the Work Queue. Try again in a moment."
         ))
     }
 
+    /// Whether it took the queue over in this term.
     fn ready(&self, setup: &str, term: u64) -> bool {
-        !files::transition_pending(&self.0.store).unwrap_or(true) &&
-        files::read_main(&self.0.store)
-            .is_some_and(|mark| mark.setup == setup && mark.term == term && mark.ready)
-    }
-
-    /// Whether its own mark says it took the queue over in this term already.
-    fn main_in(&self, setup: &str, term: u64) -> bool {
         files::read_main(&self.0.store).is_some_and(|mark| mark.setup == setup && mark.term == term && mark.ready)
     }
 
@@ -508,12 +492,6 @@ impl Copies {
             Role::Main { setup, term } => {
                 if !self.ready(&setup, term) {
                     self.0.peers.confirm_queue(None);
-                    // Already the main in this term, its journal on disk: a change of its own being
-                    // made (one cut short is finished by `upkeep` before a round). It is the main
-                    // still, not one taking the queue over again.
-                    if self.main_in(&setup, term) {
-                        return Ok(Some(now + 500));
-                    }
                     return self.catch_up(&setup, term).await;
                 }
                 self.publish(&setup, term).await?;
@@ -636,129 +614,49 @@ impl Copies {
         }
     }
 
-    /// Publishers serialize on MainSide before taking the writer lock. The
-    /// snapshot is immutable. A later edit goes in the next publication.
-    async fn checkpoint(
-        &self,
-        before: u64,
-        mark: MainMark,
-        rows: HashMap<String, String>,
-        known: Vec<String>,
-    ) -> Result<(), Error> {
-        let copies = self.clone();
-        self.blocking(move |store| {
-            let expected = MainMark {
-                seq: before,
-                ..mark.clone()
-            };
-            files::write_counted(store, &mark, rows, known, Some(&expected), || {
-                copies.role()
-                    == (Role::Main {
-                        setup: mark.setup.clone(),
-                        term: mark.term,
-                    })
-            })
-        })
-        .await
-    }
-
-    async fn snapshot(&self) -> Result<Items, Error> {
-        match self.blocking(Store::committed_items).await {
-            Err(Error::Transition) => {
-                // A simultaneous multi-file write. Wait for its turn and
-                // finish any interrupted journal before counting the result.
-                drop(self.lock().await?);
-                self.blocking(Store::committed_items).await
-            }
-            result => result,
-        }
-    }
-
-    /// The main's changes since it last sent: sent on, counted. The count it's at.
+    /// The main's changes since it last sent: sent on, at the count they were saved with. The count
+    /// it's at. (Publishers serialize on MainSide before the queue's turn.)
     async fn publish(&self, setup: &str, term: u64) -> Result<u64, Error> {
         let mut main = self.0.main.lock().await;
-        let mark = self
-            .blocking(files::checked_main)
-            .await?
-            .filter(|mark| mark.setup == setup && mark.term == term && mark.ready)
+        let (mark, items) = self.blocking(files::main_items).await?
+            .filter(|(mark, _)| mark.setup == setup && mark.term == term && mark.ready)
+            .filter(|_| self.role() == (Role::Main { setup: setup.into(), term }))
             .ok_or_else(|| io::Error::from(io::ErrorKind::WouldBlock))?;
-        if self.role()
-            != (Role::Main {
-                setup: setup.into(),
-                term,
-            })
-        {
-            return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
-        }
-        if main.term != term || main.setup != setup || main.seq != mark.seq {
+        let digests = |items: &Items| items.iter().map(|item| (item.id.clone(), item.digest())).collect::<HashMap<_, _>>();
+        let Some(named) = &mark.known else {
+            // It took the queue over: no computer is at any position by this count yet.
+            let (mark, items) = self.count(setup, term, |mark| {
+                mark.seq += 1;
+                mark.known = Some(Vec::new());
+            }).await?;
             let seq = mark.seq;
-            let counted = self.blocking(move |store| Ok(files::counted(store, &mark))).await?;
-            if let Some((sent, named)) = counted {
-                // A restart is not a change of authority. Resume counting
-                // from the last durable position and publish any writes
-                // that happened before the previous process could count them.
-                let trusted: HashSet<ComputerKey> = named.iter().filter_map(|key| kuvo_wire::keys::decode_exact::<32>(key)).collect();
-                *main = MainSide { setup: setup.into(), term, seq, base: seq, sent, trusted, ..MainSide::default() };
-            } else {
-                // COMPAT(2027-03-11): The old format has no counted fingerprints; renew its copy
-                // once without claiming to know which rows changed.
-                // Goes when supported upgrades, restores and rollbacks no longer need the old records.
-                let seq = seq + 1;
-                let items = self.snapshot().await?;
-                let sent: HashMap<_, _> = items.iter().map(|item| (item.id.clone(), hash(&item.owner, &item.saved))).collect();
-                let mark = MainMark { setup: setup.into(), term, seq, ready: true };
-                let counted = sent.clone();
-                // (No computer is at this position by this count yet.)
-                self.checkpoint(seq - 1, mark, counted, Vec::new()).await?;
-                *main = MainSide { setup: setup.into(), term, seq, base: seq, sent, items: Some(Arc::downgrade(&items)), ..MainSide::default() };
-                let at = json!({"copyAt":{"setup":setup,"term":term,"seq":seq}});
-                let online = self.online();
-                self.ask_where(&mut main, &online);
-                for (_, host) in online {
-                    self.send(host, at.clone());
-                }
-                return Ok(seq);
-            }
+            *main = MainSide { setup: setup.into(), term, seq, base: seq, sent: digests(&items), items: Some(Arc::downgrade(&items)), ..MainSide::default() };
+            self.say_where(&mut main);
+            return Ok(seq);
+        };
+        if main.term != term || main.setup != setup || main.seq > mark.seq {
+            // A restart is not a change of authority: it goes on from the saved count.
+            let trusted = named.iter().filter_map(|key| kuvo_wire::keys::decode_exact::<32>(key)).collect();
+            let seq = mark.seq;
+            *main = MainSide { setup: setup.into(), term, seq, base: seq, sent: digests(&items), trusted, items: Some(Arc::downgrade(&items)), ..MainSide::default() };
+            return Ok(seq);
         }
-        let items = self.snapshot().await?;
-        if !main.unsaved
-            && main
-                .items
-                .as_ref()
-                .is_some_and(|before| std::ptr::eq(before.as_ptr(), Arc::as_ptr(&items)))
-        {
+        if main.unsaved {
+            let named = main.named();
+            self.count(setup, term, move |mark| mark.known = Some(named)).await?;
+            main.unsaved = false;
+        }
+        if main.seq == mark.seq {
             return Ok(main.seq);
         }
-        let mut current = HashMap::new();
-        let mut changed = Vec::new();
-        for item in items.iter() {
-            // (Made once for each row as it's kept: a change hashes only what it changed.)
-            let hashed = item.digest();
-            if main.sent.get(&item.id) != Some(&hashed) {
-                changed.push(Row { owner: item.owner.clone(), item: Value::Object((*item.saved).clone()) });
-            }
-            current.insert(item.id.clone(), hashed);
-        }
+        // (Each digest is made once for a row as it's kept: a change hashes only what it changed.)
+        let current = digests(&items);
+        let changed = items.iter()
+            .filter(|item| main.sent.get(&item.id) != current.get(&item.id))
+            .map(|item| Row { owner: item.owner.clone(), item: Value::Object((*item.saved).clone()) })
+            .collect();
         let gone: Vec<String> = main.sent.keys().filter(|id| !current.contains_key(*id)).cloned().collect();
-        if changed.is_empty() && gone.is_empty() {
-            if main.unsaved {
-                let mark = MainMark {
-                    setup: setup.into(),
-                    term,
-                    seq: main.seq,
-                    ready: true,
-                };
-                self.checkpoint(main.seq, mark, current, main.named()).await?;
-                main.unsaved = false;
-            }
-            main.items = Some(Arc::downgrade(&items));
-            return Ok(main.seq);
-        }
-        let delta = Delta { seq: main.seq + 1, base: main.seq, rows: changed, gone };
-        let mark = MainMark { setup: setup.into(), term, seq: delta.seq, ready: true };
-        let (counted, named) = (current.clone(), main.named());
-        self.checkpoint(main.seq, mark, counted, named).await?;
-        main.unsaved = false;
+        let delta = Delta { seq: mark.seq, base: main.seq, rows: changed, gone };
         main.sent = current;
         main.items = Some(Arc::downgrade(&items));
         main.seq = delta.seq;
@@ -768,23 +666,46 @@ impl Copies {
         }
         let value = json!({"copy":{"setup":setup,"term":term,"seq":delta.seq,"base":delta.base,
             "rows":delta.rows,"gone":delta.gone}});
-        // (Posted while counted, so each member gets them in order, after any whole queue posted
-        // to it before.)
-        let value = if outbox::fits(&value) {
-            value
-        } else {
+        if !outbox::fits(&value) {
             // Too big for mail: each member is told where the main is, asks, and gets the whole
             // queue in pages.
             main.history.clear();
-            json!({"copyAt":{"setup":setup,"term":term,"seq":main.seq}})
-        };
+            self.say_where(&mut main);
+            return Ok(delta.seq);
+        }
+        // (Posted while counted, so each member gets them in order, after any whole queue posted
+        // to it before.)
         let online = self.online();
         self.ask_where(&mut main, &online);
         for (_, host) in online {
             self.send(host, value.clone());
         }
-        drop(main);
         Ok(delta.seq)
+    }
+
+    /// Changes the main's saved count, in its turn. The count and the items at it.
+    async fn count(&self, setup: &str, term: u64, change: impl FnOnce(&mut MainMark) + Send + 'static) -> Result<(MainMark, Items), Error> {
+        let _guard = self.lock().await?;
+        let still = |mark: &MainMark| mark.setup == setup && mark.term == term && mark.ready;
+        let (mut mark, items) = self.blocking(files::main_items).await?
+            .filter(|(mark, _)| still(mark))
+            .filter(|_| self.role() == (Role::Main { setup: setup.into(), term }))
+            .ok_or_else(|| io::Error::from(io::ErrorKind::WouldBlock))?;
+        self.blocking(move |store| {
+            change(&mut mark);
+            files::write_main(store, &mark)?;
+            Ok((mark, items))
+        }).await
+    }
+
+    /// Tells every other computer where the main is.
+    fn say_where(&self, main: &mut MainSide) {
+        let at = json!({"copyAt":{"setup":main.setup,"term":main.term,"seq":main.seq}});
+        let online = self.online();
+        self.ask_where(main, &online);
+        for (_, host) in online {
+            self.send(host, at.clone());
+        }
     }
 
     /// A computer says it's at `at`. Where this count brought it there, its place is known from then
@@ -820,29 +741,28 @@ impl Copies {
             return Ok(false);
         }
         let counted = main.seq;
-        let seq = counted.max(at.1) + 1;
-        let mark = MainMark { setup: setup.into(), term, seq, ready: true };
         // (Named too: it can be at the new position only by this count. Known only once that's
         // saved: where it can't be, the computer is counted past when it's next heard.)
-        let (sent, mut named) = (main.sent.clone(), main.named());
+        let mut named = main.named();
         let key = kuvo_wire::keys::encode(&from);
         if !named.contains(&key) {
             named.push(key);
         }
-        self.checkpoint(main.seq, mark, sent, named).await?;
+        let (mark, items) = self.count(setup, term, move |mark| {
+            mark.seq = mark.seq.max(at.1) + 1;
+            mark.known = Some(named);
+        }).await?;
+        let seq = mark.seq;
         main.seq = seq;
         main.base = seq;
+        main.sent = items.iter().map(|item| (item.id.clone(), item.digest())).collect();
+        main.items = Some(Arc::downgrade(&items));
         main.learn(from, seq);
         main.unsaved = false;
         // (What it kept to send is of the count before: an ask from there gets the whole queue.)
         main.history.clear();
         main.full_offers.clear();
-        let said = json!({"copyAt":{"setup":setup,"term":term,"seq":seq}});
-        let online = self.online();
-        self.ask_where(&mut main, &online);
-        for (_, host) in online {
-            self.send(host, said.clone());
-        }
+        self.say_where(&mut main);
         drop(main);
         eprintln!("Work Queue: a computer was at {} of this term's changes, not by this main's count (at {counted}); counting on from {seq}.", at.1);
         Ok(true)
@@ -990,8 +910,7 @@ impl Copies {
         };
         let guard = self.lock().await?;
         if self.role() != (Role::Main { setup: setup.into(), term }) { return Ok(None); }
-        // (Under the lock, with any journal finished: one that took the queue over in this term
-        // already doesn't take it over again.)
+        // (One that took the queue over in this term already doesn't take it over again.)
         if self.ready(setup, term) {
             main.catching = None;
             return Ok(Some(kuvo_store::now_ms() + 1_000));
@@ -1006,7 +925,7 @@ impl Copies {
             let copy = files::checked_mark(store)?.filter(|mark| mark.setup == held && mark.term == term).map(|mark| mark.seq);
             Ok(main.max(copy).unwrap_or(0))
         }).await?.max(heard);
-        let mark = MainMark { setup: setup.into(), term, seq, ready: true };
+        let mark = MainMark { setup: setup.into(), term, seq, ready: true, known: None };
         self.blocking(move |store| files::take_over(store, &mark, caught_up.as_deref().cloned())).await?;
         main.catching = None;
         // (Primed afresh: every member is told the new term, and asks for the whole queue.)
@@ -1065,7 +984,7 @@ impl Copies {
                 // (A position this main's count didn't bring it to isn't one of its changes held:
                 // it's of a count started again. It counts past it, and that computer asks for the
                 // queue.)
-                if self.main_in(&setup, term) && self.count_past(&setup, term, from, at).await? {
+                if self.ready(&setup, term) && self.count_past(&setup, term, from, at).await? {
                     return Ok(true);
                 }
                 let holds = self.0.main.lock().await.holds(&from, at);
@@ -1101,17 +1020,14 @@ impl Copies {
                 && let Some(at) = position(&has["has"])
             {
                 drop(main);
-                // (Also while a change of its own is being made: the answer comes once.)
-                if self.main_in(&setup, term) {
+                if self.ready(&setup, term) {
                     self.count_past(&setup, term, from, at).await?;
                 }
             }
         } else if let Some(merge) = field("copyMerge") {
             // (A computer that held the queue under an earlier main gives what it changed later.)
-            // A local edit may own the journal. Let the merge take
-            // its turn behind that edit and check readiness under lock.
             if let Role::Main { term, .. } = role
-                && self.main_in(&setup, term)
+                && self.ready(&setup, term)
             {
                 let rows = rows_of(&merge["rows"])?;
                 let retired = if !rows.is_empty() {
@@ -1186,14 +1102,11 @@ impl Copies {
         if self.role() != (Role::Member { setup: setup.into(), main }) { return Ok(()); }
         // A member can be idle and still receive retries of a change
         // already on disk, or a delta beyond a gap. Acknowledge or ask
-        // again from the durable position without opening the queue.
-        // Recovery and step-down must still run under the lock.
+        // again from the durable position. A step-down must still run under the lock.
         let base = copy["base"].as_u64();
         let page = copy["page"].as_u64().zip(copy["of"].as_u64());
-        let (was_main, kept, pending) = self.blocking(|store| {
-            Ok((files::checked_main(store)?, files::checked_mark(store)?, files::transition_pending(store)?))
-        }).await?;
-        if !pending && !was_main.is_some_and(|mark| mark.setup == setup) {
+        let (was_main, kept) = self.blocking(|store| Ok((files::checked_main(store)?, files::checked_mark(store)?))).await?;
+        if !was_main.is_some_and(|mark| mark.setup == setup) {
             let kept = kept.filter(|mark| mark.setup == setup && mark.main == sender);
             if let Some(mark) = kept.as_ref().filter(|mark| mark.position() >= at) {
                 self.held(setup, &main, mark.position());
@@ -1237,11 +1150,6 @@ impl Copies {
         };
         let held = self
             .blocking(move |store| {
-                // Read what changed outside the lock. apply_marked reads whose queue each
-                // item is in under it, even if this copy changed while waiting.
-                if matches!(delivery, Delivery::Delta(..)) && !files::transition_pending(store)? {
-                    let _ = store.copy_items();
-                }
                 let _guard = (copies.0.lock)(std::panic::Location::caller())?;
                 if copies.role() != role {
                     return Ok(None);
@@ -1315,9 +1223,8 @@ impl Copies {
         }
         let since: Option<Vec<Delta>> = (at.0 == term)
             .then(|| {
-                let first = main.history.front()?;
-                (first.base <= at.1 && at.1 <= main.seq)
-                    .then(|| main.history.iter().filter(|delta| delta.base >= at.1).cloned().collect())
+                let first = main.history.iter().position(|delta| delta.base == at.1)?;
+                Some(main.history.iter().skip(first).cloned().collect())
             })
             .flatten();
         if let Some(deltas) = since {
@@ -1351,7 +1258,6 @@ impl Copies {
 
     async fn held_copy(&self, setup: &str) -> Result<files::Replica, Error> {
         let held = setup.to_owned();
-        let _guard = self.lock().await?;
         self.blocking(move |store| files::Replica::held(store, &held)).await
     }
 

@@ -1,4 +1,109 @@
-# Relay traffic on three computers
+# What the relay is used for
+
+## The whole bill
+
+Two scripts, so a before and an after are counted the same way. Both run the relay's own code on
+one Linux computer, never against the live relay. Do `npm ci` in `relay/` first.
+
+- **What is said**, situation by situation, by real computers with the scripted agent:
+  `KUVO_BOX_BIN=… node protocol/conformance/relay-bill.mjs <plan> [--size small|real] [--out file]`.
+  Plans: `alone`, `pair`, `three`, `lost`, `work`, `big`. `--only "a;b"` measures only the situations
+  whose names have those words. A debug box also says what each message is about.
+- **What it costs**, per message or request, with thousands of made-up computers connected through
+  nginx and TLS: `node --experimental-strip-types relay/measure-fleet.mjs --computers 4000 --nginx`,
+  and `--mix` for a whole load at once.
+
+Not counted by either: Cloudflare, bare TCP answers, and an app's own connection to another
+computer (one more, only while it asks that computer something).
+
+### Costs (December 24, 4,000 connected, µs of processor)
+
+| | Relay | nginx |
+|---|---:|---:|
+| Message to itself (none since December 25) | 62 | 69 |
+| Mail of 400 B | 58 | 73 |
+| Mail of 48 KB | 435 | 599 |
+| Mail to one who is away | 55 | 67 |
+| Ping and its answer | about 60 | about 70 |
+| Lease read or renewed (HTTP; 250 of it is checking the signature) | 880 | 330 |
+| Lease renewed with more numbers (and 4 KB of disk) | 2,142 | 397 |
+| A rented computer asking for held mail (HTTP) | 1,113 | 260 |
+| A new connection | 1,362 | 1,815 |
+
+An open connection takes 9 KB of the relay's memory and 54 KB of nginx's.
+
+At a few hundred messages a second each costs about twice the first rows, as fewer are handled at
+once. A whole load of 4,000 idle computers, as percent of one core:
+
+| | Relay | nginx |
+|---|---:|---:|
+| All alone on their account | 6.1 | 5.9 |
+| All in pairs | 16.5 | 10.8 |
+
+The live relay may use one core and takes 24,000 connections: all in pairs would nearly fill it.
+
+On December 25 both loads in pairs were measured again, one after the other. Everything cost about a
+quarter of the above that day, on the same rented computer after a restart, so compare only these two:
+
+| All in pairs, percent of one core | Relay | nginx |
+|---|---:|---:|
+| As beta.103 says it | 4.1 | 3.1 |
+| As said since December 25 | 2.2 | 1.5 |
+
+### Said by each computer in ten minutes, with nobody at work
+
+The main has 2,000 sessions, 270 worktrees and 1,500 Work Queue items, the other 400 sessions. A
+computer alone was measured with 20. First 0.8.0-beta.103, then since December 25:
+
+| | Alone | Main of two | Other of two |
+|---|---:|---:|---:|
+| To itself | 60 → 0 | 60 → 0 | 60 → 0 |
+| Answers to the relay's ping (every 30 s) | 19 → 0 | 20 → 20 | 20 → 20 |
+| Lease (every 40 s) | – | 15 renewed → 15 | 15 read → 0 |
+| Mail about the lease | – | 15 → 15 | 15 → 0 |
+| `activity`, the minute's sign of life and marks | – | 10 → 10 | 11 → 10 |
+| Usage and Insights | – | 6 → 1 | 6 → 1 |
+| `agents`, the directory again after ten minutes | – | 1 (33 KB) → 0 | 1 (23 KB) → 0 |
+| Other mail | – | 3 → 3 | 2 → 3 |
+
+An app open here or there changes none of this, nor does an agent at work that nobody follows.
+
+### What keeps it low
+
+- **Alone, no connection.** A computer nobody else can write to closes it, and opens it for a code to
+  add a computer, a removal somebody may not have heard of, or a message (`stay_connected`).
+- **The relay's ping is enough.** Only after 40 seconds without anything does a computer send
+  itself something (`relay.rs`). The system's own TCP probes find a cut connection as soon as before.
+- **The main's word counts.** A member that hears `lease-changed` from its main doesn't read the
+  lease from the relay for a minute. It never leads by that word (`lease.rs`, `vouch`).
+- **What changed, never the whole.** Lists and the announcement go as changes. After a restart the two
+  compare digests first (`setupListsCheck`).
+- **Usage on demand.** It goes while somebody looks, and once a day (`usage-readings.md`).
+- **One message keeps all that's followed on a computer**, every 30 seconds, and an agent's words go
+  at most twice a second (`session_follow.rs`).
+- **Files as bytes**, a quarter less than as text (`kuvo_wire::mail`).
+- **A rented computer asks for held messages when told**, and once a minute. One on an earlier
+  version anywhere in the setup keeps it at every five seconds.
+- **Reconnects are spread** over a few seconds, so a restarted relay isn't met by all at once.
+
+`protocol/conformance/relay-targets.test.mjs` fails when a computer alone, two at rest or a followed
+conversation say more than they may. Run it after changing what computers send each other (five
+minutes, `npm ci` in `relay/` first; it's skipped without).
+
+An hour of each computer, in messages and lease requests, from `relay-bill.mjs`:
+
+| | beta.103 | Since December 25 |
+|---|---:|---:|
+| Alone | 474 | 0 |
+| Two, idle | 690 + 90 | 249 + 45 |
+| Three, idle | 844 + 90 | 352 + 30 |
+| An agent at work on another computer, not in view | 1,206 + 84 | 234 + 42 |
+| The same, its conversation in view | 13,992 + 96 | 6,210 + 42 |
+| A quiet conversation in view | 2,382 + 96 | 558 + 42 |
+| In the three minutes after the main restarted, KB said by both | 725 | 57 |
+| A chat with 20 MB of pictures moved, MB said | 26.2 | 19.8 |
+
+## Traffic by kind on three computers
 
 Run `scripts/cargo-box.sh build -p kuvo-box` then
 `KUVO_BOX_BIN=$PWD/box/target/debug/kuvo-box scripts/heavy.sh box node protocol/conformance/relay-traffic.mjs`.

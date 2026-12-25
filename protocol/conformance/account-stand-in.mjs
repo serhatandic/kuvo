@@ -29,6 +29,9 @@ export async function accountStandIn(t, rental = undefined) {
       waiting=true; return reply(202,{joined:true});
     }
     if (!authenticated || req.headers.authorization !== "Bearer fixture-token") return reply(401,{error:"signed_out"});
+    // (A scenario's own rented computer: what the service answers about it.)
+    const rented = rental?.answer?.(req.method, req.url, body);
+    if (rented) return reply(200, rented);
     if (rental && route === "GET /v1/rentals/sbx_export") return reply(200, rental.view());
     if (rental && route === "GET /v1/rentals/sbx_export/export?format=chunks-v1") return reply(200, rental.manifest());
     if (route === "GET /v1/me") return reply(200,{account,sessionId:"session-1"});
@@ -83,7 +86,7 @@ export async function accountStandIn(t, rental = undefined) {
     url:"http://127.0.0.1:"+server.address().port,
     pay(id) {
       const hold = holds.get(id); assert.ok(hold); hold.state="paid";
-      const sandbox = hold.plan ? {id:"sandbox-"+(subscriptions.filter(s=>s.sandbox).length+1),name:"runner",plan:hold.plan,billing:hold.billing,state:"starting",pendingPlan:null,pendingBilling:null,overCapacity:false,region:"test-region"} : null;
+      const sandbox = hold.plan ? {id:rental?.id ?? "sandbox-"+(subscriptions.filter(s=>s.sandbox).length+1),name:"runner",plan:hold.plan,billing:hold.billing,state:"starting",pendingPlan:null,pendingBilling:null,overCapacity:false,region:"test-region"} : null;
       subscriptions.push({id:"sub-"+id,kind:sandbox?"sandbox":"licence",status:"active",billing:hold.billing,periodEnd:end,sandbox});
       if (sandbox && ["pro","max"].includes(sandbox.plan)) subscriptions.filter(s=>s.kind==="licence").forEach(s=>s.status="canceled");
     },

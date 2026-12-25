@@ -7,6 +7,7 @@ import { openLine, request, until, write } from "./adapter.mjs";
 import { asksWhich } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { askFirst, stopFixtureHolders } from "./claude.mjs";
+import { saveItems } from "./queue-store.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const words = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
@@ -216,8 +217,7 @@ test("waiting counts include a bot’s delegated ask and open Work Queue items o
   here.agents.script("Ask about it", [asksWhich("q1", "Choose next step", ["Ship"]), words("Shipping.")]);
   write(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id: bot, name: "Scout" }));
   write(path.join(folder, "session"), root);
-  const queue = (owner, items) => write(path.join(here.home, "run", "work-queue", "queues", owner + ".json"),
-    JSON.stringify({ formatVersion: 1, items }));
+  const queue = (owner, items) => saveItems(path.join(here.home, "run", "work-queue"), owner, items);
   const item = (letter, status, extra = {}) => ({ id: "wqi_" + letter.repeat(20), title: letter, status, ...extra });
   const linked = item("l", "todo", { sessions: [{ session: work }], updated: { at: 2 } });
   queue("usr_you", [
@@ -227,7 +227,6 @@ test("waiting counts include a bot’s delegated ask and open Work Queue items o
   queue(root, [
     item("d", "done", { sessions: [{ session: work }] }),
     item("c", "canceled", { sessions: [{ session: work }] }),
-    { ...linked, updated: { at: 1 } },
   ]);
   const record = await here.start().ready();
   const counts = async () => (await request(record, "GET", "kuvo/waiting", undefined, headers)).json;

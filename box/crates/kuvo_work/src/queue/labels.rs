@@ -3,10 +3,9 @@ mod restore;
 pub(super) use restore::{ROUTE as RESTORE_ROUTE, Restores};
 
 use super::{
-    migration,
-    store::{
-        self, COLORS, Error, LABELS, Store, array, label_id, limit, plain_name,
-    },
+    copies::files::Row,
+    saved::Place,
+    store::{COLORS, Error, QueueLock, Store, array, label_id, limit, plain_name},
 };
 use http::StatusCode;
 use kuvo_protocol::routes::{
@@ -14,12 +13,9 @@ use kuvo_protocol::routes::{
 };
 use kuvo_server::{Access, Caller, Refusal, Registry, RouteReply};
 use kuvo_setup::{LabelsNotSaved, QueueLabel, QueueLabelLibrary, QueueSetup, Receipt, SetupHandle};
-use kuvo_store::{
-    format::Fields,
-    locks::{OnBusy, StaleLock},
-};
+use kuvo_store::{format::Fields, work_queue::state};
 use serde_json::{Value, json};
-use std::{collections::HashSet, path::PathBuf, time::Duration};
+use std::{collections::HashSet, time::Duration};
 use unicode_normalization::UnicodeNormalization;
 
 pub(super) const EDIT_ROUTE: &str = "kuvo/work-queue/labels";
@@ -73,7 +69,7 @@ pub(super) fn clean_label(id: &str, name: &str, color: &str) -> Option<QueueLabe
 }
 
 fn local(store: &Store, setup: Option<&QueueSetup>) -> Result<Kept, Error> {
-    let metadata = store::read(&store.root.join("labels.json"), LABELS)?.unwrap_or_default();
+    let metadata = store.fields(state::LABELS)?;
     let current = match (metadata.get("removedSetup"), setup) {
         (Some(Value::Null), None) => true,
         (Some(Value::String(id)), Some(setup)) => setup.id == *id,
@@ -323,233 +319,54 @@ fn words(value: &Value) -> String {
     }
 }
 
-pub(super) fn strip(store: &Store, removed: &[String]) -> Result<(), Error> {
-    strip_as(store, removed, None)
+#[track_caller]
+fn turn(store: &Store) -> Result<QueueLock, Error> {
+    Ok(QueueLock::take_by(&store.root, true, std::panic::Location::caller())?)
 }
 
-fn strip_as(store: &Store, removed: &[String], actor: Option<&Value>) -> Result<(), Error> {
+/// Takes the labels off this computer's own items.
+pub(super) fn strip(store: &Store, removed: &[String]) -> Result<(), Error> {
     if removed.is_empty() {
         return Ok(());
     }
-    migration::migrate(&store.root)?;
-    let _queues = store::QueueLock::take(&store.root, Duration::from_secs(3))?;
-    super::copies::files::recover_transition(store)?;
-    strip_locked(store, removed, actor)
+    let _turn = turn(store)?;
+    strip_in_turn(store, removed, None)
 }
 
-type OwnerDocuments = Vec<(PathBuf, Fields)>;
-
-/// Read the whole authoritative queue before changing any row. A later unreadable
-/// owner is not permission to unlabel the earlier owners or retire the shared label.
-/// (Under the queue's lock, and from each file as it is this moment.)
-fn owner_documents(store: &Store) -> Result<OwnerDocuments, Error> {
-    super::memory::plan_whole(&store.root.join("queues"))?;
-    let mut documents = Vec::new();
-    for file in super::storage::owner_files(&store.root.join("queues"))? {
-        let Some(owner) = file
-            .file_stem()
-            .and_then(|name| name.to_str())
-            .filter(|name| store::owner_id(name))
-        else {
-            continue;
-        };
-        if let Some(fields) = store::read_owner_fields(&file, owner)? {
-            documents.push((file, fields));
-        }
-    }
-    Ok(documents)
-}
-
-async fn prepare_strip(store: Store) -> Result<(store::QueueLock, OwnerDocuments), Refusal> {
-    super::routes::blocking(move || {
-        let guard = store::QueueLock::take(&store.root, Duration::from_secs(3))?;
-        super::copies::files::recover_transition(&store)?;
-        let documents = owner_documents(&store)?;
-        Ok((guard, documents))
-    })
-    .await
-}
-
-fn strip_locked(store: &Store, removed: &[String], actor: Option<&Value>) -> Result<(), Error> {
-    strip_documents(store, owner_documents(store)?, removed, actor)
-}
-
-fn strip_documents(
-    store: &Store,
-    documents: OwnerDocuments,
-    removed: &[String],
-    actor: Option<&Value>,
-) -> Result<(), Error> {
+fn strip_in_turn(store: &Store, removed: &[String], actor: Option<&Value>) -> Result<(), Error> {
     let now = kuvo_store::now_ms();
-    let mut patches = std::collections::BTreeMap::<String, super::storage::OwnerPatch>::new();
-    for (file, mut fields) in documents {
-        let owner = file.file_stem().unwrap().to_str().unwrap();
-        let Some(Value::Array(items)) = fields.remove("items") else { continue };
-        // (An ID there twice is the first of them, as it's shown.)
-        let mut seen = std::collections::HashSet::new();
-        for mut item in items {
-            if !item["id"].as_str().is_some_and(|id| seen.insert(id.to_owned())) {
-                continue;
-            }
-            let Some(labels) = item.get_mut("labels").and_then(Value::as_array_mut) else { continue };
-            let before = labels.len();
-            labels.retain(|label| {
-                !label
-                    .as_str()
-                    .is_some_and(|label| removed.iter().any(|id| id == label))
-            });
-            if before == labels.len() {
-                continue;
-            }
-            if let Some(actor) = actor {
-                super::items::append_event(
-                    &mut item,
-                    json!({"at":now,"by":actor,"kind":"edited","fields":["labels"]}),
-                );
-                item["updated"] = json!({"at":now,"by":actor});
-            }
-            patches.entry(owner.to_owned()).or_default().put.push(item);
+    let mut rows = Vec::new();
+    for item in store.view()?.items(&Place::Own).iter() {
+        let carries = |label: &Value| label.as_str().is_some_and(|label| removed.iter().any(|id| id == label));
+        if !array(item.saved.get("labels")).iter().any(carries) {
+            continue;
         }
-    }
-    super::copies::files::save_own(store, patches)?;
-    cut("stripped");
-    Ok(())
-}
-
-/// A kill point for the crash scenarios: the named step stops the box there (in a test, a
-/// panic that unwinds no further than the scenario, which then reopens the store from disk).
-#[cfg(not(test))]
-#[inline(always)]
-fn cut(_: &'static str) {}
-
-#[cfg(test)]
-thread_local! {
-    /// The step to die at, and how many times it runs first.
-    static CUT: std::cell::Cell<Option<(&'static str, usize)>> = const { std::cell::Cell::new(None) };
-}
-
-#[cfg(test)]
-fn cut(step: &'static str) {
-    match CUT.with(std::cell::Cell::get) {
-        Some((at, 0)) if at == step => {
-            CUT.with(|cut| cut.set(None));
-            panic!("killed at {step}");
+        let mut row = Value::Object((*item.saved).clone());
+        row["labels"].as_array_mut().expect("labels").retain(|label| !carries(label));
+        if let Some(actor) = actor {
+            super::items::append_event(&mut row, json!({"at":now,"by":actor,"kind":"edited","fields":["labels"]}));
+            row["updated"] = json!({"at":now,"by":actor});
         }
-        Some((at, left)) if at == step => CUT.with(|cut| cut.set(Some((at, left - 1)))),
-        _ => {}
+        rows.push(Row { owner: item.owner.clone(), item: row });
     }
-}
-
-/// The labels a removal on this computer has yet to take off its items: written with the
-/// label's tombstone (the removal's commit point), cleared once every item is without it.
-fn stripping(metadata: &Fields) -> Vec<String> {
-    array(metadata.get("stripping"))
-        .iter()
-        .filter_map(Value::as_str)
-        .filter(|id| label_id(id))
-        .map(str::to_owned)
-        .collect()
-}
-
-/// Finish a label removal on this computer that was cut short (by a restart, or a queue busy
-/// just then): take the label off the items still carrying it. Only labels it removed and
-/// hasn't finished; only while this computer has no setup (a setup's removals are finished from
-/// its accepted list).
-pub(super) fn settle_local(store: &Store) -> Result<(), Error> {
-    let kept = local(store, None)?;
-    let pending: Vec<_> = stripping(&kept.metadata)
-        .into_iter()
-        .filter(|id| kept.library.removed.contains(id))
-        .collect();
-    if pending.is_empty() {
-        return Ok(());
-    }
-    strip(store, &pending)?;
-    finish_stripping(store, &pending)
-}
-
-fn finish_stripping(store: &Store, done: &[String]) -> Result<(), Error> {
-    let _lock = StaleLock::acquire(
-        &store.root.join(".labels.lock"),
-        Duration::from_secs(10),
-        Duration::from_secs(3),
-        OnBusy::Refuse,
-    )?;
-    let path = store.root.join("labels.json");
-    let mut metadata = store::read(&path, LABELS)?.unwrap_or_default();
-    let before = stripping(&metadata);
-    let left: Vec<_> = before.iter().filter(|id| !done.contains(id)).collect();
-    if left.len() == before.len() {
-        return Ok(());
-    }
-    if left.is_empty() {
-        metadata.remove("stripping");
-    } else {
-        metadata.insert("stripping".into(), json!(left));
-    }
-    store::write(&path, LABELS, metadata)?;
-    Ok(())
+    store.save_items(Place::Own, rows, Vec::new())
 }
 
 fn local_save(store: &Store, edit: Edit) -> Result<Value, Refusal> {
     let removal = edit.removal();
-    let (changed, labels, _) = local_change(store, edit, None)?;
+    let (changed, labels) = local_change(store, edit, None)?;
     Ok(answer(labels, changed, removal))
 }
 
-/// A removal writes the label's tombstone first, with the label as one still to take off its
-/// items, then takes it off every item: cut in between, the label is gone and `settle_local`
-/// takes it off the rest. (Taking it off the items first left a label still listed, on some
-/// items and not others.) Once the tombstone is written the removal is made: one whose items
-/// can't be changed just now is finished by the Work Queue's next round, not refused. (The last
-/// value: whether every item is already without it.)
-fn local_change(
-    store: &Store,
-    edit: Edit,
-    actor: Option<&Value>,
-) -> Result<(QueueLabel, Vec<QueueLabel>, bool), Refusal> {
-    migration::migrate(&store.root).map_err(super::routes::storage_refusal)?;
-    let removal = edit.removal();
-    let (done, labels) = save_library(store, edit)?;
-    if removal {
-        cut("library saved");
-        let removed = std::slice::from_ref(&done.id);
-        if let Err(error) = strip_as(store, removed, actor)
-            .and_then(|()| finish_stripping(store, removed))
-        {
-            eprintln!("Work Queue: the label {} is removed; taking it off its items is finished later ({error}).", done.id);
-            return Ok((done, labels, false));
-        }
-    }
-    Ok((done, labels, true))
-}
-
-fn save_library(store: &Store, edit: Edit) -> Result<(QueueLabel, Vec<QueueLabel>), Refusal> {
-    let _lock = StaleLock::acquire(
-        &store.root.join(".labels.lock"),
-        Duration::from_secs(10),
-        Duration::from_secs(3),
-        OnBusy::Refuse,
-    )
-    .map_err(super::routes::internal)?;
+/// A removal takes the label off the list and off every item, or neither.
+fn local_change(store: &Store, edit: Edit, actor: Option<&Value>) -> Result<(QueueLabel, Vec<QueueLabel>), Refusal> {
+    let _turn = turn(store).map_err(super::routes::storage_refusal)?;
     let mut kept = local(store, None).map_err(super::routes::storage_refusal)?;
-    let removal = edit.removal();
     let done = edit.apply(&mut kept.library).map_err(bad)?;
     let mut fields = Fields::from_iter([("labels".into(), json!(kept.library.labels))]);
     if !kept.library.removed.is_empty() {
         fields.insert("removed".into(), json!(kept.library.removed));
         fields.insert("removedSetup".into(), Value::Null);
-    }
-    // (Only one this computer removed itself: a tombstone from a setup it was in isn't kept here.)
-    let mut pending: Vec<_> = stripping(&kept.metadata)
-        .into_iter()
-        .filter(|id| kept.library.removed.contains(id))
-        .collect();
-    if removal && !pending.contains(&done.id) {
-        pending.push(done.id.clone());
-    }
-    if !pending.is_empty() {
-        fields.insert("stripping".into(), json!(pending));
     }
     let from_primary: Vec<_> = array(kept.metadata.get("fromPrimary"))
         .iter()
@@ -566,8 +383,11 @@ fn save_library(store: &Store, edit: Edit) -> Result<(QueueLabel, Vec<QueueLabel
             fields.insert(name.into(), value);
         }
     }
-    store::write(&store.root.join("labels.json"), LABELS, fields)
-        .map_err(super::routes::internal)?;
+    store.change(|| {
+        store.put_state(state::LABELS, &fields)?;
+        if edit.removal() { strip_in_turn(store, std::slice::from_ref(&done.id), actor)? }
+        Ok::<_, Error>(())
+    }).map_err(super::routes::storage_refusal)?;
     Ok((done, kept.library.labels))
 }
 
@@ -588,7 +408,6 @@ fn changed_library(
     selected: QueueSetup,
     edit: &Edit,
 ) -> Result<(QueueLabelLibrary, QueueLabel), Refusal> {
-    migration::migrate(&store.root).map_err(super::routes::storage_refusal)?;
     let mut library = match selected.labels {
         Some(accepted) => accepted.library,
         None => {
@@ -645,7 +464,8 @@ async fn managed_once(
             .await
             .map_err(super::routes::internal)??;
     let prepared = if removal {
-        Some(prepare_strip(store.clone()).await?)
+        let store = store.clone();
+        Some(super::routes::blocking(move || turn(&store)).await?)
     } else {
         None
     };
@@ -658,12 +478,12 @@ async fn managed_once(
             .save_queue_labels_on_this_computer(selected, library.clone())
             .await?
     };
-    if let Some((guard, documents)) = prepared {
+    if let Some(guard) = prepared {
         let gone = done.id.clone();
         let store = store.clone();
         super::routes::blocking(move || {
             let _guard = guard;
-            strip_documents(&store, documents, &[gone], actor.as_ref())
+            strip_in_turn(&store, &[gone], actor.as_ref())
         })
         .await?;
     }
@@ -854,20 +674,19 @@ pub(super) async fn tool(
     };
     let edit = Edit::parse(&supplied).map_err(bad)?;
     let store_owned = store.clone();
-    let (done, next, save, finished) = if let Some(selected) = kept {
+    let (done, next, save) = if let Some(selected) = kept {
         let (changed, labels, save) = managed_change(store, setup, selected, None, edit, Some(who)).await?;
-        (changed, labels, Some(save), true)
+        (changed, labels, Some(save))
     } else {
-        let (label, labels, finished) =
+        let (label, labels) =
             tokio::task::spawn_blocking(move || local_change(&store_owned, edit, Some(&who)))
                 .await
                 .map_err(super::routes::internal)??;
-        (label, labels, None, finished)
+        (label, labels, None)
     };
     let verb = match action {
         "add" => "Made",
-        "remove" if finished => "Removed (and took off every item here)",
-        "remove" => "Removed (it comes off the items here in a moment)",
+        "remove" => "Removed (and took off every item here)",
         _ => "Changed",
     };
     let text = format!(
@@ -886,114 +705,28 @@ pub(super) async fn tool(
 }
 
 #[cfg(test)]
-mod durability_scenarios {
+mod tests {
     use super::*;
-    use kuvo_store::files;
 
-    fn library(store: &Store) -> Vec<String> {
-        shown(store, None).unwrap().into_iter().map(|label| label.id).collect()
-    }
-
-    fn carrying(store: &Store, id: &str) -> usize {
-        store.shared_items().unwrap().iter().filter(|item| item.labels.iter().any(|label| label == id)).count()
-    }
-
-    fn pending(store: &Store) -> Vec<String> {
-        stripping(&store::read(&store.root.join("labels.json"), LABELS).unwrap().unwrap_or_default())
-    }
-
-    /// Two labels, on two items in each of three owners' queues (an item file each, since #5521).
-    fn queue(home: &std::path::Path, labels: &[&str]) -> Store {
-        let store = Store::new(home);
-        files::write_atomic(
-            &store.root.join("model.json"),
-            br#"{"formatVersion":1,"model":3,"itemFilesReady":true}"#,
-        )
-        .unwrap();
-        for name in labels {
-            assert!(local_save(&store, Edit::parse(&json!({"add":name})).unwrap()).is_ok());
-        }
-        let ids: Vec<_> = labels.iter().map(|name| format!("lbl_{}", name.to_lowercase())).collect();
-        let mut number = 0;
-        for owner in ["ses_one", "ses_two", "usr_you"] {
-            let rows: Vec<Value> = (0..2)
-                .map(|_| {
-                    number += 1;
-                    json!({"id":format!("wqi_{number:020}"),"title":format!("Item {number}"),
-                        "status":"todo","labels":ids})
-                })
-                .collect();
-            super::super::copies::files::save_local_owner(&store, owner, &[], &rows).unwrap();
-        }
-        store
-    }
-
-    fn remove(store: &Store, name: &str) -> Result<Value, Refusal> {
-        local_save(store, Edit::parse(&json!({"remove":name})).unwrap())
-    }
-
-    /// Removing a label rewrites `labels.json` and every item file that carries it, across
-    /// owners. Killed between any two of those writes, the next start finds the label on every
-    /// item it was on, or on none and gone from the list.
     #[test]
-    fn a_label_removal_killed_between_its_files_is_all_or_nothing_after_a_restart() {
-        // A kill once the list is saved, once every item is without it, and none. (What a kill
-        // between two item files leaves is finished by their journal: `copies::files`.)
-        let steps = [Some(("library saved", 0)), Some(("stripped", 0)), None];
-        for kills in steps {
-            let home = tempfile::tempdir().unwrap();
-            let store = queue(home.path(), &["Bug", "Kept"]);
-            assert_eq!(carrying(&store, "lbl_bug"), 6);
-
-            CUT.with(|cut| cut.set(kills));
-            let removed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| remove(&store, "Bug")));
-            CUT.with(|cut| cut.set(None));
-            assert_eq!(removed.as_ref().is_ok_and(Result::is_ok), kills.is_none(), "killed after {kills:?}");
-
-            // The next start: the Work Queue's first round settles it.
-            let store = Store::new(home.path());
-            settle_local(&store).unwrap();
-            let listed = library(&store).contains(&"lbl_bug".to_owned());
-            let left = carrying(&store, "lbl_bug");
-            assert!(
-                (listed && left == 6) || (!listed && left == 0),
-                "killed after {kills:?}: the label is listed: {listed}, and on {left} of 6 items"
-            );
-            assert!(pending(&store).is_empty(), "killed after {kills:?}");
-            assert_eq!(carrying(&store, "lbl_kept"), 6, "another label is untouched");
-            assert!(library(&store).contains(&"lbl_kept".to_owned()));
-        }
-    }
-
-    /// A removal whose items can't be changed just now (the queue busy past its wait) is made,
-    /// not refused, and finished by the Work Queue's next round. Only that removal: a label
-    /// removed long ago whose id is on an item again (as one a setup brought) is left alone.
-    #[test]
-    fn a_removal_the_busy_queue_held_up_is_made_and_finished_later_and_only_that_one() {
+    fn a_removed_label_goes_from_the_list_and_every_item_and_no_other_does() {
         let home = tempfile::tempdir().unwrap();
-        let store = queue(home.path(), &["Bug", "Old"]);
-        {
-            let mut library = local(&store, None).unwrap().library;
-            Edit::parse(&json!({"remove":"Old"})).unwrap().apply(&mut library).unwrap();
-            store::write(&store.root.join("labels.json"), LABELS, Fields::from_iter([
-                ("labels".into(), json!(library.labels)),
-                ("removed".into(), json!(library.removed)),
-                ("removedSetup".into(), Value::Null),
-            ])).unwrap();
-        }
-        let busy = store::exclusive(&store.root.join(".lock"), Duration::from_secs(3)).unwrap();
-        assert!(remove(&store, "Bug").is_ok(), "made, not refused");
-        assert!(!library(&store).contains(&"lbl_bug".to_owned()));
-        assert_eq!(carrying(&store, "lbl_bug"), 6, "not yet off its items");
-        assert_eq!(pending(&store), ["lbl_bug"]);
-        drop(busy);
+        let store = Store::new(home.path());
+        let edit = |body: Value| local_save(&store, Edit::parse(&body).unwrap()).ok().unwrap();
+        for name in ["Bug", "Kept"] { edit(json!({"add":name})); }
+        let rows = (1..=6).map(|number| Row {
+            owner: ["ses_one", "ses_two", "usr_you"][number % 3].into(),
+            item: json!({"id":format!("wqi_{number:020}"),"title":"Sow","status":"todo","labels":["lbl_bug","lbl_kept"]}),
+        }).collect();
+        store.save_items(Place::Own, rows, Vec::new()).unwrap();
 
-        settle_local(&store).unwrap();
-        assert_eq!(carrying(&store, "lbl_bug"), 0);
-        assert!(pending(&store).is_empty());
-        assert_eq!(carrying(&store, "lbl_old"), 6, "an old tombstone takes nothing off");
-        // With nothing left to finish, a round reads only the label list.
-        settle_local(&store).unwrap();
-        assert_eq!(carrying(&store, "lbl_old"), 6);
+        edit(json!({"remove":"Bug"}));
+        drop(store);
+        let store = Store::new(home.path());
+        assert_eq!(shown(&store, None).unwrap().iter().map(|label| label.id.as_str()).collect::<Vec<_>>(), ["lbl_kept"]);
+        assert_eq!(local(&store, None).unwrap().library.removed, ["lbl_bug"]);
+        let items = store.shared_items().unwrap();
+        assert_eq!(items.len(), 6);
+        assert!(items.iter().all(|item| item.labels == ["lbl_kept"]));
     }
 }

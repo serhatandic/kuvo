@@ -1,29 +1,49 @@
-//! Prepare existing item changes from one committed snapshot. A different
-//! snapshot at commit means a writer went first, so plan from its result.
+//! Items of this computer's own being changed together: one save, or none.
+//!
+//! An edit of existing items is planned from the queue as it's saved, before its turn to change it.
+//! Where the queue isn't that one any more by its turn, a writer went first, so it's planned again
+//! from its result.
 
 use super::*;
-use crate::queue::copies::files::Replacements;
+use crate::queue::{copies::files::Row, saved::Place};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
-pub(super) struct Changes(BTreeMap<String, Value>);
+pub(super) struct Changes {
+    rows: BTreeMap<String, (String, Value)>,
+    gone: Vec<String>,
+}
 
 impl Changes {
+    /// An item's saved fields, to change.
     pub(super) fn row(&mut self, item: &Item) -> &mut Value {
-        self.0
+        &mut self.rows
             .entry(item.id.clone())
-            .or_insert_with(|| Value::Object((*item.saved).clone()))
+            .or_insert_with(|| (item.owner.clone(), Value::Object((*item.saved).clone()))).1
     }
 
-    pub(super) fn replace(&mut self, item: &Item, row: Value) {
-        self.0.insert(item.id.clone(), row);
+    /// An item as it is now in `owner`'s queue, new there or in place of what it was in any.
+    pub(super) fn put(&mut self, owner: &str, row: Value) {
+        let id = row["id"].as_str().unwrap_or_default().to_owned();
+        self.rows.insert(id, (owner.into(), row));
+    }
+
+    pub(super) fn remove(&mut self, id: &str) {
+        self.gone.push(id.into());
+    }
+
+    pub(super) fn save(self, store: &Store) -> Result<(), Error> {
+        let rows = self.rows.into_values().map(|(owner, row)| {
+            let item = Item::read(&owner, &row).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?.normalized();
+            Ok(Row { owner, item })
+        }).collect::<Result<_, Error>>()?;
+        store.save_items(Place::Own, rows, self.gone)
     }
 }
 
 impl Writer {
-    /// Only edits with no effects outside the item files can be planned this
-    /// way. Attachments, handoffs and changes to other resources keep their
-    /// existing locked path.
+    /// Only edits with no effects outside the items can be planned before their turn. Attachments,
+    /// handoffs and changes to other resources keep it throughout.
     #[track_caller]
     pub(super) fn edit_existing<T>(
         &self,
@@ -33,42 +53,26 @@ impl Writer {
         let role = self.copies.role();
         self.expire_deleted(kuvo_store::now_ms())?;
         let by = std::panic::Location::caller();
-        let lock =
-            || lock_queue_by(&self.store, Duration::from_secs(3), by).map_err(storage_refusal);
-        if !prepare {
-            let _guard = lock()?;
+        let current = |guard: &dyn Fn() -> Result<QueueLock, Error>| {
+            let guard = guard().map_err(storage_refusal)?;
             if self.copies.role() != role {
                 return Err(storage_refusal(Error::Busy));
             }
-            return edit(&self.strict_items(kuvo_store::now_ms())?, None);
+            Ok((guard, self.own_items()?))
+        };
+        let lock = || lock_queue_by(&self.store, true, by);
+        if !prepare {
+            let (_guard, all) = current(&lock)?;
+            return edit(&all, None);
         }
         loop {
-            if self.copies.role() != role {
-                return Err(storage_refusal(Error::Busy));
-            }
-            let all = self.before_write()?;
+            let all = self.own_items()?;
             let mut changes = Changes::default();
             let answer = edit(&all, Some(&mut changes))?;
-            let batch =
-                Replacements::prepare(&self.store, &all, changes.0).map_err(storage_refusal)?;
-            // Another writer, or an edit made outside, since the snapshot: plan from what's there now.
-            let _guard = lock()?;
-            let current = self.strict_items(kuvo_store::now_ms())?;
-            if !Arc::ptr_eq(&all, &current)
-                || self.store.own_ids_unique() != Some(true)
-            {
-                continue;
-            }
-            if self.copies.role() != role {
-                return Err(storage_refusal(Error::Busy));
-            }
-            if let Some(owner) = batch.patches.keys().next() {
-                self.admit(owner)?;
-            }
-            match batch.commit(&self.store) {
-                Ok(()) => return Ok(answer),
-                Err(Error::Busy) => {}
-                Err(error) => return Err(storage_refusal(error)),
+            let (_guard, now) = current(&lock)?;
+            if Arc::ptr_eq(&all, &now) {
+                changes.save(&self.store).map_err(storage_refusal)?;
+                return Ok(answer);
             }
         }
     }

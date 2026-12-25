@@ -17,6 +17,7 @@ const areas = new Map([
   ["ssh-adding", "./ssh-adding.test.mjs"],
   ["adding", "./adding.test.mjs"],
   ["adding-work", "./adding-work.test.mjs"],
+  ["joining-approved", "./joining-approved.test.mjs"],
   ["two-boxes", "./two-boxes.test.mjs"],
   ["moves", "./moves.test.mjs"],
   ["moves-side-chats", "./moves-side-chats.test.mjs"],
