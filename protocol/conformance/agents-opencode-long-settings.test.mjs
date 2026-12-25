@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { boxBinary, boxCommand, isolatedEnv, localRelay, openLine, privateHome, readJSON, request, scratch, startBox, until, write } from "./adapter.mjs";
 import { keptListener, stopFixtureHolders, stopPids, twoReleases } from "./claude.mjs";
 import { installOpenCode, opencodePid, openCodeConfig, openCodeEnv, STAND_IN, standInModel, standInSettings } from "./opencode-model.mjs";
+import { saveSettings } from "./settings-store.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const releases = [["2.2.6", process.env.KUVO_CONFORMANCE_OPENCODE], ["2.4.4", process.env.KUVO_CONFORMANCE_OPENCODE_NEWEST]];
@@ -31,7 +32,7 @@ async function conversation(executable, { settings, project = {}, person = {}, k
   write(theirs, JSON.stringify(person));
   write(path.join(work, "opencode.json"), JSON.stringify(project));
   write(openCodeConfig(root), JSON.stringify(standInSettings(model.url)));
-  write(path.join(home, "box/kuvo-settings-v1.json"), JSON.stringify(settings));
+  saveSettings(home, settings);
   const env = { ...openCodeEnv(root, isolatedEnv(root)), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_CONFIG: theirs };
   const start = () => startBox({ binary: boxBinary(), home, env, relay });
   const two = kept && twoReleases(boxBinary(), home, env, relay), residents = [];
@@ -188,7 +189,7 @@ for (const [version, executable] of releases) for (const many of [false, true]) 
     // What you block counts from the next message, for a subagent that's told to go on too.
     await helped(helpers[1], "touch fine-again");
     const sessionID = (await native("api/session")).filter(each => each.parentID && each.agent === helpers[1]).sort((one, other) => one.time.created - other.time.created).at(-1).id;
-    const settings = more => write(path.join(home, "box/kuvo-settings-v1.json"), JSON.stringify({ permissions: [...permissions, ...more], agents, policies: ["shell:touch late*", "read:*.late"].map(resource => ({ action: "tool.use", resource, effect: "deny" })) }));
+    const settings = more => saveSettings(home, { permissions: [...permissions, ...more], agents, policies: ["shell:touch late*", "read:*.late"].map(resource => ({ action: "tool.use", resource, effect: "deny" })) });
     settings([]);
     await helped(helpers[1], "touch late-by-new", undefined, { sessionID });
     assert.ok(model.requests.some(each => /touch fine-again/.test(JSON.stringify(each.messages)) && /touch late-by-new/.test(JSON.stringify(each.messages))), "another subagent was started");

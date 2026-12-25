@@ -66,13 +66,17 @@ pub fn shared_rules(kept: &Value) -> Option<(Value, Vec<Value>)> {
     if kept.is_null() {
         return Some((Value::Null, Vec::new()));
     }
-    let rules = kept.as_array().filter(|rules| rules.iter().all(Value::is_object))?;
+    // (What's no rule at all stays where it is: no other computer's setup takes it.)
+    let (rules, odd): (Vec<Value>, Vec<Value>) = kept.as_array()?.iter().cloned().partition(Value::is_object);
+    if rules.is_empty() && !odd.is_empty() {
+        return None;
+    }
     let bytes = |rule: &Value| rule.to_string().len() + 1;
     let (mut count, mut size) = (rules.len(), 1 + rules.iter().map(bytes).sum::<usize>());
     let mut stays = vec![false; rules.len()];
     let strict = |rule: &Value| match rule["effect"].as_str() {
-        Some("allow") | None => 0,
-        Some("ask") => 1,
+        Some("allow") => 0,
+        Some("ask") | None => 1,
         Some(_) => 2,
     };
     for tier in 0..3 {
@@ -87,7 +91,7 @@ pub fn shared_rules(kept: &Value) -> Option<(Value, Vec<Value>)> {
     }
     let (alone, shared): (Vec<_>, Vec<_>) = rules.iter().cloned().zip(stays).partition(|(_, stays)| *stays);
     let only = |rules: Vec<(Value, bool)>| rules.into_iter().map(|(rule, _)| rule).collect::<Vec<_>>();
-    Some((Value::Array(only(shared)), only(alone)))
+    Some((Value::Array(only(shared)), only(alone).into_iter().chain(odd).collect()))
 }
 
 /// Where `name` of the computer with `key` is.
@@ -234,6 +238,14 @@ mod tests {
     use super::*;
 
     const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+    #[test]
+    fn what_is_no_rule_stays_on_its_computer_and_the_others_go_to_every_one() {
+        let rule = json!({"action": "shell", "resource": "rm *", "effect": "deny"});
+        let odd = json!({"action": "shell", "effect": "deny"});
+        assert_eq!(shared_rules(&json!([rule, "words", odd])), Some((json!([rule, odd]), vec![json!("words")])));
+        assert_eq!(shared_rules(&json!({"shell": "ask"})), None);
+    }
 
     #[test]
     fn only_local_settings_reported_by_their_owner_are_bootstrap_data() {

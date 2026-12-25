@@ -152,7 +152,7 @@ pub fn made_for(rules: &[Rule], applied: Approval) -> bool {
 }
 
 /// The rules a conversation runs with for `approval`: made with your `settings` (or, where they
-/// aren't this computer's own, the Don't Allows it has), its own folders kept, and the Don't Allows
+/// can't be read or aren't this computer's own, what it has that holds back), its own folders kept, and the Don't Allows
 /// it brought from its lead's computer (`held`) last.
 pub fn rules(approval: Approval, current: &[Rule], held: &[Rule], settings: Option<&[Rule]>) -> Vec<Rule> {
     let made = made(approval, current, settings);
@@ -166,8 +166,33 @@ pub fn brought(session: &Value) -> Vec<Rule> {
     held.into_iter().flatten().filter_map(Rule::of).filter(Rule::holds_back).collect()
 }
 
-/// Your rules on this computer, or none where they can't be read or aren't its own yet (a machine's
-/// are once their file is there).
+pub use kuvo_protocol::settings_pages::permissions::is_readable;
+
+/// Your rules as they're kept, each read by itself. What one that can't be read may be for, by what
+/// it does say, is asked about, and no rule of yours is an exception to that.
+pub fn read(kept: &[Value]) -> Vec<Rule> {
+    let (readable, odd): (Vec<&Value>, Vec<&Value>) = kept.iter().partition(|rule| is_readable(rule));
+    let mut rules: Vec<Rule> = readable.into_iter().filter_map(Rule::of).collect();
+    if odd.is_empty() {
+        return rules;
+    }
+    let person = kuvo_os::platform::person_home();
+    for rule in odd {
+        let of = |name: &str| rule[name].as_str().filter(|said| !said.is_empty()).unwrap_or("*");
+        let ask = Rule::new(of("action"), of("resource"), "ask");
+        rules.retain(|rule| rule.effect != "allow" || !crate::agent_rules::is_exception((&rule.action, &rule.resource), (&ask.action, &ask.resource), person.as_deref()));
+        rules.push(ask);
+    }
+    rules
+}
+
+/// What a conversation's rules hold back of their own, whatever its approval asks about (`*`).
+pub fn held_back(rules: &[Rule]) -> Vec<Rule> {
+    rules.iter().filter(|rule| rule.holds_back() || rule.effect == "ask" && rule.resource != "*").cloned().collect()
+}
+
+/// Your rules on this computer, or none where not one can be read or they aren't its own yet (a
+/// machine's are once their file is there): a conversation then goes by those it has.
 pub fn yours(home: &Path, mac: bool) -> Option<Vec<Rule>> {
     let settings = crate::settings::load(home, mac).ok()?;
     if settings.is_none() && !mac {
@@ -175,7 +200,7 @@ pub fn yours(home: &Path, mac: bool) -> Option<Vec<Rule>> {
     }
     let settings = settings.unwrap_or_default();
     let rules = settings.get("permissions").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    Some(Rule::all(rules).unwrap_or_default())
+    (rules.is_empty() || rules.iter().any(is_readable)).then(|| read(rules))
 }
 
 /// The rules `session` (as it's kept) goes by now, with your `settings` as they are.
@@ -209,13 +234,7 @@ fn held(settings: &[Rule], person: Option<&Path>) -> Vec<Rule> {
 }
 
 fn made(approval: Approval, current: &[Rule], settings: Option<&[Rule]>) -> Vec<Rule> {
-    let settings = settings.map(<[Rule]>::to_vec).unwrap_or_else(|| {
-        current
-            .iter()
-            .filter(|rule| rule.holds_back())
-            .cloned()
-            .collect()
-    });
+    let settings = settings.map_or_else(|| held_back(current), <[Rule]>::to_vec);
     let start: Vec<Rule> = approval
         .asks_before_commands()
         .then(|| Rule::new("shell", "*", "ask"))
@@ -289,6 +308,44 @@ mod tests {
         assert_eq!(now(&session, Some(&[shell("git *", "allow"), shell("rm *", "deny")])), kept);
         let now = now(&session, Some(&[shell("rm *", "allow"), shell("npm *", "allow"), shell("git push *", "deny")]));
         assert_eq!(["git push", "git log", "rm a", "npm test"].map(|line| says(&now, line)), [Some("deny"), Some("allow"), Some("deny"), Some("ask")]);
+    }
+
+    // By hand, or by a newer Kuvo: one that can't be read takes none of the others with it.
+    #[test]
+    fn each_of_your_rules_is_read_by_itself_and_one_that_cant_be_holds_back_what_it_names() {
+        let home = tempfile::tempdir().unwrap();
+        let yours = |rules: Value| {
+            crate::settings::save(home.path(), json!({"permissions": rules}).as_object().unwrap()).unwrap();
+            super::yours(home.path(), true)
+        };
+        let now = |rules: Value| rules_of(&yours(rules).expect("some can be read"));
+        fn rules_of(settings: &[Rule]) -> Vec<Rule> {
+            rules(Approval::FullAccess, &[], &[], Some(settings))
+        }
+        let good = [shell("git push *", "deny"), shell("npm *", "allow"), shell("make *", "allow"), shell("rm *", "ask")];
+        let lines = ["git push", "npm test", "make all", "rm a", "ls"];
+        for odd in [json!({"action": "shell", "resource": "npm publish *", "effect": ""}), json!({"action": "shell", "resource": "npm publish *"}), json!({"action": "shell", "resource": "npm publish *", "effect": 4}), json!({"resource": "npm publish *", "effect": "deny"})] {
+            let rules = now(json!([good[0], odd, good[1], good[2], good[3]]));
+            assert_eq!(lines.map(|line| says(&rules, line)), [Some("deny"), Some("allow"), Some("allow"), Some("ask"), None], "{odd}");
+            assert_eq!(says(&rules, "npm publish now"), Some("ask"), "{odd}");
+        }
+        // One that doesn't say which is for all of them.
+        for odd in [json!({"action": "shell", "effect": "deny"}), json!({"action": "shell", "resource": "", "effect": "deny"}), json!({"action": "shell", "resource": ["npm", "make"], "effect": "deny"})] {
+            assert_eq!(lines.map(|line| says(&now(json!([good[0], good[1], odd])), line).map(str::to_owned)), [Some("deny"), Some("ask"), Some("ask"), Some("ask"), Some("ask")].map(|effect| effect.map(str::to_owned)), "{odd}");
+        }
+        let rules = now(json!([good[0], good[1], "words"]));
+        assert!(rules.iter().any(|rule| rule.action == "*" && rule.resource == crate::agent_rules::EVERYTHING && rule.effect == "ask"), "{rules:?}");
+        assert!(!rules.contains(&good[1]));
+        // Where none can be read, a session goes by those it has; and no rules are no rules.
+        assert_eq!(yours(json!([{"action": "shell"}, null])), None);
+        assert_eq!(yours(json!([])), Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_session_whose_approval_changes_while_yours_cant_be_read_keeps_what_you_hold_back() {
+        let kept = rules(Approval::AskFirst, &[], &[], Some(&[shell("rm *", "ask"), shell("git push *", "deny"), shell("npm *", "allow")]));
+        let free = rules(Approval::FullAccess, &kept, &[], None);
+        assert_eq!(["rm a", "git push", "npm test", "ls"].map(|line| says(&free, line)), [Some("ask"), Some("deny"), None, None]);
     }
 
     #[test]

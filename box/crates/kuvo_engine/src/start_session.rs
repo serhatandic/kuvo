@@ -1351,11 +1351,13 @@ fn permissions(
     brought: &[Value],
     project: Option<&Project>,
 ) -> Vec<Permission> {
-    let local = Vec::<Permission>::deserialize(&settings["permissions"]).unwrap_or_default();
-    let mut inherited = parent
-        .and_then(|parent| parent.extra.get("permissions"))
-        .and_then(|permissions| Vec::<Permission>::deserialize(permissions).ok())
-        .unwrap_or_default();
+    let local = kuvo_store::session_rules::read(settings["permissions"].as_array().map(Vec::as_slice).unwrap_or_default());
+    let mut inherited: Vec<Permission> = parent
+        .and_then(|parent| parent.extra.get("permissions")?.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|rule| Permission::deserialize(rule).ok())
+        .collect();
     // (A lead elsewhere's Don't Allows hold here too.)
     inherited.extend(
         brought
