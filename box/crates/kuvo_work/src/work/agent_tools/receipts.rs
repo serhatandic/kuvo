@@ -6,21 +6,16 @@
 use std::{
     collections::HashMap,
     io,
-    sync::{Arc, Mutex, PoisonError, Weak, atomic::{AtomicI64, Ordering}},
+    sync::{Arc, Mutex, PoisonError, Weak},
     time::Duration,
 };
 
 use http::{HeaderMap, StatusCode};
 use kuvo_server::Refusal;
-use kuvo_store::messages::{Messages, done::{self, Claim, OWNER, TOOL, VAULT}};
+use kuvo_store::{messages::{Messages, done::{self, Claim, Made, TOOL}}, now_ms};
 use serde_json::{Value, json};
 use tokio::sync::OwnedMutexGuard;
 
-/// How long an answer is kept to give again. A call comes again within minutes, or once its
-/// computer or agent is back; past a month nobody waits for its words, only for it not to be done
-/// twice, which its ID and digest see to for good.
-const ANSWERS: i64 = 30 * 86_400_000;
-const LET_GO_EVERY: i64 = 86_400_000;
 /// How long one waits for the same call under way.
 const WAIT: Duration = Duration::from_secs(35);
 
@@ -33,8 +28,6 @@ const COMMANDS: &[&str] = &["schedule_wake_up", "watch_for_change", "cancel_wake
 #[derive(Clone, Default)]
 pub struct InHand {
     calls: Arc<Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>>,
-    /// When answers were last let go.
-    let_go: Arc<AtomicI64>,
 }
 
 impl InHand {
@@ -66,6 +59,7 @@ pub struct Operation {
     pub key: String,
     digest: String,
     tool: String,
+    made: Made,
     messages: Arc<Messages>,
 }
 
@@ -125,6 +119,7 @@ impl Operation {
             key: digest(&json!([scope, nonce])),
             digest: digest(given),
             tool: name.to_owned(),
+            made: Made::of(&nonce),
             messages: messages.clone(),
         }))
     }
@@ -135,21 +130,14 @@ impl Operation {
         let again = |message: &str| Refusal::json(StatusCode::SERVICE_UNAVAILABLE, json!({ "retryToolCall": true, "message": message }));
         let conflict = |message| Err(refusal(StatusCode::CONFLICT, message));
         let hold = in_hand.take(&self.key).await.ok_or_else(|| again("This call is still under way. Ask again in a moment for its answer."))?;
-        let (now, last) = (kuvo_store::now_ms(), in_hand.let_go.load(Ordering::Relaxed));
-        let lets_go = now - last >= LET_GO_EVERY && in_hand.let_go.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok();
-        let (key, digest) = (self.key.clone(), self.digest.clone());
-        let claimed = self.messages.change(move |db| {
-            if lets_go {
-                for kind in [TOOL, OWNER, VAULT] { done::let_answers_go(db, kind, now - ANSWERS)?; }
-            }
-            // (A call says nothing of when it was made: one whose row went with a damaged database
-            // is taken for new.)
-            done::claim(db, TOOL, &key, Some(&digest))
-        }).await;
+        let (key, digest, made) = (self.key.clone(), self.digest.clone(), self.made);
+        // (One whose row went with a damaged database is taken for new.)
+        let claimed = self.messages.change(move |db| done::claim(db, TOOL, &key, Some(&digest), made)).await;
         let row = match claimed {
             Ok(Claim::New) => return Ok(Claimed::Do(hold)),
             Ok(Claim::Known(row)) => row,
             Ok(Claim::Other) => return conflict("That operation id is already in use."),
+            Ok(Claim::Refused(why)) => return conflict(why),
             Err(error) => {
                 let why = format!("Nothing was done: {}", done::not_begun(&error));
                 return Err(match error.kind() {
@@ -169,8 +157,8 @@ impl Operation {
 
     /// Answered: kept to give again, and what it got to let go.
     pub async fn finish(&self, answer: &Value) {
-        let (key, digest, answer) = (self.key.clone(), self.digest.clone(), answer.clone());
-        let kept = self.messages.change(move |db| done::answer(db, TOOL, &key, Some(&digest), &answer, kuvo_store::now_ms())).await;
+        let (key, digest, answer, made) = (self.key.clone(), self.digest.clone(), answer.clone(), self.made);
+        let kept = self.messages.change(move |db| done::answer(db, TOOL, &key, Some(&digest), &answer, now_ms(), made)).await;
         if let Err(error) = kept {
             // (Its claim stays: asked again, it isn't done again.)
             eprintln!("The answer of {} couldn't be kept: {error}", self.tool);
@@ -193,9 +181,10 @@ impl Operation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kuvo_store::age;
 
     fn call(messages: &Arc<Messages>, key: String) -> Operation {
-        Operation { key, digest: "x".repeat(4000), tool: "set_job".into(), messages: messages.clone() }
+        Operation { key, digest: "x".repeat(4000), tool: "set_job".into(), made: Made::Unknown, messages: messages.clone() }
     }
 
     #[tokio::test]
@@ -221,5 +210,34 @@ mod tests {
         assert_eq!(messages.read(move |db| done::find(db, TOOL, &key)).await.unwrap(), None);
         messages.change(|db| Ok(db.query_row("PRAGMA max_page_count = 100000", [], |_| Ok(()))?)).await.unwrap();
         assert!(matches!(call.claim(&in_hand).await, Ok(Claimed::Do(_))));
+    }
+
+    /// A call that isn't known here is done by what its ID says of when it was made. One that says
+    /// nothing, like an earlier Kuvo's that waited while it was updated, is taken as new.
+    #[tokio::test]
+    async fn one_too_old_or_from_ahead_is_refused_and_one_without_a_time_is_new() {
+        const DAY: i64 = 86_400_000;
+        let home = tempfile::tempdir().unwrap();
+        let (messages, in_hand) = (Messages::of(home.path()), InHand::default());
+        let made = |days: i64| {
+            let hex = format!("{:012x}", now_ms() + days * DAY);
+            format!("{}-{}-7abc-8def-0123456789ab", &hex[..8], &hex[8..])
+        };
+        for (id, refused) in [
+            (age::operation(), None),
+            (made(-29), None),
+            (made(-31), Some(age::TOO_OLD)),
+            (made(2), Some(age::AHEAD)),
+            ("0191e2f0-1c2d-4abc-8def-0123456789ab".into(), None),
+        ] {
+            let given = json!({ "session": "ses_a", "operation": id });
+            let call = Operation::of(&messages, &HeaderMap::new(), &given, "set_job").ok().flatten().unwrap();
+            let said = match call.claim(&in_hand).await {
+                Ok(Claimed::Do(_)) => None,
+                Ok(_) => panic!("{id} is known"),
+                Err(refusal) => Some(crate::work::watch::tools::refusal_words(refusal).await),
+            };
+            assert_eq!(said.as_deref(), refused, "{id}");
+        }
     }
 }

@@ -1,6 +1,6 @@
 //! The receipts an earlier Kuvo kept in a file each, among the decisions forwarded between computers.
 
-use kuvo_store::messages::{Messages, done::{self, Claim, OWNER, Row, VAULT, old_receipts}};
+use kuvo_store::messages::{Messages, done::{self, Claim, Made, OWNER, Row, VAULT, old_receipts}};
 use serde_json::{Value, json};
 use std::{fs, path::{Path, PathBuf}, time::{Duration, Instant}};
 
@@ -49,7 +49,7 @@ fn claim(home: &Path, id: &'static str, digest: &'static str) -> Claim {
 }
 
 fn claim_as(home: &Path, kind: &'static str, id: &'static str, digest: &'static str) -> Claim {
-    Messages::of(home).change_blocking(move |db| done::claim(db, kind, id, Some(digest))).unwrap()
+    Messages::of(home).change_blocking(move |db| done::claim(db, kind, id, Some(digest), Made::Lately)).unwrap()
 }
 
 fn rows(home: &Path, id: &'static str) -> Vec<String> {
@@ -76,7 +76,7 @@ fn one_asked_for_before_all_are_in_is_known() {
     assert!(matches!(claim_as(home, VAULT, "vault", "v1"), Claim::Known(Row { answer: Some(_), .. })));
     assert!(matches!(claim_as(home, VAULT, "begun", "d3"), Claim::Known(Row { answer: None, at: None, .. })));
     assert_eq!(claim(home, "new", "d9"), Claim::New);
-    assert!(Messages::of(home).change_blocking(|db| done::claim(db, OWNER, "broken", Some("d"))).is_err());
+    assert!(Messages::of(home).change_blocking(|db| done::claim(db, OWNER, "broken", Some("d"), Made::Lately)).is_err());
 }
 
 #[test]
@@ -127,9 +127,9 @@ fn an_update_that_goes_back_finds_them_and_the_next_one_what_was_answered_meanwh
     assert_eq!(claim(home, "begun-on-trial", "d5"), Claim::New);
     assert_eq!(claim(home, "done-on-trial", "d6"), Claim::New);
     let messages = Messages::of(home);
-    messages.change_blocking(|db| done::answer(db, OWNER, "done-on-trial", Some("d6"), &json!({ "status": 200, "value": 6 }), 7)).unwrap();
+    messages.change_blocking(|db| done::answer(db, OWNER, "done-on-trial", Some("d6"), &json!({ "status": 200, "value": 6 }), 7, Made::Lately)).unwrap();
     assert_eq!(claim_as(home, VAULT, "vault-on-trial", "v2"), Claim::New);
-    messages.change_blocking(|db| done::answer(db, VAULT, "vault-on-trial", Some("v2"), &vault()["answer"], 8)).unwrap();
+    messages.change_blocking(|db| done::answer(db, VAULT, "vault-on-trial", Some("v2"), &vault()["answer"], 8, Made::Lately)).unwrap();
     // As the Kuvo before reads them.
     assert_eq!(read(home, "vault"), Some(vault()));
     assert_eq!(read(home, "vault-on-trial"), Some(json!({ "formatVersion": 1, "digest": "v2", "answer": vault()["answer"], "at": 8 })));

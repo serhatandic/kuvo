@@ -1,14 +1,14 @@
 //! What was already done, so that asked again it isn't done again: one row for each message offered,
 //! each tool call and each answer taken in, by its kind and ID. A row is begun before anything is
-//! done, and answered after it. IDs and digests stay for good; answers can go once nobody asks for
-//! them again.
+//! done, and answered after it, and goes a month later: what's older than that isn't done (`age`).
 //!
 //! Each of these is part of its caller's transaction (`Messages::change`).
 
-use crate::{attachment_changes, sqlite::Error};
+use super::Messages;
+use crate::{age, attachment_changes, now_ms, sqlite::Error};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
-use std::io;
+use std::{io, path::Path, time::Duration};
 
 pub mod old_files;
 pub mod old_receipts;
@@ -27,6 +27,11 @@ pub const TOLD: &str = "told";
 pub const OWNER: &str = "owner";
 /// A Vault tool's call, by its conversation and operation. Its answer has every value masked.
 pub const VAULT: &str = "vault";
+/// A message as the composer has it, by its conversation and ID.
+pub const DRAFT: &str = "draft";
+/// A message as its conversation gets it, by both too.
+pub const SEND: &str = "send";
+const KINDS: [&str; 8] = [TOOL, CALL, ANSWERED, TOLD, OWNER, VAULT, DRAFT, SEND];
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Row {
@@ -48,7 +53,41 @@ pub enum Claim {
     Known(Row),
     /// The ID is another request's.
     Other,
+    /// It isn't known here, and by when it was asked for it isn't done: why (`age::refusal`).
+    Refused(&'static str),
 }
+
+/// When something was asked for, which says how long its row is needed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Made {
+    At(i64),
+    /// It can't come again a month later: nobody asks by then.
+    Lately,
+    /// Its ID doesn't say. It's done where it isn't known, so its row stays, or it could be done
+    /// again. Only what an earlier Kuvo or another program names comes without.
+    Unknown,
+}
+
+impl Made {
+    /// Of what's named by an operation's or a message's ID.
+    pub fn of(id: &str) -> Self {
+        age::made(id, now_ms()).map_or(Self::Unknown, Self::At)
+    }
+
+    /// Why it isn't done where it isn't known here.
+    pub fn refusal(self) -> Option<&'static str> {
+        match self {
+            Self::At(made) => age::refusal(made, now_ms()),
+            Self::Lately | Self::Unknown => None,
+        }
+    }
+
+    fn ends(self) -> i64 {
+        if self == Self::Unknown { NEVER } else { age::ends(now_ms()) }
+    }
+}
+
+const NEVER: i64 = i64::MAX;
 
 fn text(value: &Value) -> Result<String, Error> {
     Ok(serde_json::to_string(value).map_err(io::Error::other)?)
@@ -72,13 +111,16 @@ pub fn find(db: &Connection, kind: &str, id: &str) -> Result<Option<Row>, Error>
         .transpose()
 }
 
-/// Begins `id` unless it's known.
-pub fn claim(db: &Connection, kind: &str, id: &str, digest: Option<&str>) -> Result<Claim, Error> {
+/// Begins `id` unless it's known, or refused by when it was `made`.
+pub fn claim(db: &Connection, kind: &str, id: &str, digest: Option<&str>, made: Made) -> Result<Claim, Error> {
     match find(db, kind, id)? {
         Some(known) if known.digest.is_some() && digest.is_some() && known.digest.as_deref() != digest => Ok(Claim::Other),
         Some(known) => Ok(Claim::Known(known)),
         None => {
-            db.prepare_cached("INSERT INTO done (kind, id, digest) VALUES (?1, ?2, ?3)")?.execute(params![kind, id, digest])?;
+            if let Some(why) = made.refusal() {
+                return Ok(Claim::Refused(why));
+            }
+            db.prepare_cached("INSERT INTO done (kind, id, digest, ends) VALUES (?1, ?2, ?3, ?4)")?.execute(params![kind, id, digest, made.ends()])?;
             old_files::keep(db, kind, id)?;
             Ok(Claim::New)
         }
@@ -95,10 +137,11 @@ pub fn not_begun(error: &io::Error) -> &'static str {
 }
 
 /// Begins `id` with how far it is, unless it's known.
-pub fn begin(db: &Connection, kind: &str, id: &str, digest: Option<&str>, progress: &Value) -> Result<(), Error> {
+pub fn begin(db: &Connection, kind: &str, id: &str, digest: Option<&str>, progress: &Value, made: Made) -> Result<(), Error> {
     let progress = text(progress)?;
     attachment_changes::publishing_until_saved(progress.as_bytes());
-    db.prepare_cached("INSERT OR IGNORE INTO done (kind, id, digest, progress) VALUES (?1, ?2, ?3, ?4)")?.execute(params![kind, id, digest, progress])?;
+    db.prepare_cached("INSERT OR IGNORE INTO done (kind, id, digest, progress, ends) VALUES (?1, ?2, ?3, ?4, ?5)")?
+        .execute(params![kind, id, digest, progress, made.ends()])?;
     Ok(())
 }
 
@@ -108,11 +151,12 @@ pub fn progress(db: &Connection, kind: &str, id: &str, progress: &Value) -> Resu
     old_files::keep(db, kind, id)
 }
 
-pub fn answer(db: &Connection, kind: &str, id: &str, digest: Option<&str>, answer: &Value, at: i64) -> Result<(), Error> {
+/// Answered at `at`. `made` is for one that wasn't begun.
+pub fn answer(db: &Connection, kind: &str, id: &str, digest: Option<&str>, answer: &Value, at: i64, made: Made) -> Result<(), Error> {
     db.prepare_cached(
-        "INSERT INTO done (kind, id, digest, answer, at) VALUES (?1, ?2, ?3, ?4, ?5)
+        "INSERT INTO done (kind, id, digest, answer, at, ends) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT (kind, id) DO UPDATE SET progress = NULL, answer = excluded.answer, at = excluded.at",
-    )?.execute(params![kind, id, digest, text(answer)?, at])?;
+    )?.execute(params![kind, id, digest, text(answer)?, at, made.ends()])?;
     old_files::keep(db, kind, id)
 }
 
@@ -137,8 +181,41 @@ pub fn answers(db: &Connection, kind: &str) -> Result<Vec<(String, Value)>, Erro
     Ok(rows.into_iter().filter_map(|(id, answer)| Some((id, serde_json::from_str(&answer).ok()?))).collect())
 }
 
-/// Lets go of a kind's answers from before `before`. Asked again later still, its ID is known.
-pub fn let_answers_go(db: &Connection, kind: &str, before: i64) -> Result<(), Error> {
-    db.prepare_cached("UPDATE done SET answer = NULL WHERE kind = ?1 AND at < ?2 AND answer IS NOT NULL")?.execute(params![kind, before])?;
-    Ok(())
+/// Forgets all that was begun, and answered, so long ago that it isn't done again. How many.
+pub fn end(db: &Connection, now: i64) -> Result<usize, Error> {
+    let kinds = KINDS.map(|kind| format!("'{kind}'")).join(", ");
+    let kept = age::ends(0);
+    // (One brought along from a beta's files has none yet.)
+    db.execute("UPDATE done SET ends = coalesce(at, ?1) + ?2 WHERE ends IS NULL", [now, kept])?;
+    // Of what stays only its words go: nobody waits for those by then.
+    db.execute(
+        "UPDATE done SET answer = NULL WHERE kind IN (?1, ?2, ?3) AND ends = ?4 AND at < ?5 AND answer IS NOT NULL",
+        params![TOOL, OWNER, VAULT, NEVER, now - kept],
+    )?;
+    Ok(db.execute(&format!("DELETE FROM done WHERE kind IN ({kinds}) AND ends < ?1 AND coalesce(at, 0) < ?2"), [now, now - kept])?)
+}
+
+const HOUR: Duration = Duration::from_secs(3600);
+
+/// Forgets them once a day, and first an hour after the start: what an earlier run left to ask
+/// again has been asked by then, however long the computer was off.
+pub async fn keep_ending(home: &Path) {
+    let messages = Messages::of(home);
+    let mut wait = HOUR;
+    loop {
+        tokio::time::sleep(wait).await;
+        // (While an update is on trial the betas' files are still there, and would bring them back.)
+        let ended = match messages.on_trial() {
+            Ok(true) => {
+                wait = HOUR;
+                continue;
+            }
+            Ok(false) => messages.change(|db| end(db, now_ms())).await.map(drop),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = ended {
+            eprintln!("What was done more than a month ago can't be forgotten yet: {error}");
+        }
+        wait = 24 * HOUR;
+    }
 }

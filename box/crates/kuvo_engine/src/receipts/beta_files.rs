@@ -12,7 +12,7 @@ use std::{
 use kuvo_os::timer_fires::{self, Timer};
 use kuvo_store::{
     files, kuvo_updates::on_trial,
-    messages::{Messages, done::{self, Row}},
+    messages::{Messages, done::{self, Made, Row}},
     now_ms,
     sqlite::Error,
 };
@@ -138,8 +138,8 @@ async fn take_all(home: &Path, of: Of) -> io::Result<()> {
                         continue;
                     }
                     match (&row.answer, &row.progress) {
-                        (Some(answer), _) => done::answer(db, of.kind(), key, row.digest.as_deref(), answer, now_ms())?,
-                        (None, Some(begun)) => done::begin(db, of.kind(), key, row.digest.as_deref(), begun)?,
+                        (Some(answer), _) => done::answer(db, of.kind(), key, row.digest.as_deref(), answer, now_ms(), Made::Lately)?,
+                        (None, Some(begun)) => done::begin(db, of.kind(), key, row.digest.as_deref(), begun, Made::Lately)?,
                         (None, None) => {}
                     }
                 }

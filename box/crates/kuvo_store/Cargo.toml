@@ -21,7 +21,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["fs", "rt", "sync"] }
+tokio = { version = "1", features = ["fs", "rt", "sync", "time"] }
 url = "2"
 sha2 = "0.10"
 

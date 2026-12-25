@@ -1220,7 +1220,7 @@ fn own_session(body: Value, session: &str, forwarded: bool) -> Value {
                     .bytes()
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b) || b == b'-')
         });
-        let operation = operation.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned);
+        let operation = operation.map_or_else(kuvo_store::age::operation, str::to_owned);
         if session != ENGINE_SESSION {
             meta["ai.opencode/sessionID"] = json!(session);
         }

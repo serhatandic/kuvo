@@ -37,7 +37,7 @@ const STEPS: &[fn(&Connection) -> rusqlite::Result<()>] = &[|db| {
          CREATE TABLE line (session TEXT PRIMARY KEY, queue TEXT, line TEXT) WITHOUT ROWID;
          CREATE TABLE done (
             kind TEXT NOT NULL, id TEXT NOT NULL, digest TEXT, progress TEXT, answer TEXT, at INTEGER,
-            PRIMARY KEY (kind, id)) WITHOUT ROWID;
+            ends INTEGER, PRIMARY KEY (kind, id)) WITHOUT ROWID;
          CREATE INDEX done_at ON done (kind, at);
          CREATE TABLE state (name TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID;",
     )
@@ -311,6 +311,10 @@ impl Writer {
         if said != "ok" {
             let damage = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT);
             return Err(rusqlite::Error::SqliteFailure(damage, Some(said)).into());
+        }
+        // BETA ONLY: goes before 0.8.0 is out. The first databases had no `ends`.
+        if !db.prepare("SELECT 1 FROM pragma_table_info('done') WHERE name = 'ends'")?.exists([])? {
+            db.execute_batch("ALTER TABLE done ADD COLUMN ends INTEGER")?;
         }
         Ok(db)
     }

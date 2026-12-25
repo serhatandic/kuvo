@@ -120,14 +120,20 @@ A list's number is the setup's leadership and a count, and only goes up. The las
   A file sent inside a message (`data:`) waits in the conversation's attachments folder, not in `input`: `files` has `{uri: file://…, mime, name, inline: true}`, and its bytes are read again when the agent gets the message, or it's edited, taken out or moved. A message whose file couldn't be put there has it inside, as from a beta, and so has one sent while an update is on trial: the version that may come back reads nothing else. The clean-up of attachments keeps what `input` points to.
 - `line (session, queue, line)`: what holds for the whole of a conversation's queue, like a pause, and of its agent's line.
 - `state (name, json)`: what holds for the whole database: `files-read`, the trial the lines in files were last taken in for, `damaged`, when this database took a damaged one's place, and `queue-files` and `queue-files-trial` (beta only).
-- `done (kind, id, digest, progress, answer, at)`: what was already done. A row is begun (no `at`) before anything is done and answered after it; one that can't be begun isn't done. IDs and digests stay for good, so nothing is done twice however late it comes again. By `kind`:
-  - `tool`: an agent's tool call, by its key. Its answer goes after 30 days: nobody waits for its words by then.
+- `done (kind, id, digest, progress, answer, at, ends)`: what was already done. A row is begun (no `at`) before anything is done and answered after it; one that can't be begun isn't done. How long it's needed is one rule for all that's done once (`kuvo_store::age`):
+  - What was asked for more than 30 days ago, or by its date only more than a day from now, and isn't known here isn't done, and who asked is told why. When that was, its ID says (a version 7 UUID, `msg_…`, `wqa_…`), or the call's `made`.
+  - So a row goes 31 days after it was begun (`ends`), or answered where that's later: once a day, and first an hour after Kuvo started, never while an update is on trial.
+  - An ID that doesn't say when it was made, like an earlier Kuvo's tool calls or one another program chose, is taken as new where it isn't known. Its row stays (`ends` is the largest number), or it could be done twice. A tool's or a change's answer goes from it after 31 days.
+  - A message is never refused for its age, as it may have waited for a computer that was away. Past 30 days its conversation tells whether it has it.
+
+  By `kind`:
+  - `tool`: an agent's tool call, by its key.
   - `call`: what another computer asked to have done here, by the call's ID. The digest is who asked (`<computer's key> <conversation>`). `progress` is how far a start got. The answer goes once that computer has it, or after 30 days (a list's after 2).
   - `call-answer`: this computer's own calls that got their answer.
   - `told`: the message a late answer was told in, by the call's ID.
   - `draft` and `send`: a message offered, and one given to its conversation, by the conversation and its ID. `progress` is what was asked, until it's answered.
-  - `vault`: a Vault tool's call, by its conversation and operation. The digest is of what was asked, the answer has every value masked. It goes after 30 days, as a tool call's does.
-  - `owner`: a change of one of this computer's records, like a conversation's queue, named by its operation. Its answer goes after 30 days too.
+  - `vault`: a Vault tool's call, by its conversation and operation. The digest is of what was asked, the answer has every value masked.
+  - `owner`: a change of one of this computer's records, like a conversation's queue, named by its operation.
   - `old-files` (beta only): the run that brought along what the first betas of 0.8.0 kept in files (`run/tool-calls`, `run/tool-commands`, `run/work/call-results`, `run/work/call-answers`, `run/calls`). While an update is on trial, each change is written there too, so the Kuvo it may go back to knows of it. The files go once the update is confirmed.
   - `old-receipts` (beta only): the same for the answered `vault` and `owner` receipts, which were files in `run/owned-data/mutations`. What's forwarded between computers, a message's fences and receipts nobody answered stay there, as a move takes them along.
 
