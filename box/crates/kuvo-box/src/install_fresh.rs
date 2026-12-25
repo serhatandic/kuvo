@@ -235,7 +235,7 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
         }
         #[cfg(target_os = "linux")]
         if verb == InstallVerb::Join {
-            let code = match super::resolve_code(super::read_installer_input(4098)?) {
+            let code = match super::resolve_code(&home, super::read_installer_input(4098)?) {
                 Ok(code) => code,
                 Err(error) => return Ok(answer("refused", Verdict::Fresh, &error.to_string(), 1)),
             };
@@ -286,7 +286,7 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     }
     // A code is read, as an enrollment's is, before anything is made.
     let code = if verb == InstallVerb::Join {
-        match super::resolve_code(super::read_installer_input(4098)?) {
+        match super::resolve_code(&home, super::read_installer_input(4098)?) {
             Ok(code) => Some(code),
             Err(error) => return Ok(answer("refused", Verdict::Fresh, &error.to_string(), 1)),
         }

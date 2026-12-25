@@ -115,7 +115,8 @@ stranger or exposing the private invitation can still grant access.
 
 The desktop asks its local box to join. The box keeps the poll secret and the decrypted
 invitation in memory. It uses its current public key, so the comparison number can repeat
-on that computer. It checks standalone membership again after approval and before adopting
+on that computer. The terminal installer does the same on a computer with work of its own that was
+never in a setup, and makes a new key on any other. It checks standalone membership again after approval and before adopting
 the signed roster. The setup owner writes the claim, roster and activation through the same
 storage path as other setup changes, including the Mac’s Keychain overlay. Closing the window
 leaves the request running. A box restart loses the in-memory request.

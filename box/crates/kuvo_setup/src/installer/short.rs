@@ -2,6 +2,7 @@
 //! knows a lookup digest, two unrelated poll secrets, and, on approval only,
 //! an invite sealed to the requesting installer's new key.
 use hmac::{Hmac, Mac};
+use kuvo_store::home::Home;
 use kuvo_wire::{
     keys::{Identity, decode, decode_exact, encode},
     noise,
@@ -320,6 +321,7 @@ impl Offer {
 
 pub struct ResolvedCode {
     pub invite: String,
+    /// The key that was approved: this computer joins with it and no other.
     pub(super) key: Option<[u8; 32]>,
 }
 
@@ -330,9 +332,13 @@ impl From<String> for ResolvedCode {
 }
 
 /// Resolve typed input before a fresh or kept install changes anything.
-pub async fn resolve_join_code(input: String, name: &str) -> Result<ResolvedCode, Error> {
+pub async fn resolve_join_code(home: &Home, input: String, name: &str) -> Result<ResolvedCode, Error> {
     let code = parse(&input)?;
-    request(code, name, random::<32>()?, None).await
+    let key = match super::join::kept_key(home) {
+        Some(key) => key,
+        None => random::<32>()?,
+    };
+    request(code, name, key, None).await
 }
 
 /// Whether a code couldn't be made or asked about because the relay didn't answer.
@@ -458,10 +464,15 @@ pub(crate) async fn request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn nowhere() -> Home {
+        Home::new(std::env::temp_dir().join("kuvo-no-home-here")).unwrap()
+    }
+
     #[tokio::test]
     async fn a_full_invitation_is_not_a_setup_code() {
         assert!(matches!(
-            resolve_join_code("kuvo-add-1.e30".into(), "studio").await,
+            resolve_join_code(&nowhere(), "kuvo-add-1.e30".into(), "studio").await,
             Err(Error::Installer(message)) if message == INVALID
         ));
     }
@@ -478,7 +489,7 @@ mod tests {
                 let mut typo = code.clone();
                 typo.replace_range(i..i + 1, &(*ch as char).to_string());
                 assert_eq!(
-                    resolve_join_code(typo, "studio")
+                    resolve_join_code(&nowhere(), typo, "studio")
                         .await
                         .err()
                         .unwrap()
