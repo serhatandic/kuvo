@@ -1387,16 +1387,16 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         owner: Authority::Fixed(Owner::LocalComputer),
         conflict: Conflict::Fields,
         backup: Backup::Storage(&[
-            Location::bytes("home/box/settings.json"),
+            Location {
+                // (Its pins are among the setup's choices: an old copy would send old places.)
+                restore: Some(Restore::MachineLocal),
+                snapshot: Snapshot::Sqlite,
+                ..Location::bytes("home/box/settings.db")
+            },
             // These defaults belong to this computer, not a moved conversation.
             Location::bytes("home/box/conversation-compaction.json"),
             Location::bytes("home/box/conversation-compaction-bots.json"),
             Location::bytes("home/box/conversation-compaction-sessions.json"),
-            Location::bytes("home/box/settings-flows.json"),
-            Location::bytes("home/box/work.json"),
-            Location::bytes("home/box/auto.json"),
-            Location::bytes("home/box/approval.json"),
-            Location::bytes("home/box/commands.json"),
             Location {
                 restore: Some(Restore::MachineLocal),
                 ..Location::bytes("home/box/marketplace/removed-here-v1/")
@@ -1434,7 +1434,6 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         backup: Backup::Storage(&[
             Location::bytes("home/box/models.json"),
             Location::bytes("home/box/model-names.json"),
-            Location::bytes("home/box/kuvo-models.json"),
         ]),
         restore: Restore::Portable,
         families: &[
@@ -1631,7 +1630,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         shared: None,
         external: None,
     },
-    // The bots and group chats pinned on top of the sidebar (box/pins.json). The setup's choices
+    // The bots and group chats pinned on top of the sidebar (`pins` in box/settings.db). The setup's choices
     // have them too, each by itself: an old copy brought back would send old places to every computer.
     DataDeclaration {
         kind: "pinnedBots",

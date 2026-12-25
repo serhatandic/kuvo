@@ -364,7 +364,7 @@ impl Work {
         }
         // Whatever goes wrong is its answer, so the ask is never left half answered.
         let mut ready = Ok(());
-        if let Some(picked) = picked.filter(|_| self.settings.projects_folder().is_none()) {
+        if let Some(picked) = picked.filter(|_| !matches!(self.settings.projects_folder(), Ok(Some(_)))) {
             let set = self.settings.change(&json!({ "projectsFolder": picked }));
             ready = set.map(drop).map_err(|(_, why)| why);
         }

@@ -852,11 +852,16 @@ fn routine_wake(metadata: Option<&Value>) -> bool {
 
 async fn with_items(
     engine: &Engine,
+    session: &str,
     queue: Queue,
     inbox: &[Inbox],
 ) -> Result<Value, Refusal> {
     let mut shown = queue.shown(&engine.home);
     let mut items = Vec::new();
+    // What others tell a bot is no more the person's while it waits than once it's read: not listed.
+    // (One that may not have reached it still needs them.)
+    let bots = tokio::sync::OnceCell::new();
+    let mut unseen = false;
     // (A wake-up goes by itself, so it isn't listed: but in a held queue it waits as the rest do,
     // until someone lets it go. At a usage limit it still goes by itself.)
     let stays = queue.is_paused() && queue.limit_stop.is_none();
@@ -865,6 +870,10 @@ async fn with_items(
         if let Some(waiting) = queue.waiting.iter().find(|row| row.id == id) {
             let message = &waiting.prompt;
             if !stays && routine_wake(message.metadata.as_ref()) {
+                continue;
+            }
+            if !message_origin::from_person(&message.text, message.metadata.as_ref()) && *bots.get_or_init(|| engine.is_bots(session)).await {
+                unseen = true;
                 continue;
             }
             let wake = wake_summary(&message.text, message.metadata.as_ref());
@@ -888,6 +897,13 @@ async fn with_items(
         } else if let Some(item) = inbox.iter().find(|row| row.id == id) {
             // An uncertain handoff still needs its recovery action.
             if !item.unconfirmed && !(stays && item.delivery == Delivery::Queue) && routine_wake(item.metadata()) {
+                continue;
+            }
+            if !item.unconfirmed
+                && item.passed_on_by().is_some()
+                && *bots.get_or_init(|| engine.is_bots(session)).await
+            {
+                unseen = true;
                 continue;
             }
             let (words, from) = item.shown();
@@ -921,9 +937,14 @@ async fn with_items(
             items.push(row);
         }
     }
+    actions::bar(&mut shown, unseen && items.is_empty());
     shown["items"] = json!(items);
-    actions::bar(&mut shown);
     Ok(shown)
+}
+
+/// Whether `shown` says it holds only what isn't listed ([`actions::bar`]).
+fn holds_unseen(shown: &Value) -> bool {
+    shown["items"].as_array().is_some_and(Vec::is_empty) && (shown["line"] == actions::PAUSED || shown["line"].is_string() && shown["bar"]["idle"]["line"] == actions::PAUSED)
 }
 
 fn wake_summary(text: &str, metadata: Option<&Value>) -> Option<String> {
@@ -1056,11 +1077,11 @@ pub(crate) async fn snapshot(
     if let Some(place) = Place::passive(engine, session).await
         && let Ok(inbox) = inbox(engine, place.target(), session).await
     {
-        with_items(engine, queue, &inbox).await
+        with_items(engine, session, queue, &inbox).await
     } else {
         let mut shown = queue.shown(&engine.home);
         shown["items"] = Value::Null;
-        actions::bar(&mut shown);
+        actions::bar(&mut shown, false);
         Ok(shown)
     }
 }
@@ -1906,8 +1927,9 @@ pub(crate) fn register(engine: &Engine, routes: &mut Registry) {
             let mut shown = snapshot(&engine, &session, false).await?;
             if wants {
                 let seen = engine.queues.views.refresh(&engine, &session).await;
-                shown["items"] = seen.items.as_deref().cloned().unwrap_or_default();
-                actions::bar(&mut shown);
+                let view = seen.last.as_deref().unwrap_or(&Value::Null);
+                actions::bar(&mut shown, holds_unseen(view));
+                shown["items"] = view["items"].clone();
             }
             Ok(RouteReply::json::<200>(sessions::typed(shown)?))
         }
@@ -2196,7 +2218,7 @@ async fn reorder_reply(
         .await
         .map_err(save_failed)?;
     Ok(RouteReply::json::<200>(sessions::typed(
-        with_items(engine, queue, &inbox).await?,
+        with_items(engine, &session, queue, &inbox).await?,
     )?))
 }
 

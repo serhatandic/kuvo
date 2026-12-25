@@ -465,7 +465,10 @@ impl Work {
             None => None,
         };
         // What would fail anyway isn't asked.
-        let root = self.settings.projects_folder();
+        let root = match self.settings.projects_folder() {
+            Ok(root) => root,
+            Err((_, why)) => return refused(why),
+        };
         let place = named
             .clone()
             .or_else(|| project_place(name, root.as_deref()));

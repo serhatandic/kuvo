@@ -662,7 +662,7 @@ impl Placements {
     /// Where a new project called `name` goes here: in the projects folder (your home's Projects
     /// while there's none), under a name that's free.
     fn new_folder(&self, name: &str) -> std::io::Result<PathBuf> {
-        let root = self.settings.projects_folder().unwrap_or_else(|| self.settings.account().join("Projects"));
+        let root = self.settings.projects_folder().map_err(|(_, why)| std::io::Error::other(why))?.unwrap_or_else(|| self.settings.account().join("Projects"));
         // (The name is the other computer's: never a path, only a name in the projects folder.)
         let name: String = name.chars()
             .map(|ch| if matches!(ch, '/' | '\\' | ':') || ch.is_control() { '-' } else { ch })
