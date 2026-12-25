@@ -1544,6 +1544,21 @@ pub(crate) async fn resume_move(
     resume_on(engine, target, session).await.map(|_| ())
 }
 
+/// `BotEngine::is_being_given`.
+pub(crate) async fn is_being_given(engine: &Engine, session: &str) -> bool {
+    let Some(place) = Place::passive(engine, session).await else { return false };
+    let agents = place.target().0;
+    let Ok(Some(turn)) = agents.current_turn(session).await else { return false };
+    let rows = agents.recent(session, 10).await.unwrap_or_default();
+    // (The answer's row is there as the turn begins, still empty.)
+    let empty = |row: &Value| row["type"] == "assistant" && row["content"].as_array().is_none_or(|parts| {
+        parts.iter().all(|part| part["type"] == "text" && part["text"].as_str().is_none_or(str::is_empty))
+    });
+    rows.iter().find(|row| !empty(row)).is_some_and(|row| {
+        row["id"] == turn.as_str() && passed_on_by(row["text"].as_str().unwrap_or_default(), row.get("metadata")).is_some()
+    })
+}
+
 /// How `session`'s queue is held, for the agent that started it; with `resume`, let go where its
 /// agent's stop or a failed turn holds it.
 pub(crate) async fn led_queue(engine: &Engine, session: &str, resume: bool) -> Result<crate::LedQueue, Refusal> {
