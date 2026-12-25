@@ -141,7 +141,7 @@ impl Setup {
         self.computers[n].list.follow(Signed::read(&self.signed).unwrap()).unwrap();
     }
 
-    fn sign_again(&mut self, asked: bool) -> bool {
+    fn sign_again(&mut self, asked: Option<At>) -> bool {
         let main = &mut self.computers[self.main];
         let made = main.list.sign_again(self.epoch, &encode(&main.key), DAY, asked).unwrap();
         made.map(|made| self.sign(made.value)).is_some()
@@ -386,20 +386,21 @@ fn a_list_later_than_the_documents_is_signed_again_above_it() {
         setup.lead(1);
         setup.signed = old;
         setup.away.clear();
-        assert!(!setup.sign_again(false), "nobody said there's more");
+        assert!(!setup.sign_again(None), "nobody said there's more");
         setup.restart(0);
         assert!(setup.computers[0].list.older());
         assert_eq!(setup.has(0).len(), 5);
         if leads_again {
             (setup.main, setup.epoch) = (0, 3);
-            assert!(setup.sign_again(false));
+            assert!(setup.sign_again(None));
             setup.restart(0);
             setup.add(5..6);
             setup.share(later(now, 30));
             assert_eq!((setup.has(0).len(), setup.has(1).len()), (6, 6));
             assert!(setup.how(1, 0).is_none(), "its permission is gone there too");
         } else {
-            assert!(setup.sign_again(true) && !setup.sign_again(true), "once");
+            let asked = Some(setup.computers[0].list.last());
+            assert!(setup.sign_again(asked) && !setup.sign_again(asked), "once");
             setup.share(later(now, 30));
             let mut missing = setup.missing(0);
             missing.sort_by(|a, b| a.row.cmp(&b.row));
@@ -555,4 +556,62 @@ fn a_list_thats_moved_twice_keeps_what_was_said_in_between() {
         assert!(rows::late(&missing.row, Some(At::default())).is_some());
         assert!(setup.computers[1].list.older_than(&missing.row.id, At(1, 2)).unwrap());
     }
+}
+
+#[test]
+fn a_main_put_back_to_an_earlier_day_signs_above_what_the_others_have_and_loses_none_of_it() {
+    let now = Instant::now();
+    let mut setup = Setup::of(2);
+    setup.add(0..3);
+    setup.share(now);
+    // A backup of the main as it was then.
+    let (backup, old) = (tempfile::tempdir().unwrap(), setup.signed.clone());
+    let lists = |home: &std::path::Path| home.join(vault_list::FOLDER);
+    let copy = |from: &std::path::Path, to: &std::path::Path| {
+        std::fs::create_dir_all(lists(to)).unwrap();
+        for entry in std::fs::read_dir(lists(from)).unwrap().flatten() {
+            std::fs::copy(entry.path(), lists(to).join(entry.file_name())).unwrap();
+        }
+    };
+    let elsewhere = tempfile::tempdir().unwrap();
+    let away = |setup: &mut Setup| setup.computers[0].list = List::open(elsewhere.path(), "set_1").unwrap();
+    away(&mut setup);
+    copy(setup.computers[0]._home.path(), backup.path());
+    setup.restart(0);
+    setup.add(3..5);
+    setup.change(|list| list.grants.retain(|grant| grant.item != item(0).id), &[0]);
+    setup.share(now);
+    let last = setup.computers[1].list.last();
+
+    away(&mut setup);
+    std::fs::remove_dir_all(lists(setup.computers[0]._home.path())).unwrap();
+    copy(backup.path(), setup.computers[0]._home.path());
+    setup.signed = old;
+    setup.restart(0);
+    setup.computers[1].list.follow(Signed::read(&setup.signed).unwrap()).unwrap();
+    assert!(setup.computers[1].list.older() && setup.has(0).len() == 3);
+    assert!(!setup.sign_again(Some(At(1, u64::MAX))), "no such number");
+    assert!(setup.sign_again(Some(last)) && !setup.sign_again(Some(last)), "once");
+    setup.share(later(now, 30));
+    assert!(!setup.computers[1].list.older() && setup.computers[1].list.whole().unwrap());
+    // What was said since goes to it again.
+    let mut missing: Vec<_> = setup.missing(1).into_iter().map(|missing| (missing.row.id, missing.why == Why::Lost)).collect();
+    missing.sort();
+    assert_eq!(missing, [(item(0).id, false), (item(3).id, true), (item(4).id, true)]);
+}
+
+#[test]
+fn a_large_change_isnt_asked_for_while_its_on_its_way_though_the_one_before_was_missing_too() {
+    let start = Instant::now();
+    let mut setup = Setup::of(2);
+    let around = setup.around(1);
+    let first = setup.add(0..5_000);
+    setup.computers[1].list.follow(Signed::read(&setup.signed).unwrap()).unwrap();
+    assert!(first.is_some() && setup.computers[1].list.asks(&around, start).unwrap().is_empty());
+    std::thread::sleep(Duration::from_millis(300));
+    setup.add(5_000..10_000);
+    setup.computers[1].list.follow(Signed::read(&setup.signed).unwrap()).unwrap();
+    let asks = |setup: &mut Setup, after: Duration| setup.computers[1].list.asks(&around, start + after).unwrap().len();
+    assert_eq!(asks(&mut setup, ASKING_AGAIN + Duration::from_millis(200)), 0, "this one was only just signed");
+    assert_eq!(asks(&mut setup, ASKING_AGAIN + Duration::from_secs(5)), 1);
 }

@@ -9,6 +9,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 - The Vault holds tens of thousands of logins, and all your computers have them. Each login is saved by itself, so bringing over a whole password manager takes seconds, not minutes, and adding or changing one stays quick.
 - You can bring over a password manager’s export also where you have several computers and the Vault is still empty.
+- A login you add while your main computer can’t take it, like in the middle of an update, stays on that computer and goes to the others as soon as it can. If another login has its name by then, it gets the computer’s name behind it.
 - A computer that was away never takes a login you removed back into your Vault. One that was away too long to know whether you removed a login keeps it paused, for you to remove or resume.
 - Uninstalling Kuvo in a terminal on Linux waits for a Kuvo that takes long to look through its worktrees. After a minute it took it as not running and removed it, and your other computers kept showing that computer. It says what takes so long now, and if Kuvo runs but doesn’t answer, it removes nothing and says how to stop it.
 - Kuvo looks at several worktrees at once, so removing Kuvo, or its list of worktrees, takes much less time where there are hundreds.

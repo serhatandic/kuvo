@@ -56,7 +56,8 @@ mod rows;
 pub(super) use batches::{BYTES as BYTES_AT_ONCE, Batch, Copied, ITEMS as MOST_AT_ONCE};
 pub(super) use list::Closed;
 pub(super) use pause::{PauseChange, PauseTarget, PendingPause};
-use current::Current;
+use betas::TAKEN_THERE;
+use current::{Current, refused_for_good};
 use list::{Ask, List, RowsPage, Signed};
 use rows::Late;
 pub(super) use rows::Returned;
@@ -312,7 +313,7 @@ enum Message {
     /// What a computer said while it was the main, and the main now never got: to the main.
     ListLate { setup: String, revision: String, late: Vec<Late> },
     /// The main's list is from before the last one the sender has: the main signs it again.
-    ListOlder { setup: String },
+    ListOlder { setup: String, at: At },
     /// A change to an item only the receiving computer keeps (#5646), asked from another computer:
     /// the receiver makes it as its own edit (`given`; none: a removal), and answers with
     /// `request`. New values come sealed in this mail; nothing of the item's goes back.
@@ -443,8 +444,11 @@ pub(super) struct Fleet {
     list: Arc<Mutex<Option<(String, List)>>>,
     inside: Mutex<Option<(String, u64, Arc<Catalogue>)>>,
     wanted: Mutex<batches::Wanted>,
-    /// The main was asked in vain: for a kept batch, and for what it never got from here.
-    vain: [Mutex<batches::Vain>; 2],
+    /// The setup whose list alone is kept here, once that's been seen to.
+    kept_list: Mutex<Option<Option<String>>>,
+    /// The main was asked in vain: for a kept batch, for what it never got from here, and for a
+    /// change that was made while it couldn't take it.
+    vain: [Mutex<batches::Vain>; 3],
     /// Told as the list beside the setup changes, or what's closed of it.
     moved: tokio::sync::watch::Sender<u64>,
     home: std::path::PathBuf,
@@ -470,6 +474,7 @@ impl Fleet {
             inside: Mutex::new(None),
             wanted: Mutex::default(),
             vain: Default::default(),
+            kept_list: Mutex::default(),
             moved: tokio::sync::watch::channel(0).0,
             home: resident.broker.home.clone(),
         });
@@ -1004,14 +1009,18 @@ impl Fleet {
             .item
             .as_ref()
             .is_none_or(|item| item.only_on_computer.is_none() || from == here);
-        let proposal = if stage {
-            lend(resident, proposal.for_publication(), |vault, proposal| vault.keep_fleet_pending(proposal)).await?.0
+        let (proposal, waits) = if stage {
+            // (One that waited here already goes on waiting where it can't be signed now.)
+            lend(resident, proposal.for_publication(), |vault, proposal| {
+                let waits = vault.fleet_pending()?.iter().any(|kept| kept.revision == proposal.revision);
+                vault.keep_fleet_pending(proposal).map(|()| waits)
+            }).await?
         } else {
-            proposal
+            (proposal, false)
         };
         let result = self.save(&setup, from, &catalogue, [touched].into()).await;
         if let Err(error) = result {
-            if stage && error.status != 503 {
+            if stage && !waits && error.status != 503 {
                 blocking(resident, move |vault| vault.drop_fleet_pending(&proposal.id)).await?;
             }
             return Err(error);
@@ -1071,7 +1080,7 @@ impl Fleet {
         let pending = PendingGrant { change, activity };
         let (pending, ()) =
             lend(resident, pending, |vault, pending| vault.keep_pending_grant(pending)).await?;
-        self.submit_grant(resident, &setup, &pending).await?;
+        self.submit_grant(resident, &setup, &pending, false).await?;
         let accepted = self.await_grant(&pending.change).await?;
         blocking(resident, move |vault| vault.settle_pending_grant(&pending))
             .await
@@ -1080,11 +1089,13 @@ impl Fleet {
         Ok(accepted.grants.clone())
     }
 
+    /// `waits`: nobody is told of an answer, so one that's only for now keeps the change.
     async fn submit_grant(
         &self,
         resident: &Arc<Resident>,
         setup: &Current,
         pending: &PendingGrant,
+        waits: bool,
     ) -> Result<()> {
         let change = &pending.change;
         let result = if setup.main_here {
@@ -1097,7 +1108,7 @@ impl Fleet {
             )
             .await
         };
-        if result.as_ref().is_err_and(|error| error.status != 503) {
+        if result.as_ref().is_err_and(|error| if waits { refused_for_good(error.status) } else { error.status != 503 }) {
             let revision = change.revision.clone();
             blocking(resident, move |vault| vault.drop_pending_grant(&revision)).await?;
         }
@@ -1352,10 +1363,10 @@ impl Fleet {
             message @ (Message::ListAhead { .. } | Message::ListAsk { .. } | Message::ListRows { .. } | Message::ListWithout { .. }) => {
                 self.receive_list(resident, host, key, message).await;
             }
-            Message::ListOlder { setup } => {
+            Message::ListOlder { setup, at } => {
                 let _serial = self.serial.lock().await;
                 if let Some(current) = self.current().filter(|current| current.id == setup && self.host(&key).is_some())
-                    && let Err(error) = self.sign_again(&current, true).await
+                    && let Err(error) = self.sign_again(&current, Some(at)).await
                 {
                     eprintln!("Vault: the list couldn't be signed again: {error}");
                 }
@@ -1475,16 +1486,23 @@ impl Fleet {
                     return;
                 }
                 let revision = proposal.revision.clone();
+                let unread = self.current().is_some_and(|setup| self.reads_no_list(&setup, &key));
                 let result = async {
                     let setup = self.current()
                         .filter(|setup| setup.main_here && setup.id == proposal.setup)
                         .ok_or_else(offline)?;
-                    self.prepare_catalogue(resident, &setup).await?;
+                    let setup = self.prepare_catalogue(resident, &setup).await?;
                     if self.host(&key).is_none() {
                         return Err(offline());
                     }
+                    if unread {
+                        return self.decide_unread(resident, &setup, &encode(&key), proposal).await;
+                    }
                     self.decide(resident, &encode(&key), proposal).await
                 }.await;
+                if unread && result.as_ref().is_err_and(|error| ![TAKEN_THERE, current::REMOVED].contains(&&*error.message)) {
+                    return;
+                }
                 let (status, message) = match result {
                     Ok(()) => (200, String::new()),
                     Err(error) => (error.status, error.to_string()),
@@ -1595,7 +1613,9 @@ impl Fleet {
     }
 
     async fn reconcile_locked(&self, resident: &Arc<Resident>) -> Result<bool> {
-        let Some(setup) = self.current() else {
+        let setup = self.current();
+        self.forget_left(setup.as_ref().map(|setup| setup.id.clone())).await?;
+        let Some(setup) = setup else {
             return Ok(false);
         };
         if blocking(resident, |vault| Ok(vault.locked())).await? {
@@ -1668,6 +1688,11 @@ impl Fleet {
             return Ok(true);
         }
         let catalogue = setup.catalogue()?;
+        // (What's refused for now is kept and asked again later, and holds up no other.)
+        let may_ask = self.may_ask(&setup, batches::Kept::Change);
+        let refused_now = |asked: Result<()>| asked.is_err_and(|error| error.status != 503 && !refused_for_good(error.status));
+        let mut vain = false;
+        let names = Names::of(&catalogue);
         let pause_intents = blocking(resident, |vault| vault.pending_pauses()).await?;
         for pending in pause_intents {
             if pending.change.setup != setup.id {
@@ -1676,8 +1701,13 @@ impl Fleet {
                 blocking(resident, move |vault| vault.settle_pending_pause(&pending)).await?;
                 resident.vault_changed();
             } else if pending.change.fits(&catalogue) && pending.change.target.valid(&catalogue) {
-                let _ = self.submit_pause(resident, &setup, &pending).await;
-                return Ok(true);
+                if !may_ask {
+                    again = true;
+                } else if refused_now(self.submit_pause(resident, &setup, &pending, true).await) {
+                    (again, vain) = (true, true);
+                } else {
+                    return Ok(true);
+                }
             } else {
                 blocking(resident, move |vault| vault.drop_pending_pause(&pending.change.revision)).await?;
             }
@@ -1695,8 +1725,13 @@ impl Fleet {
             } else if pending.change.fits(&catalogue)
                 && catalogue.item(&pending.change.item).is_some()
             {
-                let _ = self.submit_grant(resident, &setup, &pending).await;
-                return Ok(true);
+                if !may_ask {
+                    again = true;
+                } else if refused_now(self.submit_grant(resident, &setup, &pending, true).await) {
+                    (again, vain) = (true, true);
+                } else {
+                    return Ok(true);
+                }
             } else {
                 blocking(resident, move |vault| {
                     vault.drop_pending_grant(&pending.change.revision)
@@ -1706,7 +1741,7 @@ impl Fleet {
         }
         let pending = blocking(resident, |vault| vault.fleet_pending()).await?;
         // First recover every durable intent whose decision was published.
-        for proposal in pending {
+        for mut proposal in pending {
             if proposal.setup != setup.id {
                 blocking(resident, move |vault| vault.quarantine_fleet_pending(&proposal)).await?;
                 continue;
@@ -1719,17 +1754,31 @@ impl Fleet {
                 .await?;
                 resident.vault_changed();
             } else if proposal.fits(&catalogue) {
+                if !may_ask {
+                    again = true;
+                    continue;
+                }
+                // (Its name was free as it was typed. Taken since, it comes in under another one.)
+                if let Some(item) = proposal.item.as_ref().filter(|item| proposal.migrated_name.is_none() && names.taken(&item.name, &item.id)) {
+                    proposal.migrated_name = Some(item.name.clone());
+                }
+                let for_good = |status: u16| refused_for_good(status) && setup.list.is_some();
                 if setup.main_here {
                     let sender = proposal.sender.clone();
                     let id = proposal.id.clone();
-                    if let Err(error) = self.decide(resident, &sender, proposal).await {
-                        if error.status != 503 {
+                    match self.decide(resident, &sender, proposal).await {
+                        Err(error) if for_good(error.status) => {
                             // (Kept again, for what it alone may have: `refused`.)
                             let kept = blocking(resident, move |vault| Ok(vault.fleet_pending()?.into_iter().find(|kept| kept.id == id))).await?;
                             if let Some(kept) = kept {
                                 self.refused(resident, kept, error.status).await?;
                             }
                         }
+                        Err(error) if error.status != 503 => {
+                            (again, vain) = (true, true);
+                            continue;
+                        }
+                        _ => {}
                     }
                 } else {
                     // The reply is serviced by a separate event task. Do not
@@ -1742,8 +1791,11 @@ impl Fleet {
                     if proposal.chosen.is_some() && matches!(self.main_without_chosen(&setup), Ok(Some(_))) {
                         blocking(resident, move |vault| vault.drop_fleet_pending(&proposal.id)).await?;
                     } else if let Err(error) = self.ask(&setup, &proposal).await {
-                        if error.status != 503 {
+                        if for_good(error.status) {
                             self.refused(resident, proposal, error.status).await?;
+                        } else if error.status != 503 {
+                            (again, vain) = (true, true);
+                            continue;
                         }
                     }
                 }
@@ -1751,6 +1803,9 @@ impl Fleet {
             } else {
                 blocking(resident, move |vault| vault.drop_fleet_pending(&proposal.id)).await?;
             }
+        }
+        if vain {
+            self.asked(&setup, batches::Kept::Change, false);
         }
         let mut current = blocking(resident, |vault| vault.fleet_items()).await?;
         if setup.list.is_some() && current.iter().any(|item| needs_import(item, &setup.id)) {
@@ -1832,10 +1887,18 @@ impl Fleet {
                     && !unheard.contains(&item.id)
             })
             .collect();
+        let wanted: Vec<_> = missing.iter().filter_map(|item| Some((item.id.clone(), item.revision.clone()?))).collect();
         if setup.list.is_some() && missing.len() > 1 {
-            let wanted = missing.iter().filter_map(|item| Some((item.id.clone(), item.revision.clone()?))).collect();
             return Ok(self.want_many(&setup, wanted).await || again);
         }
+        let hosts = self.copy_hosts(&setup).len();
+        if wanted.is_empty() || hosts == 0 {
+            return Ok(again);
+        }
+        if setup.list.is_some() && !self.may_want(&wanted, hosts) {
+            return Ok(true);
+        }
+        self.wanted_in_vain();
         let mut requested = false;
         for item in &missing {
             let Some(revision) = item.revision.as_ref() else {
@@ -1984,7 +2047,7 @@ impl Fleet {
                 }
                 changed = changes.changed() => { if !changed { break; } (retry, rounds) = (true, 0); }
                 changed = local_changes.changed() => { if changed.is_err() { break; } (retry, rounds) = (true, 0); }
-                changed = peers.changed() => { if changed.is_err() { break; } let next = self.peer_tip(); if next != peer_tip { peer_tip = next; (retry, rounds) = (true, 0); } }
+                changed = peers.changed() => { if changed.is_err() { break; } let next = self.peer_tip(); if next != peer_tip { peer_tip = next; self.ask_anew(); (retry, rounds) = (true, 0); } }
                 event = events.recv() => match event {
                     Ok(event) => {
                         match event.as_ref() {

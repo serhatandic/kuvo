@@ -11,6 +11,9 @@ pub const BYTES: usize = 3 * 1024 * 1024;
 const DECIDED: Duration = Duration::from_secs(180);
 /// How soon the main is asked again for what it didn't take; after a few times, twice as long each time.
 const AGAIN: Duration = Duration::from_secs(5);
+/// How often each computer is asked for the same copies while nothing changes.
+const WANTED: usize = 4;
+const SELDOM: Duration = Duration::from_secs(30 * 60);
 
 /// An item's values for a computer that asked for them. What it is, that computer knows from the list.
 #[derive(Serialize, Deserialize)]
@@ -70,6 +73,7 @@ impl Vain {
 pub(super) enum Kept {
     Batch,
     Late,
+    Change,
 }
 
 /// When copies were last asked for, and how often in a row nothing came.
@@ -77,6 +81,10 @@ pub(super) enum Kept {
 pub(super) struct Wanted {
     asked: Option<Instant>,
     tries: usize,
+    /// The copies asked for, and how often in a row nobody had them.
+    of: Vec<(String, String)>,
+    vain: usize,
+    last: Option<Instant>,
 }
 
 impl Fleet {
@@ -90,6 +98,34 @@ impl Fleet {
             }
             there && vain.may((setup.epoch, view.relay_connected))
         })
+    }
+
+    /// Another computer came, went or updated: what was refused or missing is asked for at once.
+    pub(super) fn ask_anew(&self) {
+        if let Ok(mut vain) = self.vain[Kept::Change as usize].lock() {
+            *vain = Vain::default();
+        }
+        if let Ok(mut wanted) = self.wanted.lock() {
+            wanted.vain = 0;
+        }
+    }
+
+    /// Whether to ask for these copies once more. Where none of the computers that are there gave
+    /// them after a few times, only once something changes, or now and then (one may be locked).
+    pub(super) fn may_want(&self, wanted: &[(String, String)], hosts: usize) -> bool {
+        self.wanted.lock().is_ok_and(|mut state| {
+            if state.of != wanted {
+                (state.of, state.vain) = (wanted.to_vec(), 0);
+            }
+            hosts > 0 && (state.vain < WANTED * hosts || state.last.is_none_or(|last| last.elapsed() >= SELDOM))
+        })
+    }
+
+    pub(super) fn wanted_in_vain(&self) {
+        if let Ok(mut state) = self.wanted.lock() {
+            state.vain += 1;
+            state.last = Some(Instant::now());
+        }
     }
 
     pub(super) fn asked(&self, setup: &Current, what: Kept, took: bool) {
@@ -390,8 +426,8 @@ impl Fleet {
     /// Asks one computer for these copies. The next one has its turn where nothing comes.
     pub(super) async fn want_many(&self, setup: &Current, mut wanted: Vec<(String, String)>) -> bool {
         let hosts = self.copy_hosts(setup);
-        if hosts.is_empty() {
-            return false;
+        if !self.may_want(&wanted, hosts.len()) {
+            return !hosts.is_empty();
         }
         let host = {
             let Ok(mut state) = self.wanted.lock() else { return false };
@@ -400,6 +436,8 @@ impl Fleet {
             }
             state.asked = Some(Instant::now());
             state.tries += 1;
+            state.vain += 1;
+            state.last = Some(Instant::now());
             hosts[(state.tries - 1) % hosts.len()].clone()
         };
         wanted.truncate(ITEMS);

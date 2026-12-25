@@ -53,6 +53,7 @@ the writer is the desktop, a provider, Chromium or the retired Mac app.
 | Vault key wrapper | `makeVault` | `machine/box/vault/key.json` | Preserved key wrapper |
 | Vault integrity records | `addItem`, `setGrant` | `machine/box/vault/grants.json` | Preserved authenticated grant |
 | Vault values, activity and pause | `addItem`, `setPaused` | `machine/box/vault/values/*` | Preserved sealed value |
+| Vault list | Synthetic list, in the current database | `machine/box/vault/lists/*` | Schema kept |
 | SSH trust and agent sockets | `keysIn`, `trustHostKeys` | `machine/ssh/known_hosts` | Preserved host key |
 | Sign-ins and integration credentials | `Accounts.add`, `adoptBox` | `machine/agents/accounts.json` | Preserved managed account index |
 | Plan limits and usage readings | `limitsRoutes` with a loopback Cursor stand-in | `machine/agents/usage/limits.json` | Preserved plan reading |

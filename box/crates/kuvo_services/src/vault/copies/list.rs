@@ -25,6 +25,8 @@ const MOST_PAGES: usize = 64;
 const AHEAD: usize = 8;
 /// Of each group's digest, enough to find what differs. (What's then given is checked in full.)
 const HINT: usize = 8;
+/// How many changes later than the main's own list another computer's can be said to be.
+const AHEAD_OF_MAIN: u64 = 1_000_000;
 /// How long a computer that can be reached may leave an ask open before what changed is closed.
 const UNANSWERED: Duration = Duration::from_secs(30);
 /// A new main without the last rows goes back once they've been missing for this long, though a
@@ -41,7 +43,13 @@ fn moved(old: &Catalogue, at: At) -> Result<Change> {
 
 fn broken(error: vault_list::Error) -> Error {
     eprintln!("Vault: the list couldn't be read or written: {error}");
-    Error::refused(503, "Couldn't read or write the vault's list on this computer.")
+    Error::refused(503, BROKEN)
+}
+
+const BROKEN: &str = "Couldn't read or write the vault's list on this computer.";
+
+pub(super) fn is_broken(error: &Error) -> bool {
+    error.message == BROKEN
 }
 
 /// What the setup document says of the list.
@@ -154,6 +162,8 @@ pub(super) struct Made {
 /// Since when rows are missing, and who was asked.
 struct Behind {
     at: At,
+    /// Since when this very list is waited for.
+    signed: Instant,
     since: Instant,
     asked: HashMap<ComputerKey, Instant>,
     without: HashSet<ComputerKey>,
@@ -193,14 +203,14 @@ pub(super) struct List {
 
 impl Behind {
     fn new(at: At, since: Instant) -> Self {
-        Self { at, since, asked: HashMap::new(), without: HashSet::new(), whole: false, pages: HashMap::new() }
+        Self { at, signed: Instant::now(), since, asked: HashMap::new(), without: HashSet::new(), whole: false, pages: HashMap::new() }
     }
 }
 
 impl List {
     pub fn open(home: &std::path::Path, setup: &str) -> Result<Self> {
-        let mut db = VaultList::open(home, setup).map_err(broken)?;
-        if db.mend().map_err(broken)? {
+        let (db, lost) = VaultList::open_mended(home, setup).map_err(broken)?;
+        if lost {
             eprintln!("Vault: some of the list was lost on this computer's disk.");
         }
         Ok(Self { db, signed: None, read: None, ahead: Vec::new(), behind: None, older: false })
@@ -338,7 +348,7 @@ impl List {
     /// Takes a change where it comes to what's signed.
     fn takes(&mut self, change: &Change) -> Result<bool> {
         let Some(signed) = self.signed.as_ref().map(|signed| signed.head.clone()) else { return Ok(false) };
-        if self.db.stage(change, signed.at, false).map_err(broken)? != signed {
+        if self.db.stage(change, signed.at).map_err(broken)? != signed {
             self.db.unstage().map_err(broken)?;
             return Ok(false);
         }
@@ -369,7 +379,7 @@ impl List {
     pub fn asks(&mut self, around: &Around, now: Instant) -> Result<Vec<(ComputerKey, Value)>> {
         let (Some(signed), Some(behind)) = (&self.signed, &mut self.behind) else { return Ok(Vec::new()) };
         let main = around.main.filter(|main| around.reachable.contains(main));
-        if main.is_some() && signed.recent.last().is_some_and(|last| last.change.is_none()) && now.duration_since(behind.since) < ASKING_AGAIN {
+        if main.is_some() && signed.recent.last().is_some_and(|last| last.change.is_none()) && now.duration_since(behind.signed) < ASKING_AGAIN && now.duration_since(behind.since) < UNANSWERED {
             return Ok(Vec::new());
         }
         let waits = |key: &ComputerKey| behind.asked.get(key).is_some_and(|asked| now.duration_since(*asked) < ASKING_AGAIN);
@@ -519,15 +529,22 @@ impl List {
         self.older
     }
 
-    /// The main signs the list it has again, with a number above every one from before it led
-    /// (`asked`: another computer has a later one). None: it's signed so already, or lacks rows.
-    pub fn sign_again(&mut self, epoch: u64, by: &str, day: u64, asked: bool) -> Result<Option<Made>> {
+    /// The number of the last list signed that this computer knows of.
+    pub fn last(&self) -> At {
+        self.signed.as_ref().map_or(At::default(), |signed| signed.head.at)
+    }
+
+    /// The main signs the list it has again, with a number above every one from before it led, or
+    /// from before it was put back to an earlier day (`asked`: the later one another computer has).
+    /// None: it's signed so already, or lacks rows.
+    pub fn sign_again(&mut self, epoch: u64, by: &str, day: u64, asked: Option<At>) -> Result<Option<Made>> {
         let (Some(signed), false) = (&self.signed, self.missing_rows()) else { return Ok(None) };
         let at = signed.head.at;
-        if !(self.older || asked && at.0 < epoch) {
+        let own = asked.filter(|asked| asked.0 == epoch && *asked > at && asked.1 - at.1.min(asked.1) <= AHEAD_OF_MAIN);
+        if !(self.older || asked.is_some() && at.0 < epoch || own.is_some()) {
             return Ok(None);
         }
-        self.stage(at.next(epoch), by, day, Change::default()).map(Some)
+        self.stage(own.unwrap_or(at).next(epoch), by, day, Change::default()).map(Some)
     }
 
     /// The main goes on from the list it has, though a later one was signed. What the document still
@@ -554,7 +571,7 @@ impl List {
         change.rows.extend(old.rows);
         change.rows.extend(self.db.branch(at).map_err(broken)?);
         let after = self.db.head().map_err(broken)?.map_or(At::default(), |head| head.at);
-        let head = self.db.stage(&change, at, false).map_err(broken)?;
+        let head = self.db.stage(&change, at).map_err(broken)?;
         let signed = Signed::next(self.signed.as_ref(), head, after, by, &change);
         let large = signed.recent.last().is_none_or(|last| last.change.is_none());
         let bytes: usize = change.rows.iter().map(|row| row.id.len() + row.json.len()).sum();

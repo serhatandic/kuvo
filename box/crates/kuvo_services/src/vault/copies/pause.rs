@@ -118,7 +118,7 @@ impl Fleet {
         let pending = PendingPause { change, activity };
         let (pending, ()) =
             lend(resident, pending, |vault, pending| vault.keep_pending_pause(pending)).await?;
-        self.submit_pause(resident, &setup, &pending).await?;
+        self.submit_pause(resident, &setup, &pending, false).await?;
         self.await_pause(&pending.change).await?;
         blocking(resident, move |vault| vault.settle_pending_pause(&pending))
             .await
@@ -127,11 +127,13 @@ impl Fleet {
         Ok(())
     }
 
+    /// `waits`: as for `submit_grant`.
     pub(super) async fn submit_pause(
         &self,
         resident: &Arc<Resident>,
         setup: &Current,
         pending: &PendingPause,
+        waits: bool,
     ) -> Result<()> {
         let change = &pending.change;
         let result = if setup.main_here {
@@ -144,7 +146,7 @@ impl Fleet {
             )
             .await
         };
-        if result.as_ref().is_err_and(|error| error.status != 503) {
+        if result.as_ref().is_err_and(|error| if waits { refused_for_good(error.status) } else { error.status != 503 }) {
             let revision = change.revision.clone();
             blocking(resident, move |vault| vault.drop_pending_pause(&revision)).await?;
         }

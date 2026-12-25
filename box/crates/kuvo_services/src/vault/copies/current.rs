@@ -111,6 +111,23 @@ impl Fleet {
         }).map_err(|_| ())
     }
 
+    /// Setups this computer isn't in any more leave nothing here of their lists.
+    pub(super) async fn forget_left(&self, setup: Option<String>) -> Result<()> {
+        if self.kept_list.lock().is_ok_and(|kept| *kept == Some(setup.clone())) {
+            return Ok(());
+        }
+        let (list, home, of) = (self.list.clone(), self.home.clone(), setup.clone());
+        tokio::task::spawn_blocking(move || {
+            let mut list = list.lock().map_err(|_| offline())?;
+            if list.as_ref().is_some_and(|(open, _)| Some(open) != of.as_ref()) {
+                *list = None;
+            }
+            kuvo_store::vault_list::VaultList::forget_others(&home, of.as_deref()).map_err(|error| Error::disk("Couldn't remove the list of a setup this computer left.", error))
+        }).await.map_err(|_| offline())??;
+        *self.kept_list.lock().map_err(|_| offline())? = Some(setup);
+        Ok(())
+    }
+
     /// Something done with the list beside the setup, and whether that changed it.
     fn beside<T>(&self, work: impl FnOnce(&mut List) -> Result<(T, bool)>) -> Result<T> {
         let setup = self.setup.vault_setup().ok_or_else(offline)?.id;
@@ -290,9 +307,10 @@ impl Fleet {
         if older {
             // (The main took over without the last list: what's here goes on from the one it signs.)
             if setup.main_here {
-                self.sign_again(setup, false).await?;
+                self.sign_again(setup, None).await?;
             } else {
-                let _ = self.send(self.main(setup)?, &json!({ "kind": "listOlder", "setup": setup.id })).await;
+                let at = self.beside(|list| Ok((list.last(), false)))?;
+                let _ = self.send(self.main(setup)?, &json!({ "kind": "listOlder", "setup": setup.id, "at": at })).await;
             }
         }
         if missing || older {
@@ -301,8 +319,8 @@ impl Fleet {
         self.tell_late(resident, setup).await
     }
 
-    /// The main signs its list again, where another computer may have a later one.
-    pub(super) async fn sign_again(&self, setup: &Current, asked: bool) -> Result<()> {
+    /// The main signs its list again, where another computer has a later one.
+    pub(super) async fn sign_again(&self, setup: &Current, asked: Option<At>) -> Result<()> {
         if !setup.main_here || setup.list.is_none() {
             return Ok(());
         }
@@ -489,12 +507,12 @@ impl Fleet {
         asked
     }
 
-    /// The main won't take a kept change. What was typed for a new item stays on this computer
-    /// unless the person removed the item: its kept change may be the only place that has it.
+    /// The main won't take a kept change for good. What was typed for a new item stays on this
+    /// computer unless the person removed the item: its kept change may be the only place that has it.
     pub(super) async fn refused(&self, resident: &Arc<Resident>, proposal: Proposal, status: u16) -> Result<()> {
         let here = self.here()?;
         blocking(resident, move |vault| {
-            if status == 422 {
+            if refused_for_good(status) && status != 410 {
                 vault.keep_unlisted(&proposal, &here)?;
             }
             vault.drop_fleet_pending(&proposal.id)
@@ -541,6 +559,8 @@ impl Fleet {
                 done
             }
             Message::ListAsk { ask } => {
+                // (It may have been signed just now: this follows what the document says first.)
+                drop(self.current());
                 let answers = self.on_list(move |list| Ok((list.answers(&ask)?, false))).await;
                 match answers {
                     Ok(answers) => {
@@ -570,12 +590,22 @@ fn beside<T>(list: &Mutex<Option<(String, List)>>, setup: &str, home: &std::path
     if list.as_ref().is_none_or(|(of, _)| of != setup) {
         *list = Some((setup.into(), List::open(home, setup)?));
     }
-    let (made, changed) = work(&mut list.as_mut().expect("opened above").1)?;
+    let done = work(&mut list.as_mut().expect("opened above").1);
+    if done.as_ref().is_err_and(super::list::is_broken) {
+        // (Opened again, that finds what's wrong with it.)
+        *list = None;
+    }
+    let (made, changed) = done?;
     drop(list);
     if changed {
         moved.send_modify(|n| *n += 1);
     }
     Ok(made)
+}
+
+/// Whether the main won't ever take a change, whatever it's asked later.
+pub(super) fn refused_for_good(status: u16) -> bool {
+    matches!(status, 400 | 404 | 410 | 422)
 }
 
 /// Whether the main took it. Only what it won't ever take is let go of; any other answer is one

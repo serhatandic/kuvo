@@ -6,7 +6,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { bench } from "./bench.mjs";
-import { readJSON, relayAddress, until } from "./adapter.mjs";
+import { boxBinary, readJSON, relayAddress, until } from "./adapter.mjs";
 import { hasWire, loadWire } from "./paired.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 
@@ -108,20 +108,26 @@ async function has(each, wanted, message, wait = 60_000) {
 }
 
 /** Drops the list's rows on their way from one computer to another, until released. */
-async function withoutRows(fixture, from, to) {
+const withoutRows = (fixture, from, to) => without(fixture, from, to, /"kind":"list(Ahead|Rows)"/);
+
+/** The same for any of the Vault's mail that's like this. `lets`: it's only counted. `silent`: what
+ *  the computer says of itself waits too. `like` can be changed. */
+async function without(fixture, from, to, like, { lets = false, silent = false } = {}) {
   const wire = await loadWire(from.computer.home, from.computer.env);
   const link = each => readJSON(linkFile(each));
   const address = each => relayAddress(Buffer.from(link(each).secret, "base64url"));
   const key = Buffer.from(link(to).key, "base64url"), sender = wire.publicOf(Buffer.from(link(from).key, "base64url"));
-  const dropped = { count: 0 };
-  dropped.release = fixture.relay.intercept(address(from), address(to), packet => {
+  const dropped = { count: 0, like }, held = [];
+  const release = fixture.relay.intercept(address(from), address(to), packet => {
     const frame = wire.readFrame(packet.payload);
     if (frame?.kind !== wire.Frame.mail) return false;
-    const mail = JSON.parse(wire.openOneWay(frame.body, key, sender).payload).vaultCopies;
-    if (!mail || !/"kind":"list(Ahead|Rows)"/.test(Buffer.from(mail.data, "base64url").toString())) return false;
+    const { vaultCopies: mail, agents } = JSON.parse(wire.openOneWay(frame.body, key, sender).payload);
+    if (silent && agents) return held.push(packet) > 0;
+    if (!mail || !dropped.like?.test(Buffer.from(mail.data, "base64url").toString())) return false;
     dropped.count++;
-    return true;
+    return !lets;
   });
+  dropped.release = () => { release(); for (const packet of held) fixture.relay.replay(packet); };
   return dropped;
 }
 
@@ -489,6 +495,131 @@ test("what the main did alone before another took over is there everywhere once 
     await until(async () => await is(each, shared, "newer") && await is(each, old, "after"), "an older password", 60_000, 500);
     await until(async () => (await each.ask("GET", VAULT, undefined, app)).json.state.paused === true, "the pause is gone", 60_000, 500);
     assert.deepEqual(await paused(each), ["Alone"]);
+  }
+});
+
+const pending = each => { try { return fs.readdirSync(path.join(each.computer.home, "box/vault/copy-intents-v1")); } catch { return []; } };
+
+test("a login that waited for the main stays while the main can't take it, and comes in under another name where its own is taken", { timeout: 2 * LONG }, async t => {
+  const fixture = await bench(t);
+  let [main, desk] = await joined(fixture);
+  await add(main, "First");
+  await has(desk, ["First"], "it never came");
+  const held = await without(fixture, desk, main, /"kind":"propose"/, { silent: true });
+  const answer = await desk.ask("POST", `${VAULT}/items`, { kind: "login", name: "Typed", sites: ["example.test"], values: { password: secret("Typed") } }, app, 60_000);
+  assert.equal(answer.status, 503, answer.text);
+  assert.equal(pending(desk).length, 1);
+  // The main now knows of a computer that's older than the Vault's shared changes.
+  const typed = await main.ask("POST", `${VAULT}/items`, { kind: "login", name: "Typed", sites: ["other.example.test"], values: { password: secret("Other") } }, app);
+  assert.equal(typed.status, 200, typed.text);
+  await main.process.stop();
+  const file = path.join(main.computer.home, "run/peer-agents.json");
+  const heard = readJSON(file), was = heard[desk.key];
+  fs.writeFileSync(file, JSON.stringify({ ...heard, [desk.key]: { ...was, features: was.features.filter(name => name !== "vault.grants-default") } }));
+  main = await starts(main.computer);
+  const refused = await without(fixture, main, desk, /"kind":"answer".*"status":409/, { lets: true });
+  held.like = null;
+  await until(() => refused.count > 1, "the main never refused it twice", 90_000, 200);
+  assert.equal(pending(desk).length, 1, "its only copy went");
+  refused.release();
+  held.release();
+  // Updated, it's the desk that the main waited for.
+  await desk.process.stop();
+  desk = await starts(desk.computer);
+  for (const each of [main, desk]) {
+    await has(each, ["First", "Typed", "Typed (Lab)"], "it never came in", 90_000);
+    const item = (await listed(each)).find(item => item.name === "Typed (Lab)");
+    assert.ok((await each.ask("POST", `${VAULT}/items/${item.id}/same`, { values: { password: secret("Typed") } }, app)).json.same);
+  }
+  await until(() => pending(desk).length === 0, "it still waits");
+});
+
+test("a list whose file is damaged comes back whole from another computer, and nothing of it stays once the computer leaves", { timeout: 2 * LONG }, async t => {
+  const fixture = await bench(t);
+  let all = await joined(fixture);
+  const many = ["First", ...named("Shop", 40)];
+  await add(all[0], "First");
+  await brings(all[0], many.slice(1));
+  for (const each of all) await has(each, many, "not all of them");
+  const folder = each => path.join(each.computer.home, "box/vault/lists");
+  // Each in turn, the main too.
+  for (const n of [1, 0]) {
+    await all[n].process.stop();
+    for (const name of fs.readdirSync(folder(all[n]))) fs.rmSync(path.join(folder(all[n]), name));
+    const [file] = fs.readdirSync(folder(all[1 - n])).filter(name => name.endsWith(".db"));
+    fs.writeFileSync(path.join(folder(all[n]), file), "no database at all ".repeat(1000));
+    all[n] = await starts(all[n].computer);
+    await hear(all);
+    await has(all[n], many, "it didn't come back", 90_000);
+    assert.equal(values(all[n]).length, many.length);
+  }
+  await add(all[0], "Last");
+  for (const each of all) {
+    await has(each, [...many, "Last"], "a login after that");
+    for (const name of fs.readdirSync(folder(each)).filter(name => !name.endsWith(".damaged"))) {
+      assert.equal(fs.statSync(path.join(folder(each), name)).mode & 0o777, 0o600, name);
+    }
+  }
+  // In a setup of its own it has a list of its own.
+  const [old] = fs.readdirSync(folder(all[0])).filter(name => name.endsWith(".db"));
+  const left = await all[0].ask("POST", `kuvo/computers/${all[1].key}/unlink`, {}, { "x-kuvo-from": "mac" }, 60_000);
+  assert.ok([200, 202].includes(left.status), left.text);
+  const stays = () => fs.readdirSync(folder(all[1])).filter(name => name.startsWith(old.slice(0, -3)));
+  await until(() => stays().length === 0, () => `its list stayed: ${stays()}`, 60_000, 500);
+});
+
+// With the released kuvo-box of a version that has no list beside the setup (0.8.0-beta.103).
+test("a computer older than the list loses no login it adds or had, and doesn't send it on and on", {
+  skip: !process.env.KUVO_TEST_BEFORE_LIST_BOX_BIN && "Give the released beta.103 box: KUVO_TEST_BEFORE_LIST_BOX_BIN", timeout: 3 * LONG,
+}, async t => {
+  const fixture = await bench(t);
+  const older = boxBinary(process.env.KUVO_TEST_BEFORE_LIST_BOX_BIN);
+  const [main, desk] = await joined(fixture);
+  await add(main, "First");
+  await has(desk, ["First"], "it never came");
+  assert.ok(shared(main).vaultList);
+  const { setup } = (await main.ask("GET", "kuvo/setup")).json;
+  const joins = async (name, own) => {
+    const computer = await fixture.computer(name, older);
+    if (own) {
+      const alone = await starts(computer);
+      await add(alone, own);
+      await alone.process.stop();
+    }
+    const invite = await main.ask("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+    assert.equal(invite.status, 201, invite.text);
+    await until(() => fixture.leases.leaseFor(setup), "the main never claimed its lease", 30_000);
+    // (How it joined is another test’s: this version does that here.)
+    const answer = await computer.join(invite.json.code, { joinWith: boxBinary() });
+    assert.equal(answer.code, 0, answer.log);
+    const each = await starts(computer);
+    await until(async () => (await main.ask("GET", "kuvo/computers")).json?.computers?.some(row => row.key === each.key && row.reach === "connected" && row.features?.length), `${name} wasn't heard`, 60_000);
+    return each;
+  };
+  const [spare, attic] = [await joins("Spare"), await joins("Attic", "Own")];
+  const typed = await spare.ask("POST", `${VAULT}/items`, { kind: "login", name: "Typed", sites: ["example.test"], values: { password: secret("Typed") } }, app, 60_000);
+  assert.equal(typed.status, 409, typed.text);
+  assert.match(typed.json.message, /shows it once Kuvo updates/);
+  await has(main, ["First", "Typed"], "it wasn't taken");
+  assert.ok(await same(main, "Typed"));
+  assert.equal(pending(spare).length, 0);
+  const [once, now] = [await without(fixture, spare, main, /"kind":"propose"/, { lets: true }), await without(fixture, attic, main, /"kind":"propose"/, { lets: true })];
+  await new Promise(done => setTimeout(done, 60_000));
+  t.diagnostic(`sent in a minute: ${once.count} and ${now.count}`);
+  assert.equal(once.count, 0, "the taken one is still sent");
+  assert.ok(now.count <= 4, `its own was sent ${now.count} times`);
+  assert.equal(values(attic).length + pending(attic).length > 0, true, "its own login went");
+  once.release(); now.release();
+
+  const updated = [];
+  for (const each of [spare, attic]) {
+    await each.process.stop();
+    const process = each.computer.start(boxBinary());
+    updated.push({ ...each, process, ask: each.computer.connect(await process.ready()) });
+  }
+  for (const each of [main, desk, ...updated]) {
+    await has(each, ["First", "Own", "Typed"], "not all of them once it's updated", 120_000);
+    for (const name of ["Own", "Typed"]) assert.ok(await same(each, name), name);
   }
 });
 

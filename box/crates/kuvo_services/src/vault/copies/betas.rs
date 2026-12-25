@@ -8,7 +8,29 @@ use super::*;
 /// The list as it was in the document.
 pub const BEFORE: &str = "box/vault/list-in-document-v1.json";
 
+pub(super) const TAKEN_THERE: &str = "It’s in your setup’s Vault. This computer shows it once Kuvo updates, which it does by itself.";
+
 impl Fleet {
+    /// Whether that computer can't read the list this setup has.
+    pub(super) fn reads_no_list(&self, setup: &Current, key: &ComputerKey) -> bool {
+        setup.list.is_some() && self.peers.view().lacks(key, LIST_FEATURE)
+    }
+
+    /// What a computer that can't read the list sent. It never sees that its change was taken, so it
+    /// sends it on and on, and lets go of the password on any refusal: a new item is taken first and
+    /// refused then (`TAKEN_THERE`). Anything else isn't answered, and it keeps it until it's updated.
+    pub(super) async fn decide_unread(&self, resident: &Arc<Resident>, setup: &Current, from: &str, mut proposal: Proposal) -> Result<()> {
+        let new = proposal.before.is_none() && proposal.migrated_from.is_none();
+        let Some(item) = proposal.item.as_ref().filter(|item| new && item.only_on_computer.is_none()) else { return Err(offline()) };
+        proposal.migrated_name = Some(item.name.clone());
+        proposal.at = self.standing(setup)?;
+        // (Taken before, it may have changed since.)
+        if setup.catalogue()?.item(&proposal.id).is_none() {
+            self.decide(resident, from, proposal).await?;
+        }
+        Err(Error::refused(409, TAKEN_THERE))
+    }
+
     /// Moves the list, in one signed change: until that's signed nothing has happened. Whether it did.
     pub(super) async fn move_list(&self, resident: &Arc<Resident>, setup: &Current) -> Result<bool> {
         let Some(value) = setup.value.clone().filter(|_| setup.main_here && setup.list.is_none() && self.all_read_lists() && !self.peers.view().any_on_trial()) else {
