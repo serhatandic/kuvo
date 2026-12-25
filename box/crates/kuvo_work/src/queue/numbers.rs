@@ -37,36 +37,9 @@ impl Numbers {
         }
     }
 
-    pub async fn allocate(
-        &self,
-        count: usize,
-        local_max: u64,
-        now: i64,
-    ) -> Result<Vec<u64>, Error> {
-        self.allocate_with_used(count, Vec::new(), local_max, now)
-            .await
-    }
-
-    pub(crate) async fn allocate_with_used(
-        &self,
-        count: usize,
-        used: Vec<u64>,
-        local_max: u64,
-        now: i64,
-    ) -> Result<Vec<u64>, Error> {
-        if count == 0 && used.is_empty() {
-            return Ok(Vec::new());
-        }
-        self.change(local_max, move |ledger, scope| {
-            let allocated = if count == 0 {
-                Vec::new()
-            } else {
-                ledger.allocate(scope, count, now)?
-            };
-            ledger.note_used(used);
-            Ok(allocated)
-        })
-        .await
+    pub async fn allocate(&self, count: usize, local_max: u64, now: i64) -> Result<Vec<u64>, Error> {
+        let mut turn = self.turn().await?;
+        tokio::task::spawn_blocking(move || turn.allocate(count, local_max, now)).await.map_err(io::Error::other)?
     }
 
     pub async fn answer_own(&self, local_max: u64, now: i64) -> Result<Option<Grant>, Error> {
@@ -79,7 +52,8 @@ impl Numbers {
         if !asking {
             return Ok(None);
         }
-        self.change(local_max, move |ledger, scope| {
+        let mut turn = self.turn().await?;
+        tokio::task::spawn_blocking(move || turn.change(local_max, |ledger, scope| {
             let Some(mut ask) = ledger
                 .fields
                 .get("asking")
@@ -91,8 +65,9 @@ impl Numbers {
             ask["own"] = true.into();
             let reply = ledger.give(scope, &setup.primary, &ask, now)?;
             Ok(reply.as_ref().and_then(|block| ledger.receive_block(block)))
-        })
+        }))
         .await
+        .map_err(io::Error::other)?
     }
 
     async fn ledger<T: Send + 'static>(&self, read: impl FnOnce(&Fields) -> T + Send + 'static) -> Result<T, Error> {
@@ -100,12 +75,10 @@ impl Numbers {
         tokio::task::spawn_blocking(move || Ok(read(&store.fields(state::NUMBERS)?))).await.map_err(io::Error::other)?
     }
 
-    async fn change<T: Send + 'static>(
-        &self,
-        local_max: u64,
-        change: impl FnOnce(&mut Ledger, Scope) -> io::Result<T> + Send + 'static,
-    ) -> Result<T, Error> {
-        let _turn = self.turn.lock().await;
+    /// The ledger, for one that changes it: all it has to wait for is done with. Taken before the
+    /// queue's turn, never within it.
+    pub async fn turn(&self) -> Result<Turn, Error> {
+        let turn = self.turn.clone().lock_owned().await;
         let setup = self.setup.queue_setup();
         let lease = if setup.as_ref().is_some_and(|setup| setup.main_here) {
             self.setup
@@ -116,23 +89,68 @@ impl Numbers {
             None
         };
         let independent = setup.is_none() && self.peers.view().roster.members.is_empty();
-        let scope = Scope {
-            setup,
-            lease,
-            independent,
-        };
-        let store = self.store.clone();
-        tokio::task::spawn_blocking(move || {
-            let fields = store.fields(state::NUMBERS)?;
-            let mut ledger = Ledger::read(fields.clone(), local_max);
-            let result = change(&mut ledger, scope)?;
-            if ledger.fields != fields {
-                store.put_state(state::NUMBERS, &ledger.fields)?;
-            }
-            Ok(result)
+        Ok(Turn {
+            _turn: turn,
+            store: self.store.clone(),
+            now: self.setup.clone(),
+            scope: Scope { setup, lease, independent },
         })
-        .await
-        .map_err(io::Error::other)?
+    }
+}
+
+/// The ledger's turn, and what it may give out by. Its work is for a thread that can wait.
+pub(super) struct Turn {
+    _turn: tokio::sync::OwnedMutexGuard<()>,
+    store: Store,
+    now: SetupHandle,
+    scope: Scope,
+}
+
+impl Turn {
+    pub fn allocate(&mut self, count: usize, local_max: u64, now: i64) -> Result<Vec<u64>, Error> {
+        self.allocate_with_used(count, Vec::new(), local_max, now)
+    }
+
+    /// Records existing claims and assigns the remaining items in one ledger write.
+    pub fn allocate_with_used(
+        &mut self,
+        count: usize,
+        used: Vec<u64>,
+        local_max: u64,
+        now: i64,
+    ) -> Result<Vec<u64>, Error> {
+        if count == 0 && used.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.change(local_max, |ledger, scope| {
+            let allocated = if count == 0 {
+                Vec::new()
+            } else {
+                ledger.allocate(scope, count, now)?
+            };
+            ledger.note_used(used);
+            Ok(allocated)
+        })
+    }
+
+    fn change<T>(
+        &mut self,
+        local_max: u64,
+        change: impl FnOnce(&mut Ledger, &Scope) -> io::Result<T>,
+    ) -> Result<T, Error> {
+        // (The queue's turn can come a while after this one: numbers are only given out by the
+        // setup they were reserved in.)
+        let standing = |setup: Option<&QueueSetup>| setup.map(|setup| (setup.id.clone(), setup.epoch, setup.main_here, setup.merging));
+        if standing(self.now.queue_setup().as_ref()) != standing(self.scope.setup.as_ref()) {
+            return Err(Error::Busy);
+        }
+        let fields = self.store.fields(state::NUMBERS)?;
+        let mut ledger = Ledger::read(fields.clone(), local_max);
+        let result = change(&mut ledger, &self.scope)?;
+        if ledger.fields != fields {
+            self.store.put_state(state::NUMBERS, &ledger.fields)?;
+        }
+        Ok(result)
     }
 }
 
@@ -167,7 +185,7 @@ impl Ledger {
         }
     }
 
-    fn allocate(&mut self, scope: Scope, count: usize, now: i64) -> io::Result<Vec<u64>> {
+    fn allocate(&mut self, scope: &Scope, count: usize, now: i64) -> io::Result<Vec<u64>> {
         let setup = scope.setup.as_ref();
         if setup.is_some_and(|setup| setup.merging) {
             return Ok(Vec::new());
@@ -193,7 +211,7 @@ impl Ledger {
         let mut used = Vec::new();
         for _ in 0..count {
             if self.leases.is_empty() && main {
-                let ceiling = self.ceiling(setup, scope.lease);
+                let ceiling = self.ceiling(setup, scope.lease.as_ref());
                 if let Some(ceiling) = ceiling {
                     let from = self.next();
                     let to = from.saturating_add(BLOCK - 1).min(ceiling);
@@ -228,7 +246,7 @@ impl Ledger {
 
     fn give(
         &mut self,
-        scope: Scope,
+        scope: &Scope,
         by: &str,
         ask: &Value,
         now: i64,
@@ -240,7 +258,7 @@ impl Ledger {
         else {
             return Ok(None);
         };
-        let Some(ceiling) = self.ceiling(Some(setup), scope.lease) else {
+        let Some(ceiling) = self.ceiling(Some(setup), scope.lease.as_ref()) else {
             return Ok(None);
         };
         let Some(id) = ask["id"].as_str().filter(|id| {
@@ -324,7 +342,7 @@ impl Ledger {
     fn ceiling(
         &mut self,
         setup: Option<&QueueSetup>,
-        lease: Option<QueueNumberLease>,
+        lease: Option<&QueueNumberLease>,
     ) -> Option<u64> {
         let Some(setup) = setup else { return Some(MAX) };
         let lease = lease?;

@@ -207,18 +207,16 @@ impl Writer {
                 *self.moving.answered.lock().expect("move") = Some(answered);
                 return Ok(Some(kuvo_store::now_ms() + 1_000));
             }
-            let _guard = match self.round_lock().await {
-                Ok(guard) => guard,
+            let moved = Moved { setup: setup.clone(), main: sender.clone(), at: kuvo_store::now_ms(), items: own };
+            let aside = self.round_in_turn(move |writer| set_aside(&writer.store, &writer.moving.contents, &moved, &stamp)).await;
+            let aside = match aside {
+                Ok(aside) => aside,
                 Err(error) => {
                     // (Kept for the next round, as the main won't answer again.)
                     *self.moving.answered.lock().expect("move") = Some(answered);
                     return Err(error);
                 }
             };
-            let moved = Moved { setup: setup.clone(), main: sender.clone(), at: kuvo_store::now_ms(), items: own };
-            let writer = self.clone();
-            let aside = tokio::task::spawn_blocking(move || set_aside(&writer.store, &writer.moving.contents, &moved, &stamp))
-                .await.map_err(io::Error::other)??;
             *self.moving.sent.lock().expect("move") = None;
             if !aside {
                 return Ok(Some(kuvo_store::now_ms()));
@@ -448,26 +446,51 @@ impl Writer {
     /// Leave the pages in the inbox until the main is ready, including
     /// when another writer wins the lock or takeover is still in progress.
     async fn finish_move(&self, relay: &RelayHandle, role: &Role, from: ComputerKey, id: String) -> Result<(), Error> {
-        let guard = self.round_lock().await?;
-        if &self.copies.role() != role || self.copies.refusal().is_some() {
-            return Ok(());
-        }
         let sender = kuvo_wire::keys::encode(&from);
-        let Some(setup) = self.setup.queue_setup() else { return Ok(()) };
-        if setup.joining_work.contains(&sender) {
-            return Ok(());
+        // (A computer that joined with a queue of its own gets new numbers for its items.)
+        let numbers = if self.setup.queue_setup().is_some_and(|setup| setup.joined_work.contains_key(&sender)) {
+            Some(self.numbers.turn().await?)
+        } else {
+            None
+        };
+        let (role, move_id) = (role.clone(), id.clone());
+        let taken = self.round_in_turn(move |writer| writer.take_move(&role, from, &sender, move_id, numbers)).await?;
+        let Some(count) = taken else { return Ok(()) };
+        let name = self.peers.view().roster.member(&from).map(|member| member.name.clone()).unwrap_or_default();
+        eprintln!("Work Queue: {name}'s {count} items are on this computer now.");
+        self.copies.confirm().await;
+        self.waiting_changed.notify_one();
+        self.answer_move(relay, from, &id).await;
+        Ok(())
+    }
+
+    /// The items of a move that's here whole, and how many: None where it isn't taken now.
+    fn take_move(
+        &self,
+        role: &Role,
+        from: ComputerKey,
+        sender: &str,
+        id: String,
+        mut numbers: Option<super::super::numbers::Turn>,
+    ) -> Result<Option<usize>, Error> {
+        if &self.copies.role() != role || self.copies.refusal().is_some() {
+            return Ok(None);
+        }
+        let Some(setup) = self.setup.queue_setup() else { return Ok(None) };
+        let joined = setup.joined_work.get(sender);
+        if setup.joining_work.contains(sender) || (joined.is_some() && numbers.is_none()) {
+            return Ok(None);
         }
         let Some(mut arrival) = self.moving.arriving.lock().expect("move").remove(&(from, id.clone())) else {
-            return Ok(());
+            return Ok(None);
         };
         if setup.id != arrival.setup || self.peers.view().roster.member(&from).is_none() {
-            return Ok(());
+            return Ok(None);
         }
         let mut rows: Vec<Row> = arrival.pages.values().flatten().cloned().collect();
         let count = rows.len();
-        if let Some(joined) = setup.joined_work.get(&sender) {
-            let store = self.store.clone();
-            let kept = tokio::task::spawn_blocking(move || store.shared_items()).await.map_err(io::Error::other)??;
+        if let (Some(joined), Some(numbers)) = (joined, &mut numbers) {
+            let kept = self.store.shared_items()?;
             let mut existing: HashMap<_, _> = kept.iter().filter_map(|item| Some((item.id.clone(), item.number? as u64))).collect();
             // Existing IDs keep their number.
             rows.sort_by_key(|row| (row.item["number"].as_u64().unwrap_or(u64::MAX),
@@ -476,13 +499,13 @@ impl Writer {
             let need = rows.iter().filter(|row| numbered(row) && row.id().is_some_and(|id| !existing.contains_key(id))).count();
             let more = need.saturating_sub(arrival.allocated.len());
             if more > 0 {
-                arrival.allocated.extend(self.numbers.allocate(more, highest(&kept), kuvo_store::now_ms()).await?);
+                arrival.allocated.extend(numbers.allocate(more, highest(&kept), kuvo_store::now_ms())?);
             }
             if arrival.allocated.len() < need {
                 // A large move can need another number reservation. Keep the received pages and
                 // allocated numbers until the next round; nothing is published yet.
                 self.moving.arriving.lock().expect("move").insert((from, id.clone()), arrival);
-                return Ok(());
+                return Ok(None);
             }
             let mut allocated = arrival.allocated.iter().copied();
             for row in &rows {
@@ -523,7 +546,7 @@ impl Writer {
                 }
                 if let Some(links) = row.item.get_mut("sessions").and_then(Value::as_array_mut) {
                     for link in links.iter_mut().filter(|link| link["computer"] == joined.previous) {
-                        link["computer"] = sender.clone().into();
+                        link["computer"] = sender.into();
                     }
                 }
                 if let Some(item) = row.id().and_then(|id| by_id.get(id).copied()) {
@@ -532,36 +555,22 @@ impl Writer {
             }
         }
 
-        let writer = self.clone();
         let folder = arriving_folder(&self.store, &from, &id);
-        let files = arrival.files;
-        let taken_id = id.clone();
-        let placed = tokio::task::spawn_blocking(move || {
-            let _guard = guard;
-            // (The files first: an item is listed only once what it keeps is here.)
-            let placed = place_files(&writer.store, &folder, &files);
-            let _ = fs::remove_dir_all(&folder);
-            placed?;
-            writer.store.change(|| {
-                copy_files::merge_own(&writer.store, rows)?;
-                take(&writer.store, &kuvo_wire::keys::encode(&from), &taken_id)?;
-                // (Its items are here now: what it last told of them goes.)
-                told::forget(&writer.store, &from)
-            })
-        })
-        .await
-        .map_err(io::Error::other)?;
-        if let Err(error) = placed {
+        // (The files first: an item is listed only once what it keeps is here.)
+        let placed = place_files(&self.store, &folder, &arrival.files);
+        let _ = fs::remove_dir_all(&folder);
+        let taken = placed.and_then(|()| self.store.change(|| {
+            copy_files::merge_own(&self.store, rows)?;
+            take(&self.store, sender, &id)?;
+            // (Its items are here now: what it last told of them goes.)
+            told::forget(&self.store, &from)
+        }));
+        if let Err(error) = taken {
             // (Not answered: it's sent again.)
             eprintln!("Work Queue: a computer's items couldn't be taken, and will be sent again: {error}");
-            return Ok(());
+            return Ok(None);
         }
-        let name = self.peers.view().roster.member(&from).map(|member| member.name.clone()).unwrap_or_default();
-        eprintln!("Work Queue: {name}'s {count} items are on this computer now.");
-        self.copies.confirm().await;
-        self.waiting_changed.notify_one();
-        self.answer_move(relay, from, &id).await;
-        Ok(())
+        Ok(Some(count))
     }
 
     /// Tells a computer the main's copy holds its items, and where: it sets its own aside once its
@@ -635,20 +644,15 @@ impl Writer {
             .await
             .map_err(|error| io::Error::other(error).into());
         }
-        let guard = self.round_lock().await?;
-        let store = self.store.clone();
-        let arriving = !self.moving.arriving.lock().expect("move").is_empty();
-        tokio::task::spawn_blocking(move || {
-            let _guard = guard;
-            if !arriving {
-                let _ = fs::remove_dir_all(store.root.join("arriving"));
+        self.round_in_turn(move |writer| {
+            if writer.moving.arriving.lock().expect("move").is_empty() {
+                let _ = fs::remove_dir_all(writer.store.root.join("arriving"));
             }
-            let mut rows = copy_files::own_rows(&store)?;
+            let mut rows = copy_files::own_rows(&writer.store)?;
             rows.retain_mut(drop_handing);
-            store.save_items(Place::Own, rows, Vec::new())
+            writer.store.save_items(Place::Own, rows, Vec::new())
         })
         .await
-        .map_err(io::Error::other)?
     }
 }
 

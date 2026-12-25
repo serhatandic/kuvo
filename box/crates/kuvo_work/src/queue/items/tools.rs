@@ -383,15 +383,12 @@ impl Writer {
         })
         .await
         .map_err(internal)??;
-        let writer = self.clone();
-        let guard = self.lock().await?;
-        let added = tokio::task::spawn_blocking(move || {
-            let _guard = guard;
+        let added = self.in_turn(move |writer| {
             let now = kuvo_store::now_ms();
             let (all, compaction) = writer.changes()?;
             if let Some(answer) = operation.as_deref().map(|operation| receipt::kept_answer(&writer.store, &all, operation)).transpose()?.flatten() {
-                compaction.finish(&writer)?;
-                return Ok::<_, Refusal>(IssueAdd::Replay(answer));
+                compaction.finish(writer)?;
+                return Ok(IssueAdd::Replay(answer));
             }
             writer.admit(&owner)?;
             writer.refuse_issue(&all, &issue.source_key, issue.source["id"].as_str(), &owner, None)?;
@@ -457,7 +454,7 @@ impl Writer {
                 writer.save(changes, compaction)?;
                 Ok::<_, Refusal>(IssueAdd::New(writer.link_added(&id, &links, operation.as_deref(), answer)?))
             })
-        }).await.map_err(internal)??;
+        }).await?;
         Ok(added.finished())
     }
 
