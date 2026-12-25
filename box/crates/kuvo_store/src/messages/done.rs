@@ -9,6 +9,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use std::io;
 
+pub mod old_files;
+
 /// An agent's tool call, by its key.
 pub const TOOL: &str = "tool";
 /// What another computer asked to have done here, by its call's ID. Its digest is who asked, its
@@ -46,6 +48,7 @@ fn text(value: &Value) -> Result<String, Error> {
 }
 
 pub fn find(db: &Connection, kind: &str, id: &str) -> Result<Option<Row>, Error> {
+    old_files::check(db, kind)?;
     let found = db
         .prepare_cached("SELECT digest, progress, answer, at FROM done WHERE kind = ?1 AND id = ?2")?
         .query_row([kind, id], |row| Ok((row.get(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, Option<String>>(2)?, row.get(3)?)))
@@ -66,6 +69,7 @@ pub fn claim(db: &Connection, kind: &str, id: &str, digest: Option<&str>) -> Res
         Some(known) => Ok(Claim::Known(known)),
         None => {
             db.prepare_cached("INSERT INTO done (kind, id, digest) VALUES (?1, ?2, ?3)")?.execute(params![kind, id, digest])?;
+            old_files::keep(db, kind, id)?;
             Ok(Claim::New)
         }
     }
@@ -83,7 +87,7 @@ pub fn not_begun(error: &io::Error) -> &'static str {
 /// How far one that's begun got. One already answered stays as it is.
 pub fn progress(db: &Connection, kind: &str, id: &str, progress: &Value) -> Result<(), Error> {
     db.prepare_cached("UPDATE done SET progress = ?3 WHERE kind = ?1 AND id = ?2 AND at IS NULL")?.execute(params![kind, id, text(progress)?])?;
-    Ok(())
+    old_files::keep(db, kind, id)
 }
 
 pub fn answer(db: &Connection, kind: &str, id: &str, digest: Option<&str>, answer: &Value, at: i64) -> Result<(), Error> {
@@ -91,7 +95,7 @@ pub fn answer(db: &Connection, kind: &str, id: &str, digest: Option<&str>, answe
         "INSERT INTO done (kind, id, digest, answer, at) VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (kind, id) DO UPDATE SET progress = NULL, answer = excluded.answer, at = excluded.at",
     )?.execute(params![kind, id, digest, text(answer)?, at])?;
-    Ok(())
+    old_files::keep(db, kind, id)
 }
 
 /// Takes a row out, as nothing was done: its ID can be used again.
@@ -103,11 +107,12 @@ pub fn forget(db: &Connection, kind: &str, id: &str) -> Result<(), Error> {
 /// Lets go of the answer to one that nobody asks for again. That it was answered stays.
 pub fn let_answer_go(db: &Connection, kind: &str, id: &str) -> Result<(), Error> {
     db.prepare_cached("UPDATE done SET answer = NULL WHERE kind = ?1 AND id = ?2")?.execute([kind, id])?;
-    Ok(())
+    old_files::keep(db, kind, id)
 }
 
 /// A kind's answers that are still here, by ID.
 pub fn answers(db: &Connection, kind: &str) -> Result<Vec<(String, Value)>, Error> {
+    old_files::check(db, kind)?;
     let mut query = db.prepare_cached("SELECT id, answer FROM done WHERE kind = ?1 AND at IS NOT NULL AND answer IS NOT NULL ORDER BY at, id")?;
     let rows = query.query_map([kind], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
     // (One that can't be read isn't sent again. It doesn't keep the others from it.)

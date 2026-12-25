@@ -112,3 +112,64 @@ test("a tool whose claim can't be saved does nothing, says so, and works once it
   assert.equal(await wakes(tool), 2);
   assert.ok(doneRow(lab.home, "tool", key("wake-unsaved")).at);
 });
+
+const FOLDERS = ["run/tool-calls", "run/tool-commands"];
+const kept = home => Object.fromEntries(FOLDERS.flatMap(folder => fs.existsSync(path.join(home, folder))
+  ? fs.readdirSync(path.join(home, folder)).map(name => [`${folder}/${name}`, fs.readFileSync(path.join(home, folder, name), "utf8")]) : []));
+const again = (tool, ...call) => until(async () => {
+  const said = await tool(...call);
+  return said.status !== 503 && said;
+}, "the earlier Kuvo's records never came along", 30000);
+
+for (const step of ["old-files-read", "old-files-in", "old-files-going"])
+  test(`what an earlier Kuvo did stays known when bringing it along is cut short at ${step}`, { timeout: 90000 }, async t => {
+    const lab = await labWith(t);
+    const first = lab.start();
+    const said = await caller(lab.connect(await first.ready()))("schedule_wake_up", WAKE, "wake-old");
+    await first.stop();
+    // As an earlier Kuvo has it: in files, with no database.
+    const { digest, answer, at } = doneRow(lab.home, "tool", key("wake-old"));
+    fs.rmSync(path.join(lab.home, "run", "messages"), { recursive: true });
+    write(path.join(lab.home, "run/tool-calls", key("wake-old") + ".receipt.json"), JSON.stringify({ digest, answer, at }));
+    write(path.join(lab.home, "run/tool-commands", key("wake-old") + ".json"), JSON.stringify({ pid: 1, result: { output: answer.text, code: 0 } }));
+    await lab.start(undefined, { KUVO_TEST_SEND_STOP: step }).exited;
+    const tool = caller(lab.connect(await lab.start().ready()));
+    assert.deepEqual((await again(tool, "schedule_wake_up", WAKE, "wake-old")).json, said.json);
+    assert.equal(await wakes(tool), 1);
+    await until(() => FOLDERS.every(folder => !fs.existsSync(path.join(lab.home, folder))), "the old files never went", 20000);
+    assert.deepEqual((await tool("schedule_wake_up", WAKE, "wake-old")).json, said.json);
+  });
+
+const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+test("an update that goes back finds its files, and what was done meanwhile isn't done again by either", { timeout: 180000, skip: !previous && "Set KUVO_CONFORMANCE_PREVIOUS_BOX_BIN to a released kuvo-box from before the database." }, async t => {
+  const lab = await labWith(t), older = boxBinary(previous), mark = path.join(lab.home, "run/previous");
+  const send = nonce => ["send_message", { to: "ses_target", text: `Look at ${nonce}.` }, nonce];
+  const said = {};
+  const run = async (binary, ...calls) => {
+    const box = lab.start(binary);
+    const tool = caller(lab.connect(await box.ready()));
+    for (const nonce of calls) {
+      const answer = await again(tool, ...send(nonce));
+      assert.equal(answer.status, 200, answer.text);
+      assert.equal(answer.json.isError, false, answer.json.text);
+      assert.deepEqual(said[nonce] ??= answer.json, answer.json);
+      await until(() => lab.agents.prompts().some(text => text.includes(`Look at ${nonce}.`)), `${nonce} never reached its agent`, 20000);
+    }
+    return box;
+  };
+  await (await run(older, "one")).stop();
+  const before = kept(lab.home);
+  assert.ok(Object.keys(before).length);
+  write(mark, "versions/0.8.0-beta.103-111111111111/bin");
+  await (await run(undefined, "one")).stop();
+  assert.deepEqual(kept(lab.home), before);
+  await (await run(undefined, "one", "two")).stop();
+  // It goes back, and is updated once more.
+  await (await run(older, "one", "two", "three")).stop();
+  const last = await run(undefined, "one", "two", "three");
+  fs.rmSync(mark);
+  await until(() => FOLDERS.every(folder => !fs.existsSync(path.join(lab.home, folder))), "the old files never went", 30000);
+  await last.stop();
+  await run(undefined, "one", "two", "three");
+  for (const nonce of ["one", "two", "three"]) assert.equal(lab.agents.prompts().filter(text => text.includes(`Look at ${nonce}.`)).length, 1, nonce);
+});

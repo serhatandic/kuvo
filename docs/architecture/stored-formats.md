@@ -109,6 +109,7 @@ An item's `routeWrites` map fences forwarded edits: per sender, eight recent act
   - `call`: what another computer asked to have done here, by the call's ID. The digest is who asked (`<computer's key> <conversation>`). `progress` is how far a start got. The answer goes once that computer has it, or after 30 days (a list's after 2).
   - `call-answer`: this computer's own calls that got their answer.
   - `told`: the message a late answer was told in, by the call's ID.
+  - `old-files`: the run that brought along what the first betas of 0.8.0 kept in files (`run/tool-calls`, `run/tool-commands`, `run/work/call-results`, `run/work/call-answers`, `run/calls`). While an update is on trial, each change is written there too, so the Kuvo it may go back to knows of it. The files go once the update is confirmed.
 - `damaged (at)`: when this database took the place of a damaged one. All that could still be read of that is in it, so an ID it doesn't know may be one that was lost. The damaged one stays beside it in `run/messages-damaged-<when>/`, the latest one only. A new one is made in `run/messages-mended/` and takes its place once it's whole.
 
 ## Message formats
