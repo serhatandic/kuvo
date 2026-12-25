@@ -896,3 +896,19 @@ async fn a_message_cut_off_as_it_started_goes_once_its_conversation_can_be_read(
     assert_eq!(case.script.lock().unwrap().prompts, ["silent", "silent"]);
     assert!(runs.inbox("ses_held").await.unwrap().unwrap().is_empty());
 }
+
+// Held back before its agent could be asked about it: it waits for the person, who sends it.
+#[tokio::test]
+async fn a_message_cut_off_as_it_started_waits_once_its_queue_is_held() {
+    let case = Case::left_under_way(Recover::Replays).await;
+    let runs = asked(&case, "silent", 1).await;
+    runs.hand_over(Default::default()).await.unwrap();
+    drop(runs);
+    let runs = case.next(Vec::new(), None).await;
+    let _ = runs.set_delivery("ses_held".into(), "msg_cut".into(), Delivery::Queue, false).await;
+    tokio::time::sleep(SETTLES).await;
+    assert_eq!(case.script.lock().unwrap().prompts.len(), 1);
+    assert_eq!(runs.inbox("ses_held").await.unwrap().unwrap().len(), 1);
+    runs.advance_line("ses_held".into(), "msg_cut".into(), true).await.unwrap();
+    until("it goes when it's sent", || case.script.lock().unwrap().prompts.len() == 2).await;
+}

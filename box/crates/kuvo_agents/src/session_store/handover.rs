@@ -449,8 +449,9 @@ impl SessionStore {
                 } else {
                     None
                 };
-                // (What still waits goes by itself, though a start that was cut short left its row.)
+                // (One whose start was cut short left its row, and still goes by itself.)
                 let waiting: Vec<_> = list(agent.get("inbox").unwrap_or(&Value::Null))
+                    .filter(|input| !input["starts"].is_null() || !input["startState"].is_null())
                     .filter_map(|input| input["id"].as_str())
                     .filter(|id| *id != prompt)
                     .collect();

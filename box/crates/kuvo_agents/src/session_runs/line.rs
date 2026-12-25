@@ -1982,6 +1982,10 @@ impl Service {
     /// the IDs it went with.
     async fn agent_has(&self, session: &str, start: &Start) -> Option<bool> {
         let asked = async {
+            // (A process that nobody took up can still be at it.)
+            if self.holds_turn_of(session).await? {
+                return Ok(None);
+            }
             let thread = self.thread(session, &start.agent).await?;
             let mut has = Some(false);
             for id in &start.handed {
@@ -1990,10 +1994,6 @@ impl Service {
                     Some(false) => {}
                     None => has = None,
                 }
-            }
-            // (A process that nobody took up can still be at it.)
-            if has.is_some() && self.holds_turn_of(session).await? {
-                has = None;
             }
             io::Result::Ok(has)
         };
@@ -2006,7 +2006,7 @@ impl Service {
     /// Whether an agent's process that still runs has a turn of `session` under way.
     async fn holds_turn_of(&self, session: &str) -> io::Result<bool> {
         let home = kuvo_store::home::Home::new(self.settings.home.clone())?;
-        for record in crate::hold::Directory::for_home(&home).records().await? {
+        for record in crate::hold::Directory::for_home(&home).retention_records().await? {
             if record.turns()?.values().any(|turn| turn.session == session) {
                 return Ok(true);
             }
@@ -2022,6 +2022,7 @@ impl Service {
             return true;
         }
         if self.store.line_after_restart(session).await.is_err() {
+            state.conversation(session).unrestored = true;
             self.check_steers_soon(state, session);
             return false;
         }
@@ -2378,7 +2379,10 @@ impl Service {
                     if retry {
                         input.start_state = Some(StartState::Preparing);
                     } else {
-                        return (Err(ErrorKind::InvalidInput), false);
+                        // (Held back while nobody knows whether its agent has it: it doesn't go
+                        // again by itself any more, only when the person sends it.)
+                        let held = delivery == Delivery::Queue && input.starts.take().is_some();
+                        return (Err(ErrorKind::InvalidInput), held);
                     }
                 }
                 if input.steer_receipt.is_some() {

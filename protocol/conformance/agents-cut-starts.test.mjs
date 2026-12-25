@@ -1,81 +1,26 @@
 // A message sent to a conversation at rest while Kuvo ends as its turn starts: with the message in
 // the conversation and not out of its queue yet (`start-shown`), out of it with its agent not even
 // started (`start-left`), just before it goes to the agent (`start-handing`), and as the agent
-// first answers, with nothing of that kept yet (`start-heard`). The next start brings it to the agent once, or, where nobody can
-// say whether the agent has it, keeps it in the queue as not confirmed. Never lost, never twice.
+// first answers, with nothing of that kept yet (`start-heard`). The next start brings it to the
+// agent once, or, where nobody can say whether the agent has it, keeps it in the queue as not
+// confirmed. Never lost, never twice.
 // And while the send itself is kept, before and after it's handed on (`message-taken`,
 // `message-answered`), where whoever sent it sends it again under its ID.
 // The box is real, and is really ended at each step. The agents' own programs are the stand-ins:
 // Claude Code, Codex and OpenCode, which can be asked whether they have a message, and Antigravity
 // and Grok Build, which can't.
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { boxBinary, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, until, write } from "./adapter.mjs";
+import { request, until } from "./adapter.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
-import { headers, scriptedClaude, stopFixtureHolders, stopPids, transcript } from "./claude.mjs";
+import { headers, scriptedClaude, transcript } from "./claude.mjs";
 import { scriptedCodex } from "./codex.mjs";
 import { scriptedCursor } from "./cursor.mjs";
-import { opencodePid, openCodeEnv, openCodeProgram } from "./opencode-model.mjs";
+import { scriptedOpenCode } from "./opencode-model.mjs";
 
 const session = "ses_cutstart";
 const promptWords = message => (message.params.prompt ?? message.params.input ?? []).map(part => part.text ?? "").join("\n");
-
-/** One resident on the scripted OpenCode server. */
-async function scriptedOpenCode() {
-  const root = fs.realpathSync(scratch()), home = path.join(root, "box"), work = path.join(root, "work");
-  privateHome(home);
-  fs.mkdirSync(work, { recursive: true });
-  const log = path.join(root, "heard.jsonl");
-  const env = { ...openCodeEnv(root, isolatedEnv(root)), KUVO_SANDBOX: "off", KUVO_TEST_PATH_ONLY: "1" };
-  const fixture = fileURLToPath(new URL("./opencode-rewind-stand-in.mjs", import.meta.url));
-  const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
-  write(openCodeProgram(root, home), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} ${quote(log)} "$@"\n`, { mode: 0o755 });
-  write(path.join(home, "folder-version.json"), '{"version":23}\n');
-  write(path.join(home, "box/opencode.json"), "{}");
-  const relay = await localRelay();
-  let resident, listener;
-  const opencode = {
-    home, env, id: undefined,
-    get listener() { return listener; },
-    async start() {
-      resident = startBox({ binary: boxBinary(), home, env, relay });
-      listener = await resident.ready();
-      if (!opencode.id) {
-        const made = await request(listener, "POST", "kuvo/sessions", { folder: work, model: { providerID: "opencode-agent", id: "default" }, approval: "askFirst" }, headers, 45000);
-        assert.equal(made.status, 200, made.text);
-        opencode.id = made.json.info?.id ?? made.json.id;
-      }
-      return listener;
-    },
-    async stop() {
-      await resident?.stop();
-      resident = undefined;
-      // The next box takes the running server up only where its process runs the program it was
-      // started from: this one runs the script's runtime, so that program is that runtime.
-      const record = path.join(home, "run/agents/opencode/server.json");
-      const program = fs.existsSync(record) && readJSON(record).nativeExecutable;
-      if (program) {
-        fs.rmSync(program);
-        fs.symlinkSync(fs.realpathSync(process.execPath), program);
-      }
-    },
-    async close() {
-      const pid = opencodePid(home);
-      await opencode.stop();
-      if (pid) await stopPids([pid]);
-      await stopFixtureHolders(home);
-      await relay.close();
-      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
-    },
-    log: () => resident?.log() ?? "",
-    heard: () => fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [],
-  };
-  return opencode;
-}
 
 /** Each agent's fixture, and the words of each prompt it was handed, in order. */
 const agents = {
