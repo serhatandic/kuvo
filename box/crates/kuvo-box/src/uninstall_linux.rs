@@ -79,7 +79,7 @@ fn uninstall(given: Option<Choice>) -> Done<()> {
             Failed::Said(why) => why,
             Failed::Unheard => "Kuvo stopped while it was asked to remove itself. Run this again.".into(),
         })?;
-        runtime.block_on(running.until_it_stops())?;
+        runtime.block_on(running.until_it_stops(&places))?;
         ended(&places, choice)?
     } else {
         leaving::forget_failed(&places.home);
@@ -256,10 +256,10 @@ impl Running {
     async fn find(places: &Places) -> Done<Option<(Self, Value)>> {
         let mut silent = Silence::new(places);
         loop {
-            if !places.still_running().map_err(broke)?.contains(&"server") {
+            if !places.kuvo_runs().map_err(broke)? {
                 return Ok(None);
             }
-            // (One that has just started has no address yet, or none that answers.)
+            // (One that's just starting has no address yet, or its last one's.)
             if let Some(running) = Self::recorded(places) {
                 match running.ask_patiently(None, &mut silent).await {
                     Ok(sheet) => return Ok(Some((running, sheet))),
@@ -315,14 +315,14 @@ impl Running {
     }
 
     /// Follows the removal until this computer's Kuvo stops, which is when the rest is done outside it.
-    async fn until_it_stops(&self) -> Done<()> {
+    async fn until_it_stops(&self, places: &Places) -> Done<()> {
         let until = Instant::now() + REMOVING;
         let mut quiet = 0;
         while quiet < 2 {
-            match tokio::time::timeout(SILENT, self.ask(None)).await {
-                Ok(Ok(sheet)) if sheet["problem"].is_string() => return Err(text(&sheet["problem"]).into()),
-                Ok(Ok(_)) => quiet = 0,
-                Ok(Err(_)) | Err(_) => quiet += 1,
+            match self.ask_patiently(None, &mut Silence::new(places)).await {
+                Ok(sheet) if sheet["problem"].is_string() => return Err(text(&sheet["problem"]).into()),
+                Ok(_) => quiet = 0,
+                Err(_) => quiet += 1,
             }
             if Instant::now() >= until {
                 return Err("Kuvo hasn’t finished removing itself. Run this again later to see.".into());

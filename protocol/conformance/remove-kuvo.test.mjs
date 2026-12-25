@@ -171,8 +171,8 @@ test("the keeper waits while its folder is being erased", unix, async t => {
   assert.deepEqual(ended, ["worker", "keeper"], "in WSL 2 the distribution runs only while its keeper does");
 });
 
-/** A main computer, and one in its setup with a worktree whose changes take `slow` seconds to read. */
-async function two(t, slow) {
+/** A main computer, and one in its setup with worktrees (`made` by Kuvo, or one of git's own in Kuvo's folder) whose changes take `slow` seconds each to read. */
+async function two(t, slow, made = 0) {
   const { computer: another, relay, leases } = await bench(t);
   const main = await another("Studio");
   const ask = main.connect(await main.start().ready());
@@ -184,12 +184,19 @@ async function two(t, slow) {
   const git = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
   const project = path.join(here.account, "projects/app"), tree = here.path("data/opencode/worktree/a1b2c3/calm-river");
   const run = (...args) => execFileSync(git, ["-c", "user.name=T", "-c", "user.email=t@example.com", ...args], { cwd: project, stdio: "pipe" });
-  run("init", "-q"), run("add", "-A"), run("commit", "-qm", "All"), run("worktree", "add", "-q", "-b", "kuvo/part", tree);
-  write(path.join(here.tools, "git"), `#!/bin/sh\ncase "$*" in *"status --porcelain"*) sleep ${slow};; esac\nexec '${git}' "$@"\n`, { mode: 0o700 });
+  run("init", "-q"), run("add", "-A"), run("commit", "-qm", "All");
+  if (!made) run("worktree", "add", "-q", "-b", "kuvo/part", tree);
   const resident = await here.listener(undefined, "the keeper should start Kuvo");
+  for (let at = 0; at < made; at++) {
+    const added = await request(resident, "POST", "kuvo/worktrees", { project }, headers, 45000);
+    assert.equal(added.status, 200, added.text);
+  }
+  const looks = path.join(here.tools, "looks");
+  write(looks, "");
+  write(path.join(here.tools, "git"), `#!/bin/sh\ncase "$*" in *"status --porcelain"*) echo began >>'${looks}'; sleep ${slow}; echo ended >>'${looks}';; esac\nexec '${git}' "$@"\n`, { mode: 0o700 });
   const members = async () => (await ask("GET", "kuvo/setup")).json.computers.length;
   assert.equal(await members(), 2);
-  return { here, resident, members };
+  return { here, resident, members, looks: which => fs.readFileSync(looks, "utf8").split("\n").filter(line => line === which).length };
 }
 const linux = { ...unix, skip: process.platform !== "linux" && "Only Linux has an uninstall in a terminal" };
 
@@ -199,6 +206,17 @@ test("a Kuvo that takes over a minute to say what removing it does is still the 
   assert.equal(code, 0, `${asked.log()}\n${here.notes()}`);
   assert.match(asked.log(), /Kuvo is looking for work in its worktrees/, "it says what takes so long");
   assert.ok(fs.existsSync(here.path("run/removed.json")), here.notes());
+  assert.equal(await members(), 1, "the other computer was told");
+});
+
+test("a Kuvo that starts again while it's asked what removing it does is asked again, and looks at several worktrees at once", linux, async t => {
+  const { here, resident, members, looks } = await two(t, 5, 4);
+  const asked = here.uninstall("keep-data");
+  await until(() => looks("began") >= 4, () => `it should look at them all\n${asked.log()}\n${here.notes()}`, 60000);
+  assert.equal(looks("ended"), 0, "it looked at one after another");
+  process.kill(resident.pid, "SIGKILL");
+  const { code } = await asked.exited;
+  assert.equal(code, 0, `${asked.log()}\n${here.notes()}`);
   assert.equal(await members(), 1, "the other computer was told");
 });
 
