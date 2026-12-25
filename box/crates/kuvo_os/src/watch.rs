@@ -217,12 +217,8 @@ impl Worker {
                         asked.push((folder, recursive, reply));
                     }
                     asked.retain(|(_, _, reply)| !reply.is_closed());
-                    self = tokio::task::spawn_blocking(move || {
-                        self.open(asked);
-                        self
-                    })
-                    .await
-                    .expect("watch worker");
+                    let Some(worker) = self.off_the_runtime(|worker| worker.open(asked)).await else { return };
+                    self = worker;
                     false
                 }
                 Command::Close { folder, id, at } => {
@@ -252,15 +248,25 @@ impl Worker {
                 }
             };
             if configure {
-                self = tokio::task::spawn_blocking(move || {
-                    self.configure();
-                    self
-                })
-                .await
-                .expect("watch worker");
+                let Some(worker) = self.off_the_runtime(Self::configure).await else { return };
+                self = worker;
             }
         }
         let _ = tokio::task::spawn_blocking(move || drop(self)).await;
+    }
+
+    /// Does `work` on a blocking thread. None as the runtime stops, which refuses it: nothing is
+    /// watched any more. (A panic in it goes on as it is.)
+    async fn off_the_runtime(mut self, work: impl FnOnce(&mut Self) + Send + 'static) -> Option<Self> {
+        let done = tokio::task::spawn_blocking(move || {
+            work(&mut self);
+            self
+        });
+        match done.await {
+            Ok(worker) => Some(worker),
+            Err(ended) if ended.is_cancelled() => None,
+            Err(panicked) => std::panic::resume_unwind(panicked.into_panic()),
+        }
     }
 
     /// Watch each folder asked for, the streams configured once for them all, and answer.
@@ -1332,6 +1338,34 @@ mod report_tests {
         }
         assert_eq!(registry.watched().len(), 40);
         assert_eq!(registry.worker.handovers, u64::from(cfg!(target_os = "macos")));
+    }
+
+    /// Kuvo stops while a folder is being opened or let go: the watch ends without a panic, which
+    /// would be counted as a crash.
+    #[test]
+    fn the_watch_ends_quietly_as_its_runtime_stops() {
+        let stopped = tokio::runtime::Runtime::new().unwrap();
+        let handle = stopped.handle().clone();
+        stopped.shutdown_background();
+        let running = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let folder = PathBuf::from("folder");
+        let (reply, mut answer) = oneshot::channel();
+        let open = Command::Open { folder: folder.clone(), recursive: false, reply };
+        let expire = Command::Expire { folder, id: 1, expiry: 0 };
+        for command in [open, expire] {
+            let mut registry = Registry::new();
+            let _notices = registry.watch("folder", Backend::Native);
+            registry.worker.entries.values_mut().for_each(|entry| entry.subscribers = 0);
+            let (commands, inbox) = mpsc::unbounded_channel();
+            assert!(commands.send(command).is_ok());
+            running.block_on(async {
+                // (What it starts now is refused, as in a runtime that's stopping.)
+                let _stopping = handle.enter();
+                registry.worker.run(inbox).await;
+            });
+            assert!(commands.is_closed());
+        }
+        assert!(matches!(answer.try_recv(), Err(oneshot::error::TryRecvError::Closed)));
     }
 
     /// Reading a thousand databases (a look at everything) writes each one's shared memory. Told,
