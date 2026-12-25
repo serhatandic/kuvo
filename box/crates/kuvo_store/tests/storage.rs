@@ -6,7 +6,7 @@ use kuvo_store::{
     format::{self, Error as VersionError, ObjectFormat},
     home::Home,
     layout::{self, Layout},
-    locks::{OnBusy, OwnedLock, StaleLock, file_lock, try_file_lock, try_shared_file_lock},
+    locks::{OnBusy, OwnedLock, StaleLock, file_lock, file_lock_within, try_file_lock, try_shared_file_lock},
     sqlite,
 };
 use serde_json::json;
@@ -372,6 +372,19 @@ fn writer_locks_refuse_live_owners_and_reclaim_a_process_that_exits() {
     assert!(try_file_lock(&path).is_err());
     drop(guard);
     assert!(try_file_lock(&path).is_ok());
+}
+
+/// One that hangs is an error once waited for, never a hung save; one that let go is waited for.
+#[test]
+fn a_lock_waited_for_is_an_error_only_while_its_held() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("writer.lock");
+    let held = try_file_lock(&path).unwrap();
+    let busy = file_lock_within(&path, Duration::from_millis(50)).unwrap_err();
+    assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
+    let waiting = std::thread::spawn(move || file_lock_within(&path, Duration::from_secs(60)).map(drop));
+    drop(held);
+    waiting.join().unwrap().unwrap();
 }
 
 /// A program being started has a copy of every open file until it execs, a lock's too. The lock is
@@ -919,4 +932,27 @@ fn a_stale_lock_is_taken_over_in_one_try() {
     let guard = StaleLock::take(&lock, Duration::from_millis(1)).expect("stale: taken over at once");
     drop(guard);
     assert!(!lock.exists());
+}
+
+/// What Kuvo keeps in a database is only this account's to read, as its files are: a new one's, and
+/// one an older version left open.
+#[cfg(unix)]
+#[test]
+fn a_database_is_only_this_accounts() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("kept.db");
+    let files = ["kept.db", "kept.db-wal", "kept.db-shm"].map(|name| home.path().join(name));
+    let access = || files.each_ref().map(|file| std::fs::metadata(file).unwrap().permissions().mode() & 0o777);
+    let open = || kuvo_store::sqlite::open_wal(&path, std::time::Duration::from_secs(1), "Test", &[|db| db.execute_batch("CREATE TABLE kept (id TEXT)")]).unwrap();
+    let first = open();
+    first.execute("INSERT INTO kept VALUES ('a')", []).unwrap();
+    assert_eq!(access(), [0o600; 3]);
+    for file in &files {
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let second = open();
+    second.execute("INSERT INTO kept VALUES ('b')", []).unwrap();
+    assert_eq!(access(), [0o600; 3]);
+    drop((first, second));
 }

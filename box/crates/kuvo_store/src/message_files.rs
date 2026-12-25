@@ -9,6 +9,7 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -91,6 +92,27 @@ impl Kept {
 /// carried inline (`data:`) has its bytes in the message, never said again beside it.
 pub fn on_disk(uri: &str) -> bool {
     uri.starts_with("file://")
+}
+
+/// A file a message carries inline, as it waits: its bytes stay in the copy at `path`, which is
+/// kept as long as its conversation, and go into the message as it's given to its agent
+/// ([`inline_bytes`]). So a queue is as small as its words, whatever is attached.
+pub fn inline_at(path: &Path, mime: &str, name: Option<&str>) -> Option<Value> {
+    let mut file = json!({ "uri": url::Url::from_file_path(path).ok()?.as_str(), "mime": mime, "inline": true });
+    if let Some(name) = name {
+        file["name"] = name.into();
+    }
+    Some(file)
+}
+
+/// The kind and the bytes (base64) of a file kept so. None for any other.
+pub fn inline_bytes(file: &Value) -> Option<std::io::Result<(&str, String)>> {
+    let uri = file["uri"].as_str().filter(|_| file["inline"] == true)?;
+    let read = || {
+        let path = url::Url::parse(uri).ok().and_then(|uri| uri.to_file_path().ok()).ok_or(std::io::ErrorKind::InvalidInput)?;
+        Ok(STANDARD.encode(std::fs::read(path)?))
+    };
+    Some(read().map(|data| (file["mime"].as_str().unwrap_or("application/octet-stream"), data)))
 }
 
 /// Whether `row` is one of yours that says its files: not a box's own note, nor another kind.

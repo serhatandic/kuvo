@@ -161,6 +161,11 @@ impl Agent for Acp {
         self.flavour().probe()
     }
 
+    /// (Only while it does nothing but wait on what it left running, which isn't known beforehand.)
+    fn takes_steers(&self) -> bool {
+        false
+    }
+
     fn open_for_usage(&self) -> AdapterCall<'_, Option<crate::roster::UsageOpen>> {
         self.flavour().open_for_usage()
     }

@@ -635,16 +635,18 @@ pub(super) fn erase(home: &Path, id: &GroupChatId) -> Reply<()> {
 pub(super) fn call_off_meeting(home: &Path, id: &GroupChatId) -> Reply<()> {
     let Some(old) = old_id(id) else { return Ok(()) };
     let Some(planned) = saved_note(home, &old)?.and_then(|note| note.meeting) else { return Ok(()) };
+    // (One that can't be asked now keeps none of the others waiting: all of it is tried again.)
+    let mut asked = Ok(());
     // (Also those it was planned for before.)
     for planned in std::iter::successors(Some(&planned), |planned| planned.instead_of.as_deref()) {
         let letters = planned.letters(id)?;
         for name in kuvo_store::files::list_checked(&home.join("bots"))? {
             if let Some(bot) = name.to_str().and_then(|name| BotHere::read(&home.join("bots"), name)) {
-                changes::call_off(&Places::of(home), &bot.id, &letters).map_err(io::Error::from)?;
+                asked = asked.and(changes::call_off(&Places::of(home), &bot.id, &letters).map_err(io::Error::from));
             }
         }
     }
-    Ok(())
+    Ok(asked?)
 }
 
 /// After the update can't be gone back from.
@@ -989,6 +991,22 @@ mod tests {
     }
 
     #[test]
+    fn a_deleted_chats_meeting_goes_though_another_bots_wake_ups_cant_be_read() {
+        let computer = Computer::new();
+        computer.bot("bot_a", "Ada");
+        computer.bot("bot_z", "Zoe");
+        computer.start();
+        computer.old_groups().plan_meetings();
+        assert_eq!(computer.wakes().len(), 1);
+        let unread = |ids: &str| Database::of(computer.home.path()).write(|tables| tables.put_state("unread", ids)).unwrap();
+        unread(r#"["bot_a","bot_z"]"#);
+        assert!(call_off_meeting(computer.home.path(), &computer.id()).is_err(), "it's tried again");
+        assert_eq!(computer.wakes(), Vec::<String>::new());
+        unread("[]");
+        call_off_meeting(computer.home.path(), &computer.id()).unwrap();
+    }
+
+    #[test]
     fn what_0_7_2_writes_after_a_failed_update_is_added_at_the_end_once() {
         let computer = Computer::new();
         computer.start();
@@ -1197,6 +1215,80 @@ mod tests {
         computer.write("group.json", &json!({"kuvo":2,"group":{}}));
         computer.start();
         assert_eq!(computer.store.list().unwrap(), []);
+    }
+
+    /// No conversation here but one, `ses_here`. What's to happen as it's read does once.
+    #[derive(Default)]
+    struct Conversations(std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>);
+
+    impl kuvo_engine::AttachmentSource for Conversations {
+        fn conversations(&self) -> kuvo_engine::AttachmentRead<'_, std::collections::BTreeMap<String, Option<String>>> {
+            Box::pin(async { Ok([("ses_here".to_owned(), None)].into()) })
+        }
+        fn transcript<'a>(&'a self, _: &'a str, _: kuvo_engine::AttachmentVisitor) -> kuvo_engine::AttachmentRead<'a, ()> {
+            if let Some(meanwhile) = self.0.lock().unwrap().take() {
+                meanwhile();
+            }
+            Box::pin(async { Ok(()) })
+        }
+        fn protected(&self, _: &str) -> bool {
+            false
+        }
+    }
+
+    impl Computer {
+        /// A file of a conversation that was deleted.
+        fn left_behind(&self, session: &str) -> PathBuf {
+            let file = self.home.path().join("attachments").join(session).join("copy/plan.png");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, session).unwrap();
+            file
+        }
+        fn post(store: &Store, id: &GroupChatId, text: String) {
+            let was = store.load(id).unwrap();
+            let mut chat = GroupChat { revision: was.revision + 1, ..was.clone() };
+            chat.post(MessageKind::User, None, text);
+            store.save_since(&chat, &was).unwrap();
+        }
+        async fn clean_up(&self, meanwhile: Option<Box<dyn FnOnce() + Send>>) -> io::Result<()> {
+            kuvo_engine::Engine::new(self.home.path().to_owned(), Default::default()).unwrap()
+                .with_attachment_source(Arc::new(Conversations(meanwhile.into())), None)
+                .reconcile_attachments().await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_conversations_file_named_in_a_group_chat_stays_as_long_as_the_chat_does() {
+        let computer = Computer::new();
+        let (old, today, nobodys) = (computer.left_behind("ses_old"), computer.left_behind("ses_today"), computer.left_behind("ses_nobodys"));
+        computer.say("gm_8", &format!("Look at {}", old.display()));
+        computer.start();
+        // (What 0.7.2 finds if it's gone back to isn't needed for it.)
+        fs::remove_dir_all(computer.home.path().join("groups")).unwrap();
+        Computer::post(&computer.store, &computer.id(), format!("And at {}", today.display()));
+        computer.clean_up(None).await.unwrap();
+        assert_eq!([&old, &today, &nobodys].map(|file| file.exists()), [true, true, false]);
+
+        // One said while it's looked for.
+        let (now, nobodys) = (computer.left_behind("ses_now"), computer.left_behind("ses_nobodys"));
+        let (home, id, text) = (computer.home.path().to_owned(), computer.id(), format!("This too: {}", now.display()));
+        computer.clean_up(Some(Box::new(move || Computer::post(&Store::new(&home), &id, text)))).await.unwrap();
+        assert_eq!([&old, &today, &now, &nobodys].map(|file| file.exists()), [true, true, true, false]);
+
+        computer.delete();
+        computer.clean_up(None).await.unwrap();
+        assert_eq!([&old, &today, &now].map(|file| file.exists()), [false; 3]);
+    }
+
+    #[tokio::test]
+    async fn no_file_goes_while_the_group_chats_cant_be_read() {
+        let computer = Computer::new();
+        let left = computer.left_behind("ses_old");
+        computer.start();
+        rusqlite::Connection::open(computer.home.path().join("group_chats/group_chats-1.sqlite")).unwrap()
+            .pragma_update(None, "user_version", 9).unwrap();
+        assert!(computer.clean_up(None).await.is_err());
+        assert!(left.exists());
     }
 
     /// How long much of it takes: `cargo test … --release -- --ignored --nocapture`.

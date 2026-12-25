@@ -11,6 +11,7 @@ use serde_json::Value;
 use std::io;
 
 pub mod old_files;
+pub mod old_receipts;
 
 /// An agent's tool call, by its key.
 pub const TOOL: &str = "tool";
@@ -21,6 +22,11 @@ pub const CALL: &str = "call";
 pub const ANSWERED: &str = "call-answer";
 /// The message a late answer is told in, by its call's ID.
 pub const TOLD: &str = "told";
+
+/// A change of one of this computer's records, named by its operation.
+pub const OWNER: &str = "owner";
+/// A Vault tool's call, by its conversation and operation. Its answer has every value masked.
+pub const VAULT: &str = "vault";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Row {
@@ -50,6 +56,9 @@ fn text(value: &Value) -> Result<String, Error> {
 
 pub fn find(db: &Connection, kind: &str, id: &str) -> Result<Option<Row>, Error> {
     old_files::check(db, kind)?;
+    if old_receipts::KINDS.contains(&kind) {
+        old_receipts::take(db, kind, id)?;
+    }
     let found = db
         .prepare_cached("SELECT digest, progress, answer, at FROM done WHERE kind = ?1 AND id = ?2")?
         .query_row([kind, id], |row| Ok((row.get(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, Option<String>>(2)?, row.get(3)?)))

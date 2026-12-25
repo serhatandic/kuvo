@@ -123,6 +123,21 @@ pub fn private_file(file: &File) -> io::Result<()> {
     file.set_permissions(Permissions::from_mode(0o600))
 }
 
+/// Makes `file` one only this account can use: there, empty, where it wasn't.
+pub fn private_from_the_start(file: &Path) -> io::Result<()> {
+    match fs::metadata(file) {
+        Ok(found) if found.mode() & 0o077 == 0 => Ok(()),
+        Ok(_) => fs::set_permissions(file, Permissions::from_mode(0o600)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            match fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(file) {
+                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+                _ => Ok(()),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub fn restrict_folder(folder: &Path) -> io::Result<()> {
     let metadata = fs::metadata(folder)?;
     // SAFETY: geteuid takes no arguments and has no memory preconditions.
@@ -322,6 +337,32 @@ pub fn clone_entry(from: &Path, to: &Path) -> io::Result<bool> {
         Some(libc::ENOTSUP | libc::EXDEV) => Ok(false),
         _ => Err(error),
     }
+}
+
+/// A private clone of the file `from`, made at `to`, sharing its blocks until either changes. An
+/// error where the disk can't.
+#[cfg(target_os = "macos")]
+pub fn clone_file(from: &Path, to: &Path) -> io::Result<File> {
+    use std::os::darwin::fs::MetadataExt as _;
+    // (A locked file's clone is locked too: it could be neither changed nor removed.)
+    const LOCKED: u32 = libc::UF_IMMUTABLE | libc::UF_APPEND | libc::SF_IMMUTABLE | libc::SF_APPEND;
+    if fs::symlink_metadata(from)?.st_flags() & LOCKED != 0 || !clone_entry(from, to)? {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    let made = fs::set_permissions(to, Permissions::from_mode(0o600)).and_then(|()| {
+        let file = OpenOptions::new().read(true).write(true).open(to)?;
+        file.set_modified(std::time::SystemTime::now())?;
+        Ok(file)
+    });
+    made.inspect_err(|_| drop(fs::remove_file(to)))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn clone_file(from: &Path, to: &Path) -> io::Result<File> {
+    let from = no_follow_no_wait(OpenOptions::new().read(true)).open(from)?;
+    let file = private_on_create(OpenOptions::new().read(true).write(true).create_new(true)).open(to)?;
+    let cloned = rustix::fs::ioctl_ficlone(&file, &from).map_err(io::Error::from);
+    cloned.inspect_err(|_| drop(fs::remove_file(to))).map(|()| file)
 }
 
 pub fn directory_conflict(error: &io::Error) -> bool {

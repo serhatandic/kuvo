@@ -12,7 +12,7 @@ use std::{
 
 use http::{HeaderMap, StatusCode};
 use kuvo_server::Refusal;
-use kuvo_store::messages::{Messages, done::{self, Claim, TOOL}};
+use kuvo_store::messages::{Messages, done::{self, Claim, OWNER, TOOL, VAULT}};
 use serde_json::{Value, json};
 use tokio::sync::OwnedMutexGuard;
 
@@ -139,7 +139,9 @@ impl Operation {
         let lets_go = now - last >= LET_GO_EVERY && in_hand.let_go.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok();
         let (key, digest) = (self.key.clone(), self.digest.clone());
         let claimed = self.messages.change(move |db| {
-            if lets_go { done::let_answers_go(db, TOOL, now - ANSWERS)?; }
+            if lets_go {
+                for kind in [TOOL, OWNER, VAULT] { done::let_answers_go(db, kind, now - ANSWERS)?; }
+            }
             // (A call says nothing of when it was made: one whose row went with a damaged database
             // is taken for new.)
             done::claim(db, TOOL, &key, Some(&digest))

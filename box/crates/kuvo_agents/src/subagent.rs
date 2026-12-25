@@ -92,6 +92,7 @@ enum Write {
 /// How long an adapter waits for a child's end, or its handover, to be saved. Its Stop, its other
 /// work and an update wait behind it, so a longer wait is the child's own writer's.
 const SAVED_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
+const LET_GO_WITHIN: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// The adapter's handle to a serialized transcript writer for a child. A
 /// completed child ignores late native frames, including a replay of those
@@ -299,6 +300,13 @@ impl ChildTurn {
 
     pub async fn finish(&self, outcome: Outcome) -> io::Result<()> {
         self.event(ended(outcome)).await
+    }
+
+    /// Resolves once nothing more of it is to be saved: its end is, or can't be.
+    async fn settled(writes: Option<mpsc::Sender<Write>>) {
+        if let Some(writes) = writes {
+            writes.closed().await;
+        }
     }
 
     pub(crate) async fn start(
@@ -586,6 +594,40 @@ impl ChildTurn {
     }
 }
 
+/// Children whose end wasn't saved in time (`SAVED_WITHIN`), each with what the next resident takes
+/// it up by. Their agent's lines are kept until it is, so a box that stops first loses none.
+pub(crate) struct Ending<C>(Vec<(C, ChildTurn)>);
+
+impl<C> Default for Ending<C> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<C: Clone> Ending<C> {
+    pub(crate) async fn end(&mut self, child: ChildTurn, taken_up_by: Option<C>, outcome: Outcome) -> io::Result<()> {
+        child.finish(outcome).await?;
+        // (One that's saved is let go of a moment after it says so.)
+        let settled = tokio::time::timeout(LET_GO_WITHIN, ChildTurn::settled(child.writes.clone())).await;
+        if let (Err(_), Some(checkpoint)) = (settled, taken_up_by) {
+            self.0.push((checkpoint, child));
+        }
+        Ok(())
+    }
+
+    /// Those still not saved.
+    pub(crate) fn unsaved(&self) -> impl Iterator<Item = C> + '_ {
+        self.0.iter().filter(|(_, child)| child.running_turn().is_some()).map(|(checkpoint, _)| checkpoint.clone())
+    }
+
+    /// Whether any was saved since this was last asked: its lines can go.
+    pub(crate) fn any_saved(&mut self) -> bool {
+        let before = self.0.len();
+        self.0.retain(|(_, child)| child.running_turn().is_some());
+        self.0.len() != before
+    }
+}
+
 /// A child retains its conversation when its native agent takes another message.
 #[derive(Clone)]
 pub struct ResumeChild {
@@ -621,10 +663,34 @@ impl ResumeChild {
         turn: String,
         background: bool,
     ) -> io::Result<ChildTurn> {
-        Self::start_for_replay(store, feed, id, turn, background, false).await
+        Self::begin(store, feed, id, turn, background, false).await
     }
 
+    /// Takes a child up again from what its agent sends once more after the box stopped.
     pub(crate) async fn start_for_replay(
+        store: SessionStore,
+        feed: Option<Feed>,
+        id: &str,
+        turn: String,
+        background: bool,
+        gap: bool,
+    ) -> io::Result<ChildTurn> {
+        // (Its end was saved after all, right before the box stopped: what's replayed is there.)
+        if store.turn_messages(id, format!("msg_{turn}_")).await?.iter().any(|row| row["type"] == "idle") {
+            return Ok(ChildTurn {
+                id: id.to_owned(),
+                turn: String::new(),
+                store,
+                feed,
+                writes: None,
+                permissions: Default::default(),
+                save_failure: Default::default(),
+            });
+        }
+        Self::begin(store, feed, id, turn, background, gap).await
+    }
+
+    async fn begin(
         store: SessionStore,
         feed: Option<Feed>,
         id: &str,
@@ -1165,10 +1231,38 @@ mod save_tests {
         resumed.event(words("after")).await.unwrap();
         drop(held);
         resumed.finish(Outcome::Succeeded).await.unwrap();
+        // (It answers after a second, saved or not: a save that found it held tries again a moment on.)
+        let_go(&store).await;
         assert_eq!(saved(&store).await, (vec!["before".into(), "after".into()], 1));
         let rows = store.turn_messages("ses_child", "msg_".into()).await.unwrap();
         assert_eq!(rows.iter().map(|row| row["type"].as_str().unwrap()).collect::<Vec<_>>(),
             ["assistant", "synthetic", "assistant", "idle"]);
+    }
+
+    /// Its agent's lines may go only once its end is saved: a box that stops first takes it up by them.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_child_that_ended_is_taken_up_again_until_its_end_is_saved() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, _feed, child) = child_at_work(temp.path()).await;
+        let turn = child.running_turn().unwrap().to_owned();
+        let mut ending = Ending::default();
+        let held = hold_database(temp.path());
+        child.event(words("Last words")).await.unwrap();
+        ending.end(child, Some("lines"), Outcome::Succeeded).await.unwrap();
+        assert_eq!(ending.unsaved().collect::<Vec<_>>(), ["lines"]);
+        assert!(!ending.any_saved());
+        drop(held);
+        let_go(&store).await;
+        assert_eq!(ending.unsaved().count(), 0);
+        assert!(ending.any_saved());
+        assert_eq!(saved(&store).await, (vec!["Last words".into()], 1));
+
+        // The box stopped before it let those lines go: replayed, they change nothing.
+        let again = ResumeChild::start_for_replay(store.clone(), None, "ses_child", turn, true, false).await.unwrap();
+        again.event(words("Last words")).await.unwrap();
+        ending.end(again, Some("lines"), Outcome::Succeeded).await.unwrap();
+        assert_eq!(ending.unsaved().count(), 0);
+        assert_eq!(saved(&store).await, (vec!["Last words".into()], 1));
     }
 
     #[tokio::test(flavor = "multi_thread")]

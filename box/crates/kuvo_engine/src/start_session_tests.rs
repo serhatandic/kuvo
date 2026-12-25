@@ -144,7 +144,7 @@ impl crate::AgentSessionSource for Starts {
         Box::pin(async move { Ok(self.made.lock().unwrap().iter().find(|made| made["id"] == id).cloned()) })
     }
     fn create(&self, new: crate::NewAgentSession) -> crate::AgentCall<'_, serde_json::Map<String, Value>> {
-        let made = json!({ "id": new.id, "model": new.model, "title": new.title }).as_object().unwrap().clone();
+        let made = json!({ "id": new.id, "model": new.model, "title": new.title, "permissions": new.permissions, "metadata": new.metadata }).as_object().unwrap().clone();
         self.made.lock().unwrap().push(made.clone());
         Box::pin(async move { Ok(made) })
     }
@@ -431,4 +431,31 @@ async fn a_new_session_starts_on_the_configured_agent_default_model() {
         created[0]["model"],
         json!({"providerID":"claude-code","id":"opus"})
     );
+}
+
+/// What a lead never allows of its own holds in a session it starts here, whatever you change in
+/// Settings › Permissions afterwards; what you never allow goes by your settings alone.
+#[tokio::test]
+async fn what_a_lead_never_allows_of_its_own_holds_in_what_it_starts() {
+    use kuvo_store::session_rules::{Rule, now};
+    let home = tempfile::tempdir().unwrap();
+    for folder in ["box", "run", "chats"] {
+        std::fs::create_dir_all(home.path().join(folder)).unwrap();
+    }
+    let (push, rm) = (Rule::new("shell", "git push *", "deny"), Rule::new("shell", "rm *", "deny"));
+    kuvo_store::settings::save(home.path(), json!({"model":"claude-code/opus","permissions":[push]}).as_object().unwrap()).unwrap();
+    let agents = Arc::new(Starts::default());
+    let lead = json!({ "id": "ses_lead", "title": "Lead", "permissions": [{"action":"shell","resource":"*","effect":"ask"}, rm, push], "metadata": {} });
+    agents.made.lock().unwrap().push(lead.as_object().unwrap().clone());
+    let engine = Engine::new(home.path().to_owned(), Default::default())
+        .unwrap()
+        .with_session_ownership(Arc::new(MacSetup([5; 32])))
+        .with_agent_sessions(agents.clone())
+        .with_agent_model_source(Arc::new(ClaudeModels));
+    let given = json!({ "task": "Hello", "chat": true, "startedBy": "ses_lead" });
+    super::create(&engine, given.as_object().unwrap(), true).await.ok().expect("started");
+    let made = Value::Object(agents.made.lock().unwrap().last().unwrap().clone());
+    let denied = |settings: &[Rule]| now(&made, Some(settings)).into_iter().filter(Rule::holds_back).collect::<Vec<_>>();
+    assert_eq!(denied(std::slice::from_ref(&push)), [push, rm.clone()]);
+    assert_eq!(denied(&[]), [rm], "{made}");
 }

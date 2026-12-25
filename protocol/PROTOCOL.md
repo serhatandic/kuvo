@@ -342,6 +342,13 @@ agents' versions, and tries a failed update again.
   reached it. It stays the same across retries while that computer is away. The queue's existing `deliveryLine` summarizes these drafts. Draw the item's
   words verbatim with the waiting message; neither treat it as delivered nor as a terminal
   failure. An item already present in the owner's queue takes precedence.
+  - **Its files** (`delivery.files`). A draft's `files` may name files on that box's own computer
+    (`file://`) or carry them (`data:`): at most 50 MB each and 100 MB together. The box keeps its
+    own copy of each at once, and the owner gets the message with `kept: {id, size}` for each (`id`:
+    its SHA-256). The owner brings them itself over the project link, in parts and on from where it
+    stopped, before it takes the message, and answers `503` until it has them all. The
+    copies go once the message is settled. An owner without the feature gets the files in the
+    message, at most 5 MiB of them; more is refused before anything is sent.
 
 ## Features and mixed versions
 
@@ -862,7 +869,9 @@ every client, and with no client connected.
   nothing else in it, the queue says "Queue paused": as its `line`, or, where a usage limit has that,
   as `bar`'s, and a client draws it with nothing listed. A paused queue's `bar.idle` says
   "Queue paused" (unless the queue's `line` says why) and offers Resume. A refusal's words are its
-  `message`. A box before #5616 says none of these: a client offers Steer while the run goes on,
+  `message`. Where the agent takes nothing partway through its turn, `bar.running.menu`
+  offers `queue`: a client queues whatever is sent meanwhile, and offers no Steer on one on its way
+  there. One steered all the same is read once the run ends. A box before #5616 says none of these: a client offers Steer while the run goes on,
   Send Now on one for the next step or on the box, Send with none, and Resume over a paused queue
   while nothing runs.
 - **Given to the turn under way**: a message the agent has, or is being given, waits in the

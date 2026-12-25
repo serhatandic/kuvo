@@ -63,6 +63,11 @@ fn agent_letter(input: &Input) -> bool {
         || input.text.starts_with("[Message from ")
 }
 
+fn persons(input: &Input) -> bool {
+    let metadata = input.metadata.clone().map(Value::Object);
+    kuvo_store::message_origin::from_person(&input.text, metadata.as_ref())
+}
+
 fn stopped_answer(input: &Input) -> bool {
     input.card_answer.is_some() && input.other.get(STOPPED_ANSWER) == Some(&Value::Bool(true))
 }
@@ -2573,9 +2578,14 @@ impl Service {
                 } else if delivery == Delivery::Queue {
                     input.send_now = false;
                 }
-                if now && at != 0 {
+                // (Ahead of all but those sent now before it: they go in the order they came. What
+                // the person sends now stops the turn, so it's ahead of other agents' too.)
+                let yours = retry || persons(input);
+                let first = line.inputs.iter()
+                    .take_while(|input| input.send_now && input.id != wanted && (!yours || persons(input))).count();
+                if now && at > first {
                     let input = line.inputs.remove(at);
-                    line.inputs.insert(0, input.clone());
+                    line.inputs.insert(first, input.clone());
                     (Ok((changed, input)), true)
                 } else {
                     (Ok((changed, line.inputs[at].clone())), changed)
@@ -2616,6 +2626,14 @@ impl Service {
             conversation.go = true;
             return Ok(());
         }
+        // (An answer to what it asks goes into the turn that asked.)
+        if now && input.card_answer.is_none() && (retry || persons(&input)) {
+            state.conversation(session).now_waits.push(input.id.clone());
+            if self.stop_for_now(state, session).await {
+                return Ok(());
+            }
+        }
+        let conversation = state.conversation(session);
         if into
             && let Doing::Running(live) = &conversation.doing
             && input.can_steer_now()
@@ -2914,7 +2932,7 @@ impl Service {
         }
         let conversation = state.conversation(session);
         let seen = std::mem::take(&mut conversation.step_seen_while_starting);
-        if !conversation.step_waiting {
+        if !conversation.step_waiting && conversation.now_waits.is_empty() {
             return;
         }
         let Doing::Running(live) = &conversation.doing else {
@@ -2922,6 +2940,9 @@ impl Service {
         };
         let live = live.clone();
         if !live.turn.accepts_steers() {
+            return;
+        }
+        if self.now_waits(state, session).await && self.stop_for_now(state, session).await {
             return;
         }
         if live.turn.control().thread.takes_steers() {
@@ -2949,15 +2970,69 @@ impl Service {
         }
     }
 
+    /// The person's Send Now while a turn runs: their Stop, and the message goes next, in one.
+    /// It waits in the line meanwhile, so a restart in between neither loses it nor sends it
+    /// twice. False where it goes into the turn as Send does: while that asks the person
+    /// something, which stays theirs to answer. (One sent now as the turn is stopped already stops
+    /// the one after, once that has its message: each reaches its agent.)
+    async fn stop_for_now(&self, state: &mut State, session: &str) -> bool {
+        if self.store.background().has_child(session) {
+            return false;
+        }
+        let conversation = state.conversation(session);
+        let live = match &conversation.doing {
+            Doing::Running(live) if !live.turn.is_finishing() => live.clone(),
+            Doing::Starting { .. } => {
+                // (Its own message may not have reached its agent yet: that one goes first.)
+                (conversation.step_waiting, conversation.go) = (true, true);
+                return true;
+            }
+            _ => return false,
+        };
+        if live.turn.awaiting_start() {
+            (conversation.step_waiting, conversation.go) = (true, true);
+            return true;
+        }
+        if live.turn.control().asks.waits_for_an_answer() {
+            if live.turn.control().thread.takes_steers() {
+                return false;
+            }
+            conversation.step_waiting = true;
+            return true;
+        }
+        if let Stopping::Turn(turn) = self.interrupt(state, session, true).await {
+            tokio::spawn(async move {
+                if let Err(error) = turn.interrupt().await {
+                    eprintln!("Kuvo could not stop a turn for the message sent now: {error}");
+                }
+            });
+        }
+        true
+    }
+
+    /// Whether a message the person sent now still waits to stop the turn (`now_waits`).
+    async fn now_waits(&self, state: &mut State, session: &str) -> bool {
+        if state.conversation(session).now_waits.is_empty() {
+            return false;
+        }
+        let Ok(Some((line, held, _))) = self.store.admitted_line(session).await else { return false };
+        let waits = |id: &String| line.iter().any(|input| input.id == *id && input.send_now && input.delivery == Delivery::Steer
+            && !input.edit_hold && input.steer_receipt.is_none() && input.start_state.is_none()
+            && !held.contains(id));
+        let now_waits = &mut state.conversation(session).now_waits;
+        now_waits.retain(waits);
+        !now_waits.is_empty()
+    }
+
     /// If a different native attempt can take steers, deliver at its boundary.
-    /// Without that protocol support, nothing interrupts a running turn:
-    /// the waiting input starts after the turn's own completion.
+    /// Without that protocol support, only the person's Send Now ends a running turn
+    /// (`stop_for_now`): any other waiting input starts after the turn's own completion.
     pub(super) async fn step_boundary(&self, state: &mut State, session: &str, turn: &str) {
         if state.closing {
             return;
         }
         let conversation = state.conversation(session);
-        if !conversation.step_waiting {
+        if !conversation.step_waiting && conversation.now_waits.is_empty() {
             return;
         }
         if matches!(&conversation.doing, Doing::Starting { id, .. } if id == turn) {
@@ -2970,8 +3045,11 @@ impl Service {
         if live.id != turn || !live.turn.accepts_steers() {
             return;
         }
+        let live = live.clone();
+        if self.now_waits(state, session).await && self.stop_for_now(state, session).await {
+            return;
+        }
         if live.turn.control().thread.takes_steers() {
-            let live = live.clone();
             self.steer_waiting(state, session, live).await;
         }
     }
@@ -3100,6 +3178,7 @@ impl Service {
         if !resume {
             let conversation = state.conversation(session);
             conversation.decline_own = true;
+            conversation.now_waits.clear();
             if conversation.asked.take().is_some() {
                 self.emit_idle(state, session);
             }
@@ -3135,6 +3214,7 @@ impl Service {
         match std::mem::take(&mut conversation.doing) {
             Doing::Running(live) | Doing::Stopping(live) => {
                 let turn = live.turn.clone();
+                turn.supersede(resume);
                 conversation.doing = Doing::Stopping(live);
                 conversation.go = resume;
                 Stopping::Turn(turn)
@@ -3767,8 +3847,9 @@ impl Service {
             let Some((_, held)) = &admitted else { continue };
             for input in line.iter().filter(|input| (input.send_now || input.start_state == Some(StartState::Preparing)) && input.steer_receipt.is_none() && input.start_state != Some(StartState::Handing) && !input.edit_hold && !held.contains(&input.id)) {
                 // In a recovered active turn, use its normal step boundary rather
-                // than interrupting work merely because the resident restarted.
-                let now = matches!(state.conversation(&session).doing, Doing::Idle);
+                // than interrupting work merely because the resident restarted: but the person's
+                // Send Now was to stop it.
+                let now = matches!(state.conversation(&session).doing, Doing::Idle) || input.send_now && persons(input);
                 if let Err(error) = self.set_delivery(state, &session, &input.id, Delivery::Steer, true, now, false).await {
                     eprintln!("Kuvo could not resume Send Now in {session}: {error}");
                 }

@@ -77,8 +77,8 @@ fn together<'a>(told: impl Iterator<Item = &'a asked::Asked>, today: jiff::civil
     for (action, resource, _) in stopped {
         all.entry((action.as_str(), resource.as_str())).or_default();
     }
-    let rules: Vec<(&str, &str, &str)> = rules.iter().filter_map(|rule| Some((rule["action"].as_str()?, rule["resource"].as_str()?, rule["effect"].as_str()?))).collect();
-    let rules = kuvo_store::agent_rules::held(rules, person);
+    let rules = kuvo_store::session_rules::read(rules);
+    let rules = kuvo_store::agent_rules::held(rules.iter().map(|rule| (rule.action.as_str(), rule.resource.as_str(), rule.effect.as_str())), person);
     all.into_iter().map(|((action, resource), places)| {
         let mut projects: Vec<(&str, u64)> = places.iter().filter_map(|(project, times)| Some(((*project)?, *times))).filter(|(_, times)| *times > 0).collect();
         projects.sort_by_key(|(_, times)| std::cmp::Reverse(*times));
@@ -229,9 +229,19 @@ async fn change_rule(ctx: &Context, action: &str, resource: &str, effect: Option
     }
     // (Only one more that allows something waits for room: removing one or making it stricter never does.)
     let value = if changed.is_empty() { Value::Null } else { json!(changed) };
-    if effect == Some("allow") && changed.len() > rules.len() && choices::checked(choices::PERMISSIONS, &value).is_none() {
+    if effect == Some("allow") && changed.len() > rules.len() && choices::checked(choices::PERMISSIONS, &json!(changed.iter().filter(|rule| rule.is_object()).collect::<Vec<_>>())).is_none() {
         return Err(refused(StatusCode::CONFLICT, "There’s no room for another rule that allows something, so it wasn’t added. Remove one first."));
     }
+    ctx.ask(Method::PATCH, "kuvo/config", Some(json!({ "changes": [{ "path": ["permissions"], "value": value, "was": before }] }))).await?;
+    Ok(())
+}
+
+/// Takes away those of your rules that can't be read.
+async fn remove_unreadable(ctx: &Context) -> Result<(), Refusal> {
+    let config = ctx.ask(Method::GET, "kuvo/config", None).await?;
+    let before = &config["permissions"];
+    let kept: Vec<&Value> = before.as_array().into_iter().flatten().filter(|rule| kuvo_store::session_rules::is_readable(rule)).collect();
+    let value = if kept.is_empty() { Value::Null } else { json!(kept) };
     ctx.ask(Method::PATCH, "kuvo/config", Some(json!({ "changes": [{ "path": ["permissions"], "value": value, "was": before }] }))).await?;
     Ok(())
 }
@@ -265,6 +275,7 @@ pub async fn act(ctx: &Context, row: &Value, action: &Value, values: &Value) -> 
             let mode = start(ctx).await.ok_or_else(|| unsaved("how sessions start couldn’t be read"))?;
             start_on(ctx, key, Some(mode.everywhere.as_deref().unwrap_or(kuvo_protocol::approval::FIRST))).await
         }
+        (Some(page::UNREADABLE), Some(page::REMOVE)) => remove_unreadable(ctx).await,
         (Some(page::ADD), Some(page::ADD)) => {
             let does = values["does"].as_str().unwrap_or_default();
             let field = format!("which-{does}");

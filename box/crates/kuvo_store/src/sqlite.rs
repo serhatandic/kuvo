@@ -1,6 +1,7 @@
 //! Shared SQLite connection policy. The owner of each database supplies its schema.
 
 use crate::format;
+use kuvo_os::files as platform;
 use rusqlite::{Connection, OpenFlags, ffi};
 use serde_json::Value;
 use std::{
@@ -146,6 +147,9 @@ pub fn open_agent_index(path: &Path, busy: Duration) -> Result<AgentIndex, Error
                 Error::ReadLease(error)
             }
         })?;
+    if path.try_exists().unwrap_or(false) {
+        let _ = restrict(path);
+    }
     // The connection drops before the lease, including on error paths.
     let connection = open_index(path, busy)?;
     Ok(AgentIndex {
@@ -211,6 +215,21 @@ impl WalBatch {
     }
 }
 
+/// `path` and the files SQLite has beside it are only this account's: made so, or restricted where an
+/// older version left them open. (SQLite gives those it makes the access of the database.)
+fn restrict(path: &Path) -> io::Result<()> {
+    platform::private_from_the_start(path)?;
+    for end in ["-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(end);
+        let file = PathBuf::from(file);
+        if file.try_exists()? {
+            platform::private_from_the_start(&file)?;
+        }
+    }
+    Ok(())
+}
+
 /// Like `open_wal`, sharing only the ancestor barriers between progress writes.
 pub fn open_wal_in_batch(
     path: &Path,
@@ -219,6 +238,8 @@ pub fn open_wal_in_batch(
     steps: &[fn(&Connection) -> rusqlite::Result<()>],
     batch: Option<&WalBatch>,
 ) -> Result<Connection, Error> {
+    // (Where a disk keeps no access of its own, or the file is another's, it's opened as it is.)
+    let _ = restrict(path);
     let mut connection = connect(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
@@ -406,7 +427,7 @@ impl<S: Schema> Database<S> {
     /// All that `write` does is saved together once it answers, or none of it.
     pub fn write<T, E: From<Error>>(&self, write: impl FnOnce(&S::Tables<'_>) -> Result<T, E>) -> Result<T, E> {
         let mut kept = guard(&self.connection);
-        let done = (|| {
+        let done = crate::attachment_changes::saving(|| {
             let transaction = self.connected(&mut kept)?
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(Error::from)?;
             let done = write(&S::tables(&transaction))?;
@@ -418,7 +439,7 @@ impl<S: Schema> Database<S> {
             #[cfg(debug_assertions)]
             stop_for_test(S::FILE, "after-commit");
             Ok(done)
-        })();
+        });
         if done.is_err() {
             // (A failed commit leaves nothing to go on from: the next use opens it afresh.)
             *kept = None;

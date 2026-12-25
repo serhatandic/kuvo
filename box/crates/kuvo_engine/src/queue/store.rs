@@ -253,7 +253,11 @@ impl QueueStore {
             let limited = queue.holds_sends(disk::now()) && !prompt.send_now;
             let releasing = queue.limit_stop.as_ref().is_some_and(|stop| stop.releasing);
             let steers = prompt.delivery == Delivery::Steer && !arriving && !limited;
-            if !force && !releasing && (!queue.is_paused() || steers) {
+            // (Behind those still waiting here, though nothing holds them any more: each turn's end
+            // lets one go.)
+            let behind = !queue.waiting.is_empty() && !queue.is_paused()
+                && prompt.delivery == Delivery::Queue && !prompt.send_now;
+            if !force && !releasing && !behind && (!queue.is_paused() || steers) {
                 return Ok(false);
             }
             if message_origin::persons_mark(prompt.metadata.as_ref()).is_none() {

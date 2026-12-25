@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import { boxBinary, firstTold, isolatedEnv, openLine, readJSON, request, scratch, until, withoutPersonLine, write } from "./adapter.mjs";
-import { loadWire, wireFixture } from "./paired.mjs";
+import { announcedBy, loadWire, wireFixture } from "./paired.mjs";
 import { bench as conformanceBench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
@@ -223,6 +223,11 @@ test("a newer move announcement leads to the next computer until it expires", { 
 
 const mixed = process.env.KUVO_CONFORMANCE_MOVE_PEER;
 
+/** A waiting message's file as its agent gets it: its bytes wait in a copy beside the queue. */
+function carried({ inline, mime, ...file }) {
+  return inline ? { ...file, uri: `data:${mime};base64,` + fs.readFileSync(fileURLToPath(file.uri)).toString("base64") } : file;
+}
+
 function testMail(t) {
   const root = scratch();
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
@@ -254,7 +259,9 @@ function cutMoveMail(relay, opens, source, destination, main, member) {
         if (op === "switched") break;
         if (op === "got") {
           next.delete(op);
-          await until(() => next.has(op), "The source did not resend the unacknowledged part", 30000);
+          // (The source sends it again after 20 seconds. The destination answers once it has set up
+          // the hundred conversations that came, which takes it about as long.)
+          await until(() => next.has(op), "The part sent again was never acknowledged", 70000);
         }
         held.delete(op);
         if (op === "arrive") next.delete("arrived");
@@ -1437,6 +1444,7 @@ test("a switched move keeps the original until its backup can be written", {
         return true;
       }
     }
+    // (Its list goes whole, or as what changed in it.)
     return Boolean(mail.agents?.list?.some(agent => agent.session === session))
       || Boolean(mail.agentsDelta && JSON.stringify(mail.agentsDelta).includes(session));
   });
@@ -3813,13 +3821,16 @@ test("a letter waits until the recipient is told of its fresh sender", {
   await until(async () => (await request(target, "GET", "kuvo/agents/api/session/" + recipient)).status === 200,
     "The destination's agent did not become ready");
   const { openOneWay, Frame } = await testMail(t);
-  const sentBefore = new Map(), sent = new Set(), sourceAddress = Buffer.from(main.address, "base64url");
+  const announcements = [], sentBefore = new Map(), sent = new Set(), sourceAddress = Buffer.from(main.address, "base64url");
   const sourceKey = Buffer.from(main.key, "base64url"), secret = Buffer.alloc(32, 2);
   t.after(relay.intercept(sourceAddress, Buffer.from(member.address, "base64url"), packet => {
     if (packet.payload[0] !== Frame.mail) return false;
     const { payload } = openOneWay(packet.payload.subarray(5), secret, sourceKey);
     const mail = JSON.parse(payload);
-    for (const agent of mail.agents?.list ?? []) sentBefore.get(agent.session)?.push("sender");
+    if (mail.agents || mail.agentsDelta) {
+      announcements.push(mail);
+      for (const agent of announcedBy(announcements).at(-1).list ?? []) sentBefore.get(agent.session)?.push("sender");
+    }
     if (mail.letter) {
       sent.add(mail.letter.id);
       sentBefore.get(mail.letter.from)?.push("letter");
@@ -4012,6 +4023,7 @@ test("a letter survives a failed lookup and a restart after agent acceptance", {
   const unpack = (packet, peer, secret) =>
     packet.payload[0] === Frame.mail && JSON.parse(openOneWay(packet.payload.subarray(5), Buffer.alloc(32, secret),
       Buffer.from(peer.key, "base64url")).payload);
+  const announcements = [];
   let first, retry, lastReceipt, acceptedReceipts = 0, announced = false, blockAccepted = true;
   t.after(relay.intercept(from, to, packet => {
     if (unpack(packet, main, 2)?.letter?.id === id) first = packet;
@@ -4019,7 +4031,10 @@ test("a letter survives a failed lookup and a restart after agent acceptance", {
   }));
   t.after(relay.intercept(to, from, packet => {
     const mail = unpack(packet, member, 1);
-    if (mail?.agents?.list?.some(agent => agent.session === recipient)) announced = true;
+    if (mail?.agents || mail?.agentsDelta) {
+      announcements.push(mail);
+      if (announcedBy(announcements).at(-1).list?.some(agent => agent.session === recipient)) announced = true;
+    }
     const receipt = mail?.delivered;
     if (receipt?.id === id) {
       lastReceipt = receipt;
@@ -4538,7 +4553,7 @@ test("a paused agent inbox moves in delivery order with its file", { timeout: 65
   ]);
   assert.deepEqual(await agentUsers(there, session), []);
   const [, copied, added] = savedQueue(there.home, session).waiting.map(row => row.message);
-  assert.deepEqual(copied.files, [{ name: "log.txt", uri: data }]);
+  assert.deepEqual(copied.files.map(carried), [{ name: "log.txt", uri: data }]);
   for (const [index, id] of [steer, queued, waiting].entries()) {
     const resumed = await request(b, "POST", queue + "/resume", {});
     assert.equal(resumed.status, 200, resumed.text);
@@ -4752,7 +4767,7 @@ test("a managed attachment moves with both its typed references and its receipt"
   assert.equal((await agentUsers(target, child))[0].files[0].source.uri, fileUrl(third));
   const saved = savedQueue(target.home, session).waiting[0].message;
   assert.equal(saved.text, block(first, second));
-  assert.deepEqual(saved.files.map(file => file.uri), payloads.slice(0, 2).map(([, contents]) =>
+  assert.deepEqual(saved.files.map(file => carried(file).uri), payloads.slice(0, 2).map(([, contents]) =>
     "data:text/plain;base64," + Buffer.from(contents).toString("base64")));
   assert.deepEqual(saved.metadata.kuvo.parts.paths, [first, second]);
   assert.ok(readJSON(path.join(agentFolder(target), session, "agent.json")).kuvoInstructions["kuvo.moved"].includes("The attachment at " + original + " is at " + first + " now."));

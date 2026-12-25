@@ -5,7 +5,7 @@
 //! name goes into a conversation once, however often it's sent. So a wake-up is marked as being
 //! sent, delivered, and only then settled: cut off in between, it's delivered again by its name.
 
-use crate::{files, format::ObjectFormat, sqlite};
+use crate::{attachment_changes, files, format::ObjectFormat, sqlite};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
@@ -176,9 +176,18 @@ impl Contents {
 
     /// What `folder` brings for `id`; none where it brings none.
     pub fn carried(folder: &Path, id: &str) -> io::Result<Option<Self>> {
-        let Some(kept) = CARRIED_FORMAT.read(&folder.join(CARRIED)).map_err(io::Error::other)? else {
-            return from_files::read(folder, id, !id.starts_with("ses_"));
-        };
+        Self::saved_in(folder, id)?.map_or_else(|| from_files::read(folder, id, !id.starts_with("ses_")), |all| Ok(Some(all)))
+    }
+
+    /// What `save` left in `folder`, for `id`.
+    fn saved_in(folder: &Path, id: &str) -> io::Result<Option<Self>> {
+        let kept = CARRIED_FORMAT.read(&folder.join(CARRIED)).map_err(|error| match &error {
+            // (`InvalidData`: what's there says nothing, however often it's read.)
+            crate::format::Error::Unreadable { source, .. } if source.downcast_ref::<io::Error>().is_none_or(|source| source.kind() == io::ErrorKind::InvalidData) =>
+                io::Error::new(io::ErrorKind::InvalidData, error),
+            _ => io::Error::other(error),
+        })?;
+        let Some(kept) = kept else { return Ok(None) };
         let mut all: Self = serde_json::from_value(kept.fields.into())?;
         all.place.id = id.to_owned();
         Ok(Some(all))
@@ -207,7 +216,7 @@ pub type Database = sqlite::Database<Wakes>;
 
 /// Whether the bot or conversation `id` is on its way to another computer.
 pub fn moving(home: &Path, id: &str) -> Result<bool, sqlite::Error> {
-    let place = Database::of(home).read(|tables| from_files::known(tables).and_then(|()| tables.place(id)))?;
+    let place = Database::of(home).read(|tables| from_files::known_of(tables, id).and_then(|()| tables.place(id)))?;
     Ok(place.is_some_and(|place| place.moving()))
 }
 
@@ -348,6 +357,7 @@ impl Tables<'_> {
     }
 
     pub fn put_wake(&self, place: &str, wake: &Wake) -> Kept<()> {
+        attachment_changes::publishing_until_saved(&serde_json::to_vec(wake).map_err(io::Error::other)?);
         self.0.prepare_cached(
             "INSERT OR REPLACE INTO wake (place, letters, name, due, repeat, note, summary, made, sending) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )?.execute(params![place, wake.letters, wake.name, wake.due, wake.repeat, wake.note, wake.summary, wake.made, wake.sending])?;
@@ -370,6 +380,7 @@ impl Tables<'_> {
     }
 
     pub fn put_watch(&self, place: &str, watch: &Watch) -> Kept<()> {
+        attachment_changes::publishing_until_saved(&serde_json::to_vec(watch).map_err(io::Error::other)?);
         self.0.prepare_cached(
             "INSERT OR REPLACE INTO watch (place, letters, every, checks, note, summary, next, reading) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         )?.execute(params![

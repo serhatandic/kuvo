@@ -1689,7 +1689,7 @@ impl Actor {
             None => self.last_rules.clone(),
         };
         self.asks.spawn(async move {
-            let not_allowed = || RpcError::new(-32000, "Kuvo Code's settings don't allow this (Settings › Permissions, or this session's rules).");
+            let not_allowed = || RpcError::new(-32000, crate::permissions::NOT_ALLOWED);
             let resources = vec![path.to_string_lossy().into_owned()];
             let ask = |action: &str| PermissionAsk {
                 id: stable.clone(),

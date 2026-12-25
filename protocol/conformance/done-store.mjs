@@ -25,3 +25,5 @@ export const setProgress = (home, kind, id, progress) =>
 /** As a newer Kuvo leaves it: this one can't write to it. */
 export const madeByNewer = home => use(home, false, db => db.exec("PRAGMA user_version = 99"));
 export const madeByThis = home => use(home, false, db => db.exec("PRAGMA user_version = 1"));
+/** Every row there is, as one text. */
+export const allDone = home => JSON.stringify(use(home, true, db => db.prepare("SELECT * FROM done").all()));

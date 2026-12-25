@@ -321,7 +321,8 @@ impl Work {
                     && let (Some(session), Some(id)) = (heard.data["sessionID"].as_str(),
                         heard.data["requestID"].as_str().or(heard.data["id"].as_str()))
                 {
-                    work.notices.retire_request(session, id);
+                    let (session, id) = (session.to_owned(), id.to_owned());
+                    work.notices.apart(move |notices| notices.retire_request(&session, &id)).await;
                 }
                 work.news(&heard.kind, heard.data, Value::Null);
             }
@@ -375,13 +376,10 @@ impl Work {
         let mut again = soon;
         loop {
             let open = read(&waiting.borrow_and_update());
-            told.retain(|id, session| {
-                let still = open.iter().any(|ask| ask.key().0 == id);
-                if !still {
-                    work.notices.retire_request(session, id);
-                }
-                still
-            });
+            let over: Vec<_> = told.extract_if(.., |id, _| !open.iter().any(|ask| ask.key().0 == id)).collect();
+            if !over.is_empty() {
+                work.notices.apart(move |notices| over.iter().for_each(|(id, session)| notices.retire_request(session, id))).await;
+            }
             for ask in &open {
                 let (id, session, at) = ask.key();
                 if told.contains_key(id) {
@@ -406,7 +404,7 @@ impl Work {
                     OpenAsk::GroupChat(ask) => Some(crate::notices::news::group_chat_notice(ask)),
                 };
                 if let Some(notice) = notice
-                    && matches!(work.notices.keep_at(notice, false, at, |_| None), Some(Ok(_)))
+                    && matches!(work.notices.apart(move |notices| notices.keep_at(notice, false, at, |_| None)).await, Some(Some(Ok(_))))
                 {
                     told.insert(id.to_owned(), session.to_owned());
                 }
@@ -452,11 +450,14 @@ impl Work {
             };
             let heard = news.notice_for(&kind, &data, &location).await;
             if let Some(failure) = failure {
-                let told = heard.is_some_and(|heard| work.notices.hear(heard));
+                let told = match heard {
+                    Some(heard) => work.notices.apart(|notices| notices.hear(heard)).await == Some(true),
+                    None => false,
+                };
                 work.failures.told(&session, &failure, told);
             } else if let Some(heard) = heard {
                 // (Past its limits, a bot's message keeps its dot.)
-                work.notices.hear(heard);
+                work.notices.apart(|notices| notices.hear(heard)).await;
             } else if kind == "session.execution.succeeded"
                 && let Some(id) = data["sessionID"].as_str()
             {

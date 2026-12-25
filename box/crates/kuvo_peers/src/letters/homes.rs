@@ -2,13 +2,9 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     path::Path,
-    time::Duration,
 };
 
-use kuvo_store::{
-    files,
-    locks::{OnBusy, StaleLock},
-};
+use kuvo_store::{files, locks::try_file_lock};
 use kuvo_wire::keys::{decode_exact, encode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
@@ -71,12 +67,8 @@ pub(super) fn learn_moves(run: &Path, view: &View, now: Millis) -> io::Result<()
         .map(|agent| agent.session)
         .collect();
     let here = view.roster.here.as_ref().map(|key| encode(key));
-    let _guard = StaleLock::acquire(
-        &work.join(".homes.lock"),
-        Duration::from_secs(10),
-        Duration::from_secs(3),
-        OnBusy::Refuse,
-    )?;
+    files::create_private_dirs(&work)?;
+    let _guard = try_file_lock(&work.join(".homes-edit.lock"))?;
     let mut homes = read(run)?;
     let mut changed = false;
     for (session, home) in newest {
@@ -123,12 +115,8 @@ pub(crate) fn remember<'a>(
         return Ok(());
     }
     let work = run.join("work");
-    let _guard = StaleLock::acquire(
-        &work.join(".homes.lock"),
-        Duration::from_secs(10),
-        Duration::from_secs(3),
-        OnBusy::Refuse,
-    )?;
+    files::create_private_dirs(&work)?;
+    let _guard = try_file_lock(&work.join(".homes-edit.lock"))?;
     let mut homes = read(run)?;
     let mut changed = false;
     for session in sessions {

@@ -320,16 +320,23 @@ impl<R: Reach> Round<'_, R> {
             return Ok(Settled::Stops);
         }
         let Some(parent) = found["parentID"].as_str().filter(|id| folder::session_id(id)) else { return Ok(Settled::GoesOn) };
+        // (While what that one has can't be read, these stay where they are, and wait.)
+        let unread = |id: &str| self.places.read_of(id, |_| Ok(())).is_err();
         // To its bot's place, if it's a bot's.
         let bot = names(&self.places.bots).into_iter().find(|id| text(&self.places.bots.join(id).join("session")).trim() == parent);
         let to = match bot {
             Some(id) => {
-                from_files::take_brought(&self.places.home, &id)?;
+                if let Err(error) = from_files::take_brought(&self.places.home, &id) {
+                    return if unread(&id) { Ok(Settled::Stops) } else { Err(error) };
+                }
                 Place { id, ..Place::default() }
             }
             None => Place { id: parent.to_owned(), session: Some(parent.to_owned()), directory: place.directory.clone(), ..Place::default() },
         };
         self.places.database.write(|tables| {
+            if from_files::known_of(tables, &to.id).is_err() {
+                return Ok(Settled::Stops);
+            }
             let there = tables.place(&to.id)?;
             // (What moves away is packed already: they go to it once it's there or stays.)
             if there.as_ref().is_some_and(Place::moving) || tables.place(&place.id)?.is_none_or(|kept| kept.hold != place.hold) {

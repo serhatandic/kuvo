@@ -8,7 +8,7 @@ use kuvo_server::Refusal;
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 use url::Url;
 
@@ -292,51 +292,6 @@ fn pull_url(words: &str) -> Option<String> {
         (!digits.is_empty()).then(|| format!("{start}/pull/{digits}"))
     })
 }
-fn link(home: &Path, session: &str, url: &str) -> Option<()> {
-    if !session.starts_with("ses") {
-        return None;
-    }
-    let page = Url::parse(url).ok()?;
-    let host = page.host_str()?;
-    if page.scheme() != "https" || !host.contains("github") {
-        return None;
-    }
-    let parts: Vec<_> = page.path_segments()?.collect();
-    if parts.len() != 4 || parts[2] != "pull" || parts[3].parse::<i32>().ok()? <= 0 {
-        return None;
-    }
-    let path = home.join("box/pulls.json");
-    let _lock = kuvo_store::locks::StaleLock::acquire(
-        &home.join("box/pulls.json.lock"),
-        Duration::from_secs(10),
-        Duration::from_secs(3),
-        kuvo_store::locks::OnBusy::Refuse,
-    )
-    .ok()??;
-    let kept: Value = std::fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
-    let mut rows = kept["sessions"].as_object().cloned().unwrap_or_default();
-    rows.retain(|_, v| v["url"].is_string() && v["at"].is_number());
-    // Skip the receipt if the clock is before the epoch, rather than recording zero.
-    let at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()?
-        .as_millis() as u64;
-    rows.insert(session.into(), json!({"url":url,"at":at}));
-    let mut rows: Vec<_> = rows.into_iter().collect();
-    rows.sort_by_key(|(_, v)| std::cmp::Reverse(v["at"].as_u64().unwrap_or(0)));
-    let latest: serde_json::Map<String, Value> = rows.into_iter().take(500).collect();
-    kuvo_store::files::write_secret(
-        &path,
-        serde_json::to_string_pretty(&json!({"sessions":latest}))
-            .ok()?
-            .as_bytes(),
-    )
-    .ok()?;
-    Some(())
-}
 pub(super) async fn create(home: &Path, directory: &Path, body: &Value) -> Result<Value, Refusal> {
     let way = way(home, directory).await?;
     let title = body["title"]
@@ -373,9 +328,6 @@ pub(super) async fn create(home: &Path, directory: &Path, body: &Value) -> Resul
                     String::from_utf8_lossy(&out.stderr)
                 );
                 if let Some(url) = pull_url(&words) {
-                    if let Some(session) = body["session"].as_str() {
-                        let _ = link(home, session, &url);
-                    }
                     return Ok(json!({"url":url}));
                 }
             }

@@ -120,6 +120,28 @@ test("the version that brings the database changes and sends nothing on trial, a
   assert.ok(Date.now() - asked < 5000, "a change waited for a later update");
 });
 
+test("one whose older files can't be read keeps only its own waiting, says so, and goes on by itself", {timeout: 120000, skip: process.platform === "win32" && "a link that leads to itself takes a right there"}, async t => {
+  const {here, session, folder, heard} = await home(t, "wake-unread");
+  const now = Math.floor(Date.now() / 1000), other = "ses_wakeUnread", theirs = path.join(here.home, "wakes", other);
+  here.agents.seed(other, {directory: here.home});
+  write(path.join(folder, "wakes", now - 5 + "-Once01"), "Wake once");
+  write(path.join(theirs, "session"), other);
+  fs.symlinkSync("wakes", path.join(theirs, "wakes"));
+  const record = await here.start().ready();
+  await until(() => heard("Wake once") === 1, "One that can't be read held up another's.", 20000);
+  const said = await request(record, "GET", `kuvo/wakes/${other}`, undefined, headers);
+  assert.equal(said.status, 503);
+  assert.match(said.json.message, /can't be read yet\. That's tried again by itself/);
+  assert.equal((await request(record, "GET", `kuvo/wakes/${other}/events`, undefined, headers)).status, 503);
+  assert.equal((await request(record, "POST", `kuvo/wakes/${other}`, {due: now + 7200, note: "Added"}, headers)).status, 503, "it would be all it has");
+  assert.equal((await request(record, "GET", `kuvo/wakes/${session}`, undefined, headers)).status, 200);
+  assert.ok(fs.existsSync(theirs) && !fs.existsSync(folder), "its files stay, the others are in the trash");
+  fs.unlinkSync(path.join(theirs, "wakes"));
+  write(path.join(theirs, "wakes", now - 5 + "-Late01"), "Read at last");
+  await until(() => heard("Read at last") === 1, "It never went once it could be read.", 80000);
+  assert.equal(fs.existsSync(theirs), false);
+});
+
 test("one sent but not yet saved as sent when Kuvo stopped never fires twice", opts, async t => {
   const {here, session, folder, heard} = await home(t, "wake-occurrence");
   const name = Math.floor(Date.now() / 1000) - 5 + "-Once01", other = Number(name.split("-")[0]) + 1 + "-Other1";

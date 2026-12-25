@@ -419,6 +419,9 @@ struct Conversation {
     decline_own: bool,
     /// The model its turn was put on while it got ready.
     switching: Option<crate::session::ModelRef>,
+    /// What the person sent now that stops the turn only once that has its own message, or their
+    /// answer.
+    now_waits: Vec<String>,
     /// A Stop went at once, and its place among what waits for the conversation hasn't come yet
     /// (`Command::Stopped`): nothing starts before it.
     stopped_ahead: bool,
@@ -1299,6 +1302,13 @@ impl SessionRuns {
             }
             return Ok(Some(listed));
         }
+    }
+
+    /// Whether an agent on `model` takes a message partway through its turn (`Agent::takes_steers`).
+    pub fn takes_steers(&self, model: &Value) -> bool {
+        model["providerID"].as_str().and_then(Provider::of_model)
+            .and_then(|provider| Some(self.agents.roster().find(&provider)?.agent.takes_steers()))
+            .unwrap_or(true)
     }
 
     /// Steer (it goes next, and now if nothing runs) or queue a waiting

@@ -41,6 +41,27 @@ pub enum LedQueue {
     ForUser(String),
     /// Its agent stopped it, or its turn failed: this many messages wait.
     Paused(usize),
+    /// It was held so, and is let go.
+    Resumed(Resumed),
+}
+
+/// What became of the messages that waited in a session's queue as it was let go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Resumed {
+    /// Those that go in order.
+    pub waited: usize,
+    /// Those nobody can say reached its agent: they go again only if the person sends them.
+    pub unconfirmed: usize,
+    pub first: FirstWaiting,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirstWaiting {
+    Went,
+    /// A turn hasn't ended yet: it goes after that.
+    AfterTurn,
+    /// Nothing runs, and it waits still.
+    Waits,
 }
 
 impl Engine {
@@ -145,6 +166,12 @@ impl BotEngine {
         }
         let waits = self.engine.queues.get(session).await.map_err(failed)?.waits_on();
         Ok(if waits { AfterSwitch::StillWaits } else { AfterSwitch::WentOn })
+    }
+
+    /// Whether another agent's message began the session's turn, and its agent has said and done
+    /// nothing since: stopped now, nobody can say whether it has the message.
+    pub async fn is_being_given(&self, session: &str) -> bool {
+        queue::is_being_given(&self.engine, session).await
     }
 
     /// How the session's queue is held.

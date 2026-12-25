@@ -75,6 +75,8 @@ fn row_words(row: &mut Value) {
                     && row["error"]["message"].as_str().is_some_and(|s| !s.trim().is_empty()) =>
                     (row["error"]["message"].clone(), json!("danger")),
                 Some("failed") => (json!("The turn didn’t finish"), json!("danger")),
+                // (Stopped by Send Now, it goes on with the message sent.)
+                Some("interrupted") if row["reason"] == "superseded" => (Value::Null, Value::Null),
                 Some("interrupted") => (json!("Stopped"), json!("quiet")),
                 _ => (Value::Null, Value::Null),
             };
@@ -751,12 +753,14 @@ mod tests {
             { "type": "idle", "id": "i1", "outcome": "failed" },
             { "type": "idle", "id": "i2", "outcome": "interrupted" },
             { "type": "idle", "id": "i3", "outcome": "succeeded" },
+            { "type": "idle", "id": "i4", "outcome": "interrupted", "reason": "superseded" },
         ]});
         super::fill(&mut page);
         let said: Vec<(Value, Value)> = page["data"].as_array().unwrap().iter().map(|row| (row["line"].clone(), row["tone"].clone())).collect();
         assert_eq!(said, vec![
             (json!("The turn didn’t finish"), json!("danger")),
             (json!("Stopped"), json!("quiet")),
+            (Value::Null, Value::Null),
             (Value::Null, Value::Null),
         ]);
         // (Said as `null`, not left out, where it shows nothing.)
