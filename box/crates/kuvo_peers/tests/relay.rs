@@ -2727,7 +2727,13 @@ async fn switch_retry_survives_wall_clock_changes() {
         let hash = encode(&[13; 32]);
         let journal = home.path().join(format!("run/moves/{id}.json"));
         let wake = home.path().join("wakes").join(session);
-        files::write_atomic(&wake.join("paused"), format!("moving:{id}").as_bytes()).unwrap();
+        let database = kuvo_store::wakes::Database::of(home.path());
+        let taken = kuvo_store::wakes::from_files::take_in(home.path(), 1).unwrap();
+        kuvo_store::wakes::from_files::settle(home.path(), 1, &taken).unwrap();
+        database.write(|tables| tables.put_place(&kuvo_store::wakes::Place {
+            id: session.into(), session: Some(session.into()), hold: Some(format!("moving:{id}")), ..Default::default()
+        })).unwrap();
+        let held = || database.read(|tables| tables.place(session)).unwrap().unwrap().hold.is_some();
         let saved = json!({
             "formatVersion": 1, "id": id, "kind": "chat", "thing": session,
             "name": "Clock switch", "from": encode(&here), "to": encode(&peer), "peer": encode(&peer),
@@ -2808,21 +2814,21 @@ async fn switch_retry_survives_wall_clock_changes() {
             wire.advance_alive(Duration::from_secs(61)).await;
             assert_eq!(tokio::time::timeout(Duration::from_secs(6), wire.next_move()).await.unwrap(), first);
             assert!(journal.exists());
-            assert!(wake.join("paused").exists());
+            assert!(held());
         }
         wire.send(proof(2, true)).await;
         wire.send(proof(1, false)).await;
         wire.send(vec![0]).await;
         tokio::time::advance(Duration::from_secs(61)).await;
         assert_eq!(tokio::time::timeout(Duration::from_secs(6), wire.next_move()).await.unwrap(), first);
-        assert!(wake.join("paused").exists());
+        assert!(held());
         wire.send(proof(1, true)).await;
         tokio::time::timeout(Duration::from_secs(6), async {
             while journal.exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }).await.unwrap();
-        assert!(!wake.join("paused").exists());
+        assert!(!held());
         let failed: Value = serde_json::from_slice(&std::fs::read(home.path().join(format!("run/moves/{id}.outcome.json"))).unwrap()).unwrap();
         assert_eq!(failed["status"], 409);
     })

@@ -31,6 +31,7 @@ fn fixture() -> Fixture {
         &home.join("bin/bot-words.json"),
         include_str!("../../../../resources/shared/bot-words.json"),
     );
+    let _taken = kuvo_store::wakes::from_files::take_in(&home, 0).unwrap();
     let bot = home.join("bots/bot_ada");
     write(&bot.join("bot.json"), r#"{"kuvo":1,"id":"bot_ada","name":"Ada"}"#);
     write(&bot.join("session"), "ses_ada");
@@ -265,17 +266,23 @@ fn a_second_pass_with_nothing_new_doesnt_ask_again_and_a_new_bot_is_left_alone()
     assert_eq!(tree(&fresh.home.join("bots")), before);
 }
 
+fn hold(fixture: &Fixture, hold: Option<&str>) {
+    use kuvo_store::wakes::{Database, Place};
+    let place = Place { id: "bot_ada".into(), hold: hold.map(Into::into), ..Place::default() };
+    Database::of(&fixture.home).write(|tables| tables.put_place(&place)).unwrap();
+}
+
 #[test]
 fn a_bot_that_was_moving_as_the_box_started_is_brought_over_as_its_next_turn_starts() {
     let fixture = fixture();
     let bot = fixture.home.join("bots/bot_ada");
     let claude_before = claude_trees(&fixture);
-    write(&bot.join("paused"), "moving:mov_ada");
+    hold(&fixture, Some("moving:mov_ada"));
     let before = tree(&fixture.home.join("bots"));
     assert!(!bring(&fixture).unwrap());
     assert_eq!(tree(&fixture.home.join("bots")), before, "a move's to change while it holds it");
     // It stayed here: the move let go of it, and its next turn starts.
-    fs::remove_file(bot.join("paused")).unwrap();
+    hold(&fixture, None);
     let turn = || bring_over(&fixture.home, "bot_ada", &fixture.claude, When::Turn, &mut || Ok(()));
     assert!(turn().unwrap());
     assert_eq!(text(&bot.join("memory/lokum.md")), "lokum is 10.0.0.2.\n");
@@ -300,7 +307,7 @@ fn a_leaving_bot_takes_its_old_computers_memories_and_gets_the_new_ones_there() 
     write(&theirs.join("memory/private.md"), "Bea's alone.\n");
     let claude_before = claude_trees(&old);
     // The move holds it as it's packed, brought over before as the box started or not.
-    write(&bot.join("paused"), "moving:mov_ada");
+    hold(&old, Some("moving:mov_ada"));
     let leave = || bring_over(&old.home, "bot_ada", &old.claude, When::Leaving, &mut || Ok(()));
     assert!(leave().unwrap());
     assert_eq!(text(&bot.join("memory/deploys.md")), "Deploys go out on Fridays.\n");
@@ -324,7 +331,6 @@ fn a_leaving_bot_takes_its_old_computers_memories_and_gets_the_new_ones_there() 
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, bytes).unwrap();
     }
-    fs::remove_file(there.join("paused")).unwrap();
     let saved = new.claude[0].join("projects").join(project_slug(&there.join("workspace"))).join("memory");
     write(&saved.join("there.md"), "Known only there.\n");
     assert!(bring_over(&new.home, "bot_ada", &new.claude, When::Turn, &mut || Ok(())).unwrap());

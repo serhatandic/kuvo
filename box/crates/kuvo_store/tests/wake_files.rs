@@ -1,0 +1,311 @@
+//! Wake-ups and watches kept as files come into the database as they were, and the files count
+//! until the version that took them in stays.
+
+use kuvo_store::wakes::{Alert, Contents, Database, Place, Reading, Sent, from_files, hold_archived, moving};
+use serde_json::json;
+use std::{fs, path::Path};
+
+const NOW: i64 = 1_800_000_000_000;
+
+fn write(file: &Path, text: &str) {
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, text).unwrap();
+}
+
+fn put(folder: &Path, files: &[(&str, &str)]) {
+    for (name, text) in files {
+        write(&folder.join(name), text);
+    }
+}
+
+/// Every file under `folder`, with its bytes.
+fn files(folder: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut all = Vec::new();
+    let mut folders = vec![folder.to_owned()];
+    while let Some(at) = folders.pop() {
+        for entry in fs::read_dir(at).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if !entry.file_name().to_string_lossy().starts_with("wakes.db") {
+                all.push((path.strip_prefix(folder).unwrap().to_string_lossy().into_owned(), fs::read(&path).unwrap()));
+            }
+        }
+    }
+    all.sort();
+    all
+}
+
+/// As 0.7.2 leaves them.
+fn older(home: &Path) {
+    put(&home.join("wakes/ses_a"), &[
+        ("session", "ses_a\n"), ("directory", "/work\n"), ("via", "bridge"), (".retry", "1799999000 60\n"),
+        ("wakes/1799999990-Once", "Look at the build.\n"), ("wakes/1800003600-Day-1d@0900", "Every morning"),
+        ("watches/Wt1/every", "10m\n"), ("watches/Wt1/check", "git log -1"), ("watches/Wt1/note", "Say what changed."),
+        ("watches/Wt1/next", "1800000100"), ("watches/Wt1/last", "2/123 4"), ("watches/Wt1/pending", "2/9 9"), ("watches/Wt1/message", "It changed."),
+        // Half made when the computer went off.
+        ("watches/Half/note", "Never finished"), ("wakes/notes.txt", "not one"),
+    ]);
+    put(&home.join("bots/bot_a"), &[
+        ("bot.json", "{}"), ("session", "ses_bot"), ("paused", ""), ("wakes/1800000500-Bot-weekdays@1100", "Weekdays"),
+    ]);
+    put(&home.join("wakes/ses_none"), &[("session", "ses_none"), ("paused", "archived")]);
+    fs::create_dir_all(home.join("wakes/ses_none/wakes")).unwrap();
+}
+
+#[test]
+fn those_of_a_released_version_come_along() {
+    let home = tempfile::tempdir().unwrap();
+    older(home.path());
+    // Held as it moved, before it had any.
+    put(&home.path().join("wakes/ses_moves"), &[("paused", "moving:mov_a")]);
+    let _taken = from_files::take_in(home.path(), NOW).unwrap();
+    let database = Database::of(home.path());
+    let of = |id: &str| database.read(|tables| tables.all(id)).unwrap();
+    let ses = of("ses_a").unwrap();
+    assert_eq!((ses.place.session.as_deref(), ses.place.directory.as_str(), ses.place.hold, ses.place.retry), (Some("ses_a"), "/work", None, Some((1_799_999_000, 60))));
+    let told: Vec<_> = ses.wakes.iter().map(|wake| (wake.name.as_str(), wake.due, wake.repeat.as_deref(), wake.note.as_str())).collect();
+    assert_eq!(told, [
+        ("1799999990-Once", Some(1_799_999_990), None, "Look at the build."),
+        ("1800003600-Day-1d@0900", Some(1_800_003_600), Some("1d@0900"), "Every morning"),
+    ]);
+    assert!(ses.wakes.iter().all(|wake| wake.made > 0));
+    assert_eq!(ses.watches.len(), 1);
+    let watch = &ses.watches[0];
+    assert_eq!((watch.every.as_str(), watch.check.as_str(), watch.next), ("10m", "git log -1", 1_800_000_100));
+    let alert = Alert { id: "legacy-1800000100".into(), sum: "2/9 9".into(), message: "It changed.".into(), observation: None, sending: None };
+    assert_eq!(watch.reading, Reading { last: Some("2/123 4".into()), alert: Some(alert), ..Reading::default() });
+    let bot = of("bot_a").unwrap();
+    assert_eq!((bot.place.session, bot.place.hold.as_deref(), bot.wakes[0].letters.as_str()), (None, Some(""), "Bot"));
+    assert_eq!(of("ses_none"), None, "an archived conversation without any");
+    let moves = of("ses_moves").unwrap().place;
+    assert_eq!((moves.session.as_deref(), moves.hold.as_deref()), (Some("ses_moves"), Some("moving:mov_a")));
+}
+
+#[test]
+fn what_a_beta_sent_or_cancelled_stays_so() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("wakes/ses_a");
+    let sent = |name: &str, next: Option<&str>| json!({"name": name, "next": next, "delivery_session": "ses_was", "made": 5}).to_string();
+    put(&folder, &[
+        ("session", "ses_a"), ("summaries/Next", "The build"),
+        // Cut off right after each was settled, before its file was moved on.
+        ("wakes/1000-Next-1h", "Again"), (".occurrences/Next", &sent("1000-Next-1h", Some("1800003600-Next-1h"))),
+        ("wakes/1000-Done", "Once"), (".occurrences/Done", &sent("1000-Done", None)),
+        // One it was at.
+        ("wakes/1001-Mid", "On its way"), (".delivering/1001-Mid", "ses_was"),
+        ("wakes/1002-Not", "Cancelled"), (".cancelled/Not", "cancelled"),
+        ("wakes/9999999999-Wait-back", "Which one?"),
+        ("inbox/wakes/1003-In", "From the sandbox"), ("inbox/cancel/Off", ""), ("wakes/1004-Off", "Cancelled there"),
+        ("wakes/1005-Odd", "Its receipt can't be read"), (".occurrences/Odd", "{"),
+        ("watches/Wt1/every", "5m"), ("watches/Wt1/check", "date"), ("watches/Wt1/note", "Say"), ("watches/Wt1/next", "7"),
+        ("watches/Wt1/pending-v1.json", &json!({"id": "abc", "sum": "2/1", "message": "Changed", "next": 9, "delivery_session": "ses_was"}).to_string()),
+    ]);
+    let _taken = from_files::take_in(home.path(), 0).unwrap();
+    let all = Database::of(home.path()).read(|tables| tables.all("ses_a")).unwrap().unwrap();
+    let told: Vec<_> = all.wakes.iter().map(|wake| (wake.name.as_str(), wake.due.is_some(), wake.sending.as_deref())).collect();
+    assert_eq!(told, [
+        ("1001-Mid", true, Some("ses_was")), ("1003-In", true, None), ("1005-Odd", true, None),
+        ("1800003600-Next-1h", true, None), ("9999999999-Wait-back", false, None),
+    ]);
+    assert_eq!(all.wakes[3].summary.as_deref(), Some("The build"));
+    let next = all.sent.iter().find(|sent| sent.letters == "Next").unwrap();
+    assert_eq!(*next, Sent { letters: "Next".into(), name: "1000-Next-1h".into(), delivery: "1000-Next-1h".into(), session: "ses_was".into(), made: 5, at: next.at });
+    let watch = &all.watches[0];
+    assert_eq!((watch.next, watch.reading.alert.as_ref().unwrap().id.as_str()), (9, "abc"));
+}
+
+#[test]
+fn the_files_count_until_the_version_stays_and_then_go_to_the_trash() {
+    let home = tempfile::tempdir().unwrap();
+    older(home.path());
+    let before = files(home.path());
+    let _taken = from_files::take_in(home.path(), NOW).unwrap();
+    assert_eq!(files(home.path()), before, "a version that's gone back to finds them as they were");
+    assert!(from_files::tried(home.path()).unwrap());
+
+    // Gone back: the older version sent one and got another. The next try takes in what's there then.
+    let folder = home.path().join("wakes/ses_a/wakes");
+    fs::remove_file(folder.join("1799999990-Once")).unwrap();
+    write(&folder.join("1800000300-New"), "Set since");
+    let taken = from_files::take_in(home.path(), NOW).unwrap();
+    let database = Database::of(home.path());
+    let names = || database.read(|tables| tables.wakes("ses_a")).unwrap().into_iter().map(|wake| wake.name).collect::<Vec<_>>();
+    assert_eq!(names(), ["1800000300-New", "1800003600-Day-1d@0900"]);
+
+    let before = files(home.path());
+    from_files::settle(home.path(), NOW, &taken).unwrap();
+    assert!(!from_files::tried(home.path()).unwrap());
+    let trash = home.path().join(format!("trash/wakes-{NOW}"));
+    let mut kept = files(&trash);
+    kept.extend(files(home.path()).into_iter().filter(|(name, _)| !name.starts_with("trash")));
+    kept.sort();
+    assert_eq!(kept, before, "nothing is lost");
+    assert!(home.path().join("bots/bot_a/session").is_file() && !home.path().join("bots/bot_a/wakes").exists());
+    // From here on only the database counts, also where a file comes back.
+    write(&folder.join("1800000400-Late"), "Too late");
+    let taken = from_files::take_in(home.path(), NOW + 1).unwrap();
+    from_files::settle(home.path(), NOW + 1, &taken).unwrap();
+    assert_eq!(names(), ["1800000300-New", "1800003600-Day-1d@0900"]);
+}
+
+/// A folder that can't be read stops it all: none of it counts as taken in, and nothing is put away.
+#[cfg(unix)]
+#[test]
+fn one_folder_that_cant_be_read_takes_in_none() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    older(home.path());
+    let bot = home.path().join("bots/bot_a/wakes");
+    let may = |mode| fs::set_permissions(&bot, fs::Permissions::from_mode(mode)).unwrap();
+    may(0o000);
+    if fs::read_dir(&bot).is_ok() {
+        return; // (Root reads everything.)
+    }
+    assert!(from_files::take_in(home.path(), NOW).is_err());
+    // Tried again, it changes nothing: what follows the changes would try it at once, for ever.
+    let database = Database::of(home.path());
+    let changes = database.changes();
+    assert!(from_files::take_in(home.path(), NOW).is_err());
+    assert!(!changes.has_changed().unwrap());
+    may(0o700);
+    assert_eq!(Database::of(home.path()).read(|tables| tables.places()).unwrap(), []);
+    assert!(from_files::tried(home.path()).unwrap());
+    // It isn't that there are none.
+    assert!(Database::of(home.path()).read(|tables| from_files::known(tables)).is_err());
+    assert!(moving(home.path(), "bot_a").is_err());
+    assert_eq!(from_files::saved(home.path()).unwrap().len(), 2);
+    let _taken = from_files::take_in(home.path(), NOW).unwrap();
+    assert_eq!(Database::of(home.path()).read(|tables| tables.places()).unwrap().len(), 2);
+}
+
+/// What a sandbox could leave there stops nothing, and brings nothing of others.
+#[cfg(unix)]
+#[test]
+fn odd_entries_are_passed_over() {
+    let home = tempfile::tempdir().unwrap();
+    older(home.path());
+    let folder = home.path().join("wakes/ses_a");
+    put(&folder, &[("watches/Foo", "not a folder"), ("inbox/cancel", "not a folder"), (".cancelled", "not a folder"), (".taking", "not a folder")]);
+    write(&home.path().join("secret"), "Another's");
+    fs::create_dir_all(folder.join("inbox/wakes")).unwrap();
+    fs::hard_link(home.path().join("secret"), folder.join("inbox/wakes/1000-Linked")).unwrap();
+    // One of a watch's two older files: its check runs again at once.
+    put(&folder, &[("watches/Wt2/every", "1d"), ("watches/Wt2/check", "date"), ("watches/Wt2/next", "1800090000"), ("watches/Wt2/seen", "5"), ("watches/Wt2/message", "Half")]);
+    let _taken = from_files::take_in(home.path(), NOW).unwrap();
+    let all = Database::of(home.path()).read(|tables| tables.all("ses_a")).unwrap().unwrap();
+    assert_eq!(all.wakes.len(), 2);
+    let half = &all.watches[1];
+    assert_eq!((half.next, &half.reading), (0, &Reading::default()));
+}
+
+/// A bot's folder that comes back from the trash, or from a move, brings what it has, once.
+#[test]
+fn a_folder_brings_its_own_with_it() {
+    let home = tempfile::tempdir().unwrap();
+    let taken = from_files::take_in(home.path(), NOW).unwrap();
+    from_files::settle(home.path(), NOW, &taken).unwrap();
+    let made = tempfile::tempdir().unwrap();
+    older(made.path());
+    let theirs = from_files::read(&made.path().join("wakes/ses_a"), "bot_b", true).unwrap().unwrap();
+    let (new, old) = (home.path().join("bots/bot_b"), home.path().join("bots/bot_c"));
+    theirs.save(&new).unwrap();
+    theirs.save_as_files(&old).unwrap();
+    assert!(!old.join("wakes.json").exists());
+    let database = Database::of(home.path());
+    from_files::take_carried(home.path(), |_| true).unwrap();
+    assert_eq!(database.read(|tables| tables.places()).unwrap(), []);
+    from_files::take_carried(home.path(), |_| false).unwrap();
+    for id in ["bot_b", "bot_c"] {
+        let all = database.read(|tables| tables.all(id)).unwrap().unwrap();
+        assert_eq!(all.place.id, id);
+        assert_eq!((&all.wakes, &all.watches), (&theirs.wakes, &theirs.watches), "{id}");
+    }
+    assert_eq!(files(home.path()), []);
+}
+
+/// There and back through a beta, which cancels one, sets another and moves a third on: what comes
+/// back is what the beta left.
+#[test]
+fn what_a_beta_changed_comes_back_from_it() {
+    let made = tempfile::tempdir().unwrap();
+    older(made.path());
+    let theirs = from_files::read(&made.path().join("wakes/ses_a"), "bot_b", true).unwrap().unwrap();
+    let folder = made.path().join("there");
+    theirs.save_as_files(&folder).unwrap();
+    fs::remove_file(folder.join("wakes/1799999990-Once")).unwrap();
+    fs::rename(folder.join("wakes/1800003600-Day-1d@0900"), folder.join("wakes/1800090000-Day-1d@0900")).unwrap();
+    write(&folder.join("wakes/1800000300-New"), "Set there");
+    let back = Contents::carried(&folder, "bot_b").unwrap().unwrap();
+    assert_eq!(back.wakes.iter().map(|wake| wake.name.as_str()).collect::<Vec<_>>(), ["1800000300-New", "1800090000-Day-1d@0900"]);
+}
+
+/// Files that can't go to the trash yet keep a new bot's from being taken in only until they can. What
+/// it brought is never passed over for something set on it meanwhile.
+#[cfg(unix)]
+#[test]
+fn a_bot_made_while_the_older_files_are_stuck_keeps_what_it_came_with() {
+    let home = tempfile::tempdir().unwrap();
+    older(home.path());
+    write(&home.path().join("trash"), "in the way");
+    let taken = from_files::take_in(home.path(), NOW).unwrap();
+    from_files::settle(home.path(), NOW, &taken).unwrap();
+    let database = Database::of(home.path());
+    let theirs = database.read(|tables| tables.all("ses_a")).unwrap().unwrap();
+    let folder = home.path().join("bots/bot_new");
+    Contents { place: Place::default(), ..theirs.clone() }.save_as_files(&folder).unwrap();
+    assert!(!from_files::take_carried(home.path(), |_| false).unwrap());
+    assert!(from_files::take_brought(home.path(), "bot_new").is_err());
+    assert!(from_files::take_brought(home.path(), "bot_a").is_ok());
+    fs::remove_file(home.path().join("trash")).unwrap();
+    from_files::take_brought(home.path(), "bot_new").unwrap();
+    assert_eq!(database.read(|tables| tables.wakes("bot_new")).unwrap(), theirs.wakes);
+    assert!(from_files::take_carried(home.path(), |_| false).unwrap());
+    assert!(!folder.join("wakes").exists() && !home.path().join("wakes/ses_a").exists());
+}
+
+/// A bot made while a version is on trial has what it came with at once, and so has the version before.
+#[test]
+fn a_bot_made_on_trial_brings_its_own_and_keeps_the_files() {
+    let home = tempfile::tempdir().unwrap();
+    older(home.path());
+    let _taken = from_files::take_in(home.path(), NOW).unwrap();
+    let database = Database::of(home.path());
+    let theirs = database.read(|tables| tables.all("ses_a")).unwrap().unwrap();
+    Contents { place: Place::default(), ..theirs.clone() }.save_as_files(&home.path().join("bots/bot_new")).unwrap();
+    let before = files(home.path());
+    for _ in 0..2 {
+        assert!(from_files::take_carried(home.path(), |_| false).unwrap());
+        assert_eq!(database.read(|tables| tables.wakes("bot_new")).unwrap(), theirs.wakes);
+        assert_eq!(files(home.path()), before);
+    }
+}
+
+/// Brought back while a version is on trial, a conversation isn't held for the version before either,
+/// nor once this one starts again.
+#[test]
+fn a_conversation_brought_back_on_trial_stays_so() {
+    let home = tempfile::tempdir().unwrap();
+    older(home.path());
+    let paused = home.path().join("wakes/ses_a/paused");
+    write(&paused, "archived");
+    let hold = || Database::of(home.path()).read(|tables| tables.place("ses_a")).unwrap().unwrap().hold;
+    let _taken = from_files::take_in(home.path(), NOW).unwrap();
+    assert_eq!(hold().as_deref(), Some("archived"));
+    hold_archived(home.path(), "ses_a", false).unwrap();
+    assert!(!paused.exists());
+    let _taken = from_files::take_in(home.path(), NOW).unwrap();
+    assert_eq!(hold(), None);
+    // Also where nothing could be taken in yet.
+    write(&paused, "archived");
+    let database = Database::of(home.path());
+    database.write(|tables| tables.remove_place("ses_a").and_then(|()| tables.put_state("files", ""))).unwrap();
+    hold_archived(home.path(), "ses_a", false).unwrap();
+    let _taken = from_files::take_in(home.path(), NOW).unwrap();
+    assert_eq!(hold(), None);
+    // One the person holds stays held.
+    write(&paused, "paused");
+    let _taken = from_files::take_in(home.path(), NOW).unwrap();
+    hold_archived(home.path(), "ses_a", false).unwrap();
+    assert!(paused.exists() && hold().as_deref() == Some("paused"));
+}

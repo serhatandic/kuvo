@@ -10,6 +10,7 @@ import { keptRows, openLine, readJSON, request, until, write } from "./adapter.m
 import { canUse, provider as claude, result, scriptedClaude, toolResult } from "./claude.mjs";
 import { provider as codex, scriptedCodex } from "./codex.mjs";
 import { fixtureAgent, seedCatalog } from "./marketplace-fixture.mjs";
+import { setWakes, wakesOf } from "./wakes.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
@@ -156,9 +157,9 @@ for (const [name, providerID, id, scripted] of agents) {
       assert.equal(sent.status, 200, sent.text);
       await until(() => agentHeard().includes("[Wake-up] Check the build"), "Wake Up Now never reached its agent.", 30000, 100);
       assert.deepEqual((await ask("GET", wakes)).json.wakes, [], "one that doesn't repeat goes once sent");
-      write(path.join(folder, "wakes", `${Math.floor(Date.now() / 1000) + 2}-a1b2c3d4e5f60718`), "Look at the logs\n");
+      setWakes(harness.home, bot.id, { wakes: { [`${Math.floor(Date.now() / 1000) + 2}-a1b2c3d4e5f60718`]: "Look at the logs" } });
       await until(() => agentHeard().includes("[Wake-up] Look at the logs"), "Its due wake-up never reached its agent.", 45000, 250);
-      await until(() => fs.readdirSync(path.join(folder, "wakes")).length === 0, "Its due wake-up stayed.", 15000, 100);
+      await until(() => wakesOf(harness.home, bot.id).wakes.length === 0, "Its due wake-up stayed.", 15000, 100);
 
       // Add Agent in the Marketplace, on the same model.
       const catalogAgent = `kuvo/marketplace/agents/${fixtureAgent.id}`;

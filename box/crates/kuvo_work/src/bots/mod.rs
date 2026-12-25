@@ -268,6 +268,7 @@ impl Bots {
             machine: self.inner.machine.as_deref(),
             computer: &self.inner.computer,
             goes: &self.inner.goes,
+            wakes: &self.inner.wakes,
         }
     }
 

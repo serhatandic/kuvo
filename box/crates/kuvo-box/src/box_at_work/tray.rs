@@ -64,7 +64,7 @@ pub(super) fn reconnecting() -> Menu {
 }
 
 /// What stops on this computer as Kuvo is quit. The others go on.
-fn stops(work: &read::Status200, scheduled: usize) -> Vec<String> {
+fn stops(work: &read::Status200, scheduled: Option<usize>) -> Vec<String> {
     let mut lines = Vec::new();
     match work.working.as_u64().unwrap_or(0) {
         0 => {}
@@ -77,15 +77,16 @@ fn stops(work: &read::Status200, scheduled: usize) -> Vec<String> {
         n => lines.push(format!("{n} sessions have work going in the background.")),
     }
     match scheduled {
-        0 => {}
-        1 => lines.push("A scheduled wake-up waits until Kuvo is open again.".into()),
-        n => lines.push(format!("{n} scheduled wake-ups wait until Kuvo is open again.")),
+        Some(0) => {}
+        Some(1) => lines.push("A scheduled wake-up waits until Kuvo is open again.".into()),
+        None => lines.push("Scheduled wake-ups wait until Kuvo is open again.".into()),
+        Some(n) => lines.push(format!("{n} scheduled wake-ups wait until Kuvo is open again.")),
     }
     lines
 }
 
-/// `scheduled`: the wake-ups and watches that wait on this computer.
-pub(super) fn snapshot(work: &read::Status200, now: u64, scheduled: usize) -> Menu {
+/// `scheduled`: the wake-ups and watches that wait on this computer, where that could be read.
+pub(super) fn snapshot(work: &read::Status200, now: u64, scheduled: Option<usize>) -> Menu {
     let mut questions = Vec::new();
     let mut tasks = Vec::new();
     let mut other = Vec::new();
@@ -408,7 +409,7 @@ mod tests {
               {"key":"away","name":"Workshop","kind":"machine","reach":"away","working":2,"waiting":1,"sessions":[],"asking":[{"id":"ses_old"}],"rings":[]}
             ]
         })).unwrap();
-        let menu = snapshot(&work, 10, 0);
+        let menu = snapshot(&work, 10, Some(0));
         assert_eq!(menu.mark, Mark::Waiting);
         assert_eq!(
             menu.rows,
@@ -450,11 +451,11 @@ mod tests {
             ]
         );
         work.computers.as_mut().unwrap()[1].reach = Reach::Away;
-        let menu = snapshot(&work, 12, 0);
+        let menu = snapshot(&work, 12, Some(0));
         assert_eq!(menu.mark, Mark::Working);
         assert_eq!(menu.rows.len(), 8);
         work.waiting.queue = 1.into();
-        assert_eq!(snapshot(&work, 12, 0).mark, Mark::Waiting);
+        assert_eq!(snapshot(&work, 12, Some(0)).mark, Mark::Waiting);
     }
 
     /// Only what stops on this computer is asked about, and with nothing here it quits at once.
@@ -470,7 +471,7 @@ mod tests {
                 ]
             }))
             .unwrap();
-            snapshot(&work, 10, scheduled).rows.pop().unwrap()
+            snapshot(&work, 10, Some(scheduled)).rows.pop().unwrap()
         };
         let asked = |row: Row| match row {
             Row::Ask(label, question, Target::Quit) if label == "Quit Kuvo" => question.lines,

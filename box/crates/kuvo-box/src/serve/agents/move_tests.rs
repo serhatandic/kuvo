@@ -27,7 +27,7 @@ use kuvo_peers::{
     session::ComputerKind,
     setup_lists::ResidentPeers,
 };
-use kuvo_store::{files, home::Home};
+use kuvo_store::{files, home::Home, wakes::{Contents, Database, Place, Wake, from_files}};
 use kuvo_wire::{frames, keys::encode, mail::Envelope};
 use serde_json::{Value, json};
 use std::{
@@ -157,6 +157,7 @@ impl Agent for ExternalAgent {
 }
 
 async fn inventory(home: &Path, external: ExternalAgent) -> (Engine, Carrying, SessionStore) {
+    keep_wakes(home);
     let store = SessionStore::new(home.join("agents/sessions"));
     let runtime = Runtime::for_home(&Home::new(home.to_owned()).unwrap());
     let (agents, failures) = ResidentAgents::start(
@@ -381,6 +382,35 @@ enum SourceDeadline {
     UnknownPeer,
 }
 
+fn wakes_of(home: &Path, session: &str) -> Option<Contents> {
+    Database::of(home).read(|tables| tables.all(session)).unwrap()
+}
+
+fn hold_of(home: &Path, session: &str) -> Option<String> {
+    wakes_of(home, session).and_then(|all| all.place.hold)
+}
+
+/// `home`'s wake-ups as this version keeps them, once it's sure to stay.
+fn keep_wakes(home: &Path) {
+    let taken = from_files::take_in(home, 1).unwrap();
+    from_files::settle(home, 1, &taken).unwrap();
+}
+
+/// A wake-up of `session`'s: all it has.
+fn keep_a_wake_up(home: &Path, session: &str) -> Contents {
+    keep_wakes(home);
+    let kept = Contents {
+        place: Place { id: session.into(), session: Some(session.into()), ..Place::default() },
+        wakes: vec![Wake {
+            letters: "Keep01".into(), name: "99999999999-Keep01".into(), due: Some(99_999_999_999), repeat: None,
+            note: "keep this".into(), summary: None, made: 1, sending: None,
+        }],
+        ..Contents::default()
+    };
+    Database::of(home).write(|tables| tables.put_all(&kept)).unwrap();
+    kept
+}
+
 async fn source_deadline(deadline: SourceDeadline) {
     use std::sync::atomic::AtomicI64;
 
@@ -390,9 +420,7 @@ async fn source_deadline(deadline: SourceDeadline) {
     let peer = public(PEER_KEY);
     let session = "ses_waitingSource";
     let id = "mov_waitingSource";
-    let wake = home.path().join("wakes").join(session);
-    std::fs::create_dir_all(&wake).unwrap();
-    std::fs::write(wake.join("answer"), b"keep this").unwrap();
+    let kept = keep_a_wake_up(home.path(), session);
     seed(home.path(), session, "Quiet chat", None, false);
     let slow_close = deadline == SourceDeadline::Preparation;
     if slow_close {
@@ -477,7 +505,7 @@ async fn source_deadline(deadline: SourceDeadline) {
         tokio::time::sleep(Duration::from_secs(3)).await;
         assert!(journal.exists(), "The move was retired before half an hour");
         assert!(!outcome.exists());
-        assert!(!wake.join("paused").exists());
+        assert_eq!(hold_of(home.path(), session), None);
 
         clock.store(1_000_000 + 31 * 60_000, Ordering::Relaxed);
         tokio::time::advance(Duration::from_secs(2 * 60)).await;
@@ -496,8 +524,8 @@ async fn source_deadline(deadline: SourceDeadline) {
                 .unwrap()
                 .contains("took too long")
         );
-        assert!(!wake.join("paused").exists());
-        assert_eq!(std::fs::read(wake.join("answer")).unwrap(), b"keep this");
+        assert_eq!(hold_of(home.path(), session), None);
+        assert_eq!(wakes_of(home.path(), session), Some(kept));
         assert!(store.read(session).await.unwrap().is_some());
         return;
     }
@@ -583,7 +611,7 @@ async fn source_deadline(deadline: SourceDeadline) {
             .unwrap()
             .unwrap();
         assert_eq!(
-            std::fs::read_to_string(wake.join("paused")).unwrap(),
+            hold_of(home.path(), session).unwrap(),
             format!("moving:{id}")
         );
         tokio::time::pause();
@@ -609,8 +637,8 @@ async fn source_deadline(deadline: SourceDeadline) {
             failed["message"],
             "Quiet chat took too long to get ready to move on this machine, so it stayed here. Try again in a moment."
         );
-        assert!(!wake.join("paused").exists());
-        assert_eq!(std::fs::read(wake.join("answer")).unwrap(), b"keep this");
+        assert_eq!(hold_of(home.path(), session), None);
+        assert_eq!(wakes_of(home.path(), session), Some(kept));
         assert!(store.read(session).await.unwrap().is_some());
         assert!(!run.join("moves").join(id).join("bundle.tgz").exists());
         return;
@@ -755,8 +783,8 @@ async fn source_deadline(deadline: SourceDeadline) {
     );
     let parsed: Value = serde_json::from_slice(&std::fs::read(&journal).unwrap()).unwrap();
     assert_eq!(parsed["step"], "drop");
-    assert!(!wake.join("paused").exists());
-    assert_eq!(std::fs::read(wake.join("answer")).unwrap(), b"keep this");
+    assert_eq!(hold_of(home.path(), session), None);
+    assert_eq!(wakes_of(home.path(), session), Some(kept));
     assert!(store.read(session).await.unwrap().is_some());
 }
 
@@ -1024,9 +1052,8 @@ async fn destination_import(scenario: DestinationCase) {
         .await
         .unwrap()
         .unwrap();
-    let wake = home.path().join("wakes").join(session);
     assert_eq!(
-        std::fs::read_to_string(wake.join("paused")).unwrap(),
+        hold_of(home.path(), session).unwrap(),
         format!("moving:{id}")
     );
     let journal = |id| run.join("moves").join(format!("{id}.json"));
@@ -1064,7 +1091,7 @@ async fn destination_import(scenario: DestinationCase) {
         assert!(store.headers().await.unwrap().is_empty());
         assert!(!journal(id).exists());
         assert!(journal(next).exists());
-        assert!(!wake.exists());
+        assert_eq!(wakes_of(home.path(), session), None);
         wire.send(send(
             json!({"id":next,"op":"drop","generation":1,"hash":hash}),
         ))
@@ -1091,7 +1118,7 @@ async fn destination_import(scenario: DestinationCase) {
                 .is_err()
         );
         assert!(journal(id).exists());
-        assert!(wake.join("paused").exists());
+        assert!(hold_of(home.path(), session).is_some());
         gate.enabled.store(false, Ordering::Relaxed);
         gate.permits.add_permits(1);
         assert_eq!(
@@ -1112,7 +1139,7 @@ async fn destination_import(scenario: DestinationCase) {
         .await
         .unwrap();
         assert!(store.headers().await.unwrap().is_empty());
-        assert!(!wake.exists());
+        assert_eq!(wakes_of(home.path(), session), None);
         wire.send(send(
             json!({"id":id,"op":"switch","generation":1,"hash":hash,"safeSwitch":true}),
         ))
@@ -1156,7 +1183,7 @@ async fn destination_import(scenario: DestinationCase) {
         })
         .await
         .unwrap();
-        assert!(!wake.exists());
+        assert_eq!(wakes_of(home.path(), session), None);
         assert!(store.headers().await.unwrap().is_empty());
     }
     assert_eq!(source_store.headers().await.unwrap().len(), 25);
