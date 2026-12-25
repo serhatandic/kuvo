@@ -627,7 +627,9 @@ impl Driver {
             .get(&row.id)
             .copied()
             .unwrap_or(self.looking_since);
-        if let Some(delay) = waiting_delay(
+        // (By what's shown, not by the time alone: it can come to wait between the look at what
+        // waits and this one, with the disk work in between.)
+        if !self.waiting.borrow().contains(&row.id) && let Some(delay) = waiting_delay(
             row,
             now,
             sending.map(|s| ticks.saturating_duration_since(s.since)),
@@ -3152,8 +3154,8 @@ fn waiting_on_peer(row: &Journal, now: Millis, sent: Option<Duration>, heard: Du
         )
 }
 
-/// Both the last heard and the sent/asked age must cross their boundary. Once
-/// the waiting row is shown, no further timer is needed until new mail arrives.
+/// Both the last heard and the sent/asked age must cross their boundary: nothing is left of it
+/// once they have. A row shown as waiting needs no timer until new mail arrives.
 fn waiting_delay(
     row: &Journal,
     now: Millis,
@@ -3161,9 +3163,6 @@ fn waiting_delay(
     heard: Duration,
 ) -> Option<Duration> {
     let (asked, delay) = waiting_basis(row)?;
-    if waiting_on_peer(row, now, sent, heard) {
-        return None;
-    }
     let due = delay + Duration::from_millis(1);
     let since_ask = sent.unwrap_or_else(|| {
         if asked > now {
@@ -3419,9 +3418,10 @@ mod tests {
             None,
             Duration::from_secs(91)
         ));
+        // Come to wait since the last look, before it's shown: it's looked at again at once.
         assert_eq!(
             waiting_delay(&row, 101_001, None, Duration::from_secs(91)),
-            None
+            Some(Duration::ZERO)
         );
     }
 

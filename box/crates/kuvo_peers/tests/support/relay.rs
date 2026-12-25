@@ -154,8 +154,16 @@ impl TestRelay {
         }
     }
 
+    /// The same, with the clock going by itself again after it: a paused one leaps to the next
+    /// timer whenever all wait for a socket or a disk, past what the connection stands.
+    pub(crate) async fn pass_alive(&mut self, elapsed: Duration) {
+        tokio::time::pause();
+        self.advance_alive(elapsed).await;
+        tokio::time::resume();
+    }
+
     pub(crate) async fn frame(&mut self) -> (Kind, u32, Vec<u8>) {
-        let sent = self.binary().await;
+        let sent = self.said().await;
         assert_eq!(sent[0], 2);
         assert_eq!(sent[1..17], PEER_ADDRESS);
         let (kind, number, body) = frames::read_frame(&sent[17..]).unwrap();
@@ -179,9 +187,22 @@ impl TestRelay {
         self.mailed("move").await
     }
 
-    pub(crate) async fn mailed(&mut self, field: &str) -> serde_json::Value {
+    /// What it says next to somebody. A computer that heard nothing for a while asks whether the
+    /// relay is there, and leaves it without an answer: as the real one, this hands it its own
+    /// message back.
+    async fn said(&mut self) -> Vec<u8> {
         loop {
             let sent = self.binary().await;
+            if sent.first() != Some(&2) || sent.len() != 17 {
+                return sent;
+            }
+            self.send(sent).await;
+        }
+    }
+
+    pub(crate) async fn mailed(&mut self, field: &str) -> serde_json::Value {
+        loop {
+            let sent = self.said().await;
             if sent.get(1..17) != Some(PEER_ADDRESS.as_slice()) {
                 continue;
             }
