@@ -557,6 +557,16 @@ impl Case {
         message
     }
 
+    /// Another agent's report or a wake-up, as Kuvo hands it over.
+    async fn hears(&mut self, id: &str, text: &str, delivery: Delivery) -> String {
+        self.sent += 1;
+        let message = format!("msg_test{:08}", self.sent);
+        let mut input = Input::new(message.clone(), text.into(), Vec::new(), delivery);
+        kuvo_store::message_origin::mark_person(&mut input.metadata, false);
+        self.runs.prompt(id.into(), input, None).await.unwrap();
+        message
+    }
+
     fn with<T>(&self, read: impl FnOnce(&mut Script) -> T) -> T {
         read(&mut self.script.lock().unwrap())
     }
@@ -4607,6 +4617,12 @@ async fn posted_answers_in_the_conversation_keep_their_author_and_are_readable_b
 struct StandPlans(Mutex<Option<kuvo_agents::suggestions::Held>>, Mutex<Vec<String>>);
 
 impl kuvo_agents::suggestions::Plans for StandPlans {
+    /// (As the box reads a bot's: `kuvo_engine::bot_turns`.)
+    fn tells_person(&self, _: &Value, rows: &[Value], end: usize, _: bool) -> bool {
+        let turn = rows[end + 1..].iter().take_while(|row| row["type"] != "idle");
+        !turn.filter_map(|row| row["text"].as_str()).any(|text| text.contains("[note]") || text.starts_with("[Group chat"))
+    }
+
     fn held(&self, _: &str, _: &str, session: Option<&str>) -> Option<kuvo_agents::suggestions::Held> {
         self.1.lock().unwrap().extend(session.map(str::to_owned));
         self.0.lock().unwrap().clone()
@@ -4663,6 +4679,18 @@ impl Suggesting {
 
     fn asked(&self) -> usize {
         self.case.with(|script| script.judged.len())
+    }
+
+    /// Nothing more was asked for than those `asked`, and `now` shows: another conversation, open
+    /// too, got its own after whatever came before.
+    async fn still_only(&mut self, asked: usize, shown: &Shown, now: Option<&kuvo_agents::suggestions::Suggestion>) {
+        let mode = self.case.with(|script| std::mem::replace(&mut script.mode, Mode::Replies));
+        let other = self.case.create(&format!("ses_witness{}", self.case.sent));
+        let mut witness = self.suggestions.watch(&other);
+        self.case.send(&other, "Fix the witness", Delivery::Steer).await;
+        suggested(&mut witness).await;
+        self.case.with(|script| script.mode = mode);
+        assert_eq!((self.asked(), shown.borrow().as_ref()), (asked + 1, now));
     }
 
     /// One more answered message, and one the suggestions had every chance to follow: a second
@@ -4727,9 +4755,9 @@ async fn a_model_kuvo_picks_is_a_small_one_of_the_same_agent() {
 async fn a_picked_model_this_computer_does_not_have_leaves_the_pick_to_kuvo() {
     use kuvo_agents::suggestions::Standing;
     let mut on = Suggesting::new("Run the tests again").await;
-    let id = on.case.create("ses_elsewhere_only");
-    let mut shown = on.suggestions.watch(&id);
-    for (picked, missing) in [("codex-cli/stand-large", "stand-large"), ("claude-code/haiku", "Claude Code")] {
+    for (n, (picked, missing)) in [("codex-cli/stand-large", "stand-large"), ("claude-code/haiku", "Claude Code")].into_iter().enumerate() {
+        let id = on.case.create(&format!("ses_elsewhere_only{n}"));
+        let mut shown = on.suggestions.watch(&id);
         on.pick(Some(picked));
         assert_eq!(on.suggestions.standing().await, Standing::Missing { name: missing.into() });
         let asked = on.asked();
@@ -4740,18 +4768,46 @@ async fn a_picked_model_this_computer_does_not_have_leaves_the_pick_to_kuvo() {
     }
 }
 
-// What a session it started reports lands after its answer, or while it answers: the person is
-// still to write next, so what it said last is followed by one (#6791).
+// A bot that leads others hears from them all evening. What it said to the person last keeps its
+// suggestion, whatever began that turn and whatever comes after, until they write or it says
+// something new to them (#6791).
 #[tokio::test]
-async fn a_report_after_the_answer_does_not_cost_the_suggestion() {
-    let mut on = Suggesting::new("Run the tests again").await;
+async fn what_was_said_last_keeps_its_suggestion_until_its_answered_or_something_new_is_said() {
+    let mut on = Suggesting::new("Yes to both").await;
     let id = on.case.create("ses_leads");
     let mut shown = on.suggestions.watch(&id);
-    on.case.send(&id, "Fix the login", Delivery::Steer).await;
+    // A report begins the turn that ends with a question.
+    let asked = on.case.hears(&id, "[Message from Mira] Both are ready. Merge them?", Delivery::Steer).await;
     let first = suggested(&mut shown).await;
-    let report = on.case.send(&id, "[Message from Mira] The login is fixed.", Delivery::Steer).await;
-    let after = tokio::time::timeout(Duration::from_secs(10), shown.wait_for(|shown| shown.as_ref().is_some_and(|shown| shown.id != first.id))).await;
-    assert_eq!(after.expect("another suggestion").unwrap().clone().unwrap().id, report);
+    assert_eq!((first.id.as_str(), first.text.as_str()), (asked.as_str(), "Yes to both"));
+    assert!(on.case.with(|script| script.judged[0].0.contains("Merge them?")));
+    on.case.settled(&id, 1).await;
+    // A second report has it at work, with a third waiting; both end in a quiet note.
+    on.case.with(|script| script.mode = Mode::Works);
+    on.case.hears(&id, "[Message from Ada] [note] Still building.", Delivery::Steer).await;
+    until("the second report's turn", || on.case.runs().len() == 2).await;
+    on.case.hears(&id, "[Wake-up] [note] The build is green.", Delivery::Queue).await;
+    assert_eq!(shown.borrow().as_ref(), Some(&first));
+    on.case.with(|script| script.mode = Mode::Replies);
+    on.case.release(Outcome::Succeeded);
+    on.case.settled(&id, 3).await;
+    on.case.hears(&id, "[Group chat \"Launch\"] Your turn", Delivery::Steer).await;
+    on.case.settled(&id, 4).await;
+    on.still_only(1, &shown, Some(&first)).await;
+    // Something new said to them.
+    on.case.hears(&id, "[Message from Ada] Built. Release it?", Delivery::Steer).await;
+    tokio::time::timeout(Duration::from_secs(10), shown.wait_for(|now| now.as_ref().is_some_and(|now| now.id != first.id))).await.expect("the new one's").unwrap();
+    // They write, while other work is on: it's gone at once, and that work's note brings none back.
+    on.case.with(|script| script.mode = Mode::Works);
+    let runs = on.case.runs().len();
+    on.case.hears(&id, "[Wake-up] [note] Look again.", Delivery::Steer).await;
+    until("work of its own", || on.case.runs().len() == runs + 1).await;
+    on.case.send(&id, "Yes, release it", Delivery::Queue).await;
+    tokio::time::timeout(Duration::from_secs(10), shown.wait_for(Option::is_none)).await.expect("it goes").unwrap();
+    let before = on.asked();
+    on.case.release(Outcome::Succeeded);
+    until("their own turn", || on.case.runs().len() == runs + 2).await;
+    on.still_only(before, &shown, None).await;
 }
 
 // Turned off on another computer, what's shown here goes too.
@@ -4781,8 +4837,8 @@ async fn a_conversation_nobody_has_open_waits_for_its_suggestion() {
     assert_eq!(on.asked(), 1);
 }
 
-// Off, nothing is asked of any model; and only a person's own messages, answered whole, are
-// followed by one.
+// Off, nothing is asked of any model; and only what an agent said to the person, whole, is followed
+// by one.
 #[tokio::test]
 async fn nothing_is_suggested_where_it_should_not_be() {
     let mut on = Suggesting::new("Run the tests again").await;
@@ -4797,8 +4853,8 @@ async fn nothing_is_suggested_where_it_should_not_be() {
     on.pick(Some("codex-cli/stand-mini"));
     let id = on.case.create("ses_quiet");
     let mut shown = on.suggestions.watch(&id);
-    for text in ["[Message from Mira] Is it done?", "[Wake-up] Look again", "[Group chat \"Launch\"] Your turn"] {
-        on.case.send(&id, text, Delivery::Steer).await;
+    for text in ["[Message from Mira] [note] Done.", "[Wake-up] [note] Nothing new.", "[Group chat \"Launch\"] Your turn"] {
+        on.case.hears(&id, text, Delivery::Steer).await;
         turn_idle(&mut on.case.events, &id).await;
         on.nothing_for(&mut shown).await;
     }

@@ -911,6 +911,7 @@ mod tests {
             "accounts/*/checkUpdates",
             "accounts/*/rename",
             "models/subagent-model",
+            "models/subagent-thinking",
             "usage/underTenPercent",
         ]);
     }
@@ -943,6 +944,7 @@ mod tests {
             (Section::Agents, "agents", Some("add")),
             (Section::Agents, "claude-code", Some("import")),
             (Section::Models, "suggestion-model", None),
+            (Section::Models, "suggestion-thinking", None),
             (Section::Mcp, "servers", Some("add")),
             (Section::Skills, "places", Some("add")),
             (Section::Accounts, "agents-updates", Some("updateAll")),

@@ -6,6 +6,7 @@ use crate::{
     accounts::{AgentKind, Provider},
     permissions::{ConfigLocation, Effect, Rule},
 };
+use kuvo_protocol::settings_pages::models::SUBAGENT_LEVEL;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -54,6 +55,8 @@ struct Definition {
 pub struct Subagents {
     agents: Vec<Definition>,
     model: Option<Model>,
+    /// How hard that model thinks, where somebody picked it.
+    level: Option<String>,
     opencode: Value,
 }
 
@@ -72,6 +75,7 @@ impl Source {
         let source = self.clone();
         let setting = tokio::task::spawn_blocking(move || source.settings()).await??;
         let model = Model::parse(&setting["subagent_model"]);
+        let level = SUBAGENT_LEVEL.picked(&setting).map(str::to_owned);
         let rows = setting["agents"]
             .as_object()
             .into_iter()
@@ -123,6 +127,7 @@ impl Source {
         Ok(Subagents {
             agents,
             model,
+            level,
             opencode,
         })
     }
@@ -193,6 +198,8 @@ pub struct ClaudeSettings {
     pub agents: Map<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 impl Subagents {
@@ -235,6 +242,7 @@ impl Subagents {
                 .map(|agent| (agent.name.clone(), agent.rules.clone()))
                 .collect(),
             model: native(self.model.as_ref(), AgentKind::Claude).map(str::to_owned),
+            effort: native(self.model.as_ref(), AgentKind::Claude).and(self.level.clone()),
         }
     }
 
@@ -294,6 +302,9 @@ impl Subagents {
         }
         if let Some(model) = native(self.model.as_ref(), AgentKind::Codex) {
             config.insert("agents.default_subagent_model".into(), json!(model));
+            if let Some(level) = &self.level {
+                config.insert("agents.default_subagent_reasoning_effort".into(), json!(level));
+            }
         }
         Ok(config)
     }
@@ -535,7 +546,10 @@ pub fn opencode_layer(settings: &Value, providers: Option<&BTreeSet<String>>) ->
             && providers.is_none_or(|providers| providers.contains(&parsed.provider)))
             .then(|| format!("{}/{}", parsed.provider, parsed.id))
     };
-    let default = model(&settings["subagent_model"]);
+    let default = model(&settings["subagent_model"]).map(|model| match SUBAGENT_LEVEL.picked(settings) {
+        Some(level) => format!("{model}#{level}"),
+        None => model,
+    });
     let mut agents: Map<String, Value> = settings["agents"]
         .as_object()
         .into_iter()
@@ -609,6 +623,16 @@ mod tests {
             disallowed(&make(json!([{"action":"*","resource":"*","effect":"deny"}])).rules)
                 .contains(&"Bash")
         );
+    }
+
+    #[test]
+    fn the_level_picked_for_subagents_goes_with_their_model_to_its_own_agent() {
+        let home = tempfile::tempdir().unwrap();
+        let on = |provider: &str| Subagents { model: Some(Model { provider: provider.into(), id: "one".into() }), level: Some("high".into()), ..Subagents::default() };
+        let effort = |subagents: &Subagents| (subagents.claude().effort, subagents.codex(home.path()).unwrap().get("agents.default_subagent_reasoning_effort").cloned());
+        assert_eq!(effort(&on("claude-code@work")), (Some("high".into()), None));
+        assert_eq!(effort(&on("codex-cli")), (None, Some(json!("high"))));
+        assert_eq!(effort(&on("openai")), (None, None));
     }
 
     /// One that only reads is held to it where an agent takes its rules, and told so elsewhere.
@@ -738,6 +762,9 @@ mod tests {
             opencode_layer(&json!({"subagent_model":"gpt-5"}), None),
             json!({})
         );
+        // How hard it thinks, on that model alone.
+        let level = |level: &str| opencode_layer(&json!({"subagent_model":"openai/gpt-5","subagent_thinking":level}), None)["agents"]["general"]["model"].clone();
+        assert_eq!((level("openai/gpt-5#high"), level("openai/gpt-4#high")), (json!("openai/gpt-5#high"), json!("openai/gpt-5")));
         // Chosen for every computer, and this one hasn't got either's provider.
         assert_eq!(
             opencode_layer(&settings, Some(&BTreeSet::from(["mistral".to_owned()])))["agents"],

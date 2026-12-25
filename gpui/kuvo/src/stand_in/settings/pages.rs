@@ -367,6 +367,11 @@ impl Settings {
                 self.archive.insert("autoArchiveDays".into(), json!(picked.days));
                 self.archive.insert("autoArchiveMerged".into(), json!(picked.merged));
             },
+            row if let Some(level) = models::level(row) => {
+                if let Some(kept) = value.as_str().and_then(|picked| level.kept(&self.config, picked)) {
+                    self.config[level.key] = kept;
+                }
+            }
             row => if let Some(setting) = models::setting(row) {
                 self.config[setting.key] = if value == models::AUTOMATIC { Value::Null } else { value.clone() };
             },
