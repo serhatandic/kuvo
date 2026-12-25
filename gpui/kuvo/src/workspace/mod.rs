@@ -562,7 +562,11 @@ impl Workspace {
             view.update(cx, |view, cx| view.set_account(account.clone(), cx));
         }
         if let Some((_, bots)) = areas.iter().find(|(area, _)| *area == Area::Bots) {
-            bots.update(cx, |bots, cx| bots.set_moves(moves.clone(), cx));
+            let workspace = cx.weak_entity();
+            bots.update(cx, |bots, cx| {
+                bots.set_moves(moves.clone(), cx);
+                bots.set_workspace(workspace);
+            });
         }
         let insights = cx.new(|cx| crate::insights::InsightsView::new(client.clone(), window, cx));
         cx.observe(&insights, |_, _, cx| cx.notify()).detach();

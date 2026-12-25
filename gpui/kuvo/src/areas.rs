@@ -186,6 +186,8 @@ pub enum Go {
 pub(crate) struct InColumn {
     pub narrow: bool,
     pub marked: Marked,
+    /// What's open under a group chat's row, by its key: its new name, or whether to delete it.
+    pub popover: Option<(String, gpui::AnyView)>,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -208,6 +210,8 @@ pub struct AreaView {
     in_column: InColumn,
     client: BoxClient,
     moves: Option<gpui::Entity<crate::moves::MovesView>>,
+    /// The window's, which opens a group chat's menu and what it asks.
+    workspace: Option<gpui::WeakEntity<crate::workspace::Workspace>>,
     live: bool,
     bots: Reading<Bots>,
     sandbox_bots: crate::bot_face::SandboxBots,
@@ -398,7 +402,7 @@ impl AreaView {
                 group_chats::Event::Session(id) => cx.emit(Go::Session(id.clone())),
             }));
         }
-        AreaView { group_chats, moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, window_away: false, arrived: None, left: Default::default(), followed_meanwhile: None, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, in_column: InColumn::default(), client, live, bots: Reading::NotYet, sandbox_bots: Default::default(), queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_shortcuts: shortcuts, _settings_changes: changes, row_bounds: Default::default(), pins: Default::default() }
+        AreaView { group_chats, moves: None, workspace: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, window_away: false, arrived: None, left: Default::default(), followed_meanwhile: None, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, in_column: InColumn::default(), client, live, bots: Reading::NotYet, sandbox_bots: Default::default(), queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_shortcuts: shortcuts, _settings_changes: changes, row_bounds: Default::default(), pins: Default::default() }
     }
 
     /// Settings' view, in the Settings area; a computer's settings, in Computers while they're
@@ -417,6 +421,10 @@ impl AreaView {
         if let Some(page) = &self.page {
             page.update(cx, |page, cx| page.set_runs_on(computers, now, cx));
         }
+    }
+
+    pub(crate) fn set_workspace(&mut self, workspace: gpui::WeakEntity<crate::workspace::Workspace>) {
+        self.workspace = Some(workspace);
     }
 
     pub fn set_moves(&mut self, moves: gpui::Entity<crate::moves::MovesView>, cx: &mut Context<Self>) {
@@ -916,6 +924,13 @@ impl AreaView {
                 let list = self.group_chats.as_ref()?.read(cx).list.as_ref()?;
                 Some(kuvo_box::group_chats::GroupChatId::of_earlier(id).is_some_and(|id| list.group_chats.iter().any(|chat| chat.group_chat.id == id.as_str())))
             }
+            // (One whose computer hasn't said yet may still come.)
+            (Area::Bots, "group_chat") if group_chats::reference(key).is_some() => {
+                let list = self.group_chats.as_ref()?.read(cx).list.as_ref()?;
+                let listed = list.group_chats.iter().any(|chat| group_chats::key(&chat.group_chat) == key);
+                let coming = list.computers.iter().any(|computer| computer.freshness == kuvo_box::group_chats::Freshness::Checking);
+                if !listed && coming { None } else { Some(listed) }
+            }
             (Area::Bots, "bot" | "elsewhere") => match &self.bots {
                 Reading::NotYet => None,
                 Reading::Failed(_) => Some(true),
@@ -974,6 +989,30 @@ impl AreaView {
         };
         self.select(next.cloned(), cx);
         cx.emit(PickedAfterDelete);
+    }
+
+    /// A group chat deleted here: gone from the list once its computer says so. Whether another was
+    /// picked in its place.
+    pub(crate) fn group_chat_deleted(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let picked = self.selected.as_deref() == Some(key);
+        if picked {
+            self.pick_after_delete(key, cx);
+        }
+        if let Some(chats) = &self.group_chats {
+            chats.update(cx, |chats, _| chats.forget(key));
+        }
+        if !self.live {
+            self.reread_group_chats(cx);
+        }
+        cx.notify();
+        picked
+    }
+
+    pub(crate) fn reread_group_chats(&mut self, cx: &mut Context<Self>) {
+        if let Some(chats) = &self.group_chats {
+            let selected = self.selected.clone();
+            chats.update(cx, |chats, cx| chats.refresh(selected.as_deref(), true, cx));
+        }
     }
 
     pub(crate) fn pick(&mut self, key: String, cx: &mut Context<Self>) {

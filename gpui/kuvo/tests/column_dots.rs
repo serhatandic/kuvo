@@ -62,6 +62,8 @@ fn quiet() -> StandIn {
     for bot in ["bot_mira", "bot_inbox", "bot_release", "bot_docs"] {
         stand_in.set_bot_now(bot, json!({ "working": 0, "asking": 0, "state": "idle", "since": NOW - 3_600_000. }));
     }
+    // (Its first message is yours to write.)
+    stand_in.group_chat_rests("group_chat_grpplanning");
     for id in ["ses_cms", "ses_limits", "ses_move"] {
         stand_in.set_facts(id, |facts| {
             facts.as_object_mut().map(|facts| facts.remove("asked"));
@@ -74,11 +76,13 @@ fn quiet() -> StandIn {
 fn opening_the_one_new_thing_leaves_the_column_plain(cx: &mut TestAppContext) {
     let stand_in = quiet();
     stand_in.group_chat_rests("group_chat_grplaunch");
-    let (_workspace, cx) = open(cx, stand_in, Area::Sessions);
+    let (workspace, cx) = open(cx, stand_in, Area::Sessions);
     // Only a group chat has something you haven't read: its row says so, and nothing else does.
     assert!(shown(cx, "group-group_chat_grplaunch-unread"));
     assert!(!shown(cx, "column-queue-dot") && says_hidden(cx).is_none(), "a new reply isn't waiting on you");
     click(cx, "group-group_chat_grplaunch");
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
     assert!(!shown(cx, "group-group_chat_grplaunch-unread"));
 }
 

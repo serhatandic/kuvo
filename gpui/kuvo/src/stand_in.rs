@@ -336,6 +336,8 @@ struct State {
     live_group_chat: Option<Value>,
     /// More of them in the list: each a summary.
     group_chat_rows: Vec<Value>,
+    group_chat_held: Option<String>,
+    group_chat_refuses: Option<String>,
     /// What a member did for one of its messages, newest first; none: it isn't found.
     /// Those following its bots (`kuvo/bots/events`).
     bots_followers: HashMap<u64, Sender<String>>,
@@ -2408,6 +2410,16 @@ impl StandIn {
         change(self.state().group_chat_rows.iter_mut().find(|row| row["groupChat"]["id"] == id).expect("it's listed"));
     }
 
+    /// Why no group chat can be renamed or deleted now.
+    pub fn group_chats_held(&self, why: &str) {
+        self.state().group_chat_held = Some(why.to_owned());
+    }
+
+    /// Why renaming or deleting a group chat fails, or that it works again.
+    pub fn group_chats_refuse(&self, why: Option<&str>) {
+        self.state().group_chat_refuses = why.map(str::to_owned);
+    }
+
     /// What its group chat is called, once it has one.
     pub fn group_chat_is_called(&self, name: &str) {
         if let Some(detail) = &mut self.state().live_group_chat { detail["summary"]["name"] = name.into(); }
@@ -4395,6 +4407,11 @@ impl State {
         }
     }
 
+    fn group_chat_summary(&mut self, id: &str) -> Option<&mut Value> {
+        let open = self.live_group_chat.as_mut().map(|chat| &mut chat["summary"]);
+        self.group_chat_rows.iter_mut().chain(open).find(|row| row["groupChat"]["id"] == id)
+    }
+
     fn has_group_chats(&self) -> bool {
         self.live_group_chat.is_some() || !self.group_chat_rows.is_empty()
     }
@@ -5417,6 +5434,20 @@ impl StandIn {
                 row["unread"] = false.into();
                 answer(200, json!({"operation":body["operation"],"groupChat":row["groupChat"],"status":"accepted"}))
             }
+            ("GET", ["kuvo", "group_chats", id, "actions"]) if let Some(row) = state.group_chat_summary(id).cloned() => answer(200, group_chats::actions(&row, state.group_chat_held.as_deref())),
+            ("POST", ["kuvo", "group_chats", id, what @ ("rename" | "delete")]) if let Some(chat) = state.group_chat_summary(id).map(|row| row["groupChat"].clone()) => {
+                let status = if state.group_chat_refuses.is_some() { "failed" } else { "accepted" };
+                let mut receipt = json!({"operation":body["operation"],"groupChat":chat,"status":status});
+                if let Some(why) = &state.group_chat_refuses {
+                    receipt["words"] = why.as_str().into();
+                } else if *what == "rename" {
+                    state.group_chat_summary(id).expect("it's listed")["name"] = body["name"].clone();
+                } else {
+                    state.group_chat_rows.retain(|row| row["groupChat"]["id"] != *id);
+                    state.live_group_chat.take_if(|chat| chat["summary"]["groupChat"]["id"] == *id);
+                }
+                answer(200, receipt)
+            }
             ("GET", ["kuvo", "group_chats", "group_chat_search"]) if let Some(chat) = &state.live_group_chat => answer(200, chat.clone()),
             ("GET", ["kuvo", "info"]) => {
                 let mut features: Vec<&str> = kuvo_box::gate::REQUIRED.to_vec();
@@ -5432,7 +5463,7 @@ impl StandIn {
                 if state.marketplace.fleet_advertised() {
                     features.extend([kuvo_box::marketplace::REMOTE_SIGN_IN, kuvo_box::marketplace::SIGN_IN_ALL, kuvo_box::marketplace::TURN_OFF]);
                 }
-                if state.has_group_chats() { features.push(kuvo_box::group_chats::FEATURE); }
+                if state.has_group_chats() { features.extend([kuvo_box::group_chats::FEATURE, kuvo_box::group_chats::MANAGE_FEATURE]); }
                 features.push("box.tray");
                 features.extend(state.queue.features());
                 if state.output_kind_filter { features.push("outputs.kind"); }

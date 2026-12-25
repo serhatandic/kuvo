@@ -2675,6 +2675,9 @@ fn bots_page(workspace: &Workspace, cx: &gpui::App) -> gpui::Entity<BotsView> {
     workspace.area_view(Area::Bots).and_then(|view| view.read(cx).page().cloned()).expect("Bots")
 }
 
+fn group_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Bots, "group_chat:group_chat_grplaunch:keyA", window, cx);
+}
 fn group_chat_live(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "group_chat:group_chat_search:keyA", window, cx);
 }

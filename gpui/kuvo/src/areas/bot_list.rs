@@ -331,6 +331,12 @@ impl AreaView {
         }
     }
 
+    /// A listed group chat, by its row's key.
+    pub(crate) fn group_chat_row(&self, key: &str, cx: &App) -> Option<kuvo_box::group_chats::GroupChatSummary> {
+        let list = self.led_view(cx)?.list.as_ref()?;
+        list.group_chats.iter().find(|chat| group_chats::key(&chat.group_chat) == key).cloned()
+    }
+
     fn led_group_chats(&self, cx: &App) -> Vec<kuvo_box::group_chats::GroupChatSummary> {
         self.led_view(cx).and_then(|chats| chats.list.as_ref()).map(|list| list.group_chats.clone()).unwrap_or_default()
     }
@@ -370,6 +376,8 @@ impl AreaView {
         let row = self.draggable(entry, row, pinned, cx);
         let row = if entry.chat { row.group(faces_group(&entry.id)) } else { crate::bot_face::wakes(row, &entry.id, Some(focus)) };
         let row = self.noting_bounds(&entry.key, row);
+        let open = self.in_column.popover.as_ref().filter(|(key, _)| *key == entry.key);
+        let row = row.when_some(open, |row, (_, popover)| row.relative().child(crate::session_menu::row_anchored_popover(popover.clone().into_any_element())));
         self.with_menu(entry, row, pinned, cx)
     }
 

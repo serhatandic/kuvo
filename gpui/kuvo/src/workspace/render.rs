@@ -265,8 +265,8 @@ impl Render for Workspace {
         let back = crate::restart::went_back(cx).filter(|_| !self.noted).map(|(version, words)| crate::restart::back_card(words, version, self.composer_in_view(cx), cx));
         let docks = layout.docks;
         let activity = self.activity.as_ref().zip(layout.activity).map(|((_, card), width)| crate::work_bars::column(card, width));
-        let panel = (self.panel_shown(cx) && docks).then(|| self.panel_card(cx));
-        let sheet = (self.panel_shown(cx) && !docks).then(|| self.panel_sheet(viewport, window, cx));
+        let panel = (self.panel_shown() && docks).then(|| self.panel_card(cx));
+        let sheet = (self.panel_shown() && !docks).then(|| self.panel_sheet(viewport, window, cx));
         div()
             .relative()
             .key_context("Workspace")

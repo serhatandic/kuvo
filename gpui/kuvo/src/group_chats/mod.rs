@@ -60,6 +60,7 @@ pub(crate) struct GroupChats {
     form: create::Form,
     chats: HashMap<String, Entity<Chat>>,
     active: Option<Entity<Chat>>,
+    gone: bool,
     links: Vec<Subscription>,
 }
 
@@ -85,6 +86,7 @@ impl GroupChats {
             form: Default::default(),
             chats: HashMap::new(),
             active: None,
+            gone: false,
             links: vec![],
         }
     }
@@ -131,6 +133,7 @@ impl GroupChats {
             return;
         }
         self.selected = selected.map(str::to_owned);
+        self.gone = false;
         self.links.clear();
         if let Some(old) = self.active.take() {
             old.update(cx, |v, cx| v.show(false, cx));
@@ -236,12 +239,27 @@ impl GroupChats {
             }
         }));
     }
+    /// Whether the one open left the list while it was open: deleted, here or on another computer.
+    fn watch_gone(&mut self, now: &GroupChatList) {
+        let Some(open) = self.selected.as_deref().and_then(reference) else { return };
+        let has = |list: &GroupChatList| list.group_chats.iter().any(|chat| chat.group_chat == open);
+        if has(now) {
+            self.gone = false;
+        } else if self.list.as_ref().is_some_and(has) && !now.computers.iter().any(|c| c.freshness == Freshness::Checking) {
+            self.gone = true;
+        }
+    }
+    /// A deleted one's page and what was typed there.
+    pub(crate) fn forget(&mut self, key: &str) {
+        self.chats.remove(key);
+    }
     fn listed(&mut self, answer: kuvo_box::Result<GroupChatList>, cx: &mut Context<Self>) {
         match answer {
             Ok(list) => {
                 if let Some(chat) = &self.active {
                     chat.update(cx, |v, _| v.computer = list.computers.first().map(|c| c.name.clone()));
                 }
+                self.watch_gone(&list);
                 self.list = Some(list);
                 self.problem = None;
             }
@@ -257,6 +275,8 @@ impl Render for GroupChats {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = if !self.client.advertises(FEATURE) {
             Notice::inline("group-chats-unavailable", Tone::Warning, "Update this computer to start a group chat.").into_any_element()
+        } else if self.active.is_some() && self.gone {
+            Empty::new("group-chat-gone", "This Group Chat Was Deleted").then("Its members keep their own conversations and files.").fill().into_any_element()
         } else if let Some(chat) = &self.active {
             chat.clone().into_any_element()
         } else {

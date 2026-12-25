@@ -4,6 +4,9 @@
 //! `kuvo_box::session_actions`): this module only adds platform conventions ("…" when asking,
 //! a separator before destructive actions, keyboard shortcut hints `⌘R` / `⌘⌫` / `⇧⌘⌫`) and
 //! skips action IDs this client doesn't have a control for.
+//!
+//! A group chat has the same menu and popovers (`GET kuvo/group_chats/<id>/actions`). Where a
+//! session's ID is asked for here, it goes by its row's key.
 
 use kuvo_ui::Raised as _;
 use std::{cell::Cell, collections::HashMap, rc::Rc};
@@ -17,12 +20,13 @@ use kuvo_box::accounts::Confirm;
 use kuvo_box::session_actions::Actions;
 use kuvo_box::{BoxClient, Listing};
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, StyledType, TextField, TextFieldEvent, TypeSize,
+    ActiveTheme, Button, ButtonSize, IconName, StyledType, TextField, TextFieldEvent, TypeSize,
     anchor::{Placement, Popover},
     menu::{Menu, MenuEntry, MenuItem, PopoverMenuHandle},
     theme::space,
 };
 
+use crate::group_chats;
 use crate::workspace::Workspace;
 
 actions!(session_menu, [RenameSession, ArchiveSession, DeleteSession]);
@@ -39,6 +43,19 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// What `of`, a session or a group chat, offers now.
+pub(crate) fn read_actions(client: &BoxClient, of: &str) -> kuvo_box::Result<Actions> {
+    group_chats::reference(of).map_or_else(|| client.session_actions(of), |chat| client.group_chat_actions(&chat))
+}
+
+fn rename(client: &BoxClient, of: &str, name: &str) -> kuvo_box::Result<()> {
+    group_chats::reference(of).map_or_else(|| client.rename_session(of, name).map(|_| ()), |chat| client.rename_group_chat(&chat, name))
+}
+
+fn delete(client: &BoxClient, of: &str, named: Option<&str>) -> kuvo_box::Result<()> {
+    group_chats::reference(of).map_or_else(|| client.delete_session(of, named), |chat| client.delete_group_chat(&chat))
+}
+
 /// Where a session's popover (Rename or Delete confirm) anchors.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PopoverAnchor {
@@ -46,8 +63,12 @@ pub enum PopoverAnchor {
     TitleBar,
 }
 
-/// Extracts the session ID from a sidebar row key (`session-*:<id>`, `found:<id>`, `needs:<id>`).
+/// Extracts the session ID from a sidebar row key (`session-*:<id>`, `found:<id>`, `needs:<id>`);
+/// a group chat goes by its key.
 pub(crate) fn session_from_row_key(key: &str) -> Option<&str> {
+    if group_chats::reference(key).is_some() {
+        return Some(key);
+    }
     let (prefix, id) = key.split_once(':')?;
     (prefix.starts_with("session-") || prefix == "found" || prefix == "needs").then_some(id)
 }
@@ -86,6 +107,13 @@ impl ActivePopover {
     pub fn anchor(&self) -> &PopoverAnchor {
         match self {
             Self::Rename { anchor, .. } | Self::Delete { anchor, .. } => anchor,
+        }
+    }
+
+    pub(crate) fn view(&self) -> gpui::AnyView {
+        match self {
+            Self::Rename { view, .. } => view.clone().into(),
+            Self::Delete { view, .. } => view.clone().into(),
         }
     }
 
@@ -199,7 +227,8 @@ impl SessionMenu {
     pub(crate) fn mark_changed_actions(&mut self, previous: &Listing, current: &Listing) {
         // A confirmation belongs to the computer that supplied it, even when
         // another computer takes over the same row while the question is open.
-        if let Some(popover) = &self.active_popover {
+        // (A group chat isn't in this list: it goes with its row.)
+        if let Some(popover) = self.active_popover.as_ref().filter(|popover| group_chats::reference(popover.session()).is_none()) {
             let id = popover.session();
             let was = previous.computer_of(id);
             let now = current.computer_of(id);
@@ -214,7 +243,7 @@ impl SessionMenu {
             }
         }
         self.row_actions.retain(|id, _| {
-            current.sessions().contains_key(id) && previous.computer_of(id) == current.computer_of(id)
+            group_chats::reference(id).is_none() && current.sessions().contains_key(id) && previous.computer_of(id) == current.computer_of(id)
         });
         for (id, entry) in &mut self.row_actions {
             if previous.facts(id) != current.facts(id) {
@@ -294,6 +323,10 @@ pub fn build_menu_items(
             action.label.clone()
         };
         let mut entry = MenuEntry::new(label).disabled(held);
+        // (Under its pin, which has one.)
+        if let Some(icon) = icon_for(&action.id).filter(|_| group_chats::reference(&session_id).is_some()) {
+            entry = entry.icon(icon);
+        }
         if action.destructive {
             entry = entry.destructive();
         }
@@ -341,6 +374,14 @@ pub fn build_menu_items(
     items
 }
 
+fn icon_for(id: &str) -> Option<IconName> {
+    match id {
+        "rename" => Some(IconName::Pencil),
+        "delete" => Some(IconName::Trash),
+        _ => None,
+    }
+}
+
 fn shortcut_for(id: &str) -> Option<&'static str> {
     match id {
         "rename" => Some("⌘R"),
@@ -350,44 +391,69 @@ fn shortcut_for(id: &str) -> Option<&'static str> {
     }
 }
 
-/// Builds a [`Menu`] immediately from an already-fetched `GET kuvo/sessions/<id>/actions` result.
+/// What the window itself offers over the computer's actions: a group chat's pin.
+pub(crate) type Above = Rc<dyn Fn(&mut App) -> Vec<MenuItem>>;
+
+fn under(above: Option<&Above>, items: Vec<MenuItem>, cx: &mut App) -> Vec<MenuItem> {
+    let mut all = above.map(|above| above(cx)).unwrap_or_default();
+    if !all.is_empty() {
+        all.push(MenuItem::Separator);
+    }
+    all.extend(items);
+    all
+}
+
+fn width(above: Option<&Above>) -> gpui::Pixels {
+    if above.is_some() { px(220.) } else { px(208.) }
+}
+
+/// Builds a [`Menu`] immediately from already-fetched actions.
 pub(crate) fn menu_from_actions(
     result: kuvo_box::Result<Actions>,
     session_id: String,
     anchor: PopoverAnchor,
     workspace: WeakEntity<Workspace>,
     options: MenuOptions,
+    above: Option<Above>,
     cx: &mut App,
 ) -> Entity<Menu> {
+    let items = match result {
+        Ok(actions) => build_menu_items(&actions, session_id, anchor, workspace, options),
+        Err(error) => vec![MenuItem::Failed(error.to_string().into())],
+    };
+    let items = under(above.as_ref(), items, cx);
     cx.new(|cx| {
-        let mut menu = Menu::new(cx).width(px(208.));
-        let items = match result {
-            Ok(actions) => build_menu_items(&actions, session_id, anchor, workspace, options),
-            Err(error) => vec![MenuItem::Failed(error.to_string().into())],
-        };
+        let mut menu = Menu::new(cx).width(width(above.as_ref()));
         menu.set_items(items, cx);
         menu
     })
 }
 
 /// Loads the computer's actions in place while the menu is open.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn open_actions_menu(
     client: BoxClient,
     session_id: String,
     anchor: PopoverAnchor,
     workspace: WeakEntity<Workspace>,
     options: MenuOptions,
+    above: Option<Above>,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<Menu> {
-    let menu = cx.new(|cx| Menu::new(cx).width(px(208.)).loading("Loading…"));
+    let loading = under(above.as_ref(), vec![MenuItem::Loading("Loading…".into())], cx);
+    let menu = cx.new(|cx| {
+        let mut menu = Menu::new(cx).width(width(above.as_ref()));
+        menu.set_items(loading, cx);
+        menu
+    });
     let weak_menu = menu.downgrade();
     window
         .spawn(cx, async move |cx| {
             let session = session_id.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { client.session_actions(&session) })
+                .spawn(async move { read_actions(&client, &session) })
                 .await;
             if let Ok(actions) = &result {
                 let actions = actions.clone();
@@ -406,6 +472,7 @@ pub(crate) fn open_actions_menu(
                         Ok(actions) => build_menu_items(&actions, session_id, anchor, workspace, options),
                         Err(error) => vec![MenuItem::Failed(error.to_string().into())],
                     };
+                    let items = under(above.as_ref(), items, cx);
                     menu.set_items(items, cx);
                 })
                 .ok();
@@ -551,8 +618,8 @@ impl RenamePopover {
         let return_to = self.return_to.clone();
         if !self.live {
             let target = restore_focus.then_some(return_to).flatten();
-            match client.rename_session(&session, &next) {
-                Ok(_) => {
+            match rename(&client, &session, &next) {
+                Ok(()) => {
                     self.workspace
                         .update(cx, |workspace, cx| workspace.finish_rename(target, window, cx))
                         .ok();
@@ -575,7 +642,7 @@ impl RenamePopover {
         self._task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { client.rename_session(&session, &next) })
+                .spawn(async move { rename(&client, &session, &next) })
                 .await;
             match result {
                 Ok(_) => {
@@ -736,7 +803,7 @@ impl ConfirmDeletePopover {
         let named = self.confirm.named.clone();
         let return_to = self.return_to.clone();
         if !self.live {
-            match client.delete_session(&session, named.as_deref()) {
+            match delete(&client, &session, named.as_deref()) {
                 Ok(()) => {
                     self.workspace
                         .update(cx, |workspace, cx| workspace.finish_delete(&session, return_to, window, cx))
@@ -761,7 +828,7 @@ impl ConfirmDeletePopover {
             let delete_id = session.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { client.delete_session(&delete_id, named.as_deref()) })
+                .spawn(async move { delete(&client, &delete_id, named.as_deref()) })
                 .await;
             match result {
                 Ok(()) => {
@@ -818,9 +885,12 @@ impl Render for ConfirmDeletePopover {
             .children((!self.confirm.message.is_empty()).then(|| {
                 div()
                     .debug_selector(|| "delete-confirm-message".into())
+                    .flex()
+                    .flex_col()
+                    .gap(space::S2)
                     .text_ui(TypeSize::Small)
                     .text_color(c.text_muted)
-                    .child(self.confirm.message.clone())
+                    .children(self.confirm.message.split("\n\n").map(|part| div().child(part.to_owned())))
             }))
             .children(self.error.as_ref().map(|error| kuvo_ui::Notice::said("delete-error", kuvo_ui::Tone::Error, error.clone())))
             .child(

@@ -182,7 +182,7 @@ impl StandIn {
         self.landing_world(scene, now);
         match scene {
             "hero" => self.landing_hero(now),
-            "bots" => self.landing_group_night(now),
+            "bots" => self.landing_group_night(),
             "plans" => self.landing_limit(now),
             _ => {}
         }
@@ -299,7 +299,7 @@ impl StandIn {
     }
 
     /// Bots: the "Release 2.4" group chat, overnight.
-    fn landing_group_night(&self, now: f64) {
+    fn landing_group_night(&self) {
         self.live_group_chat();
         let bot = |id: &str, name: &str| json!({ "person": { "member": { "bot": id }, "name": name, "conversation": format!("ses_{}", id.trim_start_matches("bot_")), "computer": { "key": "keyA", "name": "Studio", "freshness": "fresh" } }, "admission": "joined", "available": true });
         let said = |sequence: u64, author: Option<&str>, time: &str, words: &str| {

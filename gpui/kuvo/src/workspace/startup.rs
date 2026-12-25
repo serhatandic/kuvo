@@ -458,7 +458,7 @@ impl Workspace {
                     });
                 }
                 self.session_menu.mark_changed_actions(&previous_listing, &self.listing);
-                self.prune_session_popover();
+                self.prune_session_popover(cx);
                 self.refresh_active_row_actions(cx);
                 self.tell_read(cx);
             }

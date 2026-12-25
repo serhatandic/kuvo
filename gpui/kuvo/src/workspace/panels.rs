@@ -113,7 +113,7 @@ impl Workspace {
         if !self.activity_open {
             self.activity_cards.clear();
         }
-        if self.activity.is_some() && self.panel_shown(cx) && !self.layout_widths(self.last_wide, cx).docks {
+        if self.activity.is_some() && self.panel_shown() && !self.layout_widths(self.last_wide, cx).docks {
             self.set_panel_open(false, cx);
         }
         cx.notify();
@@ -171,7 +171,7 @@ impl Workspace {
     pub(super) fn layout_widths(&self, wide: Pixels, cx: &App) -> LayoutWidths {
         let activity_narrow = if self.activity.is_some() { crate::work_bars::COLUMN_NARROWEST } else { px(0.) };
         let shows_sidebar = self.sidebar_available() && self.sidebar_shown();
-        let panel_shown = self.panel_shown(cx);
+        let panel_shown = self.panel_shown();
         let docks_sidebar = if shows_sidebar {
             self.sidebar_width_within(wide - panel::NARROWEST - activity_narrow, cx)
         } else {
@@ -431,7 +431,7 @@ impl Workspace {
         self.first_run().is_none() && !self.awaits_box()
     }
 
-    pub(super) fn panel_shown(&self, cx: &App) -> bool {
+    pub(super) fn panel_shown(&self) -> bool {
         self.panel_here() && self.panel_open && !self.client.gate().is_held()
             && self.sidebar_available()
     }

@@ -54,7 +54,7 @@ impl Workspace {
         if !self.collapsed.remove(project) {
             self.collapsed.insert(project.to_owned());
         }
-        self.prune_session_popover();
+        self.prune_session_popover(cx);
         cx.notify();
     }
 
@@ -87,7 +87,7 @@ impl Workspace {
         } else {
             self.unfolded.insert(id.to_owned(), false);
         }
-        self.prune_session_popover();
+        self.prune_session_popover(cx);
         cx.notify();
     }
 
@@ -120,7 +120,7 @@ impl Workspace {
     /// "N more" and "Show fewer" under "Needs You".
     pub(crate) fn toggle_all_needs(&mut self, cx: &mut Context<Self>) {
         self.all_needs = !self.all_needs;
-        self.prune_session_popover();
+        self.prune_session_popover(cx);
         cx.notify();
     }
 
@@ -134,7 +134,7 @@ impl Workspace {
             return if self.pages.contains_key(project) && self.more_of(project).is_none() { self.show_fewer(project, cx) } else { self.show_more(project, cx) };
         }
         self.all_chats = !self.all_chats;
-        self.prune_session_popover();
+        self.prune_session_popover(cx);
         cx.notify();
     }
 
@@ -208,7 +208,7 @@ impl Workspace {
     /// "Show fewer": its first sessions again.
     pub fn show_fewer(&mut self, project: &str, cx: &mut Context<Self>) {
         self.pages.remove(project);
-        self.prune_session_popover();
+        self.prune_session_popover(cx);
         cx.notify();
     }
 
@@ -244,7 +244,7 @@ impl Workspace {
             if page.again {
                 this.read_page(&project, cx);
             }
-            this.prune_session_popover();
+            this.prune_session_popover(cx);
             cx.notify();
         };
         cx.notify();

@@ -58,3 +58,29 @@ pub(super) fn opened(row: &Value) -> Value {
     detail["summary"] = row.clone();
     detail
 }
+
+/// What a listed one's menu offers, in the words a box has for it.
+pub(super) fn actions(row: &Value, held: Option<&str>) -> Value {
+    let works = matches!(row["state"].as_str(), Some("discussing" | "working"));
+    let named = |id: &Value| {
+        let id = id.as_str().unwrap_or_default().split_once('_').map_or("", |(_, name)| name);
+        id.chars().take(1).flat_map(char::to_uppercase).chain(id.chars().skip(1)).collect::<String>()
+    };
+    let mut names = vec![named(&row["leader"])];
+    names.extend(row["otherMembers"].as_array().into_iter().flatten().map(|who| named(who.get("bot").unwrap_or(&who["session"]))));
+    let stops = if works { format!(" {} stops what it’s doing here. Work already handed out goes on.", names.get(1).unwrap_or(&names[0])) } else { String::new() };
+    let last = names.pop().expect("its leader");
+    let keep = if names.is_empty() { format!("{last} keeps its own conversation") } else { format!("{} and {last} keep their own conversations", names.join(", ")) };
+    let mut offered = json!({ "actions": [
+        { "id": "rename", "label": "Rename" },
+        { "id": "delete", "label": "Delete", "destructive": true, "confirm": {
+            "title": format!("Delete “{}”?", row["name"].as_str().unwrap_or_default()),
+            "message": format!("Its messages and results are deleted.{stops}\n\n{keep} and files. This can’t be undone."),
+            "label": "Delete",
+        } },
+    ] });
+    if let Some(held) = held {
+        offered["held"] = held.into();
+    }
+    offered
+}
