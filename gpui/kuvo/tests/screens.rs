@@ -780,6 +780,87 @@ fn a_permission_shows_over_the_message_box_and_is_answered_through_the_box(cx: &
     assert!(box_has_keys(&view, cx));
 }
 
+/// On the message box stands one block, as wide as the box: the folded question first, then what
+/// waits, each a row of the same height with its last icon in one column. Open, the question is a
+/// card above that block.
+#[gpui::test]
+fn a_folded_question_and_what_waits_are_rows_of_one_block(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission()]);
+    stand_in.set_queue("ses_limits", (0..6).map(|n| json!({ "id": format!("q{n}"), "words": "Then the docs", "files": [], "from": null, "on": "engine", "delivery": "queue", "held": false })).collect());
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (_, card) = open_asking(&workspace, "ses_limits", cx);
+    let at = |cx: &mut VisualTestContext, name: &str| bounds(cx, name).unwrap_or_else(|| panic!("{name}"));
+
+    let (question, block) = (at(cx, "ask-card"), at(cx, "on-box"));
+    assert!(question.bottom() < block.top(), "a card, apart from the block: {question:?} {block:?}");
+    assert!(bounds(cx, "ask-stack").is_none());
+
+    card.update(cx, |card, cx| card.fold(cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "ask-card").is_none());
+    let (block, line, first, second, composer) = (at(cx, "on-box"), at(cx, "ask-stack"), at(cx, "queued-q0"), at(cx, "queued-q1"), at(cx, "composer-card"));
+    assert_eq!((block.left(), block.right()), (composer.left(), composer.right()), "as wide as the box");
+    assert!(block.top() < composer.top() && block.bottom() > composer.top(), "it stands on the box: {block:?} {composer:?}");
+    for row in [first, second] {
+        assert_eq!((row.left(), row.right(), row.size.height), (line.left(), line.right(), line.size.height));
+    }
+    assert_eq!((line.bottom(), first.bottom()), (first.top(), second.top()), "one under the other");
+
+    // The messages scroll under the question's row, which stays.
+    let queue = at(cx, "queue");
+    assert!(queue.size.height < line.size.height * 5., "not all six at once: {queue:?}");
+    cx.simulate_event(gpui::ScrollWheelEvent { position: second.center(), delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-64.))), ..Default::default() });
+    cx.run_until_parked();
+    assert!(at(cx, "queued-q1").top() < second.top(), "they scrolled");
+    assert_eq!(at(cx, "ask-stack"), line);
+}
+
+/// However long a question's text is, its card takes about half the chat: the text scrolls, and
+/// what answers it stays in sight. A short one is as tall as it needs.
+#[gpui::test]
+fn a_long_question_scrolls_inside_its_card_and_keeps_its_choices_in_sight(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (view, card) = open_asking(&workspace, "ses_cms", cx);
+    let long = "Each of the 214 posts gets a new address, and other sites still link to the old ones. ".repeat(40);
+    let ask = |words: &str, count: usize| {
+        let mut form = kuvo::stand_in::cms_question();
+        form["questions"][0]["question"] = json!(words);
+        for n in 1..count {
+            let mut next = form["questions"][0].clone();
+            next["key"] = json!(format!("q{n}"));
+            form["questions"].as_array_mut().unwrap().push(next);
+        }
+        form
+    };
+    let mut as_short = None;
+    for (height, count) in [(1100., 1), (600., 1), (1100., 3), (600., 3)] {
+        cx.simulate_resize(size(px(1200.), px(height)));
+        let mut show = |asks: Vec<serde_json::Value>, cx: &mut VisualTestContext| {
+            let asks: kuvo_box::asks::Asks = serde_json::from_value(json!({ "asks": asks })).unwrap();
+            view.update(cx, |view, cx| view.take_asks(asks, cx));
+            card.update_in(cx, |card, window, cx| card.open(window, cx));
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        };
+        show(vec![], cx);
+        show(vec![ask(&long, count)], cx);
+        let shown = bounds(cx, "ask-card").expect("the card");
+        assert!(shown.size.height <= px(height / 2.), "{count} at {height}: {shown:?}");
+        for name in ["ask-option-0", "ask-option-2", "ask-dismiss"] {
+            let answer = bounds(cx, name).unwrap_or_else(|| panic!("{name}"));
+            assert!(answer.top() >= shown.top() && answer.bottom() <= shown.bottom(), "{name}, {count} at {height}: {answer:?} in {shown:?}");
+        }
+        show(vec![], cx);
+        show(vec![ask("Keep the old URLs?", 1)], cx);
+        let short = bounds(cx, "ask-card").unwrap().size.height;
+        assert_eq!(short, *as_short.get_or_insert(short), "a short one is as tall as its words, whatever the window");
+        assert!(short < px(300.), "{short:?}");
+    }
+}
+
 /// What's written in the message box is a message: a card that comes meanwhile is one line, and
 /// writing folds one that's open.
 #[gpui::test]

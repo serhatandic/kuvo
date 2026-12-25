@@ -140,6 +140,7 @@ impl Watcher {
             for id in self.kept().all_open().await {
                 self.look_at_open(&id, AFTER_START);
             }
+            self.held_changed();
             if caught || self.inner.over() {
                 self.forget_deleted().await;
                 break;

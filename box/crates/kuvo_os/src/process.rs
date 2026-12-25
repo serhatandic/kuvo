@@ -23,7 +23,7 @@ mod there;
 pub use there::working_in;
 mod priority;
 pub use priority::{
-    background_command, load, lower_this_thread, wait_for_background_memory,
+    background_command, load, lower_this_thread, quiet_this_thread, wait_for_background_memory,
     wait_for_background_memory_or_cancel,
 };
 

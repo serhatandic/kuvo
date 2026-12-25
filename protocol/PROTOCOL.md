@@ -193,7 +193,9 @@ owner. The archive owner rechecks its own confirmation revision before a write.
 
 A conversation's owner supplies its directory and tool readiness. Search asks reachable peers
 at query time and reports `awayComputers` separately from `unavailableComputers`. The matching
-snippets travel in memory and each owner keeps its own transcript index. With `brief=1` a result
+snippets travel in memory and each owner keeps its own transcript index. While that isn't made whole
+(it was just installed, or the index was damaged) an owner answers with what it has and says
+`incomplete`; `incompleteComputers` names those, and a client asks again in a moment. With `brief=1` a result
 has no session header, only its snippet: a client names it from the list it follows. Peers are asked
 with `brief: true` and leave their headers out too; an older one sends them, and they're dropped here.
 
@@ -674,8 +676,9 @@ agent's `settings_read` and `settings_change` of the page `app`.
   for a session in Ask First.
 - **A page of sessions.** `list_sessions` with `page` (and `all` or `search`) answers
   `{rows, paged: {laid, count, older}}`: only the rows on that page of the lead's whole list,
-  laid out on from `after` (`{pages, filled}`, what the computers before it took), with `laid` for
-  the next one to go on from. Without `page`, or from an earlier release (no `paged`), `rows` are
+  laid out on from `after` (`{pages, filled}`, what the lead's own computer took), with `laid` for
+  where they end. The computers are asked at once, and one that takes over 5 s is listed as it last
+  told. Without `page`, or from an earlier release (no `paged`), `rows` are
   the latest 40 at most.
 - **Starts** (`work.elsewhere.start`) are taken only while that computer allows work from your
   other computers, capped by the lead's approval. A repeat gets the same answer, and a start cut
@@ -921,9 +924,16 @@ who asks, never a reason of Kuvo's. What's special to a kind (a command, fields,
 kind's own fields. `asks` come sorted: those that can be answered, what something waits for, then the
 oldest. A box before `shown` sends none: draw the same from the kind's own fields, whose `title` and
 `message` stay for clients from before it.
-A session's asks also have what the sessions it started on the same computer wait for, once their
-starter had a minute to answer: `shown.in: {session, title}` is where one is asked, and its answer goes
-to the conversation it's shown in, as any other's. An offer nobody waits for stays with its own session.
+What a session asks that another conversation on its computer started (a bot or a session, with `asks`
+in its `wake`) is its starter's first: until the starter answers it, only the session's own card shows
+it, its row has `askForBot`, and nothing counts or tells of it. It becomes the person's, everywhere at
+once and with one notice, when the starter gives it to them (`answer_ask`, `decision: "user"`, or an
+allow only the person may give), when the starter's turn that read it ends with it open, or when the
+starter can't take it (gone, archived, its queue held). No clock decides it. The box notes it in
+`run/work/told.json` (`askHandedOn`). Then a session's asks also have what the sessions it started on
+the same computer ask the person: `shown.in: {session, title}` is where one is asked, and its answer goes
+to the conversation it's shown in, as any other's. What Kuvo asks itself (the Vault, a page's code, a
+sign-in) is the person's from the start. An offer nobody waits for stays with its own session.
 A code or a step a page needs (`browser_ask_code`, `browser_ask_user`) is asked here too: the code as a
 `browser` card with one field, `code`, and `until`; the step as a permission, `once` for done and `reject`
 for not now.

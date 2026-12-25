@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Map, Value, json};
 
 use kuvo_store::bot_turns::{Says, asked_for, last_words, says};
-use crate::{AgentCall, AgentSessionRead, AgentSessionSource, Engine};
+use crate::{AgentCall, AgentSessionRead, AgentSessionRow, AgentSessionSource, Engine, MessageVisitor};
 
 struct Rows {
     bot: bool,
@@ -15,6 +15,10 @@ struct Rows {
 }
 
 impl Rows {
+    fn header(&self, id: &str) -> Map<String, Value> {
+        let kuvo = if self.bot { json!({ "bot": "bot_ada" }) } else { json!({}) };
+        json!({ "id": id, "time": { "updated": 1 }, "metadata": { "kuvo": kuvo } }).as_object().cloned().unwrap()
+    }
     fn at(&self, id: &str) -> usize {
         self.rows.lock().unwrap().iter().position(|row| row["id"] == id).expect("a row of the conversation")
     }
@@ -22,11 +26,14 @@ impl Rows {
 
 impl AgentSessionSource for Rows {
     fn inventory(&self) -> AgentSessionRead<'_> {
-        Box::pin(async { Ok(Vec::new()) })
+        Box::pin(async { Ok(vec![AgentSessionRow { header: self.header(CHAT), running: false }]) })
     }
     fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
-        let kuvo = if self.bot { json!({ "bot": "bot_ada" }) } else { json!({}) };
-        Box::pin(async move { Ok(json!({ "id": id, "metadata": { "kuvo": kuvo } }).as_object().cloned()) })
+        Box::pin(async move { Ok(Some(self.header(id))) })
+    }
+    fn visit_messages<'a>(&'a self, _id: &'a str, _quiet: bool, visit: MessageVisitor) -> AgentCall<'a, Option<()>> {
+        self.rows.lock().unwrap().iter().cloned().for_each(visit);
+        Box::pin(async { Ok(Some(())) })
     }
     fn recent<'a>(&'a self, _id: &'a str, limit: u32) -> AgentCall<'a, Vec<Value>> {
         Box::pin(async move { Ok(self.rows.lock().unwrap().iter().rev().take(limit as usize).cloned().collect()) })
@@ -429,4 +436,31 @@ async fn a_running_turn_shows_its_last_words_only() {
     let page = chat.whole().await;
     assert_eq!(folded(&page[1]), Value::Null, "the last words that can be read stay");
     assert_eq!(page[3]["content"][0]["text"], "");
+}
+
+/// A hit in what the chat doesn't show would lead nowhere.
+#[tokio::test]
+async fn a_search_finds_what_the_chat_shows_and_nothing_else() {
+    let on = json!({ "type": "user", "text": "Go on, cuckoo", "metadata": { "kuvo": { "goesOn": true, "person": false } } });
+    let step = |file: &str| tool("shell", json!({ "command": format!("make {file}") }));
+    let rows = vec![
+        you("Look at the walrus"), wrote(&[text("Its heron is fine."), step("badger")]), wrote(&[text("Done, says the egret.")]), ended("succeeded"),
+        wake(), wrote(&[text("An otter, to myself."), step("weasel")]), wrote(&[text("[for you] The plover broke.")]), ended("succeeded"),
+        wake(), wrote(&[text("[note] All lynx."), step("ferret")]), ended("succeeded"),
+        // Told of the whole turn only: yours, from before the limit.
+        you("Fix the gannet"), wrote(&[text("Fixing the ibis."), step("polecat")]), ended("failed"),
+        on, wrote(&[step("mink")]), wrote(&[text("The marten is fixed.")]), ended("succeeded"),
+        // Its own, still running.
+        wake(), wrote(&[text("A stoat, to myself."), step("sable")]),
+    ];
+    let chat = chat(true, rows);
+    let page = shown(&chat.whole().await).join("\n");
+    let mut found = Vec::new();
+    for word in "walrus heron badger egret otter weasel plover lynx ferret gannet ibis polecat cuckoo mink marten stoat sable build".split(' ') {
+        let search = chat.engine.search_conversations(word, 20).await.unwrap_or_else(|_| panic!("{word}"));
+        assert!(!search.incomplete);
+        assert_eq!(!search.results.is_empty(), page.contains(word), "{word} in\n{page}");
+        found.extend(search.results.first().map(|_| word));
+    }
+    assert_eq!(found, ["walrus", "heron", "egret", "plover", "gannet", "ibis", "marten"]);
 }

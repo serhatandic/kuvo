@@ -8,7 +8,8 @@ use serde_json::{Map, Value, json};
 
 /// A day, in milliseconds: what's been active within it is recent.
 pub(super) const DAY_MS: i64 = 86_400_000;
-/// About how much of a list one answer holds (characters, about 1,500 tokens); more come as pages.
+/// About how much of a list one answer holds of each computer's (characters, about 1,500 tokens);
+/// more come as pages.
 pub(crate) const PAGE_CHARS: usize = 6_000;
 /// How much of one mail a page's rows from another computer take (bytes, as JSON).
 const PAGE_MAIL: usize = 21_500;
@@ -90,9 +91,9 @@ impl Wanted {
     }
 }
 
-/// Where a list's pages stand as it's laid out, one computer's rows after another's: how many
-/// there are so far, and how much the last one holds.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// Where a list's pages stand as it's laid out, each other computer's rows after those here: how
+/// many there are so far, and how much the last one holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) struct Laid {
     pages: usize,
     filled: usize,
@@ -160,15 +161,21 @@ impl<T> Page<T> {
         }
     }
 
-    /// Another computer's, which laid its own out after these: those on this page.
+    /// Another computer's, which laid its own out after those here: those on this page. There
+    /// are as many pages as the one with the most fills.
     pub fn take(&mut self, told: Told, items: impl IntoIterator<Item = T>) {
-        self.laid = told.laid;
+        self.laid = self.laid.max(told.laid);
         self.count = self.count.saturating_add(told.count);
         self.older = self.older.saturating_add(told.older);
         self.items.extend(items);
     }
 
-    /// How far the pages go now, for the next computer to go on from.
+    /// The page as it's taken into another (`take`).
+    pub fn told(self) -> (Told, Vec<T>) {
+        (Told { laid: self.laid, count: self.count, older: self.older }, self.items)
+    }
+
+    /// How far the pages go now, for the other computers to go on from.
     pub fn laid(&self) -> Laid {
         self.laid
     }
@@ -190,8 +197,8 @@ impl Page<Value> {
 
     /// The page as the other computer is told it.
     pub fn answer(self) -> String {
-        let told = Told { laid: self.laid, count: self.count, older: self.older };
-        json!({ "rows": self.items, "paged": told }).to_string()
+        let (told, rows) = self.told();
+        json!({ "rows": rows, "paged": told }).to_string()
     }
 }
 
@@ -364,7 +371,8 @@ mod tests {
     }
 
     /// Every page of the list of `here` and then `there`'s sessions, as `args` ask for it: each
-    /// page's addresses. Each page, and each mail, is checked to stay within its size.
+    /// page's addresses. What a page has of each computer, and each mail, is checked to stay
+    /// within its size.
     fn walked(here: &[Value], there: &[&[Value]], args: Value) -> Vec<Vec<String>> {
         let mut pages = Vec::new();
         loop {
@@ -379,16 +387,22 @@ mod tests {
                     page.pass();
                 }
             }
+            let mut parts = vec![page.items.clone()];
+            let asked = wanted.there(page.laid());
             for rows in there {
-                let text = answered(rows, &wanted.there(page.laid()));
+                let text = answered(rows, &asked);
                 assert!(text.len() <= 22_000, "a mail of {}", text.len());
                 let answer: Value = serde_json::from_str(&text).unwrap();
                 let told = Told::of(&answer).unwrap();
-                page.take(told, answer["rows"].as_array().unwrap().iter().cloned());
+                let rows = answer["rows"].as_array().unwrap();
+                parts.push(rows.clone());
+                page.take(told, rows.iter().cloned());
             }
             assert_eq!(page.count, here.len() + there.iter().map(|rows| rows.len()).sum::<usize>());
-            let length: usize = page.items.iter().map(|row| said(row).len() + 1).sum();
-            assert!(length <= PAGE_CHARS || page.items.len() == 1, "a page of {length}");
+            for part in parts {
+                let length: usize = part.iter().map(|row| said(row).len() + 1).sum();
+                assert!(length <= PAGE_CHARS || part.len() == 1, "a page of {length}");
+            }
             let last = page.pages();
             let address = |row: &Value| row["session"].as_str().unwrap().to_owned();
             pages.push(page.items.iter().map(address).collect());
@@ -403,6 +417,17 @@ mod tests {
         rows.map(|row| row["session"].as_str().unwrap().to_owned()).collect()
     }
 
+    /// The pages' addresses, each computer's together.
+    fn by_computer(pages: &[Vec<String>], computers: &[&[Value]]) -> Vec<String> {
+        let own = |rows: &&[Value]| {
+            let own = addresses(&[rows]);
+            pages.iter().flatten().filter(|id| own.contains(id)).cloned().collect::<Vec<_>>()
+        };
+        let found = computers.iter().flat_map(own).collect::<Vec<_>>();
+        assert_eq!(found.len(), pages.concat().len());
+        found
+    }
+
     /// Every session on every computer is on exactly one page, in order, however many there are
     /// (an answer once held another computer's 40 latest at most).
     #[test]
@@ -414,8 +439,15 @@ mod tests {
         let wide = rows("wide", 70, &"Rename \"every\" 職場 ".repeat(12));
         let computers: [&[Value]; 3] = [&here, &lab, &wide];
         let all = walked(&here, &computers[1..], json!({"all": true}));
-        assert_eq!(all.concat(), addresses(&computers));
+        assert_eq!(by_computer(&all, &computers), addresses(&computers));
         assert!(all.len() > 3);
+        // One that doesn't answer moves none of the others' rows.
+        let without = walked(&here, &[&wide], json!({"all": true}));
+        let still = |pages: &[Vec<String>]| {
+            let kept = |page: &Vec<String>| page.iter().filter(|id| !id.starts_with("ses_lab")).cloned().collect::<Vec<_>>();
+            pages.iter().map(kept).filter(|page| !page.is_empty()).collect::<Vec<_>>()
+        };
+        assert_eq!(still(&all), without);
         // The same again: pages don't move while the list doesn't.
         assert_eq!(walked(&here, &computers[1..], json!({"all": true})), all);
         // With none here, and where a computer has none.
