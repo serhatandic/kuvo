@@ -59,10 +59,6 @@ fn of(kept: Map<String, Value>) -> io::Result<NewSessions> {
     Ok(serde_json::from_value(Value::Object(kept))?)
 }
 
-pub(crate) fn checked(kept: Map<String, Value>) -> io::Result<Map<String, Value>> {
-    of(kept.clone()).map(|_| kept)
-}
-
 /// Changes what's kept; unreadable records stay untouched.
 pub fn change(home: &Path, edit: impl FnOnce(&mut NewSessions)) -> io::Result<()> {
     settings_store::change(home, NEW_SESSIONS, |kept| {
@@ -111,20 +107,11 @@ pub fn approvals(home: &Path) -> Map<String, Value> {
     }
 }
 
-/// Why what somebody may do here isn't changed in an update's first minutes.
-const UPDATING: &str = "Kuvo is still checking its update on this computer. Try again in a few minutes.";
-
-/// Changes the approvals. While an update can still be taken back to a version that wouldn't know
-/// of the change, one is refused: made stricter, it would be loose again and nobody told.
+/// Changes the approvals.
 pub fn change_approvals<T>(home: &Path, change: impl FnOnce(&mut Map<String, Value>) -> T) -> io::Result<T> {
-    let can_be_lost = settings_store::can_be_lost(home);
     settings_store::change(home, APPROVAL, |kept| {
         let mut now = checked_approvals(kept.clone())?;
         let made = change(&mut now);
-        let allows = |kept: &Map<String, Value>| (Start::of(kept), kept.get(FULL).cloned(), kept.get("otherComputers").cloned());
-        if can_be_lost && allows(kept) != allows(&now) {
-            return Err(io::Error::new(io::ErrorKind::ResourceBusy, UPDATING));
-        }
         *kept = now;
         Ok(made)
     })
@@ -205,11 +192,11 @@ mod tests {
     #[test]
     fn unreadable_defaults_are_not_replaced_by_an_edit() {
         let home = tempfile::tempdir().unwrap();
-        let file = home.path().join("box/new-sessions.json");
-        crate::files::write_atomic(&file, b"{unreadable").unwrap();
+        let keep = |agent: Value| settings_store::change(home.path(), NEW_SESSIONS, |kept| Ok(_ = kept.insert("agent".into(), agent))).unwrap();
+        keep(Value::Bool(true));
         assert!(change(home.path(), |chosen| chosen.agent = Some("codex-cli".into())).is_err());
-        assert_eq!(std::fs::read(&file).unwrap(), b"{unreadable");
-        crate::files::write_atomic(&file, br#"{"agent":"codex-cli","thinking":"high"}"#).unwrap();
+        assert_eq!(settings_store::read(home.path(), NEW_SESSIONS).unwrap()["agent"], true);
+        keep("codex-cli".into());
         change(home.path(), |chosen| chosen.thinking = Some("low".into())).unwrap();
         assert_eq!(read(home.path()), NewSessions { agent: Some("codex-cli".into()), thinking: Some("low".into()), last: None });
     }

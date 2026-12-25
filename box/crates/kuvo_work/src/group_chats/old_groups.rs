@@ -901,9 +901,9 @@ mod tests {
     #[test]
     fn nothing_comes_twice_while_its_note_cant_be_written() {
         let computer = Computer::new();
-        let pins = computer.home.path().join("box/pins.json");
+        let pins = computer.home.path().join(kuvo_store::settings_store::FILE);
         fs::create_dir_all(pins.parent().unwrap()).unwrap();
-        fs::write(&pins, "[{").unwrap();
+        fs::write(&pins, "No database. ".repeat(100)).unwrap();
         computer.start();
         // Unreadable pins hold up nothing, and are changed once they can be.
         let note = note_path(computer.home.path(), OLD);

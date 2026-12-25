@@ -415,11 +415,7 @@ async fn a_new_session_starts_on_the_configured_agent_default_model() {
         r#"{"model":"claude-code/opus"}"#,
     )
     .unwrap();
-    std::fs::write(
-        home.path().join("box/new-sessions.json"),
-        r#"{"agent":"codex-cli"}"#,
-    )
-    .unwrap();
+    kuvo_store::new_sessions::change(home.path(), |chosen| chosen.agent = Some("codex-cli".into())).unwrap();
     let agents = Arc::new(Starts::default());
     let engine = Engine::new(home.path().to_owned(), Default::default())
         .unwrap()

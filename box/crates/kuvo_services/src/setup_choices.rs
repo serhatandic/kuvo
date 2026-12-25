@@ -810,22 +810,8 @@ async fn into_one_text(paths: &ConfigPaths, setup: &SetupHandle) -> Result<(), S
     }
 }
 
-/// Waits until this computer can't go back any more to a version that keeps the choices elsewhere.
-/// That one would find what's noted as agreed beside its own old values, and tell those to every
-/// computer as chosen there.
-async fn update_kept(home: &Path) {
-    loop {
-        let home = home.to_owned();
-        if off(move || settings_store::settle(&home)).await.unwrap_or_default() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_secs(10)).await;
-    }
-}
-
 /// Until the setup's owner is gone.
 pub async fn follow(paths: ConfigPaths, own: Arc<dyn Own>, mut setup: SetupHandle) {
-    update_kept(&paths.home).await;
     let mut kept = Kept { paths, own, key: String::new() };
     let mut files = FileSet::new(WatchHub::default());
     files.set_files(kept.files());
@@ -1055,7 +1041,7 @@ mod tests {
         // One that can't be read tells nothing and takes nothing.
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir(home.path().join("box")).unwrap();
-        std::fs::write(home.path().join("box/pins.json"), "{").unwrap();
+        std::fs::write(home.path().join(settings_store::FILE), "No database. ".repeat(100)).unwrap();
         let kept = Kept { paths: ConfigPaths::for_home(home.path(), true), ..kept };
         assert!(!kept.read(&theirs).keys().any(|key| choices::pinned(key).is_some()));
     }

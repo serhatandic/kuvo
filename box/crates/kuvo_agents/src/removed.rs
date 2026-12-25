@@ -166,13 +166,13 @@ pub fn shown(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn early_versions_are_one_choice_that_one_agent_can_be_kept_from() {
         let scratch = tempfile::tempdir().unwrap();
         // (An earlier Kuvo could turn them on for one agent alone: that's no choice of today's.)
-        fs::create_dir(scratch.path().join("agents")).unwrap();
-        fs::write(scratch.path().join("agents/early-versions.json"), r#"{"agents":["codex"]}"#).unwrap();
+        settings_store::change(scratch.path(), AGENT_UPDATES, |kept| Ok(_ = kept.insert("agents".into(), json!(["codex"])))).unwrap();
         let early = EarlyVersions::of(scratch.path());
         assert!(!early.chosen() && !early.has(AgentKind::Codex));
         // Taken back where they aren't chosen: nothing to keep.
@@ -208,8 +208,11 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         fs::write(scratch.path().join("removed.json"), r#"{"agents":["grok","codex"]}"#).unwrap();
         assert!(Removed::at(scratch.path()).has(AgentKind::Codex));
-        fs::create_dir(scratch.path().join("agents")).unwrap();
-        fs::write(scratch.path().join("agents/early-versions.json"), r#"{"all":true,"except":["grok","codex"]}"#).unwrap();
+        settings_store::change(scratch.path(), AGENT_UPDATES, |kept| {
+            kept.extend([("all".to_owned(), json!(true)), ("except".to_owned(), json!(["grok", "codex"]))]);
+            Ok(())
+        })
+        .unwrap();
         let early = EarlyVersions::of(scratch.path());
         assert!(early.has(AgentKind::Claude) && !early.has(AgentKind::Codex));
     }
