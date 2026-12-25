@@ -64,15 +64,6 @@ const frames = new Set([
   "kuvo_work::wakes::fire::wakes",
 ]);
 
-const sharedSecond = new Set(["ac", "co", "com", "edu", "gov", "ne", "net", "or", "org"]);
-function domain(value: string): boolean {
-  const labels = value.split(".");
-  const tld = labels.at(-1)!;
-  if (!labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) ||
-      !/^[a-z]+$/.test(tld) || ["local", "localhost", "internal", "lan", "home", "test"].includes(tld)) return false;
-  return labels.length === (tld.length === 2 && sharedSecond.has(labels.at(-2)!) ? 3 : 2);
-}
-
 const string = (check: (value: string) => boolean): Check => (value) => typeof value === "string" && value.trim() === value && check(value);
 const patterns = (pattern: RegExp): Check => string((value) => pattern.test(value));
 export const isId = patterns(/^[0-9a-f]{32}$/);
@@ -88,7 +79,6 @@ function checker(description: string): Check {
   if (number) return (v) => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= Number(number[1]);
   switch (description) {
     case "`true` or `false`": return (v) => typeof v === "boolean";
-    case "a site's registrable domain only, such as `example.co.uk`": return string(domain);
     case "a model on Kuvo's public price list, or `other`": return string(isKnownModel);
     case "a Kuvo version": return string((v) => v === "0.0.0-dev" || v.length <= 32 && /^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/.test(v));
     case "the commit Kuvo was built from": return patterns(/^[0-9a-fA-F]{7,40}$/);

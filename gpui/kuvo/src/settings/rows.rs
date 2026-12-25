@@ -958,6 +958,10 @@ fn share_usage(analytics: &Reading<kuvo_box::settings::Analytics>) -> Row {
         Reading::Failed(why) => return row(&format!("Couldn’t read this. {why}"), Control::Buttons(vec![Push::new("Try Again", Act::ReadAgain)])).warning(true),
         Reading::NotYet => row("", Control::Thing { buttons: Vec::new(), menu: Vec::new(), switch: None, busy: Some("Reading…".into()) }),
     };
-    row.said = Some(Said { words: "Never your code, prompts or file names.".into(), undo: Some(("What Kuvo sends".into(), Act::Open("https://www.kuvo.run/code/docs/privacy/".into()))) });
+    let list = match analytics {
+        Reading::Ready(analytics) => Some(("What Kuvo sends".into(), Act::Open(analytics.list.clone()))),
+        _ => None,
+    };
+    row.said = Some(Said { words: "Never your code, prompts or file names.".into(), undo: list });
     row
 }

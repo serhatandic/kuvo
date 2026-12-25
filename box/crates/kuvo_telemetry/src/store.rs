@@ -187,12 +187,14 @@ impl Store {
         files::write_atomic_unflushed(&offset, end.to_string().as_bytes())
     }
 
-    /// The failures waiting, without those over a week old.
+    /// The failures waiting, without those over a week old or, kept by another version, not on
+    /// this one's list.
     pub fn queue(&self, now: u64) -> Vec<Outgoing> {
         let text = files::text_of(&self.path("queue.jsonl")).unwrap_or_default();
         let mut queue: Vec<Outgoing> = text
             .lines()
-            .filter_map(|line| serde_json::from_str(line).ok())
+            .filter_map(|line| serde_json::from_str::<Outgoing>(line).ok())
+            .filter(|event| crate::catalog::check(&event.name, &event.properties).is_ok())
             .collect();
         trim_queue(&mut queue, now);
         queue

@@ -64,7 +64,7 @@ Neither includes IDs, addresses or other details.
 ## In the box
 
 - **The list** is `kuvo_telemetry::catalog`: an enum of events whose properties are typed
-  (fixed word lists, capped numbers, registrable domains, Kuvo's own IDs). `catalog::check` runs
+  (fixed word lists, capped numbers, Kuvo's own IDs). `catalog::check` runs
   on every event before it's kept, from the box or the app, so nothing unlisted can go; a test
   keeps the event list in `docs/telemetry.md` in sync with the code and its retention text in sync
   with this page (`KUVO_TEST_WRITE_TELEMETRY_DOC=1` rewrites both sections).
@@ -122,6 +122,11 @@ Neither includes IDs, addresses or other details.
   notification, it records `notification_sent` with `kind`, `result` (`shown` when accepted or
   `failed` on failure, omitted without confirmation), `permission` (`allowed`, `denied`, `unavailable`, `unknown`) and
   `foreground` (whether Kuvo was in front).
+- **Kuvo's browser** sends no sites. The pages in its journal are counted when it's read into the
+  browser's history, and the number goes once a day as `pages_opened` on `daily_summary`.
+  Earlier versions, 0.8.0's betas too, sent `site_visited` with each site's domain. It's off the list, so the
+  ingest route drops it before anything is passed on, and one left in the queue is dropped when
+  the queue is read.
 - **Inventory and notifications:** `daily_inventory` is sent by each computer for itself: `computers`
   counts the setup's computers, while `bots`, `wake_ups`, `agent_accounts` and `changed_settings`
   are that computer's own (settings that have a saved file there). `notification_sent` is the
