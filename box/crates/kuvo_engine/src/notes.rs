@@ -1,28 +1,12 @@
-//! COMPAT(2027-03-11): Serialize engine note changes with legacy writers on the same computer.
-//! Goes when all supported peers, clients and rollback releases use the replacement.
+//! Changes to what Kuvo keeps in a conversation's metadata.
 
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::Path,
-    time::{Duration, SystemTime},
-};
+use std::collections::BTreeMap;
 
 use http::StatusCode;
 use kuvo_server::Refusal;
-use kuvo_store::locks::{OnBusy, StaleLock};
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::{Engine, start_session::Permission, turns::Turn};
-
-const NOTE_STALE: Duration = Duration::from_secs(65);
-
-pub(crate) struct NoteTurn {
-    // Release the compatible lock before handing off the resident's turn.
-    _lock: Option<StaleLock>,
-    _turn: Turn,
-}
 
 #[derive(Default)]
 pub struct NoteEdits {
@@ -100,58 +84,11 @@ impl Engine {
         saved.map(|_| true).ok_or_else(gone)
     }
 
-    pub(crate) async fn note_turn(&self, session: &str) -> NoteTurn {
-        let turn = self.turn(session).await;
-        let run = self.home.join("run");
-        // (The TypeScript box's `run/work/.notes.lock` isn't waited on: that box is retired, and
-        // never runs beside this one. One it left behind would only hold every change up.)
-        let digest = hex::encode(Sha256::digest(session.as_bytes()));
-        let path = run.join("notes").join(format!("{}.lock", &digest[..32]));
-        let lock = tokio::task::spawn_blocking(move || {
-            StaleLock::acquire(&path, NOTE_STALE, NOTE_STALE, OnBusy::Proceed)
-        })
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .flatten();
-        NoteTurn {
-            _lock: lock,
-            _turn: turn,
-        }
+    /// Changes to one conversation's notes wait for each other here: only the resident makes them,
+    /// one resident per computer.
+    pub(crate) async fn note_turn(&self, session: &str) -> Turn {
+        self.turn(session).await
     }
-}
-
-pub(crate) fn clear_stale(home: &Path) {
-    clear_stale_judging(home, |folder| stale(folder, NOTE_STALE));
-}
-
-fn clear_stale_judging(home: &Path, is_stale: impl Fn(&fs::Metadata) -> bool) {
-    let Ok(locks) = fs::read_dir(home.join("run/notes")) else {
-        return;
-    };
-    for entry in locks.flatten() {
-        let path = entry.path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "lock")
-            && entry
-                .metadata()
-                .is_ok_and(|metadata| metadata.is_dir() && is_stale(&metadata))
-        {
-            let _ = kuvo_os::files::remove_dir_if(&path, |folder| {
-                folder.is_dir() && is_stale(folder)
-            });
-        }
-    }
-}
-
-fn stale(metadata: &fs::Metadata, after: Duration) -> bool {
-    metadata
-        .modified()
-        .ok()
-        // Compare the note modification time at its native precision.
-        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
-        .is_some_and(|age| age > after)
 }
 
 #[cfg(test)]
@@ -160,41 +97,15 @@ mod tests {
 
     use crate::Engine;
 
-    /// A fresh lock the retired TypeScript writer left behind (as its crash would) no longer holds
-    /// a change to a conversation's notes up: it once waited 30 seconds on it, polling.
-    #[tokio::test(start_paused = true)]
-    async fn a_lock_the_retired_typescript_writer_left_doesnt_hold_a_note_change_up() {
+    /// A lock a killed box left on a conversation's notes no longer holds a change to them up: it
+    /// was once waited on for 65 seconds.
+    #[tokio::test]
+    async fn a_lock_a_killed_box_left_doesnt_hold_a_note_change_up() {
+        use sha2::{Digest, Sha256};
         let home = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(home.path().join("run/work/.notes.lock")).unwrap();
+        let name = hex::encode(Sha256::digest(b"ses_noted"));
+        std::fs::create_dir_all(home.path().join("run/notes").join(format!("{}.lock", &name[..32]))).unwrap();
         let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
-        let began = tokio::time::Instant::now();
-        let _turn = engine.note_turn("ses_noted").await;
-        assert!(began.elapsed() < Duration::from_secs(1), "waited {:?}", began.elapsed());
-    }
-
-    /// The sweep judges an old note lock stale, another box takes it over before it's removed:
-    /// the sweep removes only the folder it judged, leaving the new holder's lock.
-    #[test]
-    fn the_sweep_leaves_a_note_lock_made_after_the_one_it_judged() {
-        use super::clear_stale_judging;
-        let home = tempfile::tempdir().unwrap();
-        let notes = home.path().join("run/notes");
-        std::fs::create_dir_all(&notes).unwrap();
-        let lock = notes.join("abc.lock");
-        std::fs::create_dir(&lock).unwrap();
-        let judged = notes.join("abc.old");
-        let calls = std::cell::Cell::new(0);
-        clear_stale_judging(home.path(), |_| {
-            let call = calls.get();
-            calls.set(call + 1);
-            if call == 0 {
-                std::fs::rename(&lock, &judged).unwrap();
-                std::fs::create_dir(&lock).unwrap();
-                return true;
-            }
-            false
-        });
-        assert!(lock.is_dir(), "the new holder's lock was removed");
-        assert_eq!(calls.get(), 2, "the lock to remove wasn't judged again");
+        tokio::time::timeout(Duration::from_secs(5), engine.note_turn("ses_noted")).await.expect("waited on it");
     }
 }

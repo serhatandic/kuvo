@@ -227,6 +227,21 @@ pub fn file_lock(path: &Path) -> io::Result<FileLock> {
     Ok(FileLock(file))
 }
 
+/// In `run`: held while bot changes kept for another computer are edited, or sealed anew.
+pub const HELD_EDITS: &str = ".bots-held-edit.lock";
+
+/// `file_lock` that gives up after `wait` with `WouldBlock`: a holder that hangs is an error, and
+/// never a hung save. One a killed process held is free at once. It sleeps as it waits: off the
+/// async threads only.
+pub fn file_lock_within(path: &Path, wait: Duration) -> io::Result<FileLock> {
+    with_deadline(wait, Duration::from_millis(10), || match try_file_lock(path) {
+        Ok(lock) => Ok(Some(lock)),
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
+        Err(error) => Err(error),
+    })
+    .map_err(|error| files::at("claiming", path, error))
+}
+
 /// Hold a published resource open while readers are still using it.
 pub fn try_shared_file_lock(path: &Path) -> io::Result<FileLock> {
     let file = open_lock(path)?;

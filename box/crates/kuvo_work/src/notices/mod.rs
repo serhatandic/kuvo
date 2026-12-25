@@ -13,9 +13,10 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
+    time::Duration,
 };
 
-use kuvo_store::locks::{FileLock, file_lock};
+use kuvo_store::locks::{FileLock, file_lock_within};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -142,7 +143,20 @@ impl Notices {
     /// One change to what's kept at a time. The system lets go of it with its holder: one kept by
     /// a box that was killed held up the next one's notices for ten seconds, and they were lost.
     fn changing(&self) -> io::Result<FileLock> {
-        file_lock(&self.folder.join(".told.lock"))
+        file_lock_within(&self.folder.join(".told.lock"), Duration::from_secs(3))
+    }
+
+    /// `act` on these off the async threads, as another may be changing them; none where it
+    /// couldn't run.
+    pub async fn apart<T: Send + 'static>(&self, act: impl FnOnce(&Self) -> T + Send + 'static) -> Option<T> {
+        let notices = self.clone();
+        tokio::task::spawn_blocking(move || act(&notices)).await.ok()
+    }
+
+    /// `tell`, off the async threads, for one that doesn't wait to hear whether it was kept.
+    pub fn tell_apart(&self, notice: Notice) {
+        let notices = self.clone();
+        tokio::task::spawn_blocking(move || notices.tell(notice));
     }
 
     /// `notice` kept as told now (short and in plain words), with what's past its time let go;

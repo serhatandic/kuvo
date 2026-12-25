@@ -6,7 +6,7 @@ use kuvo_agents::opencode::{NativeSignInSession, NativeSignIns};
 use kuvo_store::{
     home::Home,
     layout,
-    locks::{OnBusy, OwnedLock, StaleLock},
+    locks::OwnedLock,
 };
 use reqwest::Method;
 use serde::Serialize;
@@ -231,10 +231,10 @@ async fn take_selected(files: &Files, given: &Value, once: bool) -> Answer {
         return Answer::refuse(400, INVALID);
     };
     let keys = if let Some(keys) = given["keys"].as_object() {
-        let Ok(count) = take_keys(files, keys) else {
+        let Ok(count) = take_keys(files, keys).await else {
             return Answer::refuse(503, KEYS_FAILED);
         };
-        if take_integrations(files, keys, &given["integrations"]).is_err() {
+        if take_integrations(files, keys, &given["integrations"]).await.is_err() {
             return Answer::refuse(503, INTEGRATIONS_FAILED);
         }
         Some(count)
@@ -299,13 +299,13 @@ async fn save_new(opencode: &OpenCode, portable: Vec<Credential>) -> Result<usiz
     Ok(taken)
 }
 
-fn settings_lock(files: &Files) -> io::Result<Option<StaleLock>> {
-    StaleLock::acquire(
-        &files.path("run/.config.lock"),
-        Duration::from_secs(10),
-        Duration::from_secs(3),
-        OnBusy::Refuse,
-    )
+/// The lock every writer of the settings takes (`ConfigPaths::lock_file`): it names its owner, so
+/// one a killed program left is taken over at once.
+async fn settings_lock(files: &Files) -> io::Result<OwnedLock> {
+    let lock = files.path("run/.config.lock");
+    tokio::task::spawn_blocking(move || OwnedLock::acquire(&lock, Duration::from_secs(3)))
+        .await
+        .map_err(io::Error::other)?
 }
 
 pub(crate) fn lock(files: &Files) -> io::Result<OwnedLock> {
@@ -338,11 +338,11 @@ fn host_keys(files: &Files) -> bool {
         || files.path("run/host.json").exists()
 }
 
-fn take_keys(files: &Files, keys: &Map<String, Value>) -> io::Result<usize> {
+async fn take_keys(files: &Files, keys: &Map<String, Value>) -> io::Result<usize> {
     if host_keys(files) {
         return Err(io::Error::other("copy requires the host key store"));
     }
-    let _guard = settings_lock(files)?;
+    let _guard = settings_lock(files).await?;
     let key_dir = files.path("box/keys");
     no_redirected_path(&files.path("box"))?;
     no_redirected_path(&key_dir)?;
@@ -377,7 +377,7 @@ fn no_redirected_path(path: &Path) -> io::Result<()> {
     }
 }
 
-fn take_integrations(
+async fn take_integrations(
     files: &Files,
     selected: &Map<String, Value>,
     given: &Value,
@@ -391,7 +391,7 @@ fn take_integrations(
     let entries = catalog["integrations"]
         .as_array()
         .ok_or(crate::Error::Invalid("installed integration catalog"))?;
-    let _guard = settings_lock(files).map_err(|source| crate::Error::File {
+    let _guard = settings_lock(files).await.map_err(|source| crate::Error::File {
         action: "claiming",
         path: files.path(SETTINGS),
         source,
@@ -483,5 +483,22 @@ fn name_key_paths(value: &mut Value, folder: &str) {
             .values_mut()
             .for_each(|item| name_key_paths(item, folder)),
         _ => (),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The settings' lock as a program killed while it wrote them leaves it.
+    #[tokio::test]
+    async fn keys_are_taken_though_a_killed_program_left_the_settings_locked() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("run/.config.lock")).unwrap();
+        let files = Files::new(home.path().to_owned());
+        let keys = json!({ "KUVO_KEY_EXAMPLE": "sk-test" });
+        assert_eq!(take_keys(&files, keys.as_object().unwrap()).await.unwrap(), 1);
+        assert!(!home.path().join("run/.config.lock").exists(), "let go once they're kept");
     }
 }

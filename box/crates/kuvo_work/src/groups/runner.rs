@@ -925,7 +925,7 @@ impl Runner {
                     let who = last
                         .and_then(|message| message.author.as_deref())
                         .map(|id| self.name(Some(id)));
-                    notices.tell(super::news::met(
+                    notices.tell_apart(super::news::met(
                         &self.kept.record.group,
                         last,
                         who.as_deref(),
@@ -2010,7 +2010,7 @@ impl Runner {
                     self.append(message)?;
                     if let Some((notices, notice)) = notice
                     {
-                        notices.tell(notice);
+                        notices.tell_apart(notice);
                     }
                 }
             }
