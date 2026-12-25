@@ -55,7 +55,7 @@ impl Receipt {
         self.messages.change(move |db| done::begin(db, kind, &key, digest.as_deref(), &begun)).await
     }
 
-    pub(crate) async fn answer(&self, digest: Option<String>, _: &impl Serialize, answer: Value) -> io::Result<()> {
+    pub(crate) async fn answer(&self, digest: Option<String>, answer: Value) -> io::Result<()> {
         let (kind, key) = (self.of.kind(), self.key.clone());
         self.messages.change(move |db| done::answer(db, kind, &key, digest.as_deref(), &answer, now_ms())).await
     }
