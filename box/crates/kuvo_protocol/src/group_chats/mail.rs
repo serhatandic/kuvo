@@ -17,6 +17,9 @@ pub struct ToolCall {
     pub grant: Option<GrantKey>,
     pub work_source: Option<WorkSource>,
     pub tool: GroupChatTool,
+    /// All of an answer that was too long for a message. Only the group chat's computer sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whole: Option<SharedFile>,
 }
 
 /// How a member's computer got on with a file. No `why`: the member has it.

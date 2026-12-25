@@ -540,7 +540,7 @@ async fn headless_residents_forward_one_public_turn_and_merge_its_group_chat_wit
             member: key.member.clone(),
             prompt: key.prompt.clone(),
             grant: Some(key),
-            work_source: None,
+            work_source: None, whole: None,
             tool: GroupChatTool::GroupChatSay(Say {
                 group_chat: None,
                 text: "Titles and tags.".into(),
@@ -1296,7 +1296,7 @@ async fn an_answer_kept_while_its_host_was_away_arrives_before_the_end_of_its_tu
         // The word that it ended is the first to be sent again.
         let call = ToolCall {
             operation: "say".into(), member: neon, computer: atlas, conversation: "ses_neon".into(), prompt: grant.key.prompt.clone(), grant: Some(grant.key.clone()),
-            work_source: None, tool: serde_json::from_value(json!({"name":"group_chat_say","arguments":{"text":"It’s ready."}})).unwrap(),
+            work_source: None, whole: None, tool: serde_json::from_value(json!({"name":"group_chat_say","arguments":{"text":"It’s ready."}})).unwrap(),
         };
         for (delivery, body) in [("1_end", MailKind::Settle { key: grant.key.clone(), outcome: Settlement::NoReply, unposted: None }), ("2_say", MailKind::Action { call })] {
             let mail = GroupChatMail { kuvo: 1, delivery: delivery.into(), body };
