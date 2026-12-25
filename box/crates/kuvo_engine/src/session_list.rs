@@ -2271,6 +2271,8 @@ async fn load(home: &Path) -> Option<Snapshot> {
 
 #[derive(Clone, Deserialize, PartialEq)]
 struct Project {
+    #[serde(default)]
+    id: Option<String>,
     directory: String,
     name: Option<String>,
     #[serde(default)]
