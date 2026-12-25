@@ -262,7 +262,7 @@ describe("boat client", () => {
       const [alarm, ...rest] = await client.alarms();
       assert.deepEqual(rest, []);
       assert.deepEqual([alarm!.kind, alarm!.cause], ["scope", "limits_unreadable"], "an alert, never a pause");
-      assert.match(alarm!.reason, /BOAT_ACCOUNT_KEY can't read boat's limits \(GET \/limits answers 403 api_key_action_forbidden\): it needs account\.read/);
+      assert.match(alarm!.reason, /BOAT_ACCOUNT_KEY can't read Boat's limits \(GET \/limits answers 403 api_key_action_forbidden\): it needs the permission account\.read/);
       assert.doesNotMatch(alarm!.reason, /not on the key/, "never boat's words");
     } finally { boat.forbidden.clear(); }
   });
@@ -272,8 +272,8 @@ describe("boat client", () => {
     const before = boat.calls.length;
     const [alarm, ...rest] = await keyless.alarms();
     assert.deepEqual(rest, []);
-    assert.deepEqual([alarm!.kind, alarm!.cause, alarm!.summary], ["scope", "limits_unreadable", "boat account key not set: limits unchecked"]);
-    assert.deepEqual((await keyless.checkAccess()).map((a) => a.summary), ["boat account key not set: limits unchecked"]);
+    assert.deepEqual([alarm!.kind, alarm!.cause, alarm!.kind === "scope" && alarm!.summary], ["scope", "limits_unreadable", "Boat's account key isn't set"]);
+    assert.deepEqual((await keyless.checkAccess()).map((a) => a.summary), ["Boat's account key isn't set"]);
     assert.ok(boat.calls.slice(before).every((c) => c.path === "/sandboxes" && c.headers.authorization === `Bearer ${boat.key}`), "only the sandbox key's own list");
   });
 
@@ -286,15 +286,24 @@ describe("boat client", () => {
     try {
       const found = await reasons();
       assert.equal(found.length, 2);
-      assert.match(found[0]!, /BOAT_ACCOUNT_KEY can't read its limits .*GET \/limits answers 403 api_key_action_forbidden; it needs account\.read/);
-      assert.match(found[1]!, /BOAT_ACCOUNT_KEY can't read its account: GET \/me answers 403 api_key_action_forbidden; it needs account\.read/);
+      assert.match(found[0]!, /BOAT_ACCOUNT_KEY can't read Boat's limits \(GET \/limits answers 403 api_key_action_forbidden\): it needs the permission account\.read/);
+      assert.match(found[1]!, /BOAT_ACCOUNT_KEY can't read Boat's account \(GET \/me answers 403 api_key_action_forbidden\): it needs the permission account\.read/);
     } finally { boat.forbidden.clear(); }
+    // A key boat doesn't take at all is said once, and not as a missing permission.
+    boat.accountKeyDeleted = true;
+    try {
+      const found = await reasons();
+      assert.equal(found.length, 1);
+      assert.match(found[0]!, /Boat doesn't accept BOAT_ACCOUNT_KEY \(GET \/limits answers 401 unauthorized\)/);
+    } finally { boat.accountKeyDeleted = false; }
     boat.forbidden.add("/sandboxes");
-    try { assert.match((await reasons()).join(), /BOAT_API_KEY can't list sandboxes: GET \/sandboxes answers 403 api_key_action_forbidden; it needs sandbox\.read/); }
+    try { assert.match((await reasons()).join(), /BOAT_API_KEY can't read the list of sandboxes \(GET \/sandboxes answers 403 api_key_action_forbidden\): it needs the permission sandbox\.read/); }
     finally { boat.forbidden.clear(); }
     // network.write, as far as the account's list of keys plainly says.
     boat.keyActions = ["sandbox.create", "sandbox.read"];
-    assert.deepEqual(await reasons(), ["BOAT_API_KEY lacks network.write, so boat refuses every create while inbound is boat-only (BOAT_INBOUND)"]);
+    const network = await reasons();
+    assert.equal(network.length, 1);
+    assert.match(network[0]!, /BOAT_API_KEY needs the permission network\.write/);
     for (const unclear of [null, ["sandbox.*", "network.*"]]) {
       boat.keyActions = unclear;
       const warned: string[] = [];

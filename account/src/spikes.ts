@@ -14,7 +14,7 @@ import { adminAlertMail } from "./mail.ts";
 import { openPause } from "./pauses.ts";
 
 /**
- * `provider_scope`: a provider's key may not make a call the service uses; `provider_paused`: a
+ * `provider_scope`: a provider refuses a key, or it may not make a call the service uses; `provider_paused`: a
  * provider was paused automatically (both pauses.ts); `refund_failed`: a refund for a rental that
  * couldn't be made failed or is slow (refunds.ts).
  */
@@ -57,9 +57,10 @@ export function clearAlert(deps: Deps, kind: AlertKind): void {
 
 /**
  * Notes the alert and mails the admin, at most once an hour (`every`) while it goes on. It is
- * logged when it opens or changes, not on every check.
+ * logged when it opens or changes, not on every check. Not `mailed`: only noted, and the next one
+ * that is mailed goes out at once.
  */
-export async function raiseAlert(deps: Deps, kind: AlertKind, summary: string, text: string, every = HOUR, causes: string[] = []): Promise<void> {
+export async function raiseAlert(deps: Deps, kind: AlertKind, summary: string, text: string, every = HOUR, causes: string[] = [], mailed = true): Promise<void> {
   const now = deps.clock.now();
   const due = deps.db.get<{ kind: string }>(
     `INSERT INTO alerts (kind, summary, seen_at) VALUES (?1, ?2, ?3)
@@ -71,6 +72,7 @@ export async function raiseAlert(deps: Deps, kind: AlertKind, summary: string, t
     every,
   )?.kind;
   logAlert(deps, kind, summary);
+  if (!mailed) return;
   // The overview shows the latest alert of each kind. Provider mail limits
   // apply separately to each cause, including several in one startup report.
   const rule = `alert_${kind}`;

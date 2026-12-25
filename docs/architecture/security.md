@@ -107,15 +107,37 @@ of two different symbols fails locally. More than one error can pass the check.
 The first claim fixes the applicant key. The joining computer authenticates its key, name and
 system with HMAC-SHA256 keyed by the code. The relay supplies the source IP. Names and systems
 are self-reported, and an address can belong to a whole network. Compare the six digits derived
-from the applicant key on both screens. Approval checks the same request facts again and sends
-the invite via Noise K to that key, using the short code as prologue. The joining computer checks
+from the applicant key on both screens. Approval checks the same request facts again, has the main
+save the approved key with its invitation, and then sends the invite via Noise K to that key, using
+the short code as prologue. The joining computer checks
 the invite and proceeds through the existing main’s membership checks. The relay can refuse
-service. A compromised endpoint, deliberately approving a stranger, entering a code from a
-stranger or exposing the private invitation can still grant access.
+service. A compromised endpoint, deliberately approving a stranger or entering a code from a
+stranger can still grant access.
+
+### Who an invitation lets in
+
+The main decides at enrollment, from its own record (`approved` in `installerInvites`, `run/link.json`).
+It's set once and never changed:
+
+- **A setup code:** the approved applicant key. Someone else with the invitation is refused.
+- **A sandbox:** the key it claimed with, given when this setup asks the main for its invitation.
+  The account service names that key, for a sandbox this setup paid for.
+- **SSH:** the invitation is marked as made for an SSH add, as the new computer has no key yet. The
+  token goes only through that connection's standard input, and the first key to bring it is bound.
+  Until then, someone who gets hold of that token could join with it.
+
+An invitation without a record is refused, whoever made it. The refusal comes before the applicant
+binds a claim, so a new code works there at once. Unlinking a computer ends every invitation nobody
+has used yet, as that computer may have asked for it or said whom it lets in. The record ends with the invitation (15 minutes
+unused, 24 hours once a key is bound to it). It isn't replicated and names the main's epoch, so it
+doesn't outlive a change of main. A member is trusted to say what was approved on it: it's one of the
+person's computers and could become the main. A released Mac's machine is brought in by the main itself
+over SSH (`bring_machine`), without an invitation.
 
 The desktop asks its local box to join. The box keeps the poll secret and the decrypted
 invitation in memory. It uses its current public key, so the comparison number can repeat
-on that computer. It checks standalone membership again after approval and before adopting
+on that computer. The terminal installer does the same on a computer with work of its own that was
+never in a setup, and makes a new key on any other. It checks standalone membership again after approval and before adopting
 the signed roster. The setup owner writes the claim, roster and activation through the same
 storage path as other setup changes, including the Mac’s Keychain overlay. Closing the window
 leaves the request running. A box restart loses the in-memory request.

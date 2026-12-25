@@ -34,6 +34,13 @@ mod records;
 pub(crate) use records::*;
 
 const LAYOUT_REVIEW: &str = "This computer’s data layout cannot be wiped from here. Cancel the wipe to leave its data in place.";
+/// How often a removal that nobody answered is told again without a sign of its computer.
+const UNLINK_AGAIN: Duration = Duration::from_secs(300);
+/// The removed computers that may not know yet that this one heard they're done, and until when
+/// that's reckoned with: a removed one says so as long as it takes, a wiped one for minutes.
+const UNHEARD: &str = "removalsUnheard";
+const HEARS_WITHIN: u64 = 30 * 24 * 60 * 60_000;
+const WIPED_HEARS_WITHIN: u64 = 10 * 60_000;
 const EXPORT_REQUIRED: &str = "Relay backups require setup access. Choose a separate disk or SSH export to finish wiping this computer.";
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
@@ -418,6 +425,11 @@ impl Owner {
             next.pending_machine_cleanup
                 .insert(key.clone(), destination);
         }
+        // It may have asked for one of these, or said whom it lets in.
+        // (Ended, not dropped: who tries one is told.)
+        for invite in next.installer_invites.values_mut().filter(|invite| invite.claim.is_none()) {
+            invite.expires = 0;
+        }
         let mut recoveries = installer::recoveries(&next, &roster);
         if recoveries.shift_remove(&key).is_some() {
             installer::keep_recoveries(&mut next, &mut roster, recoveries)?;
@@ -452,6 +464,7 @@ impl Owner {
             Some(operation.clone()),
         )?;
         self.commit(next).await?;
+        self.tell_unlinks_now();
         if let Err(error) = self.offer_unlinks().await {
             eprintln!("publishing removal offer: {error}");
         }
@@ -625,6 +638,60 @@ impl Owner {
         })
     }
 
+    /// Tells what's still to be told: a removal to the computer it's of, or to its old main that
+    /// this one is done with its own. Every two seconds at first, as an answer can be lost. After
+    /// a minute, whoever it's for is away or leaves it unanswered: then it goes again as soon as
+    /// that computer is heard from (`RelayEvent::Back`), and otherwise now and then.
+    pub(super) async fn tell_unlinks(&mut self) {
+        if let Err(error) = self.resume_local_unlink().await {
+            eprintln!("setup unlink cleanup: {error}");
+        }
+        if let Err(error) = self.offer_unlinks().await {
+            eprintln!("setup removal delivery: {error}");
+        }
+        self.unlink_tries = self.unlink_tries.saturating_add(1);
+        self.next_unlink = Instant::now()
+            + if self.unlink_tries < 30 { Duration::from_secs(2) } else { UNLINK_AGAIN };
+    }
+
+    /// A removal is to be told from the start: there's a new one, this computer is connected
+    /// again, or one it's for is back.
+    pub(super) fn tell_unlinks_now(&mut self) {
+        self.unlink_tries = 0;
+        self.next_unlink = Instant::now();
+    }
+
+    /// One it's for is heard from again: told at once, and from the start only if it was silent for
+    /// a while. One that hears it and isn't done with it answers each time.
+    pub(super) async fn tell_unlinks_back(&mut self) {
+        if self.unlink_back.replace(Instant::now()).is_none_or(|before| before.elapsed() >= UNLINK_AGAIN) {
+            self.unlink_tries = 0;
+        }
+        self.tell_unlinks().await;
+    }
+
+    /// Whether a removed computer that's done may not have heard that this one knows: it says so
+    /// again until it does, and takes on nothing new before. One on a release that doesn't say it
+    /// heard is given `HEARS_WITHIN`.
+    pub(super) fn recorded_unheard(&self) -> bool {
+        let now = crate::lease::wall();
+        self.link.extra.get(UNHEARD).and_then(Value::as_object)
+            .is_some_and(|rows| rows.values().any(|until| until.as_u64().is_some_and(|until| now < until && until - now <= HEARS_WITHIN)))
+    }
+
+    /// The computers a removal is still to be told to, by where the relay has them.
+    pub(super) fn awaited(&self) -> Vec<Address> {
+        let roster = self.roster().ok();
+        roster
+            .iter()
+            .filter_map(|roster| roster.extra.get("removals")?.as_object())
+            .flatten()
+            .filter_map(|(key, value)| read_removal(key, value))
+            .filter(|record| record.exchanges_mail() && !record.delivered)
+            .filter_map(|record| Some(record.host()?.address))
+            .collect()
+    }
+
     pub(super) async fn offer_unlinks(&self) -> Result<(), Error> {
         if self.network.is_none() || self.can_write().is_err() {
             return Ok(());
@@ -718,6 +785,17 @@ impl Owner {
                 self.commit(next).await?;
                 self.publish(false).await?;
             }
+        } else if message.get("heard").and_then(Value::as_str) == Some(&record.operation) {
+            if self.link.extra.get(UNHEARD).is_some_and(|rows| rows.get(&key).is_some()) {
+                let mut next = self.link.clone();
+                if let Some(rows) = next.extra.get_mut(UNHEARD).and_then(Value::as_object_mut) {
+                    rows.shift_remove(&key);
+                    if rows.is_empty() {
+                        next.extra.shift_remove(UNHEARD);
+                    }
+                }
+                self.commit(next).await?;
+            }
         } else if message.get("done").and_then(Value::as_str) == Some(&record.operation)
             && !message.contains_key("generation")
         {
@@ -728,6 +806,11 @@ impl Owner {
                 record.extra.shift_remove("unresolved");
                 insert_removal(&mut roster, &record)?;
                 let mut next = self.link.clone();
+                let now = crate::lease::wall();
+                let unheard = next.extra.entry(UNHEARD).or_insert_with(|| json!({}));
+                let unheard = unheard.as_object_mut().ok_or(Error::Invalid("removal answers"))?;
+                unheard.retain(|_, until| until.as_u64().is_some_and(|until| until > now));
+                unheard.insert(key.clone(), json!(now + if message.contains_key("receipt") { WIPED_HEARS_WITHIN } else { HEARS_WITHIN }));
                 if !erase {
                     let acks = next.extra.entry("removalAcks").or_insert_with(|| json!({}));
                     acks.as_object_mut()
@@ -784,14 +867,22 @@ impl Owner {
         let message = &envelope.0;
         let source = encode(&sender);
         if let Some(pending) = self.local_unlink()? {
-            if pending.completed
-                && pending.primary.key == source
-                && message.get("setup").and_then(Value::as_str) == Some(&pending.setup)
+            if !pending.completed || pending.primary.key != source {
+                return Ok(());
+            }
+            if message.contains_key("offer") {
+                // (Its old main is back, and hasn't heard it's done.)
+                return self.resume_local_unlink().await;
+            }
+            if message.get("setup").and_then(Value::as_str) == Some(&pending.setup)
                 && message.get("recorded").and_then(Value::as_str) == Some(&pending.operation)
             {
                 let mut next = self.link.clone();
                 next.extra.shift_remove("localUnlink");
                 self.commit(next).await?;
+                if let Some(host) = Host::from_text(&pending.primary.key, &pending.primary.address) {
+                    self.send_removal(&host, json!({"heard": pending.operation, "setup": pending.setup})).await;
+                }
                 self.next = Some(Instant::now());
             }
             return Ok(());
@@ -983,6 +1074,7 @@ impl Owner {
             next.extra.shift_remove("appPairing");
             self.commit(next).await?;
             self.unlink_challenge = None;
+            self.tell_unlinks_now();
             self.resume_local_unlink().await?;
         }
         Ok(())

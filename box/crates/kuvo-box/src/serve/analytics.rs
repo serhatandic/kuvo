@@ -460,6 +460,10 @@ pub(super) fn follow_relay(
                     kuvo_peers::relay::RelayEvent::Connected(_) => {
                         *RELAY_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
                     }
+                    // (Nobody was lost: there's no other computer.)
+                    kuvo_peers::relay::RelayEvent::Disconnected(reason) if reason == kuvo_peers::relay::ALONE => {
+                        RELAY_SINCE.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    }
                     kuvo_peers::relay::RelayEvent::Disconnected(reason) => {
                         let reason = disconnect_reason(reason);
                         let since = RELAY_SINCE.lock().unwrap_or_else(|e| e.into_inner()).take();

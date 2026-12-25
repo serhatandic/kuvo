@@ -200,9 +200,11 @@ Installed boxes read these answers and drop fields they don't know, so add field
   sold keep running, and failures from before the admin ends it don't count again.
   Only the admin ends a pause, except one whose cause a check can see has passed: boat paused
   because it couldn't be asked for its limits is unpaused by itself once they read again. A
-  provider's key that may not make a read the service uses (boat: `BOAT_ACCOUNT_KEY` unset, or
-  without `account.read` for `/limits`) pauses nothing: it's the admin's `provider_scope` alert
-  (mail at most daily per provider and cause, and on the overview), naming what's missing. At start the service also
+  provider's key that's refused (401) or may not make a read the service uses (boat: `BOAT_ACCOUNT_KEY`
+  unset, or without `account.read` for `/limits`, a 403) pauses nothing: it's the admin's `provider_scope`
+  alert (mail at most daily per provider and cause, on the overview and on Rentals in the owner's
+  panel), saying which it is and what to do. The account key only serves our own checks, so while paid
+  rentals are off and no computer runs at the provider, its trouble isn't mailed. At start the service also
   checks, by reads alone, that the account key reads `/limits` and `/me` and the sandbox key lists
   sandboxes and (where boat's list of keys plainly says) has `network.write`, logging one line for
   each gap; the sandbox key's own refusals on the account's reads are expected and say nothing.

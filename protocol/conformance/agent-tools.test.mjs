@@ -8,6 +8,7 @@ import test from "node:test";
 import { bench } from "./bench.mjs";
 import { openLine, queueReady, readJSON, until, write } from "./adapter.mjs";
 import { sessionOf } from "./engine.mjs";
+import { holdQueue } from "./queue-store.mjs";
 
 const operationKey = nonce => crypto.createHash("sha256").update(JSON.stringify([JSON.stringify(["tool", "kuvo/agent-tools", "ses_lead"]), nonce])).digest("base64url");
 const progress = (lab, id) => path.join(lab.home, "run", "tool-calls", operationKey(id) + ".json");
@@ -54,12 +55,7 @@ test("a start cut short and sent again makes one session, given its task once; s
   await lab.agents.holdTurn("ses_lead", { name: "start_session", args });
   const start = (operation, given = args) => ask("POST", "kuvo/agent-tools", { name: "start_session", arguments: given, session: "ses_lead", operation });
   let cut, made, message;
-  const lock = path.join(lab.home, "run", "work-queue", ".lock");
-  const owner = path.join(lock, `owner-${process.pid}-ee00ee00ee00ee00`);
-  await until(() => {
-    try { fs.mkdirSync(lock); write(owner, ""); return true; }
-    catch (error) { if (error.code === "EEXIST") return false; throw error; }
-  }, "The fixture didn't take the free Work Queue writer lock.");
+  const release = holdQueue(path.join(lab.home, "run", "work-queue"));
   let unblock;
   const attempt = start("start-cut-1");
   void attempt.catch(() => {});
@@ -74,7 +70,7 @@ test("a start cut short and sent again makes one session, given its task once; s
     message = saved.making.prompt.id;
     unblock = blockInbox(lab, made[0].id);
   } finally {
-    fs.rmSync(lock, { recursive: true, force: true });
+    release();
   }
   try { cut = await attempt; }
   finally { unblock?.(); }

@@ -3,7 +3,7 @@
 
 use std::fs;
 
-use kuvo_store::{fence, files};
+use kuvo_store::{fence, files, work_queue::{Database, OWN, state}};
 
 #[test]
 fn a_replaced_resident_can_no_longer_write_the_home() {
@@ -20,6 +20,9 @@ fn a_replaced_resident_can_no_longer_write_the_home() {
     assert!(!fence::superseded());
     files::write_secret(&record, b"first").unwrap();
     files::append_journal_record(&journal, b"first\n").unwrap();
+    let queue = Database::of(home.path());
+    let label = |name: &str| queue.write(|tables| tables.put_state(state::LABELS, &serde_json::json!({"labels": [name]})));
+    label("first").unwrap();
 
     // The next resident claims the same home, as it starts after this one's stop.
     fs::write(run.join(fence::EPOCH), b"second").unwrap();
@@ -37,6 +40,9 @@ fn a_replaced_resident_can_no_longer_write_the_home() {
             std::io::ErrorKind::PermissionDenied
         );
     }
+    assert!(label("late").unwrap_err().to_string().contains("no longer writes"));
+    let saved = queue.read(|tables| Ok::<_, kuvo_store::sqlite::Error>((tables.state(state::LABELS)?, tables.has_items(OWN)?))).unwrap();
+    assert_eq!(saved, (Some(serde_json::json!({"labels": ["first"]})), false));
     assert_eq!(fs::read(&record).unwrap(), b"first");
     assert_eq!(fs::read(&journal).unwrap(), b"first\n");
     assert!(!run.join("new.json").exists());

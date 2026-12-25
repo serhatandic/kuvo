@@ -2,6 +2,7 @@
 //! knows a lookup digest, two unrelated poll secrets, and, on approval only,
 //! an invite sealed to the requesting installer's new key.
 use hmac::{Hmac, Mac};
+use kuvo_store::home::Home;
 use kuvo_wire::{
     keys::{Identity, decode, decode_exact, encode},
     noise,
@@ -15,7 +16,10 @@ use std::{
 };
 
 use super::{Code, INVITE_LIFETIME, hash};
-use crate::{Error, edits::Submitter, lease::wall, random};
+use crate::{
+    Error, SetupHandle, actor::Response, edits::Submitter, lease::wall, random,
+    seed::source::Selection,
+};
 
 fn endpoint() -> String {
     #[cfg(debug_assertions)]
@@ -168,6 +172,7 @@ impl Relay {
 struct Offer {
     code: String,
     invite: String,
+    selection: Selection,
     expires: u64,
     owner: String,
     scope: (String, u64),
@@ -182,6 +187,7 @@ impl Offers {
     pub(crate) async fn start(
         &self,
         answer: &Value,
+        selection: Selection,
         scope: Option<(String, u64)>,
         by: Submitter,
     ) -> Result<Value, Error> {
@@ -205,6 +211,7 @@ impl Offers {
         let offer = Offer {
             code,
             invite: invite.to_owned(),
+            selection,
             expires,
             owner,
             scope,
@@ -232,9 +239,9 @@ impl Offers {
     pub(crate) async fn answer(
         &self,
         input: &Value,
-        scope: Option<(String, u64)>,
+        setup: &SetupHandle,
         by: Submitter,
-    ) -> Result<Value, Error> {
+    ) -> Result<Response, Error> {
         let ticket = field(input, "ticket")?;
         let offer = self
             .0
@@ -243,15 +250,15 @@ impl Offers {
             .get(ticket)
             .cloned()
             .ok_or_else(|| problem(EXPIRED))?;
-        if offer.by != by || Some(&offer.scope) != scope.as_ref() || offer.expires <= wall() {
+        if offer.by != by || Some(&offer.scope) != setup.config_receipt_scope().as_ref() || offer.expires <= wall() {
             return Err(problem(EXPIRED));
         }
         let action = field(input, "action")?;
         if !matches!(action, "poll" | "approve" | "deny") {
             return Err(problem(INVALID));
         }
-        let result = offer.answer(action, input).await?;
-        if action != "poll" {
+        let result = offer.answer(action, input, setup).await?;
+        if action != "poll" && result.status == 200 {
             self.0.lock().unwrap().remove(ticket);
         }
         Ok(result)
@@ -263,7 +270,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, Error> {
 }
 
 impl Offer {
-    async fn answer(&self, action: &str, input: &Value) -> Result<Value, Error> {
+    async fn answer(&self, action: &str, input: &Value, setup: &SetupHandle) -> Result<Response, Error> {
         let id = index(&self.code);
         let mut msg = json!({"action":action,"id":id,"owner":self.owner});
         let poll = self
@@ -271,7 +278,7 @@ impl Offer {
             .send(json!({"action":"poll","id":id,"owner":self.owner}))
             .await?;
         if poll["state"] == "waiting" && action == "poll" {
-            return Ok(json!({"state":"waiting"}));
+            return Ok(Response::ok(json!({"state":"waiting"})));
         }
         let key = field(&poll, "key")?;
         let name = field(&poll, "name")?;
@@ -287,9 +294,9 @@ impl Offer {
         let remote = decode_exact(key).ok_or_else(|| problem(INVALID))?;
         let request = hash(&format!("{key} {name} {system} {source}"));
         if action == "poll" {
-            return Ok(
+            return Ok(Response::ok(
                 json!({"state":"request","request":request,"name":name,"system":system,"source":source,"number":number(key)}),
-            );
+            ));
         }
         if field(input, "request")? != request || self.expires <= wall() {
             return Err(problem(EXPIRED));
@@ -297,6 +304,18 @@ impl Offer {
         msg["key"] = json!(key);
         let expected = match action {
             "approve" => {
+                // The main lets in only the key it knows was approved, so it hears that before the
+                // other computer gets the invitation.
+                let (full, _) = Code::read(&self.invite).ok_or_else(|| problem(INVALID))?;
+                let noted = setup
+                    .approve_on_main(hash(&full.token), self.selection.clone(), encode(&remote), self.by.clone())
+                    .await;
+                // (Otherwise nothing is decided: it can be allowed again.)
+                match noted {
+                    Ok(noted) if noted.status == 201 => {}
+                    Ok(refused) => return Ok(refused),
+                    Err(error) => return Ok(Response { status: 503, value: json!({"message": error.to_string()}) }),
+                }
                 let local = random::<32>()?;
                 let (sealed, _) = noise::seal_one_way(
                     self.invite.as_bytes(),
@@ -314,12 +333,13 @@ impl Offer {
         if self.relay.send(msg).await?["state"] != expected {
             return Err(problem(OFFLINE));
         }
-        Ok(json!({"state":expected,"name":name,"key":key}))
+        Ok(Response::ok(json!({"state":expected,"name":name,"key":key})))
     }
 }
 
 pub struct ResolvedCode {
     pub invite: String,
+    /// The key that was approved: this computer joins with it and no other.
     pub(super) key: Option<[u8; 32]>,
 }
 
@@ -330,9 +350,13 @@ impl From<String> for ResolvedCode {
 }
 
 /// Resolve typed input before a fresh or kept install changes anything.
-pub async fn resolve_join_code(input: String, name: &str) -> Result<ResolvedCode, Error> {
+pub async fn resolve_join_code(home: &Home, input: String, name: &str) -> Result<ResolvedCode, Error> {
     let code = parse(&input)?;
-    request(code, name, random::<32>()?, None).await
+    let key = match super::join::kept_key(home) {
+        Some(key) => key,
+        None => random::<32>()?,
+    };
+    request(code, name, key, None).await
 }
 
 /// Whether a code couldn't be made or asked about because the relay didn't answer.
@@ -458,10 +482,15 @@ pub(crate) async fn request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn nowhere() -> Home {
+        Home::new(std::env::temp_dir().join("kuvo-no-home-here")).unwrap()
+    }
+
     #[tokio::test]
     async fn a_full_invitation_is_not_a_setup_code() {
         assert!(matches!(
-            resolve_join_code("kuvo-add-1.e30".into(), "studio").await,
+            resolve_join_code(&nowhere(), "kuvo-add-1.e30".into(), "studio").await,
             Err(Error::Installer(message)) if message == INVALID
         ));
     }
@@ -478,7 +507,7 @@ mod tests {
                 let mut typo = code.clone();
                 typo.replace_range(i..i + 1, &(*ch as char).to_string());
                 assert_eq!(
-                    resolve_join_code(typo, "studio")
+                    resolve_join_code(&nowhere(), typo, "studio")
                         .await
                         .err()
                         .unwrap()

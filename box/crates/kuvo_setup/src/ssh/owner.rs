@@ -673,7 +673,7 @@ impl Job {
         self.step("joining", StepState::Now, "").await?;
         let invite = self
             .setup
-            .request_command(Command::InstallerCode(None, self.by.clone()))
+            .request_command(Command::SshInstallerCode(self.by.clone()))
             .await
             .map_err(|error| error.to_string())?;
         let code = invite.value["code"].as_str().ok_or_else(|| {

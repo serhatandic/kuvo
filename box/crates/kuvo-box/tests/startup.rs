@@ -2,6 +2,8 @@
 //! while a deleted conversation's files are still being swept. The actual files and lock are
 //! used; only the resident's home is disposable.
 
+#[path = "support/queue.rs"]
+mod queue;
 mod support;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -303,22 +305,14 @@ fn health_answers_while_the_work_queue_is_still_loading() {
     let home = scratch.path().join("home");
     let user = scratch.path().join("user");
     put(&home, "folder-version.json", json!({"version":23}));
-    put(
-        &home,
-        "run/work-queue/queues/usr_you.json",
-        json!({
-            "formatVersion":1, "owner":"usr_you", "items":[{
-                "id":"wqi_00000000000000000001", "title":"Kept work", "number":1,
-                "status":"needs-you", "created":{"at":1,"by":{"user":true}},
-                "updated":{"at":1,"by":{"user":true}}
-            }]
-        }),
-    );
-    // The legacy status migration needs the queue lock. Keep it held until after the actual
-    // health and queue requests have answered, rather than depending on this machine's speed.
-    let lock =
-        kuvo_store::locks::OwnedLock::acquire(&home.join("run/work-queue/.lock"), Duration::ZERO)
-            .unwrap();
+    queue::put_items(&home, queue::OWN, "usr_you", &json!([{
+        "id":"wqi_00000000000000000001", "title":"Kept work", "number":1,
+        "status":"needs-you", "created":{"at":1,"by":{"user":true}},
+        "updated":{"at":1,"by":{"user":true}}
+    }]));
+    // Loading it waits for whatever changes it. Keep that until after the actual health and queue
+    // requests have answered, rather than depending on this machine's speed.
+    let held = queue::hold(&home);
     let (_process, record) = start(&home, &user);
     assert_eq!(answer(&record, "kuvo/info").0, 200);
     let (status, unavailable) = answer(&record, "kuvo/work-queue?owner=all&glance=1&counts=1");
@@ -334,7 +328,7 @@ fn health_answers_while_the_work_queue_is_still_loading() {
     assert_eq!(answer(&record, "kuvo/setup/waiting/counts").0, 503);
     // The agent's tool catalogue is independent of the saved queue.
     assert_eq!(answer(&record, "kuvo/work-queue/tools").0, 200);
-    drop(lock);
+    drop(held);
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let (status, queue) = answer(&record, "kuvo/work-queue?owner=all&glance=1&counts=1");
@@ -391,16 +385,12 @@ fn the_owner_filter_lists_bots_and_coding_agents_and_no_session() {
             "created":{"at":1,"by":{"user":true}}, "updated":{"at":1,"by":{"user":true}}
         })
     };
-    put(
-        &home,
-        "run/work-queue/queues/usr_you.json",
-        json!({"formatVersion":1, "owner":"usr_you", "items":[
+    queue::put_items(&home, queue::OWN, "usr_you", &json!([
             item(1, "Worked on by one", &["ses_one", "ses_unknown"], Value::Null),
             item(2, "Also worked on by one", &["ses_one"], Value::Null),
             item(3, "For two", &[], json!({"kind":"bot","id":"bot_two"})),
             item(4, "For Codex", &["ses_unknown2"], json!({"kind":"agent","id":"codex-cli"})),
-        ]}),
-    );
+    ]));
     let (_process, record) = start(&home, &user);
     let view = |filter: &str| {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -445,16 +435,8 @@ fn a_restart_does_not_wait_for_the_queue_writer() {
     let scratch = tempfile::tempdir().unwrap();
     let home = scratch.path().join("home");
     put(&home, "folder-version.json", json!({"version":23}));
-    put(
-        &home,
-        "run/work-queue/queues/usr_you.json",
-        json!({
-            "formatVersion":1, "owner":"usr_you", "items":[]
-        }),
-    );
-    let _lock =
-        kuvo_store::locks::OwnedLock::acquire(&home.join("run/work-queue/.lock"), Duration::ZERO)
-            .unwrap();
+    queue::put_items(&home, queue::OWN, "usr_you", &json!([]));
+    let _held = queue::hold(&home);
     let (mut process, record) = start(&home, &scratch.path().join("user"));
     assert_eq!(answer(&record, "kuvo/work-queue?owner=all").0, 503);
     assert!(
@@ -476,41 +458,16 @@ fn a_restart_does_not_wait_for_the_queue_writer() {
         );
         std::thread::yield_now();
     }
-    assert!(
-        !home.join("run/work-queue/model.json").exists(),
-        "the held migration never wrote its model"
-    );
 }
 
 #[test]
-fn a_future_item_is_not_mistaken_for_an_empty_queue() {
+fn a_queue_saved_by_a_newer_version_is_not_mistaken_for_an_empty_one() {
     let scratch = tempfile::tempdir().unwrap();
     let home = scratch.path().join("home");
     put(&home, "folder-version.json", json!({"version":23}));
-    put(
-        &home,
-        "run/work-queue/model.json",
-        json!({"formatVersion":1,"model":3,"itemFilesReady":true}),
-    );
-    put(
-        &home,
-        "run/work-queue/queues/usr_you.json",
-        json!({"formatVersion":2,"owner":"usr_you"}),
-    );
-    let item = "wqi_00000000000000000001";
-    let relative = format!(
-        "run/work-queue/queues/usr_you~{}.json",
-        item.as_bytes()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-    );
-    put(
-        &home,
-        &relative,
-        json!({"formatVersion":99,"owner":"usr_you","items":[{"id":item,"title":"Kept in a newer format"}]}),
-    );
-    let original = fs::read(home.join(&relative)).unwrap();
+    queue::put_items(&home, queue::OWN, "usr_you", &json!([{"id":"wqi_00000000000000000001","title":"Kept in a newer format"}]));
+    let open = || rusqlite::Connection::open(home.join(kuvo_store::work_queue::FILE)).unwrap();
+    open().pragma_update(None, "user_version", 99).unwrap();
     let (_process, record) = start(&home, &scratch.path().join("user"));
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -528,7 +485,8 @@ fn a_future_item_is_not_mistaken_for_an_empty_queue() {
     }
     assert_eq!(answer(&record, "kuvo/info").0, 200);
     assert_eq!(answer(&record, "kuvo/work-queue/labels").0, 409);
-    assert_eq!(fs::read(home.join(relative)).unwrap(), original);
+    let kept: (u32, u32) = open().query_row("SELECT (SELECT user_version FROM pragma_user_version), (SELECT count(*) FROM item)", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+    assert_eq!(kept, (99, 1));
 }
 
 /// Someone reuses an inherited file in a stopped conversation, then edits the

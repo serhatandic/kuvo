@@ -89,10 +89,14 @@ export type ProviderPauseKind = "admin" | "balance" | "refused" | "rate_limit" |
  * What a provider's check found. A pause kind pauses the provider; `scope` (its key may not make a
  * call the service uses, as reading its limits) only alerts the admin, since it isn't the provider
  * refusing anything. With a `cause`, the pause it opened ends by itself once a check no longer
- * raises a pause for that cause. A `summary` is the admin alert's one line, when it says more than
- * the provider's own.
+ * raises a pause for that cause. A `scope`'s `summary` is the admin alert's one line, and its
+ * `reason` says what to do. `checksOnly`: only our checks of the provider (its funds, its start
+ * limits) need it, so while nothing is sold or running there, no one is worse off.
  */
-export interface ProviderAlarm { kind: Exclude<ProviderPauseKind, "admin"> | "scope"; reason: string; cause?: string; summary?: string }
+export type ProviderAlarm =
+  | { kind: Exclude<ProviderPauseKind, "admin">; reason: string; cause?: string }
+  | KeyAlarm;
+export interface KeyAlarm { kind: "scope"; reason: string; cause: string; summary: string; checksOnly?: boolean }
 
 export type ReleaseReason = "expired" | "chargeback" | "refund" | "failed_init";
 
@@ -124,7 +128,7 @@ export interface SandboxProvider {
    * At start: the reads the service makes that its key may not (`scope` alarms naming what it
    * lacks), found by read-only calls alone. What only a create or a change could show isn't checked.
    */
-  checkAccess?(): Promise<ProviderAlarm[]>;
+  checkAccess?(): Promise<KeyAlarm[]>;
 }
 
 /** What a provider's adapter needs from the service. */
