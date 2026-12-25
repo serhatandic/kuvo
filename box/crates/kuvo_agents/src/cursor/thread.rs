@@ -1046,6 +1046,8 @@ impl Actor {
             }
             self.handed_over.push(live.sink.clone());
             result?;
+        } else if let Some(worker) = &self.worker {
+            worker.rpc.prepare_idle().await;
         }
         Ok(())
     }
