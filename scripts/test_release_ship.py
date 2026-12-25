@@ -32,6 +32,7 @@ class Ship(unittest.TestCase):
         self.env = dict(HOME=str(home), BUILD_HOME=str(home), PATH=f"{home}/bin:{os.environ['PATH']}",
                         KUVO_WIN_HOST="kuvo@test.invalid", GH=str(home/"gh"), BRIDGE=str(home/"bridge"))
         shutil.copytree(ROOT/"scripts", repo/"scripts")
+        (self.repo/"CHANGELOG.md").write_text("# Changelog\n\n## Unreleased\n\n## 0.8.0\n\nNothing you’d notice.\n")
         (repo/"box").mkdir()
         shutil.copy(ROOT/"box/rust-toolchain.toml", repo/"box")
         executable(repo/"scripts/sparkle.sh", 'echo "$HOME"')
