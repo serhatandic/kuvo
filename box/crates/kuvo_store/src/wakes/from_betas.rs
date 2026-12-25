@@ -3,7 +3,7 @@
 //!
 //! COMPAT(0.8.1): Goes with 0.8.1, when every computer on a beta has 0.8.0.
 
-use std::{fs, io, path::{Path, PathBuf}};
+use std::{fs, io, path::{Path, PathBuf}, time::{Duration, UNIX_EPOCH}};
 
 use serde::{Deserialize, Serialize};
 
@@ -93,7 +93,7 @@ pub(super) fn alert(watch: &Path) -> io::Result<Option<(Alert, i64)>> {
     Ok(pending.map(|pending| (pending.alert, pending.next)))
 }
 
-/// The same as `Contents::save`, as a beta reads it: for a move to a computer that has one.
+/// The same as `Contents::save`, as a beta reads it.
 pub(super) fn write(folder: &Path, all: &Contents) -> io::Result<()> {
     let put = |path: PathBuf, text: &str| {
         files::create_private_dirs(files::parent(&path)?)?;
@@ -107,7 +107,9 @@ pub(super) fn write(folder: &Path, all: &Contents) -> io::Result<()> {
         put(folder.join("paused"), hold)?;
     }
     for wake in &all.wakes {
-        put(folder.join("wakes").join(&wake.name), &wake.note)?;
+        let file = folder.join("wakes").join(&wake.name);
+        put(file.clone(), &wake.note)?;
+        fs::File::options().write(true).open(file)?.set_modified(UNIX_EPOCH + Duration::from_millis(wake.made.max(0) as u64))?;
         for (part, name, text) in [("summaries", &wake.letters, &wake.summary), (".delivering", &wake.name, &wake.sending)] {
             if let Some(text) = text {
                 put(folder.join(part).join(name), text)?;
