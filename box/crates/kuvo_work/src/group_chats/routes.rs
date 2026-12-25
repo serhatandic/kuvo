@@ -309,7 +309,7 @@ fn as_asked(list: &GroupChatList, created: bool) -> GroupChatList {
     list
 }
 
-fn reference(call: &RouteCall<()>) -> Result<(GroupChatRef, u64), Refusal> {
+fn reference(call: &RouteCall<()>) -> Result<(GroupChatRef, Reading), Refusal> {
     let invalid = || Refusal::new(StatusCode::BAD_REQUEST, "Check the group chat link.");
     let id = call
         .param("id")
@@ -317,12 +317,14 @@ fn reference(call: &RouteCall<()>) -> Result<(GroupChatRef, u64), Refusal> {
         .parse()
         .map_err(|_| invalid())?;
     let mut host = None;
-    let mut after = None;
+    let (mut after, mut newest, mut before) = (None, false, None);
     let query = call.request.path.split_once('?').ok_or_else(invalid)?.1;
     for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
         match &*key {
             "host" if host.is_none() && !value.is_empty() => host = Some(value.into_owned()),
             "after" if after.is_none() => after = Some(value.parse().map_err(|_| invalid())?),
+            "before" if before.is_none() => before = Some(value.parse().map_err(|_| invalid())?),
+            "newest" if !newest && value == "1" => newest = true,
             _ => return Err(invalid()),
         }
     }
@@ -331,7 +333,7 @@ fn reference(call: &RouteCall<()>) -> Result<(GroupChatRef, u64), Refusal> {
             host: host.ok_or_else(invalid)?,
             id,
         },
-        after.unwrap_or(0),
+        Reading { after: after.unwrap_or(0), newest, before },
     ))
 }
 
@@ -428,8 +430,8 @@ pub fn register_resident(
     routes.register::<get_kuvo_group_chats_id::Spec, _, _>(Access::Any, move |call| {
         let (source, said, own) = (source.clone(), said.clone(), own.clone());
         async move {
-            let (group_chat, after) = reference(&call)?;
-            let rx = source.map_err(unavailable)?.detail(group_chat, after).await.map_err(refusal)?;
+            let (group_chat, reading) = reference(&call)?;
+            let rx = source.map_err(unavailable)?.detail(group_chat, reading).await.map_err(refusal)?;
             let detail = rx.borrow().as_ref().clone();
             let mut told = Told::new(detail, said.as_deref(), &own);
             told.first().await;
@@ -439,8 +441,8 @@ pub fn register_resident(
     routes.register::<get_kuvo_group_chats_id_events::Spec, _, _>(Access::Any, move |call| {
         let (source, lines, here) = (service.clone(), lines.clone(), here.clone());
         async move {
-            let (group_chat, after) = reference(&call)?;
-            let rx = source.map_err(unavailable)?.detail(group_chat, after).await.map_err(refusal)?;
+            let (group_chat, reading) = reference(&call)?;
+            let rx = source.map_err(unavailable)?.detail(group_chat, reading).await.map_err(refusal)?;
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
                 let mut told = std::pin::pin!(followed(rx, lines, here));
                 loop {

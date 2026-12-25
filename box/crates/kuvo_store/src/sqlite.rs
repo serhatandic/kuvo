@@ -1,7 +1,7 @@
 //! Shared SQLite connection policy. The owner of each database supplies its schema.
 
 use crate::format;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, ffi};
 use serde_json::Value;
 use std::{
     io,
@@ -40,6 +40,31 @@ impl Error {
         let (Self::Open { source, .. } | Self::Sql(source)) = self else { return false };
         source.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
     }
+}
+
+/// Turns off SQLite's count of the memory it uses, for this whole process. Nothing here reads that
+/// count or sets a limit on it, and keeping it takes one lock, shared by every connection, on each
+/// allocation: with many conversations at work the threads mostly wait for each other there.
+///
+/// SQLite takes this only before its first use in the process, and says so otherwise.
+///
+/// # Safety
+/// No other thread may be using SQLite yet: call it first thing in `main`.
+pub unsafe fn stop_counting_memory() -> Result<(), Error> {
+    let off: std::ffi::c_int = 0;
+    // SAFETY: the caller has SQLite to itself, and this option takes one C int.
+    let code = unsafe { ffi::sqlite3_config(ffi::SQLITE_CONFIG_MEMSTATUS, off) };
+    if code == ffi::SQLITE_OK {
+        return Ok(());
+    }
+    Err(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None).into())
+}
+
+/// Whether SQLite counts its memory in this process, seen with a database open.
+pub fn counts_memory() -> Result<bool, Error> {
+    let _open = Connection::open_in_memory()?;
+    // SAFETY: SQLite is initialized, and this only reads its own count under its own lock.
+    Ok(unsafe { ffi::sqlite3_memory_used() } > 0)
 }
 
 pub fn open_index(path: &Path, busy: Duration) -> Result<Connection, Error> {

@@ -20,7 +20,7 @@
 #       in your own Terminal (gh signed in, the release key): the GitHub release v<version> (a prerelease for
 #       a beta; for 0.8.0 and a stable release after it, the latest release), its files checked by downloading
 #       them again, and only once it's whole published; then on the `beta` tag the installers, the feeds and
-#       install.sh. Until 0.8.0 it also refreshes v0.7.2's shared Sparkle feed on Latest.
+#       install.ps1 and install.sh. Until 0.8.0 it also refreshes v0.7.2's shared Sparkle feed on Latest.
 #       Which feeds, under which names, is scripts/release-lanes.mjs's: after 0.8.0,
 #       appcast.xml and boxes.json are 0.8.0's for good (pinned in scripts/release-gateway.json), put on each
 #       release again, and its own are appcast-current.xml and boxes-current.json (signed as published now).
@@ -169,7 +169,7 @@ goes_on_from() {
     head=$(git rev-parse HEAD)
     [[ "$head" != "$built" ]] || return 0
     git merge-base --is-ancestor "$built" "$head" 2>/dev/null || return 1
-    changed=$(git diff --name-only "$built" "$head" | grep -v -E '^(scripts/release\.sh|scripts/release-check\.mjs|scripts/check-desktop-app\.sh|scripts/desktop-pc/check-wsl\.sh|docs/.*)$' || true)
+    changed=$(git diff --name-only "$built" "$head" | grep -v -E '^(scripts/release\.sh|scripts/release-check\.mjs|scripts/check-desktop-app\.sh|scripts/desktop-pc/(check-wsl\.sh|check-install\.sh|test-install\.ps1)|docs/.*)$' || true)
     [[ -z "$changed" ]] || return 1
     say "Going on with the release scripts of $head; what's built is $built's."
 }
@@ -314,7 +314,9 @@ check_pc() {
 }
 
 build_install_sh() {
+    # (To check them on the PC. The published install.sh names the Mac's app too, once that's signed: assemble.)
     ./scripts/linux-installer.py "$R/pc" --from "$ADDRESS/download/v$VERSION"
+    ./scripts/windows-installer.py "$R/pc" --from "$ADDRESS/download/v$VERSION"
 }
 
 # The release: every file in release.partial, checked whole (scripts/release-check.mjs) and listed with
@@ -326,8 +328,11 @@ assemble() {
     copy "$R/signed/mac/KuvoCode.dmg" "$dir/KuvoCode.dmg"
     # (The feed and signed record under the names scripts/release-lanes.mjs gives them; 0.8.0's under both.)
     copy "$R/signed/mac/appcast.xml" "$dir/$(lanes staged "$VERSION" appcast)"
-    for name in KuvoSetup-x64.exe KuvoSetup-arm64.exe Kuvo-linux-x86_64.tar.gz Kuvo-linux-aarch64.tar.gz install.sh; do copy "$R/pc/$name" "$dir/$name"; done
+    for name in KuvoSetup-x64.exe KuvoSetup-arm64.exe Kuvo-linux-x86_64.tar.gz Kuvo-linux-aarch64.tar.gz; do copy "$R/pc/$name" "$dir/$name"; done
     for name in "$R"/pc/app-"$VERSION"-*.tar.gz "$R/signed/mac/app-$VERSION-aarch64-apple-darwin.zip"; do copy "$name" "$dir/$(basename "$name")"; done
+    # (The scripts people install with name the very files beside them.)
+    ./scripts/linux-installer.py "$dir" --from "$ADDRESS/download/v$VERSION" --mac "$dir/app-$VERSION-aarch64-apple-darwin.zip" ${TEST:+--unsigned-mac}
+    ./scripts/windows-installer.py "$dir" --from "$ADDRESS/download/v$VERSION"
     copy "$R/signed/carried/box-$VERSION.tar.gz" "$dir/box-$VERSION.tar.gz"
     for name in $TARGETS; do copy "$R/signed/carried/box-$VERSION-$name.tar.gz" "$dir/box-$VERSION-$name.tar.gz"; done
     copy "$R/signed/bridge-pack.tar.gz" "$dir/$(bridge_pack_name)"
@@ -622,7 +627,7 @@ EOF
 }
 
 # A test release laid out as GitHub serves it once published, by the same plan (scripts/release-lanes.mjs):
-# its own tag's files (a stable release's under latest/ too), then the beta tag's, install.sh last. Each file
+# its own tag's files (a stable release's under latest/ too), then the beta tag's, install.ps1 and install.sh last. Each file
 # is copied beside its place and renamed. Laying out 0.8.0 pins its feeds in the test folder.
 site() {
     release_of "$@"
@@ -973,7 +978,7 @@ publish() {
     read_release beta
     local beta_state=$RELEASE_STATE
     # (Never a version older than the one the beta channel has: its computers wouldn't take it, and
-    # install.sh would put the older one on new computers.)
+    # install.sh and install.ps1 would put the older one on new computers.)
     # Every file that says it is read, the frozen 0.8.0 ones and the live ones (a publish that stopped between
     # them leaves them apart); one that's there but can't be read stops it. A stable release after 0.8.0 reads
     # the latest release's live feed too.
@@ -1076,7 +1081,7 @@ EOF
         else say "0.8.0's feeds, as every release after it carries them: cp '$R/release-gateway.json' scripts/release-gateway.json, then commit it."; fi
     fi
 
-    # 2. The beta tag's files, each in one rename: the installers, the frozen feeds, the live ones, install.sh last.
+    # 2. The beta tag's files, each in one rename: the installers, the frozen feeds, the live ones, install.ps1 and install.sh last.
     if [[ "$beta_state" == missing ]]; then
         "$GH" release create beta --repo "$REPO" --prerelease --latest=false --target "$target" --title "Kuvo beta" \
             --notes "The beta channel: its newest release's files. Each version's own are on its tag." >/dev/null

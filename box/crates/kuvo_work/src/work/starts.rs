@@ -298,6 +298,7 @@ impl Work {
                 id: here.id,
                 name: here.name,
             },
+            answer: None,
         })
     }
 

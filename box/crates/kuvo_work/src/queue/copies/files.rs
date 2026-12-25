@@ -3,6 +3,7 @@
 
 use crate::queue::{saved::Place, store::{self, Error, Store}};
 use kuvo_store::work_queue::state;
+use kuvo_peers::copies::page_ends;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -89,10 +90,11 @@ pub fn main_items(store: &Store) -> Result<Option<(MainMark, store::Items)>, Err
 
 /// Items as rows of the queue, as saved.
 pub fn item_rows(items: &[Arc<store::Item>]) -> Vec<Row> {
-    items
-        .iter()
-        .map(|item| Row { owner: item.owner.clone(), item: Value::Object((*item.saved).clone()) })
-        .collect()
+    items.iter().map(|item| row_of(item)).collect()
+}
+
+fn row_of(item: &store::Item) -> Row {
+    Row { owner: item.owner.clone(), item: Value::Object((*item.saved).clone()) }
 }
 
 fn rows(store: &Store, place: &Place) -> Result<Vec<Row>, Error> {
@@ -102,6 +104,13 @@ fn rows(store: &Store, place: &Place) -> Result<Vec<Row>, Error> {
 /// This computer's own items, as saved: on the main, the whole queue.
 pub fn own_rows(store: &Store) -> Result<Vec<Row>, Error> {
     rows(store, &Place::Own)
+}
+
+/// Of this computer's own items those that are `wanted`, as saved. The others aren't copied: with
+/// much history, a second copy of the whole queue is what a start needs most memory for.
+pub fn own_rows_where(store: &Store, wanted: impl Fn(&store::Item) -> bool) -> Result<Vec<Row>, Error> {
+    let items = store.view()?.items(&Place::Own);
+    Ok(items.iter().filter(|item| wanted(item)).map(|item| row_of(item)).collect())
 }
 
 /// The read copy, as saved.
@@ -367,24 +376,6 @@ pub fn pages(rows: Vec<Row>, bytes: usize) -> Vec<Vec<Row>> {
 /// Where each page of these items ends, as `pages` splits their rows.
 pub fn item_page_ends(items: &[Arc<store::Item>], bytes: usize) -> Vec<usize> {
     page_ends(items.iter().map(|item| serde_json::to_string(&item.saved).map_or(0, |text| text.len()) + item.owner.len()), bytes)
-}
-
-/// Where each page ends (one past its last row), for rows of these sizes: as many as fit in
-/// `bytes`, and at least one a page. No rows: one empty page.
-fn page_ends(sizes: impl IntoIterator<Item = usize>, bytes: usize) -> Vec<usize> {
-    let (mut ends, mut size, mut count, mut total) = (Vec::new(), 0, 0, 0);
-    for len in sizes {
-        let len = len + 32;
-        if size + len > bytes && count > 0 {
-            ends.push(total);
-            (size, count) = (0, 0);
-        }
-        size += len;
-        count += 1;
-        total += 1;
-    }
-    ends.push(total);
-    ends
 }
 
 #[cfg(test)]

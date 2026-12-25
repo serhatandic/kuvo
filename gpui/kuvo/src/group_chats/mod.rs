@@ -228,7 +228,14 @@ impl GroupChats {
         match answer {
             Ok(list) => {
                 if let Some(chat) = &self.active {
-                    chat.update(cx, |v, _| v.computer = list.computers.first().map(|c| c.name.clone()));
+                    chat.update(cx, |v, cx| {
+                        v.computer = list.computers.first().map(|c| c.name.clone());
+                        v.data.update(cx, |data, cx| {
+                            if let Some(host) = list.computers.iter().find(|c| c.key == data.group_chat.host) {
+                                data.computer_is(host.freshness == Freshness::Fresh, cx);
+                            }
+                        });
+                    });
                 }
                 self.list = Some(list);
                 self.problem = None;

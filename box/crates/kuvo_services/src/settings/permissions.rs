@@ -78,17 +78,18 @@ fn together<'a>(told: impl Iterator<Item = &'a asked::Asked>, today: jiff::civil
         all.entry((action.as_str(), resource.as_str())).or_default();
     }
     let rules: Vec<(&str, &str, &str)> = rules.iter().filter_map(|rule| Some((rule["action"].as_str()?, rule["resource"].as_str()?, rule["effect"].as_str()?))).collect();
+    let rules = kuvo_store::agent_rules::held(rules, person);
     all.into_iter().map(|((action, resource), places)| {
         let mut projects: Vec<(&str, u64)> = places.iter().filter_map(|(project, times)| Some(((*project)?, *times))).filter(|(_, times)| *times > 0).collect();
         projects.sort_by_key(|(_, times)| std::cmp::Reverse(*times));
-        let effect = kuvo_store::agent_rules::says(rules.iter().copied(), person, action, &name(action, resource));
+        let effect = kuvo_store::agent_rules::said(&rules, person, action, &name(action, resource));
         Asked {
             action: action.to_owned(),
             resource: resource.to_owned(),
             times: places.values().sum(),
             projects: projects.into_iter().map(|(project, _)| project.to_owned()).collect(),
             elsewhere: places.get(&None).is_some_and(|times| *times > 0),
-            now: match effect.as_deref() {
+            now: match effect {
                 None => Now::Still,
                 Some(effect) => stopped.iter().find(|(each, of, _)| effect == "allow" && each == action && of == resource).map_or(Now::Settled, |(.., until)| Now::Stopped { until: *until }),
             },
@@ -179,11 +180,15 @@ pub async fn read(ctx: &Context) -> Value {
     };
     let asked = together(told, today(now), own, &asked_here.stopped, kuvo_os::platform::person_home().as_deref());
     let week = Week { asked: &asked, computers: &counts };
-    let Some(mode) = &mode else {
-        let card = damaged(ctx, &kuvo_store::settings_store::unread(&ctx.settings.home, kuvo_store::settings_store::APPROVAL), page::damaged).await;
-        return stamped(page::page(computers, Err(card), rules, agents, &week));
+    let card = match &mode {
+        Some(mode) => Ok(mode.everywhere.as_deref().unwrap_or(kuvo_protocol::approval::FIRST)),
+        None => Err(damaged(ctx, &kuvo_store::settings_store::unread(&ctx.settings.home, kuvo_store::settings_store::APPROVAL), page::damaged).await),
     };
-    stamped(page::page(computers, Ok(mode.everywhere.as_deref().unwrap_or(kuvo_protocol::approval::FIRST)), rules, agents, &week))
+    let mut page = page::page(computers, card, rules, agents, &week);
+    if !alone && let Some((_, only_here)) = choices::shared_rules(&json!(own)) {
+        page::holds_only_here(&mut page, &only_here, &title);
+    }
+    stamped(page)
 }
 
 fn unsaved(error: impl std::fmt::Display) -> Refusal {
@@ -224,9 +229,10 @@ async fn change_rule(ctx: &Context, action: &str, resource: &str, effect: Option
     if changed == rules {
         return Ok(());
     }
+    // (Only one more that allows something waits for room: removing one or making it stricter never does.)
     let value = if changed.is_empty() { Value::Null } else { json!(changed) };
-    if choices::checked(choices::PERMISSIONS, &value).is_none() {
-        return Err(refused(StatusCode::CONFLICT, "There’s no room for another. Remove one first."));
+    if effect == Some("allow") && changed.len() > rules.len() && choices::checked(choices::PERMISSIONS, &value).is_none() {
+        return Err(refused(StatusCode::CONFLICT, "There’s no room for another rule that allows something, so it wasn’t added. Remove one first."));
     }
     ctx.ask(Method::PATCH, "kuvo/config", Some(json!({ "changes": [{ "path": ["permissions"], "value": value, "was": before }] }))).await?;
     setup_choices::look();

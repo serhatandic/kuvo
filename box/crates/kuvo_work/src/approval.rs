@@ -75,9 +75,9 @@ impl Rule {
         self.effect != "allow" && self.effect != "ask"
     }
 
-    /// A folder a conversation may work in, of its own.
+    /// A folder a conversation may work in, of its own: not one Settings allows.
     pub fn is_particular(&self) -> bool {
-        self.action == "external_directory" && self.effect == "allow" && !self.resource.bytes().all(|each| each == b'*')
+        self.action == "external_directory" && self.effect == "allow" && self.resource != "*" && !kuvo_store::agent_rules::is_yours(&self.resource)
     }
 
     fn is_outside(&self) -> bool {
@@ -116,8 +116,8 @@ fn asks_for(rules: &[Rule], action: &str) -> bool {
 }
 
 /// A conversation's rules made again from its approval (it asks first where it asks before
-/// commands), with your own rules in Settings › Permissions (`settings`) as they are now, which hold in
-/// every mode, and its own folders after.
+/// commands), with its own folders, and your own rules in Settings › Permissions (`settings`) as
+/// they are now, which hold in every mode.
 pub fn refreshed_rules(current: &[Rule], settings: &[Rule]) -> Vec<Rule> {
     let person = kuvo_os::platform::person_home();
     let held: Vec<Rule> = kuvo_store::agent_rules::held(settings.iter().map(|rule| (rule.action.as_str(), rule.resource.as_str(), rule.effect.as_str())), person.as_deref())
@@ -136,19 +136,17 @@ pub fn refreshed_rules(current: &[Rule], settings: &[Rule]) -> Vec<Rule> {
     } else {
         Vec::new()
     };
-    made.extend(held.iter().cloned());
-    // (Its own folders are those Settings says nothing of.)
+    // (Rules made before Settings' folders were told from its own have those spelled as its own.)
+    let same = |rules: &[Rule], own: &Rule| {
+        rules.iter().any(|rule| rule.action == own.action && rule.resource.strip_suffix('*') == Some(&own.resource))
+    };
     made.extend(
         current
             .iter()
-            .filter(|rule| {
-                rule.is_particular()
-                    && !held.iter().any(|set| {
-                        set.action == "external_directory" && set.resource == rule.resource
-                    })
-            })
+            .filter(|rule| rule.is_particular() && (same(current, rule) || !same(&held, rule)))
             .cloned(),
     );
+    made.extend(held);
     made
 }
 
@@ -386,7 +384,7 @@ impl Approvals {
             .asks_before_commands()
             .then(|| Rule::new("shell", "*", "ask"))
             .into_iter()
-            .chain(current.iter().filter(|rule| rule.is_particular()).cloned())
+            .chain(current.iter().filter(|rule| rule.action == "external_directory" && rule.effect == "allow" && rule.resource != "*").cloned())
             .collect();
         let mut made = refreshed_rules(&start, &settings);
         if approval == Approval::AcceptEdits {

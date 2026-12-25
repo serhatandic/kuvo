@@ -541,7 +541,7 @@ mod tests {
                 computer: key.computer.clone(),
                 prompt: key.prompt.clone(),
                 grant: Some(key),
-                work_source: None,
+                work_source: None, whole: None,
                 tool: serde_json::from_value(json!({"name":name,"arguments":args})).unwrap(),
             })
         }
@@ -569,7 +569,7 @@ mod tests {
                 conversation: "ses_lead".into(),
                 prompt: "home".into(),
                 grant: None,
-                work_source: None,
+                work_source: None, whole: None,
                 tool: GroupChatTool::GroupChatOpen(Open {
                     name: "Review".into(),
                     purpose: "Ready?".into(),
@@ -1468,7 +1468,7 @@ mod tests {
                 conversation: "ses_archive".into(),
                 prompt: "independent".into(),
                 grant: None,
-                work_source: None,
+                work_source: None, whole: None,
                 tool: GroupChatTool::GroupChatRequestFloor(RequestFloor {
                     group_chat: s.key.clone(),
                     point: "p".into(),
@@ -1583,7 +1583,7 @@ mod tests {
             member,
             prompt: prompt.into(),
             grant: None,
-            work_source: None,
+            work_source: None, whole: None,
             tool: serde_json::from_value(json!({"name":name,"arguments":args})).unwrap(),
         })
     }
@@ -1844,7 +1844,7 @@ mod tests {
         s.actor = Runner::new(Arc::new(store::Store::new(s.home.path())), Arc::new(Away(tx)), s.directory.clone());
         s.send(Command::Tool(ToolCall {
             operation: "open".into(), member: MemberId::Bot("lead".into()), computer: "A".into(), conversation: "ses_lead".into(),
-            prompt: "home".into(), grant: None, work_source: None,
+            prompt: "home".into(), grant: None, work_source: None, whole: None,
             tool: GroupChatTool::GroupChatOpen(Open { name: "Review".into(), purpose: "Ready?".into(), item: None, asked: true, members: vec![] }),
         })).await;
         s.finish().await;

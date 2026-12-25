@@ -4,8 +4,11 @@
 
 use std::{
     ffi::{OsStr, OsString},
-    path::PathBuf,
-    sync::RwLock,
+    path::{Path, PathBuf},
+    sync::{
+        RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -17,6 +20,8 @@ static PATH: RwLock<Option<OsString>> = RwLock::new(None);
 /// The Kuvo home whose `opencode` the agents get (`opencode::from_agents`).
 static HOME: RwLock<Option<PathBuf>> = RwLock::new(None);
 static REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// One task at a time puts the agents' `kuvo-wake` in its place, once it couldn't be at first.
+static WAKE_TRIED_AGAIN: AtomicBool = AtomicBool::new(false);
 
 /// Read the shell before starting the resident's agents, and when Accounts is refreshed.
 pub async fn refresh(box_home: &std::path::Path) {
@@ -66,12 +71,30 @@ pub async fn refresh(box_home: &std::path::Path) {
     }
     let home = box_home.to_owned();
     *HOME.write().unwrap_or_else(|poison| poison.into_inner()) = Some(home.clone());
-    let kept = tokio::task::spawn_blocking(move || {
-        from_agents::keep(&home, crate::program_updates::opencode_definition(&home).is_some())
+    let _ = tokio::task::spawn_blocking(move || {
+        if let Err(error) = from_agents::keep(&home, crate::program_updates::opencode_definition(&home).is_some()) {
+            eprintln!("The agents' opencode command couldn't be kept: {error}");
+        }
     }).await;
-    if let Ok(Err(error)) = kept {
-        eprintln!("The agents' opencode command couldn't be kept: {error}");
+    if cfg!(windows) && !WAKE_TRIED_AGAIN.load(Ordering::Acquire) && let Err(error) = keep_wake(box_home).await {
+        // (Another program, like a virus scanner, holds the one before. Nothing waits for it: that one
+        // speaks to this version too, which reads the words.)
+        eprintln!("The agents' kuvo-wake is still the one before, and is tried again: {error}");
+        WAKE_TRIED_AGAIN.store(true, Ordering::Release);
+        let home = box_home.to_owned();
+        tokio::spawn(async move {
+            while keep_wake(&home).await.is_err() {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+            eprintln!("The agents' kuvo-wake is this version's now.");
+            WAKE_TRIED_AGAIN.store(false, Ordering::Release);
+        });
     }
+}
+
+async fn keep_wake(home: &Path) -> std::io::Result<()> {
+    let home = home.to_owned();
+    tokio::task::spawn_blocking(move || from_agents::keep_wake(&home)).await?
 }
 
 /// The environment an agent starts with: the shell's, and its PATH as agents have it.

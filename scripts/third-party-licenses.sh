@@ -67,6 +67,9 @@ HEADER
     section brotli-decompressor 6.4.2 https://github.com/dropbox/rust-brotli-decompressor \
         "BSD-3-Clause, as are alloc-no-stdlib 3.0.0 and alloc-stdlib 0.3.0, which it uses (https://github.com/dropbox/rust-alloc-no-stdlib). In the box: unpacking a coding agent's early version." \
         Licenses/brotli-decompressor.txt
+    section mimalloc 3.7.3 https://github.com/microsoft/mimalloc \
+        "MIT. In the box on Linux: its memory allocator, through the crates mimalloc and libmimalloc-sys, unmodified." \
+        Licenses/mimalloc.txt
 
     section Sparkle "$(sed -n 's/^VERSION=//p' scripts/sparkle.sh)" https://github.com/sparkle-project/Sparkle \
         "The updater carried in the desktop app bundle." \
