@@ -155,7 +155,9 @@ export function routeFixtures({ home, root, env, engine, children, agents, live,
       write(path.join(folder, "SKILL.md"), given.text);
     },
     settings(given) {
-      saveSettings(home, given.value ?? JSON.parse(given.text));
+      // (Text: what's there instead of them, which can't be read.)
+      if (given.value) saveSettings(home, given.value);
+      else write(path.join(home, "box/settings.db"), given.text.repeat(100));
     },
     key(given) {
       write(path.join(home, "box", "keys", given.name), given.value);
