@@ -180,6 +180,8 @@ impl Shared {
             .get("params")
             .and_then(kuvo_store::own_tools::runs)
             .map(str::to_owned);
+        // (You may take hours to answer what it asks.)
+        let waits = name.as_deref() == Some(kuvo_store::own_tools::WEIGH);
         let replay = !tool_call || name.is_some_and(|name| {
             !name.starts_with("browser_") && !name.starts_with("integration_")
         });
@@ -192,7 +194,7 @@ impl Shared {
         let outcome = tokio::select! {
             outcome = self.call(&body, replay, initialize) => Some(outcome),
             () = cancel.cancelled() => None,
-            () = tokio::time::sleep_until(deadline) => Some(Err(didnt_answer())),
+            () = tokio::time::sleep_until(deadline), if !waits => Some(Err(didnt_answer())),
         };
         self.calls
             .lock()

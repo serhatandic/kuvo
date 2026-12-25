@@ -227,6 +227,22 @@ pub fn now(session: &Value, settings: Option<&[Rule]>) -> Vec<Rule> {
     }
 }
 
+/// What you said yourself of those: your rules, and what's never allowed that it has besides. What
+/// its approval asks about on its own isn't among them.
+pub fn said(session: &Value, settings: Option<&[Rule]>) -> Vec<Rule> {
+    let marks = &session["metadata"]["kuvo"];
+    let kept: Vec<Rule> = session["permissions"].as_array().into_iter().flatten().filter_map(Rule::of).collect();
+    let own = match settings {
+        Some(_) if !marks["approval"].is_null() => brought(session),
+        Some(_) => kept.into_iter().filter(Rule::holds_back).collect(),
+        None => held_back(&kept),
+    };
+    let mut said = held(settings.unwrap_or_default(), kuvo_os::platform::person_home().as_deref());
+    let more: Vec<Rule> = own.into_iter().filter(|rule| !said.contains(rule)).collect();
+    said.extend(more);
+    said
+}
+
 /// One whose approval isn't kept: what you hold back holds there too, and what's allowed is what it
 /// has. What's never allowed stays last.
 fn holding(mut kept: Vec<Rule>, settings: &[Rule]) -> Vec<Rule> {
@@ -312,6 +328,17 @@ mod tests {
         assert_eq!(now, rules(Approval::AskFirst, &kept, &brought(&session), Some(&after)));
         // Where your rules can't be read, it goes by those it has.
         assert_eq!(super::now(&session, None), kept);
+    }
+
+    #[test]
+    fn what_you_said_is_told_from_what_its_approval_asks() {
+        let yours = [shell("git push *", "ask"), shell("rm *", "deny")];
+        let session = json!({"permissions": rules(Approval::AskFirst, &[], &[], Some(&yours)), "metadata": {"kuvo": {"approval": "askFirst", "applied": "askFirst", "held": [shell("scp *", "deny")]}}});
+        let told = said(&session, Some(&yours));
+        assert_eq!(["ls", "git push", "rm a", "scp a"].map(|line| says(&told, line)), [None, Some("ask"), Some("deny"), Some("deny")]);
+        assert!(said(&json!({"permissions": rules(Approval::AskFirst, &[], &[], Some(&[])), "metadata": {"kuvo": {"approval": "askFirst", "applied": "askFirst"}}}), Some(&[])).is_empty());
+        // One without an approval of its own has what it never allows besides.
+        assert_eq!(says(&said(&json!({"permissions": [shell("*", "ask"), shell("dd *", "deny")]}), Some(&yours)), "dd a"), Some("deny"));
     }
 
     #[test]

@@ -27,8 +27,8 @@ use crate::{
     rpc::{Asked, Failure, Rpc, RpcError},
     runtime::AdapterCall,
     session::{
-        ActiveTurn, Answer, CardAnswer, Delivery, EventEnvelope, Field, FieldKind, FormOption,
-        Limit, MessageRead, Outcome, PermissionMode, Prompt, PromptFile, QuestionAsk, SessionContext, Steer,
+        ActiveTurn, Answer, CardAnswer, Decision, Delivery, EventEnvelope, Field, FieldKind, FormOption,
+        Limit, MessageRead, Outcome, PermissionMode, Preflight, Prompt, PromptFile, QuestionAsk, SessionContext, Steer,
         SteerReceipt, Thread, TurnError, TurnEvent, TurnInput, TurnKind, TurnResult, TurnSink,
         VendorState,
     },
@@ -168,6 +168,12 @@ impl Conversation {
             &context.directory.to_string_lossy(),
             context.background.clone(),
         );
+        // (Kept here where there's no relay: what nobody sends to never ends its loop.)
+        let (weigh, weighs) = mpsc::channel(16);
+        let answering = super::weigh::Answering::default();
+        if let Some(relay) = &relay {
+            relay.weighs(&context.session_id, weigh, answering.clone());
+        }
         let conversation = Self {
             holder,
             commands,
@@ -195,6 +201,10 @@ impl Conversation {
                 ending: Default::default(),
                 asks: HashMap::new(),
                 replies: JoinSet::new(),
+                weighs,
+                answering,
+                weighed: 0,
+                allowed: Vec::new(),
                 cards: HashMap::new(),
                 answers: Vec::new(),
                 turned_down: 0,
@@ -360,6 +370,8 @@ struct Loaded {
     skills: Option<PathBuf>,
     disabled_skills: Vec<PathBuf>,
     bot: bool,
+    /// What has its steps weighed by the box, where you said something about them.
+    weighs: Option<Value>,
 }
 
 /// A turn under way: one of yours, and the native turns it takes (your answers to its questions
@@ -511,7 +523,12 @@ struct Ask {
     sink: Arc<dyn crate::session::AskSink>,
     stable: String,
     task: tokio::task::AbortHandle,
+    /// A step weighed before it's taken, and where its hook waits.
+    weigh: Option<(crate::session::PermissionAsk, oneshot::Sender<Option<String>>)>,
 }
+
+/// Where the numbers of steps being weighed begin, beside those of the lines Codex's asks came on.
+const WEIGHED: u64 = u64::MAX;
 
 /// Its question's card, while it's up: a message you send meanwhile answers it instead.
 struct Card {
@@ -555,6 +572,8 @@ struct Retry {
 }
 
 enum Settled {
+    /// A step weighed before it's taken: why it's refused, if it is, and whether you were asked.
+    Weighed((u64, u64), io::Result<(Option<String>, bool)>),
     /// An answer to Codex's request, by its app-server and the line it came on.
     Request((u64, u64), Result<Value, RpcError>),
     /// A question's card: what you answered, or a dismissal.
@@ -582,6 +601,12 @@ struct Actor {
     /// Codex's asks under way, by app-server and the line each came on.
     asks: HashMap<(u64, u64), Ask>,
     replies: JoinSet<Settled>,
+    /// The steps its hook asks about, and how many it has.
+    weighs: mpsc::Receiver<crate::tool_relay::Weigh>,
+    answering: super::weigh::Answering,
+    weighed: u64,
+    /// What you allowed before the step, until Codex has asked about it itself or the turn is over.
+    allowed: Vec<crate::session::PermissionAsk>,
     cards: HashMap<String, Card>,
     /// Answers no native turn took as they came: the next starts with them.
     answers: Vec<Said>,
@@ -691,6 +716,7 @@ impl Actor {
                     None => break,
                 },
                 Some(event) = events.recv() => self.event(event).await,
+                Some(step) = self.weighs.recv() => { self.weigh(step); Ok(()) },
                 Some(settled) = self.replies.join_next() => match settled {
                     Ok(settled) => self.settled(settled).await,
                     Err(_) => Ok(()),
@@ -975,6 +1001,14 @@ impl Actor {
                 );
             }
         }
+        // (With no tools of Kuvo's there's no one its hook could ask.)
+        let weighs = match tools_key.is_some() && sink.said().await? {
+            true => server.weighs(&self.directory).await?,
+            false => None,
+        };
+        if let Some(trust) = &weighs {
+            config.insert("hooks.state".into(), trust.clone());
+        }
         let loaded = Loaded {
             instructions: instructions.clone(),
             tools: tools_key,
@@ -985,6 +1019,7 @@ impl Actor {
             skills,
             disabled_skills,
             bot,
+            weighs,
         };
         if self.native.is_some()
             && self.loaded
@@ -996,7 +1031,7 @@ impl Actor {
         // An already-loaded thread can keep its previous native configuration on resume.
         // Reload this thread alone, not its account's server or its other conversations.
         if (self.loaded || self.loaded_with.is_some())
-            && self.loaded_with.as_ref().is_none_or(|old| old.compaction != loaded.compaction)
+            && self.loaded_with.as_ref().is_none_or(|old| old.compaction != loaded.compaction || old.weighs != loaded.weighs)
             && let Some(native) = self.native.as_ref()
         {
             // Like a changed server setting, a thread with background work stays alive
@@ -1280,6 +1315,9 @@ impl Actor {
                 ("turn/start", params)
             }
         };
+        if let (Some(native), Some(active)) = (&self.native, self.active.as_ref().filter(|active| !active.stopping)) {
+            self.answering.answers(native, active.sink.clone());
+        }
         let compact = request.0 == "thread/compact/start";
         let events = self
             .active
@@ -1711,6 +1749,11 @@ impl Actor {
                 active.input.plan,
             )
         };
+        if let Some(at) = self.allowed.iter().position(|step| super::weigh::same(step, &method, &params)) {
+            self.allowed.remove(at);
+            server.rpc.answer(Asked { id, sequence }, Ok(json!({"decision": "accept"}))).await;
+            return Ok(());
+        }
         let owner = child.map(str::to_owned);
         // Stable across residents, including a child that outlives the parent.
         let stable = server.ask_name(sequence);
@@ -1730,9 +1773,70 @@ impl Actor {
                 sink,
                 stable,
                 task,
+                weigh: None,
             },
         );
         Ok(())
+    }
+
+    /// Answers its hook about a step it's about to take, by what you said yourself: Codex asks about
+    /// the rest on its own.
+    fn weigh(&mut self, step: crate::tool_relay::Weigh) {
+        let ask = super::weigh::ask(&step.params);
+        let child = step.params["_meta"]["threadId"].as_str().filter(|native| self.native.as_deref() != Some(*native));
+        // (A subagent's first step can come before Codex says there is one: by the turn's then.)
+        let theirs = child.and_then(|native| Some((native.to_owned(), self.children.get(native)?.handle.direct_asks()?)));
+        let (child, sink) = match (theirs, &self.active) {
+            (Some((native, sink)), _) => (Some(native), sink),
+            (None, Some(active)) if active.stopping => {
+                let _ = step.answer.send(Some("Kuvo Code stopped this.".into()));
+                return;
+            }
+            (None, Some(active)) => (None, active.sink.clone() as Arc<dyn crate::session::AskSink>),
+            // (A turn an earlier resident left, not taken up yet: it's asked again in a moment.)
+            (None, None) => return,
+        };
+        if let Some(thread) = step.params["_meta"]["threadId"].as_str() {
+            self.answering.answers(thread, sink.clone());
+        }
+        self.weighed += 1;
+        let key = (WEIGHED, self.weighed);
+        let task = self.replies.spawn({
+            let (ask, sink) = (ask.clone(), sink.clone());
+            async move {
+                let refused = |why: Option<String>| Some(why.unwrap_or_else(|| crate::permissions::NOT_ALLOWED.into()));
+                let answer = async {
+                    Ok(match sink.by_what_you_said(ask.clone()).await? {
+                        Preflight::NoOverride => (None, false),
+                        Preflight::Deny => (refused(None), false),
+                        Preflight::Ask => {
+                            let reply = sink.permission(ask).await?;
+                            let why = (reply.decision == Decision::Reject)
+                                .then(|| reply.words().map(str::to_owned).unwrap_or_else(|| "The user declined this.".into()));
+                            (why, true)
+                        }
+                    })
+                };
+                Settled::Weighed(key, answer.await)
+            }
+        });
+        let stable = ask.id.clone();
+        self.asks.insert(key, Ask { request: Value::Null, child, sink, stable, task, weigh: Some((ask, step.answer)) });
+    }
+
+    /// Shows a step that was refused before it was taken, in the conversation it's of.
+    async fn refused(&mut self, child: Option<&str>, ask: &crate::session::PermissionAsk, why: &str) -> io::Result<()> {
+        if let Some(child) = child.and_then(|native| self.children.get_mut(native)) {
+            child.lane.tool_refused(ask, why);
+            for event in child.lane.take() {
+                child.handle.event(event).await?;
+            }
+            return Ok(());
+        }
+        if let Some(active) = self.active.as_mut() {
+            active.lane.tool_refused(ask, why);
+        }
+        self.flush().await
     }
 
     /// Takes back the asks under way that `over` names, unanswered.
@@ -1754,6 +1858,30 @@ impl Actor {
 
     async fn settled(&mut self, settled: Settled) -> io::Result<()> {
         match settled {
+            Settled::Weighed(key, answer) => {
+                let Some(Ask { weigh: Some((ask, hook)), child, .. }) = self.asks.remove(&key) else {
+                    return Ok(());
+                };
+                match answer {
+                    Ok((why, asked)) => {
+                        match &why {
+                            Some(why) => self.refused(child.as_deref(), &ask, why).await?,
+                            None if asked => self.allowed.push(ask),
+                            None => {}
+                        }
+                        let _ = hook.send(why);
+                        Ok(())
+                    }
+                    // (The resident is going away: the hook asks the next one.)
+                    Err(_) if self.closing => Ok(()),
+                    Err(error) => {
+                        let why = "Kuvo Code couldn't check this step against your settings.";
+                        let shown = self.refused(child.as_deref(), &ask, why).await;
+                        let _ = hook.send(Some(why.into()));
+                        shown.and(Err(error))
+                    }
+                }
+            }
             Settled::Request(key, answer) => {
                 let Some(ask) = self.asks.remove(&key) else {
                     return Ok(());
@@ -2901,6 +3029,8 @@ impl Actor {
         self.retries.clear();
         self.declined_cards.clear();
         self.answered.clear();
+        self.allowed.clear();
+        self.answering.none();
         self.retelling.clear();
         self.sleep = None;
         for (_, card) in self.cards.drain() {
@@ -3378,6 +3508,7 @@ impl Actor {
             return Ok(());
         };
         active.stopping = true;
+        self.answering.none();
         self.deadline = Some(Instant::now() + STOP);
         // Its questions go, and nothing more is sent.
         self.close_cards().await;

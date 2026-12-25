@@ -45,6 +45,11 @@ impl TurnRules {
     }
 
     async fn load(&self, strict: bool) -> io::Result<Policy> {
+        self.made(strict, false).await
+    }
+
+    /// `said`: with what you said yourself alone, not what its approval or its agent asks about.
+    async fn made(&self, strict: bool, said: bool) -> io::Result<Policy> {
         let mut policy = self.current.clone();
         let header = self
             .store
@@ -61,7 +66,14 @@ impl TurnRules {
             policy.agent_rules.push(Rule::new("external_directory", pattern, super::Effect::Allow));
         }
         // (Yours as they are at this moment: they're kept with the session a little later.)
-        policy.session_rules = super::settings::rules_now(&self.settings.home, self.settings.location, header.into()).await?;
+        let (home, location) = (&self.settings.home, self.settings.location);
+        policy.session_rules = if said {
+            policy.agent_rules.retain(|rule| rule.effect == Effect::Deny);
+            policy.auto_without_sandbox = false;
+            super::settings::said_now(home, location, header.into()).await?
+        } else {
+            super::settings::rules_now(home, location, header.into()).await?
+        };
         policy
             .allowed
             .extend(self.remembered.borrow().iter().cloned());
@@ -237,6 +249,26 @@ impl TurnPolicy for TurnRules {
             })
             .await
             .map_err(Into::into)
+        })
+    }
+
+    fn said(&self) -> AdapterCall<'_, bool> {
+        Box::pin(async move {
+            let policy = self.made(false, true).await?;
+            // (Skills aren't used by their name there, and what can't be read holds everything back.)
+            Ok(policy.blocks.is_none() || policy.blocks.iter().flatten().chain(&policy.session_rules)
+                .any(|rule| rule.effect != Effect::Allow && rule.action != "skill"))
+        })
+    }
+
+    fn by_what_you_said(&self, ask: PermissionAsk) -> AdapterCall<'_, Preflight> {
+        Box::pin(async move {
+            let policy = self.made(false, true).await?;
+            Ok(match self.evaluate(policy, ask, true, false, None).await? {
+                Some(Verdict::Deny) => Preflight::Deny,
+                Some(Verdict::Ask) => Preflight::Ask,
+                None => Preflight::NoOverride,
+            })
         })
     }
 

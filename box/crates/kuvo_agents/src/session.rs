@@ -1066,6 +1066,15 @@ pub trait AskSink: Send + Sync {
     fn held(&self) -> AdapterCall<'_, Vec<crate::permissions::Rule>> {
         Box::pin(async { Ok(Vec::new()) })
     }
+    /// Whether you said of anything that it's never allowed, or asked about, here.
+    fn said(&self) -> AdapterCall<'_, bool> {
+        Box::pin(async { Ok(false) })
+    }
+    /// As [`Self::preflight`], by what you said yourself alone (Settings › Permissions, this
+    /// session's own): for an agent that asks on its own about what its approval asks about.
+    fn by_what_you_said(&self, ask: PermissionAsk) -> AdapterCall<'_, Preflight> {
+        self.preflight(ask, true)
+    }
     /// Apply resident policy before the adapter applies its native policy.
     /// This never creates an interactive ask. Set `native_plan` if the
     /// adapter enforces plan mode on its own.

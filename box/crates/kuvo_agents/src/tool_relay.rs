@@ -298,6 +298,8 @@ struct State {
     forwarder: Option<PathBuf>,
     native: Option<Arc<dyn NativeTools>>,
     native_calls: HashMap<(String, String, String), CancellationToken>,
+    /// Where each conversation's agent is asked about a step before it's taken (`weigh`).
+    weighs: HashMap<String, (mpsc::Sender<Weigh>, crate::codex::Answering)>,
     integrations: integrations::IntegrationSessions,
 }
 
@@ -308,6 +310,16 @@ struct Record {
     #[serde(default)]
     keys: BTreeMap<String, String>,
 }
+
+/// A step an agent's program asks about before it's taken (`own_tools::WEIGH`): what it gave, and
+/// where it's told no (why) or nothing. Dropped by a box that's going: the next one is asked.
+pub(crate) struct Weigh {
+    pub params: Value,
+    pub answer: oneshot::Sender<Option<String>>,
+}
+
+/// How long a step waits for its conversation, which a box that just started takes up.
+const WEIGH_WAIT: Duration = Duration::from_secs(60);
 
 const TOOLS: &str = "Kuvo Code's tools";
 const BODY_LIMIT: usize = 32 << 20;
@@ -851,6 +863,39 @@ async fn sweep(relay: Weak<Inner>, stop: CancellationToken) {
 }
 
 impl ToolRelay {
+    /// `session`'s steps are asked about at `asked` from now on.
+    pub(crate) fn weighs(&self, session: &str, asked: mpsc::Sender<Weigh>, answering: crate::codex::Answering) {
+        let mut state = self.state();
+        state.weighs.retain(|_, (asked, _)| !asked.is_closed());
+        state.weighs.insert(session.to_owned(), (asked, answering));
+    }
+
+    /// What `session`'s agent does with a step: a hook's answer, in the words of its program.
+    async fn weigh(&self, session: &str, id: &Value, params: Value) -> Value {
+        let until = Instant::now() + WEIGH_WAIT;
+        let asked = loop {
+            if let Some(asked) = self.state().weighs.get(session).filter(|(asked, _)| !asked.is_closed()) {
+                break Some(asked.clone());
+            }
+            if Instant::now() >= until { break None; }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let answer = async {
+            let (asked, answering) = asked?;
+            if answering.lets_go(&params).await {
+                return Some(None);
+            }
+            let (answer, said) = oneshot::channel();
+            asked.send(Weigh { params, answer }).await.ok()?;
+            said.await.ok()
+        };
+        match answer.await {
+            Some(why) => json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":crate::hooks::weighed(why.as_deref()).to_string()}]}}),
+            // (The forwarder asks again: the box is going, or its conversation was let go.)
+            None => json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"Kuvo Code couldn't check this step against your settings.","data":{"kuvoRelayRestart":true}}}),
+        }
+    }
+
     async fn answer(&self, request: Request<Incoming>) -> Response<Body> {
         let key = request
             .headers()
@@ -977,7 +1022,11 @@ impl ToolRelay {
                     let tool = (message["method"] == "tools/call").then(|| {
                         kuvo_store::own_tools::runs(&message["params"]).unwrap_or_default().to_owned()
                     });
+                    let weighs = tool.is_some() && message["params"]["name"] == kuvo_store::own_tools::WEIGH;
                     let dispatch = async {
+                        if weighs {
+                            return relay.weigh(session, &id, message["params"].clone()).await;
+                        }
                         // A fresh integration catalog is independent of the
                         // native tool server's own definitions.
                         let integrated = relay.integration_request(session, caller.as_deref(), &message).await;
@@ -1011,7 +1060,7 @@ impl ToolRelay {
                             let _ = tokio::time::timeout(Duration::from_secs(5), &mut answer).await;
                             None
                         },
-                        () = tokio::time::sleep(NATIVE_TIMEOUT) => {
+                        () = tokio::time::sleep(NATIVE_TIMEOUT), if !weighs => {
                             cancel.cancel();
                             let _ = tokio::time::timeout(Duration::from_secs(5), &mut answer).await;
                             Some(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"Kuvo Code's tool timed out."}}))
