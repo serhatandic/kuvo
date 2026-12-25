@@ -67,9 +67,8 @@ fn whole_turns(rows: &[&Value]) -> Vec<(usize, usize, bool)> {
 
 /// Leaves on a bot's page what's for the person: `before` and `after` are the rows next to it that
 /// its turns go on in, all oldest first. `whole`: they reach back to where the page's first turn
-/// began.
-fn mark(rows: &mut Vec<Value>, before: &[Value], after: &[Value], whole: bool) {
-    let order = oldest_first(rows);
+/// began. `order`: the page's, oldest first.
+fn mark(rows: &mut Vec<Value>, order: &[usize], before: &[Value], after: &[Value], whole: bool) {
     let all: Vec<&Value> = before.iter().chain(order.iter().map(|at| &rows[*at])).chain(after).collect();
     let on_page = |at: usize| at.checked_sub(before.len()).and_then(|at| order.get(at)).copied();
     let mut marks: Vec<(usize, &str, Value)> = Vec::new();
@@ -112,11 +111,12 @@ fn mark(rows: &mut Vec<Value>, before: &[Value], after: &[Value], whole: bool) {
     });
 }
 
-/// Leaves of a bot's whole conversation (oldest first, as its store has it) the words its chat
-/// shows.
+/// Leaves of a bot's conversation the words its chat shows. `rows`: whole turns of it, oldest
+/// first, as its store has it.
 pub(crate) fn leave_whats_shown(rows: &mut Vec<Value>) {
     bot_note::read(rows);
-    mark(rows, &[], &[], true);
+    let order: Vec<usize> = (0..rows.len()).collect();
+    mark(rows, &order, &[], &[], true);
     for row in rows.iter_mut().filter(|row| row["type"] == "assistant") {
         row["content"].as_array_mut().into_iter().for_each(|parts| parts.retain(|part| part["type"] == "text"));
     }
@@ -171,7 +171,8 @@ impl Engine {
         let Some(source) = self.agent_source() else { return };
         let (before, whole) = before(&*source, session, rows).await;
         let after = after(&*source, session, &before, rows).await;
-        mark(rows, &before, &after, whole);
+        let order = oldest_first(rows);
+        mark(rows, &order, &before, &after, whole);
     }
 
     /// What of a bot's latest turn is for the person by now: `None` where it isn't a bot's

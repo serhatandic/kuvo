@@ -37,7 +37,6 @@ impl BotsView {
                 "wake" => IconName::Alarm,
                 "watch" => IconName::Eye,
                 "queue" => IconName::List,
-                "bots" => IconName::Bots,
                 _ => IconName::Message,
             })
             .color(c.icon)
@@ -57,9 +56,8 @@ impl BotsView {
         let words = if there { row.detail.clone() } else { row.old.clone().unwrap_or_else(|| row.detail.clone()) };
         let waiting = (there && row.kind == "asking" && words.starts_with(WAITING_ON_YOU)).then(|| 0..WAITING_ON_YOU.len());
         let detail = div().text_ui(TypeSize::Small).text_color(c.text_muted).child(kuvo_ui::small::status_words(words.clone(), waiting, cx));
-        let saving = row.kind == "bots" && self.is_busy("sources");
         // (When it next wakes is that computer's to say, and it isn't there.)
-        let meta = if saving { "Saving…".to_owned() } else if row.kind == "bots" && row.meta == "None" && self.last_known().is_some() { "None when last online".to_owned() } else if there || row.kind == "bots" { row.meta.clone() } else { String::new() };
+        let meta = if there { row.meta.clone() } else { String::new() };
         let meta_id = format!("{id}-{meta}");
         let drawn = drawn(row.title.clone())
             .when(!words.is_empty(), |row| row.description_element(detail))
@@ -80,13 +78,6 @@ impl BotsView {
         }
         match row.action.as_deref() {
             Some("session" | "queue") => drawn.tab_stop().opens(cx.listener(move |this, _, _, cx| this.open_work(&row, cx))).into_any_element(),
-            Some("bots") if !saving => {
-                let choices: Vec<_> = self.sources().into_iter().map(|bot| (bot.title.clone(), bot.detail.clone(), bot.action.as_deref() == Some("remove"), bot)).map(|(name, detail, on, bot)| (name, detail, Act::Source(bot), on)).collect();
-                if choices.is_empty() {
-                    return drawn.into_any_element();
-                }
-                self.menu_popover("bot-source-menu".into(), drawn.opens(|_, _, _| {}), choices, false, cx).align_right().fill().into_any_element()
-            }
             _ => drawn.into_any_element(),
         }
     }

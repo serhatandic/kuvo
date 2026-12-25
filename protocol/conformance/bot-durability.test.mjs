@@ -265,7 +265,7 @@ test("bot page memory lists files, opens one at a time and saves only that revis
   assert.deepEqual(fallback.rows,rows);
   const selected=(await page(topic)).rows[1];
   assert.equal(selected.detail,"First\n");
-  const text="Takes work from bot_lead\n";
+  const text="Second\n";
   assert.equal((await request(record,"PATCH",route,{memory:{file:topic,revision:selected.meta,text}})).status,403);
   assert.equal((await save(topic,selected.meta,text,{jobDetails:"mixed"})).status,400);
   const saved=await save(topic,selected.meta,text);
@@ -274,11 +274,9 @@ test("bot page memory lists files, opens one at a time and saves only that revis
   assert.equal((await page(topic)).rows[1].detail,text);
   assert.equal((await save(topic,selected.meta,"stale")).status,409);
   assert.equal(fs.readFileSync(path.join(folder,topic),"utf8"),text);
-  assert.equal((await save("MEMORY.md",rows[0].meta,text,{takesWorkFrom:["bot_lead"]})).status,403);
   assert.equal((await save("MEMORY.md",rows[0].meta,text)).status,200);
   assert.equal((await page()).rows[0].detail,text);
   assert.equal((await request(record,"PATCH",route,{jobDetails:text},headers)).status,200);
-  assert.equal(readJSON(path.join(folder,"bot.json")).takesWorkFrom,undefined);
   for(const bad of ["bot.json","memory/../MEMORY.md","memory/other.txt","memory/deep/other.md","memory/..\\MEMORY.md","/MEMORY.md"]){
     assert.equal((await save(bad,rows[0].meta,"bad")).status,400,bad);
   }

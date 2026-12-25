@@ -168,6 +168,8 @@ async fn each_agent_is_told_on_what_comes_without_the_person_and_the_chat_never_
         stand.0.lock().unwrap().waits = None;
         ends.notify_one();
         until("the turn ends", async || !runs.running().contains(&id)).await;
+        // (One handed to a turn that ends as it's taken stands in the line until it's in the chat.)
+        until("nothing is in line", async || store.line(&id).await.unwrap().is_none_or(|line| line.is_empty())).await;
 
         let handed = handed();
         let wake = "[Wake-up] Check the deploy";

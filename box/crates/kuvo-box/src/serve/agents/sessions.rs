@@ -1226,6 +1226,21 @@ impl AgentSessionSource for Inventory {
         Box::pin(async move { self.runs()?.go_on(id, goes).await })
     }
 
+    fn visit_messages<'a>(&'a self, id: &'a str, quiet: bool, visit: kuvo_engine::MessageVisitor) -> AgentCall<'a, Option<()>> {
+        Box::pin(async move {
+            let visit = Arc::new(std::sync::Mutex::new(visit));
+            let each = || {
+                let visit = visit.clone();
+                move |message| visit.lock().expect("message visitor")(message)
+            };
+            if self.store.visit_messages(id, quiet, each()).await?.is_some() {
+                return Ok(Some(()));
+            }
+            let Some(history) = &self.opencode else { return Ok(None) };
+            history.visit_transcript(id, quiet, each()).await
+        })
+    }
+
     fn line_changes(&self) -> Option<watch::Receiver<u64>> {
         Some(self.store.line_changes())
     }

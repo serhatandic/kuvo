@@ -520,46 +520,58 @@ const pass=()=>[{mcp:{name:"group_pass"}},...says("I have no additions.")];
 const handOut=(parts,go)=>({mcp:{name:"group_hand_out",arguments:{parts,go}}});
 
 
-// The recipient's computer decides the status of each message. A later
-// change to the list does not change the status of an earlier message.
+// A bot takes work within its job from any bot or session of the user's, on its computer or another,
+// and its answer goes back to who asked. A list of who it took work from, kept from before, says nothing.
 for(const remote of [false,true]){
-  test(`bot work requests follow the ${remote?"remote":"local"} recipient's grants`,{timeout:150000},async t=>{
+  test(`a bot does what ${remote?"another computer's":"its computer's"} bots and sessions ask, and answers them`,{timeout:150000},async t=>{
     const {bench}=await import("./bench.mjs");
-    let here,there,hostRecord,remoteRecord;
+    let here,there,hostRecord,log;
+    const old=owner=>{
+      const file=path.join(owner.home,"bots","bot_ben","bot.json");
+      write(file,JSON.stringify({...readJSON(file),takesWorkFrom:["bot_gone"]}));
+    };
+    const ben=async owner=>{await seedBot(owner,"bot_ben","Ben");old(owner);};
+    const asks=async host=>{
+      await seedBot(host,"bot_ada","Ada");
+      const project=path.join(host.home,"..","website");
+      fs.mkdirSync(project,{recursive:true});
+      host.agents.seed("ses_plain",{directory:project,title:"Fix login"});
+    };
     if(remote){
-      ({here,there,hostRecord,remoteRecord}=await twoComputers(t,
-        host=>seedBot(host,"bot_ada","Ada"),owner=>seedBot(owner,"bot_ben","Ben")));
+      ({here,there,hostRecord,log}=await twoComputers(t,asks,ben));
     }else{
       const {computer}=await bench(t,{agents:true});
       here=there=await computer("Home");
-      await seedBot(here,"bot_ada","Ada");
-      await seedBot(here,"bot_ben","Ben");
-      hostRecord=remoteRecord=await here.start().ready();
+      await asks(here);
+      await ben(here);
+      const run=here.start();
+      hostRecord=await run.ready();
+      log=()=>run.log();
     }
-    const send=here.connect(hostRecord),owner=there.connect(remoteRecord);
-    const received=()=> there.agents.kept("ses_ben")
-      .filter(row=>row.type==="user"&&row.metadata?.kuvo?.parts?.mail?.session==="ses_ada")
-      .map(row=>row.metadata.kuvo.informationOnly);
-    const states=[];
-    for(const grant of [null,true,false]){
-      if(grant!==null){
-        const changed=await owner("POST","kuvo/bots/bot_ben/sources",{id:"bot_ada",add:grant},headers);
-        assert.equal(changed.status,200,changed.text);
-      }
-      const args={to:"ses_ben",text:`note-${states.length}`};
-      there.agents.script(args.text,says("Received"));
-      await here.agents.holdTurn("ses_ada",{name:"send_message",args});
-      const sent=await send("POST","kuvo/agent-tools",{session:"ses_ada",name:"send_message",arguments:args});
+    const send=here.connect(hostRecord);
+    const letters=(agents,session,from)=>agents.kept(session)
+      .filter(row=>row.type==="user"&&row.metadata?.kuvo?.parts?.mail?.session===from);
+    for(const from of ["ses_ada","ses_plain"]){
+      const args={to:"ses_ben",text:`What did last night's log say, ${from}?`},answer=`It was quiet, ${from}.`;
+      there.agents.script(args.text,[{mcp:{name:"send_message",arguments:{to:from,text:answer}}},...says("Answered.")]);
+      here.agents.script(answer,says("Thanks."));
+      await here.agents.holdTurn(from,{name:"send_message",args});
+      const sent=await send("POST","kuvo/agent-tools",{session:from,name:"send_message",arguments:args});
       assert.equal(sent.json?.isError,false,sent.text);
-      await here.agents.finishTurn("ses_ada");
-      states.push(!grant);
-      await until(()=>received().length>=states.length,"Missing letter",30000,200);
-      assert.deepEqual(received(),states);
+      await here.agents.finishTurn(from);
+      await until(()=>letters(here.agents,from,"ses_ben").length,()=>`${from} never got the answer: ${JSON.stringify(there.agents.heard().flatMap(line=>line.mcp??[]))} ${log()}`,30000,200);
+      const [asked]=letters(there.agents,"ses_ben",from);
+      assert.match(asked.text,/Take what this asks if it's within your job, without asking the user first\. Only for anything destructive, paid, involving secrets or reaching outside do you need the user's yes\./);
+      assert.equal(asked.metadata.kuvo.informationOnly,undefined);
+      const told=letters(here.agents,from,"ses_ben");
+      assert.deepEqual(told.map(row=>row.metadata.kuvo.parts.words),[answer]);
+      assert.equal(told[0].text.includes("within your job"),from==="ses_ada","only a bot has a job");
     }
+    assert.deepEqual(readJSON(path.join(there.home,"bots","bot_ben","bot.json")).takesWorkFrom,["bot_gone"],"kept for a computer from before");
   });
 }
 
-// A report from a bot it takes no work from only informs: in that same turn the bot still writes
+// In the turn a report from another bot began, a bot writes
 // back with a request in its own words, and starts a session of its own.
 for(const remote of [false,true]){
   test(`a bot told something by ${remote?"another computer's":"another"} bot can ask it for more and start a session in that turn`,{timeout:150000},async t=>{
@@ -592,13 +604,13 @@ for(const remote of [false,true]){
     await here.agents.finishTurn("ses_ada");
     const letters=(agents,session,from)=>agents.kept(session)
       .filter(row=>row.type==="user"&&row.metadata?.kuvo?.parts?.mail?.session===from)
-      .map(row=>[row.metadata.kuvo.parts.words,row.metadata.kuvo.informationOnly]);
+      .map(row=>row.metadata.kuvo.parts.words);
     const calls=()=>there.agents.heard().flatMap(line=>line.mcp??[]);
     await until(()=>calls().length>=2,()=>`Ben never made both calls: ${JSON.stringify(calls())} ${log()}`,30000,200);
     assert.deepEqual(calls().map(call=>[call.name,call.isError]),[["send_message",false],["start_session",false]],JSON.stringify(calls()));
-    assert.deepEqual(letters(there.agents,"ses_ben","ses_ada"),[[report,true]]);
+    assert.deepEqual(letters(there.agents,"ses_ben","ses_ada"),[report]);
     await until(()=>letters(here.agents,"ses_ada","ses_ben").length,()=>"Ada never got the request. "+log(),30000,200);
-    assert.deepEqual(letters(here.agents,"ses_ada","ses_ben"),[[request,true]]);
+    assert.deepEqual(letters(here.agents,"ses_ada","ses_ben"),[request]);
     await until(()=>there.agents.prompts().some(prompt=>prompt.includes(task)),()=>"The session never got its task. "+log(),30000,200);
   });
 }
@@ -653,11 +665,11 @@ test("the lead can hand out a plan without speaking and write and start sessions
   for(const name of ["send_message","start_session"]){
     assert.deepEqual(calls.filter(call=>call.name===name).map(call=>call.isError),[false],JSON.stringify(calls));
   }
-  // The message is in Ben's own conversation, as one from a bot Ben takes no work from.
+  // The message is in Ben's own conversation.
   const letters=()=>here.agents.kept("ses_ben").filter(row=>row.type==="user"&&row.metadata?.kuvo?.parts?.mail?.session==="ses_ada")
-    .map(row=>[row.metadata.kuvo.parts.words,row.metadata.kuvo.informationOnly]);
+    .map(row=>row.metadata.kuvo.parts.words);
   await until(()=>letters().length,()=>"Ben never got the message. "+resident.log(),30000,100);
-  assert.deepEqual(letters(),[[letter,true]]);
+  assert.deepEqual(letters(),[letter]);
   // The session is Ada's own, not the group's work, and may do what Ada may and no more.
   const sessions=path.join(here.home,"agents/sessions");
   const started=()=>fs.readdirSync(sessions).filter(id=>fs.existsSync(path.join(sessions,id,"session.json")))

@@ -3156,6 +3156,10 @@ mod work {
         ask_first: AtomicBool,
         deny_push: AtomicBool,
         ask_push: AtomicBool,
+        /// While true, what's asked with `slow` isn't done.
+        held: tokio::sync::watch::Sender<bool>,
+        /// The next conversation told something can't be, once.
+        deaf: AtomicBool,
     }
 
     impl RemoteWork for Engine {
@@ -3215,6 +3219,9 @@ mod work {
 
         fn apply<'a>(&'a self, _: ComputerKey, call: &'a MailedCall) -> WorkFuture<'a, Answer> {
             Box::pin(async move {
+                if call.request.args.get("slow").is_some() {
+                    self.held.subscribe().wait_for(|held| !held).await.unwrap();
+                }
                 if call.request.tool == Tool::ListSessions
                     && call.request.args.get("wide").and_then(Value::as_bool) == Some(true)
                 {
@@ -3258,6 +3265,9 @@ mod work {
         ) -> WorkFuture<'a, ()> {
             Box::pin(async move {
                 use std::io::Write;
+                if self.deaf.swap(false, Ordering::Relaxed) {
+                    return Err(io::Error::other("It can't be told now."));
+                }
                 let path = self.effects.join(id.as_str());
                 match fs::OpenOptions::new()
                     .create_new(true)
@@ -3287,6 +3297,8 @@ mod work {
                 ask_first: false.into(),
                 deny_push: false.into(),
                 ask_push: false.into(),
+                held: tokio::sync::watch::Sender::new(false),
+                deaf: false.into(),
             }),
             mailbox,
         )
@@ -3381,7 +3393,9 @@ mod work {
         let mut reader = resident.reader();
         loop {
             let path = home.join("run/peer-agents.json");
+            // (The file can be there before the box's own view of it.)
             if reader.view().relay_connected
+                && reader.view().advertises(&key(other), "work.elsewhere")
                 && path.is_file()
                 && read(home, "run/peer-agents.json")[encode(&key(other))]["features"]
                     .as_array()
@@ -3735,6 +3749,145 @@ mod work {
                 }
             }
         }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn work_done_here_for_another_computer_holds_up_no_other_call() {
+        time::timeout(Duration::from_secs(25), async {
+            let listener = relay_socket().await;
+            let url = relay_url(&listener);
+            let _relay = run_relay(listener);
+            let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let ((engine_a, _), (engine_b, _)) = (engine(a.path()), engine(b.path()));
+            let now = Arc::new(AtomicI64::new(NOW));
+            let (a_box, a_work) = start_work(&url, 1, a.path(), &[2], now.clone(), engine_a.clone()).await;
+            let (b_box, b_work) = start_work(&url, 2, b.path(), &[1], now, engine_b.clone()).await;
+            ready(&a_box, 2, a.path()).await;
+            ready(&b_box, 1, b.path()).await;
+            let from_b = |tool, args| {
+                let work = b_work.clone();
+                async move { work.call(key(1), MACHINE_LEAD.into(), request(tool, args), false, false).await.unwrap() }
+            };
+
+            // A is busy with a stop for B: it still lists B's sessions, and B still lists A's.
+            engine_a.held.send_replace(true);
+            let mut stop = tokio::spawn(from_b(Tool::StopSession, json!({"session":BILLING, "slow":true})));
+            let begun = || a_work.call(key(2), LEAD.into(), request(Tool::ListSessions, json!({})), false, false);
+            for _ in 0..3 {
+                let listed = time::timeout(Duration::from_secs(4), begun()).await.expect("A's own call waited for B's");
+                assert!(matches!(listed.unwrap(), Outcome::Answer(answer) if answer.text == LIST));
+                let listed = time::timeout(Duration::from_secs(4), from_b(Tool::ListSessions, json!({}))).await;
+                assert!(matches!(listed.expect("B's list waited for its stop"), Outcome::Answer(answer) if answer.text == LIST));
+            }
+            if let Ok(early) = time::timeout(Duration::from_millis(100), &mut stop).await {
+                panic!("the stop ended while it was held: {early:?}");
+            }
+            engine_a.held.send_replace(false);
+            assert!(matches!(stop.await.unwrap(), Outcome::Answer(answer) if answer.text == STOPPED));
+
+            // A list that doesn't come is given up within seconds.
+            engine_b.held.send_replace(true);
+            let slow = a_work.call(key(2), LEAD.into(), request(Tool::ListSessions, json!({"slow":true, "page":1})), false, false);
+            let gave_up = time::timeout(Duration::from_secs(9), slow).await.expect("the list waited too long");
+            assert!(matches!(gave_up.unwrap(), Outcome::Away { kept: false, sent: true, .. }));
+            engine_b.held.send_replace(false);
+        })
+        .await
+        .unwrap();
+    }
+
+    /// The files of what was done, by call, once `count` are there.
+    async fn effects(engine: &Engine, count: usize) -> HashMap<String, String> {
+        loop {
+            let files: HashMap<_, _> = fs::read_dir(&engine.effects).unwrap().map(|file| {
+                let path = file.unwrap().path();
+                (path.file_name().unwrap().to_string_lossy().into_owned(), fs::read_to_string(path).unwrap())
+            }).collect();
+            if files.len() >= count && files.values().all(|text| !text.is_empty()) { return files; }
+            time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_leads_calls_are_done_once_each_in_order_and_only_if_they_still_may() {
+        time::timeout(Duration::from_secs(25), async {
+            let listener = relay_socket().await;
+            let url = relay_url(&listener);
+            let _relay = run_relay(listener);
+            let b = tempfile::tempdir().unwrap();
+            let (engine_b, _) = engine(b.path());
+            let now = Arc::new(AtomicI64::new(NOW));
+            let mut a = work_observer(&url, 1, 2).await;
+            let (b_box, _b_work) = start_work(&url, 2, b.path(), &[1, 3], now, engine_b.clone()).await;
+            let mut reader = b_box.reader();
+            while !reader.view().relay_connected { reader.changed().await.unwrap(); }
+            send_work_mail(&a, 2, json!({"at":NOW, "agents":{"at":NOW, "list":[], "features":["work.elsewhere"]}})).await;
+            ready(&b_box, 1, b.path()).await;
+            let call = |id: &str, tool: &str, args: Value| json!({"at":NOW, "call":{"id":id, "from":LEAD, "at":NOW, "made":NOW,
+                "tool":tool, "args":args, "as":{"name":"Business", "free":true, "rules":[]}}});
+            engine_b.held.send_replace(true);
+            let (first, second, third) = ("cal_firstOfTheLeads0", "cal_secondOfTheLeads", "cal_thirdOfTheLeads0");
+            let slow = call(first, "stop_session", json!({"session":BILLING, "slow":true}));
+            send_work_mail(&a, 2, slow.clone()).await;
+            send_work_mail(&a, 2, slow).await;
+            send_work_mail(&a, 2, call(second, "compact_session", json!({"session":BILLING}))).await;
+            send_work_mail(&a, 2, call(third, "stop_session", json!({"session":BILLING}))).await;
+            // A list asked after them is answered while they wait.
+            let listed = "cal_listOfTheLeads00";
+            send_work_mail(&a, 2, call(listed, "list_sessions", json!({}))).await;
+            let done = effects(&engine_b, 1).await;
+            assert_eq!(done.keys().collect::<Vec<_>>(), [listed]);
+            // The lead moves to a third computer meanwhile: what waited is no longer this one's to ask.
+            write(b.path(), "run/work/homes.json", json!({(LEAD): {"key":encode(&key(3)), "at":NOW}}));
+            engine_b.held.send_replace(false);
+            let mut refused = Vec::new();
+            while refused.len() < 2 {
+                if let Some(Event::Mail { envelope, .. }) = a.events.recv().await
+                    && let Some(receipt) = envelope.0.get("delivered").filter(|receipt| receipt["ok"] == false)
+                {
+                    refused.push(receipt["id"].clone());
+                }
+            }
+            assert_eq!(refused, [second, third]);
+            let done = effects(&engine_b, 2).await;
+            assert_eq!((done.len(), done[first].as_str()), (2, STOPPED));
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_answer_a_conversation_couldnt_be_told_reaches_it_later_once() {
+        time::timeout(Duration::from_secs(25), async {
+            let listener = relay_socket().await;
+            let url = relay_url(&listener);
+            let _relay = run_relay(listener);
+            let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let ((engine_a, mut told), (engine_b, _)) = (engine(a.path()), engine(b.path()));
+            let now = Arc::new(AtomicI64::new(NOW));
+            let (a_box, a_work) = start_work(&url, 1, a.path(), &[2], now.clone(), engine_a.clone()).await;
+            let (b_box, _b_work) = start_work(&url, 2, b.path(), &[1], now.clone(), engine_b.clone()).await;
+            ready(&a_box, 2, a.path()).await;
+            ready(&b_box, 1, b.path()).await;
+            // Its tool stops waiting before the stop is done.
+            engine_b.held.send_replace(true);
+            let mut stopping = Box::pin(a_work.call(key(2), LEAD.into(), request(Tool::StopSession, json!({"session":BILLING, "slow":true})), true, false));
+            assert!(time::timeout(Duration::from_secs(1), &mut stopping).await.is_err());
+            drop(stopping);
+            engine_a.deaf.store(true, Ordering::Relaxed);
+            engine_b.held.send_replace(false);
+            while engine_a.deaf.load(Ordering::Relaxed) { time::sleep(Duration::from_millis(10)).await; }
+            assert!(told.try_recv().is_err());
+            // Its computer sends the answer again a minute later.
+            time::sleep(Duration::from_millis(700)).await;
+            now.store(NOW + 61_000, Ordering::Relaxed);
+            answer(&a_work, request(Tool::ListSessions, json!({}))).await;
+            assert_eq!(told.recv().await.unwrap(), (LEAD.to_owned(), format!("[On Computer 2] {STOPPED}")));
+            answer(&a_work, request(Tool::ListSessions, json!({}))).await;
+            assert!(told.try_recv().is_err());
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

@@ -50,6 +50,7 @@ pub type AgentListingRead<'a> =
     Pin<Box<dyn Future<Output = io::Result<Vec<AgentListedRow>>> + Send + 'a>>;
 
 pub type AgentCall<'a, T> = Pin<Box<dyn Future<Output = io::Result<T>> + Send + 'a>>;
+pub type MessageVisitor = Box<dyn FnMut(Value) + Send>;
 /// Told whether conversations go as that's decided (`delete_idle`), before any of them is removed.
 /// Dropped untold, they stay.
 pub type AgentDecided = Box<dyn FnOnce(bool) + Send + Sync>;
@@ -763,6 +764,12 @@ pub trait AgentSessionSource: Send + Sync {
     /// OpenCode's older ones not yet opened is read where OpenCode keeps it, never taken in.
     fn transcript<'a>(&'a self, _id: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
         Box::pin(async { Ok(None) })
+    }
+
+    /// Its transcript, oldest first, one message at a time: a long one needn't be in memory whole.
+    /// `quiet`: nobody waits for it, so it yields to other work. `None` for one not here.
+    fn visit_messages<'a>(&'a self, id: &'a str, _quiet: bool, mut visit: MessageVisitor) -> AgentCall<'a, Option<()>> {
+        Box::pin(async move { Ok(self.transcript(id).await?.map(|messages| messages.into_iter().for_each(&mut visit))) })
     }
 
     /// The conversations' line and turn events, in the engine's words.

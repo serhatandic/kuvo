@@ -2030,6 +2030,117 @@ fn usage_turned_off_on_a_member_holds_when_keep_on_is_answered_on_the_main_first
     until("B's event to arrive", Duration::from_secs(30), || (!capture.from(&install).is_empty()).then_some(()));
 }
 
+/// Turned off on A while B is away: B, back with a copy that still says on and with A away in turn,
+/// keeps what it records, sends nothing and says so. Once A says it's off, that's deleted; on
+/// again, what comes after goes.
+#[test]
+fn usage_turned_off_while_a_computer_is_away_reaches_it_before_anything_goes() {
+    let capture = Capture::start();
+    let two = TwoComputers::with_analytics(&capture.url);
+    let (app, b) = (two.app(), two.on_b());
+    put_analytics(&app, json!({ "noted": true }));
+    until("B to send", Duration::from_secs(60), || b.analytics().ok().filter(|status| status.sending && status.setup_wide));
+    app_event(&b);
+    let install = install_id(&two.b.home);
+    until("B's event to arrive", Duration::from_secs(30), || (!capture.from(&install).is_empty()).then_some(()));
+
+    two.stop_box("B");
+    let sent = capture.from(&install).len();
+    assert!(!app.set_analytics(false).expect("turned off on A").enabled);
+    two.stop_box("A");
+    two.start_box("B");
+    let ends = std::time::Instant::now() + Duration::from_secs(8);
+    while std::time::Instant::now() < ends {
+        let status = b.analytics().expect("B's switch");
+        assert!(!status.sending, "B sends before A has said how the switch stands: {status:?}");
+        assert_eq!((status.enabled, status.why.as_deref()), (true, Some("waiting")), "{status:?}");
+        app_event(&b);
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert_eq!(capture.from(&install).len(), sent, "B sent what it kept, though it had been turned off");
+
+    two.start_box("A");
+    let app = two.app();
+    until("B to hear it's off", Duration::from_secs(90), || b.analytics().ok().filter(|status| !status.enabled && status.setup_wide));
+    b_sends_nothing(&b, &capture, &install, sent, Duration::from_secs(2));
+    app.set_analytics(true).expect("turned on again on A");
+    until("B to send again", Duration::from_secs(30), || b.analytics().ok().filter(|status| status.sending));
+    app_event(&b);
+    until("B's next event to arrive", Duration::from_secs(30), || (capture.from(&install).len() > sent).then_some(()));
+}
+
+/// Turned off on B while A, the main computer, is starting again: it holds and is A's too, whatever
+/// B had on its way to A, and stays so. Nothing goes from B after it.
+#[test]
+fn usage_turned_off_on_a_member_while_the_main_restarts_holds_everywhere() {
+    let capture = Capture::start();
+    let two = TwoComputers::with_analytics(&capture.url);
+    let (app, b) = (two.app(), two.on_b());
+    put_analytics(&app, json!({ "noted": true }));
+    until("B to send", Duration::from_secs(60), || b.analytics().ok().filter(|status| status.sending && status.setup_wide));
+    let install = install_id(&two.b.home);
+    app.set_analytics(false).expect("turned off on A");
+    until("B to hear it", Duration::from_secs(30), || b.analytics().ok().filter(|status| !status.enabled));
+    two.stop_box("A");
+    // B's "on" can't reach A, and the "off" made after it is the one that counts.
+    std::thread::scope(|both| {
+        both.spawn(|| b.set_analytics(true));
+        std::thread::sleep(Duration::from_secs(1));
+        both.spawn(|| two.start_box("A"));
+        std::thread::sleep(Duration::from_millis(500));
+        let off = b.set_analytics(false).expect("turned off on B");
+        assert!(!off.enabled && !off.sending, "{off:?}");
+    });
+    let sent = capture.from(&install).len();
+    let app = two.app();
+    until("A to have the off", Duration::from_secs(90), || app.analytics().ok().filter(|status| !status.enabled && status.setup_wide));
+    // (Past every further try of the "on": 20 seconds.)
+    b_sends_nothing(&b, &capture, &install, sent, Duration::from_secs(22));
+    assert!(!app.analytics().expect("A's switch").enabled, "B's older on came after its off");
+}
+
+/// The switch set on either computer is both's, also with one of the two on an earlier release
+/// (`KUVO_TEST_BOX_A`, `KUVO_TEST_BOX_B`): each off holds, also after a restart of either, and an
+/// "on" from a computer that can't say what it had seen never undoes an off just made elsewhere.
+#[test]
+fn usage_set_on_either_computer_holds_on_both_with_one_on_an_earlier_release() {
+    let capture = Capture::start();
+    let two = TwoComputers::with_analytics(&capture.url);
+    let (app, b) = (two.app(), two.on_b());
+    let both = |what: &str, app: &BoxClient, on: bool| {
+        for (name, client) in [("A", app), ("B", &b)] {
+            // (Up to 100 seconds after a start: how often an older main computer's lease is told.)
+            until(&format!("{name}: {what}"), Duration::from_secs(120), || {
+                client.analytics().ok().filter(|status| status.enabled == on && status.setup_wide && status.why.as_deref() != Some("waiting"))
+            });
+        }
+    };
+    put_analytics(&app, json!({ "noted": true }));
+    both("the first value", &app, true);
+    b.set_analytics(false).expect("turned off on B");
+    both("B's off", &app, false);
+    b.set_analytics(true).expect("turned on again on B");
+    both("B's on, after its own off", &app, true);
+    app.set_analytics(false).expect("turned off on A");
+    both("A's off", &app, false);
+    if std::env::var_os("KUVO_TEST_BOX_B").is_some() && std::env::var_os("KUVO_TEST_BOX_A").is_none() {
+        let _ = b.set_analytics(true);
+        both("A's off, over an on B can't say it made after it", &app, false);
+        app.set_analytics(true).expect("turned on again on A");
+    } else {
+        b.set_analytics(true).expect("turned on on B, with A's off in view");
+    }
+    both("on again", &app, true);
+    two.stop_box("B");
+    two.start_box("B");
+    both("on, after B started again", &app, true);
+    app.set_analytics(false).expect("turned off on A");
+    both("A's second off", &app, false);
+    two.stop_box("A");
+    two.start_box("A");
+    both("off, after A started again", &two.app(), false);
+}
+
 #[test]
 fn show_logs_reads_only_b_from_a() {
     let two = TwoComputers::start();

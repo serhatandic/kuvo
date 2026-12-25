@@ -582,12 +582,17 @@ impl BotEngine {
         match source.session(session).await {
             Ok(Some(_)) => {
                 if source.delete(session).await.is_err() {
+                    self.engine.search_words.wake();
                     return false;
                 }
+                self.engine.forget_words(session);
                 self.engine.deleted_attachments(session).await;
                 source.confirm_deleted(session).await.unwrap_or(false)
             }
-            Ok(None) => source.confirm_deleted(session).await.unwrap_or(false),
+            Ok(None) => {
+                self.engine.forget_words(session);
+                source.confirm_deleted(session).await.unwrap_or(false)
+            }
             Err(_) => false,
         }
     }

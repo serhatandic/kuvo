@@ -829,9 +829,9 @@ describe("a message that arrives in the middle of the user's turn", () => {
   let claude, bot;
   before(() => { ({ claude, bot } = h); });
 
-  // A note that only informs arrives while the bot is on what the user asked: the turn is still the
+  // Another agent's message arrives while the bot is on what the user asked: the turn is still the
   // user's, so the bot passes their go on in its own words, and starts a session for it.
-  test("an information-only message in the middle of the user's turn doesn't stop the bot from passing their go on", async () => {
+  test("another agent's message in the middle of the user's turn doesn't stop the bot from passing their go on", async () => {
     const session = await start("Prepare the change", [say("Ready when you are."), result(["$UUID"])], { wake: "none" });
     await claude.idles(session, 1);
     claude.script("Go for it", [say("Passing it on."), { wait: "user" },
@@ -849,7 +849,7 @@ describe("a message that arrives in the middle of the user's turn", () => {
     const note = await tool("send_message", { to: bot.session, text: "For your information: the nightly build passed." }, own);
     assert.equal(note.isError, false, note.text);
     assert.equal(note.delivery, "steered");
-    await until(async () => (await turn()).some(row => row.metadata?.kuvo?.informationOnly === true), "The note never reached the bot's turn.", 20000, 100);
+    await until(async () => (await turn()).some(row => row.metadata?.kuvo?.parts?.mail?.session === own), "The note never reached the bot's turn.", 20000, 100);
     const go = "The user says go: make the change you prepared.";
     const sent = await tool("send_message", { to: session, text: go });
     assert.equal(sent.isError, false, sent.text);

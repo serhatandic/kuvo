@@ -54,9 +54,6 @@ impl Home {
     pub fn attachments(&self) -> PathBuf {
         self.0.join("attachments")
     }
-    pub fn search(&self) -> PathBuf {
-        self.0.join("search")
-    }
     pub fn updates(&self) -> PathBuf {
         self.0.join("updates")
     }

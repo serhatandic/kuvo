@@ -141,6 +141,28 @@ async fn an_unreadable_bot_waits_while_its_sibling_runs() {
     assert!(separate.join(".occurrences/Ab1").exists());
 }
 
+/// A bot is being deleted (or another change saved) as the round begins: what's due for the others
+/// goes in that same round. Where it takes longer than a round waits, the round says so.
+#[tokio::test(start_paused = true)]
+async fn a_round_waits_for_a_change_being_saved_and_says_when_it_could_not_look() {
+    let home = home();
+    let live = bot_folder(&home.roots, "bot_ben", "ses_ben");
+    fs::write(live.join(format!("wakes/{}-Ab1", NOW - 5)), "Due").unwrap();
+    let engine = engine_with(&[]);
+    let round = Round { roots: &home.roots, reach: &engine, now: NOW };
+    let deleting = || lock(&live, ".firing", Duration::ZERO);
+
+    let long = deleting().await.unwrap();
+    assert!(!round.wakes().await, "a round that looked at nobody passed for a whole one");
+    assert!(engine.sent.lock().unwrap().is_empty());
+    drop(long);
+
+    let short = deleting().await.unwrap();
+    let saved = async { tokio::time::sleep(Duration::from_millis(500)).await; drop(short); };
+    let (whole, ()) = tokio::join!(round.wakes(), saved);
+    assert!(whole && live.join(".occurrences/Ab1").exists());
+}
+
 #[tokio::test]
 async fn a_committed_bot_delete_stops_wakes_and_watches_before_trash_on_restart() {
     let home = home();
