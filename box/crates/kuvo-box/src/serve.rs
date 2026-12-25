@@ -151,6 +151,7 @@ pub async fn run(
     }).map(|config| config.key);
     let relay = relay_config.map(Relay::start_resident).or_else(|| bootstrap.relay.map(Relay::start));
     prepared.record_build(VERSION)?;
+    kuvo_setup::set_up_on::note(home);
     let (tools, browser_tools, tool_engine) =
         agents::tools::relay(home, engine.clone(), kind == ComputerKind::Mac).await?;
     kuvo_agents::login_path::refresh(home).await;

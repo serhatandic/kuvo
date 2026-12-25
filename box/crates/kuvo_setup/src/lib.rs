@@ -20,6 +20,7 @@ pub mod installer;
 mod preferences;
 mod routes;
 pub mod seed;
+pub mod set_up_on;
 mod ssh;
 
 mod lease;

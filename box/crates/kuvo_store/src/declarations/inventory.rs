@@ -1564,6 +1564,17 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         shared: None,
         external: None,
     },
+    // Written once at the resident's start and read by nothing yet; a removal takes it.
+    DataDeclaration {
+        kind: "machineNote",
+        owner: Authority::Fixed(Owner::LocalComputer),
+        conflict: Conflict::OwnerOrder,
+        backup: Backup::Disabled,
+        restore: Restore::MachineLocal,
+        families: &["The machine Kuvo was set up on"],
+        shared: None,
+        external: None,
+    },
     DataDeclaration {
         kind: "trayVisibility",
         owner: Authority::Fixed(Owner::LocalComputer),

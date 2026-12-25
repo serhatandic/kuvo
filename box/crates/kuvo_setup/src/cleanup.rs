@@ -42,6 +42,7 @@ pub(crate) fn clear_with_copy_lock(files: &Files, _copy: &OwnedLock) -> io::Resu
 pub(crate) fn clear_stores(files: &Files) -> io::Result<()> {
     let _copy = crate::seed::lock(files)?;
     clear_in(files, false)?;
+    remove_file_synced(&files.path(crate::set_up_on::NOTE))?;
     // (Antigravity's sign-ins are in its own profile, in the folder.)
     let profile = files.path("agents/antigravity/profile");
     if metadata(&profile)?.is_some() {
