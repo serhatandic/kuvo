@@ -3465,12 +3465,12 @@ fn your_answer(id: &str, answer: &kuvo_box::messages::YourAnswer, words: AnyElem
 /// Where something was asked that's answered further down: it shows the answer.
 fn asked_line(key: &str, line: &str, answer: &str, around: &Around) -> AnyElement {
     let selector = SharedString::from(format!("asked-{key}"));
-    let button = Button::new(selector.clone(), line.to_owned()).ghost().size(ButtonSize::Small).icon(IconName::Question).accessible_name(format!("{line}. Show your answer"));
+    let button = Button::new(selector.clone(), line.to_owned()).ghost().size(ButtonSize::Small).icon(IconName::Question).shrinks().hanging().label_selector(format!("{selector}-label")).accessible_name(format!("{line}. Show your answer"));
     let button = match around.records.as_ref().map(|records| records.reveal.clone()) {
         Some(reveal) => { let answer = answer.to_owned(); button.on_click(move |_, _, cx| reveal(&answer, cx)) }
         None => button,
     };
-    div().debug_selector(move || selector.to_string()).w_full().min_w_0().flex().child(button).into_any_element()
+    div().debug_selector(move || format!("{selector}-row")).w_full().min_w_0().flex().child(button).into_any_element()
 }
 
 fn quiet_line(words: String, cx: &App) -> AnyElement {
