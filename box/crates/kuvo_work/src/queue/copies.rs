@@ -19,7 +19,7 @@
 pub(super) mod files;
 pub(super) mod waiting;
 
-use super::store::{Error, Item, Items, Store};
+use super::store::{Error, Items, Store};
 use files::{MainMark, Mark, Row};
 use kuvo_peers::{
     copies::{ASKING_AGAIN, Asking, Delta, History, Offer, Outbox, PAGE_BYTES, Pages, Post, Whole},
@@ -81,8 +81,6 @@ struct MainSide {
     unsaved: bool,
     /// Each item as last sent: its hash.
     sent: HashMap<String, String>,
-    // The items at `seq`, as the store has them until its next change. (Not held.)
-    items: Option<std::sync::Weak<Vec<Arc<Item>>>>,
     history: History<Row>,
     full_offers: HashMap<ComputerKey, Offer>,
     said: i64,
@@ -127,6 +125,8 @@ struct WholeQueue {
     term: u64,
     seq: u64,
     items: Items,
+    /// What other computers asked for in them, by item.
+    made: HashMap<String, Vec<String>>,
 }
 
 impl Whole for WholeQueue {
@@ -136,7 +136,7 @@ impl Whole for WholeQueue {
 
     fn page(&self, rows: std::ops::Range<usize>, page: usize, of: usize) -> Value {
         json!({"copy":{"setup":self.setup,"term":self.term,"seq":self.seq,"page":page,"of":of,
-            "rows":files::item_rows(&self.items[rows])}})
+            "rows":files::made_rows(&self.items[rows], &self.made)}})
     }
 }
 
@@ -521,7 +521,7 @@ impl Copies {
                 let sender = kuvo_wire::keys::encode(&main);
                 if view.relay_connected && !view.away(&main) && view.advertises(&main, FEATURE) {
                     let held_setup = setup.clone();
-                    let pending = self.blocking(move |store| files::pending_merges(store, &held_setup)).await?;
+                    let pending = self.blocking(move |store| files::merges_for_main(store, &held_setup)).await?;
                     let mut member = self.0.member.lock().await;
                     let connecting = !member.asking.with(&main);
                     let send = !pending.is_empty() && member.merge_sent.is_none_or(|sent| sent.elapsed() >= ASKING_AGAIN);
@@ -582,7 +582,7 @@ impl Copies {
                 mark.known = Some(Vec::new());
             }).await?;
             let seq = mark.seq;
-            *main = MainSide { setup: setup.into(), term, seq, base: seq, sent: digests(&items), items: Some(Arc::downgrade(&items)), ..MainSide::default() };
+            *main = MainSide { setup: setup.into(), term, seq, base: seq, sent: digests(&items), ..MainSide::default() };
             self.say_where(&mut main);
             return Ok(seq);
         };
@@ -590,7 +590,7 @@ impl Copies {
             // A restart is not a change of authority: it goes on from the saved count.
             let trusted = named.iter().filter_map(|key| kuvo_wire::keys::decode_exact::<32>(key)).collect();
             let seq = mark.seq;
-            *main = MainSide { setup: setup.into(), term, seq, base: seq, sent: digests(&items), trusted, items: Some(Arc::downgrade(&items)), ..MainSide::default() };
+            *main = MainSide { setup: setup.into(), term, seq, base: seq, sent: digests(&items), trusted, ..MainSide::default() };
             return Ok(seq);
         }
         if main.unsaved {
@@ -601,16 +601,13 @@ impl Copies {
         if main.seq == mark.seq {
             return Ok(main.seq);
         }
+        let (mark, items, made) = self.main_queue(setup, term).await?;
         // (Each digest is made once for a row as it's kept: a change hashes only what it changed.)
         let current = digests(&items);
-        let changed = items.iter()
-            .filter(|item| main.sent.get(&item.id) != current.get(&item.id))
-            .map(|item| Row { owner: item.owner.clone(), item: Value::Object((*item.saved).clone()) })
-            .collect();
+        let changed = files::made_rows(items.iter().filter(|item| main.sent.get(&item.id) != current.get(&item.id)), &made);
         let gone: Vec<String> = main.sent.keys().filter(|id| !current.contains_key(*id)).cloned().collect();
         let delta = Delta { seq: mark.seq, base: main.seq, rows: changed, gone };
         main.sent = current;
-        main.items = Some(Arc::downgrade(&items));
         main.seq = delta.seq;
         main.history.push(delta.clone());
         let value = json!({"copy":{"setup":setup,"term":term,"seq":delta.seq,"base":delta.base,
@@ -630,6 +627,13 @@ impl Copies {
             self.send(host, value.clone());
         }
         Ok(delta.seq)
+    }
+
+    /// The main's queue as it's counted now.
+    async fn main_queue(&self, setup: &str, term: u64) -> Result<(MainMark, Items, HashMap<String, Vec<String>>), Error> {
+        self.blocking(files::main_queue).await?
+            .filter(|(mark, ..)| mark.setup == setup && mark.term == term && mark.ready)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::WouldBlock).into())
     }
 
     /// Changes the main's saved count, in its turn. The count and the items at it.
@@ -705,7 +709,6 @@ impl Copies {
         main.seq = seq;
         main.base = seq;
         main.sent = items.iter().map(|item| (item.id.clone(), item.digest())).collect();
-        main.items = Some(Arc::downgrade(&items));
         main.learn(from, seq);
         main.unsaved = false;
         // (What it kept to send is of the count before: an ask from there gets the whole queue.)
@@ -1189,14 +1192,15 @@ impl Copies {
         if main.full_offers.get(&from).is_some_and(|offer| offer.answers(at)) {
             return Ok(());
         }
-        // (The queue as `publish` last read and counted it: the rows at this position, exactly.
-        // Once the store has moved on from it, the next `publish` counts the new one.)
-        let Some(items) = main.items.as_ref().and_then(std::sync::Weak::upgrade) else {
-            return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
-        };
+        // (The rows at this position, exactly. Once the store has moved on from it, the next
+        // `publish` counts the new one.)
+        let (mark, items, made) = self.main_queue(setup, term).await?;
         let seq = main.seq;
+        if mark.seq != seq {
+            return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
+        }
         let (offer, sent) = Offer::new(at, (term, seq));
-        self.0.outbox.post(to, Post::Whole(Arc::new(WholeQueue { setup: setup.into(), term, seq, items }), sent));
+        self.0.outbox.post(to, Post::Whole(Arc::new(WholeQueue { setup: setup.into(), term, seq, items, made }), sent));
         main.full_offers.insert(from, offer);
         Ok(())
     }

@@ -47,6 +47,16 @@ fn main_route(method: &http::Method, path: &str) -> bool {
     }
 }
 
+/// What a tool call that names no operation is made under for the computer that sent it.
+fn forwarded(sender: &str, act: &str) -> String {
+    key(json!(["forwarded-tool", sender, act]))
+}
+
+/// Whether an act was made too long ago to know whether it's made already (`MADE_KEPT`).
+fn too_old(act: &str) -> bool {
+    waiting::made_at(act).is_some_and(|at| at < kuvo_store::now_ms() - ANSWERS_KEPT)
+}
+
 /// The request headers that go along to the main: the operation that names the write.
 const HEADERS: [&str; 2] = ["x-kuvo-operation", "idempotency-key"];
 
@@ -57,39 +67,6 @@ fn carried(files: &Value) -> bool {
         || files.as_array().is_some_and(|files| {
             files.iter().all(|file| file["uri"].as_str().is_some_and(|uri| uri.starts_with("data:")))
         })
-}
-
-impl RouteWrite {
-    /// A mail that predates the retained IDs might also be a first delivery
-    /// from an older, out-of-order writer. Never guess it succeeded or apply
-    /// it again. A refusal goes back to the writer and its waiting notice.
-    pub(super) fn replay(write: Option<&Self>, item: &Item) -> Result<bool, Refusal> {
-        let Some(write) = write else { return Ok(false) };
-        if write.too_old(item) {
-            return Err(Refusal::new(StatusCode::CONFLICT,
-                "This change is too old to tell whether it was saved. Check the item before trying again."));
-        }
-        if write.accepted(item) {
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
-    pub(super) fn record(&self, row: &mut Value) -> Result<(), Refusal> {
-        let invalid = || internal("Invalid Work Queue write receipts");
-        if !row["routeWrites"].is_null() && !row["routeWrites"].is_object() {
-            return Err(invalid());
-        }
-        let kept = &mut row["routeWrites"][&self.sender];
-        if kept.is_null() {
-            *kept = json!([]);
-        }
-        let ids = kept.as_array_mut().ok_or_else(invalid)?;
-        let index = ids.partition_point(|id| id.as_str().is_some_and(|id| id > self.id.as_str()));
-        ids.insert(index, self.id.clone().into());
-        ids.truncate(waiting::RECENT + 1);
-        Ok(())
-    }
 }
 
 impl Writer {
@@ -495,16 +472,9 @@ impl Writer {
             return Err(Refusal::json(StatusCode::SERVICE_UNAVAILABLE, json!({"message":message,"computer":computer})));
         };
         // Tool calls with an explicit operation already carry it in the act.
-        // App creates use their deterministic item ID and creation receipt.
-        if let Some(here) = self.peers.view().roster.here {
-            let sender = kuvo_wire::keys::encode(&here);
-            match kind {
-                Kind::Tool if !act["operation"].is_string() => {
-                    shown.operation = Some(key(json!(["forwarded-tool", sender, act_id(&id)])));
-                }
-                Kind::Route if !shown.create => shown.sender = Some(sender),
-                _ => {}
-            }
+        // App creates use their deterministic item ID, and other app edits their act's.
+        if let Some(here) = self.peers.view().roster.here.filter(|_| matches!(kind, Kind::Tool) && !act["operation"].is_string()) {
+            shown.operation = Some(forwarded(&kuvo_wire::keys::encode(&here), &act_id(&id)));
         }
         let mut act = act;
         if shown.fixed {
@@ -576,6 +546,9 @@ impl Writer {
         if !matches!(self.copies.role(), Role::Main { .. }) {
             return Reply { status: 503, value: json!({"message":format!("{here} isn't the main computer now.")}) };
         }
+        if too_old(&act.id) {
+            return Reply { status: 409, value: json!({"message":TOO_OLD}) };
+        }
         self.copies.settle().await;
         if let Some(refusal) = self.copies.refusal() {
             return Reply { status: 503, value: json!({"message":refusal}) };
@@ -584,7 +557,7 @@ impl Writer {
         if !matches!(self.copies.role(), Role::Main { .. }) {
             return Reply { status: 503, value: json!({"message":format!("{here} isn't the main computer now.")}) };
         }
-        let operation = key(json!(["forwarded-tool", sender, act.id]));
+        let operation = forwarded(sender, &act.id);
         let mut body = act.body.unwrap_or_default();
         if body["args"].get("_kuvoTurnComputer").is_some() {
             let correct = body["agent"]["session"].as_str()
@@ -605,7 +578,7 @@ impl Writer {
             self.session_computers.lock().unwrap_or_else(|error| error.into_inner()).insert(session.to_owned(), sender.to_owned());
         }
         match act.item.as_str() {
-            "route" => self.member_route(body, RouteWrite::new(sender, &act.id)).await,
+            "route" => self.member_route(body, tools::Once::Sent(act.id)).await,
             "tool" => self.member_tool(body, operation).await,
             "link" => {
                 let (Some(session), true) = (body["session"].as_str().filter(|id| store::session_id(id)), body["task"].is_string()) else {
@@ -620,7 +593,7 @@ impl Writer {
         }
     }
 
-    async fn member_route(&self, body: Value, write: RouteWrite) -> Reply {
+    async fn member_route(&self, body: Value, once: tools::Once) -> Reply {
         use http_body_util::BodyExt;
         let refused = |message: &str| Reply { status: 400, value: json!({"message":message}) };
         let Some(method) = body["method"].as_str().and_then(|method| http::Method::from_bytes(method.as_bytes()).ok()) else {
@@ -654,7 +627,7 @@ impl Writer {
             caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: true }),
         };
         let mut extensions = http::Extensions::new();
-        extensions.insert(write);
+        extensions.insert(once);
         let reply = dispatcher.dispatch_scoped(request, Default::default(), extensions).await;
         let status = reply.status.as_u16();
         let value = match reply.body.collect().await {
@@ -681,14 +654,14 @@ impl Writer {
             group: agent["group"].as_str().map(str::to_owned),
             directory: None,
         };
-        let operation = body["operation"].as_str().map(str::to_owned).or(Some(fallback_operation));
+        let operation = tools::Once::Sent(body["operation"].as_str().map_or(fallback_operation, str::to_owned));
         let args = body["args"].clone();
         if !carried(&args["files"]) {
             return Reply { status: 200, value: tools::refused("Files from another computer come with the call itself.") };
         }
         // (Only writes come here: the Work Queue preference shapes what the reads say, and a read is
         // answered on the computer that asked.)
-        let mut value = match self.run_tool(name, args, caller, operation.clone(), &self.engine, false).await {
+        let mut value = match self.run_tool(name, args, caller, Some(operation.clone()), &self.engine, false).await {
             Ok(answer) => answer,
             Err(error) => {
                 let reply = error.reply();
@@ -701,14 +674,10 @@ impl Writer {
             }
         };
         // An item whose link was refused is added all the same: a waiting sender gets its ID.
-        if name == "queue_add" && body["returnItem"] == true && let Some(operation) = operation {
+        if name == "queue_add" && body["returnItem"] == true {
             let store = self.store.clone();
-            let receipt = tokio::task::spawn_blocking(move || {
-                let items = store.shared_items().map_err(storage_refusal)?;
-                tools::kept(&store, &items, &operation)
-            }).await;
-            match receipt {
-                Ok(Ok(Some((_, id)))) => value["createdItem"] = id.into(),
+            match tokio::task::spawn_blocking(move || operation.item(&store)).await {
+                Ok(Ok(Some(id))) => value["createdItem"] = id.into(),
                 Ok(Ok(None)) if value["isError"] == true => {}
                 _ => return Reply { status: 503, value: json!({"message":"The Work Queue couldn't confirm the new item yet."}) },
             }
@@ -801,16 +770,11 @@ impl Writer {
                         Err(_) => return Ok(()),
                     }
                 }
+                None if too_old(&act_id(&entry.id)) => Reply { status: 409, value: json!({"message":TOO_OLD}) },
                 None => match kind {
-                    Kind::Route => {
-                        let here = self.peers.view().roster.here.map(|key| kuvo_wire::keys::encode(&key)).unwrap_or_default();
-                        let write = RouteWrite::new(entry.shown.sender.as_deref().unwrap_or(&here), &act_id(&entry.id));
-                        self.member_route(entry.act.clone(), write).await
-                    }
+                    Kind::Route => self.member_route(entry.act.clone(), tools::Once::Sent(act_id(&entry.id))).await,
                     Kind::Tool => {
-                        let here = self.peers.view().roster.here.map(|key| kuvo_wire::keys::encode(&key));
-                        let operation = entry.shown.operation.clone()
-                            .unwrap_or_else(|| key(json!(["forwarded-tool", here, act_id(&entry.id)])));
+                        let operation = self.made_under(&entry);
                         let reply = self.member_tool(entry.act.clone(), operation).await;
                         self.copies.confirm().await;
                         reply
@@ -844,24 +808,27 @@ impl Writer {
         Ok(())
     }
 
+    /// What the main makes a waiting tool call under.
+    fn made_under(&self, entry: &Waiting) -> String {
+        entry.operation().unwrap_or_else(|| {
+            let here = self.peers.view().roster.here.map(|key| kuvo_wire::keys::encode(&key)).unwrap_or_default();
+            forwarded(&here, &act_id(&entry.id))
+        })
+    }
+
     async fn remember_created(&self, entry: &Waiting, reply: &Value) -> Result<bool, Error> {
         let created = reply["createdItem"].as_str().filter(|id| store::item_id(id)).map(str::to_owned);
         let store = self.store.clone();
         let id = entry.shown.item.clone();
-        let operation = entry.act["operation"].as_str().or(entry.shown.operation.as_deref())
-            .map(str::to_owned).unwrap_or_else(|| key(json!(["forwarded-tool", self.here_computer(), act_id(&entry.id)])));
+        let operation = tools::Once::Sent(self.made_under(entry));
         tokio::task::spawn_blocking(move || {
             if let Some(item) = created {
                 pending::record(&store, &id, Outcome::Created(item))?;
                 return Ok(true);
             }
             // Older mains and previously cached replies omit createdItem.
-            let copy = store.copy_items()?;
-            let own = store.shared_items()?;
-            let Some(item) = copy.iter().chain(own.iter()).find(|row| {
-                row.saved.get("toolReplies").is_some_and(|replies| replies.get(&operation).is_some())
-            }) else { return Ok(false) };
-            pending::record(&store, &id, Outcome::Created(item.id.clone()))?;
+            let Some(made) = store.made(&waiting::made_id(operation.operation()))? else { return Ok(false) };
+            pending::record(&store, &id, Outcome::Created(made.item))?;
             Ok(true)
         }).await.map_err(io::Error::other)?
     }
@@ -1093,7 +1060,7 @@ impl StartLink {
             .find(|e| e.act["operation"] == op).map(|e| e.id.clone()))).await;
         let answer = match queued {
             Ok(Some(id)) => writer.group_chat_acknowledgement(id).await,
-            Ok(None) => writer.run_tool("queue_update", args, caller, Some(operation), &writer.engine, false).await,
+            Ok(None) => writer.run_tool("queue_update", args, caller, Some(tools::Once::Sent(operation)), &writer.engine, false).await,
             Err(error) => Err(error),
         };
         match answer {

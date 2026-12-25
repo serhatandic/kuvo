@@ -1,4 +1,4 @@
-//! Preserve the address and creation receipt of items whose deleted rows expire.
+//! Preserve the address of items whose deleted rows expire.
 
 use super::*;
 use std::collections::HashSet;
@@ -26,25 +26,9 @@ impl Compaction {
     }
 }
 
-/// A tool call's saved result on an item whose deleted row has been compacted.
-pub(crate) fn fenced_reply(store: &Store, operation: &str) -> Result<Option<(Value, String)>, Refusal> {
-    let Some(mut record) = store.fence(Fence::Reply, operation).map_err(storage_refusal)? else { return Ok(None) };
-    Ok(record["id"].as_str().map(str::to_owned).map(|id| (record["reply"].take(), id)))
-}
-
-/// Keeps what a deleted item still has to answer: its address, the receipt of its creation, and
-/// what each tool call on it said, under the call's own ID.
+/// Keeps that an item was here: its address, and when it was deleted.
 fn retire(store: &Store, item: &Item) -> Result<(), Error> {
-    let mut record = json!({"id":item.id,"queue":item.owner,"at":item.saved["removed"]["at"]});
-    for name in ["creationReceipt", "toolReplies"] {
-        if let Some(kept) = item.saved.get(name) {
-            record[name] = kept.clone();
-        }
-    }
-    for (operation, reply) in item.saved.get("toolReplies").and_then(Value::as_object).into_iter().flatten() {
-        store.put_fence(Fence::Reply, operation, json!({"id":item.id,"reply":reply}))?;
-    }
-    store.put_fence(Fence::Deleted, &item.id, record)
+    store.put_fence(Fence::Deleted, &item.id, json!({"id":item.id,"queue":item.owner,"at":item.saved["removed"]["at"]}))
 }
 
 impl Writer {
@@ -174,19 +158,6 @@ mod scenarios {
             items.push(item("wqi_BBBBBBBBBBBBBBBBBBBB", 9000, "The target", None));
         }
         items.into_iter().map(Arc::new).collect()
-    }
-
-    #[test]
-    fn a_compacted_deleted_items_tool_reply_is_found_by_its_operation() {
-        let home = tempfile::tempdir().unwrap();
-        let store = Store::new(home.path());
-        let id = "wqi_AAAAAAAAAAAAAAAAAAAA";
-        let reply = json!({"isError": false, "text": "Added #11 \"Old item\" as Todo."});
-        let row = json!({"id":id,"title":"Old item","removed":{"at":1,"by":{"user":true}},"toolReplies":{"expired-add":reply}});
-        store.change(|| retire(&store, &Item::read("usr_you", &row).unwrap())).unwrap();
-        assert_eq!(fenced_reply(&store, "expired-add").ok().flatten(), Some((reply, id.to_owned())));
-        assert_eq!(fenced_reply(&store, "another-operation").ok().flatten(), None);
-        assert!(has_deleted_receipt(&store, id).unwrap());
     }
 
     #[test]

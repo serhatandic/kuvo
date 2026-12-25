@@ -43,12 +43,12 @@ pub struct Shown {
     pub owner: Option<String>,
     #[serde(default)]
     pub fields: Fields,
-    /// A tool operation to look for in a copy that arrives before the answer.
+    /// What the main makes a tool call under that named no operation of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation: Option<String>,
-    /// The sending computer for an app edit. Its act ID comes from the waiting ID.
+    /// The main has made it, on this item: its change can come before its answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sender: Option<String>,
+    pub made: Option<String>,
     /// A note it adds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -64,33 +64,28 @@ pub fn act_id(waiting: &str) -> String {
     format!("wqa_{}", waiting.trim_start_matches("wqm_"))
 }
 
-/// A waiting write has no time limit. Every resend carries a fresh mail
-/// timestamp, but keeps its original, time-ordered act ID. Keep the greatest
-/// eight IDs per sender and item, plus the greatest ID retired. This last
-/// one fences every discarded ID even after a restart or change of main.
-pub(in crate::queue) const RECENT: usize = 8;
-
-#[derive(Clone)]
-pub(in crate::queue) struct RouteWrite {
-    pub(in crate::queue) sender: String,
-    pub(in crate::queue) id: String,
+/// When the change an ID (`act_id`) names was made.
+pub fn made_at(act: &str) -> Option<i64> {
+    act.strip_prefix("wqa_")?.split_once('_')?.0.parse().ok()
 }
 
-impl RouteWrite {
-    pub fn new(sender: &str, id: &str) -> Self {
-        Self { sender: sender.to_owned(), id: id.to_owned() }
+/// What a change is kept as made under (`Made`): it goes to every computer, so it's short.
+pub fn made_id(operation: &str) -> String {
+    use sha2::{Digest, Sha256};
+    kuvo_wire::keys::encode(&Sha256::digest(operation)[..8])
+}
+
+impl Waiting {
+    /// What the main makes it under.
+    pub fn operation(&self) -> Option<String> {
+        if self.act.get("name").is_none() {
+            return Some(act_id(&self.id));
+        }
+        self.act["operation"].as_str().map(str::to_owned).or_else(|| self.shown.operation.clone())
     }
 
-    fn receipts<'a>(&self, item: &'a Item) -> &'a [Value] {
-        store::array(item.saved.get("routeWrites").and_then(|writes| writes.get(&self.sender)))
-    }
-
-    pub fn accepted(&self, item: &Item) -> bool {
-        self.receipts(item).iter().any(|id| id.as_str() == Some(self.id.as_str()))
-    }
-
-    pub fn too_old(&self, item: &Item) -> bool {
-        self.receipts(item).get(RECENT).and_then(Value::as_str).is_some_and(|floor| self.id.as_str() < floor)
+    pub fn made_id(&self) -> Option<String> {
+        self.operation().map(|operation| made_id(&operation))
     }
 }
 
@@ -101,7 +96,21 @@ pub fn new_id(at: i64) -> io::Result<String> {
 }
 
 pub fn stage(store: &Store, entry: &Waiting) -> Result<(), Error> {
-    store.put_change(TO_MAIN, &entry.id, entry)
+    store.change(|| {
+        store.put_change(TO_MAIN, &entry.id, entry)?;
+        // (Its change can be here before it's known that no answer came.)
+        if let Some(made) = entry.made_id().map(|id| store.made(&id)).transpose()?.flatten() {
+            mark_made(store, &entry.id, &made.item)?;
+        }
+        Ok(())
+    })
+}
+
+/// The main has made it, on `item`. (The record keeps fields this version doesn't know.)
+pub fn mark_made(store: &Store, id: &str, item: &str) -> Result<(), Error> {
+    let Some(mut kept) = store.kept_change(TO_MAIN, id)? else { return Ok(()) };
+    kept["shown"]["made"] = item.into();
+    store.put_change(TO_MAIN, id, &kept)
 }
 
 /// Every waiting change, oldest first.
@@ -147,34 +156,17 @@ pub fn overlay(store: &Store, items: &mut Items) -> Result<(), Error> {
         }
         // A copy can beat the acknowledgement. Never add a provisional note or
         // item again, or cover a newer edit with an already accepted change.
-        if entry.act.get("name").is_some() {
-            // The main gives a new item its final ID, so find it by operation.
-            if let Some(op) = entry.act["operation"].as_str().or(shown.operation.as_deref()) {
-                let accepted = |item: &Item| item.saved.get("toolReplies").is_some_and(|replies| replies.get(op).is_some());
-                let applied = if shown.create {
-                    if let Some(item) = items.iter().find(|item| accepted(item)) {
-                        accepted_ids.insert(shown.item.clone(), item.id.clone());
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    index.is_some_and(|i| accepted(&items[i]))
-                };
-                if applied || !pending.insert(op.to_owned()) {
-                    continue;
-                }
+        if let Some(item) = &shown.made {
+            if shown.create {
+                accepted_ids.insert(shown.item.clone(), item.clone());
             }
-        } else if let Some(index) = index {
-            let saved = &items[index].saved;
-            if shown.create && saved.contains_key("creationReceipt")
-                || shown.sender.as_ref().is_some_and(|sender| {
-                    let write = RouteWrite::new(sender, &act_id(&entry.id));
-                    write.accepted(&items[index]) || write.too_old(&items[index])
-                })
-            {
-                continue;
-            }
+            continue;
+        }
+        // (An item the app adds has its ID from the start. A call sent twice is one change.)
+        let added = shown.create && !shown.fixed && index.is_some();
+        let again = entry.act.get("name").is_some() && entry.operation().is_some_and(|operation| !pending.insert(operation));
+        if added || again {
+            continue;
         }
         let stamp = json!({"at":entry.at,"by":shown.by.clone()});
         let (mut row, owner, on_main) = match index {
@@ -249,21 +241,23 @@ mod tests {
         }
         // Identical notes from separate calls both count. Only the first is in the copy.
         let mut item = json!({"id":id,"status":"todo","title":"Task",
-            "notes":[{"at":3,"by":by,"text":"Same","id":"one"}],"toolReplies":{"first":{}}});
-        let copy = |item| store.save_items(Place::Copy, vec![Row { owner: "usr_you".into(), item }], Vec::new()).unwrap();
-        copy(item.clone());
+            "notes":[{"at":3,"by":by,"text":"Same","id":"one"}]});
+        let copy = |item, made: &str| store.save_items(Place::Copy, vec![Row { made: vec![made_id(made)], ..Row::new("usr_you", item) }], Vec::new()).unwrap();
+        copy(item.clone(), "first");
         let shown = store.items().unwrap();
         assert_eq!(shown[0].notes.len(), 2);
         assert_eq!(shown[0].notes[0]["id"], "one");
         assert!(shown[0].waiting);
 
         item["notes"].as_array_mut().unwrap().push(json!({"at":4,"by":by,"text":"Same","id":"two"}));
-        item["toolReplies"]["second"] = json!({});
-        copy(item);
+        copy(item, "second");
         let shown = store.items().unwrap();
         assert_eq!(shown[0].notes.iter().map(|note| note["id"].as_str().unwrap()).collect::<Vec<_>>(), ["one", "two"]);
         assert!(!shown[0].waiting);
         assert_eq!(entries(&store).unwrap().len(), 2);
+        // One kept to send again only once its change was here: its answer never came.
+        stage(&store, &Waiting { id: new_id(3).unwrap(), at: 3, ..entries(&store).unwrap()[1].clone() }).unwrap();
+        assert_eq!(store.items().unwrap()[0].notes.len(), 2);
     }
 
     #[test]

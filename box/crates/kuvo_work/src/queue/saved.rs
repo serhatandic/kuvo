@@ -5,12 +5,12 @@
 //! that made it, and the main's count of it go to disk together, and only then into the view.
 
 use super::{
-    copies::{files::{MainMark, Row}, waiting::Waiting},
+    copies::{files::{MainMark, Row}, waiting::{self, Waiting}},
     store::{self, Error, Item, Items, Store},
 };
 use kuvo_store::{
     format::Fields,
-    work_queue::{self as tables, COPY, Database, Fence, OWN, Receipt, Tables, change, state},
+    work_queue::{self as tables, COPY, Database, Fence, Made, OWN, Receipt, Tables, change, state},
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -165,7 +165,7 @@ impl View {
                 self.set_waiting(all);
             }
             Step::Change { kind: change::OUTCOME, .. } => self.outcomes = Arc::new(0),
-            Step::Change { .. } | Step::Fence { .. } | Step::Receipt { .. } | Step::ActsUntil(_) | Step::AnswersBefore(_) => {}
+            Step::Change { .. } | Step::Fence { .. } | Step::Receipt { .. } | Step::Made { .. } | Step::MadeBefore(_) | Step::ActsUntil(_) | Step::AnswersBefore(_) => {}
         }
         Ok(())
     }
@@ -196,6 +196,8 @@ enum Step {
     Change { kind: &'static str, id: String, value: Option<Value> },
     Fence { kind: Fence, id: String, value: Value },
     Receipt { kind: &'static str, id: String, receipt: Option<Receipt> },
+    Made { id: String, made: Made },
+    MadeBefore(i64),
     ActsUntil(i64),
     AnswersBefore(i64),
 }
@@ -220,6 +222,11 @@ impl Step {
             Self::Fence { kind, id, value } => tables.put_fence(*kind, id, value),
             Self::Receipt { kind, id, receipt: Some(receipt) } => tables.put_receipt(kind, id, receipt),
             Self::Receipt { kind, id, receipt: None } => tables.remove_receipt(kind, id),
+            Self::Made { id, made } => tables.put_made(id, made),
+            Self::MadeBefore(at) => {
+                tables.remove_receipts_before(ADDED, *at)?;
+                tables.remove_made_before(*at)
+            }
             Self::ActsUntil(now) => tables.remove_receipts_before(ACT, *now),
             Self::AnswersBefore(at) => tables.let_answers_go(TOOL, *at),
         }
@@ -227,7 +234,7 @@ impl Step {
 
     /// Whether what follows the queue has to look again. (No list shows a receipt.)
     fn told(&self) -> bool {
-        !matches!(self, Self::Receipt { .. } | Self::Fence { .. } | Self::ActsUntil(_) | Self::AnswersBefore(_))
+        !matches!(self, Self::Receipt { .. } | Self::Made { .. } | Self::MadeBefore(_) | Self::Fence { .. } | Self::ActsUntil(_) | Self::AnswersBefore(_))
     }
 }
 
@@ -236,6 +243,8 @@ pub(super) const TOOL: &str = "tool";
 /// A request another computer sent here to be made. Kept while it can still come again: one sent
 /// longer ago is refused by its own time.
 pub(super) const ACT: &str = "act";
+/// An item the app added, by the item's ID, which its request names: kept as long as `Made`.
+pub(super) const ADDED: &str = "added";
 
 pub(super) struct Saved {
     database: Arc<Database>,
@@ -448,19 +457,28 @@ impl Store {
     }
 
     /// Items put in a place, each instead of any of its ID there, and IDs taken out of it. (One that's
-    /// there as it is already isn't saved again.)
+    /// there as it is already isn't saved again.) With each, what other computers asked for in it.
     pub(super) fn save_items(&self, place: Place, put: Vec<Row>, gone: Vec<String>) -> Result<(), Error> {
         let kept = self.view()?.items(&place);
+        let now = kuvo_store::now_ms();
+        let made: Vec<_> = put.iter().flat_map(|row| {
+            row.made.iter().map(|id| (id.clone(), Made { item: row.id().unwrap_or_default().into(), answer: None, at: now }))
+        }).collect();
         let same = |row: &Row| kept.binary_search_by(|item| (item.owner.as_str(), item.id.as_str()).cmp(&(&row.owner, row.id().unwrap_or_default())))
             .is_ok_and(|at| row.item.as_object() == Some(&*kept[at].saved));
         let put = put.into_iter().filter(|row| !same(row)).map(|row| {
             Item::read(&row.owner, &row.item).filter(|_| store::owner_id(&row.owner)).map(|item| Arc::new(shown_at(&place, item)))
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid saved Work Queue row"))
         }).collect::<Result<Vec<_>, _>>()?;
-        if put.is_empty() && gone.is_empty() {
-            return Ok(());
-        }
-        self.step(Step::Items { place, put, gone })
+        self.change(|| {
+            for (id, made) in made {
+                self.put_made(&id, made)?;
+            }
+            if put.is_empty() && gone.is_empty() {
+                return Ok(());
+            }
+            self.step(Step::Items { place, put, gone })
+        })
     }
 
     pub(super) fn state<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, Error> {
@@ -532,6 +550,44 @@ impl Store {
         )
     }
 
+    pub(super) fn made(&self, id: &str) -> Result<Option<Made>, Error> {
+        self.latest(
+            |step| match step {
+                Step::Made { id: of, made } if of == id => Some(Some(made.clone())),
+                _ => None,
+            },
+            |tables| tables.made(id),
+        )
+    }
+
+    /// The queue and the IDs of the changes made in it, by item, of one moment: another computer
+    /// must have a change where it's told it was made, and the other way round. (Not within a change.)
+    pub(super) fn view_and_made(&self) -> Result<(Arc<View>, HashMap<String, Vec<String>>), Error> {
+        self.view()?;
+        let _saving = self.saved.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        let view = self.saved.view.read().unwrap_or_else(PoisonError::into_inner).clone().ok_or(Error::Busy)?;
+        let mut by_item = HashMap::<String, Vec<String>>::new();
+        for (id, item) in self.saved.database.read(|tables| tables.all_made())? {
+            by_item.entry(item).or_default().push(id);
+        }
+        Ok((view, by_item))
+    }
+
+    /// Saved with the change it's of. One of this computer's own that waits for the main is made by
+    /// this: it shows no more.
+    pub(super) fn put_made(&self, id: &str, made: Made) -> Result<(), Error> {
+        self.change(|| {
+            for entry in self.view()?.waiting().iter().filter(|entry| entry.shown.made.is_none() && entry.made_id().as_deref() == Some(id)) {
+                waiting::mark_made(self, &entry.id, &made.item)?;
+            }
+            self.step(Step::Made { id: id.into(), made })
+        })
+    }
+
+    pub(super) fn forget_made_before(&self, at: i64) -> Result<(), Error> {
+        self.step(Step::MadeBefore(at))
+    }
+
     pub(super) fn put_receipt(&self, kind: &'static str, id: &str, receipt: Receipt) -> Result<(), Error> {
         self.step(Step::Receipt { kind, id: id.into(), receipt: Some(receipt) })
     }
@@ -557,7 +613,7 @@ mod tests {
     use serde_json::json;
 
     fn row(id: &str) -> Row {
-        Row { owner: "usr_you".into(), item: json!({"id": format!("wqi_{id:a<20}"), "title": id, "status": "todo"}) }
+        Row::new("usr_you", json!({"id": format!("wqi_{id:a<20}"), "title": id, "status": "todo"}))
     }
 
     fn titles(store: &Store) -> Vec<String> {

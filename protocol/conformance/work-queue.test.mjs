@@ -17,7 +17,7 @@ import { seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";
 import { editItem, forgetActs, refuseSaves, removeItem, saveChange, saveItems, saveOlderItems, saveState, savedChanges, savedFence, savedItem, savedItems,
-  savedReceipts, savedRows, savedState, saveReceipt } from "./queue-store.mjs";
+  savedReceipt, savedReceipts, savedRows, savedState, saveReceipt } from "./queue-store.mjs";
 
 function seedSessions(computer, ...sessions) {
   for (const session of sessions) {
@@ -246,7 +246,7 @@ test("Kuvo stopped at any point of a save leaves a change whole or not made, and
       stops++;
       const row = kept().find(item => item.title === operation);
       if (row) {
-        assert.ok(row.number > 0 && row.creationReceipt?.operation, JSON.stringify(row));
+        assert.ok(row.number > 0 && savedReceipt(queue, "added", row.id)?.digest, JSON.stringify(row));
         assert.equal(linked(row.id), said(row.id) === 1);
       }
       const running = studio.start();
@@ -2518,8 +2518,7 @@ test("an expired deletion retains its fence and prunes the old item links", { ti
   write(path.join(expiredFiles, "old.txt"), "Expired.");
   saveItems(queue, "usr_you", [
     { id: dead, owner: "usr_you", title: "Old item", status: "todo", created: old, updated: old, removed: old, number: 11,
-      files: [{ name: "old.txt", size: 8, type: "text/plain", at: old.at }],
-      toolReplies: { "expired-add-retry": { isError: false, text: "Added #11 \"Old item\" as Todo." } } },
+      files: [{ name: "old.txt", size: 8, type: "text/plain", at: old.at }] },
     { id: live, owner: "usr_you", title: "New item", status: "todo", created: fresh, updated: fresh, number: 12,
       relations: [{ item: dead, kind: "blocks" }] },
   ]);
@@ -2537,9 +2536,7 @@ test("an expired deletion retains its fence and prunes the old item links", { ti
   for (const field of ["files", "labels", "links", "notes", "sessions"]) assert.deepEqual(saved[0][field], []);
   assert.equal(saved[0].body, "");
   assert.equal(existsSync(expiredFiles), false);
-  // What an agent's call that made it is told again outlives it too.
   assert.ok(savedFence(queue, "deleted", dead));
-  assert.deepEqual(savedFence(queue, "reply", "expired-add-retry")?.reply, { isError: false, text: "Added #11 \"Old item\" as Todo." });
   const recover = await ask("POST", "kuvo/data/edits", {
     ref: { kind: "queueItems", id: dead, queue: "usr_you", computer: setup.json.you.key },
     operation: "expired-delete-fence", baseRevision: null, create: true, fields: { title: "Do not recreate" },

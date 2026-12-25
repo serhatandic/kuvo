@@ -49,9 +49,17 @@ pub struct MainMark {
 pub struct Row {
     pub owner: String,
     pub item: Value,
+    /// The IDs of the changes in it that another computer asked for (`Made`), in one from another
+    /// computer or for it: whichever is the main by then never makes one of them again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub made: Vec<String>,
 }
 
 impl Row {
+    pub fn new(owner: impl Into<String>, item: Value) -> Self {
+        Self { owner: owner.into(), item, made: Vec::new() }
+    }
+
     pub fn id(&self) -> Option<&str> {
         self.item["id"].as_str()
     }
@@ -88,13 +96,32 @@ pub fn main_items(store: &Store) -> Result<Option<(MainMark, store::Items)>, Err
     Ok(view.state(state::MAIN)?.map(|mark| (mark, view.items(&Place::Own))))
 }
 
+/// The same, and the changes in them that other computers asked for, by item.
+pub fn main_queue(store: &Store) -> Result<Option<(MainMark, store::Items, HashMap<String, Vec<String>>)>, Error> {
+    let (view, made) = store.view_and_made()?;
+    Ok(view.state(state::MAIN)?.map(|mark| (mark, view.items(&Place::Own), made)))
+}
+
+/// Items as rows for another computer, each with what others asked for in it.
+pub fn made_rows<'a>(items: impl IntoIterator<Item = &'a Arc<store::Item>>, made: &HashMap<String, Vec<String>>) -> Vec<Row> {
+    with_made(items.into_iter().map(|item| row_of(item)).collect(), made)
+}
+
 /// Items as rows of the queue, as saved.
 pub fn item_rows(items: &[Arc<store::Item>]) -> Vec<Row> {
     items.iter().map(|item| row_of(item)).collect()
 }
 
 fn row_of(item: &store::Item) -> Row {
-    Row { owner: item.owner.clone(), item: Value::Object((*item.saved).clone()) }
+    Row::new(item.owner.clone(), Value::Object((*item.saved).clone()))
+}
+
+/// Rows for another computer, each with what others asked for in it.
+fn with_made(mut rows: Vec<Row>, made: &HashMap<String, Vec<String>>) -> Vec<Row> {
+    for row in &mut rows {
+        row.made = row.id().and_then(|id| made.get(id)).cloned().unwrap_or_default();
+    }
+    rows
 }
 
 fn rows(store: &Store, place: &Place) -> Result<Vec<Row>, Error> {
@@ -184,16 +211,17 @@ impl Replica {
     /// Both the takeover reply and the pages describe the same kind of
     /// snapshot, including edits waiting to be merged by the new main.
     pub(super) fn held(store: &Store, setup: &str) -> Result<Self, Error> {
-        store.change(|| {
-            if let Some(mark) = checked_main(store)?.filter(|mark| mark.setup == setup) {
-                return Self::new((mark.term, mark.seq), own_rows(store)?);
-            }
-            let pending = pending_merges(store, setup)?;
-            let Some(mark) = checked_mark(store)?.filter(|mark| mark.setup == setup) else {
-                return Self::new((0, 0), pending);
-            };
-            Self::new(mark.position(), merged_rows(copy_rows(store)?, pending))
-        })
+        let (view, made) = store.view_and_made()?;
+        let rows = |place: &Place| item_rows(&view.items(place));
+        if let Some(mark) = view.state::<MainMark>(state::MAIN)?.filter(|mark| mark.setup == setup) {
+            return Self::new((mark.term, mark.seq), with_made(rows(&Place::Own), &made));
+        }
+        let pending = rows(&Place::Merge(setup.into()));
+        let (at, rows) = match view.state::<Mark>(state::COPY)?.filter(|mark| mark.setup == setup) {
+            Some(mark) => (mark.position(), merged_rows(rows(&Place::Copy), pending)),
+            None => ((0, 0), pending),
+        };
+        Self::new(at, with_made(rows, &made))
     }
 
     pub(super) fn identified(self) -> Result<(Self, super::CopyDigest), Error> {
@@ -204,7 +232,7 @@ impl Replica {
         for row in rows {
             // Include owner and unknown fields. Keep integer values exact
             // and ignore differences in file order and object key order.
-            let mut value = json!(row);
+            let mut value = content(row);
             value.sort_all_objects();
             serde_json::to_writer(&mut hash, &value).map_err(io::Error::other)?;
         }
@@ -268,6 +296,12 @@ pub fn pending_merges(store: &Store, setup: &str) -> Result<Vec<Row>, Error> {
     rows(store, &Place::Merge(setup.into()))
 }
 
+/// The same, for the main.
+pub fn merges_for_main(store: &Store, setup: &str) -> Result<Vec<Row>, Error> {
+    let (view, made) = store.view_and_made()?;
+    Ok(made_rows(view.items(&Place::Merge(setup.into())).iter(), &made))
+}
+
 pub fn keep_merges(store: &Store, setup: &str, rows: Vec<Row>) -> Result<(), Error> {
     if rows.is_empty() { return Ok(()) }
     let rows = merged_rows(pending_merges(store, setup)?, rows);
@@ -298,8 +332,13 @@ pub struct RetiredMerge {
     digest: String,
 }
 
+/// What a row says of its item. (What was asked for in it isn't kept for as long everywhere.)
+fn content(row: &Row) -> Value {
+    json!({"owner":row.owner,"item":row.item})
+}
+
 fn row_digest(row: &Row) -> String {
-    kuvo_wire::keys::encode(&kuvo_wire::json::digest(&json!(row)))
+    kuvo_wire::keys::encode(&kuvo_wire::json::digest(&content(row)))
 }
 
 pub fn retire_merges(store: &Store, setup: &str, retired: &[RetiredMerge]) -> Result<(), Error> {
@@ -437,11 +476,8 @@ mod tests {
 
     fn row(owner: &str, letter: &str, at: u64, title: &str) -> Row {
         let stamp = json!({"at":at,"by":{"user":true}});
-        Row {
-            owner: owner.into(),
-            item: json!({"id":format!("wqi_{}", letter.repeat(20)),"title":title,"status":"todo",
-                "created":stamp,"updated":stamp}),
-        }
+        Row::new(owner, json!({"id":format!("wqi_{}", letter.repeat(20)),"title":title,"status":"todo",
+            "created":stamp,"updated":stamp}))
     }
 
     fn titles(rows: &[Row]) -> Vec<(String, String)> {

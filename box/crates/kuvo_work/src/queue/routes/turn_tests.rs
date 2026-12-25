@@ -19,7 +19,7 @@ fn the_queue_is_never_held_while_waiting_for_a_thread() {
         let stamp = json!({"at": 1, "by": {"user": true}});
         // (Without a number: the main gives it one as it starts.)
         let row = json!({"id": id, "order": 0, "title": "Kept", "created": stamp, "updated": stamp, "status": "todo"});
-        store.save_items(Place::Own, vec![copies::Row { owner: "usr_you".into(), item: row }], Vec::new()).unwrap();
+        store.save_items(Place::Own, vec![copies::Row::new("usr_you", row)], Vec::new()).unwrap();
 
         // The rest of what the thread is for: always a job in line behind the one at work.
         let (done, held, looked) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));

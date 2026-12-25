@@ -1,8 +1,9 @@
-//! What became of each tool call, so one sent again is answered again and never made twice.
+//! What became of each change asked for under an ID, so one sent again is answered again and never
+//! made twice. It's saved with the change, beside the items: no item carries it.
 
 use super::*;
-use crate::queue::saved::TOOL;
-use kuvo_store::work_queue::Receipt;
+use crate::queue::{saved::Place, copies::waiting::made_id, saved::TOOL};
+use kuvo_store::work_queue::{Made, Receipt};
 use std::sync::Mutex;
 
 /// A durable receipt may be unfinished while its first request is asking
@@ -35,7 +36,7 @@ impl Drop for Flight {
 }
 
 #[derive(Clone)]
-pub(super) struct Operation {
+pub(in crate::queue::items) struct Operation {
     pub id: String,
     digest: String,
 }
@@ -62,23 +63,24 @@ impl Operation {
                 "This was done too long ago to say how it went. Check the item before trying again.",
             ));
         }
-        // It may have been made just before the connection or this computer went: the item says so,
-        // the main's in the read copy included.
-        let mut kept = kept_answer(store, &store.shared_items().map_err(storage_refusal)?, &self.id)?;
-        if kept.is_none() {
-            kept = kept_answer(store, &store.copy_items().map_err(storage_refusal)?, &self.id)?;
-        }
-        kept.map(|answer| self.finish(store, answer)).transpose()
+        // It may have been made on the main just before this computer went.
+        made(store, &self.id)
     }
 
+    /// Its answer in full, once the call is over.
     pub fn finish(&self, store: &Store, answer: Value) -> Result<Value, Refusal> {
-        if let Some(receipt) = store.receipt(TOOL, &self.id).map_err(storage_refusal)? {
-            self.check(&receipt)?;
-            return Ok(receipt.answer.unwrap_or(answer));
+        let kept = store.receipt(TOOL, &self.id).map_err(storage_refusal)?;
+        if let Some(receipt) = &kept {
+            self.check(receipt)?;
         }
-        let receipt = Receipt { digest: self.digest.clone(), answer: Some(answer.clone()), at: Some(kuvo_store::now_ms()) };
-        store.put_receipt(TOOL, &self.id, receipt).map_err(storage_refusal)?;
+        if kept.is_none_or(|receipt| receipt.answer.as_ref() != Some(&answer)) {
+            self.put(store, &answer).map_err(storage_refusal)?;
+        }
         Ok(answer)
+    }
+
+    fn put(&self, store: &Store, answer: &Value) -> Result<(), Error> {
+        store.put_receipt(TOOL, &self.id, Receipt { digest: self.digest.clone(), answer: Some(answer.clone()), at: Some(kuvo_store::now_ms()) })
     }
 
     fn check(&self, receipt: &Receipt) -> Result<(), Refusal> {
@@ -89,18 +91,72 @@ impl Operation {
     }
 }
 
-pub(in crate::queue::items) fn kept_answer(store: &Store, items: &[Arc<Item>], operation: &str) -> Result<Option<Value>, Refusal> {
-    Ok(kept(store, items, operation)?.map(|(answer, _)| answer))
+/// What a change is made under.
+#[derive(Clone)]
+pub(in crate::queue::items) enum Once {
+    /// An agent's call on this computer. It only comes again here, so no other computer is told.
+    Here(Operation),
+    /// By this operation, one another computer sends again to whichever is the main by then: they're
+    /// all told that it's made.
+    Sent(String),
 }
 
-/// What a call already made said, and the item it was made on.
-pub(in crate::queue::items) fn kept(store: &Store, items: &[Arc<Item>], operation: &str) -> Result<Option<(Value, String)>, Refusal> {
-    for item in items {
-        if let Some(answer) = item.saved.get("toolReplies").and_then(|replies| replies.get(operation)) {
-            return Ok(Some((answer.clone(), item.id.clone())));
+impl Once {
+    pub fn operation(&self) -> &str {
+        match self {
+            Self::Here(operation) => &operation.id,
+            Self::Sent(operation) => operation,
         }
     }
-    crate::queue::items::fenced_reply(store, operation)
+
+    /// The ID of an item it adds, the `nth` of them: the same on every main it's asked of. One that
+    /// was gone before it could answer comes back with the very item the next one made.
+    pub fn new_item(once: Option<&Self>, nth: u64) -> Result<String, Refusal> {
+        let Some(once) = once else {
+            let mut random = [0; 15];
+            getrandom::fill(&mut random).map_err(internal)?;
+            return Ok(format!("wqi_{}", kuvo_wire::keys::encode(&random)));
+        };
+        Ok(format!("wqi_{}", &key(json!(["made", once.operation(), nth]))[..20]))
+    }
+
+    /// What it answered, where it's made already.
+    pub fn answered(&self, store: &Store) -> Result<Option<Value>, Refusal> {
+        match self {
+            Self::Here(operation) => operation.claim(store),
+            Self::Sent(operation) => made(store, operation),
+        }
+    }
+
+    /// The item it was made on, where it's made already.
+    pub fn item(&self, store: &Store) -> Result<Option<String>, Refusal> {
+        Ok(store.made(&made_id(self.operation())).map_err(storage_refusal)?.map(|made| made.item))
+    }
+
+    /// Kept with the change it's of, in the same `Store::change`.
+    pub fn record(&self, store: &Store, item: &str, answer: Option<&Value>) -> Result<(), Error> {
+        match (self, answer) {
+            (Self::Here(operation), Some(answer)) => operation.put(store, answer),
+            (Self::Here(_), None) => Ok(()),
+            (Self::Sent(operation), answer) => store.put_made(&made_id(operation),
+                Made { item: item.into(), answer: answer.cloned(), at: kuvo_store::now_ms() }),
+        }
+    }
+}
+
+/// What a change answered before, if it was made. Its words are only where it was made: another
+/// computer that has become the main since says what it knows.
+fn made(store: &Store, operation: &str) -> Result<Option<Value>, Refusal> {
+    let Some(made) = store.made(&made_id(operation)).map_err(storage_refusal)? else { return Ok(None) };
+    if made.answer.is_some() {
+        return Ok(made.answer);
+    }
+    let view = store.view().map_err(storage_refusal)?;
+    let item = [Place::Own, Place::Copy].iter().find_map(|place| view.items(place).iter().find(|item| item.id == made.item).cloned());
+    Ok(Some(said(match item {
+        Some(item) => format!("This was done already: {} is {}.", read::item_name(&Value::Object((*item.saved).clone())), status_name(&item.status)),
+        None => "This was done already. Its item is gone since.".into(),
+    })))
 }
 
 #[cfg(test)]
@@ -126,5 +182,23 @@ mod tests {
         store.forget_answers_before(kuvo_store::now_ms() + 1).unwrap();
         assert_eq!(made.claim(&store).err().unwrap().status(), StatusCode::CONFLICT);
         assert!(call("second", "Sow").claim(&store).ok().unwrap().is_none());
+    }
+
+    /// A call whose change was saved just before this computer went, and one another computer sent
+    /// that the main before this one made: each is known, and only the second goes to the others.
+    #[test]
+    fn a_change_is_known_by_what_was_saved_with_it() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let here = Once::Here(call("first", "Sow"));
+        let sent = Once::Sent("wqa_1_sent".into());
+        assert!(here.answered(&store).ok().unwrap().is_none() && sent.answered(&store).ok().unwrap().is_none());
+        here.record(&store, "wqi_a", Some(&said("Added"))).unwrap();
+        sent.record(&store, "wqi_a", None).unwrap();
+        let store = Store::new(home.path());
+        assert_eq!(here.answered(&store).ok().unwrap(), Some(said("Added")));
+        assert_eq!(sent.answered(&store).ok().unwrap().unwrap()["isError"], false);
+        assert_eq!(sent.item(&store).ok().unwrap().as_deref(), Some("wqi_a"));
+        assert_eq!(store.view_and_made().unwrap().1.into_values().flatten().collect::<Vec<_>>(), [made_id("wqa_1_sent")]);
     }
 }

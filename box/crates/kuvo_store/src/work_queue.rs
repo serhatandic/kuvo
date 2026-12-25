@@ -39,6 +39,9 @@ const STEPS: &[fn(&Connection) -> rusqlite::Result<()>] = &[|db| {
             kind TEXT NOT NULL, id TEXT NOT NULL, digest TEXT NOT NULL, answer TEXT, at INTEGER,
             PRIMARY KEY (kind, id)) WITHOUT ROWID;
          CREATE INDEX receipt_at ON receipt (kind, at);
+         CREATE TABLE made (
+            id TEXT PRIMARY KEY, item TEXT NOT NULL, answer TEXT, at INTEGER NOT NULL) WITHOUT ROWID;
+         CREATE INDEX made_at ON made (at);
          CREATE TABLE fence (
             kind TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL,
             PRIMARY KEY (kind, id)) WITHOUT ROWID;
@@ -84,8 +87,6 @@ pub mod state {
 pub enum Fence {
     Deleted,
     Departed,
-    /// What a tool call said of an item deleted since, by the call's ID.
-    Reply,
 }
 
 impl Fence {
@@ -93,7 +94,6 @@ impl Fence {
         match self {
             Self::Deleted => "deleted",
             Self::Departed => "departed",
-            Self::Reply => "reply",
         }
     }
 }
@@ -110,6 +110,18 @@ pub struct Receipt {
     /// None while its outcome isn't known, or once its answer was let go (`at` is set then).
     pub answer: Option<Value>,
     pub at: Option<i64>,
+}
+
+/// A change of an item that another computer asked for and may send again: saved with the change
+/// itself, on the main and, as the change goes to them, on the others, one of which may be the main
+/// by then.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Made {
+    /// The item it was made on.
+    pub item: String,
+    /// What it answered, on the computer that made it.
+    pub answer: Option<Value>,
+    pub at: i64,
 }
 
 /// The tables, on any connection: inside `Database::write` all of it is one transaction.
@@ -228,6 +240,32 @@ impl Tables<'_> {
     /// Takes out the receipts of a kind kept until before `until`.
     pub fn remove_receipts_before(&self, kind: &str, until: i64) -> Result<(), sqlite::Error> {
         self.0.prepare_cached("DELETE FROM receipt WHERE kind = ?1 AND at < ?2")?.execute(params![kind, until])?;
+        Ok(())
+    }
+
+    /// A change made under `id` (its operation's short hash).
+    pub fn made(&self, id: &str) -> Result<Option<Made>, sqlite::Error> {
+        let row = self.0.prepare_cached("SELECT item, answer, at FROM made WHERE id = ?1")?
+            .query_row([id], |row| Ok((row.get(0)?, row.get::<_, Option<String>>(1)?, row.get(2)?))).optional()?;
+        row.map(|(item, answer, at)| Ok(Made { item, answer: answer.map(|json| parsed(&json, "receipt")).transpose()?, at })).transpose()
+    }
+
+    /// Each change made: its ID and its item, oldest first.
+    pub fn all_made(&self) -> Result<Vec<(String, String)>, sqlite::Error> {
+        let mut query = self.0.prepare_cached("SELECT id, item FROM made ORDER BY at, id")?;
+        let made = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?;
+        Ok(made)
+    }
+
+    /// (One made again only for its answer keeps its time.)
+    pub fn put_made(&self, id: &str, made: &Made) -> Result<(), sqlite::Error> {
+        self.0.prepare_cached("INSERT INTO made (id, item, answer, at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (id) DO UPDATE SET answer = coalesce(excluded.answer, answer)")?
+            .execute(params![id, made.item, made.answer.as_ref().map(text).transpose()?, made.at])?;
+        Ok(())
+    }
+
+    pub fn remove_made_before(&self, at: i64) -> Result<(), sqlite::Error> {
+        self.0.prepare_cached("DELETE FROM made WHERE at < ?1")?.execute([at])?;
         Ok(())
     }
 
@@ -439,6 +477,23 @@ mod tests {
         let kept = |id: &str| database.read(|tables| tables.receipt("tool", id)).unwrap();
         assert_eq!(kept("old"), Some(Receipt { digest: "same".into(), answer: None, at: Some(10) }));
         assert_eq!(kept("new"), Some(receipt(30)));
+    }
+
+    #[test]
+    fn what_was_made_keeps_its_answer_and_goes_with_time() {
+        let home = tempfile::tempdir().unwrap();
+        let database = Database::of(home.path());
+        let made = |answer: Option<&str>, at| Made { item: "wqi_a".into(), answer: answer.map(|text| json!(text)), at };
+        database.write(|tables| {
+            tables.put_made("old", &made(Some("old"), 10))?;
+            tables.put_made("new", &made(Some("answered"), 30))?;
+            // The same change again, as another computer sends it: without the answer.
+            tables.put_made("new", &made(None, 40))?;
+            tables.remove_made_before(20)
+        }).unwrap();
+        assert_eq!(database.read(|tables| tables.all_made()).unwrap(), [("new".to_owned(), "wqi_a".to_owned())]);
+        assert_eq!(database.read(|tables| tables.made("old")).unwrap(), None);
+        assert_eq!(database.read(|tables| tables.made("new")).unwrap(), Some(made(Some("answered"), 30)));
     }
 
     #[test]

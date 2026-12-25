@@ -174,7 +174,7 @@ mod counted_tests {
                 "sessions": sessions.iter().map(|session| json!({"session": session})).collect::<Vec<_>>(),
             });
             if removed { item["removed"] = json!({"at": 20, "by": {"user": true}}) }
-            store.save_items(Place::Own, vec![Row { owner: "usr_you".into(), item }], Vec::new()).unwrap();
+            store.save_items(Place::Own, vec![Row::new("usr_you", item)], Vec::new()).unwrap();
         };
         let kept = Kept(store.clone());
         let count = || kept.waiting(&|session| session == "ses_asking").unwrap();

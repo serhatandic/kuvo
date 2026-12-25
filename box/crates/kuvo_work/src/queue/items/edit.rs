@@ -1,4 +1,5 @@
 use super::*;
+use super::tools::Once;
 use crate::queue::{github::Seen, mentions::Index};
 use kuvo_protocol::routes::patch_kuvo_work_queue_items_item as patch;
 
@@ -39,7 +40,7 @@ impl Writer {
                 }
                 writer.summary_refusal(&reference).await?;
                 let local = local_work_queue_app(&call.request.caller);
-                let answer = writer.edit(reference, fields, local, call.extension::<RouteWrite>().cloned()).await?;
+                let answer = writer.edit(reference, fields, local, call.extension::<Once>().cloned()).await?;
                 writer.copies.confirm().await;
                 typed(answer)
             }
@@ -51,7 +52,7 @@ impl Writer {
         reference: String,
         fields: Value,
         local: bool,
-        write: Option<RouteWrite>,
+        once: Option<Once>,
     ) -> Result<Value, Refusal> {
         let (fields, staged) =
             if fields.get("itemRelation").is_some() || fields.get("files").is_none() {
@@ -70,7 +71,7 @@ impl Writer {
         let people = self.assignees().await?;
         let prepare = fields.get("itemRelation").is_some() || can_prepare(&fields, &staged);
         let writer = self.clone();
-        tokio::task::spawn_blocking(move || writer.edit_existing(prepare, |all, changes| {
+        tokio::task::spawn_blocking(move || writer.edit_existing(prepare, |all, mut changes| writer.store.change(|| {
             let now = kuvo_store::now_ms();
             let reference = writer
                 .refs
@@ -81,7 +82,7 @@ impl Writer {
                 .find(all, &reference)
                 .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "There's no item like that."))?;
             writer.admit(&item.owner)?;
-            let answer = if RouteWrite::replay(write.as_ref(), item)? {
+            let answer = if tools::answered(&writer.store, once.as_ref())?.is_some() {
                 view::mutation(item, &people)
             } else if let Some(relation) = fields.get("itemRelation") {
                 let other = relation["item"].as_str()
@@ -94,9 +95,7 @@ impl Writer {
                 };
                 let changes = changes.expect("links are prepared");
                 Relations::new(all, item).set(changes, other, kind, now, &json!({"user":true}))?;
-                if let Some(write) = &write {
-                    write.record(changes.row(item))?;
-                }
+                changes.made(once.as_ref(), &item.id, None);
                 let mut answer = view::mutation(item, &people);
                 answer["itemRelationApplied"] = true.into();
                 answer
@@ -108,7 +107,7 @@ impl Writer {
                 if fields.get("ifUpdated").is_some_and(|seen| seen.as_f64() != Some(item.updated.at)) {
                     return Err(Refusal::json(StatusCode::CONFLICT, json!({"message":"It was changed meanwhile.","reason":"changed-meanwhile"})));
                 }
-                writer.edit_row(
+                let answer = writer.edit_row(
                     item,
                     &fields,
                     &staged,
@@ -119,18 +118,21 @@ impl Writer {
                         who: &json!({"user":true}),
                     },
                     Value::Object((*item.saved).clone()),
-                    changes,
+                    changes.as_deref_mut(),
                     |row| {
-                        if let Some(write) = &write {
-                            write.record(row)?;
-                        }
                         writer.observe_known(row, &item.id);
                         Ok(())
                     },
-                )?
+                )?;
+                match (changes, &once) {
+                    (Some(changes), once) => changes.made(once.as_ref(), &item.id, None),
+                    (None, Some(once)) => once.record(&writer.store, &item.id, None).map_err(storage_refusal)?,
+                    (None, None) => {}
+                }
+                answer
             };
             Ok(answer)
-        }))
+        })))
         .await
         .map_err(internal)?
     }

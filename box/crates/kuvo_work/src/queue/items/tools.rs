@@ -7,9 +7,9 @@ mod read;
 mod receipt;
 mod relate;
 
-pub(super) use mutate::{deleted, keep_reply};
+pub(super) use mutate::{answered, deleted};
 pub(super) use read::item_name;
-pub(super) use receipt::{InFlight, kept, kept_answer};
+pub(super) use receipt::{InFlight, Once};
 
 use super::*;
 use kuvo_engine::{ActiveTool, QueueToolOrigin, ToolApproval, ToolApproved};
@@ -103,7 +103,7 @@ impl Writer {
                                 args["_kuvoTurn"] = turn.into();
                             }
                         }
-                        match writer.run_tool(name, args, caller, operation.as_ref().map(|op| op.id.clone()), &engine, enabled).await {
+                        match writer.run_tool(name, args, caller, operation.clone().map(Once::Here), &engine, enabled).await {
                             Ok(answer) => answer,
                             Err(error) => {
                                 let reply = error.reply();
@@ -179,7 +179,7 @@ impl Writer {
         name: &str,
         args: Value,
         caller: ActiveTool,
-        operation: Option<String>,
+        operation: Option<Once>,
         engine: &Engine,
         visible: bool,
     ) -> Result<Value, Refusal> {
@@ -212,14 +212,14 @@ impl Writer {
             args
         };
         // Another computer is the main: it makes the change (#5340).
-        if let Some(answer) = self.tool_to_main(name, &args, &caller, operation.as_deref()).await? {
+        if let Some(answer) = self.tool_to_main(name, &args, &caller, operation.as_ref().map(Once::operation)).await? {
             return Ok(answer);
         }
         // (Before what it names is looked up: that can be gone since.)
         if let Some(operation) = operation.clone() {
             let store = self.store.clone();
             let kept = tokio::task::spawn_blocking(move || {
-                receipt::kept_answer(&store, &store.shared_items().map_err(storage_refusal)?, &operation)
+                operation.answered(&store)
             }).await.map_err(internal)??;
             if let Some(answer) = kept {
                 return Ok(answer);
@@ -300,7 +300,7 @@ impl Writer {
             "queue_import" => {
                 let owner = self.tool_owner(&caller, true)?;
                 let result = self
-                    .agent_import(owner, args["items"].clone(), actor(&caller))
+                    .agent_import(owner, args["items"].clone(), actor(&caller), operation)
                     .await?;
                 Ok(said(result["said"].as_str().unwrap_or_default()))
             }
@@ -366,7 +366,7 @@ impl Writer {
         &self,
         args: Value,
         caller: ActiveTool,
-        operation: Option<String>,
+        operation: Option<Once>,
         links: relate::LinkChange,
     ) -> Result<Value, Refusal> {
         let owner = self.tool_owner(&caller, true)?;
@@ -386,7 +386,7 @@ impl Writer {
         let added = self.in_turn(move |writer| {
             let now = kuvo_store::now_ms();
             let (all, compaction) = writer.changes()?;
-            if let Some(answer) = operation.as_deref().map(|operation| receipt::kept_answer(&writer.store, &all, operation)).transpose()?.flatten() {
+            if let Some(answer) = answered(&writer.store, operation.as_ref())? {
                 compaction.finish(writer)?;
                 return Ok(IssueAdd::Replay(answer));
             }
@@ -402,9 +402,7 @@ impl Writer {
             if status::closed(status) {
                 return Err(bad(format!("{reference} is Done or Canceled once it's closed on GitHub (or, a pull request, merged): close it there, or let the pull request that fixes it close it.")));
             }
-            let mut random = [0; 15];
-            getrandom::fill(&mut random).map_err(internal)?;
-            let id = format!("wqi_{}", kuvo_wire::keys::encode(&random));
+            let id = Once::new_item(operation.as_ref(), 0)?;
             let who = actor(&caller);
             let stamp = json!({"at":now,"by":who});
             let title = &issue.title;
@@ -444,15 +442,15 @@ impl Writer {
                 _ => "",
             };
             let answer = json!({"text":format!("Added {reference} \"{title}\" ({seen_words} on GitHub) as {where_}{working_words}. Refer to it as {reference}. Its title and description are GitHub's, and it's Done once it's closed there{merged}.{ignored}"),"isError":false});
-            keep_reply(&mut row, operation.clone(), &answer);
             let item = Item::read(&owner, &row).expect("new GitHub queue item");
             row["mentionIndex"] = json!(Index::rebuild(&writer.refs.mentions, &item, &all, None));
             published.commit();
             let mut changes = replace::Changes::default();
             changes.put(&owner, row);
+            changes.made(operation.as_ref(), &id, Some(&answer));
             writer.store.change(|| {
                 writer.save(changes, compaction)?;
-                Ok::<_, Refusal>(IssueAdd::New(writer.link_added(&id, &links, operation.as_deref(), answer)?))
+                Ok::<_, Refusal>(IssueAdd::New(writer.link_added(&id, &links, operation.as_ref(), answer)?))
             })
         }).await?;
         Ok(added.finished())

@@ -50,7 +50,8 @@ impl Writer {
                 })
                 .await
                 .map_err(internal)??;
-                let answer = writer.import(owner, parsed, json!({"user":true})).await?;
+                let once = call.extension::<super::tools::Once>().cloned();
+                let answer = writer.import(owner, parsed, json!({"user":true}), once).await?;
                 writer.copies.confirm().await;
                 typed(answer)
             }
@@ -62,6 +63,7 @@ impl Writer {
         owner: String,
         given: Value,
         actor: Value,
+        once: Option<super::tools::Once>,
     ) -> Result<Value, Refusal> {
         self.admit_async(&owner).await?;
         let store = self.store.clone();
@@ -72,10 +74,10 @@ impl Writer {
         })
         .await
         .map_err(internal)??;
-        self.import(owner, parsed, actor).await
+        self.import(owner, parsed, actor, once).await
     }
 
-    async fn import(&self, owner: String, backlog: Backlog, who: Value) -> Result<Value, Refusal> {
+    async fn import(&self, owner: String, backlog: Backlog, who: Value, once: Option<super::tools::Once>) -> Result<Value, Refusal> {
         let mut numbers = self.numbers.turn().await.map_err(storage_refusal)?;
         self.in_turn(move |writer| {
             writer.admit(&owner)?;
@@ -94,6 +96,7 @@ impl Writer {
                 &elsewhere,
                 now,
                 &who,
+                once.as_ref(),
             )?;
             let numberable = writer.numberable(&book.items);
             let high = highest(&book.items);
@@ -150,6 +153,7 @@ impl Plan {
         elsewhere: &BTreeMap<u64, String>,
         now: i64,
         by: &Value,
+        once: Option<&super::tools::Once>,
     ) -> Result<Self, Refusal> {
         let mut plan = Self::default();
         let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
@@ -214,9 +218,7 @@ impl Plan {
                 continue;
             }
             let known = !here.is_empty() || far.is_some() || gone;
-            let mut bytes = [0; 15];
-            getrandom::fill(&mut bytes).map_err(internal)?;
-            let id = format!("wqi_{}", kuvo_wire::keys::encode(&bytes));
+            let id = super::tools::Once::new_item(once, requested)?;
             let stamp = json!({"at":now,"by":by});
             let order = place(&book.items, None, task.status, false);
             let mut row = json!({
