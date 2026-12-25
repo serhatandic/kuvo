@@ -38,7 +38,7 @@ async function transcript(ask, session) {
 }
 
 const welcome = "Hi, I'm Chief. I run things for you in Kuvo: I can do quick things myself, hand bigger work to sessions and your other bots, keep track of it, and tell you when something needs you. What should we get done, or want a quick look around?";
-const job = "Your main bot: runs things for you across Kuvo, starts and follows sessions, hands work to your other bots and agents, tells you what needs you, and shows new users around";
+const job = "Your main bot";
 function instructions(computer, bot) {
   return readJSON(path.join(computer.home, "agents/sessions", bot.session, "agent.json")).kuvoInstructions["kuvo.bot"];
 }
@@ -72,10 +72,11 @@ test("a fresh setup has its greeting before sign-in, and restarting or deleting 
   assert.equal(bot.job, job);
   assertCoordinator(instructions(a, bot));
   assert.match(instructions(a, bot), /setup-state\.json/);
-  assert.match(bot.jobDetails, /kuvo_help/);
+  assert.equal(bot.jobDetails, "", "its job is what the person adds to its role");
   const page = await ask("GET", `kuvo/bots/${bot.id}/page?memory=apart`, undefined, headers);
   assert.equal(page.status, 200, page.text);
-  assert.deepEqual([page.json.jobBy, page.json.jobChanged], ["kuvo", undefined]);
+  assert.match(page.json.role, /^Chief is your main bot: /);
+  assert.equal(page.json.jobChanged, undefined);
   assert.equal(bot.model, undefined);
   assert.equal((await ask("GET", "kuvo/bots")).json.bots.length, 1);
   assert.equal((await ask("GET", "kuvo/bots")).json.primaryOnboardingDone, false);
@@ -83,6 +84,8 @@ test("a fresh setup has its greeting before sign-in, and restarting or deleting 
   assert.deepEqual(rows.filter(row => row.type === "assistant").flatMap(row => row.content.map(part => part.text)), [welcome]);
   assert.equal(rows.filter(row => row.type === "user").length, 0);
   assert.deepEqual(a.agents.prompts(), [], "The greeting must not spend a model turn.");
+  // (Nor does another first message wait for a sign-in.)
+  assert.deepEqual(readJSON(path.join(a.home, "agents/sessions", bot.session, "agent.json")).inbox ?? [], []);
   await until(async () => (await ask("GET", "kuvo/sessions/list")).json?.sessions?.[bot.session]?.unread !== undefined,
     "The greeting did not arrive as unread.");
   const checklist = path.join(a.home, "bots", bot.id, "setup-state.json");

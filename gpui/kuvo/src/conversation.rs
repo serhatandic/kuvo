@@ -201,6 +201,8 @@ pub struct ConversationView {
     /// The questions of its sessions still waiting on it, opened for them until they're answered
     /// ([`ConversationView::keep_asks_open`]).
     waiting_asks: Rc<HashSet<Fold>>,
+    /// How the rows of a bot's chat stood when they were last drawn.
+    stood: Vec<(String, Option<f64>, entries::Next)>,
     /// Its composer, which the workspace keeps (with its draft) while you're elsewhere.
     composer: Entity<Composer>,
     /// What it waits on you for, in the composer's place while anything does.
@@ -403,6 +405,7 @@ impl ConversationView {
             asked_earlier: Rc::default(),
             open: HashSet::new(),
             waiting_asks: Rc::default(),
+            stood: Vec::new(),
             asks: cx.new(|cx| AskCard::new(client.clone(), session.clone(), computer, cx)),
             bars: cx.new(|cx| WorkBars::new(client.clone(), nearest.clone(), session.clone(), live, cx)),
             composer,
@@ -1040,8 +1043,10 @@ impl ConversationView {
         .detach();
     }
 
-    /// The rows of the reply that ends at row `end` (its last words), in order.
+    /// The rows of the reply that ends at row `end` (its last words), in order. In a bot's chat
+    /// those words are a message of their own.
     fn reply_rows(&self, end: usize) -> Vec<usize> {
+        if self.bot.is_some() { return vec![end]; }
         entries::reply_ends(&self.entries).into_iter().enumerate().filter(|(_, at)| *at == Some(end)).map(|(ix, _)| ix).collect()
     }
 
@@ -2269,8 +2274,29 @@ impl ConversationView {
     /// message, or from the computer the conversation runs on. Their rows are drawn again as they come.
     fn read_pictures(&mut self, cx: &mut Context<Self>) {
         self.read_sent_files(cx);
+        self.read_whole_pictures(cx);
+    }
+
+    /// The pictures of messages of yours that sit on this conversation's computer.
+    fn sent_pictures_there(&self) -> impl Iterator<Item = (String, PathBuf)> {
+        self.entries.iter()
+            .filter(|entry| matches!(entry, Entry::Outgoing { .. }) || matches!(entry, Entry::Message(message) if matches!(&**message, Message::User(_))))
+            .filter_map(|entry| self.row_pictures.get(entry.key()))
+            .flat_map(|(_, _, pictures)| pictures.iter())
+            .filter_map(|picture| Some((picture.id.clone(), crate::composer::tiles::sent_path(picture)?)))
+    }
+
+    /// (Not those whose tiles are drawn from their box's small pictures.)
+    fn read_whole_pictures(&mut self, cx: &mut Context<Self>) {
+        let small: HashSet<String> = {
+            let previews = self.composer.read(cx).previews().read(cx);
+            self.sent_pictures_there().filter(|(_, path)| previews.has_small(&self.client, path)).map(|(id, _)| id).collect()
+        };
         for picture in self.all_pictures() {
             let key = picture.id.clone();
+            if small.contains(&key) {
+                continue;
+            }
             let moved = self.read_from.get(&key).is_some_and(|was| !pictures::same_place(was, &picture.source));
             if self.pictures.contains_key(&key) && !moved {
                 continue;
@@ -2302,10 +2328,11 @@ impl ConversationView {
 
     /// Their rows drawn again with the tiles their boxes said.
     fn sent_tiles_changed(&mut self, cx: &mut Context<Self>) {
+        self.read_whole_pictures(cx);
         for (ix, entry) in self.entries.iter().enumerate() {
             let carries = match entry {
-                Entry::Message(message) => matches!(&**message, Message::User(user) if kuvo_box::attachments::of_message(user).carried.iter().any(|each| matches!(each.how, kuvo_box::attachments::How::Path(_)))),
-                Entry::Outgoing { files, .. } => files.iter().any(|each| matches!(each.how, kuvo_box::attachments::How::Here(_))),
+                Entry::Message(message) => matches!(&**message, Message::User(user) if kuvo_box::attachments::of_message(user).carried.iter().any(|each| matches!(each.how, kuvo_box::attachments::How::Path(_) | kuvo_box::attachments::How::Picture(_)))),
+                Entry::Outgoing { files, .. } => files.iter().any(|each| matches!(each.how, kuvo_box::attachments::How::Here(_) | kuvo_box::attachments::How::Picture(_))),
                 _ => false,
             };
             if carries {
@@ -2315,8 +2342,8 @@ impl ConversationView {
         cx.notify();
     }
 
-    /// The tiles of the files your messages carry that sit on this conversation's computer (not
-    /// pictures: those are read as pictures), asked of its box once each.
+    /// The tiles of the files your messages carry that sit on this conversation's computer, asked of
+    /// its box once each.
     fn read_sent_files(&mut self, cx: &mut Context<Self>) {
         let paths: Vec<PathBuf> = self
             .entries
@@ -2332,6 +2359,10 @@ impl ConversationView {
             .filter_map(|each| match each.how {
                 kuvo_box::attachments::How::Path(path) => Some(PathBuf::from(path)),
                 _ => None,
+            })
+            .chain({
+                let previews = self.composer.read(cx).previews().read(cx);
+                self.sent_pictures_there().map(|(_, path)| path).filter(|path| previews.has_small(&self.client, path)).collect::<Vec<_>>()
             })
             .collect();
         if paths.is_empty() {
@@ -2802,10 +2833,6 @@ impl ConversationView {
     fn queue_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mut items = self.queue_shown(cx);
         let sending: HashSet<String> = self.pending_queued(cx).into_iter().map(|item| item.id).collect();
-        // (With nothing waiting, nothing's said over it: a usage limit's row says it.)
-        if items.is_empty() && (self.queue.line.is_none() || self.queue.limit_said().is_some()) {
-            return None;
-        }
         let c = cx.theme().colors.clone();
         let running = self.running;
         // What's said over the queue now, as its box says it for whether the conversation runs.
@@ -2813,9 +2840,14 @@ impl ConversationView {
         // Held at a usage limit (#5631): what's said over what waits is its own view, with Send
         // All Now; the box's words for older clients (`line`) aren't said again.
         let limited = self.queue.limit_said().is_some();
+        // (With nothing waiting, nothing's said over it: a usage limit's row says it. Its box says
+        // where something waits that isn't listed.)
+        if items.is_empty() && if limited { bar.line.is_none() } else { self.queue.line.is_none() } {
+            return None;
+        }
         let bar = if limited { kuvo_box::queue::Offered::default() } else { bar };
         let header = limited.then(|| self.limit_header.clone());
-        let hide_line = limited;
+        let mut line = self.queue.line.clone().filter(|_| !limited);
         let can_drag = self.queue_move_pending.is_none() && items.iter().filter(|item| item.can_reorder()).take(2).count() == 2;
         let mut previous_slots = HashMap::new();
         let change = self.queue_drag.as_ref().or(self.queue_move_pending.as_ref());
@@ -2987,14 +3019,16 @@ impl ConversationView {
                 .flex_col()
                 .children(header)
                 .children((bar.line.is_some() || bar.go.is_some()).then(|| {
-                    div().flex().items_center().justify_between().px(space::S2)
+                    // (Why it waits stands beside what's offered on it.)
+                    let line = bar.line.clone().or_else(|| line.take());
+                    div().flex().items_center().justify_between().gap(space::S2).px(space::S2)
                         .text_ui(TypeSize::Caption).text_color(c.text_muted)
-                        .children(bar.line.clone())
+                        .child(div().min_w_0().debug_selector(|| "queue-says".into()).children(line))
                         .children(bar.go.clone().filter(|go| go.id == "resume").map(|go| div().debug_selector(|| "queue-resume".into()).child(
                             Button::new("queue-resume", go.title).ghost().size(ButtonSize::Small).when_some(go.tooltip, |button, tooltip| button.tooltip(tooltip)).on_click(cx.listener(|this, _, _, cx| this.resume_queue(cx))),
                         )))
                 }))
-                .children(self.queue.line.clone().filter(|_| !hide_line).map(|line| div().debug_selector(|| "queue-line".into()).px(space::S2).pb(space::S1).text_ui(TypeSize::Caption).text_color(c.text_muted).child(line)))
+                .children(line.map(|line| div().debug_selector(|| "queue-line".into()).px(space::S2).pb(space::S1).text_ui(TypeSize::Caption).text_color(c.text_muted).child(line)))
                 .child(div().id("queue-rows").max_h(QUEUE_ROW_HEIGHT * 4.).overflow_y_scroll().track_scroll(&self.queue_scroll)
                     .on_drag_move(cx.listener(Self::drag_over_queue))
                     .on_drop(cx.listener(|this, drag: &QueueDrag, window, cx| {
@@ -3040,6 +3074,18 @@ impl ConversationView {
             }
             _ => true,
         }, |id| self.queued().iter().any(|item| item.id == id && item.shown_in.as_deref() == Some("conversation"))))
+    }
+
+    /// Has the rows that stand otherwise now measured again: what comes under a row says how much
+    /// room it has, and a picture that comes can start a message.
+    fn rows_stand(&mut self, now: &[BotRow]) {
+        let now = || self.entries.iter().map(Entry::key).zip(now).map(|(key, row)| (key, row.began, row.next));
+        if self.stood.iter().map(|(key, began, next)| (key.as_str(), *began, *next)).eq(now()) { return; }
+        let was: HashMap<&str, _> = self.stood.iter().map(|(key, began, next)| (key.as_str(), (*began, *next))).collect();
+        for (ix, _) in now().enumerate().filter(|(_, (key, began, next))| was.get(key).is_some_and(|was| *was != (*began, *next))) {
+            self.list.list_state().remeasure_items(ix..ix + 1);
+        }
+        self.stood = now().map(|(key, began, next)| (key.to_owned(), began, next)).collect();
     }
 
     /// The selectable text of `entry`, as it's drawn. (A bot's line while it works opens nothing.)
@@ -3113,6 +3159,7 @@ impl Render for ConversationView {
             let ends = Rc::new(entries::reply_ends(&self.entries));
             let sign_ins = self.sign_ins(window, cx);
             let bot_rows = self.bot_rows(sign_ins.as_ref(), cx).map(Rc::new);
+            if let Some(rows) = &bot_rows { self.rows_stand(rows); }
             let end_of = {
                 let bot_rows = bot_rows.clone();
                 move |ix: usize| match &bot_rows {
@@ -3285,7 +3332,7 @@ impl Render for ConversationView {
                     let (copy_key, quote_key, edit_key) = (key.clone(), key.clone(), key.clone());
                     entries::Actions {
                         of: key.clone(),
-                        time,
+                        time: bot.is_none_or(|row| !row.inset).then_some(time),
                         shown: ends_reply && hovered_end == Some(ix),
                         now: this.now(),
                         copied: this.copied.as_ref().is_some_and(|(copied, _)| *copied == key),
@@ -3302,7 +3349,7 @@ impl Render for ConversationView {
                         let actions = actions.map(|actions| (entries::actions_row(entry.key(), false, &actions, cx), actions.shown));
                         let greeting = crate::chief::greeting(chief, words, cx);
                         match bot {
-                            Some(row) => entries::frame_for_bot(ix, entry.key(), greeting, actions, row, &around.worker, &looks),
+                            Some(row) => entries::frame_for_bot(ix, entry, greeting, space::S5, actions, row, &around, &looks),
                             None => entries::frame_with(ix, entry.key(), greeting, false, actions),
                         }
                     }

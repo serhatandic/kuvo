@@ -51,7 +51,6 @@ fn expand(path: &str) -> String {
 }
 async fn projects(ctx: &Context) -> Result<Value, Refusal> {
     let work = ctx.ask(Method::GET, "kuvo/work/settings", None).await?;
-    readable(ctx, &["box/work.json"])?;
     Ok(stamped(worktrees::page(&work)))
 }
 

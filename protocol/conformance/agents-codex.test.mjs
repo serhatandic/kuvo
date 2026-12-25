@@ -14,6 +14,7 @@ import {
 } from "./claude.mjs";
 import { provider, scriptedCodex, seedCodexAuth, seedCodexSession, standInCodex } from "./codex.mjs";
 import { setWakes } from "./wakes.mjs";
+import { choose } from "./settings-store.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const picker = "kuvo/models/offered?refresh=1";
@@ -1441,7 +1442,7 @@ test("a new session starts on this computer's agent for new sessions, at its thi
       return answer.json.starting;
     };
     assert.deepEqual(await starting(), { providerID: provider, id: "gpt-test", variant: "xhigh" });
-    write(path.join(codex.home, "box", "new-sessions.json"), JSON.stringify({ agent: provider, thinking: "medium" }));
+    choose(codex.home, "new-sessions", { thinking: "medium" });
     assert.deepEqual(await starting(), { providerID: provider, id: "gpt-test", variant: "medium" });
     assert.deepEqual(await starting(`?provider=${provider}&model=gpt-test&variant=low`), { providerID: provider, id: "gpt-test", variant: "low" });
   }, (codex) => {
@@ -2349,7 +2350,7 @@ for (const scenario of ["quiet", "running", "matching"]) test(
         if (!ask) await until(() => finished(first, 1), "The first turn never finished.");
         const initial = await until(() => heldCodex(home), "No original holder.");
         const thread = heard().find(line => line.message?.method === "turn/start").message.params.threadId;
-        if (scenario !== "matching") write(path.join(home, "box", "agents-update-themselves.json"), "true");
+        if (scenario !== "matching") choose(home, "agent-updates", { themselves: true });
         await control(["select", next]);
         const second = await keptListener(home, keeper, first.pid); residents.push(second.pid);
         if (ask) {
@@ -2429,7 +2430,7 @@ for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Codex
           await until(async () => (await transcript(first, route)).at(-1)?.outcome === "succeeded", "the first turn should finish");
           const [command] = (await until(async () => { const value = await bar(first); return value?.commands?.length && value; }, "terminal should be listed")).commands;
           const initial = await until(() => { const record = heldCodex(home); return record && Object.keys(record.meta.turns ?? {}).length === 0 && record; }, "holder should have no active turn");
-          write(path.join(home, "box", "agents-update-themselves.json"), "true");
+          choose(home, "agent-updates", { themselves: true });
           await control(["select", next]);
           const second = await keptListener(home, keeper, first.pid);
           residents.push(second.pid);

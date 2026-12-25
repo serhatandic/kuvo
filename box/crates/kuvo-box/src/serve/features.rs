@@ -71,13 +71,13 @@ pub(super) fn advertised(
     features.extend_from_slice(kuvo_services::settings::FEATURES);
     features.extend_from_slice(kuvo_services::marketplace::FEATURES);
     features.extend_from_slice(kuvo_work::wakes::FEATURES);
-    features.extend_from_slice(kuvo_work::groups::FEATURES);
     if group_chats.is_some() {
         features.push(kuvo_protocol::group_chats::FEATURE);
         features.push(kuvo_protocol::group_chats::CREATED_FEATURE);
         features.push(kuvo_protocol::group_chats::FILES_FEATURE);
         features.push(kuvo_protocol::group_chats::NEWEST_FEATURE);
         features.push(kuvo_protocol::group_chats::FROM_FEATURE);
+        features.push(kuvo_protocol::group_chats::MANAGE_FEATURE);
         features.push(kuvo_protocol::group_chats::WISHES_FEATURE);
     }
     features.extend_from_slice(kuvo_work::asks::FEATURES);
@@ -255,6 +255,7 @@ pub(super) fn advertised(
         "agent-tools.own",
         kuvo_peers::calls::BOTS_FEATURE,
         kuvo_peers::calls::DELETE_NAMED,
+        kuvo_peers::calls::JOB_ASKS,
         kuvo_peers::calls::COMPUTERS_FEATURE,
         kuvo_peers::calls::SETTINGS_FEATURE,
         "letters-read",

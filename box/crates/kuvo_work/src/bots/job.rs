@@ -59,8 +59,14 @@ pub fn stamp() -> String {
     jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
+/// A bot's job as its files have it.
+pub(super) fn as_kept(id: &str, job: &Job) -> Job {
+    if super::primary::is_primary(id) { super::primary::kept_job(job) } else { job.clone() }
+}
+
 /// The job and its old-client summary belong to the same description commit.
 pub(super) fn set_job(description: &mut Map<String, Value>, job: &Job) {
+    let job = as_kept(description.get("id").and_then(Value::as_str).unwrap_or_default(), job);
     description.insert("job".into(), json!(job.line));
     description.insert("offlineJob".into(), json!({"line": job.line, "details": job.details}));
 }
@@ -105,8 +111,8 @@ pub(super) fn project_saved_job(folder: &Path) -> io::Result<Job> {
             let mut times = super::edit::times_of(folder, &description)?;
             super::edit::note_edited(&mut times, &fields, Some(&at));
             description.insert("edited".into(), Value::Object(times));
-            job = external;
-            set_job(&mut description, &job);
+            set_job(&mut description, &external);
+            job = checked(&description["offlineJob"], true)?;
             description.insert("jobPending".into(), Value::Bool(true));
             kuvo_store::files::write_atomic_through(&file, &serde_json::to_vec_pretty(&description)?, folder)?;
         }
@@ -125,13 +131,22 @@ pub(super) fn project_saved_job(folder: &Path) -> io::Result<Job> {
 /// pass that could adopt another job after the caller read its pending state.
 pub(super) fn committed_job(here: &BotHere) -> io::Result<Job> {
     if let Some(atomic) = here.described.get("offlineJob") {
-        checked(atomic, true)
+        checked(atomic, true).map(|kept| of_kept(here, kept))
     } else {
         job_checked(here)
     }
 }
 
+fn of_kept(here: &BotHere, kept: Job) -> Job {
+    if super::primary::is_primary(&here.id) { super::primary::job_of_kept(kept, here) } else { kept }
+}
+
 pub(crate) fn job_checked(here: &BotHere) -> io::Result<Job> {
+    kept_checked(here).map(|kept| of_kept(here, kept))
+}
+
+/// As its files have it.
+fn kept_checked(here: &BotHere) -> io::Result<Job> {
     if let Some(atomic) = here.described.get("offlineJob") {
         let canonical = checked(atomic, true)?;
         if here.described.get("jobPending") != Some(&Value::Bool(true))

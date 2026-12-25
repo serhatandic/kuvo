@@ -474,7 +474,8 @@ impl Bots {
             if start_job && engine.start_job(&session, text).await {
                 first = None;
             }
-        } else if !made_for {
+        } else if !made_for && primary.is_none() {
+            // (Chief's conversation begins with its greeting.)
             kuvo_telemetry::origins::mark(&session, kuvo_telemetry::catalog::StartedBy::Bot);
             engine
                 .agent_synthetic(&session, &kit.greeting, "A new bot's first message")
@@ -545,10 +546,11 @@ impl Bots {
                 prepare(folder, Path::new(directory)).map_err(fail)?;
                 Some(job.cloned().unwrap_or(default_job))
             }
-            None => job.cloned(),
+            // (Chief's files have its role from the start: an older Kuvo reads it there.)
+            None => job.cloned().or_else(|| primary.is_some().then(Job::default)),
         };
         if let Some(job) = &job {
-            super::job::project_job(folder, job).map_err(fail)?;
+            super::job::project_job(folder, &super::job::as_kept(id, job)).map_err(fail)?;
         }
         let own = Rule::new(
             "external_directory",
@@ -609,8 +611,8 @@ impl Bots {
             project,
             job.as_ref()
                 .map(|job| {
-                    let text = JobText { line: job.line.clone(), section: job.details.clone() };
-                    if primary.is_some() { super::primary::instruction_job(text, true, !ready) } else { text }
+                    if primary.is_some() { super::primary::told(&job.details, true, !ready) }
+                    else { JobText { line: job.line.clone(), section: job.details.clone() } }
                 })
                 .as_ref(),
         ) + &kit.unnamed_note(provisional);

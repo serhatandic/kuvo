@@ -7,7 +7,7 @@ use kuvo_agents::{
     session::{Delivery as Said, ToolOutput, ToolState},
 };
 
-fn text(delta: &str) -> TurnEvent {
+pub(super) fn text(delta: &str) -> TurnEvent {
     TurnEvent::TextDelta { kind: TextKind::Text, block: None, delta: delta.into() }
 }
 
@@ -15,11 +15,11 @@ fn thinks(delta: &str) -> TurnEvent {
     TurnEvent::TextDelta { kind: TextKind::Reasoning, block: None, delta: delta.into() }
 }
 
-fn step() -> TurnEvent {
+pub(super) fn step() -> TurnEvent {
     TurnEvent::StepStarted { model: None }
 }
 
-fn tool(id: &str, done: bool) -> TurnEvent {
+pub(super) fn tool(id: &str, done: bool) -> TurnEvent {
     let input = json!({"command": id});
     TurnEvent::Tool {
         id: id.into(),
@@ -33,7 +33,7 @@ fn tool(id: &str, done: bool) -> TurnEvent {
     }
 }
 
-fn read(id: &str, read: MessageRead) -> TurnEvent {
+pub(super) fn read(id: &str, read: MessageRead) -> TurnEvent {
     TurnEvent::Message { id: id.into(), read }
 }
 
@@ -127,7 +127,7 @@ impl Case {
     }
 
     /// Sends one into the turn, which takes it.
-    async fn taken(&mut self, id: &str, words: &str) -> String {
+    pub(super) async fn taken(&mut self, id: &str, words: &str) -> String {
         let sent = self.send(id, words, Delivery::Steer).await;
         self.is_taken(id, &sent).await;
         sent

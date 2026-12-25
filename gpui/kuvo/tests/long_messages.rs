@@ -190,3 +190,19 @@ fn what_was_pasted_stays_marked_in_a_conversation_on_another_computer(cx: &mut T
     assert_eq!(marks, [Pasted { start: 24, end: 24 + pasted.len() }]);
     assert!(bounds(cx, &format!("pasted-{ix}-0")).is_some() && bounds(cx, &format!("pasted-{ix}-0-fold")).is_some(), "drawn in its box, folded");
 }
+
+/// What a lead's switch of the model says, however long the names in it are.
+#[gpui::test]
+fn the_line_of_a_switched_model_stays_inside_the_chat_at_the_narrowest_window(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let words = "The release captain for the website and its docs switched to Qwen 3 Coder 480B Instruct Turbo · Extra High on Work account";
+    stand_in.add_message(HERE, json!({ "type": "system", "id": "msg_switched", "time": { "created": NOW }, "text": words }));
+    let (_, cx) = open(cx, stand_in, HERE);
+    let one_line = height(cx, "quiet-line");
+    cx.simulate_resize(size(px(720.), px(480.)));
+    cx.run_until_parked();
+    let line = bounds(cx, "quiet-line").expect("the line");
+    let said = bounds(cx, "quiet-line-words").expect("its words");
+    assert!(line.right() <= px(720.) && said.left() >= line.left() && said.right() <= line.right(), "{said:?} in {line:?}");
+    assert!(height(cx, "quiet-line") > one_line, "what doesn't fit goes on below, whole");
+}

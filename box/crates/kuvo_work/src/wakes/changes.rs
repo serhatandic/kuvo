@@ -8,7 +8,7 @@ use jiff::tz::TimeZone;
 use kuvo_store::{sqlite, wakes::{self as kept, from_files, Contents, Place, Reading, Tables, WAKE_LIMIT, WATCH_LIMIT, Wake, Watch}};
 use serde_json::Value;
 
-use super::{Taken, Wakes, clock, fire, folder, listing::{self, Detail, Listing}};
+use super::{Places, Taken, Wakes, clock, fire, folder, listing::{self, Detail, Listing}};
 
 /// How long a change waits for a version on trial to stay, and for one being sent.
 const TRIAL_WAIT: Duration = Duration::from_secs(40);
@@ -274,6 +274,38 @@ pub(crate) fn keep_with(folder: &std::path::Path, wakes: Vec<Wake>) -> std::io::
         1..=WAKE_LIMIT => Contents { wakes, ..Contents::default() }.save_as_files(folder),
         _ => Err(std::io::Error::other(format!("It would have more than {WAKE_LIMIT} wake-ups."))),
     }
+}
+
+/// Plans one for a bot under letters that are always the same for what it's for: once, also where it
+/// went already.
+pub(crate) fn plan_for(places: &Places, bot: &str, letters: &str, due: i64, every: Option<&str>, summary: String, note: &str) -> Result<(), Not> {
+    from_files::take_brought(&places.home, bot)?;
+    places.database.write(|tables| {
+        from_files::known(tables)?;
+        if tables.named(bot, letters)? {
+            return Ok(());
+        }
+        let there = tables.place(bot)?;
+        let place = there.clone().unwrap_or_else(|| Place { id: bot.to_owned(), ..Place::default() });
+        if place.moving() {
+            return Err(Not::moving());
+        }
+        room(tables, &place)?;
+        let wake = new_wake(&clock::zone_of(&places.folder(&place)), letters.to_owned(), due, every, Some(summary), note)?;
+        if there.is_none() {
+            tables.put_place(&place)?;
+        }
+        Ok(tables.put_wake(bot, &wake)?)
+    })
+}
+
+/// Takes a bot's planned one away, if it still has it.
+pub(crate) fn call_off(places: &Places, bot: &str, letters: &str) -> Result<(), Not> {
+    from_files::take_brought(&places.home, bot)?;
+    if places.read(|tables| tables.wake(bot, letters))?.is_some() {
+        places.database.write(|tables| tables.remove_wake(bot, letters))?;
+    }
+    Ok(())
 }
 
 /// Those of a bot's named by `old`, replaced by `new`: what they were.

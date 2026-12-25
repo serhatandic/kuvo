@@ -15,7 +15,7 @@ use std::{
 use http::{HeaderMap, Method, StatusCode};
 use kuvo_engine::{
     AgentCall, AgentCatalog, AgentLinePrompt, AgentModel, AgentModelSource, AgentSessionRead, AgentSessionRow, AgentSessionSource,
-    CatalogRead, Engine, ModelAccount,
+    CatalogRead, Engine, ModelAccount, SwitchWaits,
 };
 use kuvo_peers::{
     directory::Roster,
@@ -45,6 +45,8 @@ struct Agent {
     has: Mutex<BTreeSet<String>>,
     /// What each conversation shows of who switched its model.
     switched: Mutex<Vec<(String, String)>>,
+    /// What a turn does before it goes on on another model.
+    waits: Mutex<SwitchWaits>,
     /// Those that ask to run something.
     asking: Mutex<BTreeSet<String>>,
     /// How often anything was read of one conversation.
@@ -71,6 +73,7 @@ impl Agent {
             sent: watch::channel(Vec::new()).0,
             has: Mutex::default(),
             switched: Mutex::default(),
+            waits: Mutex::new(SwitchWaits::Step),
             asking: Mutex::default(),
             reads: AtomicUsize::new(0),
         })
@@ -132,6 +135,13 @@ impl AgentSessionSource for Agent {
             header.insert("model".into(), model);
             self.switched.lock().unwrap().extend(said.map(|said| (id.to_owned(), said)));
             Ok(true)
+        })
+    }
+
+    fn switch_model<'a>(&'a self, id: &'a str, model: Value, said: String) -> AgentCall<'a, Option<Option<SwitchWaits>>> {
+        Box::pin(async move {
+            let here = self.select_model(id, model, Some(said)).await?;
+            Ok(here.then(|| self.running.borrow().contains(id).then(|| *self.waits.lock().unwrap())))
         })
     }
 
@@ -369,8 +379,8 @@ fn paused(by_user: bool, texts: &[&str]) -> Value {
     queue
 }
 
-// A bot moves sessions it started to another model: one at rest isn't started, one at work changes
-// from its next turn, one waiting at a limit goes on. Each keeps its folder and queue, and shows who
+// A bot moves sessions it started to another model: one at rest isn't started, one at work goes on
+// there after its step, one waiting at a limit goes on. Each keeps its folder and queue, and shows who
 // switched it.
 #[tokio::test]
 async fn a_bot_switches_the_model_of_a_session_it_started() {
@@ -387,7 +397,7 @@ async fn a_bot_switches_the_model_of_a_session_it_started() {
     let header = fixture.agent.sessions.lock().unwrap()["ses_rest"].clone();
     assert_eq!(header["model"], json!({ "providerID": "claude-code", "id": "sonnet", "variant": "low" }));
     assert_eq!(header["location"]["directory"], "/work");
-    assert_eq!(*fixture.agent.switched.lock().unwrap(), [("ses_rest".to_owned(), "Mira switched this session from Opus (claude-code, high effort) to Sonnet (claude-code, low effort)".to_owned())]);
+    assert_eq!(*fixture.agent.switched.lock().unwrap(), [("ses_rest".to_owned(), "Mira switched to Sonnet · Low".to_owned())]);
 
     // Only its effort, then what it's on already.
     let (refused, said) = fixture.tool("switch_model", json!({ "session": "ses_rest", "effort": "high" })).await;
@@ -397,8 +407,18 @@ async fn a_bot_switches_the_model_of_a_session_it_started() {
 
     // At work, and to another coding agent.
     let (refused, said) = fixture.tool("switch_model", json!({ "session": "ses_busy", "model": "codex-cli/gpt" })).await;
-    assert!(!refused && said.contains("this turn ends on the old model") && said.contains("Another coding agent takes over"), "{said}");
+    assert!(!refused && said.contains("goes on with the same work on the new model by itself") && said.contains("Another coding agent takes over"), "{said}");
     assert!(fixture.agent.running.borrow().contains("ses_busy"));
+
+    // What it waits for first is said, and an agent that can't be moved in a turn says so.
+    for (waits, model, words) in [
+        (SwitchWaits::Subagents(2), "claude-code/opus", "waits for its 2 subagents first"),
+        (SwitchWaits::Turn, "claude-code/sonnet", "this turn ends on the old model"),
+    ] {
+        *fixture.agent.waits.lock().unwrap() = waits;
+        let (refused, said) = fixture.tool("switch_model", json!({ "session": "ses_busy", "model": model })).await;
+        assert!(!refused && said.contains(words), "{said}");
+    }
 
     // Its queue is paused: it stays so.
     let (refused, said) = fixture.tool("switch_model", json!({ "session": "ses_held", "model": "claude-code/sonnet" })).await;

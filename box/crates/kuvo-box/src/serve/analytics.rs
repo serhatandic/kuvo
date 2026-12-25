@@ -243,7 +243,6 @@ pub(super) fn inventory(
         let wake_ups = kuvo_work::wakes::Places::of(&home).waiting().ok().map(|(wakes, _)| wakes as u64);
         let set = |path: &str| home.join(path).exists();
         let mut changed: Vec<Setting> = [
-            ("box/agents-update-themselves.json", Setting::AgentsUpdate),
             ("box/conversation-compaction.json", Setting::Compaction),
             ("browser/settings.json", Setting::Browser),
             ("box/git.json", Setting::Git),
@@ -253,6 +252,9 @@ pub(super) fn inventory(
         .filter(|(path, _)| set(path))
         .map(|(_, setting)| setting)
         .collect();
+        if kuvo_agents::program_updates::notices::chosen_agent_updates(&home).is_ok_and(|chosen| chosen.is_some()) {
+            changed.push(Setting::AgentsUpdate);
+        }
         if setup.time_zone().is_some() {
             changed.push(Setting::TimeZone);
         }

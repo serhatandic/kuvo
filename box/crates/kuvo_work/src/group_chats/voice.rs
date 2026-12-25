@@ -213,7 +213,7 @@ pub(super) async fn turn_end(engine: &Engine, session: &str, prompt: &str, share
                     }
                 }
                 Some("user") if held => {
-                    if !kuvo_engine::group_turn::goes_on(row) {
+                    if !kuvo_engine::turn_origin::goes_on(row) {
                         return Ok(Settlement::Failed);
                     }
                     held = false;
@@ -283,7 +283,7 @@ impl Voice for GroupChatVoice {
                 // (One that went on after a limit is the same turn: only what the person or anyone
                 // else wrote since is another.)
                 let ends = page.iter().position(|row| {
-                    let another = over && row["type"] == "user" && !kuvo_engine::group_turn::goes_on(row);
+                    let another = over && row["type"] == "user" && !kuvo_engine::turn_origin::goes_on(row);
                     over |= row["type"] == "idle";
                     another
                 });
@@ -356,14 +356,13 @@ impl Voice for GroupChatVoice {
                     .admit_agent_prompt(&session)
                     .await
                     .map_err(|_| GroupChatError::Unavailable("Its conversation is moving.".into()))?;
-                let digest = hex::encode(kuvo_wire::json::digest(&json!([session, group_chat])));
                 // It stays: a member can add something long after a result.
                 let instruction = format!(
                     "You belong to group chat {}. Set groupChat to {} in group_chat_read for its public messages, and in group_chat_say to tell it something new from a turn of your own. While others discuss, group_chat_request_floor offers to contribute.",
                     group_chat.id, json!(group_chat)
                 );
                 if !source
-                    .set_instruction(&session, &format!("kuvo.group_chat.{digest}"), Some(instruction))
+                    .set_instruction(&session, &told_as(&session, &group_chat), Some(instruction))
                     .await?
                 {
                     return Err(GroupChatError::Missing);
@@ -375,6 +374,27 @@ impl Voice for GroupChatVoice {
             }
         })
     }
+
+    fn forget(&self, group_chat: GroupChatRef, member: MemberId) -> Pending<'_, ()> {
+        Box::pin(async move {
+            let session = self.work.group_chat_conversation(&member).await?;
+            let source = self.engine.agent_source().ok_or(GroupChatError::Unsupported)?;
+            {
+                let _write = self
+                    .engine
+                    .admit_agent_prompt(&session)
+                    .await
+                    .map_err(|_| GroupChatError::Unavailable("Its conversation is moving.".into()))?;
+                source.set_instruction(&session, &told_as(&session, &group_chat), None).await?;
+            }
+            self.engine.outlives_group_chat(&session).await.map_err(|_| unavailable("Its conversation can’t be changed now."))
+        })
+    }
+}
+
+/// What a member's conversation is told of that chat goes by this.
+fn told_as(session: &str, group_chat: &GroupChatRef) -> String {
+    format!("kuvo.group_chat.{}", hex::encode(kuvo_wire::json::digest(&json!([session, group_chat]))))
 }
 
 #[cfg(test)]

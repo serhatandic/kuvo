@@ -94,8 +94,7 @@ maker's installer. Antigravity is Google's `agy` CLI, run as `agy acp --gemini-d
 ## Updates and notices
 
 **Settings › Updates › Coding agents** is one choice for every computer (`kuvo_setup::choices`,
-`agentUpdates`), kept on each as `box/agents-update-themselves.json` and `all` in
-`agents/early-versions.json`. **When I say so** is the default.
+`agentUpdates`), kept on each as `themselves` and `all` in the settings' `agent-updates`. **When I say so** is the default.
 - **When I say so:** Kuvo starts each agent with its own updater turned off where it can. Settings shows the
   installed and newest version, with **Update**. When a newer version is out, the box raises
   "Codex 0.x is available" with an Update action.

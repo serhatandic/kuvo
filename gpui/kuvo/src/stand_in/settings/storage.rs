@@ -85,6 +85,7 @@ pub fn page(state: Storage, computer: &str, here: bool) -> Value {
         trees: Some(Ok(trees(62, 13_300 * MB, true))),
         old: Some(Ok(old(824, Some(GB)))),
         older: Some(Ok(120 * MB)),
+        older_most: 1_000 * MB,
         downloads: Some(Ok(Downloads { revision: "read".into(), bytes: 42 * MB, count: 2, ..Default::default() })),
         yours: vec![
             Yours { id: "bot-scout".into(), title: "Scout’s files".into(), icon: "bot", bytes: 8_400 * MB, opens: here.then(|| "file:///Users/sam/.kuvo-code/bots/scout".into()) },
@@ -129,7 +130,7 @@ pub fn page(state: Storage, computer: &str, here: bool) -> Value {
             read.yours.clear();
         }
         Storage::MoreKinds => {
-            read.older = Some(Ok(3_600 * MB));
+            read.older = Some(Ok(940 * MB));
             read.downloads = Some(Ok(Downloads { revision: "read".into(), bytes: 1_100 * MB, count: 14, ..Default::default() }));
         }
         Storage::Alone => {

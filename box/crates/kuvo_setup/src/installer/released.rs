@@ -246,9 +246,10 @@ fn inventory_matches(
     Ok(false)
 }
 
-/// The artifact index is disposable and rewritten while its store is open, so
-/// baselines leave it out. Those kept before that still stamp it. A lazy
-/// resident can also have no key until the first storage read after unlink.
+/// The artifacts' database changes whenever it's open, so baselines leave it out (a new
+/// artifact's copy still counts), as they do the index a beta kept. Those kept before that
+/// still stamp the index. A lazy resident can also have no key until the first storage read
+/// after unlink.
 #[derive(Clone, Copy, PartialEq)]
 enum Index {
     Left,
@@ -298,7 +299,8 @@ fn inventory(files: &Files, omit_usage: bool, index: Index) -> io::Result<Invent
     }
     let skip = Skip {
         bots: files.path("bots"),
-        artifacts: (index != Index::Stamped).then(|| files.path("artifacts")),
+        artifacts: files.path("artifacts"),
+        index: index != Index::Stamped,
     };
     let mut hash = Sha256::new();
     // Same traversal order as existing-work.ts. Headers and usage scope files
@@ -405,10 +407,11 @@ fn names(folder: &Path) -> io::Result<Vec<String>> {
     Ok(names)
 }
 
-/// Folders whose entries the inventory leaves out: bots' workspaces and the artifact index.
+/// Folders whose entries the inventory leaves out: bots' workspaces and the artifacts' database.
 struct Skip {
     bots: std::path::PathBuf,
-    artifacts: Option<std::path::PathBuf>,
+    artifacts: std::path::PathBuf,
+    index: bool,
 }
 
 fn stamp(path: &Path, skip: &Skip, hash: &mut Sha256) -> io::Result<()> {
@@ -419,12 +422,12 @@ fn stamp(path: &Path, skip: &Skip, hash: &mut Sha256) -> io::Result<()> {
     };
     if info.is_dir() {
         for name in names(path)? {
-            let index = name.starts_with("index-v1.sqlite")
-                && skip.artifacts.as_deref() == Some(path);
+            let database = skip.artifacts == path
+                && (name.starts_with("artifacts.db") || skip.index && name.starts_with("index-v1.sqlite"));
             if name != ".DS_Store"
                 && !name.starts_with("wakes.db")
                 && !(name == "workspace" && path.parent() == Some(skip.bots.as_path()))
-                && !index
+                && !database
             {
                 stamp(&path.join(name), skip, hash)?;
             }

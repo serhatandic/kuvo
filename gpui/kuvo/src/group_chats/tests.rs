@@ -11,7 +11,7 @@ use kuvo_box::{
     transport::{Closer, Request, Response, Stream, Transport},
 };
 use kuvo_ui::{
-    Appearance, Theme,
+    ActiveTheme as _, Appearance, Theme,
     selection::{self, Spot, UnitId},
     theme::TextSize,
 };
@@ -30,7 +30,6 @@ struct State {
     writes: Vec<Request>,
     /// Its box offers group chats with a leader; it has some made before them.
     offers: bool,
-    earlier: bool,
     /// Its computer takes an answer at once.
     confirms: bool,
     takes_files: bool,
@@ -67,7 +66,6 @@ impl Host {
             detail,
             writes: vec![],
             offers: true,
-            earlier: true,
             confirms: true,
             takes_files: false,
         };
@@ -90,9 +88,6 @@ impl Host {
 impl Transport for Host {
     fn send(&self, r: &Request) -> Result<Response> {
         let path = r.route();
-        if path == "kuvo/groups" && !self.state.lock().unwrap().earlier {
-            return Ok(Response { status: 200, body: br#"{"groups":[]}"#.to_vec(), content_type: Some("application/json".into()) });
-        }
         if path == "kuvo/info" && self.state.lock().unwrap().offers {
             let mut response = self.base.send(r)?;
             let mut info: Value = serde_json::from_slice(&response.body).unwrap();
@@ -109,8 +104,10 @@ impl Transport for Host {
         }
         let mut state = self.state.lock().unwrap();
         let answer = match (r.method.as_str(), path) {
+            ("GET", "kuvo/group_chats") if state.directory["list"].is_null() => return Err(kuvo_box::Error::NotRunning("no answer yet".into())),
             ("GET", "kuvo/group_chats") => state.directory["list"].clone(),
             ("GET", "kuvo/group_chats/candidates") => state.directory["candidates"].clone(),
+            ("GET", "kuvo/group_chats/group_chat_grpsearch") => state.detail.clone(),
             ("GET", "kuvo/group_chats/group_chat_search") => {
                 assert!(r.path.starts_with("kuvo/group_chats/group_chat_search?host=keyA&after="));
                 state.detail.clone()
@@ -551,14 +548,36 @@ fn a_members_own_conversation_opens_from_the_chat(cx: &mut TestAppContext) {
     }
 }
 
+/// A notice from 0.7.2 names a group chat by the id it had there: it opens as it is today, also where the
+/// list comes later, and one deleted since opens nothing.
 #[gpui::test]
-fn old_computer_keeps_existing_group_chats_without_offering_creation(cx: &mut TestAppContext) {
+fn what_names_a_group_chat_as_0_7_2_did_opens_it(cx: &mut TestAppContext) {
+    let host = Host::new();
+    let list = {
+        let mut state = host.state.lock().unwrap();
+        state.directory["list"]["groupChats"][0]["groupChat"]["id"] = "group_chat_grpsearch".into();
+        state.directory["list"].take()
+    };
+    let (workspace, cx) = open(cx, host.clone(), Appearance::Light);
+    let picked = |cx: &mut VisualTestContext| workspace.read_with(cx, |w, cx| w.area_view(Area::Bots).unwrap().read(cx).selected().map(str::to_owned));
+    workspace.update_in(cx, |w, window, cx| w.open_group("grp_search", window, cx));
+    cx.run_until_parked();
+    assert_eq!(picked(cx).as_deref(), Some("group:grp_search"), "not known yet");
+    host.state.lock().unwrap().directory["list"] = list;
+    workspace.update_in(cx, |w, _, cx| w.read_at_once(cx));
+    cx.run_until_parked();
+    assert_eq!(picked(cx).as_deref(), Some("group_chat:group_chat_grpsearch:keyA"));
+    workspace.update_in(cx, |w, window, cx| w.open_group("grp_gone", window, cx));
+    cx.run_until_parked();
+    assert_eq!(picked(cx).as_deref(), Some("group_chat:group_chat_grpsearch:keyA"));
+}
+
+#[gpui::test]
+fn an_old_computer_isnt_asked_for_group_chats_and_offers_none(cx: &mut TestAppContext) {
     let host = StandIn::at(Replies::Never, NOW);
     host.set_lacks(&["group_chats"]);
     let (_, cx) = open(cx, host.clone(), Appearance::Light);
     assert!(cx.debug_bounds("new-group").is_none());
-    click(cx, "group-grp_launch");
-    assert!(cx.debug_bounds("group-chat").is_some());
     click(cx, "new-menu");
     assert!(cx.debug_bounds("menu-item-New Bot").is_some() && cx.debug_bounds("menu-item-New Group Chat").is_none());
     assert!(host.seen_at("GET", "kuvo/group_chats").is_empty());
@@ -569,7 +588,7 @@ fn the_sidebar_says_nothing_of_computers_asleep_offline_or_outdated(cx: &mut Tes
     let host = Host::new();
     let first = |host: &Host, cx: &mut TestAppContext| {
         let (_, cx) = open(cx, host.clone(), Appearance::Light);
-        (cx.debug_bounds("group-group_chat_search").unwrap(), cx.debug_bounds("group-grp_launch").unwrap())
+        cx.debug_bounds("group-group_chat_search").unwrap()
     };
     let alone = first(&host, cx);
     {
@@ -591,14 +610,13 @@ fn the_sidebar_says_nothing_of_computers_asleep_offline_or_outdated(cx: &mut Tes
     assert_eq!(first(&host, cx), alone, "the chats stay where they were");
 }
 
-/// Both kinds in one order, the one made last on top. A chat whose computer doesn't say when it was
+/// The one made last on top. A chat whose computer doesn't say when it was
 /// made comes after them, by name.
 #[gpui::test]
-fn the_group_chat_made_last_is_on_top_whichever_kind_it_is(cx: &mut TestAppContext) {
+fn the_group_chat_made_last_is_on_top(cx: &mut TestAppContext) {
     let host = Host::new();
     let day = 86_400_000.;
     {
-        // (The older ones: Design review 3 days ago, Launch crew 9, Weekly planning 30.)
         let mut state = host.state.lock().unwrap();
         let rows = state.directory["list"]["groupChats"].as_array_mut().unwrap();
         let row = rows.pop().unwrap();
@@ -616,9 +634,9 @@ fn the_group_chat_made_last_is_on_top_whichever_kind_it_is(cx: &mut TestAppConte
     }
     let (workspace, cx) = open(cx, host, Appearance::Light);
     let keys = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Bots).unwrap().read(cx).listed_keys(cx));
-    let names: Vec<_> = keys.iter().filter(|key| key.starts_with("group")).map(|key| ["new", "grp_design", "chat_a", "chat_b", "grp_launch", "grp_planning", "old_a", "old_b"].into_iter().find(|id| key.contains(id)).unwrap_or(key)).collect();
-    assert_eq!(names, ["new", "grp_design", "chat_a", "chat_b", "grp_launch", "grp_planning", "old_a", "old_b"]);
-    assert!(keys[..keys.len() - 8].iter().all(|key| !key.starts_with("group")), "after the bots");
+    let names: Vec<_> = keys.iter().filter(|key| key.starts_with("group")).map(|key| ["new", "chat_a", "chat_b", "old_a", "old_b"].into_iter().find(|id| key.contains(id)).unwrap_or(key)).collect();
+    assert_eq!(names, ["new", "chat_a", "chat_b", "old_a", "old_b"]);
+    assert!(keys[..keys.len() - 5].iter().all(|key| !key.starts_with("group")), "after the bots");
 }
 
 #[gpui::test]
@@ -628,7 +646,7 @@ fn a_group_chat_is_offered_only_where_one_can_be_kept(cx: &mut TestAppContext) {
         {
             let mut state = host.state.lock().unwrap();
             state.directory["list"]["groupChats"] = json!([]);
-            (state.offers, state.earlier) = (offers, false);
+            state.offers = offers;
         }
         if !offers {
             host.base.set_lacks(&["group_chats"]);
@@ -828,20 +846,8 @@ fn watching_a_pass_and_a_wait_never_sends_a_turn(cx: &mut TestAppContext) {
         state.directory["list"]["groupChats"][0] = d["summary"].clone();
     }
     let (_workspace, cx) = open(cx, host.clone(), Appearance::Light);
-    let legacy = cx.debug_bounds("group-grp_launch").expect("existing group chat");
-    let group_chat = cx.debug_bounds("group-group_chat_search").expect("leader chat");
-    assert_eq!(group_chat.origin.x, legacy.origin.x);
-    assert_eq!(group_chat.size.height, legacy.size.height);
     assert!(cx.debug_bounds("group-group_chat_search-face-bot_mira").is_some());
     assert!(cx.debug_bounds("group-group_chat_search-face-ses_neon").is_some(), "its row shows its session too");
-    assert_eq!(
-        cx.debug_bounds("group-group_chat_search-faces").unwrap().size,
-        cx.debug_bounds("group-grp_launch-faces").unwrap().size
-    );
-    // (Its computer doesn't say when it was made: after those that do.)
-    assert!(group_chat.origin.y > legacy.origin.y, "{group_chat:?} {legacy:?}");
-    click(cx, "group-grp_launch");
-    assert!(cx.debug_bounds("group-chat").is_some());
     click(cx, "group-group_chat_search");
     assert!(cx.debug_bounds("group-chat-status").unwrap().origin.y >= cx.debug_bounds("group-chat-message-2").unwrap().bottom());
     assert!(cx.debug_bounds("working-row").is_some());
@@ -863,6 +869,20 @@ fn watching_a_pass_and_a_wait_never_sends_a_turn(cx: &mut TestAppContext) {
         assert!(cx.debug_bounds(id).is_some(), "missing {id}");
     }
     assert!(host.writes("kuvo/group_chats/group_chat_search/send").is_empty());
+}
+
+#[gpui::test]
+fn the_message_box_stands_on_the_pages_ground_corners_and_all(cx: &mut TestAppContext) {
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let (_, cx) = open(cx, Host::new(), appearance);
+        click(cx, "group-group_chat_search");
+        let (stack, card) = (cx.debug_bounds("composer-stack").expect("the stack"), cx.debug_bounds("composer-card").expect("the message box"));
+        assert_eq!(stack.union(&card), stack);
+        cx.update(|window, cx| {
+            let (surface, stack) = (cx.theme().colors.surface, stack.scale(window.scale_factor()));
+            assert!(window.painted_quads().iter().any(|quad| quad.background.as_solid() == Some(surface) && quad.bounds == stack && quad.corner_radii == Default::default()));
+        });
+    }
 }
 
 #[gpui::test]
