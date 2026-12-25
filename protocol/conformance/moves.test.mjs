@@ -253,7 +253,9 @@ function cutMoveMail(relay, opens, source, destination, main, member) {
         if (op === "switched") break;
         if (op === "got") {
           next.delete(op);
-          await until(() => next.has(op), "The source did not resend the unacknowledged part", 30000);
+          // (The source sends it again after 20 seconds. The destination answers once it has set up
+          // the hundred conversations that came, which takes it about as long.)
+          await until(() => next.has(op), "The part sent again was never acknowledged", 70000);
         }
         held.delete(op);
         if (op === "arrive") next.delete("arrived");
