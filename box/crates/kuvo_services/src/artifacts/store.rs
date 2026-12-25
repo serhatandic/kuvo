@@ -518,6 +518,9 @@ fn look(path: &Path) -> LookOutcome {
         Err(err) if is_not_found(&err) => return LookOutcome::Missing,
         Err(_) => return LookOutcome::Unreadable,
     };
+    if super::turnfiles::is_open_database(path) {
+        return LookOutcome::Unreadable;
+    }
     let mut stamp = FileStamp::of(&meta);
     if stamp.size > COPY_LIMIT {
         return LookOutcome::File(LookedFile { stamp, bytes: None });

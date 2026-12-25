@@ -40,9 +40,24 @@ impl Engine {
 }
 
 impl BotEngine {
-    pub fn bot_handles_asks(&self, session: &Value) -> bool {
-        crate::start_session::ask_starter(session["metadata"]["kuvo"].as_object())
-            .is_some_and(|id| (self.engine.bot_starter)(id))
+    /// Whether `ask` of `session` is its starter's to answer now, not the person's (`asks::whose`).
+    pub async fn is_starters_ask(&self, session: &Value, ask: &str) -> bool {
+        let (Some(id), notes) = (session["id"].as_str(), session["metadata"]["kuvo"].as_object()) else { return false };
+        let Some(starter) = crate::start_session::ask_starter(notes) else { return false };
+        let archived = self.engine.archived_here(starter).await;
+        crate::asks::whose::Whose::read(&self.engine.home).await
+            .is_starters(id, ask, notes, |_| archived, self.engine.bot_starter.as_ref())
+    }
+
+    /// Whether another computer lists `starter` as its bot.
+    pub fn bot_elsewhere(&self, starter: &str) -> bool {
+        (self.engine.bot_starter)(starter)
+    }
+
+    /// What the conversations here ask now: whose, and each ask's id.
+    pub fn waiting_asks(&self) -> Vec<(String, String)> {
+        let waiting = self.engine.agent_source().and_then(|source| source.waiting());
+        waiting.map(|asks| asks.borrow().iter().map(|ask| (ask.session.clone(), ask.id.clone())).collect()).unwrap_or_default()
     }
 
     /// A conversation's record, as clients read it; why not where it isn't here.
@@ -567,12 +582,17 @@ impl BotEngine {
         match source.session(session).await {
             Ok(Some(_)) => {
                 if source.delete(session).await.is_err() {
+                    self.engine.search_words.wake();
                     return false;
                 }
+                self.engine.forget_words(session);
                 self.engine.deleted_attachments(session).await;
                 source.confirm_deleted(session).await.unwrap_or(false)
             }
-            Ok(None) => source.confirm_deleted(session).await.unwrap_or(false),
+            Ok(None) => {
+                self.engine.forget_words(session);
+                source.confirm_deleted(session).await.unwrap_or(false)
+            }
             Err(_) => false,
         }
     }

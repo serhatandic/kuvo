@@ -1514,18 +1514,6 @@ impl Runner {
         self.save()
     }
 
-    // The lead can request work, never vouch for the user's consent. Only the
-    // recipient's computer knows its grants. Ask the user for a remote split.
-    fn accepts_work(&self, recipient: &str, lead: &str) -> bool {
-        if self.network.as_ref().is_some_and(|network| network.bot(recipient).is_some()) {
-            return false;
-        }
-        let bots = self.home.join("bots");
-        crate::bots::here::BotHere::read(&bots, recipient).is_some_and(|bot| {
-            !bot.moving() && kuvo_engine::work_source(&bots, recipient, &bot.session, lead)
-        })
-    }
-
     /// Put the agreed work on the round's last message. Persist stable task IDs before starting
     /// anything; a replay after the transcript was saved only retires the pending hand-out.
     fn commit_handout(&mut self) -> io::Result<()> {
@@ -1543,19 +1531,11 @@ impl Runner {
         {
             // The task card belongs to a bot's message. If the lead only used tools and no bot
             // spoke, keep a message with just the tasks in the group, not in its conversation.
-            // Check the entire split before starting any part, including on replay.
-            let allowed = pending.tasks.iter().all(|task| {
-                task.state == super::store::TaskState::Waiting && self.accepts_work(&task.bot, &pending.lead)
-            });
+            // The lead proposes the split, and it starts once the user says so.
             for task in &mut pending.tasks {
-                if allowed {
-                    task.source = Some(WorkSource::Lead(pending.lead.clone()));
-                    task.started = Some(stamp());
-                } else {
-                    task.state = super::store::TaskState::Proposed;
-                    task.source = None;
-                    task.started = None;
-                }
+                task.state = super::store::TaskState::Proposed;
+                task.source = None;
+                task.started = None;
             }
             let after = pending.round_message.as_ref()
                 .and_then(|id| self.kept.messages.iter().position(|message| &message.id == id))
@@ -1768,11 +1748,9 @@ impl Runner {
             return Ok(());
         };
         let user_started = task.source == Some(WorkSource::User);
-        // A dependency may finish long after the split was made. Recheck at
-        // dispatch, but keep following a prompt that was already delivered.
-        if task.prompt.is_none() && !user_started
-            && !matches!(&task.source, Some(WorkSource::Lead(lead)) if self.accepts_work(&task.bot, lead))
-        {
+        // COMPAT(2027-06-25): a lead could start parts by itself before 0.8.0-beta.104. What it already
+        // gave out goes on, and the rest waits for the user.
+        if task.prompt.is_none() && !user_started {
             if let Some(task) = self.task_mut(wrap_up, id) {
                 task.state = super::store::TaskState::Proposed;
                 task.source = None;
@@ -2338,7 +2316,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bot_page_unlisted_group_lead_needs_user_approval_before_starting_work() {
+    async fn a_group_leads_split_needs_the_users_yes_before_starting_work() {
         let home = tempfile::tempdir().unwrap();
         let kept = kept_fixture(home.path());
         Store::new(home.path()).create(&kept).unwrap();
@@ -2367,13 +2345,26 @@ mod tests {
         assert_eq!(started.tasks.as_ref().unwrap()[0].source, Some(WorkSource::User));
     }
 
+    /// A part a lead started before 0.8.0-beta.104, and not given out yet as Kuvo restarted.
     #[tokio::test]
-    async fn bot_page_listed_lead_can_assign_work_but_a_pass_cannot() {
+    async fn a_part_the_lead_started_before_and_never_gave_out_waits_for_the_user() {
+        let home = tempfile::tempdir().unwrap();
+        let mut kept = kept_fixture(home.path());
+        kept.messages = vec![serde_json::from_value(json!({"id":"gmsg_split","kind":"message","text":"Ben reviews.","author":"bot_a","time":stamp(),
+            "tasks":[{"id":"task_1","bot":"bot_b","task":"Review","state":"waiting","source":{"lead":"bot_a"},"started":stamp()}]})).unwrap()];
+        Store::new(home.path()).create(&kept).unwrap();
+        let voices = Arc::new(FixtureVoices::default());
+        let chat = start(home.path().to_owned(), kept, voices.clone(), TimeZone::UTC);
+        settled(&chat, |s| s.kept.messages[0].tasks.as_ref().unwrap()[0].state == super::super::store::TaskState::Proposed).await;
+        assert_eq!(chat.snapshot().kept.messages[0].tasks.as_ref().unwrap()[0].source, None);
+        assert!(voices.told().is_empty(), "{:?}", voices.told());
+    }
+
+    #[tokio::test]
+    async fn a_group_leads_split_is_proposed_but_a_passs_is_not() {
         for passed in [false, true] {
             let home = tempfile::tempdir().unwrap();
             let kept = kept_fixture(home.path());
-            std::fs::write(home.path().join("bots/bot_b/bot.json"),
-                json!({"kuvo":1,"id":"bot_b","name":"Ben","takesWorkFrom":["bot_a"]}).to_string()).unwrap();
             Store::new(home.path()).create(&kept).unwrap();
             let voices = Arc::new(FixtureVoices {
                 lead_passed: passed,
@@ -2385,13 +2376,13 @@ mod tests {
             let chat = start(home.path().to_owned(), kept, voices.clone(), TimeZone::UTC);
             chat.ask(Request::Send { text: "Review".into(), named: None, pasted: None }).await.unwrap();
             settled(&chat, |s| !s.state.discussing && s.kept.record.pending_handout.is_none()
-                && (passed || s.kept.messages.iter().flat_map(|m| m.tasks.iter().flatten()).any(|t| t.state == super::super::store::TaskState::Done))).await;
+                && (passed || s.kept.messages.iter().flat_map(|m| m.tasks.iter().flatten()).any(|t| t.state == super::super::store::TaskState::Proposed))).await;
             let snapshot = chat.snapshot();
             let card = snapshot.kept.messages.iter().find(|m| m.tasks.is_some());
             assert_eq!(card.is_none(), passed);
             if let Some(card) = card {
                 let part = &card.tasks.as_ref().unwrap()[0];
-                assert_eq!(part.source, Some(WorkSource::Lead("bot_a".into())));
+                assert_eq!(part.source, None);
                 assert_eq!(part.bot, "bot_b");
             }
         }

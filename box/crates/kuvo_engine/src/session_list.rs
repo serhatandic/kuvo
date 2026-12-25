@@ -2279,6 +2279,12 @@ struct Project {
     removed: bool,
 }
 
+/// Whether `session` is the own conversation of a bot in `bots`, however long the lists are: one that
+/// only works in a bot's folder isn't.
+pub async fn bots_own(bots: &Path, session: &str) -> bool {
+    saved_bot_sessions(bots).await.contains_key(session)
+}
+
 /// The old Mac app wrote kuvo.bot best-effort, and its coding-agent
 /// headers can still name the former workspace. The session link moves
 /// with the bot. Read it before showing a restart seed and whenever

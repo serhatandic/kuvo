@@ -144,6 +144,7 @@ pub fn kind_of(path: &str, bots: Option<&Path>, download: bool) -> Kind {
         {
             return Kind::Memory;
         }
+        if segs.len() > 3 && segs[1] == "skills" { return Kind::Skill; }
     }
     match extension(path).as_str() {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "heif" | "avif" | "ico" | "svg" | "bmp" | "tif" | "tiff" => Kind::Image,
@@ -158,6 +159,18 @@ pub fn kind_of(path: &str, bots: Option<&Path>, download: bool) -> Kind {
 #[cfg(test)]
 mod shelf_tests {
     use super::*;
+
+    /// A bot's own skills are its own files, never something it made for you.
+    #[test]
+    fn a_bots_own_skill_is_no_output() {
+        let bots = Path::new("/kuvo/bots");
+        let skill = "/kuvo/bots/bot_ada/skills/notes/SKILL.md".replace('/', std::path::MAIN_SEPARATOR_STR);
+        assert_eq!(kind_of(&skill, Some(bots), false), Kind::Skill);
+        assert!(!super::super::policy::useful_file(&skill));
+        for yours in ["/work/skills/notes.md", "/kuvo/bots/bot_ada/workspace/skills/notes.md"] {
+            assert!(super::super::policy::useful_file(&yours.replace('/', std::path::MAIN_SEPARATOR_STR)), "{yours}");
+        }
+    }
 
     /// Each output on the shelf Outputs files it under, as its box says (#5196): a picture by its
     /// kind or its name, then by its extension, then by its kind.

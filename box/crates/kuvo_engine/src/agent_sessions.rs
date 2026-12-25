@@ -50,6 +50,7 @@ pub type AgentListingRead<'a> =
     Pin<Box<dyn Future<Output = io::Result<Vec<AgentListedRow>>> + Send + 'a>>;
 
 pub type AgentCall<'a, T> = Pin<Box<dyn Future<Output = io::Result<T>> + Send + 'a>>;
+pub type MessageVisitor = Box<dyn FnMut(Value) + Send>;
 /// Told whether conversations go as that's decided (`delete_idle`), before any of them is removed.
 /// Dropped untold, they stay.
 pub type AgentDecided = Box<dyn FnOnce(bool) + Send + Sync>;
@@ -765,6 +766,12 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
+    /// Its transcript, oldest first, one message at a time: a long one needn't be in memory whole.
+    /// `quiet`: nobody waits for it, so it yields to other work. `None` for one not here.
+    fn visit_messages<'a>(&'a self, id: &'a str, _quiet: bool, mut visit: MessageVisitor) -> AgentCall<'a, Option<()>> {
+        Box::pin(async move { Ok(self.transcript(id).await?.map(|messages| messages.into_iter().for_each(&mut visit))) })
+    }
+
     /// The conversations' line and turn events, in the engine's words.
     fn events(&self) -> Option<AgentEvents> {
         None
@@ -878,6 +885,17 @@ impl crate::Engine {
     /// The resident's coding-agent session port, shared by its group seats.
     pub fn agent_source(&self) -> Option<Arc<dyn AgentSessionSource>> {
         self.agent_sessions.get().cloned()
+    }
+
+    /// Whether a conversation on this computer is archived; none for one that isn't here. (One
+    /// that can't be read now isn't taken for gone.)
+    pub(crate) async fn archived_here(&self, id: &str) -> Option<bool> {
+        match self.agent_session(id).await {
+            Ok(found) => found.map(|(_, header)| {
+                serde_json::from_value::<crate::sessions::Session>(Value::Object(header)).is_ok_and(|session| session.archived())
+            }),
+            Err(_) => Some(false),
+        }
     }
 
     /// The coding agents' conversations' events, in the engine's words, where they keep any.

@@ -576,14 +576,12 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         kind: "queueDepartureFences",
         owner: Authority::Fixed(Owner::LocalComputer),
         conflict: Conflict::OwnerOrder,
-        backup: Backup::Storage(&[Location::bytes(
-            "home/run/owned-data/edit-departures/*.json",
-        )]),
+        backup: Backup::Via {
+            policy: BackupVia::QueueItems,
+            storage: &[],
+        },
         restore: Restore::Portable,
-        families: &[
-            "Work Queue items and history",
-            "Offline edit proposals and recovery",
-        ],
+        families: &["Work Queue"],
         shared: None,
         external: None,
     },
@@ -591,12 +589,12 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         kind: "queueDeletionFences",
         owner: Authority::WorkQueue,
         conflict: Conflict::OwnerOrder,
-        backup: Backup::Storage(&[Location::bytes("home/run/owned-data/edit-deletions/*.json")]),
+        backup: Backup::Via {
+            policy: BackupVia::QueueItems,
+            storage: &[],
+        },
         restore: Restore::Portable,
-        families: &[
-            "Work Queue items and history",
-            "Offline edit proposals and recovery",
-        ],
+        families: &["Work Queue"],
         shared: None,
         external: None,
     },
@@ -827,6 +825,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         backup: Backup::Storage(&[
             Location::bytes("bots/*/MEMORY.md"),
             Location::bytes("bots/*/memory/"),
+            Location::bytes("bots/*/skills/"),
             Location::bytes("bots/*/memory-brought"),
             Location::bytes("bots/*/memory-tidied"),
             Location {
@@ -953,9 +952,12 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         kind: "queueItems",
         owner: Authority::WorkQueue,
         conflict: Conflict::Fields,
-        backup: Backup::Storage(&[Location::bytes("home/run/work-queue/queues/*.json")]),
+        backup: Backup::Storage(&[Location {
+            snapshot: Snapshot::Sqlite,
+            ..Location::bytes("home/run/work-queue/queue.db")
+        }]),
         restore: Restore::Portable,
-        families: &["Work Queue items and history"],
+        families: &["Work Queue"],
         shared: None,
         external: None,
     },
@@ -968,7 +970,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
             storage: &[],
         },
         restore: Restore::Portable,
-        families: &["Work Queue items and history"],
+        families: &["Work Queue"],
         shared: None,
         external: None,
     },
@@ -989,17 +991,12 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         kind: "queueHistoryAndDelivery",
         owner: Authority::WorkQueue,
         conflict: Conflict::OwnerOrder,
-        backup: Backup::Storage(&[
-            Location::bytes("home/run/work-queue/acted.json"),
-            Location::bytes("home/run/work-queue/seen.json"),
-            Location::bytes("home/run/work-queue/queues-carried.json"),
-            Location::bytes("home/run/work-queue/handed.json"),
-        ]),
+        backup: Backup::Via {
+            policy: BackupVia::QueueItems,
+            storage: &[],
+        },
         restore: Restore::Portable,
-        families: &[
-            "Work Queue items and history",
-            "Work Queue labels, delivery and receipts",
-        ],
+        families: &["Work Queue"],
         shared: None,
         external: None,
     },
@@ -1012,7 +1009,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
             storage: &[],
         },
         restore: Restore::Portable,
-        families: &["Work Queue ledger"],
+        families: &["Work Queue"],
         shared: Some(SharedPolicy {
             ..SharedPolicy::DEFAULT
         }),
@@ -1022,9 +1019,12 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         kind: "queueNumberUse",
         owner: Authority::Fixed(Owner::LocalComputer),
         conflict: Conflict::OwnerOrder,
-        backup: Backup::Storage(&[Location::bytes("home/run/work-queue/numbers.json")]),
+        backup: Backup::Via {
+            policy: BackupVia::QueueItems,
+            storage: &[],
+        },
         restore: Restore::NeedsFreshApproval,
-        families: &["Work Queue ledger"],
+        families: &["Work Queue"],
         shared: None,
         external: None,
     },
@@ -1032,30 +1032,17 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         kind: "queueLabels",
         owner: Authority::Fixed(Owner::Primary),
         conflict: Conflict::Fields,
-        backup: Backup::Storage(&[Location::bytes("home/run/work-queue/labels.json")]),
+        backup: Backup::Via {
+            policy: BackupVia::QueueItems,
+            storage: &[],
+        },
         restore: Restore::Portable,
-        families: &[
-            "Work Queue labels, delivery and receipts",
-            "Work Queue categories/status migration",
-        ],
+        families: &["Work Queue"],
         shared: Some(SharedPolicy {
             seed_from_member_copies: true,
             publish: true,
             ..SharedPolicy::DEFAULT
         }),
-        external: None,
-    },
-    DataDeclaration {
-        kind: "queueMigration",
-        owner: Authority::Fixed(Owner::LocalComputer),
-        conflict: Conflict::OwnerOrder,
-        backup: Backup::Storage(&[
-            Location::bytes("home/run/work-queue/model.json"),
-            Location::bytes("home/run/work-queue/categories.json"),
-        ]),
-        restore: Restore::Portable,
-        families: &["Work Queue categories/status migration"],
-        shared: None,
         external: None,
     },
     DataDeclaration {
@@ -1729,7 +1716,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
             "Logs and disposable caches",
             "Local fences and audit",
             "Coding agent native storage",
-            "Work Queue labels, delivery and receipts",
+            "Work Queue",
         ],
         shared: None,
         external: None,

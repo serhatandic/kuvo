@@ -45,6 +45,7 @@ mod raw_prompts;
 mod read;
 mod receipt_index;
 mod search;
+mod search_words;
 mod send;
 mod send_result;
 mod session_list;
@@ -103,7 +104,7 @@ pub use agent_sessions::{
     AgentLinePrompt, AgentListedRow, AgentListingRead, AgentPrompt, NotHeard,
     AgentSessionPatch,
     AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,
-    HeardUntil, LineGate, NewAgentSession, PlanLimitContext, TurnEnds, TurnEndsRead,
+    HeardUntil, LineGate, MessageVisitor, NewAgentSession, PlanLimitContext, TurnEnds, TurnEndsRead,
 };
 pub use sessions::SIDE_OF;
 pub use attachments::{attachment_name, shared_attachment};
@@ -129,9 +130,10 @@ pub use ownership::{
 };
 pub use submissions::intent as submission_intent;
 pub use search::{
-    PeerSearch, SearchAvailability, SearchComputer, SearchPeer, SearchPeers, SearchResult, words_around,
+    PeerSearch, SearchAvailability, SearchComputer, SearchFound, SearchPeer, SearchPeers, SearchResult, words_around,
 };
 pub use session_list::{
+    bots_own,
     Beside,
     Activity, ActivityState, ArchiveRevision, ListedRow, LocalSessions, PullFolders, PullUpdate, Revision,
     SessionCatalog, rows::Rows,
@@ -141,11 +143,11 @@ pub use session_move::{
 };
 pub use start_session::{
     GroupLeader, ParentLead, Permission as SessionPermission, RemoteLead, StartSteps, asks_with_its_tool,
-    letter_hint, work_source, reports_to, session_note, started_by,
+    letter_hint, reports_to, session_note, started_by,
 };
 pub use typed::from_persons_app;
 pub use transcript::{TranscriptError, TranscriptScope, folded};
-pub use waiting::{PeerWaiting, QueueItems, queue_count_from_files, queue_item_waits};
+pub use waiting::{PeerWaiting, QueueItems, queue_item_waits};
 pub use bot_port::BotEngine;
 pub use wake_port::{BoxMessage, LateAnswer, Delivered as WakeDelivered, SESSION_NEWS_FROM, SessionNews, Unreachable, WAKE_MARKER, WakeEngine, routine_at};
 pub use worktree_notes::{WorktreeConversation, WorktreeGit, WorktreeUse, mark, new_mark, set_mark};

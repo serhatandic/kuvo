@@ -786,6 +786,7 @@ async fn a_moving_bot_takes_what_claude_code_saved_for_it_here() {
         ("bot.json", r#"{"kuvo":1,"id":"bot_ada","name":"Ada"}"#),
         ("session", session),
         ("MEMORY.md", "# Ada's memory\n"),
+        ("skills/notes/SKILL.md", "Sort notes by plant.\n"),
     ] {
         files::write_atomic(&folder.join(name), text.as_bytes()).unwrap();
     }
@@ -859,6 +860,7 @@ async fn a_moving_bot_takes_what_claude_code_saved_for_it_here() {
         "{:?}",
         packed.keys()
     );
+    assert_eq!(held("bot_ada/skills/notes/SKILL.md"), Some(&b"Sort notes by plant.\n"[..]), "its own skills go with it");
     assert!(String::from_utf8_lossy(held("bot_ada/MEMORY.md").unwrap()).contains("memory/claude-code.md"));
     assert_eq!(std::fs::read(saved_here).unwrap(), b"Deploys go out on Fridays.\n", "Claude Code's own stays");
 }

@@ -130,11 +130,24 @@ pub(super) enum Resolved {
     NoParent,
 }
 
+/// The links a call sets, and who does.
+#[derive(Default)]
+pub(super) struct LinkChange {
+    links: Vec<Resolved>,
+    who: Value,
+}
+
+impl LinkChange {
+    pub fn is_empty(&self) -> bool {
+        self.links.is_empty()
+    }
+}
+
 impl Writer {
     /// Resolve a batch against one view. Looking up IDs needs neither a
     /// detail view nor a fresh scan of the whole queue for each target.
-    pub(super) async fn resolve_links(&self, links: Links) -> Result<Vec<Resolved>, Refusal> {
-        if links.is_empty() { return Ok(Vec::new()); }
+    pub(super) async fn resolve_links(&self, links: Links, who: Value) -> Result<LinkChange, Refusal> {
+        if links.is_empty() { return Ok(LinkChange::default()); }
         let names = links.0.iter().filter_map(|wanted| match wanted {
             Wanted::Link(given, _) | Wanted::Unlink(given) => Some(self.tool_item_reference(given)),
             Wanted::NoParent => None,
@@ -151,57 +164,128 @@ impl Writer {
             }
             Ok(target["id"].as_str().expect("queue item").to_owned())
         };
-        links.0.into_iter().map(|wanted| Ok(match wanted {
+        let links = links.0.into_iter().map(|wanted| Ok(match wanted {
             Wanted::Link(_, kind) => Resolved::Link(item()?, kind),
             Wanted::Unlink(_) => Resolved::Unlink(item()?),
             Wanted::NoParent => Resolved::NoParent,
-        })).collect()
+        })).collect::<Result<_, Refusal>>()?;
+        Ok(LinkChange { links, who })
     }
 
-    /// Plan every change before publishing any. The canonical holder of
-    /// each edge and the item carrying the history are each saved once.
-    pub(super) async fn apply_links(
+    /// Plans every link before any is saved. The canonical holder of each edge and the item
+    /// carrying the history are each saved once. Says what it is now: nothing where it was so.
+    fn plan_links(
+        &self,
+        all: &[Arc<Item>],
+        changes: &mut replace::Changes,
+        id: &str,
+        links: &LinkChange,
+    ) -> Result<String, Refusal> {
+        let item = all.iter().find(|item| item.id == id)
+            .ok_or_else(|| bad("There's no item like that."))?;
+        self.admit(&item.owner)?;
+        let mut relations = edit::Relations::new(all, item);
+        let mut said = Vec::new();
+        for link in &links.links {
+            let (other, kind) = match link {
+                Resolved::Link(other, kind) => {
+                    if relations.kind(other) == Some(kind.id()) { continue; }
+                    (other.as_str(), Some(*kind))
+                }
+                Resolved::Unlink(other) => {
+                    if relations.kind(other).is_none() { continue; }
+                    (other.as_str(), None)
+                }
+                Resolved::NoParent => match relations.parent() {
+                    Some(parent) => (parent, None),
+                    None => continue,
+                },
+            };
+            let target = relations.set(changes, other, kind.map(Kind::id), kuvo_store::now_ms(), &links.who)?;
+            let name = edit::item_name(target);
+            said.push(match kind {
+                Some(kind) => format!("{} {name}", kind.words()),
+                None => format!("no longer linked to {name}"),
+            });
+        }
+        Ok(said.join(", "))
+    }
+
+    /// Sets the links of an item just added or edited, in the same change (`store.change`), so the
+    /// call is made whole, once: `answer`, the item's kept one too, says them.
+    pub(super) fn link_with(
+        &self,
+        id: &str,
+        links: &LinkChange,
+        operation: Option<&str>,
+        answer: Value,
+    ) -> Result<Value, Refusal> {
+        if links.is_empty() {
+            return Ok(answer);
+        }
+        self.store.change(|| {
+            let all = self.own_items()?;
+            let mut changes = replace::Changes::default();
+            let linked = self.plan_links(&all, &mut changes, id, links)?;
+            if linked.is_empty() {
+                return Ok(answer);
+            }
+            let answer = with_links(answer, &linked);
+            self.answer_with(&all, changes, id, operation, answer)
+        })
+    }
+
+    /// The links of an item just added in this change. One that can't be set takes nothing from the
+    /// item: the call's answer, now and when it's sent again, says why.
+    pub(super) fn link_added(
+        &self,
+        id: &str,
+        links: &LinkChange,
+        operation: Option<&str>,
+        answer: Value,
+    ) -> Result<Value, Refusal> {
+        let refusal = match self.link_with(id, links, operation, answer) {
+            Err(refusal) if refusal.status().is_client_error() => refusal,
+            done => return done,
+        };
+        let value = tokio::runtime::Handle::current().block_on(refusal_value(refusal.reply()));
+        let answer = refused(value["message"].as_str().unwrap_or("The Work Queue couldn't do that."));
+        self.answer_with(&self.own_items()?, replace::Changes::default(), id, operation, answer)
+    }
+
+    /// Only the links of an item, and nothing else of it.
+    pub(super) async fn only_links(
         &self,
         id: String,
-        links: Vec<Resolved>,
-        who: Value,
-    ) -> Result<String, Refusal> {
-        if links.is_empty() {
-            return Ok(String::new());
-        }
+        name: String,
+        links: LinkChange,
+        operation: Option<String>,
+    ) -> Result<Value, Refusal> {
         let writer = self.clone();
-        tokio::task::spawn_blocking(move || writer.edit_existing(true, |all, changes| {
-            let changes = changes.expect("links are prepared");
-            let item = all.iter().find(|item| item.id == id)
-                .ok_or_else(|| bad("There's no item like that."))?;
-            writer.admit(&item.owner)?;
-            let mut relations = edit::Relations::new(all, item);
-            let mut said = Vec::new();
-            for link in &links {
-                let (other, kind) = match link {
-                    Resolved::Link(other, kind) => {
-                        if relations.kind(other) == Some(kind.id()) { continue; }
-                        (other.as_str(), Some(*kind))
-                    }
-                    Resolved::Unlink(other) => {
-                        if relations.kind(other).is_none() { continue; }
-                        (other.as_str(), None)
-                    }
-                    Resolved::NoParent => match relations.parent() {
-                        Some(parent) => (parent, None),
-                        None => continue,
-                    },
-                };
-                let target = relations.set(changes, other, kind.map(Kind::id), kuvo_store::now_ms(), &who)?;
-                let name = edit::item_name(target);
-                said.push(match kind {
-                    Some(kind) => format!("{} {name}", kind.words()),
-                    None => format!("no longer linked to {name}"),
-                });
+        tokio::task::spawn_blocking(move || writer.edit_existing(false, |all, _| {
+            if let Some(answer) = operation.as_deref().map(|operation| receipt::kept_answer(&writer.store, all, operation)).transpose()?.flatten() {
+                return Ok(answer);
             }
-            Ok(said.join(", "))
-        }))
-        .await
-        .map_err(internal)?
+            let mut changes = replace::Changes::default();
+            let linked = writer.plan_links(all, &mut changes, &id, &links)?;
+            if linked.is_empty() {
+                return Ok(said(format!("{name} is linked so already.")));
+            }
+            writer.answer_with(all, changes, &id, operation.as_deref(), said(format!("{name} is {linked} now.")))
+        })).await.map_err(internal)?
+    }
+
+    fn answer_with(
+        &self,
+        all: &[Arc<Item>],
+        mut changes: replace::Changes,
+        id: &str,
+        operation: Option<&str>,
+        answer: Value,
+    ) -> Result<Value, Refusal> {
+        let item = all.iter().find(|item| item.id == id).expect("the linked item");
+        keep_reply(changes.row(item), operation.map(str::to_owned), &answer);
+        changes.save(&self.store).map_err(storage_refusal)?;
+        Ok(answer)
     }
 }

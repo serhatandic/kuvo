@@ -45,6 +45,8 @@ export class FakeBoat {
   refuseCreate: string | null = null;
   /** Paths the key may not read (no `account.read`): boat answers 403 api_key_action_forbidden. */
   readonly forbidden = new Set<string>();
+  /** The account key was deleted or replaced: boat answers every call with it 401 unauthorized. */
+  accountKeyDeleted = false;
   /** Every rental create is refused so (nothing made) until it's cleared, as for a key without a scope. */
   refuseCreates: { status: number; code: string; message?: string; details?: object; retryAfter?: number } | null = null;
   /** Resumes as boat's live API does: 202 "resuming", the machine reading "resuming" until `finishResumes()`. */
@@ -99,7 +101,7 @@ export class FakeBoat {
       res.end(JSON.stringify(body));
     };
     const keyed = [this.key, this.accountKey].find((key) => req.headers.authorization === `Bearer ${key}`);
-    if (keyed === undefined) return fail(401, "unauthorized");
+    if (keyed === undefined || (keyed === this.accountKey && this.accountKeyDeleted)) return fail(401, "unauthorized");
     // Each key may make only its own calls; boat refuses the rest without naming the action.
     const accountRead = ["/limits", "/me", "/api-keys"].includes(url.pathname);
     if ((keyed === this.accountKey) !== accountRead) return fail(403, "api_key_action_forbidden", undefined, "The action is not on the key.");

@@ -245,6 +245,19 @@ reads a bounded regular-file package and installs a copy into the shared
 library, refuses a name clash, and leaves the original alone. A GitHub skill's preview and its install use the same exact commit, even if the default branch moves between them. A catalog refresh that fails validation keeps the last good catalog; the cache is replaced only after the new one parses. The existing
 preview/install flow also supports explicit import of folders or GitHub packages.
 
+## A bot's own skills
+
+A bot can have skills only it has, in `bots/<id>/skills/<name>`: an import puts a bot's there. They
+aren't in Marketplace, and don't go through an agent's own list of skills, as Codex's server and
+Antigravity's profile are shared between conversations. As each turn starts, `bot_skills.rs` reads
+the folder and adds a line for each skill to the instructions its agent gets, whichever that is: its
+name, its description cut to 160 characters, and its file. The first 50 have a line. A bot without
+any is told nothing, and one that's gone or has no SKILL.md that can be read has no line. The bot
+opens the files of its own skills without being asked about, whatever its approval mode; Blocks
+still hold, and a search, a change or running a skill's script goes by the mode. The folder moves, is backed up and is deleted with the bot.
+
+A Marketplace agent's skills are the shared library's, limited by its `.kuvo-marketplace.json`.
+
 ## Writing or changing one by hand
 
 `POST kuvo/marketplace/skill-chat` (feature `marketplace.skills.chat`) is behind New Skill and

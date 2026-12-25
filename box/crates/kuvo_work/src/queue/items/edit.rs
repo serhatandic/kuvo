@@ -81,7 +81,7 @@ impl Writer {
                 .find(all, &reference)
                 .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "There's no item like that."))?;
             writer.admit(&item.owner)?;
-            let answer = if RouteWrite::replay(write.as_ref(), &writer.store, item)? {
+            let answer = if RouteWrite::replay(write.as_ref(), item)? {
                 view::mutation(item, &people)
             } else if let Some(relation) = fields.get("itemRelation") {
                 let other = relation["item"].as_str()
@@ -171,7 +171,7 @@ impl Writer {
             who,
         } = context;
         super::notes::change(&mut row, fields, who, now)?;
-        let mut documents = std::collections::BTreeMap::<String, Document>::new();
+        let mut made = replace::Changes::default();
         let previous = item.status.as_str();
         let new_status = fields
             .get("status")
@@ -292,7 +292,6 @@ impl Writer {
             {
                 return Err(bad("That queue has 2000 open items already."));
             }
-            self.document(&mut documents, destination, now)?;
         }
 
         // Allocate an order between neighbors, renumbering a dense status first.
@@ -392,12 +391,7 @@ impl Writer {
                     .count();
                 for (index, (other, order)) in peers.iter_mut().enumerate() {
                     *order = (index + usize::from(index >= before_moving)) as f64;
-                    let document = self.document(&mut documents, &other.owner, now)?;
-                    let kept = document
-                        .items
-                        .find_mut(|row| row["id"] == other.id)
-                        .expect("reordered row");
-                    kept["order"] = json!(*order);
+                    made.row(other)["order"] = json!(*order);
                 }
             }
             let base = peers[anchor].1;
@@ -473,54 +467,25 @@ impl Writer {
             answer["inlineImagesApplied"] = true.into();
         }
         if let Some(changes) = changes {
-            assert!(destination == item.owner && documents.is_empty() && removed.is_empty() && staged.is_empty());
-            changes.replace(item, row);
+            assert!(destination == item.owner && removed.is_empty() && staged.is_empty());
+            changes.put(&item.owner, row);
             return Ok(answer);
         }
-        if destination == item.owner && documents.is_empty() {
-            published.commit();
-            self.replace_item(item, parsed)?;
-        } else if destination == item.owner {
-            let source = self.document(&mut documents, &item.owner, now)?;
-            *source
-                .items
-                .find_mut(|saved| saved["id"] == item.id)
-                .expect("changed queue item") = row;
-            published.commit();
-        } else {
-            let source = self.document(&mut documents, &item.owner, now)?;
-            source.items.retain(|saved| saved["id"] != item.id);
-            let target = self.document(&mut documents, destination, now)?;
-            target.items.retain(|saved| saved["id"] != item.id);
-            target.items.push(row);
-            published.commit();
-        }
+        published.commit();
         // (An item handed on leaves one queue as it's put in the other, or neither changes.)
-        Document::save_all(&self.store, documents.into_values()).map_err(storage_refusal)?;
-        // Publish every owner document before reclaiming old blobs. On an
-        // uncertain commit the old and new documents may both refer to them.
-        if let Err(error) = super::super::attachments::remove(&self.store, &item.id, &removed) {
-            eprintln!("Work Queue: could not reclaim removed attachments: {error}");
-        }
+        made.put(destination, row);
+        made.save(&self.store).map_err(storage_refusal)?;
+        let (store, id) = (self.store.clone(), item.id.clone());
+        self.store.once_saved(move || {
+            if let Err(error) = crate::queue::attachments::remove(&store, &id, &removed) {
+                eprintln!("Work Queue: could not reclaim removed attachments: {error}");
+            }
+        });
         Ok(answer)
     }
 
-    /// A single edit needs neither a copy nor a diff of its owner's other items.
     pub(super) fn replace_item(&self, item: &Item, updated: Item) -> Result<(), Refusal> {
         self.save_row(&item.owner, updated.normalized())
-    }
-
-    pub(super) fn document<'a>(
-        &self,
-        documents: &'a mut std::collections::BTreeMap<String, Document>,
-        owner: &str,
-        now: i64,
-    ) -> Result<&'a mut Document, Refusal> {
-        use std::collections::btree_map::Entry;
-        Ok(match documents.entry(owner.into()) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(self.read_owner(owner, now)?),
-        })
     }
 }
 

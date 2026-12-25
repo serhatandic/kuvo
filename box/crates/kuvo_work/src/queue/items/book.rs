@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::queue::numbers::Grant;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub(super) struct Book {
     pub items: Vec<Arc<Item>>,
@@ -198,26 +198,13 @@ impl Book {
         }
     }
 
-    pub fn save(self, writer: &Writer, now: i64) -> Result<(), Refusal> {
-        let mut documents = BTreeMap::<String, Document>::new();
+    pub fn save(self, writer: &Writer) -> Result<(), Refusal> {
+        let mut changes = replace::Changes::default();
         for index in self.dirty {
             let item = &self.items[index];
-            let owner = &item.owner;
-            if !documents.contains_key(owner) {
-                documents.insert(owner.clone(), writer.read_owner(owner, now)?);
-            }
-            let document = documents.get_mut(owner).expect("opened queue");
-            let value = Value::Object((*item.saved).clone());
-            if let Some(saved) = document
-                .items
-                .find_mut(|saved| saved["id"] == item.id)
-            {
-                *saved = value;
-            } else {
-                document.items.push(value);
-            }
+            changes.put(&item.owner, Value::Object((*item.saved).clone()));
         }
-        Document::save_all(&writer.store, documents.into_values()).map_err(storage_refusal)
+        changes.save(&writer.store).map_err(storage_refusal)
     }
 }
 

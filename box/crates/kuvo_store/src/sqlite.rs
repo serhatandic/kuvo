@@ -34,6 +34,14 @@ pub enum Error {
     },
 }
 
+impl Error {
+    /// Something else was changing the database for as long as this waited.
+    pub fn busy(&self) -> bool {
+        let (Self::Open { source, .. } | Self::Sql(source)) = self else { return false };
+        source.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+    }
+}
+
 pub fn open_index(path: &Path, busy: Duration) -> Result<Connection, Error> {
     connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY, busy)
 }
@@ -193,6 +201,77 @@ pub fn open_wal_in_batch(
         None => crate::files::sync_parent(path)?,
     }
     Ok(connection)
+}
+
+/// A database made of what's kept elsewhere, so it can be made again at any time: only this user
+/// can read it, and one that's damaged or another version's is begun anew. What's deleted in it is
+/// overwritten. It reaches the disk as its log is folded into it: after a power cut the last
+/// changes may be missing, and are read again.
+pub fn open_derived(path: &Path, busy: Duration, version: u32, schema: &str) -> Result<Connection, Error> {
+    match derived(path, busy, version, schema) {
+        Ok(Some(db)) => return Ok(db),
+        Ok(None) => {}
+        Err(Error::Sql(error) | Error::Open { source: error, .. }) if is_damaged(&error) => {}
+        Err(error) => return Err(error),
+    }
+    remove_derived(path)?;
+    derived(path, busy, version, schema)?.ok_or_else(|| io::Error::other("A new database has another version.").into())
+}
+
+/// Whether the file itself is what's wrong, not what was asked of it.
+pub fn is_damaged(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+    )
+}
+
+/// `path` and SQLite's files beside it, its connections closed.
+pub fn remove_derived(path: &Path) -> io::Result<()> {
+    for end in ["-wal", "-shm", ""] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(end);
+        match std::fs::remove_file(PathBuf::from(file)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// None: another version's.
+fn derived(path: &Path, busy: Duration, version: u32, schema: &str) -> Result<Option<Connection>, Error> {
+    if !path.try_exists()? {
+        crate::files::private_folder(crate::files::parent(path)?)?;
+        // (An empty file is a new database. SQLite gives the files beside it the same access.)
+        crate::files::write_secret(path, b"")?;
+    }
+    let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE, busy)?;
+    let kept: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let empty: bool = db.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_master)", [], |row| row.get(0))?;
+    if kept != version && !(kept == 0 && empty) {
+        return Ok(None);
+    }
+    db.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
+    db.pragma_update(None, "synchronous", "NORMAL")?;
+    if cfg!(target_os = "macos") {
+        db.pragma_update(None, "checkpoint_fullfsync", true)?;
+    }
+    db.query_row("PRAGMA secure_delete=ON", [], |_| Ok(()))?;
+    if empty {
+        let made = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        made.execute_batch(schema)?;
+        made.pragma_update(None, "user_version", version)?;
+        made.commit()?;
+    }
+    empty_log(&db)?;
+    Ok(Some(db))
+}
+
+/// Folds the log into the database and empties it, so nothing deleted is left there. False: another
+/// process was reading it.
+pub fn empty_log(db: &Connection) -> rusqlite::Result<bool> {
+    db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| Ok(row.get::<_, i64>(0)? == 0))
 }
 
 fn connect(path: &Path, flags: OpenFlags, busy: Duration) -> Result<Connection, Error> {

@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { keptRows, openLine, readJSON, request, until, write } from "./adapter.mjs";
-import { provider as claude, scriptedClaude } from "./claude.mjs";
+import { canUse, provider as claude, result, scriptedClaude, toolResult } from "./claude.mjs";
 import { provider as codex, scriptedCodex } from "./codex.mjs";
 import { fixtureAgent, seedCatalog } from "./marketplace-fixture.mjs";
 
@@ -157,6 +157,106 @@ for (const [name, providerID, id, scripted] of agents) {
       await until(() => !fs.existsSync(path.join(harness.home, "agents", "sessions", session)), "Its conversation stayed.", 15000, 100);
       const left = fs.existsSync(path.join(harness.home, "run", "bots-left.json")) ? readJSON(path.join(harness.home, "run", "bots-left.json")).left : [];
       assert.notEqual(left.find(each => each.id === bot.id)?.conversation, true, "its conversation isn't left to go later");
+    } catch (error) {
+      throw new Error([error.message, harness.log()].join("\n"), { cause: error });
+    } finally {
+      await harness.close();
+    }
+  });
+}
+
+// A bot brought over from another app keeps its skills for itself, whichever agent runs it.
+for (const [name, providerID, id, scripted] of agents) {
+  test(`bots brought over have their own skills on ${name}, told a line each`, { timeout: 120000 }, async () => {
+    const harness = await scripted({});
+    try {
+      write(path.join(harness.home, "bin", "bot-words.json"), fs.readFileSync(words));
+      write(path.join(harness.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
+      write(path.join(harness.home, "box", "opencode.json"), "{}\n");
+      if (providerID === codex) write(path.join(harness.root, ".codex", "models_cache.json"), JSON.stringify({ models: [{ slug: id, display_name: "GPT Test", visibility: "list", priority: 0 }] }));
+      // Two bots there with a skill of the same name but other words, and one of that name here.
+      const skill = (description, body) => `---\nname: garden-notes\ndescription: ${description}\n---\n${body}`;
+      const source = path.join(path.dirname(harness.home), "old-bots");
+      fs.cpSync(new URL("./fixtures/bot-import/hermes", import.meta.url), source, { recursive: true });
+      write(path.join(source, "profiles", "second", "SOUL.md"), "Look after the shed.");
+      write(path.join(source, "profiles", "second", "skills", "garden-notes", "SKILL.md"), skill("Shed notes " + "x".repeat(400), "Sort by shelf."));
+      const yours = path.join(harness.home, "config", "opencode", "skills", "garden-notes", "SKILL.md");
+      write(yours, skill("Yours", "Your own words."));
+      const listener = await harness.start();
+      const ask = async (method, route, body) => {
+        const answer = await request(listener, method, route, body, headers, 45000);
+        assert.ok(answer.status < 300, `${route}: ${answer.text}`);
+        return answer.json;
+      };
+      await until(async () => (await ask("GET", "kuvo/models/offered?refresh=1")).models?.some(each => each.providerID === providerID && each.id === id),
+        `${name}'s model was never offered.`, 45000, 250);
+      const bring = async decision => {
+        const preview = await ask("POST", "kuvo/bot-import/preview", { source: "hermes", path: source });
+        await ask("POST", "kuvo/bot-import/apply", { token: preview.token, bots: preview.bots.map(bot => ({ key: bot.key, decision })) });
+        const run = await until(async () => { const { run } = await ask("GET", "kuvo/bot-import/run"); return run?.state === "done" && run; }, "The import never ended.", 60000, 100);
+        await ask("POST", "kuvo/bot-import/run/done", {});
+        return run.bots;
+      };
+      const brought = await bring("import");
+      assert.deepEqual(brought.map(bot => bot.state), ["imported", "imported"], JSON.stringify(brought));
+      const bots = (await ask("GET", "kuvo/bots")).bots;
+      const [first, second] = brought.map(row => {
+        const bot = bots.find(bot => bot.id === row.botId);
+        assert.equal(bot.model.providerID, providerID);
+        return { ...bot, file: skill => path.join(harness.home, "bots", bot.id, "skills", skill, "SKILL.md") };
+      });
+      assert.match(fs.readFileSync(first.file("garden-notes"), "utf8"), /Sort notes by plant/);
+      assert.match(fs.readFileSync(second.file("garden-notes"), "utf8"), /Sort by shelf/);
+      assert.match(fs.readFileSync(yours, "utf8"), /Your own words/);
+
+      // What its agent read for a message: its instructions with it.
+      const told = async (bot, text) => {
+        const [heard, turns] = [harness.heard().length, keptRows(harness.home, bot.session).filter(row => row.type === "idle").length];
+        await harness.prompt(bot.session, text);
+        await harness.idles(bot.session, turns + 1);
+        return JSON.stringify(harness.heard().slice(heard));
+      };
+      const inside = text => JSON.stringify(text).slice(1, -1);
+      const line = (bot, skill, about) => inside(`- ${skill}: ${about} (${bot.file(skill)})`);
+      const one = await told(first, "Sort the notes");
+      assert.ok(one.includes(line(first, "garden-notes", "Organize garden notes")), one.slice(0, 3000));
+      assert.ok(one.includes(line(first, "garden-script", "Garden report")));
+      assert.ok(!one.includes(inside(second.file("garden-notes"))), "it was told of the other bot's");
+      const other = await told(second, "Sort the shed");
+      assert.ok(other.includes(line(second, "garden-notes", "Shed notes " + "x".repeat(148) + "…")), other.slice(0, 3000));
+      assert.ok(!other.includes(inside(first.file("garden-notes"))));
+
+      if (providerID === claude) {
+        // Asked before everything, it still reads its own.
+        const saved = harness.saved(first.session);
+        saved.permissions.push({ action: "read", resource: "*", effect: "ask" });
+        write(path.join(harness.home, "agents", "sessions", first.session, "session.json"), JSON.stringify(saved));
+        harness.script("Read your skill", [
+          canUse("r1", "Read", { file_path: first.file("garden-notes") }, "toolu_1"), { reply: "r1" },
+          toolResult("toolu_1", "Sort notes by plant."), result(["$UUID"]),
+        ]);
+        await told(first, "Read your skill");
+        const answer = harness.heard().find(line => line.type === "control_response" && line.response?.request_id === "r1");
+        assert.equal(answer?.response.response.behavior, "allow", "it was asked about");
+        assert.deepEqual(await harness.permissions(first.session), []);
+      }
+
+      // One added by hand is told with the next message, and one that's gone no longer is.
+      fs.rmSync(path.dirname(first.file("garden-script")), { recursive: true });
+      write(first.file("compost"), "---\nname: compost\ndescription: Turn the heap\n---\nTurn it.");
+      const next = await told(first, "And the compost");
+      assert.ok(next.includes(line(first, "compost", "Turn the heap")), next.slice(0, 3000));
+      assert.ok(!next.includes(inside(first.file("garden-script"))));
+
+      // Brought over again: what it came with is as it is there now, what was added stays.
+      write(path.join(source, "SOUL.md"), "Review garden notes twice.");
+      write(path.join(source, "skills", "plain", "SKILL.md"), skill("Organize them again", "Sort notes by bed."));
+      // (One that just ended its turn is refused until its work is seen to be over.)
+      const again = await until(async () => { const rows = await bring("update"); return rows.every(bot => bot.state === "updated") && rows; }, "It never took the update.", 30000, 250);
+      assert.deepEqual(again.map(bot => [bot.botId, bot.state]), brought.map(bot => [bot.botId, "updated"]), JSON.stringify(again));
+      assert.match(fs.readFileSync(first.file("garden-notes"), "utf8"), /Sort notes by bed/);
+      assert.ok(fs.existsSync(first.file("compost")) && fs.existsSync(first.file("garden-script")));
+      assert.ok((await told(first, "Once more")).includes(line(first, "garden-notes", "Organize them again")));
     } catch (error) {
       throw new Error([error.message, harness.log()].join("\n"), { cause: error });
     } finally {

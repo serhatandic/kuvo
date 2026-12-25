@@ -5,17 +5,19 @@
 // It prints one line, `{relay, A: {home, key}, B: {home, key}}`, once each lists the other as
 // connected. Then it takes one command a line, `{id, on, call, args}`, `call` being a method of that
 // computer's scripted agent (`agents.script`, `agents.go`, `agents.seed`: acp.mjs `agentsOn`) or of
-// its box (`box.stop`, `box.start`: that computer gone and back, in the same home), and answers each
-// with `{id, ok}` or `{id, error}`. When its input ends, at any point, or it's
+// its box (`box.stop`, `box.start`: that computer gone and back, in the same home) or its saved Work
+// Queue (`queue.saveItems`, `queue.savedItem`: queue-store.mjs), and answers each with `{id, ok}` or `{id, error}`. When its input ends, at any point, or it's
 // interrupted, it stops what it started and removes its folders; killed outright, what it started
 // goes with it all the same (adapter.mjs `tied`), and only its folder under /tmp stays.
 //
 // KUVO_BOX_BIN: the box both run; KUVO_TEST_BOX_A or KUVO_TEST_BOX_B (optional): another for that
-// one (an earlier release's, to see the two work together). `relay.carried` answers what `on` has
+// one (an earlier release's, to see the two work together: both join on KUVO_BOX_BIN, as a
+// released box waits for a person to let another in, then that one starts again on it). `relay.carried` answers what `on` has
 // sent over the relay so far, `{frames, bytes}`. KUVO_TEST_CHROME_BUILD (optional): a Chrome for Testing build, as
 // a box keeps one (its `chromium-version` beside it), given to B as its browser, read only.
 // KUVO_TEST_ANALYTICS_URL (optional): a test's own capture server on this computer, where both
-// send their anonymous usage (in batches every 100 ms).
+// send their anonymous usage (in batches every 100 ms). Another release's box sends there only if it's
+// a development build: any other is told not to track.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
@@ -25,6 +27,7 @@ import { boxBinary, relayAddress, readJSON, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { claudeEnvironment, seedSession } from "./claude.mjs";
 import { standInCodex } from "./codex.mjs";
+import * as queue from "./queue-store.mjs";
 
 const cleanups = [];
 let ending;
@@ -56,9 +59,11 @@ try {
   const shell = { SHELL: "/bin/bash", BASH_SILENCE_DEPRECATION_WARNING: "1",
     ...(capture ? { KUVO_TEST_ANALYTICS_URL: capture, KUVO_TEST_ANALYTICS_BATCH_MS: "100" } : {}) };
   const [boxA, boxB] = [process.env.KUVO_TEST_BOX_A, process.env.KUVO_TEST_BOX_B].map(file => file ? boxBinary(file) : undefined);
-  const a = await computer("A", boxA, () => shell);
+  // (Only a development build reads the address above: a released one would reach ours.)
+  const untracked = box => box && !box.file.split(path.sep).includes("debug") ? { DO_NOT_TRACK: "1" } : {};
+  const a = await computer("A", boxA, () => ({ ...shell, ...untracked(boxA) }));
   const search = process.env.KUVO_TEST_BROWSER_SEARCH;
-  const b = await computer("B", boxB, () => ({ ...shell, ...(chrome ? { KUVO_BROWSER_IDLE: "60", KUVO_BROWSER_TAB_IDLE: "3600", ...(search ? { KUVO_SEARCH: search } : {}) } : {}) }));
+  const b = await computer("B", boxB, () => ({ ...shell, ...untracked(boxB), ...(chrome ? { KUVO_BROWSER_IDLE: "60", KUVO_BROWSER_TAB_IDLE: "3600", ...(search ? { KUVO_SEARCH: search } : {}) } : {}) }));
   for (const { env, agents } of [a, b]) {
     env.KUVO_CODEX_ROOT = agents.root;
     // Codex, signed out, whose browser sign-in returns to a page of its own on that computer.
@@ -99,21 +104,36 @@ try {
     fs.mkdirSync(path.join(b.home, "browser"), { recursive: true });
     fs.symlinkSync(fs.realpathSync(chrome), path.join(b.home, "browser", "current"));
   }
-  const running = { A: a.start() };
+  const running = { A: a.start(boxBinary()) };
   const ask = a.connect(await running.A.ready());
   const setup = (await ask("GET", "kuvo/setup")).json;
   const invite = await ask("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
   assert.equal(invite.status, 201, invite.text);
   await until(() => leases.leaseFor(setup.setup), "A never claimed its setup on the relay.");
-  const joined = await b.join(invite.json.code);
+  const joined = await b.join(invite.json.code, { joinWith: boxBinary() });
   assert.equal(joined.code, 0, joined.log);
-  running.B = b.start();
+  running.B = b.start(boxBinary());
   const theirs = b.connect(await running.B.ready());
   const key = { A: setup.you.key, B: (await theirs("GET", "kuvo/setup")).json.you.key };
-  for (const [here, there] of [[ask, key.B], [theirs, key.A]]) {
-    await until(async () => (await here("GET", "kuvo/computers")).json?.computers?.some((row) => row.key === there && row.reach === "connected"),
-      "The two computers never listed each other as connected.", 30000);
+  const connected = async (...both) => {
+    for (const [here, there] of both) {
+      await until(async () => (await here("GET", "kuvo/computers")).json?.computers?.some((row) => row.key === there && row.reach === "connected"),
+        "The two computers never listed each other as connected.", 30000);
+    }
+  };
+  await connected([ask, key.B], [theirs, key.A]);
+  let [askA, askB] = [ask, theirs];
+  if (boxA) {
+    await running.A.stop();
+    running.A = a.start();
+    askA = a.connect(await running.A.ready());
   }
+  if (boxB) {
+    await running.B.stop();
+    running.B = b.start();
+    askB = b.connect(await running.B.ready());
+  }
+  if (boxA || boxB) await connected([askA, key.B], [askB, key.A]);
   clearTimeout(starting);
   const computers = { A: a, B: b };
   const address = computer => relayAddress(Buffer.from(readJSON(path.join(computer.home, "run/link.json")).secret, "base64url"));
@@ -146,6 +166,9 @@ try {
           running[on] = computers[on].start();
           await running[on].ready();
         }
+      } else if (object === "queue") {
+        assert.ok(typeof queue[method] === "function", `There's no ${call}.`);
+        result = queue[method](path.join(computers[on].home, "run/work-queue"), ...args);
       } else {
         assert.equal(object, "agents", `Only the scripted agents and the boxes take commands, not ${call}.`);
         const agents = computers[on].agents;

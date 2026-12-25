@@ -41,7 +41,7 @@ impl BotsView {
         }
         for section in &page.sections {
             let its_own = matches!(section.id.as_str(), "sessions" | "schedule");
-            if section.id == "choices" || (nothing && its_own) {
+            if nothing && its_own {
                 continue;
             }
             items.push(Item::Heading(section.id.clone(), section.title.clone(), self.section_line(&section.id)));
@@ -250,18 +250,6 @@ impl BotsView {
     pub fn stop_asked(&mut self, cx: &mut Context<Self>) {
         if let Some(cancel) = self.overview.confirm.clone() {
             self.stop_waking(cancel, cx);
-        }
-    }
-
-    /// The bots that could hand it work, each on or off, while that can be changed.
-    pub(super) fn sources(&self) -> Vec<PageRow> {
-        let choices = self.snapshot().and_then(|page| page.sections.iter().find(|section| section.id == "choices"));
-        choices.filter(|_| !self.read_only()).map(|choices| choices.rows.clone()).unwrap_or_default()
-    }
-
-    pub(super) fn set_source(&mut self, row: PageRow, cx: &mut Context<Self>) {
-        if self.sources().contains(&row) {
-            self.change_work("sources", move |client, bot| client.bot_source(bot, &row.id, row.action.as_deref() == Some("add")), cx);
         }
     }
 

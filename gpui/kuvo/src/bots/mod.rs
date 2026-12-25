@@ -71,8 +71,6 @@ pub enum BotsEvent {
 /// What a control asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
-    /// Whether this bot can hand it work, turned on or off.
-    Source(kuvo_box::bots::PageRow),
     Chat,
     /// Read again what couldn't be read: the bots, and what the page shows.
     TryAgain,
@@ -1123,7 +1121,6 @@ impl BotsView {
             return;
         }
         match act {
-            Act::Source(row) => self.set_source(row, cx),
             Act::Chat => {
                 if let Some(bot) = self.bot() {
                     cx.emit(BotsEvent::Chat { bot: bot.id.clone(), session: bot.session.clone(), draft: None });

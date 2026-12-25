@@ -1965,6 +1965,11 @@ impl StandIn {
         self.state().bots.lists_work_whole = true;
     }
 
+    /// COMPAT(2027-06-25): a bot's page says which bots it takes work from, as before 0.8.0-beta.104.
+    pub fn says_who_hands_bots_work(&self) {
+        self.state().bots.says_who_hands_work = true;
+    }
+
     /// What a bot can be set to (its models, personalities and looks) can't be read, or can again.
     pub fn bot_offers_fail(&self, fail: bool) {
         self.state().bots.offers_fail = fail;
@@ -2282,6 +2287,11 @@ impl StandIn {
     /// The anonymous usage note not shown yet: on, but nothing sent (`why: notShown`).
     pub fn analytics_unnoted(&self) {
         self.state().settings.analytics_unnoted = true;
+    }
+
+    /// The main computer hasn't said yet how the usage switch stands (`why: waiting`), or has.
+    pub fn analytics_waiting(&self, waiting: bool) {
+        self.state().settings.analytics_waiting = waiting;
     }
 
     /// The engine still reading its providers (`providersReading`), or done (`false`).
@@ -5800,14 +5810,18 @@ impl StandIn {
                     }
                 }
                 results.sort_by(|a, b| b.0.total_cmp(&a.0));
-                let away: Vec<Value> = state.search.away.iter().map(|name| json!({ "id": name, "name": name })).collect();
-                answer(200, json!({ "results": results.into_iter().map(|(_, result)| result).collect::<Vec<_>>(), "awayComputers": [], "unavailableComputers": away }))
+                let named = |names: &[String]| names.iter().map(|name| json!({ "id": name, "name": name })).collect::<Vec<_>>();
+                let (away, incomplete) = (named(&state.search.away), named(&state.search.incomplete));
+                answer(200, json!({ "results": results.into_iter().map(|(_, result)| result).collect::<Vec<_>>(), "awayComputers": [], "unavailableComputers": away, "incompleteComputers": incomplete }))
             }
             // (The Work Queue's items, from this box's own copy.)
             ("GET", ["kuvo", "setup", "find"]) => {
                 let said = |name: &str| query(path, name).map(decoded).map(|said| said.replace('+', " ")).unwrap_or_default();
                 let ids: Vec<String> = said("ids").split(',').filter(|id| !id.is_empty()).map(str::to_owned).collect();
                 state.search.asked.0 += 1;
+                if state.search.names_fail {
+                    return answer(503, json!({ "message": "The Work Queue couldn’t be read." }));
+                }
                 answer(200, state.search.find(said("q").trim(), &ids, state.queue.items()))
             }
             ("GET", ["kuvo", "sessions", "models"]) if state.models_fail => answer(503, json!({ "message": "The engine isn't answering." })),

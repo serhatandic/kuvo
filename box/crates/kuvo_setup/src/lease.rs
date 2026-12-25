@@ -627,9 +627,10 @@ pub(crate) fn reserve_local_numbers(files: &Files, setup: &str, floor: u64) -> R
 }
 
 fn ledger_bounds(files: &Files, setup: &str) -> Result<(u64, u64), Error> {
+    use kuvo_store::work_queue::state;
     use serde_json::Value;
     let ledger = files
-        .read::<Value>("run/work-queue/numbers.json")?
+        .queue_state::<Value>(state::NUMBERS)?
         .unwrap_or(Value::Null);
     if ledger
         .get("formatVersion")
@@ -678,19 +679,16 @@ fn ledger_bounds(files: &Files, setup: &str) -> Result<(u64, u64), Error> {
 }
 
 fn number_high(files: &Files, setup: &str) -> Result<(u64, u64), Error> {
-    use serde_json::Value;
+    use kuvo_store::work_queue::state;
     let (high, requested) = ledger_bounds(files, setup)?;
-    let mut high = high.max(files.queue_high()?);
-    // (What computers on older versions told of their own items: a file each.)
-    let folder = "run/work-queue/peers";
-    for file in files.names(folder)?.iter().filter(|name| name.ends_with(".json")) {
-        if let Some(told) = files.read::<Value>(&format!("{folder}/{file}"))? {
-            high = told["items"].as_array().into_iter().flatten()
-                .filter_map(|item| item["number"].as_u64())
-                .chain(["number", "top"].iter().filter_map(|field| told[*field].as_u64()))
-                .fold(high, u64::max);
-        }
-    }
+    // (What computers on older versions told of their own items counts too.)
+    let (own, states) = files.queue(|tables| Ok((tables.highest_number()?, tables.states()?)))?.unwrap_or_default();
+    let high = states.iter().filter(|(name, _)| name.starts_with(state::PEER))
+        .flat_map(|(_, told)| {
+            told["items"].as_array().into_iter().flatten().filter_map(|item| item["number"].as_u64())
+                .chain(["number", "top"].into_iter().filter_map(|field| told[field].as_u64()))
+        })
+        .fold(high.max(own), u64::max);
     Ok((high.min(999_999), requested))
 }
 

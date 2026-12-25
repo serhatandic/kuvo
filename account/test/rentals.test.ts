@@ -464,7 +464,7 @@ it("boat's limits the account key can't read alert the admin, naming the scope, 
   await setCapacity(4);
   const open = async () => (await overview()).providerPauses.filter((p: any) => p.endedAt === null).map((p: any) => p.kind);
   const onSale = async () => (await call("GET", "/v1/availability")).json.plans.some((p: any) => p.available === true);
-  const scopeMails = () => mail.to(ADMIN_EMAIL).filter(m => m.subject === "Kuvo Account: boat's key lacks a scope the service uses");
+  const scopeMails = () => mail.to(ADMIN_EMAIL).filter(m => m.subject === "Kuvo Account: Boat's account key is missing a permission");
   // As in production: a pause opened while the limits couldn't be read, before this (the migration gives it its cause).
   openProviderPause(deps(), "boat", "refused", "Boat limits could not be checked", "limits_unreadable");
   assert.equal(await onSale(), false);
@@ -472,20 +472,21 @@ it("boat's limits the account key can't read alert the admin, naming the scope, 
   // At start: each read the account key may not make, named with what it lacks; nothing made to
   // find out. The sandbox key's own refusals there are expected, and say nothing.
   const log = await logged(checkAccess);
-  assert.match(log, /boat: BOAT_ACCOUNT_KEY can't read its limits .*GET \/limits answers 403 api_key_action_forbidden; it needs account\.read/);
-  assert.match(log, /boat: BOAT_ACCOUNT_KEY can't read its account: GET \/me answers 403 api_key_action_forbidden; it needs account\.read/);
+  assert.match(log, /boat: BOAT_ACCOUNT_KEY can't read Boat's limits \(GET \/limits answers 403 api_key_action_forbidden\): it needs the permission account\.read/);
+  assert.match(log, /boat: BOAT_ACCOUNT_KEY can't read Boat's account \(GET \/me answers 403 api_key_action_forbidden\): it needs the permission account\.read/);
   assert.doesNotMatch(log, /BOAT_API_KEY/);
   assert.equal(boat().calls.some(c => ["/limits", "/me"].includes(c.path) && c.headers.authorization === `Bearer ${boat().key}`), false, "the sandbox key never reads the account");
   assert.equal(boat().calls.some(c => c.method !== "GET"), false);
   assert.equal(scopeMails().length, 1);
   assert.match(scopeMails()[0]!.text, /GET \/me .*account\.read/s);
+  assert.match(scopeMails()[0]!.text, /sales go on/);
   // Every minute: an alert, not a pause; the pause it had opened ends, and sales go on.
   await minuteJob();
   assert.deepEqual(await open(), []);
   assert.equal(await onSale(), true);
   const alerts = (await overview()).alerts;
   assert.deepEqual(alerts.map((a: any) => a.kind), ["provider_scope"]);
-  assert.match(alerts[0].summary, /boat's key lacks a scope/);
+  assert.match(alerts[0].summary, /Boat's account key is missing a permission/);
   for (let i = 0; i < 60; i++) { clock.advance(MINUTE); await minuteJob(); }
   assert.equal(scopeMails().length, 1, "mailed at most daily while it lasts");
   assert.deepEqual(await open(), []);
@@ -507,6 +508,59 @@ it("boat's limits the account key can't read alert the admin, naming the scope, 
   openProviderPause(deps(), "boat", "refused", "Boat refused provisioning");
   clock.advance(MINUTE); await minuteJob();
   assert.deepEqual(await open(), ["refused"]);
+});
+
+it("an account key Boat doesn't accept is said to need replacing, never to lack a permission", async () => {
+  boat().accountKeyDeleted = true;
+  await checkAccess();
+  await minuteJob();
+  const mails = mail.to(ADMIN_EMAIL);
+  assert.deepEqual(mails.map(m => m.subject), ["Kuvo Account: Boat doesn't accept the account key"], "one mail for the start's check and the minute's");
+  assert.match(mails[0]!.text, /GET \/limits answers 401 unauthorized.*Set a working Boat key .*BOAT_ACCOUNT_KEY on the server/s);
+  assert.doesNotMatch(mails[0]!.text, /missing|can't read/);
+  assert.match(mails[0]!.text, /sales go on/);
+  // The same key accepted again but short of the permission is another problem, and is mailed as one.
+  boat().accountKeyDeleted = false;
+  boat().forbidden.add("/limits");
+  await minuteJob();
+  assert.equal(mail.to(ADMIN_EMAIL).at(-1)!.subject, "Kuvo Account: Boat's account key is missing a permission");
+});
+
+it("while paid rentals are off, the account key's trouble is only on the overview, until sales or a rental need it", async () => {
+  const sales = (state: string) => db().run("UPDATE owner_settings SET new_rentals = ?", state);
+  const count = () => mail.to(ADMIN_EMAIL).length;
+  sales("off");
+  boat().accountKeyDeleted = true;
+  await checkAccess();
+  await minuteJob();
+  assert.equal(count(), 0);
+  assert.deepEqual((await overview()).alerts.map((a: any) => a.summary), ["Boat doesn't accept the account key"]);
+  // Turned on: mailed at the next check, not a day later.
+  sales("live");
+  await minuteJob();
+  assert.equal(count(), 1);
+  assert.match(mail.to(ADMIN_EMAIL)[0]!.text, /sales go on/);
+});
+
+it("while paid rentals are off, a computer still running at Boat keeps the account key's mail, without saying sales go on", async () => {
+  await setCapacity(2);
+  await bound("still-running@example.com");
+  db().run("UPDATE owner_settings SET new_rentals = 'off'");
+  boat().accountKeyDeleted = true;
+  await minuteJob();
+  const mails = mail.to(ADMIN_EMAIL);
+  assert.deepEqual(mails.map(m => m.subject), ["Kuvo Account: Boat doesn't accept the account key"]);
+  assert.match(mails[0]!.text, /New paid rentals are off/);
+  assert.doesNotMatch(mails[0]!.text, /sales go on/);
+});
+
+it("while paid rentals are off, the sandbox key's trouble is still mailed: grants start with it", async () => {
+  db().run("UPDATE owner_settings SET new_rentals = 'off'");
+  boat().forbidden.add("/sandboxes");
+  await checkAccess();
+  const mails = mail.to(ADMIN_EMAIL);
+  assert.deepEqual(mails.map(m => m.subject), ["Kuvo Account: Boat's sandbox key is missing a permission"]);
+  assert.match(mails[0]!.text, /sandbox\.read/);
 });
 
 it("a rental getting ready for longer than it ever should says so, until it's ready", async () => {

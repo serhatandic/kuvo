@@ -39,6 +39,7 @@ impl Owner {
     /// panics leaves what's in memory half changed, so the owner starts again from what it saved.
     pub(super) async fn run(mut self) {
         let mut watching = self.watching();
+        self.usage.note_off(&self.link);
         self.stay_connected();
         loop {
             match kuvo_server::supervised::guard("This computer's setup", self.step(&mut watching)).await {
@@ -71,6 +72,7 @@ impl Owner {
         }
         self.subagents_dirty = super::subagents::mirror(&self.files, &link).inspect_err(|error| eprintln!("keeping your subagents: {error}")).is_err();
         self.link = link;
+        self.changes.taking = None;
         self.identity = identity;
         self.exports.clear();
         self.inventories.clear();
@@ -114,18 +116,16 @@ impl Owner {
             .to_vec(),
             vec![(self.files.path("run/owned-data/edit-outbox"), false)],
         );
-        let mut lease_files = kuvo_os::watch::FileSet::new(hub.clone());
+        let mut lease_files = kuvo_os::watch::FileSet::new(hub);
         let clock_offset = self.lease.test_clock_offset();
         if clock_offset.is_some() {
             lease_files.set_files(vec![self.files.path("run/test-setup-clock.json")]);
         }
-        let mut number_files = kuvo_os::watch::FileSet::new(hub);
-        number_files.set_files(vec![self.files.path("run/work-queue/numbers.json")]);
         Watching {
             files,
             lease_files,
             clock_offset,
-            number_files,
+            numbers: kuvo_store::work_queue::numbers(),
             maintenance: Some(Instant::now()),
         }
     }
@@ -137,14 +137,14 @@ impl Owner {
             files,
             lease_files,
             clock_offset,
-            number_files,
+            numbers,
             maintenance,
         } = watching;
         // (A code that runs out here is the last reason to stay connected.)
         let code_ends = self.code_until().map(|until| {
             Instant::now() + Duration::from_millis(until.saturating_sub(lease::wall()).max(1))
         });
-        let until = [self.next, self.next_edits, *maintenance, self.next_whats_new_offer, code_ends]
+        let until = [self.next, self.next_edits, *maintenance, self.next_whats_new_offer, code_ends, self.usage.quiet_until]
             .into_iter()
             .flatten()
             .min();
@@ -164,6 +164,8 @@ impl Owner {
                     if let Err(error) = self.receive(&event).await { eprintln!("setup relay message: {error}"); }
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
+                    // (That the connection ended may be among those missed.)
+                    self.unhear_usage();
                     self.next = Some(Instant::now());
                     self.next_edits = Some(Instant::now());
                     *maintenance = Some(Instant::now());
@@ -185,7 +187,7 @@ impl Owner {
                     if self.lease_needed() { self.next = Some(Instant::now()); }
                 }
             },
-            _ = number_files.changed() => {
+            _ = numbers.changed() => {
                 if self.lease_needed() && self.lease.needs_number_reserve(&self.files, &self.link) { self.next = Some(Instant::now()); }
             },
             () = async { match until { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {
@@ -215,6 +217,9 @@ impl Owner {
                 self.refresh();
             }
         }
+        if self.hear_usage() {
+            self.refresh();
+        }
         if self.pending_maintenance() && maintenance.is_none() {
             *maintenance = Some(Instant::now() + Duration::from_secs(2));
         }
@@ -233,6 +238,6 @@ pub(super) struct Watching {
     pub(super) files: kuvo_os::watch::FileSet,
     pub(super) lease_files: kuvo_os::watch::FileSet,
     pub(super) clock_offset: Option<i64>,
-    pub(super) number_files: kuvo_os::watch::FileSet,
+    pub(super) numbers: tokio::sync::watch::Receiver<u64>,
     pub(super) maintenance: Option<Instant>,
 }

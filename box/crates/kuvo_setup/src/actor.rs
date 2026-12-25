@@ -48,6 +48,7 @@ mod predecessor;
 mod removal;
 mod replication;
 pub mod analytics;
+mod changes;
 pub mod instructions;
 mod subagents;
 mod queue_use;
@@ -630,6 +631,7 @@ pub(crate) struct View {
     pub(crate) manage: kuvo_peers::manage::ManageFacts,
     insight_origins: std::collections::BTreeMap<String, String>,
     analytics: analytics::Shared,
+    analytics_here: analytics::Here,
     queue_use_revision: Option<(String, u64)>,
     subagents_revision: Option<(String, u64)>,
     whats_new_seen: std::collections::BTreeSet<String>,
@@ -803,6 +805,8 @@ struct Owner {
     pending_whats_new: Option<whats_new::PendingSeen>,
     next_whats_new_offer: Option<Instant>,
     forwarding: computer_requests::Forwarding,
+    changes: changes::Changes,
+    usage: analytics::Heard,
     subagents_dirty: bool,
     ssh: watch::Receiver<Option<std::sync::Weak<crate::ssh::Adding>>>,
     forwarded_handover: Option<Handover>,
@@ -895,6 +899,11 @@ impl Owner {
             && let (Ok(roster), Some(own)) = (next.member_list(), identity)
         {
             project_membership(&mut next, &roster, own)?;
+            let computers: Vec<_> = roster.boxes.iter().map(|peer| peer.key.as_str()).collect();
+            changes::keep_only(&mut next, &computers);
+        }
+        if let Some(taking) = &self.changes.taking {
+            changes::note(&mut next, taking);
         }
         if let Some(own) = identity {
             remember_link_key(&mut next, own, self.kind);
@@ -982,6 +991,8 @@ impl Owner {
                 .collect::<std::collections::BTreeMap<_, _>>()
         });
         self.link = written;
+        self.changes.taking = None;
+        self.usage.note_off(&self.link);
         // The atomic link write selected the complete identity. Finish
         // publishing it even if the relay task itself has stopped. In
         // that case the caller must not claim a code.

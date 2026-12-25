@@ -63,6 +63,9 @@ pub struct SearchAnswer {
     pub away_computers: Vec<crate::areas::SetupComputer>,
     #[serde(default)]
     pub unavailable_computers: Vec<crate::areas::SetupComputer>,
+    /// Those that hadn't read all of theirs yet: asked again in a moment, they may find more.
+    #[serde(default)]
+    pub incomplete_computers: Vec<crate::areas::SetupComputer>,
 }
 
 impl BoxClient {

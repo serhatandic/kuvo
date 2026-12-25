@@ -134,7 +134,7 @@ pub async fn run(
     stamp("Opening the setup and link");
     kuvo_keeper::note_startup(home, generation, "Opening the setup and link");
     let prepared =
-        kuvo_setup::SetupRuntime::prepare_with_queue(home, name.clone(), kind == ComputerKind::Mac, relay, kuvo_work::queue::highest_number)
+        kuvo_setup::SetupRuntime::prepare(home, name.clone(), kind == ComputerKind::Mac, relay)
             .await?;
     #[cfg(target_os = "macos")]
     let authenticated_helper = prepared.has_mac_identity();
@@ -410,6 +410,7 @@ pub async fn run(
         |(runtime, _)| runtime.sessions().clone(),
     );
     let saved_sessions = sessions.clone();
+    tokio::spawn(sessions.clone().settle_arrays());
     // OpenCode's conversations from before it was a coding agent here, read from its database.
     let opencode_history = kuvo_agents::acp::opencode_history::OpenCodeHistory::new(
         home,
@@ -430,6 +431,7 @@ pub async fn run(
     );
     // (Swept once the box answers: it reads every conversation, seconds with thousands of them.)
     let attachments_engine = engine.clone();
+    let search_words_engine = engine.clone();
     let messages_waiting: kuvo_peers::routes::WaitingRead = {
         let engine = engine.clone();
         std::sync::Arc::new(move || {
@@ -1283,6 +1285,7 @@ pub async fn run(
     let engine_usage_watch = insights.follow_engine(usage_watch.clone());
     let native_usage_watch = insights.follow_native(usage_watch, limits.clone());
     let insights_kept = insights.keep_bounded();
+    let usage_projects = insights.follow_projects(sessions.clone());
     let leftovers = leftovers::follow(kuvo_store::home::Home::new(home.to_owned())?, saved_sessions);
     kuvo_services::usage::insights::register(&mut routes, insights.clone());
     let refresh_limits = limits.clone();
@@ -1750,6 +1753,10 @@ pub async fn run(
             eprintln!("Kuvo could not reconcile conversation attachments: {error}");
         }
     });
+    let search_words = tokio::spawn({
+        let engine = search_words_engine;
+        async move { engine.keep_search_words().await }
+    });
     let result = resident
         .serve(dispatcher, Arc::new(devices), async {
             let helper = kuvo_keeper::wait_for_helper(home, helper_ended, || {
@@ -1773,6 +1780,7 @@ pub async fn run(
     queue_stop.cancel();
     // (What it didn't sweep yet is swept at the next start.)
     attachments_swept.abort();
+    search_words.abort();
     // (The list is kept every few seconds as it changes: kept as it is now, for the next start.)
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), list_kept.flush()).await;
     if let Some(analytics) = &analytics {
@@ -1835,6 +1843,7 @@ pub async fn run(
     approvals_kept.abort();
     insights_watch.abort();
     insights_kept.abort();
+    usage_projects.abort();
     leftovers.abort();
     native_usage_watch.abort();
     if let Some(watch) = usage_sign_ins {

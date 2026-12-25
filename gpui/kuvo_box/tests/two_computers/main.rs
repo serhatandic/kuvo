@@ -1403,9 +1403,7 @@ fn every_done_item_on_b_is_listed_on_a_page_by_page_with_its_real_counts() {
         }
         item
     }).collect();
-    let queues = two.b.home.join("run/work-queue/queues");
-    std::fs::create_dir_all(&queues).expect("B's queues");
-    std::fs::write(queues.join("usr_you.json"), json!({ "formatVersion": 1, "owner": "usr_you", "items": items }).to_string()).expect("B's queue written");
+    two.saved_queue("B", "queue.saveItems", json!(["usr_you", items]));
     two.start_box("B");
 
     let app = two.app();
@@ -1443,12 +1441,6 @@ fn every_done_item_on_b_is_listed_on_a_page_by_page_with_its_real_counts() {
 
 // MARK: The Work Queue on the main (#5340)
 
-/// The persisted item record in a computer's own queue (not its read copy).
-fn queue_item_path(home: &std::path::Path, id: &str) -> std::path::PathBuf {
-    let encoded: String = id.bytes().map(|byte| format!("{byte:02x}")).collect();
-    home.join("run/work-queue/queues").join(format!("usr_you~{encoded}.json"))
-}
-
 /// A is the main. An item added on B is made and numbered on A, and B lists it from its copy of A's
 /// queue. With A off, B still lists A's items, and one added on B shows at once, waiting for A
 /// without a number; once A is back it's made there and numbered.
@@ -1467,7 +1459,7 @@ fn an_item_added_on_b_is_kept_on_the_main_and_one_added_while_the_main_is_off_wa
         on_b.work_queue_view().ok()?.items.into_iter().find(|item| item.id == made.id && item.number.is_some())
     });
     assert!(copied.computer.is_none() && copied.waiting_for.is_none(), "B lists A's item as one of the queue's");
-    assert!(!queue_item_path(&two.b.home, &made.id).exists(), "B keeps no item of its own for it");
+    assert!(two.saved_queue("B", "queue.savedItem", json!([made.id])).is_null(), "B keeps no item of its own for it");
 
     two.stop_box("A");
     let waiting = on_b.add_work_item(&NewItem { title: "Made while A is off".into(), ..NewItem::default() }).expect("added on B while A is off");
@@ -1488,13 +1480,12 @@ fn an_item_added_on_b_is_kept_on_the_main_and_one_added_while_the_main_is_off_wa
     });
 }
 
-/// The update from beta.55, where each computer kept its own items (`queues/<owner>.json`) and
-/// their attachments: A, the main, starts on the new version while B is off; once B is back it
-/// sends its items to A. One list on the main, numbers kept, the attachment there, the conversation
-/// link naming B, and the item both had keeps its newer change. B sets its old files aside as they
-/// were and lists everything from its copy.
+/// Each computer has items of its own and their attachments, as one that kept its own list before it
+/// joined: A, the main, starts while B is off; once B is back it sends its items to A. One list on
+/// the main, numbers kept, the attachment there, the conversation link naming B, and the item both
+/// had keeps its newer change. B lists everything from its copy.
 #[test]
-fn after_the_update_each_computers_own_items_end_up_in_one_list_on_the_main() {
+fn each_computers_own_items_end_up_in_one_list_on_the_main() {
     let two = TwoComputers::start();
     two.stop_box("B");
     two.stop_box("A");
@@ -1509,29 +1500,23 @@ fn after_the_update_each_computers_own_items_end_up_in_one_list_on_the_main() {
     let mut on_b = row("b", 202, "Kept on B before the update", 1_700_000_100_000);
     on_b["files"] = json!([{"name": "plan.txt", "size": plan.len(), "type": "text/plain", "at": 1_700_000_100_000u64}]);
     on_b["sessions"] = json!([{"session": "ses_onbconversation1", "since": 1_700_000_100_000u64}]);
-    // As beta.55 left them: each computer's own queue, no copy of the main's, nothing waiting.
-    let lay_out = |home: &std::path::Path, rows: Vec<serde_json::Value>| {
-        let queue = home.join("run/work-queue");
-        for gone in ["copy", "to-main"] {
-            let _ = std::fs::remove_dir_all(queue.join(gone));
+    // Each computer's own queue, no copy of the main's, nothing waiting.
+    let lay_out = |on: &str, rows: Vec<serde_json::Value>| {
+        for gone in ["copy", "main", "moved"] {
+            two.saved_queue(on, "queue.saveState", json!([gone]));
         }
-        for gone in ["main.json", "moved.json"] {
-            let _ = std::fs::remove_file(queue.join(gone));
-        }
-        std::fs::create_dir_all(queue.join("queues")).unwrap();
-        let file = json!({"formatVersion": 1, "owner": "usr_you", "items": rows});
-        std::fs::write(queue.join("queues/usr_you.json"), serde_json::to_vec(&file).unwrap()).unwrap();
+        two.saved_queue(on, "queue.saveItems", json!(["usr_you", [], "copy"]));
+        two.saved_queue(on, "queue.saveItems", json!(["usr_you", rows]));
     };
-    lay_out(&two.a.home, vec![row("a", 201, "Kept on A before the update", 1_700_000_100_000), row("s", 203, "Older title on A", 1_700_000_100_000)]);
-    lay_out(&two.b.home, vec![on_b, row("s", 203, "Newer title from B", 1_700_000_200_000)]);
+    lay_out("A", vec![row("a", 201, "Kept on A before the update", 1_700_000_100_000), row("s", 203, "Older title on A", 1_700_000_100_000)]);
+    lay_out("B", vec![on_b, row("s", 203, "Newer title from B", 1_700_000_200_000)]);
     let files = two.b.home.join("run/work-queue/files").join(item("b"));
     std::fs::create_dir_all(&files).unwrap();
     std::fs::write(files.join("plan.txt"), &plan).unwrap();
-    let b_own = std::fs::read(two.b.home.join("run/work-queue/queues/usr_you.json")).unwrap();
 
     two.start_box("A");
     let app = two.app();
-    until("A to list its own items on the new version", Duration::from_secs(30), || {
+    until("A to list its own items", Duration::from_secs(30), || {
         let said = app.work_queue_view().ok()?;
         said.items.iter().any(|listed| listed.id == item("a")).then_some(())
     });
@@ -1550,14 +1535,7 @@ fn after_the_update_each_computers_own_items_end_up_in_one_list_on_the_main() {
         assert!(rows[0].computer.is_none(), "{letter} is kept on A, the main");
     }
     assert_eq!(app.work_item_file(&item("b"), "plan.txt").expect("B's attachment, read on A"), plan);
-    // (A's list answers from its journal as soon as it takes B's items, a moment before each has
-    // its own file (088249e1e, #5567).)
-    let kept: serde_json::Value = until("B's item in a file of its own on A", Duration::from_secs(30), || {
-        serde_json::from_slice(&std::fs::read(queue_item_path(&two.a.home, &item("b"))).ok()?).ok()
-    });
-    let rows = kept["items"].as_array().unwrap();
-    assert_eq!(rows.len(), 1, "one item in its own file");
-    let moved = &rows[0];
+    let moved = two.saved_queue("A", "queue.savedItem", json!([item("b")]));
     assert_eq!(moved["id"], item("b"), "B's item in A's queue");
     assert_eq!(moved["sessions"][0]["session"], "ses_onbconversation1", "its conversation link is kept");
     assert_eq!(moved["sessions"][0]["computer"], two.b.key.as_str(), "and names the computer the conversation is on");
@@ -1568,9 +1546,9 @@ fn after_the_update_each_computers_own_items_end_up_in_one_list_on_the_main() {
         ["a", "b", "s"].iter().all(|letter| said.items.iter().filter(|listed| listed.id == item(letter) && listed.number.is_some()).count() == 1).then_some(())
     });
     until("B to note its items went to the main", Duration::from_secs(30), || {
-        two.b.home.join("run/work-queue/moved.json").exists().then_some(())
+        (!two.saved_queue("B", "queue.savedState", json!(["moved"])).is_null()).then_some(())
     });
-    assert_eq!(std::fs::read(two.b.home.join("run/work-queue/queues/usr_you.json")).unwrap(), b_own, "B's old queue file is set aside as it was");
+    assert_eq!(two.saved_queue("B", "queue.savedRows", json!([])), json!([]), "B keeps no items of its own then");
 
     // A's box starts again: B's item is still on the main, as it was, with its number and its file.
     two.stop_box("A");
@@ -1581,8 +1559,8 @@ fn after_the_update_each_computers_own_items_end_up_in_one_list_on_the_main() {
     let rows: Vec<_> = said.items.iter().filter(|listed| listed.id == item("b")).collect();
     assert_eq!(rows.len(), 1, "B's item is still listed once on A after A's box restarted: {rows:?}");
     assert_eq!(rows[0].number, Some(202), "and keeps its number");
-    let again: serde_json::Value = serde_json::from_slice(&std::fs::read(queue_item_path(&two.a.home, &item("b"))).expect("B's item still in its own file on A")).unwrap();
-    assert_eq!(again, kept, "B's item on A's disk as it was");
+    let again = two.saved_queue("A", "queue.savedItem", json!([item("b")]));
+    assert_eq!(again, moved, "B's item on A's disk as it was");
     assert_eq!(app.work_item_file(&item("b"), "plan.txt").expect("B's attachment, read on A after the restart"), plan);
 }
 
@@ -2075,6 +2053,117 @@ fn usage_turned_off_on_a_member_holds_when_keep_on_is_answered_on_the_main_first
     let install = install_id(&two.b.home);
     app_event(&b);
     until("B's event to arrive", Duration::from_secs(30), || (!capture.from(&install).is_empty()).then_some(()));
+}
+
+/// Turned off on A while B is away: B, back with a copy that still says on and with A away in turn,
+/// keeps what it records, sends nothing and says so. Once A says it's off, that's deleted; on
+/// again, what comes after goes.
+#[test]
+fn usage_turned_off_while_a_computer_is_away_reaches_it_before_anything_goes() {
+    let capture = Capture::start();
+    let two = TwoComputers::with_analytics(&capture.url);
+    let (app, b) = (two.app(), two.on_b());
+    put_analytics(&app, json!({ "noted": true }));
+    until("B to send", Duration::from_secs(60), || b.analytics().ok().filter(|status| status.sending && status.setup_wide));
+    app_event(&b);
+    let install = install_id(&two.b.home);
+    until("B's event to arrive", Duration::from_secs(30), || (!capture.from(&install).is_empty()).then_some(()));
+
+    two.stop_box("B");
+    let sent = capture.from(&install).len();
+    assert!(!app.set_analytics(false).expect("turned off on A").enabled);
+    two.stop_box("A");
+    two.start_box("B");
+    let ends = std::time::Instant::now() + Duration::from_secs(8);
+    while std::time::Instant::now() < ends {
+        let status = b.analytics().expect("B's switch");
+        assert!(!status.sending, "B sends before A has said how the switch stands: {status:?}");
+        assert_eq!((status.enabled, status.why.as_deref()), (true, Some("waiting")), "{status:?}");
+        app_event(&b);
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert_eq!(capture.from(&install).len(), sent, "B sent what it kept, though it had been turned off");
+
+    two.start_box("A");
+    let app = two.app();
+    until("B to hear it's off", Duration::from_secs(90), || b.analytics().ok().filter(|status| !status.enabled && status.setup_wide));
+    b_sends_nothing(&b, &capture, &install, sent, Duration::from_secs(2));
+    app.set_analytics(true).expect("turned on again on A");
+    until("B to send again", Duration::from_secs(30), || b.analytics().ok().filter(|status| status.sending));
+    app_event(&b);
+    until("B's next event to arrive", Duration::from_secs(30), || (capture.from(&install).len() > sent).then_some(()));
+}
+
+/// Turned off on B while A, the main computer, is starting again: it holds and is A's too, whatever
+/// B had on its way to A, and stays so. Nothing goes from B after it.
+#[test]
+fn usage_turned_off_on_a_member_while_the_main_restarts_holds_everywhere() {
+    let capture = Capture::start();
+    let two = TwoComputers::with_analytics(&capture.url);
+    let (app, b) = (two.app(), two.on_b());
+    put_analytics(&app, json!({ "noted": true }));
+    until("B to send", Duration::from_secs(60), || b.analytics().ok().filter(|status| status.sending && status.setup_wide));
+    let install = install_id(&two.b.home);
+    app.set_analytics(false).expect("turned off on A");
+    until("B to hear it", Duration::from_secs(30), || b.analytics().ok().filter(|status| !status.enabled));
+    two.stop_box("A");
+    // B's "on" can't reach A, and the "off" made after it is the one that counts.
+    std::thread::scope(|both| {
+        both.spawn(|| b.set_analytics(true));
+        std::thread::sleep(Duration::from_secs(1));
+        both.spawn(|| two.start_box("A"));
+        std::thread::sleep(Duration::from_millis(500));
+        let off = b.set_analytics(false).expect("turned off on B");
+        assert!(!off.enabled && !off.sending, "{off:?}");
+    });
+    let sent = capture.from(&install).len();
+    let app = two.app();
+    until("A to have the off", Duration::from_secs(90), || app.analytics().ok().filter(|status| !status.enabled && status.setup_wide));
+    // (Past every further try of the "on": 20 seconds.)
+    b_sends_nothing(&b, &capture, &install, sent, Duration::from_secs(22));
+    assert!(!app.analytics().expect("A's switch").enabled, "B's older on came after its off");
+}
+
+/// The switch set on either computer is both's, also with one of the two on an earlier release
+/// (`KUVO_TEST_BOX_A`, `KUVO_TEST_BOX_B`): each off holds, also after a restart of either, and an
+/// "on" from a computer that can't say what it had seen never undoes an off just made elsewhere.
+#[test]
+fn usage_set_on_either_computer_holds_on_both_with_one_on_an_earlier_release() {
+    let capture = Capture::start();
+    let two = TwoComputers::with_analytics(&capture.url);
+    let (app, b) = (two.app(), two.on_b());
+    let both = |what: &str, app: &BoxClient, on: bool| {
+        for (name, client) in [("A", app), ("B", &b)] {
+            // (Up to 100 seconds after a start: how often an older main computer's lease is told.)
+            until(&format!("{name}: {what}"), Duration::from_secs(120), || {
+                client.analytics().ok().filter(|status| status.enabled == on && status.setup_wide && status.why.as_deref() != Some("waiting"))
+            });
+        }
+    };
+    put_analytics(&app, json!({ "noted": true }));
+    both("the first value", &app, true);
+    b.set_analytics(false).expect("turned off on B");
+    both("B's off", &app, false);
+    b.set_analytics(true).expect("turned on again on B");
+    both("B's on, after its own off", &app, true);
+    app.set_analytics(false).expect("turned off on A");
+    both("A's off", &app, false);
+    if std::env::var_os("KUVO_TEST_BOX_B").is_some() && std::env::var_os("KUVO_TEST_BOX_A").is_none() {
+        let _ = b.set_analytics(true);
+        both("A's off, over an on B can't say it made after it", &app, false);
+        app.set_analytics(true).expect("turned on again on A");
+    } else {
+        b.set_analytics(true).expect("turned on on B, with A's off in view");
+    }
+    both("on again", &app, true);
+    two.stop_box("B");
+    two.start_box("B");
+    both("on, after B started again", &app, true);
+    app.set_analytics(false).expect("turned off on A");
+    both("A's second off", &app, false);
+    two.stop_box("A");
+    two.start_box("A");
+    both("off, after A started again", &two.app(), false);
 }
 
 #[test]

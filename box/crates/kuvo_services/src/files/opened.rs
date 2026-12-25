@@ -124,6 +124,9 @@ pub(crate) fn open_regular(path: &Path) -> Result<Opened, Unopened> {
     if !std::fs::metadata(path)?.is_file() {
         return Err(Unopened::Missing);
     }
+    if crate::artifacts::turnfiles::is_open_database(path) {
+        return Err(Unopened::Refused);
+    }
     let file = kuvo_os::files::open_without_waiting(path)?;
     let metadata = file.metadata().map_err(Unopened::from)?;
     if !metadata.is_file() {

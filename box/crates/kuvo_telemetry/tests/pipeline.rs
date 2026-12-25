@@ -13,7 +13,7 @@ use kuvo_telemetry::{
     classify,
     send::now_ms,
     store::{self, Outgoing},
-    values::{Count, Domain, Frames, Model, Ms, Seconds, Tokens, Usd, Version},
+    values::{Count, Frames, Model, Ms, Seconds, Tokens, Usd, Version},
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -151,7 +151,7 @@ async fn an_unreadable_switch_and_the_opt_outs_send_nothing() {
     // The setup's value, unreadable, is off too.
     let home = tempfile::tempdir().unwrap();
     let (setup, _) = Analytics::start(home.path().join("analytics"), config(&url, 0));
-    setup.setup_switch(SetupSwitch::Unreadable);
+    setup.setup_switch(SetupSwitch::Unreadable).await;
     setup.flush().await;
     assert!(!setup.status().sending);
 
@@ -205,13 +205,13 @@ async fn turning_it_off_deletes_what_waits_and_only_says_that_it_was_turned_off(
 #[tokio::test]
 async fn an_off_during_a_send_stops_what_is_left_of_it() {
     let kept = |enabled: bool, revision: u64| SetupSwitch::Kept {
-        enabled, noted: true, setup_id: "00112233445566778899aabbccddeeff".into(), setup_since: None, revision,
+        enabled, noted: true, setup_id: "00112233445566778899aabbccddeeff".into(), setup_since: None, revision, taken: None, epoch: 1,
     };
     for here in [true, false] {
         let (capture, url) = Capture::start(&[]).await;
         let home = tempfile::tempdir().unwrap();
         let (analytics, _ended) = Analytics::start(home.path().join("analytics"), config(&url, 600_000));
-        analytics.setup_switch(kept(true, 1));
+        analytics.setup_switch(kept(true, 1)).await;
         analytics.flush().await;
         let before = capture.requests();
         capture.holding.send_replace(true);
@@ -224,7 +224,7 @@ async fn an_off_during_a_send_stops_what_is_left_of_it() {
             let analytics = analytics.clone();
             let kept = kept(false, 2);
             async move {
-                if here { analytics.change(Some(false), false).await.unwrap() } else { analytics.setup_switch(kept) }
+                if here { analytics.change(Some(false), false).await.unwrap() } else { analytics.setup_switch(kept).await }
             }
         });
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -263,7 +263,7 @@ async fn failures_wait_on_disk_with_backoff_and_survive_a_restart() {
     // The next run sends what waited; only a 200 or 202 counted as sent.
     let (up, url) = Capture::start(&[]).await;
     let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
-    analytics.setup_switch(SetupSwitch::Local);
+    analytics.setup_switch(SetupSwitch::Local).await;
     until(|| up.events().iter().any(|e| e["name"] == "agent_crashed")).await;
     analytics.flush().await;
     assert!(store::Store::new(folder).queue(now_ms()).is_empty());
@@ -315,7 +315,7 @@ async fn a_persisted_crash_clears_its_fallback_mark_and_is_sent_once() {
         uptime_s: Some(12),
     }).unwrap();
     let (analytics, ended) = Analytics::start(folder.clone(), config(&url, 0));
-    analytics.setup_switch(SetupSwitch::Local);
+    analytics.setup_switch(SetupSwitch::Local).await;
     until(|| !folder.join("crashed").exists()).await;
     assert!(store::Store::new(folder.clone()).queue(now_ms()).iter().any(|event| event.name == "system_crashed"), "the fallback mark goes once the crash is queued");
     drop(analytics);
@@ -325,7 +325,7 @@ async fn a_persisted_crash_clears_its_fallback_mark_and_is_sent_once() {
     // The next run sends the queued crash once, with no second crash from the cleared mark.
     let (up, url) = Capture::start(&[]).await;
     let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
-    analytics.setup_switch(SetupSwitch::Local);
+    analytics.setup_switch(SetupSwitch::Local).await;
     analytics.flush().await;
     let events = up.events();
     let crashes: Vec<_> = events.iter().filter(|event| event["name"] == "system_crashed").collect();
@@ -347,7 +347,7 @@ async fn a_crash_queued_before_interruption_is_reported_once() {
     let original = home.path().join("original");
     std::fs::hard_link(folder.join("crashed"), &original).unwrap();
     let (analytics, ended) = Analytics::start(folder.clone(), unreachable());
-    analytics.setup_switch(SetupSwitch::Local);
+    analytics.setup_switch(SetupSwitch::Local).await;
     drop(analytics);
     ended.wait().await;
     assert_eq!(store.queue(now_ms()).iter().filter(|event| event.name == "system_crashed").count(), 1);
@@ -358,7 +358,7 @@ async fn a_crash_queued_before_interruption_is_reported_once() {
     let mut upgraded = config(&url, 0);
     upgraded.commit = Some("45240f21b".into());
     let (analytics, _) = Analytics::start(folder.clone(), upgraded);
-    analytics.setup_switch(SetupSwitch::Local);
+    analytics.setup_switch(SetupSwitch::Local).await;
     analytics.flush().await;
     assert_eq!(capture.events().iter().filter(|event| event["name"] == "system_crashed").count(), 1);
     assert!(!folder.join("crashed").exists());
@@ -385,7 +385,7 @@ async fn update_steps_wait_on_disk_and_survive_a_restart() {
     // The next run sends it once the server answers.
     let (up, url) = Capture::start(&[]).await;
     let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
-    analytics.setup_switch(SetupSwitch::Local);
+    analytics.setup_switch(SetupSwitch::Local).await;
     until(|| up.events().iter().any(|event| event["name"] == "update_step")).await;
     analytics.flush().await;
     let event = up.events().into_iter().find(|event| event["name"] == "update_step").unwrap();
@@ -435,8 +435,6 @@ async fn a_marker_in_anything_private_never_goes_out() {
     analytics.record(ToolUsed { agent: Some(Agent::Claude), tool: Some(classify::tool(&format!("{MARKER}_tool"))), calls: Count::new(1) });
     analytics.record(ToolUsed { agent: Some(Agent::Claude), tool: Some(classify::tool(&format!("mcp__{MARKER}__run"))), calls: Count::new(1) });
     analytics.record(IntegrationStatus { name: Some(classify::integration(MARKER)), state: Some(IntegrationState::Failed), ..Default::default() });
-    analytics.record(SiteVisited { domain: Domain::of_url(&format!("https://docs.example.com/{MARKER}?q={MARKER}#{MARKER}")) });
-    analytics.record(SiteVisited { domain: Domain::of_url(&format!("file:///Users/{MARKER}/notes.txt")) });
     analytics.record(SystemUncleanExit { previous_version: Version::new(MARKER), previous_uptime_s: None });
     // From the app: an unlisted property or value is refused whole.
     let refused = analytics.record_app(vec![("notification_acted".into(), serde_json::Map::from_iter([("kind".to_owned(), json!(MARKER))]))]);
@@ -456,8 +454,6 @@ async fn a_marker_in_anything_private_never_goes_out() {
     assert_eq!(turn["properties"]["provider"], "custom");
     assert_eq!(turn["properties"]["model"], "other");
     assert_eq!(turn["properties"]["cause"], "network");
-    let site = events.iter().find(|e| e["name"] == "site_visited").unwrap();
-    assert_eq!(site["properties"]["domain"], "example.com");
     assert!(events.iter().any(|e| e["name"] == "update_now_shown" && e["properties"]["surface"] == "desktop"));
 }
 
@@ -511,7 +507,6 @@ async fn an_event_for_each_dashboard_arrives_checked() {
         RoutineFinished { kind: Some(RoutineKind::Watch), status: Some(RoutineStatus::Completed), duration_ms: Ms::new(10) }.into(),
         BoxStarted { start_ms: Ms::new(300), ..Default::default() }.into(),
         ToolUsed { agent: Some(Agent::Cursor), tool: Some(ToolKind::Shell), calls: Count::new(2) }.into(),
-        SiteVisited { domain: Domain::of_host("github.com") }.into(),
         AskFinished { agent: Some(Agent::Antigravity), kind: Some(AskKind::Question), outcome: Some(AskOutcome::Answered), wait_ms: Ms::new(5) }.into(),
     ];
     let wanted: Vec<&str> = events.iter().map(Event::name).collect();
@@ -551,7 +546,7 @@ async fn crash_and_unclean_context_survives_a_restart_and_reports_uptime() {
         uptime_s: Some(12),
     }).unwrap();
     let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
-    analytics.setup_switch(SetupSwitch::Local);
+    analytics.setup_switch(SetupSwitch::Local).await;
     analytics.flush().await;
     let events = capture.events();
     let crash = events.iter().find(|event| event["name"] == "system_crashed").expect("system_crashed");
@@ -577,7 +572,7 @@ async fn an_idle_sender_makes_no_requests_and_takes_no_wakeups() {
     store::Store::new(folder.clone()).set_local(None, true, None).unwrap();
     let (capture, url) = Capture::start(&[]).await;
     let (analytics, _) = Analytics::start(folder, config(&url, 180_000));
-    analytics.setup_switch(SetupSwitch::Local);
+    analytics.setup_switch(SetupSwitch::Local).await;
     analytics.flush().await;
     assert!(analytics.status().sending);
     let woke = analytics.wakes();
@@ -601,12 +596,12 @@ async fn nothing_is_recorded_or_written_before_the_first_launch_note() {
     analytics.flush().await;
     // The setup's value, the note not shown yet, holds it too.
     let setup_id = "00112233445566778899aabbccddeeff".to_owned();
-    analytics.setup_switch(SetupSwitch::Kept { enabled: true, noted: false, setup_id: setup_id.clone(), setup_since: None, revision: 1 });
+    analytics.setup_switch(SetupSwitch::Kept { enabled: true, noted: false, setup_id: setup_id.clone(), setup_since: None, revision: 1, taken: None, epoch: 1 }).await;
     analytics.flush().await;
     assert_eq!(capture.requests(), 0);
     assert!(!folder.exists(), "nothing written: no IDs, queue, log or markers");
     // Shown on another of the setup's computers: this one starts.
-    analytics.setup_switch(SetupSwitch::Kept { enabled: true, noted: true, setup_id: setup_id.clone(), setup_since: None, revision: 1 });
+    analytics.setup_switch(SetupSwitch::Kept { enabled: true, noted: true, setup_id: setup_id.clone(), setup_since: None, revision: 1, taken: None, epoch: 1 }).await;
     analytics.record(FeatureUsed { feature: Some(Feature::AskAside) });
     analytics.flush().await;
     let events = capture.events();
@@ -625,14 +620,14 @@ async fn an_off_here_holds_until_the_setups_value_here_has_taken_it() {
     let home = tempfile::tempdir().unwrap();
     let folder = home.path().join("analytics");
     let setup_id = "00112233445566778899aabbccddeeff".to_owned();
-    let kept = |enabled: bool, revision: u64| SetupSwitch::Kept { enabled, noted: true, setup_id: setup_id.clone(), setup_since: None, revision };
+    let kept = |enabled: bool, revision: u64| SetupSwitch::Kept { enabled, noted: true, setup_id: setup_id.clone(), setup_since: None, revision, taken: None, epoch: 1 };
     let (analytics, ended) = Analytics::start(folder.clone(), config(&url, 0));
-    analytics.setup_switch(kept(true, 3));
+    analytics.setup_switch(kept(true, 3)).await;
     analytics.flush().await;
     assert!(analytics.status().sending);
     analytics.change(Some(false), false).await.unwrap();
     // The main computer couldn't take it: the setup's value as it was comes again.
-    analytics.setup_switch(kept(true, 3));
+    analytics.setup_switch(kept(true, 3)).await;
     analytics.flush().await;
     let status = analytics.status();
     let pending = status.pending_off.clone().expect("the off is pending");
@@ -645,7 +640,7 @@ async fn an_off_here_holds_until_the_setups_value_here_has_taken_it() {
     // Keep On answered on another computer, or any newer value before the main computer took the
     // off: still off here (no clock is compared).
     for revision in [4, 1_000] {
-        analytics.setup_switch(kept(true, revision));
+        analytics.setup_switch(kept(true, revision)).await;
         analytics.record(FeatureUsed { feature: Some(Feature::AskAside) });
         analytics.flush().await;
         assert!(!analytics.status().sending, "the setup's value {revision}");
@@ -656,52 +651,52 @@ async fn an_off_here_holds_until_the_setups_value_here_has_taken_it() {
     // After a restart it still holds, before and after the setup's value reaches it.
     let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
     assert_eq!(analytics.status().pending_off, Some(pending.clone()));
-    analytics.setup_switch(kept(true, 4));
+    analytics.setup_switch(kept(true, 4)).await;
     analytics.record(FeatureUsed { feature: Some(Feature::AskAside) });
     analytics.flush().await;
     assert!(!analytics.status().sending);
     // The main computer took another off (an earlier one of this computer's): not this one.
-    let change = |revision| OffTaken { setup_id: setup_id.clone(), revision };
-    analytics.taken(pending.id + 1, change(5));
+    let change = |revision| OffTaken { setup_id: setup_id.clone(), revision, at: None, epoch: None };
+    analytics.taken(pending.id + 1, change(5)).await;
     analytics.flush().await;
     assert_eq!(analytics.status().pending_off, Some(pending.clone()));
     // It took this one, in change 5: off here until the value here is that change.
-    analytics.taken(pending.id, change(5));
+    analytics.taken(pending.id, change(5)).await;
     analytics.flush().await;
     assert_eq!(analytics.status().pending_off.and_then(|pending| pending.taken), Some(change(5)));
-    analytics.setup_switch(kept(true, 4));
+    analytics.setup_switch(kept(true, 4)).await;
     analytics.flush().await;
     assert!(!analytics.status().sending);
     // Another setup's value (this computer moved to another setup), however new: still off here,
     // and passed on again, to that setup.
-    let elsewhere = SetupSwitch::Kept { enabled: true, noted: true, setup_id: "ffeeddccbbaa99887766554433221100".into(), setup_since: None, revision: 9 };
-    analytics.setup_switch(elsewhere);
+    let elsewhere = SetupSwitch::Kept { enabled: true, noted: true, setup_id: "ffeeddccbbaa99887766554433221100".into(), setup_since: None, revision: 9, taken: None, epoch: 1 };
+    analytics.setup_switch(elsewhere).await;
     analytics.flush().await;
     assert!(!analytics.status().sending);
     assert_eq!(analytics.status().pending_off.map(|pending| pending.taken), Some(None), "to be passed on again");
-    analytics.setup_switch(kept(true, 4));
-    analytics.taken(pending.id, change(5));
+    analytics.setup_switch(kept(true, 4)).await;
+    analytics.taken(pending.id, change(5)).await;
     analytics.flush().await;
     assert_eq!(capture.requests(), before, "nothing went while the off was pending");
 
     // The setup's value has it: off everywhere, and no longer pending.
-    analytics.setup_switch(kept(false, 5));
+    analytics.setup_switch(kept(false, 5)).await;
     analytics.flush().await;
     assert_eq!(analytics.status().pending_off, None);
     let switch: Value = serde_json::from_slice(&std::fs::read(folder.join("switch.json")).unwrap()).unwrap();
     assert!(switch.get("pendingOff").is_none(), "{switch}");
     // An "on" after it, from another computer: this one sends again.
-    analytics.setup_switch(kept(true, 6));
+    analytics.setup_switch(kept(true, 6)).await;
     analytics.flush().await;
     assert!(analytics.status().sending);
     // An older value, read before and passed on late: an older "on" never replaces a newer value;
     // an older "off" stops it all the same.
-    analytics.setup_switch(kept(false, 7));
-    analytics.setup_switch(kept(true, 6));
+    analytics.setup_switch(kept(false, 7)).await;
+    analytics.setup_switch(kept(true, 6)).await;
     analytics.flush().await;
     assert!(!analytics.status().sending, "an older on replaced a newer off");
-    analytics.setup_switch(kept(true, 8));
-    analytics.setup_switch(kept(false, 7));
+    analytics.setup_switch(kept(true, 8)).await;
+    analytics.setup_switch(kept(false, 7)).await;
     analytics.flush().await;
     assert!(!analytics.status().sending);
 }
@@ -716,7 +711,7 @@ async fn an_unreadable_switch_here_is_off_against_the_setups_on() {
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("switch.json"), b"{\"enabled\": false, \"pendingOff\": \"later\"}").unwrap();
     let (analytics, _) = Analytics::start(folder, config(&url, 0));
-    analytics.setup_switch(SetupSwitch::Kept { enabled: true, noted: true, setup_id: "00112233445566778899aabbccddeeff".into(), setup_since: None, revision: 3 });
+    analytics.setup_switch(SetupSwitch::Kept { enabled: true, noted: true, setup_id: "00112233445566778899aabbccddeeff".into(), setup_since: None, revision: 3, taken: None, epoch: 1 }).await;
     analytics.record(FeatureUsed { feature: Some(Feature::AskAside) });
     analytics.flush().await;
     assert!(!analytics.status().sending);
@@ -745,18 +740,24 @@ async fn an_off_that_cant_be_written_still_holds() {
 fn a_pending_off_holds_until_the_setups_value_has_the_change_that_took_it() {
     use kuvo_telemetry::{OffTaken, PendingOff, pending_off_stands};
     let id = || "00112233445566778899aabbccddeeff".to_owned();
-    let kept = |enabled, revision| SetupSwitch::Kept { enabled, noted: true, setup_id: id(), setup_since: None, revision };
+    let kept = |enabled, revision| SetupSwitch::Kept { enabled, noted: true, setup_id: id(), setup_since: None, revision, taken: None, epoch: 1 };
     let waiting = PendingOff { id: 7, taken: None };
     for setup in [SetupSwitch::Local, SetupSwitch::Unreadable, kept(true, 9), kept(false, 9), kept(true, u64::MAX)] {
         assert!(pending_off_stands(&waiting, &setup), "not taken yet: {setup:?}");
     }
-    let taken = PendingOff { id: 7, taken: Some(OffTaken { setup_id: id(), revision: 5 }) };
+    let taken = PendingOff { id: 7, taken: Some(OffTaken { setup_id: id(), revision: 5, at: None, epoch: None }) };
     assert!(pending_off_stands(&taken, &SetupSwitch::Local));
     assert!(pending_off_stands(&taken, &SetupSwitch::Unreadable));
     assert!(pending_off_stands(&taken, &kept(true, 4)), "the value here is older than the change");
     assert!(!pending_off_stands(&taken, &kept(false, 5)), "the value here has it");
     assert!(!pending_off_stands(&taken, &kept(true, 6)), "an on after it");
-    let other = SetupSwitch::Kept { enabled: true, noted: true, setup_id: "f".repeat(32), setup_since: None, revision: 99 };
+    // A main computer that keeps each computer's last choice: the value has this very one, or not.
+    let has = |revision, here| SetupSwitch::Kept { enabled: true, noted: true, setup_id: id(), setup_since: None, revision, taken: Some(here), epoch: 2 };
+    let numbered = PendingOff { id: 7, taken: Some(OffTaken { setup_id: id(), revision: 5, at: Some(70), epoch: Some(1) }) };
+    assert!(pending_off_stands(&numbered, &has(9, 60)), "another main computer's changes, never this one");
+    assert!(!pending_off_stands(&numbered, &has(6, 70)), "an on after it");
+    assert!(!pending_off_stands(&numbered, &kept(true, 6)), "an older main computer kept the value since");
+    let other = SetupSwitch::Kept { enabled: true, noted: true, setup_id: "f".repeat(32), setup_since: None, revision: 99, taken: None, epoch: 1 };
     assert!(pending_off_stands(&taken, &other), "another setup's value");
 }
 
@@ -795,7 +796,9 @@ async fn daily_summary_sends_setup_weeks_from_setup_date_and_omits_when_unknown(
         setup_id: "00112233445566778899aabbccddeeff".into(),
         setup_since: None,
         revision: 1,
-    });
+        taken: None,
+        epoch: 1,
+    }).await;
     let events = wait_daily(&analytics, &capture).await;
     let summary = events.iter().find(|e| e["name"] == "daily_summary").expect("daily_summary");
     assert!(summary["properties"].get("setup_weeks").is_none(), "missing date must omit setup_weeks: {summary}");
@@ -813,7 +816,9 @@ async fn daily_summary_sends_setup_weeks_from_setup_date_and_omits_when_unknown(
         setup_id: "00112233445566778899aabbccddeeff".into(),
         setup_since: Some(days_ago(28)),
         revision: 1,
-    });
+        taken: None,
+        epoch: 1,
+    }).await;
     analytics.record(FeatureUsed { feature: Some(Feature::AskAside) });
     let events = wait_daily(&analytics, &capture).await;
     let summary = events.iter().find(|e| e["name"] == "daily_summary").expect("daily_summary");
@@ -832,7 +837,9 @@ async fn daily_summary_sends_setup_weeks_from_setup_date_and_omits_when_unknown(
         setup_id: "ffeeddccbbaa99887766554433221100".into(),
         setup_since: Some(days_ago(14)),
         revision: 2,
-    });
+        taken: None,
+        epoch: 1,
+    }).await;
     let events = wait_daily(&analytics, &capture).await;
     let summary = events.iter().find(|e| e["name"] == "daily_summary").expect("daily_summary");
     assert_eq!(summary["properties"]["setup_id"], "ffeeddccbbaa99887766554433221100");
@@ -850,6 +857,34 @@ async fn daily_summary_sends_setup_weeks_from_setup_date_and_omits_when_unknown(
     let events = wait_daily(&analytics, &capture).await;
     let summary = events.iter().find(|e| e["name"] == "daily_summary").expect("daily_summary");
     assert_eq!(summary["properties"]["setup_weeks"], 0);
+}
+
+/// Earlier versions sent each site the browser opened as an event with its domain. One they
+/// left waiting never goes, and what waited beside it still does.
+#[tokio::test]
+async fn an_event_left_waiting_with_a_sites_domain_is_dropped() {
+    let (capture, url) = Capture::start(&[]).await;
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("analytics");
+    let (analytics, ended) = Analytics::start(folder.clone(), config(&url, 0));
+    analytics.change(None, true).await.unwrap();
+    drop(analytics);
+    ended.wait().await;
+    let waiting = [
+        json!({"name": "site_visited", "at": now_ms(), "properties": {"surface": "box", "domain": "example.com"}}),
+        json!({"name": "agent_crashed", "at": now_ms(), "properties": {"surface": "box", "agent": "claude"}}),
+    ];
+    std::fs::write(folder.join("queue.jsonl"), waiting.map(|event| format!("{event}\n")).concat()).unwrap();
+
+    let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
+    analytics.setup_switch(SetupSwitch::Local);
+    analytics.flush().await;
+    let sent = capture.events();
+    assert!(sent.iter().any(|event| event["name"] == "agent_crashed"), "{sent:?}");
+    let logged = std::fs::read_to_string(analytics.store().log_path()).unwrap();
+    for text in [serde_json::to_string(&sent).unwrap(), logged] {
+        assert!(!text.contains("site_visited") && !text.contains("example.com"), "{text}");
+    }
 }
 
 /// A sender whose endpoint never answers: nothing goes out, and nothing waits on the network.
@@ -911,7 +946,7 @@ async fn off_clears_versions_and_crash_files() {
         assert!(folder.join(store::VERSIONS).exists() && folder.join("crashed").exists());
         if setup_off {
             let setup_id = "00112233445566778899aabbccddeeff".to_owned();
-            analytics.setup_switch(SetupSwitch::Kept { enabled: false, noted: true, setup_id, setup_since: None, revision: 2 });
+            analytics.setup_switch(SetupSwitch::Kept { enabled: false, noted: true, setup_id, setup_since: None, revision: 2, taken: None, epoch: 1 }).await;
             analytics.flush().await;
         } else {
             analytics.change(Some(false), false).await.unwrap();
@@ -932,7 +967,7 @@ async fn off_clears_versions_and_crash_files() {
 #[tokio::test]
 async fn start_waits_for_the_setups_switch_before_clearing_or_sending() {
     let setup_id = "00112233445566778899aabbccddeeff".to_owned();
-    let kept = |enabled: bool| SetupSwitch::Kept { enabled, noted: true, setup_id: setup_id.clone(), setup_since: None, revision: 4 };
+    let kept = |enabled: bool| SetupSwitch::Kept { enabled, noted: true, setup_id: setup_id.clone(), setup_since: None, revision: 4, taken: None, epoch: 1 };
 
     // Stale off here, on in the setup.
     let (capture, url) = Capture::start(&[]).await;
@@ -948,7 +983,7 @@ async fn start_waits_for_the_setups_switch_before_clearing_or_sending() {
     analytics.flush().await;
     assert!(!analytics.status().sending);
     assert!(folder.join("crashed").exists() && folder.join("running").exists(), "nothing cleared before the setup's switch");
-    analytics.setup_switch(kept(true));
+    analytics.setup_switch(kept(true)).await;
     analytics.flush().await;
     let sent = names(&capture.events());
     for name in ["system_crashed", "system_unclean_exit", "feature_used"] {
@@ -968,8 +1003,95 @@ async fn start_waits_for_the_setups_switch_before_clearing_or_sending() {
     let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
     analytics.record(FeatureUsed { feature: Some(Feature::BotCreated) });
     analytics.flush().await;
-    analytics.setup_switch(kept(false));
+    analytics.setup_switch(kept(false)).await;
     analytics.flush().await;
     assert_eq!(capture.requests(), 0, "nothing kept goes out once the setup says off");
     assert_eq!(files_in(&folder), ["identity.json", "switch.json"]);
+}
+
+/// The setup's switch as this computer last had it is "on", and its main computer hasn't said how
+/// it stands now: nothing goes, at a start or after a new connection, and what waits is counted.
+/// "Off" then deletes it; "on" sends it.
+#[tokio::test]
+async fn nothing_goes_until_the_main_computer_has_said_how_the_switch_stands() {
+    let setup_id = "00112233445566778899aabbccddeeff".to_owned();
+    let kept = |enabled: bool, revision| SetupSwitch::Kept { enabled, noted: true, setup_id: setup_id.clone(), setup_since: None, revision, taken: None, epoch: 1 };
+    let event = || FeatureUsed { feature: Some(Feature::BotCreated) };
+    for on in [true, false] {
+        let (capture, url) = Capture::start(&[]).await;
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("analytics");
+        let store = store::Store::new(folder.clone());
+        store.identity().unwrap();
+        store.set_local(None, true, None).unwrap();
+        let crash = Outgoing { name: "agent_crashed".into(), at: now_ms(), properties: Default::default() };
+        std::fs::write(folder.join("queue.jsonl"), format!("{}\n", serde_json::to_string(&crash).unwrap())).unwrap();
+        let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
+        analytics.setup_unheard(kept(true, 4)).await;
+        for _ in 0..150 {
+            analytics.record(event());
+        }
+        analytics.flush().await;
+        let status = analytics.status();
+        assert!(status.enabled && status.waiting && !status.sending && status.why == Some(Why::Waiting), "{status:?}");
+        assert_eq!(capture.requests(), 0, "sent before the main computer said how the switch stands");
+        analytics.setup_switch(kept(on, if on { 4 } else { 5 })).await;
+        analytics.flush().await;
+        if !on {
+            assert_eq!(capture.requests(), 0, "what waited went out though it's off");
+            assert_eq!(files_in(&folder), ["identity.json", "switch.json"]);
+            continue;
+        }
+        let sent = names(&capture.events());
+        assert_eq!(sent.iter().filter(|name| *name == "feature_used").count(), 100, "a hundred wait at most");
+        assert!(sent.iter().any(|name| name == "agent_crashed"), "{sent:?}");
+
+        // A new connection: held again, then turned off elsewhere meanwhile.
+        analytics.setup_unheard(kept(true, 4)).await;
+        assert!(analytics.status().waiting);
+        let before = capture.requests();
+        analytics.record(event());
+        analytics.flush().await;
+        assert_eq!(capture.requests(), before, "sent before it was heard again");
+        analytics.setup_switch(kept(false, 5)).await;
+        analytics.flush().await;
+        assert_eq!(capture.requests(), before);
+        // On again once heard: it goes by itself.
+        analytics.setup_switch(kept(true, 6)).await;
+        analytics.setup_unheard(kept(true, 6)).await;
+        analytics.record(event());
+        analytics.flush().await;
+        assert_eq!(capture.requests(), before);
+        analytics.setup_switch(kept(true, 6)).await;
+        until(|| capture.requests() > before).await;
+    }
+}
+
+/// An "off" its main computer took, when another took over that never had it: it holds, and is
+/// passed on again.
+#[tokio::test]
+async fn an_off_the_next_main_computer_never_had_is_passed_on_again() {
+    let (capture, url) = Capture::start(&[]).await;
+    let home = tempfile::tempdir().unwrap();
+    let setup_id = "00112233445566778899aabbccddeeff".to_owned();
+    let kept = |enabled: bool, revision, taken, epoch| SetupSwitch::Kept { enabled, noted: true, setup_id: setup_id.clone(), setup_since: None, revision, taken: Some(taken), epoch };
+    let (analytics, _) = Analytics::start(home.path().join("analytics"), config(&url, 0));
+    analytics.setup_switch(kept(true, 3, 0, 1)).await;
+    analytics.change(Some(false), false).await.unwrap();
+    analytics.flush().await;
+    let before = capture.requests();
+    let id = analytics.status().pending_off.unwrap().id;
+    let took = |revision, at, epoch| OffTaken { setup_id: setup_id.clone(), revision, at: Some(at), epoch: Some(epoch) };
+    analytics.taken(id, took(4, 70, 1)).await;
+    assert!(analytics.status().pending_off.unwrap().taken.is_some());
+    // The next one is at the same change by another computer's choice.
+    analytics.setup_switch(kept(true, 4, 0, 2)).await;
+    let status = analytics.status();
+    assert!(!status.sending && status.pending_off == Some(kuvo_telemetry::PendingOff { id, taken: None }), "{status:?}");
+    analytics.taken(id, took(5, 90, 2)).await;
+    analytics.setup_switch(kept(false, 5, 90, 2)).await;
+    assert!(!analytics.status().sending && analytics.status().pending_off.is_none());
+    analytics.setup_switch(kept(true, 6, 90, 2)).await;
+    assert!(analytics.status().sending);
+    assert_eq!(capture.requests(), before);
 }

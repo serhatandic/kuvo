@@ -7,6 +7,7 @@ import { openLine, request, until, write } from "./adapter.mjs";
 import { asksWhich } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { askFirst, stopFixtureHolders } from "./claude.mjs";
+import { saveItems } from "./queue-store.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const words = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
@@ -216,8 +217,7 @@ test("waiting counts include a bot’s delegated ask and open Work Queue items o
   here.agents.script("Ask about it", [asksWhich("q1", "Choose next step", ["Ship"]), words("Shipping.")]);
   write(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id: bot, name: "Scout" }));
   write(path.join(folder, "session"), root);
-  const queue = (owner, items) => write(path.join(here.home, "run", "work-queue", "queues", owner + ".json"),
-    JSON.stringify({ formatVersion: 1, items }));
+  const queue = (owner, items) => saveItems(path.join(here.home, "run", "work-queue"), owner, items);
   const item = (letter, status, extra = {}) => ({ id: "wqi_" + letter.repeat(20), title: letter, status, ...extra });
   const linked = item("l", "todo", { sessions: [{ session: work }], updated: { at: 2 } });
   queue("usr_you", [
@@ -227,7 +227,6 @@ test("waiting counts include a bot’s delegated ask and open Work Queue items o
   queue(root, [
     item("d", "done", { sessions: [{ session: work }] }),
     item("c", "canceled", { sessions: [{ session: work }] }),
-    { ...linked, updated: { at: 1 } },
   ]);
   const record = await here.start().ready();
   const counts = async () => (await request(record, "GET", "kuvo/waiting", undefined, headers)).json;
@@ -314,25 +313,28 @@ for (const posted of [false, true]) {
   });
 }
 
-test("what a session it started asks shows in the chat too, once the starter had its time, and is answered from there", { timeout: 60000 }, async t => {
+test("what a session it started asks shows in the chat too once it's the person's, and is answered from there", { timeout: 60000 }, async t => {
   const { computer } = await bench(t, { agents: true });
   const here = await computer("engine-started-asks");
   const [chat, work, other] = ["ses_chat", "ses_fix", "ses_other"];
   for (const id of [chat, other]) here.agents.seed(id, { directory: here.home });
-  here.agents.seed(work, { directory: here.home, title: "Fix the upload tests", metadata: { kuvo: { startedBy: chat } } });
+  here.agents.seed(work, { directory: here.home, title: "Fix the upload tests", metadata: { kuvo: { startedBy: chat, wake: ["asks"] } } });
   here.agents.script("Ask about it", [asksWhich("q1", "Choose next step", ["Ship", "Wait"]), words("Shipping.")]);
-  const record = await here.start(undefined, { KUVO_TEST_STARTER_FIRST_MS: "2500" }).ready();
+  const record = await here.start().ready();
   const asks = async id => (await request(record, "GET", `kuvo/sessions/${id}/asks`, undefined, headers)).json.asks;
-  const line = await openLine(record, "", `kuvo/sessions/${chat}/asks/events`, headers, 20000);
+  const line = await openLine(record, "", `kuvo/sessions/${chat}/asks/events`, headers, 50000);
   t.after(() => line.close());
   const frames = line.frames();
   assert.deepEqual((await frames.next()).value.asks, []);
+  await here.agents.holdTurn(chat);
   assert.equal((await request(record, "POST", `kuvo/sessions/${work}/send`, { id: "msg_askAbout", words: "Ask about it", delivery: "steer" }, headers)).status, 200);
   const own = await until(async () => (await asks(work))[0], "The session never asked.", 20000, 50);
   assert.equal(own.shown.in, undefined);
+  await new Promise(resolve => setTimeout(resolve, 4000));
   assert.deepEqual(await asks(chat), [], "its starter answers first");
 
-  // It comes by itself, with where it's asked.
+  // Its starter reads it and says nothing to it: it comes by itself, with where it's asked.
+  await here.agents.finishTurn(chat);
   const shown = (await frames.next()).value.asks[0];
   assert.equal(shown.id, own.id);
   assert.deepEqual(shown.shown.in, { session: work, title: "Fix the upload tests" });
