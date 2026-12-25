@@ -3303,11 +3303,15 @@ impl Service {
         })
     }
 
-    /// Whether no turn can begin in `session` now: its folder is gone, or its agent can't be used.
+    /// Whether no turn can begin in `session` now: its folder is gone (and no worktree
+    /// that it brings back), or its agent can't be used.
     async fn turns_away(&self, session: &str) -> io::Result<bool> {
         let header = self.store.read(session).await?.ok_or(ErrorKind::NotFound)?;
         let folder = header.directory().map(PathBuf::from).ok_or(ErrorKind::NotFound)?;
-        if !tokio::fs::metadata(folder).await.is_ok_and(|found| found.is_dir()) {
+        let folders = self.folders.get().cloned();
+        let here = tokio::task::spawn_blocking(move || folder.is_dir() || folders.is_some_and(|folders| folders.could_come_back(&folder)));
+        // (A disk that doesn't answer isn't there.)
+        if !tokio::time::timeout(Duration::from_secs(5), here).await.is_ok_and(|here| here.unwrap_or(false)) {
             return Ok(true);
         }
         let provider = header.shared_fields().get("model").and_then(|model| model["providerID"].as_str()).unwrap_or_default();

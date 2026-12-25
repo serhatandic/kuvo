@@ -24,10 +24,12 @@ use kuvo_agents::{
     session_runs::{HandedTurn, Handover, SessionRuns, Update},
     session_store::{MessageOrder, SessionStore},
 };
+use kuvo_store::folders::{Folders, Keeper};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
-    path::PathBuf,
+    path::{Path, PathBuf},
+    pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -1133,6 +1135,19 @@ async fn the_next_round_of_a_wake_up_takes_the_place_of_one_nobody_can_settle() 
     assert_eq!(said, [TURN, "msg_cut", "msg_other", "msg_second", "msg_third"]);
 }
 
+/// A worktree that was put away.
+struct PutAway;
+
+impl Keeper for PutAway {
+    fn bring_back<'a>(&'a self, folder: &'a Path) -> Pin<Box<dyn Future<Output = std::io::Result<()>> + Send + 'a>> {
+        Box::pin(async move { std::fs::create_dir_all(folder) })
+    }
+
+    fn could_bring_back(&self, _: &Path) -> bool {
+        true
+    }
+}
+
 // Its conversation's folder was gone as it came due, so its agent was never asked: once the folder is
 // back, the next round goes in its place.
 #[tokio::test]
@@ -1151,7 +1166,13 @@ async fn the_next_round_goes_though_the_one_before_was_turned_away() {
     // (Another would only be turned away as well.)
     let turned_away = async || runs.listed("ses_held").await.unwrap().unwrap()[0]["turnedAway"] == true;
     assert_eq!((prompts(&case), turned_away().await), (0, false));
-    std::fs::create_dir(folder).unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    assert!(turned_away().await);
+    std::fs::remove_dir(&folder).unwrap();
+    // (In a worktree that was put away, it's a start that brings it back.)
+    let (folders, keeper): (Folders, Arc<dyn Keeper>) = (Folders::default(), Arc::new(PutAway));
+    folders.kept_by(&keeper);
+    runs.use_folders(folders);
     assert!(turned_away().await);
     let mut next = wake_up("Every day, again");
     next.id = "msg_second".into();
