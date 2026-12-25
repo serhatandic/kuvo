@@ -218,7 +218,8 @@ fn stopped_machine(
     let desktop = remove_tree_synced(&identity);
     let credentials = cleanup::clear(&files).and_then(|()| {
         remove_file_synced(&files.path("run/launch.env"))?;
-        remove_file_synced(&files.path("run/launch.notes"))
+        remove_file_synced(&files.path("run/launch.notes"))?;
+        remove_file_synced(&files.path(crate::set_up_on::NOTE))
     });
     for error in [&desktop, &credentials]
         .into_iter()

@@ -765,7 +765,7 @@ impl Work {
             return said(format!("The user has it now: they see what \"{title}\" asks, and answer it there. Carry on with the rest."));
         }
         let at = super::told::now();
-        let (kept, answered) = match ask {
+        let (kept, answered, in_words) = match ask {
             Ask::Question(question) => {
                 let asked = Question::of(&question);
                 let given = args.get("answer").filter(|given| match given {
@@ -786,12 +786,13 @@ impl Work {
                 let asker = question["asker"].as_str().unwrap_or(id);
                 let form = question["id"].as_str().unwrap_or_default();
                 let shown = asked.said(&fields);
+                let in_words = asked.answer_words(given, &fields);
                 let body = json!({ "answer": fields, "by": by["name"] });
                 if let Err(error) = engine.answer(asker, form, body).await {
                     return refused(format!("Couldn't answer it: {}", error.0));
                 }
                 let kept = json!({ "ask": form, "what": format!("Asks: {}", asked.summary()), "decision": "answer", "reason": format!("{shown} ({reason})"), "by": by, "at": at });
-                (kept, format!("Answered \"{title}\"."))
+                (kept, format!("Answered \"{title}\"."), in_words)
             }
             Ask::Permission(permission) => {
                 let decision = text("decision");
@@ -834,7 +835,7 @@ impl Work {
                 } else {
                     format!("Denied: {shown}. \"{title}\" is told why.")
                 };
-                (kept, answered)
+                (kept, answered, None)
             }
         };
         // Record the settlement here as well as on the feed: the answering
@@ -864,6 +865,7 @@ impl Work {
             answered_session: Some(kuvo_engine::StartedSession {
                 session: id.to_owned(), title,
                 computer: kuvo_engine::StartedComputer { id: here.id, name: here.name },
+                answer: in_words,
             }),
             ..said(answered)
         }

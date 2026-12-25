@@ -446,6 +446,7 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     write(path.join(home, "run/feedback/local.json"), JSON.stringify({
       format: 1, install: "a".repeat(32), key: "b".repeat(32), draft: { message: "Unsent feedback" },
     }));
+    write(path.join(home, "run/set-up-on.json"), JSON.stringify({ version: 1, salt: "c".repeat(32), machine: "d".repeat(64) }));
     write(path.join(home, "run/tray.json"), JSON.stringify({ version: 1, enabled: false }));
     write(path.join(home, "box/pins.json"), JSON.stringify({ formatVersion: 1, pins: { bot_golden: 0, bot_gone: false, later_kind: "kept" }, future: true }));
     write(path.join(home, "run/at-computer.json"), JSON.stringify({ v: 1, own: { state: "away", since: 1790000000000 }, others: {} }));

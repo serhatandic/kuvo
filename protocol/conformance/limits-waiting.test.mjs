@@ -306,7 +306,9 @@ for (const [name, agent] of Object.entries(agents)) {
       const now = await request(box.listener, "POST", `kuvo/sessions/${id}/queue/msg_keptFirst/now`, {}, headers, 20000);
       assert.equal(now.status, 200, now.text);
       await box.idles(id, 1, "The one sent never ended.");
-      const held = await until(async () => { const shown = await queue(id); return shown.limit && shown.items?.length === 1 && shown; }, () => `It never stopped at the limit.\n${box.log()}`, 20000, 50);
+      let last;
+      const held = await until(async () => { last = await queue(id); return last.limit && last.items?.length === 1 && last; },
+        () => `It never stopped at the limit: ${JSON.stringify(last)}\n${fs.readFileSync(path.join(box.home, "run", "queues.json"), "utf8")}\n${box.log()}`, 20000, 50);
       waitsAWhile(held);
       assert.deepEqual(held.items.map(item => item.words), ["From the lead: one more for the icons."]);
       assert.equal(await told(id, "From the lead: finish the drafts."), 1);

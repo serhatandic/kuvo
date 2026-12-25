@@ -8,10 +8,22 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - Wake-ups and watches are kept safely in one place on each computer, and yours come along with the update. One that’s due while Kuvo updates or restarts goes once: it isn’t lost and doesn’t come twice. For the first minutes after this update, until Kuvo is sure that the new version works, they wait and can’t be changed.
+- What you never allow counts on all your computers, however many rules there are. With over 500 on one computer, its rules weren’t shared at all, and nothing said so. The page now names the rules there’s no room for on the others.
+- **Delete everything** takes your sign-ins, keys and the Vault first, and a file it can’t delete no longer stops the rest: Kuvo names the folder that stays. If the computer goes off half way, the next Kuvo you install here finishes it, and Git forgets the worktrees that went.
+- Removing Kuvo and keeping its data signs out all it can, also when one sign-in can’t be cleared.
+- A bot’s settings name the model it really runs on, also after you switched it in its chat. “Model unavailable” shows only when it can’t run.
 - On Windows, an agent can set its wake-ups and watches from its shell too, with `kuvo-wake`. On every computer that command now asks Kuvo itself. While Kuvo restarts it waits, and it says so when Kuvo isn't running or when it isn't known whether a change went through.
+- A long question named in a conversation (**Asked: …**) stays inside the column, cut off with “…”. An answer an agent gave to several questions of another session at once reads as words, each question with its answer, instead of as code.
+- A conversation that reaches its usage limit, or that you stop, right after your message always waits as it says. On a busy computer that wait could be lost, and what was waiting then stayed where it was.
+- What Claude Code left running in the background goes on when Kuvo updates or starts again just as a turn ends. It could be stopped, and stay shown as running.
+- Saving is lighter on the disk: folders that haven’t changed aren’t written out again with every save.
+- Kuvo installs with one line in a terminal on Windows and the Mac too: `irm https://kuvo.run/install.ps1 | iex` in PowerShell, `curl -fsSL https://kuvo.run/install.sh | sh` on a Mac. It downloads Kuvo for your computer, checks it and opens it. On a Mac that has Kuvo already, it only opens it.
 - What’s New is a page beside your sidebar now, with every version since 0.8.0, newest first. After an update that moves things it opens once, when you start Kuvo, and each thing that moved opens its new place. After a smaller one a note says what’s new for a few seconds, and after fixes alone nothing shows. It works offline, marks the version you had when you skipped a few, and says which of your computers hasn’t updated yet. It’s in **⋯** › Help, and the update card and Help no longer list changes of their own.
+- If Kuvo can’t get an update from GitHub, it looks for it at a second address of Kuvo’s own. Every update is checked as before, wherever it comes from.
+- Kuvo gets its updates also on a network that uses its own certificates, such as a company’s, if your computer trusts them.
 - Just after Kuvo starts, what you change on another computer (its Marketplace, Library, archived conversations or waiting messages) works right away. It could fail because the Work Queue was still starting. Work Queue items, search and changes wait a moment for it too, and items named in a chat always get their links.
 - A group chat with thousands of messages opens on your other computers too. It said its computer couldn’t be reached. Following one there also takes far less data.
+- Your other computers list all conversations of a computer that has very many. From about 19,000 on they kept showing an old list, and a computer you added showed none. One on an earlier Kuvo shows the newest ones until it’s updated.
 - Kuvo clears its old copies of your OpenCode conversations once it has checked, message by message, that they’re all in OpenCode’s own database. It can hand back more than a gigabyte. Your own OpenCode isn’t touched.
 - Conversations from before Kuvo’s faster way of saving them move over by themselves, quietly and a few at a time, and their old copies go once every message is checked. On a computer with many of them that frees hundreds of megabytes, and an old conversation opens at once.
 - What a bot is due to do starts on time also when another bot is being deleted at that moment. It could start up to a minute late.
@@ -24,6 +36,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Usage from your other computers comes when you look at it, and Insights says **Updating…** until it’s all there. For a computer that’s offline it shows the last numbers and says from when they are.
 - Only a computer you approved can join your computers. Your main computer now checks that itself, also when a computer that hasn’t updated yet made the code. If it refuses one, update Kuvo on the computer that showed the code and get a new code there.
 - A Linux computer you had already worked on joins with the number you compared in **Add a Computer**. It used to join with another key than the one you approved.
+- A change to the Work Queue saves sooner on a very busy computer: it no longer waits behind another change that’s itself waiting for the computer.
 - The Work Queue is saved more safely and with less work for your disk. A change to an item, with its links and history, is saved whole or not at all, even if your computer goes off in the middle of it, and it’s never made twice.
 - What a session asks the bot or session that started it no longer asks you too. You see it, and hear of it once, when its starter gives it to you, ends its turn without an answer, or can’t run. In the session itself you can always see and answer it.
 - A bot’s work can be read again while the bot itself is at work.
@@ -75,6 +88,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - In Settings › Permissions you can name a command, a file or a website and say never ask, always ask or never allow. It holds in every session, in Full Access too, and the row names the agents it can’t hold for.
 - **Asked Most This Week** in Settings › Permissions shows what your agents asked you about most, on all your computers. **Stop Asking** ends it for every session, with **Undo** beside it. The counts stay on your computers.
 - **Never ask** for a command in Settings › Permissions also holds where an agent runs it from another folder or together with other commands you never want to be asked about, as in `cd site && npm test`.
+- In Settings › Permissions, **Always ask** now counts over a wider or crossing **Never ask**. With “always ask” for `*--force*` and “never ask” for `git push *`, a forced push asks. A **Never ask** for a part of what’s always asked, like `git push origin *` within `git push *`, still holds, and **Never allow** counts over both. What an older version asked you about, this one asks about too.
+- A folder you no longer allow in Settings › Permissions is asked about again in the sessions you already have too. It used to stay allowed there.
 - A rule for a file or folder now holds whether an agent asks for it by its full path or by its path in the project, and with OpenCode for what it reads too.
 - Settings › Sessions has what every session goes by, on all your computers: one text of instructions for every coding agent, what new sessions start with, and what happens while you work. Your subagents are a page behind it.
 - What you choose for all your computers no longer comes undone when another computer changes something at the same moment, or when Kuvo stops halfway.

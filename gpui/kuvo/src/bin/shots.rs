@@ -1107,6 +1107,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "landed-changing", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "landed-lines", width: 1280., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "landed-lines-narrow", width: 760., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    // Asked a long question, and an answer it gave to a session's two.
+    Screen { slug: "landed-long", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "landed-long-narrow", width: 760., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "landed-steps", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[("m2", 1)], walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-elsewhere", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-setting-gone", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -2549,6 +2552,17 @@ fn landed(stand_in: &StandIn, slug: &str) {
     };
     if matches!(slug, "asking-save-saved" | "asking-save-declined") {
         record("key", "vault", "STAGING_API_KEY", if slug == "asking-save-saved" { "You saved it in your Vault." } else { "Not saved." }, None);
+        return;
+    }
+    if slug.starts_with("landed-long") {
+        const LONG: &str = "Should a request over the limit wait its turn or be refused at once? Waiting keeps older apps working, and refusing at once says plainly what happened and lets the caller decide when to try again.";
+        stand_in.add_message("ses_dark", step("m1", 60_000., says("One thing first: where the limits are counted decides the rest."), json!([{ "line": format!("Asked: {LONG}"), "answer": "msg_ask_a" }])));
+        stand_in.add_message("ses_dark", step("m2", 50_000., json!([{ "type": "tool", "id": "t1", "name": "kuvo-browser_answer_ask", "title": "Answered a session", "doing": "Answering a session",
+            "answeredSession": { "session": "ses_copy", "title": "Pricing page copy", "computer": { "id": "here", "name": "Studio" },
+                "answer": { "line": "Price: Yearly first; Trial: Two weeks", "words": "**Which price comes first?**\n\nYearly first\n\n**How long is the trial?**\n\nTwo weeks" } },
+            "state": { "status": "completed", "input": { "session": "ses_copy", "answer": "{\"1\": \"Yearly first\", \"2\": \"Two weeks\"}", "reason": "The brief says so." }, "content": [{ "type": "text", "text": "Answered." }] } }]), json!([])));
+        stand_in.add_message("ses_dark", step("m3", 45_000., says("Meanwhile I moved the counter out of the request handler."), json!([])));
+        stand_in.add_message("ses_dark", answer("msg_ask_a", 40_000., LONG.into(), "Refuse it at once", false));
         return;
     }
     let asked = json!([{ "line": format!("Asked: {ASKED}"), "answer": "msg_ask_a" }]);

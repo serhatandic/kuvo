@@ -356,7 +356,7 @@ impl SendState {
 
     /// Takes what the other computer kept as the baseline, where it's these lists, or sends what
     /// makes it these. True once there's a baseline to go on from.
-    pub async fn answer(&mut self, relay: &relay::Sender, host: &Host, has: &Has, now: Millis) -> bool {
+    pub async fn answer(&mut self, relay: &relay::Sender, host: &Host, has: &Has, now: Millis, long: bool) -> bool {
         let Some((check, _, lists)) = self.checking.take_if(|(check, ..)| check.at == has.at) else { return false };
         // (Never behind what it keeps, whatever this computer's clock says.)
         self.latest_revision = self.latest_revision.max(has.base);
@@ -369,7 +369,7 @@ impl SendState {
         // (The lists go whole at the next round otherwise.)
         let Some(delta) = difference(&lists, &check, has, at) else { return true };
         self.latest_revision = at;
-        if send_content(relay, host, "setupListsDelta", &serde_json::to_value(delta).expect("delta serializes"), now).await {
+        if send_content(relay, host, "setupListsDelta", &serde_json::to_value(delta).expect("delta serializes"), now, long).await {
             self.pending = Some((at, now, lists));
         }
         false
@@ -400,7 +400,7 @@ impl SendState {
         let at = now.max(self.latest_revision.saturating_add(1));
         self.latest_revision = at;
         content["at"] = json!(at);
-        if send_content(relay, host, "setupLists", &content, now).await {
+        if send_content(relay, host, "setupLists", &content, now, false).await {
             self.legacy = Some((digest, now));
         }
     }
@@ -492,7 +492,7 @@ impl SendState {
         self.asked = false;
         // Only retransmissions of identical content reuse a revision.
         self.latest_revision = at;
-        if send_content(relay, host, field, &content, now).await {
+        if send_content(relay, host, field, &content, now, peer.supports(crate::parts::LONG_FEATURE)).await {
             self.pending = Some((at, first_sent, current));
         } else {
             // Some parts might have landed; don't try another delta until a

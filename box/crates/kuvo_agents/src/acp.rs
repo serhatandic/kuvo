@@ -268,9 +268,11 @@ impl Agent for Acp {
             // A start held for memory must not hold up replacement of the resident.
             self.shared.halt();
             for process in self.shared.running().await {
-                if let Some(from) = process.earliest_turn()
-                    && !process.rpc.prepare(from).await
-                {
+                let Some(from) = process.earliest_turn() else {
+                    process.rpc.prepare_idle().await;
+                    continue;
+                };
+                if !process.rpc.prepare(from).await {
                     join_all(checking.iter().map(Conversation::unprepare_records)).await;
                     return Err(io::Error::other(format!(
                         "{}'s holder couldn't keep its turns for the next resident.",

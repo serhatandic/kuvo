@@ -15,16 +15,8 @@ impl Writer {
         draft: Draft,
         sender: String,
     ) -> Result<Option<Value>, Refusal> {
-        let guard = self.lock().await?;
-        let writer = self.clone();
         let operation = draft.edit.operation.clone();
-        let decision = tokio::task::spawn_blocking(move || {
-            let _guard = guard;
-            writer.decide_draft(&draft, &sender)
-        })
-        .await
-        .map_err(internal)?;
-        match decision {
+        match self.in_turn(move |writer| Ok(writer.decide_draft(&draft, &sender))).await? {
             Ok(answer) => {
                 Ok(answer)
             }

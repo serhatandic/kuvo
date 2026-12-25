@@ -351,7 +351,7 @@ impl Owner {
         let mut next = self.link.clone();
         next.shared.extend(given);
         next.note_kept_skills(kept);
-        next.check_capacity()?;
+        next.check_capacity(self.link.room())?;
         self.commit(next).await?;
         Ok(Response::ok(json!({})))
     }

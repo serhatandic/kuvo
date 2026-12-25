@@ -5,6 +5,7 @@ pub mod at_computer;
 mod attention;
 pub mod calls;
 mod computer_words;
+pub mod copies;
 pub mod copy_delta;
 pub mod conversation;
 pub mod devices;
