@@ -260,6 +260,24 @@ impl Approvals {
         }
     }
 
+    /// What a new bot here works with: Full Access, which making one confirms for this computer,
+    /// unless you turned it off here. How your own sessions start stays as it is.
+    pub fn for_new_bot(&self) -> std::io::Result<Approval> {
+        kuvo_store::new_sessions::change_approvals(&self.home, |kept| {
+            let start = Start::of(kept);
+            let on = kept.entry("fullAccess").or_insert(json!(true)) == &json!(true);
+            if Start::of(kept).here() != start.here() {
+                start.keep(kept);
+            }
+            on
+        }).map(|on| if on { Approval::FullAccess } else { self.default_approval() })
+    }
+
+    /// What one would work with, before it's made.
+    pub fn of_new_bot(&self) -> Approval {
+        if self.kept().get("fullAccess") == Some(&Value::Bool(false)) { self.default_approval() } else { Approval::FullAccess }
+    }
+
     /// When this box first kept approvals for new conversations (kept the first time it's asked).
     pub fn since(&self) -> std::io::Result<f64> {
         if let Some(since) = self.kept().get("since").and_then(Value::as_f64) {
