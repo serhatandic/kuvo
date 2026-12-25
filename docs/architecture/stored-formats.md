@@ -111,6 +111,8 @@ An item's `routeWrites` map fences forwarded edits: per sender, eight recent act
 
 0.7.2 and the betas of 0.8.0 kept them as files, in each bot's folder and in `wakes/<conversation>/`. They're taken in as Kuvo starts, all or none (`files` = `tried`). While the version that brings the database is on trial the files stay as they are and still count for the version it may go back to: each start takes them in afresh, nothing can be changed, and those that are due wait, three minutes at most. Once it stays, only the database counts (`taken`), and the files go to the trash for 30 days (`away`). A later update waits for nothing: both versions keep them here. Only someone who installs 0.7.2 by hand over a later version would have its old folder fire again.
 
+A conversation's attached file that a wake-up or watch names stays after the conversation is deleted, as one a bot's job names does (`attachment_changes.rs`).
+
 ### The Vault's list
 
 `kuvo_store::vault_list` has the tables. A row's JSON is canonical (sorted keys), since computers compare digests of those bytes, and keeps the fields this version doesn't know.

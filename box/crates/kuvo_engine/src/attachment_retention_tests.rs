@@ -150,6 +150,53 @@ async fn a_file_a_message_that_waits_has_stays_until_the_message_left() {
 }
 
 #[tokio::test]
+async fn a_file_a_wake_up_a_watch_or_a_bots_job_names_stays_as_long_as_that_does() {
+    use kuvo_store::{files, sqlite, wakes::{Database, Reading, Wake, Watch}};
+    let here = Here::new();
+    let home = here.home.path();
+    let names = ["ses_earlier", "ses_wake", "ses_watch", "ses_job", "ses_undone", "ses_before"];
+    let [earlier, wake, watch, job, undone, before] = names.map(|id| here.files(id));
+    let all = [&earlier, &wake, &watch, &job, &undone, &before];
+    let is_there = || all.map(|file| file.exists());
+    let said = |file: &Path| format!("Go on with {}", file.display());
+    // As the version before kept a wake-up, and the job of a bot with its copies.
+    std::fs::create_dir_all(home.join("wakes/ses_a/wakes")).unwrap();
+    std::fs::write(home.join("wakes/ses_a/session"), "ses_a").unwrap();
+    std::fs::write(home.join("wakes/ses_a/wakes/1800000000-Old"), said(&earlier)).unwrap();
+    let records = [("bots/bot_a/bot.json", &job), ("run/undone/ses_a.json", &undone), ("run/proposals/und_a.json", &before)];
+    for (record, file) in records {
+        let looked = attachment_changes::revision();
+        files::write_secret(&home.join(record), json!({ "job": { "details": said(file) } }).to_string().as_bytes()).unwrap();
+        assert_eq!(attachment_changes::if_unchanged(looked, || ()), None, "{record}");
+    }
+    let orphan = here.files("ses_orphan");
+    here.engine().reconcile_attachments().await.unwrap();
+    assert_eq!((is_there(), orphan.exists()), ([true, false, false, true, true, true], false), "nothing names two of them yet");
+
+    // In the database, which counts once this version stays.
+    for id in ["ses_wake", "ses_watch"] { here.files(id); }
+    let looked = attachment_changes::revision();
+    Database::of(home).write::<_, sqlite::Error>(|tables| {
+        tables.put_place(&kuvo_store::wakes::Place { id: "bot_a".into(), ..Default::default() })?;
+        tables.put_wake("bot_a", &Wake {
+            letters: "Wk".into(), name: "1800000000-Wk".into(), due: Some(1_800_000_000), repeat: None, note: said(&wake), summary: None, made: 1, sending: None,
+        })?;
+        assert_eq!(attachment_changes::if_unchanged(looked, || ()), None, "it isn't saved yet");
+        tables.put_watch("bot_a", &Watch {
+            letters: "Wt".into(), every: "5m".into(), check: format!("cat '{}'", watch.display()), note: "Look".into(), summary: None, next: 1, reading: Reading::default(),
+        })?;
+        tables.put_state("files", "taken")
+    }).unwrap();
+    here.engine().reconcile_attachments().await.unwrap();
+    assert_eq!(is_there(), [false, true, true, true, true, true]);
+
+    Database::of(home).write::<_, sqlite::Error>(|tables| tables.cancel_all("bot_a")).unwrap();
+    for (record, _) in records { std::fs::remove_file(home.join(record)).unwrap(); }
+    here.engine().reconcile_attachments().await.unwrap();
+    assert_eq!(is_there(), [false; 6]);
+}
+
+#[tokio::test]
 async fn whats_kept_of_the_conversations_is_made_again_when_its_damaged() {
     let here = Here::new();
     let shared = here.files("ses_shared");

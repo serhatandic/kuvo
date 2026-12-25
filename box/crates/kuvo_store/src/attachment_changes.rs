@@ -6,7 +6,7 @@ use std::sync::{
 };
 use std::{cell::RefCell, fs, io, path::Path, time::Duration};
 
-use crate::{format, messages, sqlite, work_queue};
+use crate::{format, messages, sqlite, wakes, work_queue};
 
 static CHANGES: RwLock<()> = RwLock::new(());
 static REVISION: AtomicU64 = AtomicU64::new(0);
@@ -80,6 +80,9 @@ const DIRECTORIES: &[&str] = &[
     "run/outbox/sending",
     "run/outbox/answers-owed",
     "run/replies",
+    // What a bot's job was, and its wake-ups: for its Undo, and for Redo.
+    "run/proposals",
+    "run/undone",
     "run/agents/hold",
     "run/agents/hold/evidence",
     // (A beta's, as is `group_chat*.json`: some may not be in the database.)
@@ -121,7 +124,7 @@ fn payload(path: &Path) -> bool {
         Some("json") => {
             matches!(
                 name,
-                Some("agent.json" | "session.json" | "edit-resend-v1.json" | "messages.json" | "group_chat.json" | "group_chat-v2.json")
+                Some("agent.json" | "session.json" | "edit-resend-v1.json" | "messages.json" | "group_chat.json" | "group_chat-v2.json" | "bot.json" | "job.json")
             ) || parent.ends_with("ask-replies")
                 || DIRECTORIES.iter().any(|dir| parent.ends_with(dir))
                 || RECORDS.iter().any(|file| path.ends_with(file))
@@ -193,6 +196,12 @@ pub fn saved_payloads(home: &Path, mut visit: impl FnMut(&str)) -> io::Result<()
             visit(&input.replace("\\/", "/"));
         }
     }
+    for all in wakes::from_files::saved(home).map_err(io::Error::other)? {
+        let text = serde_json::to_string(&all)?;
+        if may_reference(text.as_bytes()) {
+            visit(&text);
+        }
+    }
     let mut inspect = |path: &Path| -> io::Result<()> {
         let Some(bytes) = crate::files::read(path)? else {
             return Ok(());
@@ -238,7 +247,7 @@ pub fn saved_payloads(home: &Path, mut visit: impl FnMut(&str)) -> io::Result<()
     for dir in DIRECTORIES {
         directory(&home.join(dir), "")?;
     }
-    for (root, but) in [("agents/sessions", "messages.json"), ("groups", ""), ("group_chats", "")] {
+    for (root, but) in [("agents/sessions", "messages.json"), ("groups", ""), ("group_chats", ""), ("bots", "")] {
         entries(&home.join(root), |entry| {
             if entry.file_type()?.is_dir() {
                 directory(&entry.path(), but)?;
