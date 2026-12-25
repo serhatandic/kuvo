@@ -8,6 +8,7 @@ import test from "node:test";
 import { bench } from "./bench.mjs";
 import { openLine, queueReady, readJSON, until, write } from "./adapter.mjs";
 import { sessionOf } from "./engine.mjs";
+import { hideMessages, savedLine } from "./line.mjs";
 import { holdQueue } from "./queue-store.mjs";
 
 const operationKey = nonce => crypto.createHash("sha256").update(JSON.stringify([JSON.stringify(["tool", "kuvo/agent-tools", "ses_lead"]), nonce])).digest("base64url");
@@ -27,19 +28,6 @@ function madeOn(lab, title) {
     catch (error) { if (error.code === "ENOENT") return []; throw error; }
   });
 }
-// A real native-agent inbox which cannot be read or saved. Restore its exact
-// previous bytes (if any) before retrying the same durable tool operation.
-function blockInbox(lab, id) {
-  const file = path.join(lab.home, "agents", "sessions", id, "agent.json");
-  const before = fs.existsSync(file) ? fs.readFileSync(file) : undefined;
-  if (before) fs.unlinkSync(file);
-  fs.mkdirSync(file);
-  return () => {
-    fs.rmdirSync(file);
-    if (before) fs.writeFileSync(file, before);
-  };
-}
-
 test("a start cut short and sent again makes one session, given its task once; sent again after, it says the same", { timeout: 60000 }, async t => {
   const lab = await labWith(t, [["ses_lead", "Lead"]]);
   const record = await lab.start().ready();
@@ -68,7 +56,7 @@ test("a start cut short and sent again makes one session, given its task once; s
     assert.equal(made.length, 1, "made before the cut");
     assert.equal(saved.making.session, made[0].id);
     message = saved.making.prompt.id;
-    unblock = blockInbox(lab, made[0].id);
+    unblock = hideMessages(lab.home);
   } finally {
     release();
   }
@@ -115,7 +103,7 @@ test("a message cut short and sent again reaches its conversation once; sent aga
   assert.equal(ready.json.interrupted, false);
   await lab.agents.rows(record, "ses_target"); // finish its deferred transcript repair too
   // Its delivery isn't confirmed the first time: the call is to be sent again.
-  const unblock = blockInbox(lab, "ses_target");
+  const unblock = hideMessages(lab.home);
   let cut;
   try { cut = await send("message-cut-1"); }
   finally { unblock(); }
@@ -125,9 +113,7 @@ test("a message cut short and sent again reaches its conversation once; sent aga
   assert.ok(message);
   const again = await send("message-cut-1");
   if (again.status !== 200) {
-    const file = path.join(lab.home, "agents", "sessions", "ses_target", "agent.json");
-    const inbox = fs.existsSync(file) && fs.statSync(file).isFile() ? readJSON(file) : null;
-    assert.fail(again.text + "\nTarget state: " + JSON.stringify(inbox) + "\n" + resident.log());
+    assert.fail(again.text + "\nTarget state: " + JSON.stringify(savedLine(lab.home, "ses_target")) + "\n" + resident.log());
   }
   assert.equal(again.json.isError, false, again.json.text);
   assert.match(again.json.text, /^Sent to Target\./);
@@ -262,11 +248,15 @@ test("a refused send stays not sent and a retry reaches its target once", { time
   const lab = await labWith(t, [["ses_lead", "Lead"], ["ses_target", "Planning"]]);
   const record = await lab.start().ready();
   const ask = lab.connect(record);
-  const send = async (args, operation) => {
+  const send = async (args, operation, unreadable = false) => {
     // The running native tool block is replaced by the agent's completed block.
     // Its box-authored outcome must survive that replacement on the message route.
     await lab.agents.holdTurn("ses_lead", { name: "send_message", args });
-    const reply = await ask("POST", "kuvo/agent-tools", { name: "send_message", arguments: args, session: "ses_lead", operation });
+    const unblock = unreadable ? hideMessages(lab.home) : () => {};
+    let reply;
+    try {
+      reply = await ask("POST", "kuvo/agent-tools", { name: "send_message", arguments: args, session: "ses_lead", operation });
+    } finally { unblock(); }
     await lab.agents.finishTurn("ses_lead");
     const rows = await lab.agents.rows(record, "ses_lead");
     const step = rows.flatMap(row => row.content ?? []).filter(part => part.name === "kuvo_send_message").at(-1);
@@ -281,27 +271,23 @@ test("a refused send stays not sent and a retry reaches its target once", { time
 
   const args = { to: "Planning", text: "Check it." };
   await lab.agents.rows(record, "ses_target");
-  const unblock = blockInbox(lab, "ses_target");
-  let notSent;
-  try {
-    notSent = await send(args, "send-once");
-    assert.equal(notSent.status, 503, notSent.text);
-    assert.equal(notSent.json.retryToolCall, true);
-    assert.deepEqual(notSent.json.sendResult, { outcome: "refused", target: "Planning", words: "It couldn't be sent." });
+  const notSent = await send(args, "send-once", true);
+  assert.equal(notSent.status, 503, notSent.text);
+  assert.equal(notSent.json.retryToolCall, true);
+  assert.deepEqual(notSent.json.sendResult, { outcome: "refused", target: "Planning", words: "It couldn't be sent." });
 
-    // The reserved ID survived a cut before the prior write's outcome could
-    // be saved. A failed preflight on retry cannot disprove prior acceptance.
-    const file = progress(lab, "send-once");
-    const kept = readJSON(file);
-    delete kept.sendResult;
-    write(file, JSON.stringify(kept));
-    const uncertain = await send(args, "send-once");
-    assert.equal(uncertain.status, 503, uncertain.text);
-    assert.equal(uncertain.json.retryToolCall, true);
-    assert.deepEqual(uncertain.json.sendResult, {
-      outcome: "sent", target: "Planning", words: "Its delivery couldn't be confirmed.", unconfirmed: true,
-    });
-  } finally { unblock(); }
+  // The reserved ID survived a cut before the prior write's outcome could
+  // be saved. A failed preflight on retry cannot disprove prior acceptance.
+  const file = progress(lab, "send-once");
+  const kept = readJSON(file);
+  delete kept.sendResult;
+  write(file, JSON.stringify(kept));
+  const uncertain = await send(args, "send-once", true);
+  assert.equal(uncertain.status, 503, uncertain.text);
+  assert.equal(uncertain.json.retryToolCall, true);
+  assert.deepEqual(uncertain.json.sendResult, {
+    outcome: "sent", target: "Planning", words: "Its delivery couldn't be confirmed.", unconfirmed: true,
+  });
 
   const sent = await send(args, "send-once");
   assert.equal(sent.status, 200, sent.text);
@@ -317,7 +303,7 @@ test("a refused send stays not sent and a retry reaches its target once", { time
   // Some native agents publish the tool block after the call returns. Its
   // accepted/refused facts must still join that exact call (not the next retry).
   const lateArgs = { to: "Planning", text: "The native step arrives late." };
-  const restore = blockInbox(lab, "ses_target");
+  const restore = hideMessages(lab.home);
   let late;
   try {
     late = await ask("POST", "kuvo/agent-tools", {

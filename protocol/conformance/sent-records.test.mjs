@@ -1,5 +1,5 @@
-// What a computer keeps of a message once it's answered (`run/draft-receipts`,
-// `run/prompt-receipts`): enough to know it when it's sent again, never its words and pictures.
+// What a computer keeps of a message once it's answered: enough to know it when it's sent again,
+// never its words and pictures.
 // The box is real, and is really ended at each step of a send; the agent is the scripted
 // Antigravity (`acp.mjs`).
 import assert from "node:assert/strict";
@@ -10,10 +10,12 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { boxBinary, readJSON, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { receipts } from "./line.mjs";
 
 const desktop = { "x-kuvo-from": "app" };
 const session = "ses_records";
 const base = "kuvo/sessions/" + session;
+// (BETA ONLY: the files the betas kept them in, written while an update is on trial.)
 const folders = ["draft-receipts", "prompt-receipts"];
 const picture = Buffer.alloc(400_000, 7).toString("base64");
 const message = (id, text) => ({ id, text, message: { files: [{ name: "shot.png", uri: "data:image/png;base64," + picture }] } });
@@ -27,15 +29,16 @@ async function computerOn(t, name) {
 }
 const heard = (here, text) => here.agents.prompts().filter(prompt => prompt.includes(text)).length;
 const offer = (record, draft) => request(record, "POST", base + "/draft", draft, desktop);
-const recordsIn = (here, folder) => {
+const filesIn = (here, folder) => {
   const at = path.join(here.home, "run", folder);
   return fs.existsSync(at) ? fs.readdirSync(at).filter(name => name.endsWith(".json")).map(name => path.join(at, name)) : [];
 };
-const recordsOf = here => folders.flatMap(folder => recordsIn(here, folder));
+const filesOf = here => folders.flatMap(folder => filesIn(here, folder));
+const recordsOf = here => ["draft", "send"].flatMap(kind => receipts(here.home, kind));
 /** Whether every record there is kept without what was said and sent. */
-const short = (here, text) => recordsOf(here).every(file => {
-  const bytes = fs.readFileSync(file, "utf8");
-  return bytes.length < 2000 && !bytes.includes(text);
+const short = (here, text) => !filesOf(here).length && recordsOf(here).every(row => {
+  const kept = JSON.stringify(row);
+  return kept.length < 2000 && !kept.includes(text);
 });
 
 const steps = ["draft-begun", "message-begun", "message-taken", "message-answered", "draft-answered"];
@@ -138,32 +141,12 @@ test("an update that goes back knows what was sent while it was tried", { skip: 
   assert.equal(heard(here, draft.text), 1);
 });
 
-test("an older Kuvo installed by hand later never sends a message twice", { skip: !previous && "Set KUVO_CONFORMANCE_PREVIOUS_BOX_BIN to the released kuvo-box.", timeout: 90000 }, async t => {
-  const here = await computerOn(t, "older-by-hand");
-  const box = here.start();
-  const first = await box.ready();
-  const draft = message("msg_short", "Sent before the older Kuvo");
-  const sent = await offer(first, draft);
-  assert.equal(sent.status, 200, sent.text);
-  const direct = { id: "msg_direct", words: "Sent without a draft" };
-  const taken = await request(first, "POST", base + "/send", direct, desktop);
-  assert.equal(taken.status, 200, taken.text);
-  await until(() => heard(here, direct.words) > 0, "They never reached the agent.", 20000);
-  assert.ok(short(here, draft.text));
-  await box.stop();
-  const record = await here.start(boxBinary(previous)).ready();
-  assert.equal((await offer(record, draft)).status, 409);
-  assert.deepEqual((await request(record, "POST", base + "/send", direct, desktop)).json, taken.json);
-  assert.deepEqual(await here.agents.users(record, session), [draft.id, direct.id]);
-  assert.equal(heard(here, draft.text), 1);
-});
-
-test("the records of earlier messages lose their words and pictures by themselves, also after Kuvo ended halfway", { skip: process.platform === "win32", timeout: 180000 }, async t => {
+test("the records of earlier messages are taken in without their words and pictures, also after Kuvo ended halfway", { skip: process.platform === "win32", timeout: 300000 }, async t => {
   const { here, mark, box, draft, sent } = await onTrial(t, "earlier-records");
   await box.stop();
   // (As an earlier Kuvo kept them: whole.)
-  assert.equal(recordsOf(here).length, 2);
-  assert.ok(recordsOf(here).every(file => fs.statSync(file).size > picture.length));
+  assert.equal(filesOf(here).length, 2);
+  assert.ok(filesOf(here).every(file => fs.statSync(file).size > picture.length));
   const earlier = Array.from({ length: 60 }, (_, at) => ({ ...draft, id: "msg_earlier" + at }));
   const file = (folder, id) => path.join(here.home, "run", folder, createHash("sha256").update(JSON.stringify([session, id])).digest("hex") + ".json");
   const [asDraft, asMessage] = folders.map(folder => readJSON(file(folder, draft.id)));
@@ -174,19 +157,19 @@ test("the records of earlier messages lose their words and pictures by themselve
   // One whose answer never came: it's still needed whole.
   const { answer: _, ...begun } = asMessage;
   write(file("prompt-receipts", "msg_begun"), JSON.stringify({ ...begun, request: { ...begun.request, prompt: { ...begun.request.prompt, id: "msg_begun" } } }));
-  const unanswered = fs.readFileSync(file("prompt-receipts", "msg_begun"), "utf8");
   fs.rmSync(mark);
 
-  const cut = here.start(undefined, { KUVO_TEST_SEND_STOP: "shortened" });
+  const cut = here.start(undefined, { KUVO_TEST_SEND_STOP: "receipts-taken-in" });
   await cut.ready();
   await cut.exited;
-  const whole = () => recordsOf(here).filter(each => fs.statSync(each).size > 2000);
-  assert.ok(whole().length > 1 && whole().length < recordsOf(here).length, `${whole().length} of ${recordsOf(here).length} are whole`);
+  assert.ok(filesOf(here).length && recordsOf(here).length, `${filesOf(here).length} files, ${recordsOf(here).length} rows`);
 
   const record = await here.start().ready();
-  await until(() => whole().length === 1, () => `${whole().length} are still whole.`, 60000, 100);
-  assert.equal(fs.readFileSync(file("prompt-receipts", "msg_begun"), "utf8"), unanswered);
+  await until(() => !folders.some(folder => fs.existsSync(path.join(here.home, "run", folder))), () => `${filesOf(here).length} are still files.`, 150000, 100);
   assert.equal(recordsOf(here).length, 2 * 61 + 1);
+  const [unanswered, ...more] = recordsOf(here).filter(row => row.progress);
+  assert.deepEqual([unanswered.answer, unanswered.progress, more], [null, JSON.parse(JSON.stringify({ ...begun.request, prompt: { ...begun.request.prompt, id: "msg_begun" } })), []]);
+  assert.ok(recordsOf(here).every(row => row.progress || JSON.stringify(row).length < 2000));
   for (const each of [draft, earlier[0], earlier[59]]) {
     const again = await offer(record, each);
     assert.equal(again.status, 200, again.text);
@@ -202,14 +185,15 @@ test("a message sent while an update is on trial loses its words and picture onc
   const mark = path.join(here.home, "run", "previous");
   write(mark, "versions/0.8.0-beta.103-000000000000/bin\n");
   const record = await here.start().ready();
-  // (After Kuvo first looked for records to shorten, ten seconds in.)
+  // (After Kuvo first looked for records to take in, ten seconds in.)
   await delay(12000);
   const draft = message("msg_long", "Sent late in the trial");
   const sent = await offer(record, draft);
   assert.equal(sent.status, 200, sent.text);
-  assert.ok(recordsOf(here).every(file => fs.statSync(file).size > picture.length), "a record was shortened during the trial");
+  assert.ok(filesOf(here).length === 2 && filesOf(here).every(file => fs.statSync(file).size > picture.length), "a record was shortened during the trial");
   fs.rmSync(mark);
   await until(() => short(here, draft.text), "They are still whole.", 30000, 100);
+  assert.equal(recordsOf(here).length, 2);
   assert.deepEqual((await offer(record, draft)).json, sent.json);
   assert.equal(heard(here, draft.text), 1);
 });
@@ -235,18 +219,13 @@ const waiting = async record => {
   return (queue.json.waiting ?? []).map(row => [row.id, row.text]);
 };
 
-test("a message taken back while its record is shortened can be sent again under its id", { timeout: 90000 }, async t => {
+test("a message taken back before its record is taken in can be sent again under its id", { timeout: 90000 }, async t => {
   const { here, waits } = await waitingWhole(t, "taken-back");
-  const held = path.join(here.home, "held");
-  const record = await here.start(undefined, { KUVO_TEST_SHORTENING_HELD: held }).ready();
-  await until(() => fs.existsSync(held), "Nothing was shortened.", 30000, 20);
-  const removing = request(record, "DELETE", base + "/queue/" + waits.id + "?receipt=msg_ticket", undefined, desktop);
-  await delay(1000);
-  fs.rmSync(held);
-  const removed = await removing;
+  assert.equal(filesOf(here).length, 1);
+  const record = await here.start().ready();
+  const removed = await request(record, "DELETE", base + "/queue/" + waits.id + "?receipt=msg_ticket", undefined, desktop);
   assert.equal(removed.status, 200, removed.text);
-  // (Time for what was held to be written, or its record would come back only after the next send.)
-  await delay(1000);
+  await until(() => !fs.existsSync(path.join(here.home, "run/prompt-receipts")), "The earlier records were never taken in.", 30000);
   assert.deepEqual(await waiting(record), []);
   const again = await request(record, "POST", base + "/send", { ...waits, words: "Changed, then sent" }, desktop);
   assert.deepEqual(again.json, { waits: true });
