@@ -784,7 +784,7 @@ impl Projection {
         if self.bot && kind == TextKind::Text {
             let shown = bot_note::so_far(text).into_owned();
             let whole = format!("{text}{delta}");
-            // (Nothing, while its start may still become the mark.)
+            // (Nothing, while its line may still begin with a mark.)
             told = bot_note::so_far(&whole)
                 .strip_prefix(shown.as_str())
                 .filter(|more| !more.is_empty())
@@ -1989,9 +1989,9 @@ fn end_blocks(step: &mut Step, told: &mut Vec<Told>, at: u64, prior: Option<&Val
                 kind: *kind,
                 ordinal,
                 change: Block::Ended {
-                    text: match bot_note::unmarked(text) {
-                        Some(shown) if bot && *kind == TextKind::Text => shown.into_owned(),
-                        _ => text.clone(),
+                    text: match bot && *kind == TextKind::Text {
+                        true => bot_note::read_words(text).text.into_owned(),
+                        false => text.clone(),
                     },
                 },
             });

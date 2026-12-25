@@ -972,11 +972,13 @@ mod tests {
     /// refused by, with where the person does it.
     #[test]
     fn an_agent_reads_what_only_the_person_does_with_a_computer_and_where() {
-        for (rented, last, other) in [(false, "remove-kuvo", "cancel-sandbox"), (true, "cancel-sandbox", "remove-kuvo")] {
+        // (Remove Kuvo is a row of the page itself; a rented computer is cancelled instead.)
+        for rented in [false, true] {
             let page = json!({"groups":[kuvo_protocol::settings_pages::computer::persons(rented)]});
             let said = page_lines(Section::Computer, &page, &[]);
-            assert!(!said.contains(other), "{said}");
-            for (row, action) in [("state", "stop"), ("devices", "add"), (last, last)] {
+            assert!(!said.contains("remove-kuvo") && said.contains("cancel-sandbox") == rented, "{said}");
+            let cancel = rented.then_some(("cancel-sandbox", "cancel-sandbox"));
+            for (row, action) in [("state", "stop"), ("devices", "add")].into_iter().chain(cancel) {
                 let Mark::Never(why) = judged(Section::Computer, row, Some(action), None) else { panic!("{row}/{action}") };
                 assert!(said.contains(&format!("- {row}: ")) && said.contains(why), "{said}");
                 assert!(said.lines().any(|line| line.contains(&format!("action {action}: ")) && line.ends_with("[person only]")), "{said}");

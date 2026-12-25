@@ -22,7 +22,7 @@ use kuvo_box::install::{Carried, REAL_APP, REAL_ROOT};
 use kuvo_ui::{Appearance, Assets, Theme};
 use kuvo_installed_app::App as InstalledApp;
 
-use crate::remove_kuvo::{Follow, RemoveKuvo, RemoveKuvoEvent, Removes};
+use crate::remove_kuvo::{Ended, Follow, RemoveKuvo, RemoveKuvoEvent, Removes};
 
 /// `CREATE_NO_WINDOW`.
 const NO_WINDOW: u32 = 0x0800_0000;
@@ -123,8 +123,8 @@ impl Removes for ThisPc {
         self.running().ok_or_else(|| "it isn’t running.".to_owned())?.sheet()
     }
 
-    fn ended(&self, choice: &str) -> Result<(), String> {
-        self.asked(&["ended", REAL_ROOT, choice]).map(drop)
+    fn ended(&self, choice: &str) -> Result<Ended, String> {
+        self.asked(&["ended", REAL_ROOT, choice]).map(|_| Ended::Whole)
     }
 }
 
@@ -144,7 +144,7 @@ impl Removes for InTheApp {
         Removes::remove(&self.client, choice, discard)
     }
 
-    fn ended(&self, choice: &str) -> Result<(), String> {
+    fn ended(&self, choice: &str) -> Result<Ended, String> {
         self.this.ended(choice)
     }
 }
@@ -225,7 +225,7 @@ fn quietly(all: bool, this: Result<ThisPc, String>) -> i32 {
         }
         if choice.id == "all" && !plan.uncommitted.is_empty() {
             let lines: Vec<&str> = plan.uncommitted.iter().map(|tree| tree.line.as_str()).collect();
-            return Err(format!("Some worktrees have changes that aren’t committed, which deleting it too would delete: {}. Commit them, or uninstall Kuvo from Installed apps, where you can choose to delete them.", lines.join("; ")));
+            return Err(format!("Some worktrees have changes that aren’t committed, which deleting everything would delete: {}. Commit them, or uninstall Kuvo from Installed apps, where you can choose to delete them.", lines.join("; ")));
         }
         let started = this.remove(&choice.id, None)?;
         if started.state != "removed" {

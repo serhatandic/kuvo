@@ -18,7 +18,10 @@ pub(crate) trait Listed: Clone {
 
 impl Listed for WorkSession {
     fn place(&self) -> Before {
-        (self.started.unwrap_or_default() as u64, self.session.clone())
+        // COMPAT(2027-03-25): an older box, which says no group, goes by when they started. Goes with
+        // the app's other old-box fallbacks.
+        let at = if self.group.is_some() { self.ended } else { self.started };
+        (at.unwrap_or_default() as u64, self.session.clone())
     }
 
     fn session(&self) -> &str {
@@ -69,12 +72,15 @@ impl<T: Listed> Older<T> {
     /// now. Where none of `was` is among them, there may be some in between: all is read anew.
     pub fn heard(&mut self, was: &[T], now: &[T]) {
         let Some(last) = now.last().map(Listed::place) else { return self.start_over() };
-        let listed: HashSet<&str> = now.iter().map(Listed::session).collect();
-        if !was.is_empty() && !was.iter().any(|row| listed.contains(row.session())) {
+        // (Ones that failed long ago are ahead of the rest: they're in their place when it's read,
+        // and say nothing of what's between.)
+        let end = was.last().map(Listed::place);
+        let listed: HashSet<&str> = now.iter().filter(|row| row.place() >= last).map(Listed::session).collect();
+        if !was.is_empty() && !was.iter().any(|row| Some(row.place()) >= end && listed.contains(row.session())) {
             return self.start_over();
         }
         let known: HashSet<String> = self.rows.iter().map(|row| row.session().to_owned()).collect();
-        let pushed: Vec<T> = was.iter().filter(|row| row.place() < last && !known.contains(row.session())).cloned().collect();
+        let pushed: Vec<T> = was.iter().filter(|row| row.place() < last && Some(row.place()) >= end && !known.contains(row.session())).cloned().collect();
         self.rows.splice(0..0, pushed);
     }
 
@@ -111,8 +117,10 @@ impl<T: Listed> Older<T> {
             return;
         };
         let known: HashSet<String> = self.rows.iter().map(|row| row.session().to_owned()).collect();
+        let read = self.rows.len();
         self.rows.extend(rows.into_iter().filter(|row| !known.contains(row.session())));
-        self.ended = !more;
+        // (A page of nothing new would only be read again.)
+        self.ended = !more || self.rows.len() == read;
     }
 }
 
@@ -171,10 +179,36 @@ mod tests {
         older.take(read, Some((rows(3, 1), false)));
         assert!(!older.is_more(11, 3) && places(&older, &now).len() == 11);
 
+        // One from long ago that was listed ahead of the rest (it failed) and isn't any more: only in
+        // its own place, so none in between are missed.
+        let mut ahead = Older::default();
+        ahead.heard(&[rows(2, 2), rows(9, 7)].concat(), &rows(10, 8));
+        assert_eq!((places(&ahead, &rows(10, 8)), ahead.last(&rows(10, 8))), (vec![10, 9, 8, 7], Some((7, "ses_7".into()))));
+
+        // The same page once more is the end of it.
+        let (read, _) = ahead.begin(&rows(10, 8));
+        ahead.take(read, Some((rows(7, 7), true)));
+        assert!(!ahead.is_more(20, 3));
+
         // So many new ones that some may be missing between: read anew, never a list with a hole.
         let far = rows(30, 28);
         older.heard(&now, &far);
         assert!(older.is_more(30, 3) && places(&older, &far) == [30, 29, 28]);
+    }
+
+    #[test]
+    fn one_that_failed_long_ago_hides_no_gap() {
+        // (Ahead of the box's latest both times.)
+        let failed = || rows(1, 1);
+        let (mut older, latest) = (Older::default(), [failed(), rows(9, 7)].concat());
+        let (read, _) = older.begin(&latest);
+        older.take(read, Some((rows(6, 4), true)));
+        let now = [failed(), rows(10, 8)].concat();
+        older.heard(&latest, &now);
+        assert_eq!(places(&older, &now), [1, 10, 9, 8, 7, 6, 5, 4]);
+        let far = [failed(), rows(30, 28)].concat();
+        older.heard(&now, &far);
+        assert_eq!(places(&older, &far), [1, 30, 29, 28]);
     }
 
     #[test]

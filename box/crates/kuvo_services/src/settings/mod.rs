@@ -53,7 +53,7 @@ use kuvo_protocol::settings_pages::marks::{Marked, asks, does, elsewhere, never}
 
 /// The resident serves the pages, the vault's forms. Your Servers'
 /// sign-ins are its flows (`settings.flows`, advertised with the box's routes).
-pub const FEATURES: &[&str] = &["settings", "settings.tabs", "settings.room", "settings.away", "settings.app", "settings.vault", "claude-code", "remove-kuvo"];
+pub const FEATURES: &[&str] = &["settings", "settings.tabs", "settings.room", "settings.away", "settings.app", "settings.vault", "claude-code", "remove-kuvo", "remove-kuvo.page"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {

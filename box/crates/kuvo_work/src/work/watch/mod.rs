@@ -5,7 +5,8 @@
 //! until it's there, so none is lost to the box starting again; `run/work/told.json` says up to
 //! where in each session's conversation its starter was told, so what came after is what's news. Each changes its bot's work, for clients to read again.
 
-pub mod background;
+pub mod answers;
+mod background;
 mod catchup;
 mod due;
 mod held;
@@ -18,6 +19,7 @@ pub mod told;
 pub mod tools;
 pub mod turns;
 
+pub use answers::NewsElsewhere;
 pub use stopping::Stops;
 
 use std::{
@@ -50,7 +52,7 @@ const ARCHIVED_FOR: u64 = 7 * 86_400_000;
 const NOTE_MEMORY: u64 = 30 * 86_400_000;
 // How long a finish waits while its session's conversation can't be read, before it's told without
 // its report.
-const UNREAD_MOST: u64 = 30 * 60_000;
+const UNREAD_MOST: Duration = Duration::from_secs(30 * 60);
 // How many times a session heard of is read, each twice as long after the last, before it's let go
 // of until the next look back.
 const READ_AGAIN: u32 = 7;
@@ -169,15 +171,30 @@ struct Inner {
     // nothing of what they left running goes on.
     watching: Mutex<HashMap<String, tokio::time::Instant>>,
     over_since: Mutex<HashMap<String, tokio::time::Instant>>,
+    /// Those not told of while something they left running runs, by when their latest turn ended.
+    held_at: Mutex<HashMap<String, Option<u64>>>,
+    /// Since when a session's finish is put off by something that should pass in a moment.
+    delays: Mutex<HashMap<(String, Delay), tokio::time::Instant>>,
     changing: AtomicBool,
     started: tokio::time::Instant,
-    // A bot's sessions nobody is told of, shown to their bot once what they left running is over.
     // Whether what happened while the box was down has been looked at: until then, what it hears
     // doesn't move when it last heard of everything.
     caught: AtomicBool,
     over: AtomicBool,
     stopped: tokio_util::sync::CancellationToken,
 }
+
+/// What puts off a finish that's otherwise to be told.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Delay {
+    /// Its conversation can't be read.
+    Unread,
+    /// Its agent has yet to say something of what it left running.
+    Completion,
+}
+
+/// What's said of a session whose last turn was cut short and never went on.
+const CUT_SHORT: &str = "(Its last turn was cut short, and it hasn't gone on.)";
 
 impl Inner {
     fn caught(&self) {
@@ -222,6 +239,8 @@ impl Watcher {
             finishing: Mutex::default(),
             watching: Mutex::default(),
             over_since: Mutex::default(),
+            held_at: Mutex::default(),
+            delays: Mutex::default(),
             changing: AtomicBool::new(false),
             started: tokio::time::Instant::now(),
             caught: AtomicBool::new(false),
@@ -501,6 +520,9 @@ impl Watcher {
                 // finished together.
                 if lines.iter().all(|line| line.starts_with("[Session finished]")) {
                     metadata["kuvo"]["routineAt"] = json!(now());
+                }
+                if self.work().answers(starter, &lines).await {
+                    metadata["kuvo"]["answersYou"] = json!(true);
                 }
                 let message = BoxMessage {
                     id: id.clone(),
@@ -1037,7 +1059,6 @@ impl Watcher {
         if self.own_wake_holds(id, earlier.at).await {
             return false;
         }
-        self.kept().let_go_of(id).await;
         let running = background::Running::left_by(engine, id).await;
         let words = running.as_ref().map(|work| work.words()).unwrap_or_default();
         let line = self.work().finished_line(session, earlier.report(), &words);
@@ -1086,10 +1107,7 @@ impl Watcher {
         // message but no end yet: told as that turn ends, and looked at again meanwhile. One
         // unread for long is told without its report rather than not at all. A turn under way
         // that isn't an unanswered request (self-started or the user's own) has no finish waiting.
-        let unread_long = last.is_none()
-            && waited
-                .as_ref()
-                .is_some_and(|waited| was.open.is_none() && now().saturating_sub(waited.at) > UNREAD_MOST);
+        let unread_long = self.long(id, Delay::Unread, last.is_none()) && waited.is_some() && was.open.is_none();
         let under_way = last.as_ref().is_some_and(|last| last.under_way)
             || request.as_ref().is_some_and(|request| !request.ended);
         if (last.is_none() && !unread_long) || (under_way && (request.is_some() || waited.is_some())) {
@@ -1127,20 +1145,16 @@ impl Watcher {
         }
         let running = background::Running::left_by(engine, id).await;
         // Something it left running ended as its turn did: what it says of that is still to come.
-        if running.is_none()
-            && !unread_long
-            && engine.completion_waits(id)
-            && now().saturating_sub(since) < UNREAD_MOST
-        {
+        let completes = running.is_none() && !unread_long && engine.completion_waits(id);
+        let for_long = self.long(id, Delay::Completion, completes);
+        if completes && !for_long {
             return self.wait_for(id, since, asked, order).await;
         }
         let open = was.open.as_ref();
-        // A turn the user had with it is theirs: it's told of only as the request's end.
-        let yours = last
-            .as_ref()
-            .is_some_and(|last| last.began.kind == BeganBy::You);
+        // (A turn the user had with it is theirs: it's told of only as the request's end.)
+        let began = last.as_ref().map(|last| &last.began);
         if let Some(request) = &request {
-            match self.due(engine, id, request, open, running.as_ref(), yours).await {
+            match self.due(engine, id, request, open, running.as_ref(), began, waited.is_some()).await {
                 Due::Now => {}
                 Due::At(at) => {
                     let after = Duration::from_millis(at.saturating_sub(now()));
@@ -1154,6 +1168,7 @@ impl Watcher {
                         }
                         None => {
                             self.wait_for(id, since, asked, order).await;
+                            self.settle_in(id, after);
                             None
                         }
                     };
@@ -1165,8 +1180,9 @@ impl Watcher {
                 }
             }
         }
-        self.kept().let_go_of(id).await;
         self.inner.over_since.lock().expect("over since").remove(id);
+        self.inner.held_at.lock().expect("held at").remove(id);
+        self.inner.delays.lock().expect("delays").retain(|(session, _), _| session != id);
         let words = running.as_ref().map(|work| work.words()).unwrap_or_default();
         let report = match &request {
             Some(request) => request
@@ -1176,12 +1192,27 @@ impl Watcher {
                 .as_ref()
                 .and_then(|last| turns::final_message(turns::latest_turn(&last.whole))),
         };
+        let report = match last.as_ref().is_some_and(LastReply::cut_short) {
+            true => Some([report.as_deref().unwrap_or_default(), CUT_SHORT].join("\n").trim_start().to_owned()),
+            false => report,
+        };
         let line = self.work().finished_line(session, report, &words);
         let open = request.as_ref().zip(running.as_ref()).map(|(request, running)| request.told_with(running));
         let through = last.and_then(|last| last.end);
         let note = Note::told_of(request, open);
         let through = note.through.clone().or(through);
         self.tell_report(session, starter, line, Note { reply, through, ..note }).await;
+    }
+
+    /// Whether `delay` has put off the finish of `session` for too long. `on`: whether it still does.
+    fn long(&self, session: &str, delay: Delay, on: bool) -> bool {
+        let mut delays = self.inner.delays.lock().expect("delays");
+        let of = (session.to_owned(), delay);
+        if !on {
+            delays.remove(&of);
+            return false;
+        }
+        delays.entry(of).or_insert_with(tokio::time::Instant::now).elapsed() > UNREAD_MOST
     }
 
     /// Whether a wake-up `session` scheduled for itself within its request, asked at `asked`, holds

@@ -33,6 +33,8 @@ use std::{
 
 use crate::{App, version, versions};
 
+pub mod deleted;
+
 /// A version's bundle in its folder.
 pub const BUNDLE: &str = "bundle";
 const WHERE: &str = "where";
@@ -113,6 +115,34 @@ pub enum Spot {
     Not(String),
 }
 
+/// A process of the app, told by its program's file wherever its bundle goes meanwhile.
+#[derive(Clone, Debug)]
+pub struct Running {
+    id: u32,
+    file: (u64, u64),
+}
+
+impl Running {
+    fn of(id: u32) -> Option<Self> {
+        let file = fs::metadata(program_of(id)?).ok()?;
+        Some(Self { id, file: (file.dev(), file.ino()) })
+    }
+
+    pub fn still(&self) -> bool {
+        Self::of(self.id).is_some_and(|now| now.file == self.file)
+    }
+
+    /// Asks it to end.
+    pub fn end(&self) {
+        if self.still()
+            && let Ok(id) = i32::try_from(self.id)
+        {
+            // SAFETY: a plain call, with the number of a process this account runs.
+            unsafe { libc::kill(id, libc::SIGTERM) };
+        }
+    }
+}
+
 // MARK: The app's folder
 
 impl App {
@@ -125,6 +155,25 @@ impl App {
     /// choice, never the authorization command or the privileged checks.
     pub fn mac_fixture(folder: impl Into<PathBuf>) -> Self {
         Self { simulated_admin: true, ..Self::mac(folder) }
+    }
+
+    /// Where the app says where it is.
+    pub fn where_file(&self) -> PathBuf {
+        self.folder.join(WHERE)
+    }
+
+    /// The app that said last that it's open, where it still is: its process, and its bundle wherever that
+    /// has gone. `id`: its bundle ID (the number may be another program's by now).
+    pub fn still_open(&self, id: &str) -> Option<(u32, PathBuf)> {
+        let (_, process) = self.open()?;
+        let program = program_of(process)?;
+        let bundle = program.ancestors().find(|folder| folder.extension().is_some_and(|kind| kind == "app"))?;
+        Info::of(bundle).is_some_and(|info| info.id == id).then(|| (process, bundle.to_owned()))
+    }
+
+    /// The app's processes, to follow while its bundle goes.
+    pub fn running_now(&self) -> Vec<Running> {
+        self.mac_running().into_iter().filter_map(|(id, _)| Running::of(id)).collect()
     }
 
     /// Where the bundle is, as the app said the last time it opened.
@@ -297,14 +346,18 @@ impl App {
     }
 }
 
+/// Whether macOS runs the app from a place of its own, apart from where the person put it.
+pub fn translocated(bundle: &Path) -> bool {
+    bundle.components().any(|part| part.as_os_str() == "AppTranslocation")
+}
+
 /// Where a bundle is, as far as putting a version there from `versions` goes.
 pub fn spot(bundle: &Path, versions: &Path) -> Spot {
     location(bundle, versions, false)
 }
 
 fn location(bundle: &Path, versions: &Path, simulated_admin: bool) -> Spot {
-    let text = bundle.to_string_lossy();
-    if text.contains("/AppTranslocation/") {
+    if translocated(bundle) {
         return Spot::Not("Kuvo was opened where macOS keeps it apart, so it can’t update itself. Move it to Applications and open it from there.".into());
     }
     let Some(parent) = bundle.parent() else { return Spot::Not("Kuvo isn’t in a folder.".into()) };

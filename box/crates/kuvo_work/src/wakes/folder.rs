@@ -297,7 +297,7 @@ pub fn read(folder: &Path, detail: Detail) -> Listing {
                 id: name,
                 due: parsed.due,
                 summary: wake_summary(&note, given.as_deref()),
-                note: shown(&note, 400, detail),
+                note: shown(&kuvo_store::bot_words::as_set(&note), 400, detail),
                 every: parsed.every().map(str::to_owned),
                 cancel_key,
                 letters: parsed.letters,
@@ -330,7 +330,7 @@ pub fn read(folder: &Path, detail: Detail) -> Listing {
                     &note,
                     kuvo_store::files::text_of(&at.join("summary")).as_deref(),
                 ),
-                note: shown(&note, 400, detail),
+                note: shown(&kuvo_store::bot_words::as_set(&note), 400, detail),
                 next,
                 letters,
             })
