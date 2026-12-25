@@ -1048,10 +1048,10 @@ impl Calls {
         now: Millis,
     ) -> io::Result<Option<ReceivedAnswer>> {
         let asked = self.asked(key, &mail).await?;
-        Ok(asked.and_then(|asked| Self::answered(asked, mail, now)))
+        Ok(asked.and_then(|asked| Self::answered(key, asked, mail, now)))
     }
 
-    fn answered(asked: Asked, mail: IncomingLetter, now: Millis) -> Option<ReceivedAnswer> {
+    fn answered(key: ComputerKey, asked: Asked, mail: IncomingLetter, now: Millis) -> Option<ReceivedAnswer> {
         let ack = |message| ReceivedAnswer::Ack(receipt(&mail.id, message, now));
         let queued = match asked {
             Asked::Answered => return Some(ack(None)),
