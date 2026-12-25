@@ -19,6 +19,10 @@ const fn shot(state: &'static str) -> Shot {
     (state, SIZE, &[])
 }
 
+/// Start Over…, then what it asks.
+const OVER: (f32, f32) = (880., 175.);
+const YES: (f32, f32) = (770., 575.);
+
 const SHOTS: &[Shot] = &[
     shot("well"),
     shot("asked-stopped"),
@@ -48,6 +52,12 @@ const SHOTS: &[Shot] = &[
     shot("before"),
     shot("many"),
     shot("unread"),
+    ("over-ask", SIZE, &[OVER]),
+    ("over-alone-ask", SIZE, &[OVER]),
+    shot("over-working"),
+    ("over-disk-full", SIZE, &[OVER, YES]),
+    ("over-not-allowed", SIZE, &[OVER, YES]),
+    ("over-done", SIZE, &[OVER, YES]),
     shot("start-unread"),
     shot("reading"),
     shot("cant-be-read"),
@@ -136,6 +146,8 @@ fn stands(state: &str) -> (Permissions, &'static str) {
                 rule("shell", "git status *", "allow"),
             ]);
         }
+        "over-disk-full" => page.unsaved = Some("Kuvo couldn’t start over, and nothing was changed. The disk of this Mac is full. Make room on it, then try again.".into()),
+        "over-not-allowed" => page.unsaved = Some("Kuvo couldn’t start over, and nothing was changed. Kuvo isn’t allowed to change its own folder on this Mac (~/.kuvo-code/box).".into()),
         "not-saved" => page.unsaved = Some("The disk is full on this Mac.".into()),
         "start-unread" => page.start_unread = true,
         _ => {}
@@ -145,12 +157,13 @@ fn stands(state: &str) -> (Permissions, &'static str) {
 
 pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
     for (state, size, presses) in SHOTS {
-        take(cx, only, out, &Page { slug: format!("every-permissions-{state}"), size: *size, presses, place: "yours/permissions", reading: *state == "reading", told: None }, &|_| {
+        take(cx, only, out, &Page { slug: format!("every-permissions-{state}"), size: *size, presses, place: "yours/permissions", reading: *state == "reading", told: (*state == "over-working").then_some(|settings, cx| settings.draw_busy("settings-unread", "Starting over…", cx)) }, &|_| {
             let mac = StandIn::at(Replies::Never, super::NOW);
             let (page, start) = stands(state);
             mac.settings(|settings| {
                 settings.permissions = page;
-                settings.damaged = *state == "unread";
+                settings.damaged = *state == "unread" || state.starts_with("over-");
+                settings.only_copy = *state == "over-alone-ask";
                 settings.approval.default = start.into();
             });
             mac.set_everywhere(|said| match *state {

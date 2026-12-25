@@ -111,6 +111,8 @@ pub struct Settings {
     pub pages_down: bool,
     /// Its settings file can't be read: what's read from it is one card.
     pub damaged: bool,
+    /// Its settings are the only ones there are: nothing comes back to it once it starts over.
+    pub only_copy: bool,
     /// How this computer stands (`kuvo/settings/computer`).
     pub computer: Computer,
     /// Its Agents section (`kuvo/settings/agents`), listed once it's on.
@@ -369,6 +371,7 @@ impl Default for Settings {
             analytics_waiting: false,
             pages_down: false,
             damaged: false,
+            only_copy: false,
             computer: Computer::default(),
             agent_settings: agents::Agents::default(),
             vault: vault::Vault::default(),

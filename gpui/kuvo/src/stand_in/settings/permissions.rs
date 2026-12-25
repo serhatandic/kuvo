@@ -79,7 +79,7 @@ impl Permissions {
         let computers: Vec<Computer> = self.computers.iter().enumerate().map(|(ix, its)| Computer { id: &its.id, name: &its.name, here: ix == 0, own: its.own.as_deref(), older: its.older, waits: its.waits }).collect();
         let rules = Rules::Are(self.rules.as_array().map(Vec::as_slice).unwrap_or_default());
         let file = "/Users/sam/.kuvo-code/box/approval.json";
-        let mode = if self.start_unread { Err(damaged::card(&page::damaged("this Mac", file, Some(format!("file://{file}"))))) } else { Ok(start.default.as_str()) };
+        let mode = if self.start_unread { Err(damaged::card(&page::damaged("this Mac", file, Some(format!("file://{file}")), None))) } else { Ok(start.default.as_str()) };
         let own = self.rules.as_array().map(Vec::as_slice).unwrap_or_default();
         let asked: Vec<Asked> = self.asked.iter().map(|each| {
             let now = match page::effect(own, &each.action, &each.resource) {

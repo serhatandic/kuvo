@@ -21,6 +21,9 @@ use tokio::sync::watch;
 use crate::sqlite;
 
 mod earlier_files;
+mod start_over;
+
+pub use start_over::start_over;
 
 pub const FILE: &str = "box/settings.db";
 const FAMILY: &str = "Settings";
@@ -60,7 +63,13 @@ const STEPS: &[fn(&Connection) -> rusqlite::Result<()>] = &[|db| {
 /// them for each use.
 pub struct Settings {
     home: PathBuf,
-    connection: Mutex<Option<Connection>>,
+    connection: Mutex<Option<Open>>,
+}
+
+/// A connection, and that nothing's moved from under it meanwhile (`start_over`).
+struct Open {
+    db: Connection,
+    _lease: Option<crate::locks::FileLock>,
 }
 
 static OPEN: LazyLock<Mutex<HashMap<PathBuf, Weak<Settings>>>> = LazyLock::new(Default::default);
@@ -101,7 +110,8 @@ impl Changes {
 /// An area as it's kept. (Reading never makes the file: a program that outlives Kuvo here leaves nothing.)
 pub fn read(home: &Path, area: &str) -> io::Result<Map<String, Value>> {
     let settings = Settings::of(home);
-    if home.join(FILE).try_exists()? {
+    // (Asked again last: starting over may have put the new one there in between.)
+    if home.join(FILE).try_exists()? || start_over::begun(home)? || home.join(FILE).try_exists()? {
         let kept = settings.with(|db| Ok(if earlier_files::waits(db, area)? { None } else { Some(rows(db, area)?) }))?;
         if let Some(kept) = kept {
             return Ok(kept);
@@ -147,7 +157,7 @@ pub fn change<T>(home: &Path, area: &str, change: impl FnOnce(&mut Map<String, V
 /// through this connection.
 struct Together {
     home: PathBuf,
-    db: Connection,
+    db: Open,
     changed: BTreeSet<String>,
 }
 
@@ -159,13 +169,6 @@ thread_local! {
 /// error, or this computer stops before the end. Others here wait until then, so it only reads and
 /// changes them.
 pub fn together<T>(home: &Path, work: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
-    /// (Also where `work` panics: the connection closes, and with it what was changed is gone.)
-    struct Ended;
-    impl Drop for Ended {
-        fn drop(&mut self) {
-            TOGETHER.take();
-        }
-    }
     if TOGETHER.with_borrow(Option::is_some) {
         return Err(io::Error::other("changes are being saved together already"));
     }
@@ -173,16 +176,12 @@ pub fn together<T>(home: &Path, work: impl FnOnce() -> io::Result<T>) -> io::Res
     let mut kept = settings.connection.lock().unwrap_or_else(PoisonError::into_inner);
     let done = (|| {
         settings.connected(&mut kept)?.execute_batch("BEGIN IMMEDIATE")?;
-        let db = kept.take().expect("just opened");
-        TOGETHER.set(Some(Together { home: home.to_owned(), db, changed: BTreeSet::new() }));
-        let _ended = Ended;
-        let made = work().and_then(|made| crate::fence::check().map(|()| made));
-        let Together { db, changed, .. } = TOGETHER.take().expect("only this ends it");
-        let made = match made {
+        let (made, Open { db, _lease }, changed) = with_all(home, kept.take().expect("just opened"), work);
+        let made = match made.and_then(|made| crate::fence::check().map(|()| made)) {
             Ok(made) => made,
             Err(error) => {
                 if db.execute_batch("ROLLBACK").is_ok() {
-                    *kept = Some(db);
+                    *kept = Some(Open { db, _lease });
                 }
                 return Err(error.into());
             }
@@ -192,13 +191,29 @@ pub fn together<T>(home: &Path, work: impl FnOnce() -> io::Result<T>) -> io::Res
         db.execute_batch("COMMIT")?;
         #[cfg(debug_assertions)]
         stop_for_test("after-commit", "together", !changed.is_empty());
-        *kept = Some(db);
+        *kept = Some(Open { db, _lease });
         Ok((made, changed))
     })();
     let (made, changed) = done.map_err(|error| settings.failed(&mut kept, error))?;
     drop(kept);
     tell(home, &changed.iter().map(String::as_str).collect::<Vec<_>>());
     Ok(made)
+}
+
+/// Does `work` with every use of `home`'s settings in this thread going to `open`.
+fn with_all<T>(home: &Path, open: Open, work: impl FnOnce() -> T) -> (T, Open, BTreeSet<String>) {
+    /// (Also where `work` panics: the connection closes, and with it what was changed is gone.)
+    struct Ended;
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            TOGETHER.take();
+        }
+    }
+    TOGETHER.set(Some(Together { home: home.to_owned(), db: open, changed: BTreeSet::new() }));
+    let _ended = Ended;
+    let made = work();
+    let Together { db, changed, .. } = TOGETHER.take().expect("only this ends it");
+    (made, db, changed)
 }
 
 /// Whether this thread is saving several changes to `home`'s settings in one go.
@@ -329,17 +344,17 @@ impl Settings {
 
     fn with<T>(&self, work: impl FnOnce(&mut Connection) -> Result<T, sqlite::Error>) -> io::Result<T> {
         if is_together(&self.home) {
-            return TOGETHER.with_borrow_mut(|open| work(&mut open.as_mut().expect("just seen").db)).map_err(|error| self.failed(&mut None, error));
+            return TOGETHER.with_borrow_mut(|open| work(&mut open.as_mut().expect("just seen").db.db)).map_err(|error| self.failed(&mut None, error));
         }
         let mut kept = self.connection.lock().unwrap_or_else(PoisonError::into_inner);
         let done = self.connected(&mut kept).and_then(work);
         done.map_err(|error| self.failed(&mut kept, error))
     }
 
-    fn failed(&self, kept: &mut Option<Connection>, error: sqlite::Error) -> io::Error {
+    fn failed(&self, kept: &mut Option<Open>, error: sqlite::Error) -> io::Error {
         // (A failed commit leaves nothing to go on from: the next use opens it afresh. A refused change
         // leaves it as it was, and what others changed since is still counted from there.)
-        if !matches!(error, sqlite::Error::ReadLease(_)) || kept.as_ref().is_some_and(|db| !db.is_autocommit()) {
+        if !matches!(error, sqlite::Error::ReadLease(_)) || kept.as_ref().is_some_and(|open| !open.db.is_autocommit()) {
             *kept = None;
         }
         match error {
@@ -348,10 +363,11 @@ impl Settings {
         }
     }
 
-    fn connected<'a>(&self, kept: &'a mut Option<Connection>) -> Result<&'a mut Connection, sqlite::Error> {
+    fn connected<'a>(&self, kept: &'a mut Option<Open>) -> Result<&'a mut Connection, sqlite::Error> {
         if kept.is_none() {
             let file = self.home.join(FILE);
             crate::files::create_private_dirs(crate::files::parent(&file)?)?;
+            let lease = start_over::lease(&self.home)?;
             // (SQLite makes a file anyone here may read. An empty one is a database with nothing in it.)
             if !file.try_exists()?
                 && let Err(error) = crate::files::write_new(&file, b"")
@@ -359,9 +375,9 @@ impl Settings {
             {
                 return Err(error.into());
             }
-            *kept = Some(sqlite::open_wal(&file, BUSY, FAMILY, STEPS)?);
+            *kept = Some(Open { db: sqlite::open_wal(&file, BUSY, FAMILY, STEPS)?, _lease: Some(lease) });
         }
-        Ok(kept.as_mut().expect("just opened"))
+        Ok(&mut kept.as_mut().expect("just opened").db)
     }
 }
 
@@ -714,7 +730,7 @@ mod tests {
         assert!(together(home.path(), || {
             set(home.path(), HERE, "one", json!(1));
             // (As SQLite does where the disk fails.)
-            TOGETHER.with_borrow(|open| open.as_ref().unwrap().db.execute_batch("ROLLBACK")).unwrap();
+            TOGETHER.with_borrow(|open| open.as_ref().unwrap().db.db.execute_batch("ROLLBACK")).unwrap();
             change(home.path(), THERE, |kept| { kept.insert("two".into(), json!(2)); Ok(()) })
         }).is_err());
         assert_eq!(all(), [0, 0]);

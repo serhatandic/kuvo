@@ -201,6 +201,115 @@ test("a model chosen on a newly joined computer counts on every computer", { tim
   await until(async () => await picked(main) === "test/example", "Studio never took the model chosen on Lab.", 30000);
 });
 
+/** Damages the settings of a computer that's stopped, and says what's in their file then. */
+function damage(box, mark) {
+  const file = path.join(box.home, "box/settings.db");
+  for (const end of ["-wal", "-shm"]) rmSync(file + end, { force: true });
+  write(file, `not settings, ${mark} `.repeat(500));
+  return readFileSync(file, "utf8");
+}
+/** What starting over put aside, oldest first. */
+const aside = box => readdirSync(path.join(box.home, "box")).filter(name => /^settings-unreadable-\d+\.db$/.test(name)).sort()
+  .map(name => readFileSync(path.join(box.home, "box", name), "utf8"));
+/** The card of a page that can't be read, once it says so. */
+async function unreadCard(ask, section = "permissions") {
+  const page = await ask("GET", `kuvo/settings/${section}`);
+  assert.equal(page.status, 200, page.text);
+  damaged(page.json);
+  return page.json.groups[0].rows[0];
+}
+
+test("a computer whose settings can't be read starts over, keeps each file that couldn't be, and is whole wherever it's stopped", { timeout: 120000 }, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Studio");
+  write(path.join(box.home, "config/opencode/opencode.json"), JSON.stringify({ branch_prefix: "older/" }));
+  let resident = box.start();
+  let ask = box.connect(await resident.ready());
+  // One that every computer shares, which Kuvo has in its own setup's copy too, and one that's only here.
+  const chooses = async (branch_prefix, server) => {
+    const changed = await ask("PATCH", "kuvo/config", { changes: [{ path: ["branch_prefix"], value: branch_prefix }, { path: ["mcp"], value: { servers: { [server]: { type: "local", command: ["true"], disabled: true } } } }] });
+    assert.equal(changed.status, 200, changed.text);
+    await until(() => chosen(box.home, "setup-choices").agreed?.branchPrefix === branch_prefix, "The setup never had it.", 30000);
+  };
+  await chooses("mine/", "first");
+  await resident.stop();
+  let prefix = "mine/";
+  const kept = [];
+  for (const [turn, stop] of [null, "made:start-over", "moved-aside:start-over"].entries()) {
+    kept.push(damage(box, turn));
+    resident = box.start(undefined, stop ? { KUVO_TEST_SETTINGS_STOP: stop } : {});
+    ask = box.connect(await resident.ready());
+    const card = await unreadCard(ask);
+    assert.deepEqual(card.actions.map(each => each.id).slice(0, 2), ["start-over", "read-again"]);
+    const { body } = card.actions[0].confirm;
+    assert.match(body, /^What’s kept on .+ alone goes back to how it was at first: Full Access, /);
+    assert.doesNotMatch(body, /all your computers|other computers/, "It has no others.");
+    assert.equal((await ask("PATCH", "kuvo/config", { changes: [{ path: ["branch_prefix"], value: "lost/" }] })).status, 409);
+    const over = ask("POST", "kuvo/settings/permissions/settings-unread/start-over", { was: card.revision });
+    if (stop) {
+      await over.catch(() => {});
+      await resident.exited;
+      resident = box.start();
+      ask = box.connect(await resident.ready());
+    } else {
+      const answer = await over;
+      assert.equal(answer.status, 200, answer.text);
+      assert.ok(row(answer.json, "start"), "The page is back at once.");
+    }
+    assert.ok(row((await ask("GET", "kuvo/settings/permissions")).json, "start"), stop);
+    await until(() => settingsOf(box.home).branch_prefix === prefix, "What there's a second copy of never came back.", 30000);
+    assert.equal(settingsOf(box.home).mcp, undefined, "What there's none of isn't there, nor what older files say.");
+    await chooses(prefix = `turn-${turn}/`, `server-${turn}`);
+    assert.deepEqual(aside(box), kept);
+    await resident.stop();
+    resident = box.start();
+    ask = box.connect(await resident.ready());
+    assert.equal(settingsOf(box.home).branch_prefix, prefix);
+    await resident.stop();
+  }
+});
+
+test("a computer that starts over gets back what every computer shares, with the others away, and they lose nothing", { timeout: 120000 }, async t => {
+  const { computer, leases } = await bench(t);
+  const studio = await computer("Studio");
+  const lab = await computer("Lab");
+  let resident = studio.start();
+  let main = studio.connect(await resident.ready());
+  const setup = await main("GET", "kuvo/setup");
+  const invite = await main("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
+  const done = await lab.join(invite.json.code);
+  assert.equal(done.code, 0, done.log);
+  let other = lab.start();
+  let member = lab.connect(await other.ready());
+  const deny = [{ action: "shell", resource: "git push *", effect: "deny" }];
+  const chosenThere = await member("PATCH", "kuvo/config", { changes: [{ path: ["model"], value: "test/example" }, { path: ["permissions"], value: deny }, { path: ["branch_prefix"], value: "lab/" }] });
+  assert.equal(chosenThere.status, 200, chosenThere.text);
+  await until(() => settingsOf(studio.home)?.model === "test/example" && ruleIn(studio), "Studio never took what was chosen on Lab.", 30000);
+  await until(() => chosen(lab.home, "setup-choices").agreed?.model === "test/example", "Lab never saw that it was taken.", 30000);
+  function ruleIn(box) { return (settingsOf(box.home)?.permissions ?? []).some(rule => rule.resource === "git push *" && rule.effect === "deny"); }
+
+  await resident.stop();
+  await other.stop();
+  const before = damage(lab, "of Lab");
+  other = lab.start();
+  member = lab.connect(await other.ready());
+  const card = await unreadCard(member);
+  assert.match(card.actions[0].confirm.body, /comes back: models, permission rules, how sessions start, pins/);
+  const over = await member("POST", "kuvo/settings/permissions/settings-unread/start-over", { was: card.revision });
+  assert.equal(over.status, 200, over.text);
+  assert.ok(settingsOf(lab.home).model === "test/example" && ruleIn(lab), "What every computer has is there from the first moment.");
+  assert.deepEqual(aside(lab), [before]);
+
+  resident = studio.start();
+  main = studio.connect(await resident.ready());
+  await until(async () => (await member("GET", "kuvo/setup")).json.computers?.every(each => each.online !== false), "They never found each other again.", 30000);
+  await member("PATCH", "kuvo/config", { changes: [{ path: ["model"], value: "test/after" }] });
+  await until(() => settingsOf(studio.home)?.model === "test/after", "Studio never took a later choice.", 30000);
+  assert.ok(ruleIn(studio) && ruleIn(lab), "A rule was taken for taken back.");
+});
+
 test("how sessions start counts on every computer, and one can be different; accounts remain its own; subagents are shared", { timeout: 120000 }, async t => {
   const { studio, lab, main, member } = await joined(t);
   const library = row((await member("GET", "kuvo/settings/agents")).json, "agents");
@@ -2588,7 +2697,7 @@ test("Permissions changes, adds and removes a rule, keeps the others, refuses a 
   const said=unread.groups.flatMap(group=>group.rows);
   assert.deepEqual([said.map(r=>r.id),said[0].tone,said[0].actions.map(a=>a.id).at(-1)],[["settings-unread"],"warning","read-again"]);
   assert.match(said[0].title,/^The settings kept on .+ can’t be read$/);
-  assert.match(said[0].line,/^New sessions can’t start until the file is put right\./);
+  assert.match(said[0].line,/^New sessions can’t start until you start over\./);
   assert.deepEqual(unread.notes??[],[]);
   const started=await ask("POST","kuvo/sessions",{folder:box.home,model:{providerID:"claude-code",id:"default"}});
   assert.equal(started.status,409,started.text);
