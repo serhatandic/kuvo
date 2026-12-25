@@ -8,6 +8,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - A message you send just as Kuvo restarts or updates is no longer lost. Before, it could stand in the conversation without your agent ever getting it. Where Kuvo can’t tell whether the agent has it, it waits in the queue as not confirmed.
 - A session that the agent leading it stops and resumes at once goes on. Before, its queue could end up paused with nobody having paused it, and what was sent there waited.
+- A paused queue shows every message that waits in it, also a wake-up. Before, a wake-up waited there without a word.
 - The temporary files your coding agents leave in Kuvo's folder go once nothing in them has changed for two weeks. What a running agent uses, a session works in, or holds a Git repository stays.
 - Insights moves to its smaller file also on a computer that's never quiet, such as one at work all day or in touch with another. It can hand back hundreds of megabytes, and no usage is lost.
 - While you set Kuvo up, installs and sign-ins go on when you look at another step, continue or restart the app. An agent being installed says so everywhere, also in Settings, and only its **Cancel** stops it.

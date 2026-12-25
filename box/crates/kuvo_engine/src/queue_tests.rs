@@ -1078,10 +1078,36 @@ async fn routine_wakes_do_not_offer_queue_controls_beside_a_persons_message() {
     ])).unwrap();
     let shown = super::with_items(&engine, super::Target(agents.as_ref()), SESSION, saved, &inbox)
         .await.ok().unwrap();
-    let items = shown["items"].as_array().unwrap();
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0]["id"], "msg_person");
-    assert!(items[0]["actions"]["running"]["go"].is_object());
+    // (Held, they wait as the rest do: listed, but for what's in the run already.)
+    let listed = |shown: &Value| shown["items"].as_array().unwrap().iter().map(|item| item["words"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(listed(&shown), ["scheduled", "my own message", "held"]);
+    assert_eq!((&shown["bar"]["idle"]["line"], &shown["bar"]["idle"]["go"]["id"]), (&json!("Queue paused"), &json!("resume")));
+
+    let saved = engine.queues.put(SESSION, super::Queue::release).await.unwrap();
+    let shown = super::with_items(&engine, super::Target(agents.as_ref()), SESSION, saved, &inbox)
+        .await.ok().unwrap();
+    assert_eq!(listed(&shown), ["my own message"]);
+    assert!(shown["items"][0]["actions"]["running"]["go"].is_object());
+}
+
+// Two wait in a queue that nobody is named to hold, and neither is marked held: a wake-up and
+// another agent's message. Both are listed over the composer, with Resume.
+#[tokio::test]
+async fn a_held_queue_lists_the_wake_up_that_waits_in_it() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Accepts::default());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+        .with_agent_sessions(agents.clone());
+    engine.queues.put(SESSION, |queue| queue.held_by = Some(super::HeldBy::Unknown)).await.unwrap();
+    engine.agents_wake_engine().unwrap().deliver_routine(SESSION, "background-command:done", "The build ended", None).await.unwrap();
+    let letter = super::Prompt { id: "msg_letter".into(), text: "Go on".into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata: None };
+    assert!(engine.queues.keep_for_turn(SESSION, &letter, None, Some("Foreman".into()), None, true).await.unwrap());
+
+    let shown = super::snapshot(&engine, SESSION, true).await.ok().unwrap();
+    assert_eq!(shown["held"], json!([]));
+    let rows = shown["items"].as_array().unwrap().iter().map(|item| (item["from"].as_str().unwrap(), item["shownIn"].as_str().unwrap())).collect::<Vec<_>>();
+    assert_eq!(rows, [("Wake-up", "composer"), ("Foreman", "composer")], "{shown}");
+    assert_eq!((&shown["paused"], &shown["bar"]["idle"]["go"]["id"]), (&json!(true), &json!("resume")));
 }
 
 #[tokio::test]

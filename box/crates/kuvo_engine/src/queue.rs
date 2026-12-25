@@ -1268,6 +1268,9 @@ async fn with_items(
     let queue = handoff::pending(engine, target, session, queue, inbox).await?;
     let mut shown = queue.shown(&engine.home);
     let mut items = Vec::new();
+    // (A wake-up goes by itself, so it isn't listed: but in a held queue it waits as the rest do,
+    // until someone lets it go. At a usage limit it still goes by itself.)
+    let stays = queue.is_paused() && queue.limit_stop.is_none();
     for id in queue.order(inbox) {
         let held = queue.held.iter().any(|held| held == id);
         if let Some(waiting) = queue.waiting.iter().find(|row| row.id == id) {
@@ -1276,7 +1279,7 @@ async fn with_items(
                 .waiting_prompt(waiting)
                 .await
                 .map_err(save_failed)?;
-            if routine_wake(payload.as_ref().and_then(|message| message.metadata.as_ref())) {
+            if !stays && routine_wake(payload.as_ref().and_then(|message| message.metadata.as_ref())) {
                 continue;
             }
             let delivery = payload
@@ -1307,7 +1310,7 @@ async fn with_items(
             items.push(item);
         } else if let Some(item) = inbox.iter().find(|row| row.id == id) {
             // An uncertain handoff still needs its recovery action.
-            if !item.unconfirmed && routine_wake(item.metadata()) {
+            if !item.unconfirmed && !(stays && item.delivery == Delivery::Queue) && routine_wake(item.metadata()) {
                 continue;
             }
             let (words, from) = item.shown();
