@@ -139,18 +139,27 @@ fn tell(areas: &[&str]) {
 
 /// Tells this program's readers of what another one changes here, such as a command beside it.
 pub async fn follow_others(home: PathBuf) {
+    follow(home, Duration::from_secs(5), || ()).await;
+}
+
+async fn follow(home: PathBuf, unread_wait: Duration, looking: impl Fn()) {
     let mut files = FileSet::new(WatchHub::default());
     files.set_files(["", "-wal"].map(|end| home.join(format!("{FILE}{end}"))).into());
     let mut seen = None;
     loop {
+        looking();
         let home = home.clone();
         // (SQLite counts what others committed since this connection looked, not its own.)
         let now = tokio::task::spawn_blocking(move || Settings::of(&home).with(|db| Ok(db.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))?)).ok()).await.ok().flatten();
         if now.is_some() && seen.is_some_and(|seen| Some(seen) != now) {
             tell(AREAS);
         }
+        if now.is_none() {
+            // (Trying to open one that can't be read writes beside it, which is heard here too.)
+            tokio::time::sleep(unread_wait).await;
+        }
         seen = now.or(seen);
-        files.changed().await;
+        files.written().await;
     }
 }
 
@@ -233,8 +242,11 @@ impl Settings {
         let mut kept = self.connection.lock().unwrap_or_else(PoisonError::into_inner);
         let done = self.connected(&mut kept).and_then(work);
         done.map_err(|error| {
-            // (A failed commit leaves nothing to go on from: the next use opens it afresh.)
-            *kept = None;
+            // (A failed commit leaves nothing to go on from: the next use opens it afresh. A refused
+            // change leaves it as it was, and what others changed since is still counted from there.)
+            if !matches!(error, sqlite::Error::ReadLease(_)) || kept.as_ref().is_some_and(|db| !db.is_autocommit()) {
+                *kept = None;
+            }
             match error {
                 sqlite::Error::ReadLease(error) => error,
                 error => io::Error::other(format!("{}: {error}", self.home.join(FILE).display())),
@@ -504,6 +516,47 @@ mod tests {
             }
         });
         assert_eq!(read(home.path(), PINS).unwrap().len(), 40);
+    }
+
+    /// A newer version's, after going back: trying to open it writes beside it, which its watcher hears.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_that_cant_be_read_isnt_tried_on_and_on() {
+        let home = tempfile::tempdir().unwrap();
+        Settings::of(home.path()).start().unwrap();
+        Connection::open(home.path().join(FILE)).unwrap().pragma_update(None, "user_version", 99).unwrap();
+        assert!(read(home.path(), WORK).is_err());
+        let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = tries.clone();
+        let following = tokio::spawn(follow(home.path().to_owned(), Duration::from_millis(1), move || drop(counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed))));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        following.abort();
+        let tries = tries.load(std::sync::atomic::Ordering::Relaxed);
+        assert!((1..20).contains(&tries), "{tries}");
+    }
+
+    /// A refused change leaves the connection open: what others change is counted from it.
+    #[test]
+    fn what_another_program_changes_after_a_refused_change_is_still_seen() {
+        let home = tempfile::tempdir().unwrap();
+        let kept = Settings::of(home.path());
+        kept.start().unwrap();
+        let version = || kept.with(|db| Ok(db.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))?)).unwrap();
+        let before = version();
+        change(home.path(), WORK, |_| -> io::Result<()> { Err(io::Error::other("no")) }).unwrap_err();
+        assert_eq!(version(), before);
+        Connection::open(home.path().join(FILE)).unwrap().execute("INSERT INTO setting VALUES ('settings', 'model', '1')", []).unwrap();
+        assert_ne!(version(), before);
+    }
+
+    /// Settings an older Kuvo brings never replace what was chosen here meanwhile.
+    #[test]
+    fn settings_brought_along_are_kept_only_where_there_are_none() {
+        let home = tempfile::tempdir().unwrap();
+        settings::initialize(home.path(), false).unwrap();
+        let brought = |model: &str| json!({ "model": model }).as_object().unwrap().clone();
+        assert!(settings::save_first(home.path(), &brought("a/a")).unwrap());
+        assert!(!settings::save_first(home.path(), &brought("b/b")).unwrap());
+        assert_eq!(settings::load(home.path(), false).unwrap(), Some(brought("a/a")));
     }
 
     #[tokio::test]

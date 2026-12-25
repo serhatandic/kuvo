@@ -281,7 +281,7 @@ fn prepare(
         }
     }
     if kuvo_store::settings::are_its_own(&staging_disk.0)
-        && let Some(settings) = kuvo_store::settings::load(&staging_disk.0, true)?
+        && let Ok(Some(settings)) = kuvo_store::settings::load(&staging_disk.0, true)
         && let mut value = serde_json::Value::Object(settings)
         && map.json(&mut value)
         && let serde_json::Value::Object(settings) = &value

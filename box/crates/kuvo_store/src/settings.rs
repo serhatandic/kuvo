@@ -215,6 +215,17 @@ pub fn save(home: &Path, fields: &Map<String, Value>) -> io::Result<()> {
     })
 }
 
+/// Keeps `fields` where this computer has none of its own. False: it has.
+pub fn save_first(home: &Path, fields: &Map<String, Value>) -> io::Result<bool> {
+    settings_store::change(home, SETTINGS, |kept| {
+        let first = kept.get(OWN) != Some(&Value::Bool(true));
+        if first {
+            *kept = own(checked(fields.clone())?, true);
+        }
+        Ok(first)
+    })
+}
+
 fn write<T>(home: &Path, mac: bool, change: impl FnOnce(&mut Map<String, Value>) -> io::Result<T>) -> io::Result<T> {
     settings_store::change(home, SETTINGS, |kept| {
         let (mut fields, any) = match kept.shift_remove(OWN) {
