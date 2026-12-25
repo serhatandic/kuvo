@@ -29,6 +29,9 @@ use crate::{
 };
 
 const WAIT: Duration = Duration::from_secs(20);
+/// For a list across every computer: one that's this late is said not to answer, with what it
+/// last told.
+const LIST_WAIT: Duration = Duration::from_secs(5);
 const RETRY_FAILED: Duration = Duration::from_millis(500);
 const MAX_DEFERRED_CALLS: usize = 128;
 
@@ -606,6 +609,9 @@ impl Owner {
         let wait = view.relay_connected && status == PeerState::Online;
         let keep = offer.keep && !offer.request.tool.waits();
         let away = status == PeerState::Away;
+        // (Without a page it's looked through for one session: that waits as any call does.)
+        let page = offer.request.tool == calls::Tool::ListSessions && offer.request.args.contains_key("page");
+        let within = if page { LIST_WAIT } else { WAIT };
         if !wait && !keep {
             let _ = offer
                 .reply
@@ -630,7 +636,7 @@ impl Owner {
                     rental: offer.wake.map(RentalStart::Sent),
                     id,
                     key: offer.key,
-                    until: Instant::now() + WAIT,
+                    until: Instant::now() + within,
                     keep,
                     reply: offer.reply,
                     cancelled: offer.cancelled,

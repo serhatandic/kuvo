@@ -3781,6 +3781,13 @@ mod work {
             }
             engine_a.held.send_replace(false);
             assert!(matches!(stop.await.unwrap(), Outcome::Answer(answer) if answer.text == STOPPED));
+
+            // A list that doesn't come is given up within seconds.
+            engine_b.held.send_replace(true);
+            let slow = a_work.call(key(2), LEAD.into(), request(Tool::ListSessions, json!({"slow":true, "page":1})), false, false);
+            let gave_up = time::timeout(Duration::from_secs(9), slow).await.expect("the list waited too long");
+            assert!(matches!(gave_up.unwrap(), Outcome::Away { kept: false, sent: true, .. }));
+            engine_b.held.send_replace(false);
         })
         .await
         .unwrap();
