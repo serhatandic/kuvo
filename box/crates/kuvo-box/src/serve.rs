@@ -107,6 +107,7 @@ pub async fn run(
     stamp("Tidying saved projects");
     kuvo_keeper::note_startup(home, generation, "Tidying saved projects");
     tidy_projects(home).await;
+    give_projects_ids(home).await;
     let wakes_taken = kuvo_work::wakes::Taken::at_start(home).await?;
     // What Claude Code saved for each bot on its own, brought into the bot's memory once: before
     // any bot runs here (nothing else writes its memory meanwhile), and before any moves (one
@@ -1978,6 +1979,16 @@ async fn tidy_projects(home: &Path) {
         Ok(Ok(_)) => {}
         Ok(Err(error)) => eprintln!("kuvo-box: tidying the project list: {error}"),
         Err(error) => eprintln!("kuvo-box: tidying the project list: {error}"),
+    }
+}
+
+/// Before anything lists projects: each has an ID of its own.
+async fn give_projects_ids(home: &Path) {
+    let home = home.to_owned();
+    match tokio::task::spawn_blocking(move || kuvo_services::git::give_ids(&home)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => eprintln!("kuvo-box: giving projects their IDs: {error}"),
+        Err(error) => eprintln!("kuvo-box: giving projects their IDs: {error}"),
     }
 }
 

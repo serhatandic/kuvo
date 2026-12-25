@@ -3194,6 +3194,34 @@ mod reconnect {
         assert!(copy_delta::apply(&before, damaged).is_none());
     }
 
+    /// What's at work stands beside thousands of bytes of features, and one more conversation
+    /// moves every digest after its own.
+    #[test]
+    fn a_field_that_changed_goes_without_what_stands_beside_it() {
+        use kuvo_peers::copy_delta;
+        let features: Vec<_> = (0..400).map(|n| format!("feature.number-{n}")).collect();
+        let owns: Vec<_> = (0..3000).map(|n| format!("{:08x}", n * 2_654_435_761_u64 % 4_294_967_291)).collect();
+        let copy = |working: usize, owns: &[String], title: &str| serde_json::to_vec(&json!({
+            "list": [{"session":"ses_a","name":title}], "owns": owns.concat(), "features": features,
+            "computer": {"working": working, "atWork": vec![json!({"id":"ses_a","title":title}); working], "waiting": 0},
+        })).unwrap();
+        let size = |before: &[u8], after: &[u8]| {
+            let patch = copy_delta::between(before, after).unwrap();
+            assert_eq!(copy_delta::apply(before, patch.clone()).unwrap(), after);
+            serde_json::to_vec(&patch).unwrap().len()
+        };
+        let before = copy(0, &owns, "Booking 📖 page");
+        assert!(size(&before, &copy(1, &owns, "Booking 📖 page")) < 300);
+        assert!(size(&copy(1, &owns, "Booking 📖 page"), &before) < 300);
+        let mut more = owns.clone();
+        more.insert(1200, "0badcafe".into());
+        assert!(size(&before, &copy(0, &more, "Booking 📖 page")) < 300);
+        more.remove(2400);
+        assert!(size(&before, &copy(2, &more, "Booking 📕 page")) < 25_000);
+        // (Two characters whose bytes begin alike.)
+        assert!(size(&before, &copy(0, &owns, "Booking 📕 page")) < 300);
+    }
+
     #[tokio::test]
     async fn a_returning_peer_checks_its_copies_and_recovers_only_the_missing_archive() {
         tokio::time::timeout(Duration::from_secs(15), async {

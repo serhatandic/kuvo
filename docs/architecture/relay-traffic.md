@@ -109,7 +109,11 @@ An app open here or there changes none of this, nor does an agent at work that n
 - **The main's word counts.** A member that hears `lease-changed` from its main doesn't read the
   lease from the relay for a minute. It never leads by that word (`lease.rs`, `vouch`).
 - **What changed, never the whole.** Lists and the announcement go as changes. After a restart the two
-  compare digests first (`setupListsCheck`).
+  compare digests first (`setupListsCheck`). A change is cut at each field, and of a long text only
+  the place that changed goes (`copy_delta.rs`). Of the bots and projects, only those that changed.
+- **What changes together goes together.** A turn that begins changes its session, its bot, what's
+  at work and the announcement one after another. They wait a quarter of a second for each other and
+  go as one message (`publish.rs`, `GATHERS`). A group chat's changes wait the same way (`news.rs`).
 - **Usage on demand.** It goes while somebody looks, and once a day (`usage-readings.md`).
 - **One message keeps all that's followed on a computer**, every 30 seconds, and an agent's words go
   at most twice a second (`session_follow.rs`).
