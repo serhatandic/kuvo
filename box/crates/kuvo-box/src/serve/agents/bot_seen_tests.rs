@@ -12,7 +12,7 @@ use kuvo_peers::{
 use kuvo_server::{Caller, DispatchRequest, LineTiming, LocalOrigin, Registry, Transport};
 use kuvo_work::{
     bots::{Bots, Setting, setup::NoSetup},
-    wakes::Wakes,
+    wakes::{Taken, Wakes},
 };
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
@@ -79,7 +79,7 @@ async fn seeing_a_bot_reads_the_answer_even_before_the_list_hears_it_ended() {
             name: "Fixture".into(),
             is_mac: false,
         },
-        Wakes::new(home, engine.clone()),
+        Wakes::new(home, engine.clone(), Taken::at_start(home).await.unwrap()),
         peers.reader(),
         list.clone(),
         engine,

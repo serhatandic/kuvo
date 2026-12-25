@@ -205,7 +205,7 @@ export function releasedStart(home, env) {
     XDG_DATA_HOME: path.join(K, "data"), XDG_CONFIG_HOME: path.join(K, "config"), XDG_STATE_HOME: path.join(K, "state"),
     XDG_CACHE_HOME: path.join(K, "cache"), npm_config_cache: path.join(K, "cache", "npm"), BUN_INSTALL: path.join(K, "cache", "bun"),
     KUVO_INTEGRATIONS: path.join(K, "integrations"), TMPDIR: path.join(K, "tmp"),
-    PATH: [path.join(K, "bin"), env.PATH].join(path.delimiter), KUVO_BOTS: path.join(K, "bots"), KUVO_WAKES: path.join(K, "wakes"),
+    PATH: [path.join(K, "bin"), env.PATH].join(path.delimiter), KUVO_BOTS: path.join(K, "bots"),
   };
 }
 

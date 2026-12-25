@@ -318,6 +318,13 @@ impl ProposalKind for SkillProposals {
         })
     }
 
+    fn with_message<'a>(&'a self, payload: &'a Value, back: bool, left: Option<&'a Value>) -> Later<'a, Result<Option<Value>, Refusal>> {
+        Box::pin(async move {
+            let act = Act::of(payload).and_then(Result::ok).ok_or_else(|| Refusal::new(http::StatusCode::NOT_FOUND, "This can't be undone any more."))?;
+            self.0.act_with_message(&act, back, left).await.map_err(refusal)
+        })
+    }
+
     fn past(&self, payload: &Value) -> Option<String> {
         self.0.act_past(&Act::of(payload)?.ok()?)
     }

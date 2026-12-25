@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { boxBinary, readJSON, until, write, openLine } from "./adapter.mjs";
 import { bench, setEngineCredentials } from "./bench.mjs";
+import { wakesOf } from "./wakes.mjs";
 
 const kit = fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url));
 const headers = { "x-kuvo-from": "app" };
@@ -36,7 +37,7 @@ async function transcript(ask, session) {
   return result.json.data;
 }
 
-const welcome = "Hi, I'm Chief. I run things for you in Kuvo: I can do quick things myself, hand bigger work to sessions and your other bots, keep track of it, and tell you when something needs you. I work without stopping to ask at every step, and I ask you before I delete, pay for or send anything. What should we get done, or want a quick look around?";
+const welcome = "Hi, I'm Chief. I run things for you in Kuvo: I can do quick things myself, hand bigger work to sessions and your other bots, keep track of it, and tell you when something needs you. What should we get done, or want a quick look around?";
 const job = "Your main bot";
 function instructions(computer, bot) {
   return readJSON(path.join(computer.home, "agents/sessions", bot.session, "agent.json")).kuvoInstructions["kuvo.bot"];
@@ -89,7 +90,7 @@ test("a fresh setup has its greeting before sign-in, and restarting or deleting 
     "The greeting did not arrive as unread.");
   const checklist = path.join(a.home, "bots", bot.id, "setup-state.json");
   assert.deepEqual(readJSON(checklist), { formatVersion: 1, computerAdded: false, agentSignedIn: false, firstSessionRun: false, firstBotMade: false });
-  assert.deepEqual(fs.readdirSync(path.join(a.home, "bots", bot.id, "wakes")), []);
+  assert.deepEqual(wakesOf(a.home, bot.id).wakes, []);
 
   // A saved OpenCode provider is a sign-in even when its disk-derived model
   // catalog has no connections array entries. Neither a listed model nor an

@@ -9,24 +9,17 @@ use crate::{format::Fields, sqlite};
 pub use sqlite::Error;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
-use std::{
-    collections::HashMap,
-    io,
-    path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak},
-    time::Duration,
-};
+use std::{io, path::Path, sync::LazyLock};
 
 pub const FILE: &str = "run/work-queue/queue.db";
 pub const FAMILY: &str = "Work Queue";
-const BUSY: Duration = Duration::from_secs(3);
 
 /// This computer's own items: on the main, the whole list.
 pub const OWN: &str = "own";
 /// The copy of the main computer's items.
 pub const COPY: &str = "copy";
 
-const STEPS: &[fn(&Connection) -> rusqlite::Result<()>] = &[|db| {
+const STEPS: &[sqlite::Step] = &[|db| {
     db.execute_batch(
         "CREATE TABLE item (
             place TEXT NOT NULL, id TEXT NOT NULL, owner TEXT NOT NULL,
@@ -272,89 +265,24 @@ fn number(number: &Value) -> Option<i64> {
         .filter(|number| *number > 0)
 }
 
-/// The running Kuvo's one connection to a home's Work Queue, opened when it's first used.
-pub struct Database {
-    path: PathBuf,
-    connection: Mutex<Option<Connection>>,
-}
+pub struct WorkQueue;
 
-static OPEN: LazyLock<Mutex<HashMap<PathBuf, Weak<Database>>>> = LazyLock::new(Default::default);
-
-fn guard<T>(kept: &Mutex<T>) -> MutexGuard<'_, T> {
-    kept.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-impl Database {
-    /// The same one for everything in this program that uses `home`.
-    pub fn of(home: &Path) -> Arc<Self> {
-        Self::at(home.join(FILE))
-    }
-
-    pub fn at(path: PathBuf) -> Arc<Self> {
-        let mut open = guard(&OPEN);
-        if let Some(database) = open.get(&path).and_then(Weak::upgrade) {
-            return database;
-        }
-        open.retain(|_, database| database.strong_count() > 0);
-        let database = Arc::new(Self { path: path.clone(), connection: Mutex::new(None) });
-        open.insert(path, Arc::downgrade(&database));
-        database
-    }
-
-    pub fn read<T, E: From<sqlite::Error>>(&self, read: impl FnOnce(&Tables<'_>) -> Result<T, E>) -> Result<T, E> {
-        let mut kept = guard(&self.connection);
-        read(&Tables(self.connected(&mut kept)?))
-    }
-
-    /// All that `write` does is saved together once it answers, or none of it.
-    pub fn write<T, E: From<sqlite::Error>>(&self, write: impl FnOnce(&Tables<'_>) -> Result<T, E>) -> Result<T, E> {
-        let mut kept = guard(&self.connection);
-        let done = (|| {
-            let transaction = self.connected(&mut kept)?
-                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(sqlite::Error::from)?;
-            let done = write(&Tables(&transaction))?;
-            // (Another Kuvo reads the queue after it claims the home: none of this comes after that.)
-            crate::fence::check().map_err(sqlite::Error::from)?;
-            #[cfg(debug_assertions)]
-            stop_for_test("before-commit");
-            transaction.commit().map_err(sqlite::Error::from)?;
-            #[cfg(debug_assertions)]
-            stop_for_test("after-commit");
-            Ok(done)
-        })();
-        if done.is_err() {
-            // (A failed commit leaves nothing to go on from: the next use opens it afresh.)
-            *kept = None;
-        }
-        done
-    }
-
-    fn connected<'a>(&self, kept: &'a mut Option<Connection>) -> Result<&'a mut Connection, sqlite::Error> {
-        if kept.is_none() {
-            crate::files::create_private_dirs(crate::files::parent(&self.path)?)?;
-            *kept = Some(sqlite::open_wal(&self.path, BUSY, FAMILY, STEPS)?);
-        }
-        Ok(kept.as_mut().expect("just opened"))
+impl sqlite::Schema for WorkQueue {
+    const FILE: &'static str = FILE;
+    const FAMILY: &'static str = FAMILY;
+    const STEPS: &'static [sqlite::Step] = STEPS;
+    type Tables<'a> = Tables<'a>;
+    fn tables(db: &Connection) -> Tables<'_> {
+        Tables(db)
     }
 }
 
-/// Ends this process at a named point of a save, as a crash would, where a test asks for it:
-/// `KUVO_TEST_QUEUE_STOP=<point>:<how many times it's reached first>`.
-#[cfg(debug_assertions)]
-fn stop_for_test(point: &str) {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static ASKED: LazyLock<Option<(String, usize)>> = LazyLock::new(|| {
-        let asked = std::env::var("KUVO_TEST_QUEUE_STOP").ok()?;
-        let (point, times) = asked.split_once(':')?;
-        Some((point.to_owned(), times.parse().ok()?))
-    });
-    static REACHED: AtomicUsize = AtomicUsize::new(0);
-    if let Some((wanted, times)) = &*ASKED
-        && wanted == point
-        && REACHED.fetch_add(1, Ordering::SeqCst) == *times
-    {
-        std::process::abort();
-    }
+pub type Database = sqlite::Database<WorkQueue>;
+
+/// Reads a home's Work Queue as it was last saved, whether or not Kuvo runs there. None: it has
+/// none, or it's just being made and nothing is saved in it yet.
+pub fn read<T, E: From<sqlite::Error>>(home: &Path, read: impl FnOnce(&Tables<'_>) -> Result<T, E>) -> Result<Option<T>, E> {
+    Database::saved(home, read)
 }
 
 static NUMBERS: LazyLock<tokio::sync::watch::Sender<u64>> = LazyLock::new(|| tokio::sync::watch::channel(0).0);
@@ -366,27 +294,6 @@ pub fn numbers() -> tokio::sync::watch::Receiver<u64> {
 
 pub fn notify_numbers() {
     NUMBERS.send_modify(|count| *count = count.wrapping_add(1));
-}
-
-/// Reads a home's Work Queue as it was last saved, whether or not Kuvo runs there. None: it has
-/// none, or it's just being made and nothing is saved in it yet.
-pub fn read<T, E: From<sqlite::Error>>(home: &Path, read: impl FnOnce(&Tables<'_>) -> Result<T, E>) -> Result<Option<T>, E> {
-    let path = home.join(FILE);
-    if !path.try_exists().map_err(sqlite::Error::from)? {
-        return Ok(None);
-    }
-    let connection = sqlite::open_index(&path, BUSY)?;
-    if checked(&connection)? == 0 {
-        return Ok(None);
-    }
-    let transaction = connection.unchecked_transaction().map_err(sqlite::Error::from)?;
-    read(&Tables(&transaction)).map(Some)
-}
-
-/// Its version: 0 until its tables are there, as both are saved together.
-fn checked(connection: &Connection) -> Result<u32, sqlite::Error> {
-    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    Ok(crate::format::check_version(FAMILY, Some(&Value::from(version)), 1, STEPS.len() as u32)?)
 }
 
 #[cfg(test)]

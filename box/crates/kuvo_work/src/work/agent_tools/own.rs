@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 
 use super::{Caller, Said, receipts::{Claimed, Operation}, refused, said, session_id};
 use crate::{
-    bots::here::{BotHere, MOVING},
+    bots::here::BotHere,
     wakes::{
         command,
         verbs::{Names, Verb},
@@ -163,7 +163,7 @@ impl Work {
                 Verb::Cancel { id: owned(id) }
             }
         };
-        let answer = self.wakes_of(owner, bot, verb, Names::tools()).await;
+        let answer = self.wakes_of(owner, verb, Names::tools()).await;
         match standing {
             Some(standing) if !answer.refused => Said { text: format!("{standing} {}", answer.text), ..answer },
             _ => answer,
@@ -211,19 +211,18 @@ impl Work {
                 }
                 let root = self.root_of(&engine, Some(session)).await;
                 let owner = root.as_ref().map_or(session, |(root, ..)| root).to_owned();
-                let bot = self.bot_of_conversation(&owner);
-                (root.is_some() || bot.is_some()).then_some((owner, bot))
+                (root.is_some() || self.bot_of_conversation(&owner).is_some()).then_some(owner)
             }
-            Some(id) => BotHere::read(&self.bots, id).map(|bot| (bot.session.clone(), Some(bot))),
+            Some(id) => BotHere::read(&self.bots, id).map(|bot| bot.session),
             None => return (2, "Name whose wake-ups these are: kuvo-wake <bot or session> <verb> ..., as this doesn't run in a conversation of its own.".to_owned()),
         };
-        let Some((owner, bot)) = found else {
+        let Some(owner) = found else {
             return (2, match whose {
                 Some(whose) => format!("There's no bot or conversation \"{whose}\" on this computer."),
                 None => UNKNOWN.to_owned(),
             });
         };
-        let said = self.wakes_of(&owner, bot, verb, names).await;
+        let said = self.wakes_of(&owner, verb, names).await;
         (if said.refused { 2 } else { 0 }, said.text)
     }
 
@@ -241,41 +240,15 @@ impl Work {
         });
     }
 
-    /// `verb` for the wake-ups and watches of the conversation `owner` (`bot`'s, if it's one's).
+    /// `verb` for the wake-ups and watches of the conversation `owner` (its bot's, if it's one's).
     async fn wakes_of(
         &self,
         owner: &str,
-        bot: Option<BotHere>,
         verb: Verb,
         names: Names,
     ) -> Said {
-        let schedule = if matches!(&verb, Verb::Add { .. } | Verb::Watch { .. } | Verb::WhenBack { .. }) {
-            match self.list.wakes().roots().scheduling(owner).await {
-                Ok(guard) => guard,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return refused(crate::bots::BOT_GONE),
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return refused("Nothing was changed: another change to this conversation's wake-ups is taking long. Try again in a moment."),
-                Err(error) => return refused(error.to_string()),
-            }
-        } else { None };
-        // Its folder: a bot's own, or the session's in the wake-ups folder, made with its first
-        // wake-up or watch.
-        let folder = bot.as_ref().map_or_else(
-            || self.home.join("wakes").join(owner),
-            |bot| bot.folder.clone(),
-        );
-        let exists = folder
-            .join(if bot.is_some() { "bot.json" } else { "session" })
-            .exists();
-        if !exists && let Verb::Cancel { id } = &verb {
-            return refused(names.none(id));
-        }
-        if exists && crate::wakes::folder::moving(&folder) {
-            return refused(MOVING);
-        }
-        let wakes = self.list.wakes().clone();
-        let _schedule = schedule;
         let mut wake = Default::default();
-        match wakes.run_verb(bot.map(|bot| bot.folder).as_deref(), owner, verb, &names, &mut wake).await {
+        match self.list.wakes().run_verb(owner, verb, &names, &mut wake).await {
             Ok(text) => Said { wake, ..said(text) },
             Err(why) => refused(why),
         }

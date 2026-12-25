@@ -1,7 +1,7 @@
 //! Snapshot marks live in agent.json beside native conversation slots; the
 //! trees and ignored paths live in the shared repository's own object store.
 
-use super::{SessionStore, TRANSCRIPT, open_transcript, read_agent, told::Kind, whose_files, write_messages};
+use super::{Rewinding, SessionStore, TRANSCRIPT, open_transcript, read_agent, told::Kind, whose_files, write_messages};
 use kuvo_store::{files, message_origin::has_automated_opening, sqlite};
 use futures_util::{FutureExt, future::{BoxFuture, Shared}};
 use serde::{Deserialize, Serialize};
@@ -45,6 +45,18 @@ impl Note {
     /// It says all its agent changed since, so what's before it can be undone past it.
     fn whole(&self) -> bool {
         !self.failed && self.files.is_some() && (self.before.is_some() || self.unsure)
+    }
+
+    /// As it is before a turn: the turn isn't over.
+    pub(super) fn begun(before: String, at: u64) -> Self {
+        Self { before: Some(before), at: Some(at), ..Self::default() }
+    }
+    /// What there was before the turn couldn't be kept.
+    pub(super) fn unknown(at: u64) -> Self {
+        Self { at: Some(at), failed: true, ..Self::default() }
+    }
+    pub(super) fn fail(&mut self) {
+        self.failed = true;
     }
     /// Its turn still goes on, or was cut short.
     pub(super) fn is_open(&self) -> bool {
@@ -158,10 +170,15 @@ fn undone(agent: &Map<String, Value>, revert: &Value, notes: &BTreeMap<String, N
     before.map(|tree| files.into_iter().map(|path| (path, tree.clone())).collect()).unwrap_or_default()
 }
 
-/// `answer` names the files that stay, with why.
-fn say_left(answer: &mut Value, stay: &[String]) {
-    if let Some(staying) = whose_files::staying(stay) {
-        answer["warning"] = json!(staying);
+/// `answer` names the files that stay, with why, and what else does (`own`).
+pub(super) fn say_left(answer: &mut Value, stay: &[String], own: &[String]) {
+    if let Some(staying) = whose_files::staying(&[stay, own].concat()) {
+        answer["warning"] = json!(match answer["warning"].as_str() {
+            Some(files) => format!("{files} {staying}"),
+            None => staying,
+        });
+    }
+    if !stay.is_empty() {
         answer["left"] = json!(stay);
     }
 }
@@ -247,6 +264,9 @@ impl TurnSnapshots {
     /// (`tool_runs`) leaves these unsure.
     pub async fn read(&mut self, store: &SessionStore, id: &str, messages: Vec<String>, sure: bool) -> io::Result<()> {
         let directory = self.directory.clone();
+        if let Err(error) = store.keep_memory(id, messages.clone()).await {
+            eprintln!("Kuvo could not note a bot's memory: {error}");
+        }
         if messages.is_empty()
             || tokio::task::spawn_blocking(move || crate::snapshots::outside_repository(&directory)).await??
         {
@@ -286,7 +306,8 @@ impl TurnSnapshots {
         for task in self.saving {
             let _ = task.await;
         }
-        store.snapshot_finish(id, self.messages).await
+        let memory = store.close_memory(id, true).await;
+        store.snapshot_finish(id, self.messages).await.and(memory)
     }
 }
 
@@ -296,7 +317,7 @@ impl SessionStore {
         tokio::task::spawn_blocking(move || read_agent(&folder)).await?
     }
 
-    async fn snapshot_edit(
+    pub(super) async fn snapshot_edit(
         &self,
         id: &str,
         edit: impl FnOnce(&mut Map<String, Value>) + Send + 'static,
@@ -391,9 +412,6 @@ impl SessionStore {
     /// stopped for a while, the files may be the user's own later edits, so don't capture them.
     pub(super) async fn recover_snapshots(&self, id: &str) -> io::Result<()> {
         let mut open = self.unfinished_notes(id).await?;
-        if open.is_empty() {
-            return Ok(());
-        }
         let folder = self.folder(id).ok_or(ErrorKind::NotFound)?;
         let recent = tokio::task::spawn_blocking(move || {
             let stamp = ["messages-v1.sqlite-wal", TRANSCRIPT, "messages.json"]
@@ -412,6 +430,10 @@ impl SessionStore {
             })
         })
         .await?;
+        self.close_memory(id, recent).await?;
+        if open.is_empty() {
+            return Ok(());
+        }
         if recent {
             return self.finish_notes(id, open).await;
         }
@@ -494,6 +516,12 @@ impl SessionStore {
             agent.insert("snapshots".into(), json!(all));
         })
         .await
+    }
+
+    /// The rows from a user message on, and when it came.
+    pub(super) async fn from_message(&self, id: &str, message: &str) -> io::Result<(Vec<String>, Option<u64>)> {
+        let Following { ids, at, .. } = self.after_user(id, message).await?;
+        Ok((ids, at))
     }
 
     /// All rows starting at the requested user message, in their saved order.
@@ -783,7 +811,7 @@ impl SessionStore {
         if answer["canRestoreFiles"] == true {
             let now = self.files_now(&directory).await?;
             let split = self.going_back(id, &directory, &after, &notes, &now).await?;
-            say_left(&mut answer, &split.others);
+            say_left(&mut answer, &split.others, &[]);
             answer["paths"] = json!(split.agents);
         }
         Ok(answer)
@@ -860,6 +888,16 @@ impl SessionStore {
     /// Stage Undo: only files changed by the marked turns follow the transcript.
     /// The per-conversation line owns exclusion from prompting during this work.
     pub(crate) async fn stage_revert(&self, id: &str, message: &str) -> io::Result<Value> {
+        let line = self.rewinding(id).await;
+        let staged = self.stage(&line, message).await;
+        if staged.is_err() {
+            self.settle_own(&line, false).await;
+        }
+        staged
+    }
+
+    async fn stage(&self, line: &Rewinding, message: &str) -> io::Result<Value> {
+        let id = line.session();
         self.prepare(id).await;
         let header = self.read(id).await?.ok_or(ErrorKind::NotFound)?;
         let directory = PathBuf::from(header.directory().ok_or(ErrorKind::NotFound)?);
@@ -878,16 +916,19 @@ impl SessionStore {
             .undo_availability(&directory, message, &after, message_at, &notes)
             .await?;
         let can_restore = availability["canRestoreFiles"] == true;
+        // (Before the files: until this is staged, a Kuvo that starts again puts all of it back.)
+        let own = self.take_back_own(line, message).await?;
+        let mut others = Vec::new();
         let at = crate::turn_projection::now();
         let mut now = None;
         let mut paths = Vec::new();
         if can_restore {
             let files = self.files_now(&directory).await?;
             let split = self.going_back(id, &directory, &after, &notes, &files).await?;
-            say_left(&mut availability, &split.others);
-            paths = split.agents;
+            (others, paths) = (split.others, split.agents);
             now = Some(files);
         }
+        say_left(&mut availability, &others, &own);
         let before = notes.get(message).filter(|note| note.before.is_some());
         let mut diffs = vec![];
         if let Some((before, now)) = before.zip(now).filter(|_| !paths.is_empty()) {
@@ -955,12 +996,20 @@ impl SessionStore {
     /// Redo: the files Undo put back are again what they were before it, but not one that changed
     /// since: that stays as it is, and the answer names it.
     pub(crate) async fn clear_revert(&self, id: &str) -> io::Result<Value> {
-        let mut answer = json!({});
+        let line = self.rewinding(id).await;
+        let (mut answer, stay) = self.unstage(id).await?;
+        say_left(&mut answer, &stay, &self.settle_own(&line, true).await);
+        Ok(answer)
+    }
+
+    async fn unstage(&self, id: &str) -> io::Result<(Value, Vec<String>)> {
+        let answer = json!({});
+        let mut left = Vec::new();
         let header = self.read(id).await?.ok_or(ErrorKind::NotFound)?;
         let directory = PathBuf::from(header.directory().ok_or(ErrorKind::NotFound)?);
         let header = header.into_fields();
         let Some(revert) = header.get("revert").filter(|revert| !revert.is_null()) else {
-            return Ok(answer);
+            return Ok((answer, left));
         };
         let _pin = self.snapshots.pin(&directory).await?;
         let agent = self.snapshot_agent(id).await?;
@@ -987,7 +1036,7 @@ impl SessionStore {
                 let differs = self.differ(&directory, &again, &now).await?;
                 stay.retain(|path| differs.contains(path));
                 files.retain(|path| !stay.contains(path));
-                say_left(&mut answer, &stay.into_iter().collect::<Vec<_>>());
+                left = stay.into_iter().collect();
                 self.snapshots
                     .restore(
                         &directory,
@@ -1013,14 +1062,37 @@ impl SessionStore {
             }
         })
         .await?;
-        Ok(answer)
+        Ok((answer, left))
+    }
+
+    /// An Undo that was cut short before it was staged: the files it had put back are as they were.
+    async fn put_unstaged_back(&self, id: &str, agent: &Map<String, Value>) -> io::Result<()> {
+        let Some(header) = self.read(id).await? else { return Ok(()) };
+        let Some(directory) = header.directory().map(PathBuf::from) else { return Ok(()) };
+        let (Some(tree), true) = (agent.get("revertNow").and_then(Value::as_str), header.into_fields().get("revert").is_none_or(Value::is_null)) else { return Ok(()) };
+        if self.snapshots.available(&directory, tree).await? {
+            let _pin = self.snapshots.pin(&directory).await?;
+            let undone: BTreeMap<String, String> = agent.get("revertTo").and_then(|to| serde_json::from_value(to.clone()).ok()).unwrap_or_default();
+            let now = self.files_now(&directory).await?;
+            // (One that isn't as Undo left it wasn't put back yet, or was changed since.)
+            let stay = self.differ(&directory, &undone, &now).await?;
+            let files: Vec<String> = undone.into_keys().filter(|path| !stay.contains(path)).collect();
+            self.snapshots.restore(&directory, tree, &files, agent.get("revertAt").and_then(Value::as_u64)).await?;
+        }
+        self.snapshot_edit(id, |agent| {
+            for key in REVERT {
+                agent.remove(key);
+            }
+        })
+        .await
     }
 
     pub(crate) async fn recover_revert(
         &self,
-        id: &str,
+        line: &Rewinding,
         roster: std::sync::Arc<crate::roster::Roster>,
     ) -> io::Result<()> {
+        let id = line.session();
         let agent = self.snapshot_agent(id).await?;
         if agent.contains_key("revertCommit") {
             let header = self
@@ -1029,8 +1101,10 @@ impl SessionStore {
                 .ok_or(ErrorKind::NotFound)?
                 .into_fields();
             if committing_revert(&header, &agent) {
-                self.commit_revert(id, roster).await?;
+                self.commit_staged(line, roster).await?;
             }
+        } else if agent.contains_key("revertNow") {
+            self.put_unstaged_back(id, &agent).await?;
         }
         Ok(())
     }
@@ -1041,6 +1115,21 @@ impl SessionStore {
         id: &str,
         roster: std::sync::Arc<crate::roster::Roster>,
     ) -> io::Result<Option<String>> {
+        // (Every turn asks, and most have none to wait for.)
+        let header = self.read(id).await?.ok_or(ErrorKind::NotFound)?.into_fields();
+        if header.get("revert").is_none_or(Value::is_null) {
+            return Ok(None);
+        }
+        let line = self.rewinding(id).await;
+        self.commit_staged(&line, roster).await
+    }
+
+    async fn commit_staged(
+        &self,
+        line: &Rewinding,
+        roster: std::sync::Arc<crate::roster::Roster>,
+    ) -> io::Result<Option<String>> {
+        let id = line.session();
         let header = self
             .read(id)
             .await?
@@ -1081,6 +1170,7 @@ impl SessionStore {
                 whose_files::ends_at(&mut notes, &cut_row);
                 notes.retain(|id, _| !removed.contains(id.as_str()));
                 agent.insert("snapshots".into(), json!(notes));
+                super::own_changes::forget_removed(&mut agent, &cut_row, &removed);
                 for key in REVERT {
                     agent.remove(key);
                 }
@@ -1113,6 +1203,7 @@ impl SessionStore {
         {
             eprintln!("Kuvo could not clear the completed Undo record for {id}: {error}");
         }
+        self.settle_own(line, false).await;
         Ok(Some(cut))
     }
 }
@@ -1299,6 +1390,125 @@ mod tests {
             assert_eq!(refused.to_string(), NOT_EDITABLE);
         }
         assert_eq!(user_rows(&store, id).await.len(), 9, "nothing was taken out");
+    }
+
+    /// What takes back what an agent changed, as far as the conversation is asked. As it's called, a
+    /// retry of an earlier one comes too, at once or once the edit has its record.
+    #[derive(Default)]
+    struct Own {
+        record: Option<PathBuf>,
+        retry: std::sync::Mutex<Option<tokio::task::JoinHandle<io::Result<super::super::Stands>>>>,
+        memory: std::sync::Mutex<Option<(Vec<(String, Option<String>)>, Vec<String>)>>,
+        said: std::sync::Mutex<BTreeMap<String, bool>>,
+        words: Vec<String>,
+        store: std::sync::OnceLock<SessionStore>,
+    }
+
+    impl super::super::OwnChanges for Own {
+        fn take_back<'a>(&'a self, _line: &'a Rewinding, going: super::super::Going) -> BoxFuture<'a, io::Result<Vec<String>>> {
+            Box::pin(async move {
+                let memory = going.memory(&BTreeMap::new()).await?;
+                let was = |file: &super::super::MemoryFile| file.was.clone().map(|was| String::from_utf8(was).unwrap());
+                let files = memory.files.iter().map(|file| (file.path.file_name().unwrap().to_string_lossy().into_owned(), was(file))).collect();
+                *self.memory.lock().unwrap() = Some((files, memory.stay));
+                *self.said.lock().unwrap() = going.said(self.words.clone()).await?;
+                let (store, record) = (self.store.get().unwrap().clone(), self.record.clone());
+                let mut retry = tokio::spawn(async move {
+                    let line = store.rewinding(&going.session).await;
+                    let _ = tokio::time::timeout(Duration::from_millis(300), async {
+                        while record.as_ref().is_some_and(|record| !record.exists()) { tokio::task::yield_now().await; }
+                    }).await;
+                    store.stands(&line, &going.cut).await
+                });
+                let early = tokio::time::timeout(Duration::from_millis(100), &mut retry).await;
+                *self.retry.lock().unwrap() = Some(retry);
+                assert!(early.is_err(), "it looked while the messages were on their way: {early:?}");
+                Ok(Vec::new())
+            })
+        }
+        fn settle<'a>(&'a self, _line: &'a Rewinding, _told: bool) -> BoxFuture<'a, io::Result<Vec<String>>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+
+    fn with_own(store: &SessionStore, own: Own) -> Arc<Own> {
+        let own = Arc::new(own);
+        let _ = own.store.set(store.clone());
+        store.use_own_changes(own.clone());
+        own
+    }
+
+    // A retry took an edit under way for one that was stopped, and put its messages back; and what
+    // an Undo had just taken back, as its messages were still there.
+    #[tokio::test]
+    async fn what_finishes_an_undo_cut_short_waits_for_the_one_under_way() {
+        use super::super::Stands;
+        for (edits, waits_for_record) in [(true, false), (true, true), (false, false)] {
+            let home = tempfile::tempdir().unwrap();
+            let id = "ses_line";
+            let folder = home.path().join("chats/chat_1");
+            std::fs::create_dir_all(&folder).unwrap();
+            let mut rows = vec![user("msg_first", "Hello")];
+            rows.extend(answer("msg_first"));
+            rows.push(user("msg_cut", "Change your job"));
+            rows.extend(answer("msg_cut"));
+            let store = conversation(home.path(), id, &folder, json!({}), rows).await;
+            let record = waits_for_record.then(|| home.path().join("agents/sessions").join(id).join("edit-resend-v1.json"));
+            let own = with_own(&store, Own { record, ..Own::default() });
+            let stands = if edits {
+                store.edit_resend(id, "msg_cut", replacement("Leave your job"), None, None).await.unwrap();
+                Stands::Gone
+            } else {
+                store.stage_revert(id, "msg_cut").await.unwrap();
+                Stands::TakenBack("msg_cut".into())
+            };
+            let retry = own.retry.lock().unwrap().take().unwrap();
+            assert_eq!(retry.await.unwrap().unwrap(), stands);
+            assert_eq!(store.has_message(id, "msg_cut").await.unwrap(), !edits);
+        }
+    }
+
+    // Most turns change nothing of a bot's memory, and `agent.json` is written several times in each.
+    #[tokio::test]
+    async fn only_turns_that_changed_a_bots_memory_are_noted_and_it_goes_back_to_any_of_them() {
+        let home = tempfile::tempdir().unwrap();
+        let id = "ses_mira";
+        let bot = home.path().join("bots/bot_mira");
+        std::fs::create_dir_all(&bot).unwrap();
+        std::fs::write(bot.join("session"), id).unwrap();
+        std::fs::write(bot.join("MEMORY.md"), "first").unwrap();
+        let store = conversation(home.path(), id, &bot, json!({"kuvo": {"bot": "bot_mira"}}), Vec::new()).await;
+        let mut rows = Vec::new();
+        for turn in 0..12 {
+            let message = format!("msg_{turn:02}");
+            rows.push(user(&message, "Go on"));
+            store.write_messages(id, rows.clone()).await.unwrap();
+            store.keep_memory(id, vec![message.clone()]).await.unwrap();
+            let ran = now();
+            if turn == 5 || turn == 8 { std::fs::write(bot.join("MEMORY.md"), format!("from {turn}")).unwrap(); }
+            rows.push(json!({"type": "assistant", "id": format!("{message}_said"), "time": {"created": ran}, "content": [
+                {"type": "tool", "id": format!("call_{turn:02}"), "name": "shell", "state": {"status": "completed", "output": format!("Scheduled 17-w{turn:02} for noon")},
+                    "time": {"created": ran, "ran": ran, "completed": now() + 5}}]}));
+            store.write_messages(id, rows.clone()).await.unwrap();
+            store.close_memory(id, true).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(8)).await;
+        }
+        let agent = store.snapshot_agent(id).await.unwrap();
+        let noted: Vec<&String> = agent["memoryNotes"]["turns"].as_object().unwrap().keys().collect();
+        assert_eq!(noted, ["msg_00", "msg_05", "msg_08"], "the first says since when");
+        let words = vec!["Scheduled [0-9]+-w03".to_owned(), "Scheduled [0-9]+-w08".into(), "call_11".into(), "Go on".into(), "nowhere".into()];
+        let own = with_own(&store, Own { words: words.clone(), ..Own::default() });
+        let back = |was: &str| Some((vec![("MEMORY.md".to_owned(), Some(was.to_owned()))], Vec::new()));
+        for (cut, came) in [("msg_10", Some(Default::default())), ("msg_08", back("from 5")), ("msg_07", back("from 5")), ("msg_05", back("first")), ("msg_02", back("first")), ("msg_00", back("first"))] {
+            store.stage_revert(id, cut).await.unwrap();
+            let retry = own.retry.lock().unwrap().take().unwrap();
+            retry.await.unwrap().unwrap();
+            assert_eq!(*own.memory.lock().unwrap(), came, "{cut}");
+            // (Said by the person, or nowhere: not there.)
+            let goes = |turn: &str| cut <= turn;
+            assert_eq!(*own.said.lock().unwrap(), BTreeMap::from([(words[0].clone(), goes("msg_03")), (words[1].clone(), goes("msg_08")), (words[2].clone(), true)]), "{cut}");
+            store.clear_revert(id).await.unwrap();
+        }
     }
 
     // In a chat's folder: editing takes the conversation back to the message and sends the new

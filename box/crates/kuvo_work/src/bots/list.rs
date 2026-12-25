@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::{here::BotHere, job::job_of};
-use crate::wakes::folder::{self, Detail, names};
+use crate::wakes::{Wakes, folder::names, listing::Detail};
 
 /// One line of what deleting a bot takes with it (`bots.deletes`).
 #[derive(Clone, Debug, Serialize)]
@@ -52,8 +52,7 @@ fn counted(count: usize, one: &str, many: &str) -> String {
 pub(crate) fn what_delete_takes(
     computer: &str,
     goes: &FolderGoes,
-    wakes: usize,
-    watching: usize,
+    wakes: Option<(usize, usize)>,
 ) -> Vec<Deletes> {
     let place = goes
         .folder
@@ -63,13 +62,13 @@ pub(crate) fn what_delete_takes(
     delete_lines(
         computer,
         format!("goes to Kuvo Code’s trash folder on {computer}{place}"),
-        Some((wakes, watching)),
+        wakes,
     )
 }
 
 /// The lines, in the order deleting does them, then what stays. `goes`: where its folder goes, as
 /// a sentence ends. `wakes`: how many wake-ups wait and how many things it watches, where the box
-/// asked knows (a bot of its own); none says so without a count.
+/// asked knows (a bot of its own, as far as they can be read); none says so without a count.
 pub(crate) fn delete_lines(
     computer: &str,
     goes: String,
@@ -168,6 +167,7 @@ pub struct Place<'a> {
     /// This computer in a sentence ("lab", "this Mac").
     pub computer: &'a str,
     pub goes: &'a FolderGoes,
+    pub wakes: &'a Wakes,
 }
 
 /// The bots that live here, the first made first.
@@ -184,7 +184,9 @@ pub fn list(place: &Place<'_>) -> Vec<Listed> {
 }
 
 pub fn listed(place: &Place<'_>, here: BotHere) -> Listed {
-    let listing = folder::read(&here.folder, Detail::Line);
+    let known = place.wakes.listing(&here.id, Detail::Line);
+    let waiting = known.as_ref().map(|listing| (listing.wakes.len(), listing.watches.len()));
+    let listing = known.unwrap_or_default();
     // (An unfinished one's job is only read: nothing is written in its folder.)
     let job = job_of(&here, !here.unfinished);
     let described = &here.described;
@@ -211,6 +213,9 @@ pub fn listed(place: &Place<'_>, here: BotHere) -> Listed {
         value.insert("wakes".into(), json!(wakes));
     }
     value.insert("watching".into(), json!(listing.watches.len()));
+    if waiting.is_none() {
+        value.insert("wakeScheduled".into(), json!("Wake-ups can’t be read yet"));
+    }
     value.insert("agents".into(), json!(here.agents));
     if let Some(personality) = here.field("personality") {
         value.insert("personality".into(), json!(personality));
@@ -237,8 +242,7 @@ pub fn listed(place: &Place<'_>, here: BotHere) -> Listed {
         json!(what_delete_takes(
             place.computer,
             place.goes,
-            listing.wakes.len(),
-            listing.watches.len()
+            waiting
         )),
     );
     Listed {
