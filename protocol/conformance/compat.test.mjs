@@ -509,7 +509,9 @@ test("the current TypeScript beta's durable records survive opening at layout 23
       assert.equal(reply.status, 200, reply.text);
       return reply.json;
     };
-    assert.deepEqual((await get("kuvo/projects")).projects, [{ name: "Golden Project", displayName: "Golden Project", directory, run: "npm test", folders: [] }]);
+    const { projects } = await get("kuvo/projects");
+    assert.match(projects[0].id, /^project_[0-9a-f]{16}$/);
+    assert.deepEqual(projects, [{ id: projects[0].id, name: "Golden Project", displayName: "Golden Project", directory, run: "npm test", folders: [] }]);
     assert.deepEqual((await get("kuvo/personalities")).personalities,
       [{ id: "custom.golden", name: "Golden Notes", description: "Keep precise notes.", symbol: "note.text", updated: 1 }]);
     const setup = await get("kuvo/setup");
