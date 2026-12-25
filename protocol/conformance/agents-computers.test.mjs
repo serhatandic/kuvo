@@ -90,7 +90,7 @@ test("an agent reads how each computer stands: on with what runs there, and out 
 test("a session moves only once the person says yes, in full access too, and one that can't is refused with why", { timeout: 240000 }, async t => {
   const { studio, lab, tool, card, cards, answer, asksToMove, logs } = await computers(t);
   for (const session of ["ses_asks", "ses_full"]) {
-    const asked = await asksToMove({ session: "ses_task", computer: "Lab", reason: "The user told me to." }, session);
+    const asked = await asksToMove({ session: "ses_task", computer: "Lab", why: "The user told me to." }, session);
     assert.match(asked.text, /is for the user to decide: asked them, on a card in this conversation\. Nothing has moved yet\./);
     const shown = await card(session);
     assert.deepEqual([shown.shown.title, shown.shown.line, shown.proposal.reason], ["Move “Fix login” to Lab?", "From Studio", "The user told me to."]);

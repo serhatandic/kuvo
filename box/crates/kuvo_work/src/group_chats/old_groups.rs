@@ -550,7 +550,7 @@ impl OldGroups<'_> {
             _ => due.max(now + 60),
         };
         let leads = chat.leader == bot.id;
-        let link = serde_json::json!({ "groupChat": chat.group_chat });
+        let link = serde_json::json!({ "group_chat": chat.group_chat });
         let topic = &planned.meeting.topic;
         let how = if leads {
             "You lead it. Take the topic up there with group_chat_plan"
