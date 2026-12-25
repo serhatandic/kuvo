@@ -5,7 +5,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     io,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use kuvo_store::{files, format::ObjectFormat, locks::OwnedLock};
@@ -13,8 +13,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 const OWNED: ObjectFormat = ObjectFormat::additive("Owned data");
-const INDEX_BATCH: usize = 128;
-const INDEX_FILE: &str = "receipt-index-v1/move-addresses-v3.json";
+const INDEX_FILE: &str = "receipt-index-v1/move-addresses-v4.json";
+/// How long receipts are read at a time.
+const TURN: Duration = Duration::from_millis(200);
+const BETWEEN: Duration = Duration::from_millis(20);
+/// How long a move waits until all of them are read.
+const MOST_WAIT: Duration = Duration::from_secs(120);
 
 #[derive(Deserialize)]
 struct DraftFence {
@@ -75,24 +79,39 @@ struct Checkpoint {
     submissions: CandidateIndex,
 }
 
+/// Which record belongs to which session. What was read stays read: a folder that changed costs only
+/// the records that are new or were written again since.
 #[derive(Default, Deserialize, Serialize)]
 struct CandidateIndex {
-    revision: Option<Revision>,
-    unread: VecDeque<String>,
+    /// The folder as it was listed last.
+    revision: Option<Stamp>,
+    read: BTreeMap<String, Read>,
+    /// Still to be read, as each was when it was listed.
+    #[serde(skip)]
+    unread: VecDeque<(String, Stamp)>,
+    #[serde(skip)]
     sessions: BTreeMap<String, Vec<String>>,
 }
 
+#[derive(Deserialize, Serialize)]
+struct Read {
+    stamp: Stamp,
+    /// None: it belongs to no session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session: Option<String>,
+}
+
 #[derive(Deserialize, Eq, PartialEq, Serialize)]
-struct Revision {
+struct Stamp {
     device: u64,
     file: u128,
     modified: i128,
     changed: i128,
 }
 
-impl Revision {
-    fn read(folder: &Path) -> io::Result<Option<Self>> {
-        Ok(files::file_stamp(folder)?.map(|stamp| Self {
+impl Stamp {
+    fn read(path: &Path) -> io::Result<Option<Self>> {
+        Ok(files::file_stamp(path)?.map(|stamp| Self {
             device: stamp.device,
             file: stamp.file,
             modified: stamp.modified_ns,
@@ -106,38 +125,63 @@ impl Revision {
 }
 
 impl CandidateIndex {
-    fn refresh(&mut self, folder: &Path) -> io::Result<bool> {
-        let revision = Revision::read(folder)?;
-        if self.revision == revision {
+    /// Lists the folder again where it changed, or `whatever` its times say. Whether its records did.
+    fn refresh(&mut self, folder: &Path, whatever: bool) -> io::Result<bool> {
+        let revision = Stamp::read(folder)?;
+        if !whatever && self.revision == revision {
             return Ok(false);
         }
-        self.unread = records(folder)?.into();
+        let mut read = BTreeMap::new();
+        let mut unread = VecDeque::new();
+        for key in records(folder)? {
+            // (Gone since it was listed.)
+            let Some(stamp) = Stamp::read(&record_path(folder, &key))? else {
+                continue;
+            };
+            match self.read.remove(&key).filter(|known| known.stamp == stamp) {
+                Some(known) => {
+                    read.insert(key, known);
+                }
+                None => unread.push_back((key, stamp)),
+            }
+        }
+        let changed = !unread.is_empty() || !self.read.is_empty();
+        (self.read, self.unread, self.revision) = (read, unread, revision);
+        self.by_session();
+        Ok(changed)
+    }
+
+    fn by_session(&mut self) {
         self.sessions.clear();
-        self.revision = revision;
-        Ok(true)
+        for (key, read) in &self.read {
+            if let Some(session) = &read.session {
+                self.sessions.entry(session.clone()).or_default().push(key.clone());
+            }
+        }
     }
 
     fn scan(
         &mut self,
         folder: &Path,
-        left: &mut usize,
+        until: Instant,
         session_of: impl Fn(&str, &Map<String, Value>) -> io::Result<Option<String>>,
-    ) -> io::Result<()> {
-        while *left > 0 {
-            let Some(key) = self.unread.front() else {
-                break;
+    ) -> io::Result<bool> {
+        let before = self.unread.len();
+        while let Some((key, _)) = self.unread.front() {
+            let session = match OWNED.read(&record_path(folder, key)).map_err(io::Error::other)? {
+                Some(object) => session_of(key, &object.fields)?,
+                None => None,
             };
-            if let Some(object) = OWNED
-                .read(&record_path(folder, key))
-                .map_err(io::Error::other)?
-                && let Some(session) = session_of(key, &object.fields)?
-            {
-                self.sessions.entry(session).or_default().push(key.clone());
+            let (key, stamp) = self.unread.pop_front().expect("the one just read");
+            if let Some(session) = &session {
+                self.sessions.entry(session.clone()).or_default().push(key.clone());
             }
-            self.unread.pop_front();
-            *left -= 1;
+            self.read.insert(key, Read { stamp, session });
+            if Instant::now() >= until {
+                break;
+            }
         }
-        Ok(())
+        Ok(self.unread.len() < before)
     }
 
     fn keys<'a>(&'a self, sessions: &'a [String]) -> impl Iterator<Item = &'a str> {
@@ -149,14 +193,7 @@ impl CandidateIndex {
     }
 
     fn current(&self, folder: &Path) -> io::Result<bool> {
-        Ok(self.unread.is_empty() && Revision::read(folder)? == self.revision)
-    }
-
-    fn valid(&self) -> bool {
-        self.unread
-            .iter()
-            .chain(self.sessions.values().flatten())
-            .all(|key| valid_key(key))
+        Ok(self.unread.is_empty() && Stamp::read(folder)? == self.revision)
     }
 }
 
@@ -171,78 +208,95 @@ impl Index {
             return Ok(None);
         };
         let root = run.join("owned-data");
-        let _guard = OwnedLock::acquire(&root.join(".mutations.lock"), Duration::from_secs(3))?;
-        self.advance(&root)?;
-        let indexing = || {
-            io::Error::other(
-                "Kuvo Code is still indexing the receipts or can’t read them. Try the move again in a moment.",
-            )
-        };
-        if !self.current(&root)? {
-            return Err(indexing());
+        let started = Instant::now();
+        let mut first = true;
+        loop {
+            // (Before the lock: a disk that's slow the first time isn't waited for by whoever writes.)
+            self.advance(&root, std::mem::take(&mut first))?;
+            if !self.warming {
+                let _guard = lock(&root)?;
+                // Listed once more, whatever the folder's times say: they move in steps, and one
+                // written within the same step as the last listing changes nothing in them.
+                self.advance(&root, true)?;
+                if !self.warming {
+                    let packed = pack(&root, setup, sessions, &self.checkpoint)?;
+                    // Each result comes from the current receipt. A new record can
+                    // invalidate the checkpoint between reading its keys and records.
+                    if self.current(&root)? {
+                        return Ok(packed);
+                    }
+                    self.warming = true;
+                }
+            }
+            if started.elapsed() >= MOST_WAIT {
+                return Err(io::Error::other(
+                    "Kuvo Code is still indexing the receipts or can’t read them. Try the move again in a moment.",
+                ));
+            }
+            std::thread::sleep(BETWEEN);
         }
-        let packed = pack(&root, setup, sessions, &self.checkpoint)?;
-        // Each result comes from the current receipt. A new record can
-        // invalidate the checkpoint between reading its keys and records.
-        if !self.current(&root)? {
-            self.warming = true;
-            return Err(indexing());
-        }
-        Ok(packed)
     }
 
+    /// Reads on in what's still to be read, from when Kuvo started: a move then finds it done.
     pub(super) fn warm(&mut self, run: &Path) -> io::Result<()> {
-        if !self.warming {
+        if self.loaded && !self.warming {
             return Ok(());
         }
         let root = run.join("owned-data");
-        let _guard = OwnedLock::acquire(&root.join(".mutations.lock"), Duration::from_secs(3))?;
-        self.advance(&root)
+        if !root.is_dir() {
+            self.loaded = true;
+            return Ok(());
+        }
+        self.advance(&root, false)
     }
 
     pub(super) fn is_warming(&self) -> bool { self.warming }
 
-    fn advance(&mut self, root: &Path) -> io::Result<()> {
+    /// One turn of reading, no longer than `TURN`, of what's new since the last (`again`: whatever the
+    /// folders' times say).
+    fn advance(&mut self, root: &Path, again: bool) -> io::Result<()> {
         self.warming = false;
         let cache = root.join(INDEX_FILE);
         if !self.loaded {
             self.loaded = true;
             if let Ok(Some(bytes)) = files::read(&cache)
                 && let Ok(saved) = serde_json::from_slice::<Checkpoint>(&bytes)
-                && saved.mutations.valid()
-                && saved.submissions.valid()
+                && [&saved.mutations, &saved.submissions].into_iter().all(|index| index.read.keys().all(|key| valid_key(key)))
             {
                 self.checkpoint = saved;
+                self.checkpoint.mutations.by_session();
+                self.checkpoint.submissions.by_session();
             }
         }
         let mutations = root.join("mutations");
         let submissions = root.join("submissions");
-        let new_mutations = self.checkpoint.mutations.refresh(&mutations)?;
-        let new_submissions = self.checkpoint.submissions.refresh(&submissions)?;
-        let mut left = INDEX_BATCH;
-        self.checkpoint
+        let until = Instant::now() + TURN;
+        let mut changed = self.checkpoint.mutations.refresh(&mutations, again)?;
+        changed |= self.checkpoint.submissions.refresh(&submissions, again)?;
+        changed |= self.checkpoint
             .mutations
-            .scan(&mutations, &mut left, |key, fields| {
+            .scan(&mutations, until, |key, fields| {
                 Ok(match address(key, fields)? {
                     Scope::Session { id, .. } | Scope::Group { id, .. } => Some(id),
                     Scope::Other => None,
                 })
             })?;
-        self.checkpoint
+        changed |= self.checkpoint
             .submissions
-            .scan(&submissions, &mut left, |_, fields| {
+            .scan(&submissions, until, |_, fields| {
                 Ok(fields
                     .get("submission")
                     .and_then(|saved| saved["session"].as_str())
                     .map(str::to_owned))
             })?;
-        if new_mutations || new_submissions || left < INDEX_BATCH {
+        self.warming = !self.current(root)?;
+        // (Saved once all is read: with very many it's too large to write at every turn.)
+        if changed && !self.warming {
             let bytes = serde_json::to_vec(&self.checkpoint)?;
             if let Err(error) = files::write_atomic(&cache, &bytes) {
                 eprintln!("Saving a move receipt index checkpoint: {error}");
             }
         }
-        self.warming = !self.current(root)?;
         Ok(())
     }
 
@@ -253,6 +307,10 @@ impl Index {
                 .submissions
                 .current(&root.join("submissions"))?)
     }
+}
+
+fn lock(root: &Path) -> io::Result<OwnedLock> {
+    OwnedLock::acquire(&root.join(".mutations.lock"), Duration::from_secs(3))
 }
 
 fn pack(
@@ -545,4 +603,105 @@ fn id_safe(id: &str, max: usize) -> bool {
 
 fn invalid() -> io::Error {
     io::Error::other("Unreadable forwarded decisions in the move.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const SETUP: &str = "set_AAAAAAAAAAAAAAAAAAAAAA";
+
+    fn write(folder: &Path, key: &str, value: Value) {
+        std::fs::create_dir_all(folder).unwrap();
+        files::write_atomic(&record_path(folder, key), value.to_string().as_bytes()).unwrap();
+    }
+
+    /// A receipt of something that belongs to no session.
+    fn receipt(root: &Path, n: usize) {
+        write(&root.join("mutations"), &digest(&["made-up", &n.to_string()]), json!({ "formatVersion": 1, "digest": digest(&["of", &n.to_string()]), "answer": { "status": 200 } }));
+    }
+
+    /// As a message to `ses_1` was guarded, and as it's told apart since.
+    fn guarded(fenced: bool) -> (String, Value) {
+        let scoped = digest(&["draft-submission", SETUP, "ses_1", "handle"]);
+        let mut row = json!({ "formatVersion": 1, "digest": format!("scoped:{scoped}") });
+        if fenced {
+            row["draftReplayFence"] = json!({ "setup": SETUP, "session": "ses_1", "id": "msg_1" });
+        }
+        (digest(&["typed-draft", SETUP, "ses_1", "msg_1"]), row)
+    }
+
+    fn found(index: &mut Index, run: &Path) -> usize {
+        index.pack(run, Some(SETUP), &["ses_1".into()]).unwrap().map_or(0, |found| found.len())
+    }
+
+    #[test]
+    fn one_new_receipt_costs_only_itself_also_after_a_restart() {
+        let run = tempfile::tempdir().unwrap();
+        let root = run.path().join("owned-data");
+        (0..500).for_each(|n| receipt(&root, n));
+        let (key, row) = guarded(false);
+        write(&root.join("mutations"), &key, row);
+        let mut index = Index::default();
+        assert_eq!(found(&mut index, run.path()), 0);
+        for mut index in [index, Index::default()] {
+            receipt(&root, 1_000 + usize::from(index.loaded));
+            if !index.loaded {
+                index.warm(run.path()).unwrap();
+                assert!(!index.is_warming());
+                receipt(&root, 2_000);
+            }
+            assert!(index.checkpoint.mutations.refresh(&root.join("mutations"), false).unwrap());
+            assert_eq!(index.checkpoint.mutations.unread.len(), 1, "of {}", index.checkpoint.mutations.read.len());
+            assert_eq!(found(&mut index, run.path()), 0);
+        }
+        // Written again under its own name, it's read again: it's this session's now.
+        let mut index = Index::default();
+        assert_eq!(found(&mut index, run.path()), 0);
+        let (key, row) = guarded(true);
+        write(&root.join("mutations"), &key, row);
+        assert_eq!(found(&mut index, run.path()), 1);
+        assert_eq!(found(&mut Index::default(), run.path()), 1);
+        std::fs::remove_file(record_path(&root.join("mutations"), &key)).unwrap();
+        assert_eq!(found(&mut index, run.path()), 0);
+    }
+
+    #[test]
+    fn one_written_as_the_folders_time_stood_still_goes_along() {
+        let run = tempfile::tempdir().unwrap();
+        let folder = run.path().join("owned-data/mutations");
+        receipt(&run.path().join("owned-data"), 1);
+        let mut index = Index::default();
+        assert_eq!(found(&mut index, run.path()), 0);
+        let (key, row) = guarded(true);
+        write(&folder, &key, row);
+        index.checkpoint.mutations.revision = Stamp::read(&folder).unwrap();
+        assert_eq!(found(&mut index, run.path()), 1);
+    }
+
+    #[test]
+    fn a_move_goes_through_while_receipts_are_written() {
+        let run = tempfile::tempdir().unwrap();
+        let root = run.path().join("owned-data");
+        (0..5_000).for_each(|n| receipt(&root, n));
+        let (key, row) = guarded(true);
+        write(&root.join("mutations"), &key, row);
+        let (stop, writes) = (std::sync::atomic::AtomicBool::new(false), &root);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for n in 10_000.. {
+                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        return;
+                    }
+                    receipt(writes, n);
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            });
+            let mut index = Index::default();
+            let twice = [found(&mut index, run.path()), found(&mut index, run.path())];
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(twice, [1, 1]);
+        });
+    }
 }
