@@ -2,12 +2,11 @@
 //! goes on is a row each, so saving writes what changed and never the whole chat.
 //! The actor serializes changes. A transaction also fences an overlapping resident during restart,
 //! including the revision check before anything is written.
-use super::{Direction, GroupChat, GroupChatError, GroupChatId, GroupChatMail, GroupChatStore, MailKind, Message, MessageKind, PeerJournal, Reply, old_files};
+use super::{Direction, GroupChat, GroupChatError, GroupChatId, GroupChatMail, GroupChatStore, MailKind, Message, MessageKind, PeerJournal, Reply};
 use kuvo_store::{files, format, sqlite};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
-    collections::HashSet,
     io,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
@@ -33,13 +32,11 @@ const UNREADABLE: &str = "This message can’t be read.";
 pub struct Store {
     path: PathBuf,
     db: Mutex<Option<Connection>>,
-    /// Those that are still only in a file (`old_files`).
-    pub(super) left: Mutex<HashSet<GroupChatId>>,
 }
 
 impl Store {
     pub fn new(home: &Path) -> Self {
-        Self { path: home.join("group_chats").join(FILE), db: Mutex::default(), left: Mutex::default() }
+        Self { path: home.join("group_chats").join(FILE), db: Mutex::default() }
     }
 
     /// Before anything else at a start: a database that's damaged is kept beside the new one that takes
@@ -84,7 +81,7 @@ impl Store {
         work(db)
     }
 
-    pub(super) fn change<T>(&self, work: impl FnOnce(&Transaction) -> Reply<T>) -> Reply<T> {
+    fn change<T>(&self, work: impl FnOnce(&Transaction) -> Reply<T>) -> Reply<T> {
         self.with(|db| {
             let change = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql)?;
             let done = work(&change)?;
@@ -96,7 +93,7 @@ impl Store {
     }
 
     /// Leaves nothing in the log of what was taken out.
-    pub(super) fn forget(&self) -> Reply<()> {
+    fn forget(&self) -> Reply<()> {
         self.with(|db| sqlite::empty_log(db).map(drop).map_err(sql))
     }
 }
@@ -127,7 +124,7 @@ fn failed(error: sqlite::Error) -> GroupChatError {
     }
 }
 
-pub(super) fn sql(error: rusqlite::Error) -> GroupChatError {
+fn sql(error: rusqlite::Error) -> GroupChatError {
     io::Error::other(error).into()
 }
 
@@ -196,7 +193,7 @@ fn unreadable(before: &[Message]) -> Option<Message> {
     })
 }
 
-pub(super) fn chat(db: &Connection, id: &GroupChatId) -> Reply<Option<GroupChat>> {
+fn chat(db: &Connection, id: &GroupChatId) -> Reply<Option<GroupChat>> {
     let head = db
         .query_row("SELECT body FROM chats WHERE id = ?1", [id.as_str()], |row| row.get::<_, String>(0))
         .optional()
@@ -227,7 +224,7 @@ fn write_rows<T: Serialize + PartialEq>(db: &Transaction, id: &GroupChatId, list
 }
 
 /// `was` is what's kept.
-pub(super) fn write(db: &Transaction, now: &GroupChat, was: Option<&GroupChat>) -> Reply<()> {
+fn write(db: &Transaction, now: &GroupChat, was: Option<&GroupChat>) -> Reply<()> {
     let id = &now.group_chat.id;
     db.execute("INSERT OR REPLACE INTO chats (id, revision, body) VALUES (?1, ?2, ?3)", params![id.as_str(), now.revision, head(now)?]).map_err(sql)?;
     macro_rules! differing {
@@ -266,7 +263,7 @@ fn mail(row: &rusqlite::Row) -> rusqlite::Result<PeerJournal> {
 
 const MAIL: &str = "SELECT peer, direction, delivery, digest, acknowledged, unsent, body FROM mail";
 
-pub(super) fn kept(db: &Connection, journal: &PeerJournal) -> Reply<Option<PeerJournal>> {
+fn kept(db: &Connection, journal: &PeerJournal) -> Reply<Option<PeerJournal>> {
     db.query_row(
         &format!("{MAIL} WHERE peer = ?1 AND direction = ?2 AND delivery = ?3"),
         params![journal.peer, way(journal.direction), journal.mail.delivery],
@@ -276,7 +273,7 @@ pub(super) fn kept(db: &Connection, journal: &PeerJournal) -> Reply<Option<PeerJ
     .map_err(sql)
 }
 
-pub(super) fn put_mail(db: &Connection, journal: &PeerJournal) -> Reply<()> {
+fn put_mail(db: &Connection, journal: &PeerJournal) -> Reply<()> {
     db.execute(
         "INSERT OR REPLACE INTO mail (peer, direction, delivery, digest, acknowledged, unsent, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![journal.peer, way(journal.direction), journal.mail.delivery, journal.digest, journal.acknowledged, journal.unsent,
@@ -309,7 +306,7 @@ impl GroupChatStore for Store {
             let db = db.transaction().map_err(sql)?;
             chat(&db, id)
         })?;
-        read.ok_or_else(|| if self.left.lock().unwrap().contains(id) { unopened() } else { GroupChatError::Missing })
+        read.ok_or(GroupChatError::Missing)
     }
 
     fn save(&self, group_chat: &GroupChat, previous_revision: Option<u64>) -> Reply<()> {
@@ -380,7 +377,6 @@ impl GroupChatStore for Store {
 
     fn empty_journal(&self, journal: &PeerJournal) -> Reply<()> {
         self.shorten_journal(journal)?;
-        old_files::erase_mail(self.path.parent().expect("the database has its folder"), journal)?;
         self.forget()
     }
 }
