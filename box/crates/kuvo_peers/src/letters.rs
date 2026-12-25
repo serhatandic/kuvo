@@ -19,7 +19,7 @@ use kuvo_engine::{
 };
 use kuvo_store::{
     files,
-    locks::{OnBusy, StaleLock},
+    locks::tool_limits,
 };
 use kuvo_wire::{
     keys::{decode_exact, encode},
@@ -78,6 +78,7 @@ pub fn start(
         answers: JoinSet::new(),
         active_answers: HashSet::new(),
         introductions: HashMap::new(),
+        homes: Default::default(),
         incoming_lists: Incoming::default(),
         parts: PeerMailParts::default(),
     };
@@ -133,6 +134,7 @@ struct Letters {
     answers: JoinSet<(Id, io::Result<AnswerProgress>)>,
     active_answers: HashSet<Id>,
     introductions: HashMap<Id, Introduction>,
+    homes: homes::Unsaved,
     incoming_lists: Incoming,
     /// Letters coming in parts, each computer's apart.
     parts: PeerMailParts,
@@ -348,6 +350,7 @@ impl Letters {
         let wall = self.reader.now();
         let now = wall.max(0) as u64;
         let run = self.reader.run.clone();
+        self.homes.save(&run);
         if let Err(error) = homes::learn_moves(&run, &view, wall) {
             eprintln!("Remembering moved conversations: {error}");
         }
@@ -1098,11 +1101,7 @@ impl Letters {
                         .get("made")
                         .and_then(Value::as_u64)
                         .unwrap_or(now);
-                    if let Err(error) =
-                        homes::remember(&self.reader.run, sessions, &key, made.min(now))
-                    {
-                        eprintln!("Remembering the computer named in a note: {error}");
-                    }
+                    self.homes.remember(&self.reader.run, sessions, &key, made.min(now));
                 }
                 Ok(Some(receipt))
             }
@@ -1688,12 +1687,7 @@ fn cut(text: &str, most: usize) -> &str {
 }
 
 fn count(run: &Path, key: &str, at: u64, add: bool) -> io::Result<bool> {
-    let _lock = StaleLock::acquire(
-        &run.join(".tool-limits.lock"),
-        Duration::from_secs(10),
-        Duration::from_secs(3),
-        OnBusy::Refuse,
-    )?;
+    let _turn = tool_limits(run)?;
     let file = run.join("tool-limits.json");
     let mut saved = files::read(&file)?
         .and_then(|data| serde_json::from_slice::<Value>(&data).ok())

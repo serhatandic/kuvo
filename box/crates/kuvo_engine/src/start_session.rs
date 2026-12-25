@@ -1991,18 +1991,7 @@ pub(crate) async fn change_records(
 ) -> std::io::Result<()> {
     let _guard = engine.turn("worktree-records").await;
     let path = engine.home.join("box/worktrees.json");
-    let lock = path.with_extension("json.lock");
-    let _file_lock = tokio::task::spawn_blocking(move || {
-        kuvo_store::locks::StaleLock::acquire(
-            &lock,
-            Duration::from_secs(10),
-            Duration::from_secs(3),
-            kuvo_store::locks::OnBusy::Refuse,
-        )
-    })
-    .await
-    .map_err(std::io::Error::other)??
-    .ok_or_else(|| std::io::Error::other("Could not lock worktree records"))?;
+    let _file_lock = kuvo_store::locks::worktree_records(&engine.home).await?;
     let mut record = disk::read::<Value>(&path)
         .await?
         .unwrap_or_else(|| json!({ "worktrees": [], "removed": {}, "restorable": [] }));
@@ -2051,7 +2040,10 @@ async fn undo_tree(engine: &Engine, tree: &Tree) {
                 .worktree_git(&tree.project, &["branch", "-D", "--", branch], false)
                 .await;
         }
-        let _ = store_tree(engine, tree, false).await;
+        // (The sweep of the worktrees lets go of a record whose folder is gone.)
+        if let Err(error) = store_tree(engine, tree, false).await {
+            eprintln!("The record of a worktree that wasn't kept stays until the next sweep: {error}");
+        }
     }
 }
 
