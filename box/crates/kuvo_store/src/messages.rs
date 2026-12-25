@@ -1,0 +1,261 @@
+//! The messages that wait, those that were sent, and what else was already done
+//! (`run/messages/messages.db`): a message is one row from when it's accepted until its
+//! conversation goes, so "it waits" and "it was sent" are never told by two records.
+//!
+//! One thread has the only connection and does what it's asked in the order it was asked. A caller
+//! waits for its answer, never for the disk or for a lock, and a change is one transaction.
+
+use crate::sqlite::{self, Error};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, types::Value as Cell};
+use std::{
+    collections::HashMap,
+    fs, io,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex, PoisonError, Weak, mpsc},
+    time::Duration,
+};
+use tokio::sync::oneshot;
+
+pub mod done;
+
+/// The database's folder: it's replaced as a whole where the database is damaged.
+pub const FOLDER: &str = "run/messages";
+pub const FILE: &str = "messages.db";
+pub const FAMILY: &str = "Messages";
+const BUSY: Duration = Duration::from_secs(3);
+
+const STEPS: &[fn(&Connection) -> rusqlite::Result<()>] = &[|db| {
+    db.execute_batch(
+        // (`place` is its place in the line, none once it left; `input` goes once it's sent.)
+        "CREATE TABLE message (
+            session TEXT NOT NULL, id TEXT NOT NULL, state TEXT NOT NULL, place INTEGER,
+            input TEXT, digest TEXT, answer TEXT, at INTEGER NOT NULL, sent INTEGER,
+            PRIMARY KEY (session, id));
+         CREATE INDEX message_place ON message (session, place) WHERE place IS NOT NULL;
+         CREATE TABLE line (session TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID;
+         CREATE TABLE done (
+            kind TEXT NOT NULL, id TEXT NOT NULL, digest TEXT, progress TEXT, answer TEXT, at INTEGER,
+            PRIMARY KEY (kind, id)) WITHOUT ROWID;
+         CREATE INDEX done_at ON done (kind, at);
+         CREATE TABLE damaged (at INTEGER PRIMARY KEY);",
+    )
+}];
+/// Each table with the order its rows are in on disk, for what's read out of a damaged one.
+const TABLES: [(&str, &str); 4] = [("message", "rowid"), ("line", "session"), ("done", "kind, id"), ("damaged", "at")];
+
+/// When this database last took the place of a damaged one: what that had may be missing here, so
+/// an ID that isn't known is no proof that it's new. The damaged one is kept beside it.
+pub fn damaged(db: &Connection) -> Result<Option<i64>, Error> {
+    Ok(db.query_row("SELECT max(at) FROM damaged", [], |row| row.get(0)).optional()?.flatten())
+}
+
+type Job = Box<dyn FnOnce(&mut Writer) + Send>;
+
+/// A home's database. The same one for everything in this program that uses the home.
+pub struct Messages {
+    jobs: mpsc::Sender<Job>,
+}
+
+static OPEN: LazyLock<Mutex<HashMap<PathBuf, Weak<Messages>>>> = LazyLock::new(Default::default);
+
+impl Messages {
+    pub fn of(home: &Path) -> Arc<Self> {
+        let folder = home.join(FOLDER);
+        let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(messages) = open.get(&folder).and_then(Weak::upgrade) {
+            return messages;
+        }
+        open.retain(|_, messages| messages.strong_count() > 0);
+        let (jobs, asked) = mpsc::channel::<Job>();
+        let writer = Writer { folder: folder.clone(), connection: None, damaged: false };
+        // (Without its thread, each request is answered that it can't be done.)
+        if let Err(error) = std::thread::Builder::new().name("messages".into()).spawn(move || writer.work(&asked)) {
+            eprintln!("Kuvo's messages can't be opened: {error}");
+        }
+        let messages = Arc::new(Self { jobs });
+        open.insert(folder, Arc::downgrade(&messages));
+        messages
+    }
+
+    /// All that `change` does is on disk once this answers, or none of it. Once asked, it's done
+    /// even if the caller no longer waits.
+    pub async fn change<T: Send + 'static>(&self, change: impl FnOnce(&Connection) -> Result<T, Error> + Send + 'static) -> io::Result<T> {
+        self.ask(true, change).await.unwrap_or_else(|_| Err(stopped()))
+    }
+
+    pub async fn read<T: Send + 'static>(&self, read: impl FnOnce(&Connection) -> Result<T, Error> + Send + 'static) -> io::Result<T> {
+        self.ask(false, read).await.unwrap_or_else(|_| Err(stopped()))
+    }
+
+    /// `change`, for a thread that may wait: never one of the runtime's.
+    pub fn change_blocking<T: Send + 'static>(&self, change: impl FnOnce(&Connection) -> Result<T, Error> + Send + 'static) -> io::Result<T> {
+        self.ask(true, change).blocking_recv().unwrap_or_else(|_| Err(stopped()))
+    }
+
+    pub fn read_blocking<T: Send + 'static>(&self, read: impl FnOnce(&Connection) -> Result<T, Error> + Send + 'static) -> io::Result<T> {
+        self.ask(false, read).blocking_recv().unwrap_or_else(|_| Err(stopped()))
+    }
+
+    fn ask<T: Send + 'static>(
+        &self,
+        saves: bool,
+        work: impl FnOnce(&Connection) -> Result<T, Error> + Send + 'static,
+    ) -> oneshot::Receiver<io::Result<T>> {
+        let (tell, told) = oneshot::channel();
+        // (Not taken, or cut short: `tell` is dropped, and `told` says so.)
+        let _ = self.jobs.send(Box::new(move |writer| {
+            let _ = tell.send(writer.run(saves, work));
+        }));
+        told
+    }
+}
+
+fn stopped() -> io::Error {
+    io::Error::other("Kuvo couldn't finish a change to its messages.")
+}
+
+struct Writer {
+    folder: PathBuf,
+    connection: Option<Connection>,
+    /// SQLite said so: it's put right before it's used again.
+    damaged: bool,
+}
+
+impl Writer {
+    fn work(mut self, asked: &mpsc::Receiver<Job>) {
+        while let Ok(job) = asked.recv() {
+            // (One that panics takes only itself along. Its transaction is undone.)
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&mut self))).is_err() {
+                self.connection = None;
+            }
+        }
+    }
+
+    fn run<T>(&mut self, saves: bool, work: impl FnOnce(&Connection) -> Result<T, Error>) -> io::Result<T> {
+        let done = self.transact(saves, work);
+        if let Err(Error::Sql(error) | Error::Open { source: error, .. }) = &done {
+            self.damaged |= sqlite::is_damaged(error);
+        }
+        // (What a failed save leaves isn't gone on from: the next use opens it afresh.)
+        if self.damaged || self.connection.as_ref().is_some_and(|connection| !connection.is_autocommit()) {
+            self.connection = None;
+        }
+        done.map_err(io::Error::from)
+    }
+
+    fn transact<T>(&mut self, saves: bool, work: impl FnOnce(&Connection) -> Result<T, Error>) -> Result<T, Error> {
+        if self.connection.is_none() {
+            self.connection = Some(self.open()?);
+        }
+        let connection = self.connection.as_mut().expect("just opened");
+        if !saves {
+            return work(&*connection.transaction()?);
+        }
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let done = work(&transaction)?;
+        // (Another Kuvo reads this after it claims the home: none of it comes after that.)
+        crate::fence::check()?;
+        transaction.commit()?;
+        Ok(done)
+    }
+
+    fn open(&mut self) -> Result<Connection, Error> {
+        let mended = self.mended();
+        if !self.folder.try_exists()? && mended.try_exists()? {
+            // (Stopped as the mended one took the damaged one's place: it's whole by then.)
+            replace(&mended, &self.folder)?;
+        }
+        if !self.damaged {
+            match self.sound() {
+                Err(Error::Sql(error) | Error::Open { source: error, .. }) if sqlite::is_damaged(&error) => {}
+                opened => return opened,
+            }
+        }
+        self.mend()?;
+        self.damaged = false;
+        self.sound()
+    }
+
+    fn sound(&self) -> Result<Connection, Error> {
+        crate::files::create_private_dirs(&self.folder)?;
+        let db = sqlite::open_wal(&self.folder.join(FILE), BUSY, FAMILY, STEPS)?;
+        let said: String = db.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+        if said != "ok" {
+            let damage = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT);
+            return Err(rusqlite::Error::SqliteFailure(damage, Some(said)).into());
+        }
+        Ok(db)
+    }
+
+    fn mended(&self) -> PathBuf {
+        self.folder.with_file_name("messages-mended")
+    }
+
+    /// Makes a new database of all that can still be read of the damaged one, and puts it in its
+    /// place once it's whole and on disk. The damaged one is kept, the latest one only.
+    fn mend(&mut self) -> Result<(), Error> {
+        self.connection = None;
+        let (mended, now) = (self.mended(), crate::now_ms());
+        if mended.try_exists()? {
+            crate::files::remove_tree_synced(&mended)?;
+        }
+        crate::files::create_private_dirs(&mended)?;
+        let mut db = sqlite::open_wal(&mended.join(FILE), BUSY, FAMILY, STEPS)?;
+        let transaction = db.transaction()?;
+        let kept = match sqlite::open_index(&self.folder.join(FILE), BUSY) {
+            Ok(damaged) => TABLES.iter().try_fold(0, |kept, (table, order)| Ok::<_, Error>(kept + read_out(&damaged, &transaction, table, order)?))?,
+            Err(_) => 0,
+        };
+        transaction.execute("INSERT OR REPLACE INTO damaged (at) VALUES (?1)", [now])?;
+        transaction.commit()?;
+        db.close().map_err(|(_, error)| error)?;
+
+        let aside = self.folder.with_file_name(format!("{DAMAGED}{now}"));
+        eprintln!("Kuvo's messages were damaged. {kept} records could be read and go on; the damaged file is kept in {}.", aside.display());
+        replace(&self.folder, &aside)?;
+        #[cfg(debug_assertions)]
+        crate::test_stop::at("messages-set-aside");
+        replace(&mended, &self.folder)?;
+        for entry in fs::read_dir(crate::files::parent(&self.folder)?)? {
+            let path = entry?.path();
+            let earlier = path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(DAMAGED));
+            if earlier && path != aside {
+                crate::files::remove_tree_synced(&path)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+const DAMAGED: &str = "messages-damaged-";
+
+fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to)?;
+    crate::files::sync_parent(to)
+}
+
+/// Copies the rows of `table` that can be read: from its start to where it's damaged, then from its
+/// end back to there. How many there were.
+fn read_out(from: &Connection, to: &Connection, table: &str, order: &str) -> Result<usize, Error> {
+    let mut kept = 0;
+    for way in ["", " DESC"] {
+        let order = order.split(", ").map(|column| format!("{column}{way}")).collect::<Vec<_>>().join(", ");
+        let Ok(mut query) = from.prepare(&format!("SELECT * FROM {table} ORDER BY {order}")) else { return Ok(kept) };
+        let columns = query.column_names().collect::<Vec<_>>().join(", ");
+        let count = query.column_count();
+        let places = vec!["?"; count].join(", ");
+        let mut put = to.prepare(&format!("INSERT OR IGNORE INTO {table} ({columns}) VALUES ({places})"))?;
+        let mut rows = query.query([])?;
+        loop {
+            match rows.next() {
+                Ok(Some(row)) => {
+                    let Ok(cells) = (0..count).map(|column| row.get(column)).collect::<Result<Vec<Cell>, _>>() else { continue };
+                    kept += put.execute(rusqlite::params_from_iter(cells))?;
+                }
+                Ok(None) => return Ok(kept),
+                Err(_) => break,
+            }
+        }
+    }
+    Ok(kept)
+}

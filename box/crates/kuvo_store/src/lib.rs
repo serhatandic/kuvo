@@ -21,6 +21,7 @@ pub mod files;
 pub mod folders;
 pub mod plan_refusal;
 pub mod message_files;
+pub mod messages;
 pub mod moving;
 pub mod starting;
 pub mod message_origin;

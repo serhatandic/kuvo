@@ -42,6 +42,26 @@ impl Error {
     }
 }
 
+/// With what's wrong in a way every caller knows: no room left, busy, or damaged.
+impl From<Error> for io::Error {
+    fn from(error: Error) -> Self {
+        let error = match error {
+            Error::ReadLease(error) => return error,
+            error => error,
+        };
+        let kind = match &error {
+            Error::Sql(source) | Error::Open { source, .. } => match source.sqlite_error_code() {
+                Some(rusqlite::ErrorCode::DiskFull) => io::ErrorKind::StorageFull,
+                Some(rusqlite::ErrorCode::DatabaseBusy) => io::ErrorKind::WouldBlock,
+                _ if is_damaged(source) => io::ErrorKind::InvalidData,
+                _ => io::ErrorKind::Other,
+            },
+            _ => io::ErrorKind::Other,
+        };
+        Self::new(kind, error)
+    }
+}
+
 pub fn open_index(path: &Path, busy: Duration) -> Result<Connection, Error> {
     connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY, busy)
 }
