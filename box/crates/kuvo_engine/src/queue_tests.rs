@@ -51,6 +51,20 @@ async fn call(dispatcher: &Dispatcher, method: Method, path: &str, body: Value) 
 }
 
 /// Each queue button, as the app presses it.
+/// A paused clock runs to its next deadline by itself wherever nothing else is to be done, also
+/// while the queue is read from the disk. Here it goes on step by step instead.
+async fn moved_by_hand<T>(work: impl Future<Output = T>) -> T {
+    let mut work = std::pin::pin!(work);
+    loop {
+        // (It stands still while a blocking task runs.)
+        let still = tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(1)));
+        tokio::select! {
+            done = &mut work => return done,
+            _ = still => tokio::time::advance(Duration::from_millis(20)).await,
+        }
+    }
+}
+
 fn buttons() -> [(Method, String, Value); 8] {
     let queue = format!("kuvo/sessions/{SESSION}/queue");
     [
@@ -72,7 +86,8 @@ async fn a_queue_button_pressed_while_the_coding_agents_are_too_busy_to_answer_s
     let dispatcher = routes(&engine);
     let busy = json!({ "message": "This computer is busy: its coding agents didn't answer in time. Try again in a moment.", "busy": true });
     for (method, path, body) in buttons() {
-        assert_eq!(call(&dispatcher, method, &path, body).await, (StatusCode::GATEWAY_TIMEOUT, busy.clone()), "{path}");
+        let answer = moved_by_hand(call(&dispatcher, method, &path, body)).await;
+        assert_eq!(answer, (StatusCode::GATEWAY_TIMEOUT, busy.clone()), "{path}");
     }
 }
 
