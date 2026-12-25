@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use super::{OpenCodeProgram, Server, server::Use};
 
-const MARKER: &str = "data/opencode-native-migration.json";
+pub(super) const MARKER: &str = "data/opencode-native-migration.json";
 const COMPLETED: &str = "data/opencode-native-complete-v1";
 pub(super) const SNAPSHOT: &str = "data/opencode-migration/private.db";
 pub(super) const WORKING: &str = "data/opencode-migration/working.db";
@@ -33,7 +33,7 @@ pub(super) struct Journal {
     pub(super) database: PathBuf,
     pub(super) source: PathBuf,
     pub(super) complete: bool,
-    sessions: BTreeSet<String>,
+    pub(super) sessions: BTreeSet<String>,
     pub(super) credentials: BTreeSet<String>,
     #[serde(default)]
     pending_credentials: BTreeSet<String>,

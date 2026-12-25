@@ -128,7 +128,7 @@ background command's prefix from its `agents` flag. The app never calls `kuvo/en
   removes a provider’s credentials through that server and checks the result. OpenCode imports
   its older `auth.json` only once, so Disconnect also removes that provider’s saved sign-in
   from the native file. It leaves the private migration source alone, until that goes
-  (`opencode/old_store.rs`): once the move is complete, no update is on trial and no old program
+  (`opencode/old_store.rs`): once the move is a day old, no update is on trial and no old program
   runs, the old database and the move's two copies are compared with the native one, conversation by
   conversation and message by message, and removed. What the native one lacks (a conversation that
   differs, saved permissions, sign-ins the move left behind) is first written to one small private
@@ -176,7 +176,7 @@ background command's prefix from its `agents` flag. The app never calls `kuvo/en
   fails, it reads the export directly.
 - **Continued** with the session's resume; OpenCode still has the full context.
 - **Moves** between computers carry OpenCode's own payload (`session export`/`import`).
-- Nothing is copied, rewritten or deleted in OpenCode's database (`~/.kuvo-code/data/opencode/opencode.db`).
+- Nothing is copied, rewritten or deleted in OpenCode's own database (`~/.local/share/opencode/opencode.db`).
 
 ## 5. Shared with the terminal's OpenCode
 

@@ -52,10 +52,12 @@ impl Computer {
     }
 
     fn journal(&self, source: &Path, complete: bool) {
-        fs::write(self.home().join("data/opencode-native-migration.json"), json!({
+        let file = self.home().join(MARKER);
+        fs::write(&file, json!({
             "version": 1, "database": self.native().canonicalize().unwrap(), "source": source, "complete": complete,
             "sessions": ["ses_one", "ses_two"], "credentials": ["cred_moved"],
         }).to_string()).unwrap();
+        fs::File::options().write(true).open(&file).unwrap().set_modified(SystemTime::now() - SETTLED * 2).unwrap();
     }
 
     fn old(&self) -> [bool; 3] {
@@ -118,6 +120,7 @@ fn a_conversation_with_a_lost_changed_or_moved_message_is_kept_whole_and_the_oth
         r#"UPDATE session_message SET data='{"text":"other words","n":1}' WHERE id='msg_ses_one_1'"#,
         "UPDATE session_message SET seq=7 WHERE id='msg_ses_one_1'",
         "DELETE FROM session_message WHERE session_id='ses_one'; DELETE FROM session_v2 WHERE id='ses_one'",
+        "UPDATE session_v2 SET title='' WHERE id='ses_one'",
     ] {
         let computer = Computer::moved();
         computer.change(&computer.native(), change);
@@ -125,6 +128,7 @@ fn a_conversation_with_a_lost_changed_or_moved_message_is_kept_whole_and_the_oth
         assert_eq!(computer.old(), [false; 3], "{change}");
         let kept = computer.kept();
         assert_eq!(ids(&kept, "session_v2"), ["ses_one"], "{change}");
+        assert_eq!(ids(&kept, "project"), ["p"], "whose it was: {change}");
         assert_eq!(ids(&kept, "session_message"), ["msg_ses_one_0", "msg_ses_one_1", "msg_ses_one_2"], "{change}");
     }
 }
@@ -192,6 +196,11 @@ fn nothing_goes_during_an_updates_trial_before_the_move_is_done_or_while_it_cant
     assert_eq!(retire(&computer.home()).unwrap(), Outcome::Later);
     fs::remove_file(&trial).unwrap();
 
+    let journal = fs::File::options().write(true).open(computer.home().join(MARKER)).unwrap();
+    journal.set_modified(SystemTime::now()).unwrap();
+    assert_eq!(retire(&computer.home()).unwrap(), Outcome::Later, "the move has only just ended");
+    drop(journal);
+
     computer.journal(&computer.source(), false);
     assert_eq!(retire(&computer.home()).unwrap(), Outcome::Later);
     computer.journal(&computer.source(), true);
@@ -216,6 +225,37 @@ fn nothing_goes_during_an_updates_trial_before_the_move_is_done_or_while_it_cant
 }
 
 #[test]
+fn a_renewed_mcp_sign_in_is_the_one_kuvo_keeps() {
+    let computer = Computer::moved();
+    let mcp = |access: &str| json!({"type": "oauth", "access": access, "refresh": access, "metadata": {"serverUrl": "https://tracker.example/mcp"}});
+    computer.change(&computer.source(), &credential("cred_mcp", "mcp_0123456789abcdef", &mcp("spent"), 1, 10));
+    computer.copies();
+    computer.change(&computer.home().join(WORKING), &format!("DELETE FROM credential; {}", credential("cred_mcp", "mcp_0123456789abcdef", &mcp("renewed"), 1, 20)));
+    assert_eq!(retire(&computer.home()).unwrap(), Outcome::Done);
+    let grant = McpSignIns::for_home(&computer.home()).grant("mcp_0123456789abcdef", "https://tracker.example/mcp").unwrap();
+    assert_eq!(grant.refresh.as_deref(), Some("renewed"));
+    assert!(!computer.home().join("data/opencode-migration").exists());
+}
+
+#[test]
+fn sign_ins_are_kept_where_opencodes_own_database_isnt_the_one_moved_to_any_more() {
+    let computer = Computer::moved();
+    computer.change(&computer.source(), &credential("cred_moved", "provider-a", &json!({"type": "key", "key": "a"}), 1, 10));
+    computer.change(&computer.native(), "DELETE FROM session_message; DELETE FROM session_v2;");
+    assert_eq!(retire(&computer.home()).unwrap(), Outcome::Done);
+    assert_eq!(ids(&computer.kept(), "session_v2"), ["ses_one", "ses_two"]);
+    assert_eq!(ids(&computer.kept(), "credential"), ["cred_moved"]);
+}
+
+#[test]
+fn a_conversation_only_a_copy_has_keeps_them_all() {
+    let computer = Computer::moved();
+    computer.change(&computer.source(), "DELETE FROM session_message WHERE session_id='ses_one'; DELETE FROM session_v2 WHERE id='ses_one';");
+    retire(&computer.home()).unwrap_err();
+    assert_eq!(computer.old(), [true; 3]);
+}
+
+#[test]
 fn a_database_another_program_has_open_stays_until_its_closed() {
     let computer = Computer::moved();
     let other = Connection::open(computer.source()).unwrap();
@@ -233,11 +273,20 @@ fn one_cut_short_between_the_files_goes_on_and_loses_nothing() {
     computer.change(&computer.native(), "DELETE FROM session_message WHERE session_id='ses_one'");
     fs::remove_file(computer.home().join(WORKING)).unwrap();
     fs::write(computer.home().join("data/opencode-migration/kept.db"), "what the first try kept").unwrap();
+    fs::write(computer.home().join(DRAFT), "what a crash left").unwrap();
     assert_eq!(retire(&computer.home()).unwrap(), Outcome::Done);
     assert_eq!(computer.old(), [false; 3]);
     assert_eq!(fs::read(computer.home().join("data/opencode-migration/kept.db")).unwrap(), b"what the first try kept");
     let kept = sqlite::open_index(&computer.home().join("data/opencode-migration/kept-2.db"), BUSY).unwrap();
     assert_eq!(ids(&kept, "session_v2"), ["ses_one"]);
+    assert!(!computer.home().join(DRAFT).exists());
+
+    // Stopped after that, with an old file still there: the same is kept once.
+    fs::copy(computer.native(), computer.source()).unwrap();
+    computer.change(&computer.source(), "DELETE FROM session_v2 WHERE id='ses_one'");
+    conversation(&Connection::open(computer.source()).unwrap(), "ses_one");
+    assert_eq!(retire(&computer.home()).unwrap(), Outcome::Done);
+    assert!(!computer.home().join("data/opencode-migration/kept-3.db").exists());
 }
 
 #[test]

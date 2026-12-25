@@ -74,10 +74,12 @@ fn clear_in(files: &Files, mac_helper: bool) -> io::Result<()> {
             clear_engine(&entry.path())?;
         }
     }
-    // (OpenCode's old databases, and what's kept of them, have sign-ins too.)
+    // (OpenCode's old databases, and what's kept of them, have sign-ins too. One that can't be
+    // cleared doesn't keep the rest signed in: it's told at the end.)
+    let mut copies = Ok(());
     for entry in entries(&root, &root.join("data/opencode-migration"))? {
         if entry.file_type()?.is_file() && entry.path().extension().is_some_and(|kind| kind == "db") {
-            clear_engine(&entry.path())?;
+            copies = copies.and(clear_engine(&entry.path()));
         }
     }
     let agents = root.join("agents");
@@ -102,8 +104,11 @@ fn clear_in(files: &Files, mac_helper: bool) -> io::Result<()> {
             remove_file_synced(&path)?;
         }
     }
-    Ok(())
+    copies
 }
+
+/// The tables OpenCode keeps sign-ins in.
+const SIGN_IN_TABLES: [&str; 4] = ["credential", "account_state", "account", "control_account"];
 
 fn clear_engine(path: &Path) -> io::Result<()> {
     let mut db = Connection::open_with_flags(
@@ -122,17 +127,16 @@ fn clear_engine(path: &Path) -> io::Result<()> {
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(io::Error::other)?;
-    let has: bool = tx
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' AND name='credential')",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(io::Error::other)?;
-    if has {
-        tx.execute("DELETE FROM credential", [])
+    let mut has = Vec::new();
+    for table in SIGN_IN_TABLES {
+        let there: bool = tx
+            .query_row("SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)", [table], |row| row.get(0))
             .map_err(io::Error::other)?;
-        ensure_empty(&tx)?;
+        if there {
+            tx.execute(&format!("DELETE FROM {table}"), []).map_err(io::Error::other)?;
+            ensure_empty(&tx, table)?;
+            has.push(table);
+        }
     }
     tx.commit().map_err(io::Error::other)?;
     let busy: i64 = db
@@ -141,15 +145,15 @@ fn clear_engine(path: &Path) -> io::Result<()> {
     if busy != 0 {
         return Err(io::Error::other("credential WAL is busy"));
     }
-    if has {
-        ensure_empty(&db)?;
+    for table in has {
+        ensure_empty(&db, table)?;
     }
     Ok(())
 }
 
-fn ensure_empty(db: &Connection) -> io::Result<()> {
+fn ensure_empty(db: &Connection, table: &str) -> io::Result<()> {
     let remains: bool = db
-        .query_row("SELECT EXISTS (SELECT 1 FROM credential)", [], |row| {
+        .query_row(&format!("SELECT EXISTS (SELECT 1 FROM {table})"), [], |row| {
             row.get(0)
         })
         .map_err(io::Error::other)?;

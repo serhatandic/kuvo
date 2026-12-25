@@ -21,8 +21,9 @@ pub fn database(home: &Path) -> PathBuf {
 }
 
 /// Every active MCP sign-in in `database`, by its integration, as the box keeps one, made at
-/// `from_open_code` (when OpenCode last made or renewed it). None without that database.
-pub fn sign_ins(database: &Path) -> io::Result<Vec<(String, Grant)>> {
+/// `from_open_code` (when OpenCode last made or renewed it); without one where it can't be read as
+/// that. None without that database.
+pub fn sign_ins(database: &Path) -> io::Result<Vec<(String, Option<Grant>)>> {
     if !database.try_exists()? {
         return Ok(Vec::new());
     }
@@ -40,7 +41,7 @@ pub fn sign_ins(database: &Path) -> io::Result<Vec<(String, Grant)>> {
         .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)))
         .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
         .map_err(io::Error::other)?;
-    Ok(rows.into_iter().filter_map(|(integration, value, updated)| Some((integration, grant(&value, updated)?))).collect())
+    Ok(rows.into_iter().map(|(integration, value, updated)| (integration, grant(&value, updated))).collect())
 }
 
 /// Whether a sign-in OpenCode kept is one the box can take over.

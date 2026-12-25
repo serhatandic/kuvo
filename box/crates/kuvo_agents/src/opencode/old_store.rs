@@ -8,26 +8,31 @@ use std::{
     collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use kuvo_store::{files, sqlite};
 use rusqlite::{Connection, OptionalExtension, params_from_iter, types::Value};
 
-use super::migration::{Journal, SNAPSHOT, WORKING, legacy_records_quiet, remove_if_empty, same_file};
+use super::migration::{Journal, MARKER, SNAPSHOT, WORKING, legacy_records_quiet, remove_if_empty, same_file};
 use crate::mcp_oauth::McpSignIns;
 
 /// What today's database lacks: sign-ins the move left behind, saved permissions, conversations
 /// that differ. The tables are OpenCode's own, as they were. Nothing reads it: it's there to be
 /// found. (A second one if this was cut short after it was written.)
 const KEPT: &str = "data/opencode-migration/kept";
+/// The same while it's written. (One a crash left goes as the next is begun.)
+const DRAFT: &str = "data/opencode-migration/keeping.db";
 const KEPT_VERSION: i64 = 1;
+/// How long after the move nothing goes yet: what it wrote to OpenCode's own database is surely on
+/// the disk by then.
+const SETTLED: Duration = Duration::from_secs(24 * 60 * 60);
 const BUSY: Duration = Duration::from_secs(5);
 
 /// What OpenCode makes again by itself, what Kuvo wrote there for it (its instructions), and what
 /// only a running program needs.
 const MADE_AGAIN: &[&str] = &[
-    "migration", "project", "project_directory", "workspace", "worktree", "event", "event_sequence",
+    "migration", "project_directory", "workspace", "worktree", "event", "event_sequence",
     "instruction_blob", "instruction_entry", "instruction_state", "job",
 ];
 
@@ -45,7 +50,9 @@ pub(super) fn retire(home: &Path) -> io::Result<Outcome> {
     let old = old_files(home, &journal)?;
     // (The first is the one the others were made from.)
     let Some(source) = old.first() else { return Ok(Outcome::Done) };
+    let moved = fs::metadata(home.join(MARKER))?.modified()?;
     if !journal.complete
+        || SystemTime::now().duration_since(moved).unwrap_or_default() < SETTLED
         || kuvo_store::kuvo_updates::on_trial(home)
         || !legacy_records_quiet(home)?
         || kuvo_os::process::program_running_in(&home.join("engine"))
@@ -60,7 +67,11 @@ pub(super) fn retire(home: &Path) -> io::Result<Outcome> {
     let before = kuvo_os::files::file_stamp(source)?;
     let bytes: u64 = old.iter().filter_map(|file| Some(fs::metadata(file).ok()?.len())).sum();
 
-    McpSignIns::for_home(home).take_from(source)?;
+    // (The move's own program may have renewed one in its copy.)
+    let mcp = McpSignIns::for_home(home);
+    for file in &old {
+        mcp.take_from(file)?;
+    }
     let kept = keep_the_rest(home, &journal, &old)?;
 
     if kuvo_os::files::file_stamp(source)? != before {
@@ -71,11 +82,7 @@ pub(super) fn retire(home: &Path) -> io::Result<Outcome> {
         if kuvo_store::kuvo_updates::on_trial(home) {
             return Ok(Outcome::Later);
         }
-        for suffix in ["-wal", "-shm", ""] {
-            let mut path = file.clone().into_os_string();
-            path.push(suffix);
-            files::remove_file_synced(Path::new(&path))?;
-        }
+        remove_database(file)?;
     }
     let folder = home.join(SNAPSHOT);
     let folder = folder.parent().expect("its folder");
@@ -84,6 +91,15 @@ pub(super) fn retire(home: &Path) -> io::Result<Outcome> {
     }
     eprintln!("Cleared Kuvo's old copies of OpenCode's history ({} MB): all of it is in OpenCode's own database{kept}.", bytes >> 20);
     Ok(Outcome::Done)
+}
+
+fn remove_database(file: &Path) -> io::Result<()> {
+    for suffix in ["-wal", "-shm", "-journal", ""] {
+        let mut path = file.to_owned().into_os_string();
+        path.push(suffix);
+        files::remove_file_synced(Path::new(&path))?;
+    }
+    Ok(())
 }
 
 /// The old databases there are, the original first. Only plain files of Kuvo's own, in Kuvo's
@@ -143,6 +159,12 @@ fn tables(db: &Connection) -> rusqlite::Result<Vec<Table>> {
         .collect()
 }
 
+fn sessions(db: &Connection) -> io::Result<BTreeSet<String>> {
+    db.prepare("SELECT id FROM session_v2")
+        .and_then(|mut query| query.query_map([], |row| row.get(0))?.collect())
+        .map_err(io::Error::other)
+}
+
 fn columns(db: &Connection, table: &str) -> rusqlite::Result<Vec<String>> {
     db.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?.query_map([table], |row| row.get(0))?.collect()
 }
@@ -152,15 +174,19 @@ impl Table {
         self.columns.iter().any(|name| name == column)
     }
 
+    fn value<'a>(&self, row: &'a Row, column: &str) -> Option<&'a Value> {
+        row.get(self.columns.iter().position(|name| name == column)?)
+    }
+
     fn text<'a>(&self, row: &'a Row, column: &str) -> Option<&'a str> {
-        match row.get(self.columns.iter().position(|name| name == column)?)? {
+        match self.value(row, column)? {
             Value::Text(text) => Some(text),
             _ => None,
         }
     }
 
     fn number(&self, row: &Row, column: &str) -> Option<i64> {
-        match row.get(self.columns.iter().position(|name| name == column)?)? {
+        match self.value(row, column)? {
             Value::Integer(number) => Some(*number),
             _ => None,
         }
@@ -204,10 +230,22 @@ impl Table {
 /// Whether today's database has every message of this conversation, in the same order and with the
 /// same content, and whatever else the old one keeps for it. What came later there is fine.
 fn has_conversation(old: &Connection, new: &Connection, kinds: &[Table], id: &str) -> io::Result<bool> {
-    let there: bool = new
-        .query_row("SELECT EXISTS(SELECT 1 FROM session_v2 WHERE id=?1)", [id], |row| row.get(0))
-        .map_err(io::Error::other)?;
-    if !there {
+    let row = |db| -> io::Result<Option<(Table, Row)>> {
+        let table = Table { name: "session_v2".into(), columns: columns(db, "session_v2").map_err(io::Error::other)? };
+        let mut found = None;
+        table.each(db, Some(("id", id)), |row| {
+            found = Some(row);
+            Ok(())
+        })?;
+        Ok(found.map(|row| (table, row)))
+    };
+    let (Some((table, ours)), Some((there, theirs))) = (row(old)?, row(new)?) else { return Ok(false) };
+    // (Its title and the like can have changed since, but nothing set may be missing.)
+    let lost = table.columns.iter().zip(&ours).any(|(name, value)| {
+        let passing = (name.starts_with("time_") && name != "time_archived") || name == "resume_attempts";
+        !passing && !blank(value) && there.value(&theirs, name).is_none_or(blank)
+    });
+    if lost {
         return Ok(false);
     }
     let mut mine = old.prepare_cached("SELECT id, type, data FROM session_message WHERE session_id=?1 ORDER BY seq").map_err(io::Error::other)?;
@@ -240,6 +278,16 @@ fn has_conversation(old: &Connection, new: &Connection, kinds: &[Table], id: &st
     Ok(true)
 }
 
+/// Whether a column says nothing: not set, or what it is where nobody set it.
+fn blank(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Integer(0) => true,
+        Value::Real(number) => *number == 0.0,
+        Value::Text(text) => ["", "[]", "{}"].contains(&text.as_str()),
+        _ => false,
+    }
+}
+
 fn same_words(one: &str, other: &str) -> bool {
     one == other
         || matches!(
@@ -252,30 +300,34 @@ fn same_words(one: &str, other: &str) -> bool {
 fn keep_the_rest(home: &Path, journal: &Journal, old: &[PathBuf]) -> io::Result<String> {
     let open = |file: &Path| sqlite::open_index(file, BUSY).map_err(io::Error::other);
     let (db, new) = (open(&old[0])?, open(&journal.database)?);
-    let kinds: Vec<Table> = tables(&db).map_err(io::Error::other)?.into_iter().filter(|table| !MADE_AGAIN.contains(&table.name.as_str())).collect();
+    let mut kinds: Vec<Table> = tables(&db).map_err(io::Error::other)?.into_iter().filter(|table| !MADE_AGAIN.contains(&table.name.as_str())).collect();
+
+    // (Last, once it's known which of them what's kept names.)
+    kinds.sort_by_key(|table| table.name == "project");
 
     // (Deleted in Kuvo, or moved to another computer: not to be kept here.)
     let mut gone = kuvo_store::home::removed_opencode_sessions(home)?;
     gone.extend(kuvo_store::home::moved_opencode_sessions(home)?);
-    let sessions = db
-        .prepare("SELECT id FROM session_v2")
-        .and_then(|mut query| query.query_map([], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>())
-        .map_err(io::Error::other)?;
+    let sessions = sessions(&db)?;
+    for copy in &old[1..] {
+        if self::sessions(&open(copy)?)?.iter().any(|id| !sessions.contains(id) && !gone.contains(id)) {
+            return Err(io::Error::other("one of them has conversations the first lacks"));
+        }
+    }
     let mut different = BTreeSet::new();
-    for id in sessions.into_iter().filter(|id| !gone.contains(id)) {
+    for id in sessions.iter().filter(|id| !gone.contains(*id)) {
         let began = Instant::now();
-        if !has_conversation(&db, &new, &kinds, &id)? {
-            different.insert(id);
+        if !has_conversation(&db, &new, &kinds, id)? {
+            different.insert(id.as_str());
         }
         std::thread::sleep((began.elapsed() * 20).min(Duration::from_secs(60)));
     }
 
-    let folder = home.join(SNAPSHOT);
-    let folder = folder.parent().expect("its folder");
-    files::private_folder(folder)?;
-    let draft = tempfile::NamedTempFile::new_in(folder)?;
-    kuvo_os::files::private_file(draft.as_file())?;
-    let mut rest = Rest { db: Connection::open(draft.path()).map_err(io::Error::other)?, written: Vec::new() };
+    let draft = home.join(DRAFT);
+    files::private_folder(draft.parent().expect("its folder"))?;
+    remove_database(&draft)?;
+    files::write_new(&draft, b"")?;
+    let mut rest = Rest { db: Connection::open(&draft).map_err(io::Error::other)?, written: Vec::new(), projects: BTreeSet::new() };
     rest.db.execute_batch(&format!("PRAGMA foreign_keys=OFF; PRAGMA synchronous=FULL; PRAGMA user_version={KEPT_VERSION}; BEGIN")).map_err(io::Error::other)?;
 
     for table in &kinds {
@@ -288,24 +340,33 @@ fn keep_the_rest(home: &Path, journal: &Journal, old: &[PathBuf]) -> io::Result<
             for id in &different {
                 table.each(&db, Some((column, id)), |row| rest.add(&db, table, row))?;
             }
-            // (Of no conversation at all.)
+            // (Of no conversation that's there.)
             if column == "session_id" {
                 table.each(&db, None, |row| {
-                    if table.text(&row, "session_id").is_none() && !table.in_other(&new, &row)? { rest.add(&db, table, row) } else { Ok(()) }
+                    let stray = table.text(&row, "session_id").is_none_or(|id| !sessions.contains(id) && !gone.contains(id));
+                    if stray && !table.in_other(&new, &row)? { rest.add(&db, table, row) } else { Ok(()) }
                 })?;
             }
+        } else if table.name == "project" {
+            // OpenCode makes it again for its folder, but not what a person set, nor whose a kept row was.
+            table.each(&db, None, |row| {
+                let set = ["name", "icon_url_override", "icon_color", "commands"].iter().any(|column| table.value(&row, column).is_some_and(|value| !blank(value)));
+                let named = table.text(&row, "id").is_some_and(|id| rest.projects.contains(id));
+                if named || (set && !table.in_other(&new, &row)?) { rest.add(&db, table, row) } else { Ok(()) }
+            })?;
         } else {
             table.each(&db, None, |row| if table.in_other(&new, &row)? { Ok(()) } else { rest.add(&db, table, row) })?;
         }
     }
     rest.db.execute_batch("COMMIT").map_err(io::Error::other)?;
-    let Rest { db: written, written: counts } = rest;
+    let Rest { db: written, written: counts, .. } = rest;
     written.close().map_err(|(_, error)| io::Error::other(error))?;
     if counts.is_empty() {
+        remove_database(&draft)?;
         return Ok(String::new());
     }
 
-    let back = open(draft.path())?;
+    let back = open(&draft)?;
     let sound: String = back.query_row("PRAGMA integrity_check(1)", [], |row| row.get(0)).map_err(io::Error::other)?;
     for (table, count) in &counts {
         let there: i64 = back.query_row(&format!("SELECT count(*) FROM {}", quoted(table)), [], |row| row.get(0)).map_err(io::Error::other)?;
@@ -314,16 +375,21 @@ fn keep_the_rest(home: &Path, journal: &Journal, old: &[PathBuf]) -> io::Result<
         }
     }
     drop(back);
-    draft.as_file().sync_all()?;
+    fs::File::options().write(true).open(&draft)?.sync_all()?;
     let mut kept = format!("{KEPT}.db");
     for number in 2.. {
-        if !home.join(&kept).try_exists()? {
+        let there = home.join(&kept);
+        if !there.try_exists()? {
+            files::replace_synced(&draft, &there)?;
+            break;
+        }
+        // (A try before may have kept the same, and been stopped as the old files went.)
+        if fs::metadata(&there)?.len() == fs::metadata(&draft)?.len() && fs::read(&there)? == fs::read(&draft)? {
+            remove_database(&draft)?;
             break;
         }
         kept = format!("{KEPT}-{number}.db");
     }
-    draft.persist_noclobber(home.join(&kept)).map_err(|error| error.error)?;
-    files::sync_parent(&home.join(&kept))?;
     let count = |name: &str| counts.iter().find(|(table, _)| table == name).map_or(0, |(_, count)| *count);
     Ok(format!(
         ", except {} conversations, {} sign-ins and {} saved permissions, kept in {kept}",
@@ -335,6 +401,8 @@ fn keep_the_rest(home: &Path, journal: &Journal, old: &[PathBuf]) -> io::Result<
 struct Rest {
     db: Connection,
     written: Vec<(String, i64)>,
+    /// The projects those rows name.
+    projects: BTreeSet<String>,
 }
 
 impl Rest {
@@ -346,6 +414,7 @@ impl Rest {
             self.db.execute_batch(&made).map_err(io::Error::other)?;
             self.written.push((table.name.clone(), 0));
         }
+        self.projects.extend(table.text(&row, "project_id").map(str::to_owned));
         let list = table.columns.iter().map(|name| quoted(name)).collect::<Vec<_>>().join(",");
         let marks = vec!["?"; row.len()].join(",");
         self.db
@@ -358,7 +427,7 @@ impl Rest {
 }
 
 /// The sign-ins that have no other place: not taken over by OpenCode as it was moved (one ended
-/// there since stays ended), not in its database, and not one for an MCP server, which the box
+/// there since stays ended, as long as it's still the database it moved to), not in its database, and not one for an MCP server, which the box
 /// keeps itself. The move's own program may have renewed one, so the latest of each counts.
 fn sign_ins(home: &Path, journal: &Journal, new: &Connection, table: &Table, old: &[PathBuf]) -> io::Result<Vec<Row>> {
     let mut latest = std::collections::BTreeMap::<String, Row>::new();
@@ -377,10 +446,12 @@ fn sign_ins(home: &Path, journal: &Journal, new: &Connection, table: &Table, old
             Ok(())
         })?;
     }
+    let there = sessions(new)?;
+    let same = journal.sessions.is_empty() || journal.sessions.iter().any(|id| there.contains(id));
     let mcp = McpSignIns::for_home(home);
     let mut rest = Vec::new();
     for (id, row) in latest {
-        let placed = journal.credentials.contains(&id)
+        let placed = (same && journal.credentials.contains(&id))
             || (table.number(&row, "active") == Some(1)
                 && table.text(&row, "value").is_some_and(|value| crate::mcp_oauth::is_oauth(value))
                 && table.text(&row, "integration_id").is_some_and(|integration| mcp.keeps(integration, table.number(&row, "time_updated"))))

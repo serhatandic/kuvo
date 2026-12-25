@@ -155,8 +155,8 @@ pub struct McpSignIns {
     /// each last couldn't be refreshed.
     turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     failed: Mutex<HashMap<String, Instant>>,
-    /// Whether OpenCode's old sign-ins were taken in since this started.
-    taken: Mutex<bool>,
+    /// Whether OpenCode's old sign-ins were taken in since this started, once that was tried.
+    taken: Mutex<Option<bool>>,
 }
 
 impl McpSignIns {
@@ -183,15 +183,20 @@ impl McpSignIns {
     }
 
     /// COMPAT(2027-03-11): Takes every MCP sign-in in OpenCode's old `database` that's newer than the
-    /// box's own (or that it has none for) into the box's store.
+    /// box's own (or that it has none for) into the box's store: true where each could be read.
     /// Goes when no supported upgrade comes from a release whose OpenCode signed in for it.
-    pub(crate) fn take_from(&self, database: &Path) -> std::io::Result<()> {
+    pub(crate) fn take_from(&self, database: &Path) -> std::io::Result<bool> {
+        let mut all = true;
         for (integration, theirs) in opencode::sign_ins(database)? {
+            let Some(theirs) = theirs else {
+                all = false;
+                continue;
+            };
             if !self.keeps(&integration, i64::try_from(theirs.signed_at).ok()) {
                 self.store.put(&integration, &theirs)?;
             }
         }
-        Ok(())
+        Ok(all)
     }
 
     /// Whether the box's store has `integration`'s sign-in as it was at `updated` (ms) or later. (One
@@ -204,13 +209,14 @@ impl McpSignIns {
     /// Whether OpenCode's old sign-ins are in the box's store: taken once, as they're first needed.
     fn taken(&self) -> bool {
         let mut taken = self.taken.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !*taken {
-            match self.take_from(&opencode::database(&self.home)) {
-                Ok(()) => *taken = true,
-                Err(error) => eprintln!("Kuvo couldn't take over OpenCode's MCP sign-ins: {error}"),
+        if *taken != Some(true) {
+            let now = self.take_from(&opencode::database(&self.home));
+            if let (None, Err(error)) = (*taken, &now) {
+                eprintln!("Kuvo couldn't take over OpenCode's MCP sign-ins: {error}");
             }
+            *taken = Some(now.unwrap_or(false));
         }
-        *taken
+        *taken == Some(true)
     }
 
     /// The sign-in kept for `integration`.
