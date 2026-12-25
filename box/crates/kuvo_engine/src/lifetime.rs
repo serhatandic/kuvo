@@ -37,6 +37,8 @@ pub struct Engine {
     /// What each running turn is doing, as its line says.
     pub(crate) activities: crate::conversation::activity::Activities,
     pub(crate) attachment_source: Option<std::sync::Arc<dyn crate::AttachmentSource>>,
+    /// Conversations deleted whose files are still to go.
+    pub(crate) deleted_now: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
     pub(crate) legacy_attachments: Option<PathBuf>,
     pub(crate) agent_models: Option<std::sync::Arc<dyn crate::AgentModelSource>>,
     /// The coding agents' conversations, once they're attached: shared, so a handle taken before
@@ -67,6 +69,8 @@ pub struct Engine {
     pub(crate) decision_writer: std::sync::Arc<tokio::sync::Semaphore>,
     pub(crate) session_writes:
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::SessionWriteForward>>>,
+    pub(crate) file_source:
+        std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::BringsFiles>>>,
     pub(crate) work_stops:
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::WorkStops>>>,
     pub(crate) session_news:
@@ -115,7 +119,8 @@ pub(crate) enum Control {
 
 impl Engine {
     pub fn new(home: PathBuf, env: Environment) -> io::Result<Self> {
-        crate::notes::clear_stale(&home);
+        // COMPAT(2027-03-11): The locks earlier versions kept here for changes to notes.
+        let _ = std::fs::remove_dir_all(home.join("run/notes"));
         let account_home = kuvo_os::platform::Account::current()
             .and_then(|account| account.home_folder(kuvo_os::platform::Platform::current(), &env))
             .unwrap_or_default();
@@ -133,6 +138,7 @@ impl Engine {
             draft_turns: Turns::new(),
             decision_writer: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
             session_writes: Default::default(),
+            file_source: Default::default(),
             work_stops: std::sync::Arc::default(),
             session_news: std::sync::Arc::default(),
             queue_items: std::sync::Arc::default(),
@@ -145,6 +151,7 @@ impl Engine {
             step_groups: Default::default(),
             activities: Default::default(),
             attachment_source: None,
+            deleted_now: Default::default(),
             legacy_attachments: None,
             agent_models: None,
             agent_sessions: Default::default(),

@@ -4,10 +4,11 @@ use crate::session::{SessionContext, VendorState};
 use kuvo_store::{files, format::ObjectFormat, locks::{LineLock, OwnedLock}, sqlite};
 use serde_json::{Map, Value};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -33,6 +34,8 @@ mod metadata;
 mod native_earlier;
 pub(crate) mod native_delete;
 mod native_owned;
+mod own_changes;
+pub use own_changes::{Going, Memory, MemoryFile, OwnChanges, Rewinding, Stands};
 pub use metadata::can_move_project;
 mod pictures;
 mod projection;
@@ -156,6 +159,12 @@ pub struct SessionStore {
     ask_book: std::sync::Arc<std::sync::OnceLock<crate::live_asks::LiveAsks>>,
     child_settings: tokio::sync::watch::Sender<Option<crate::permissions::turn::Settings>>,
     snapshots: crate::snapshots::Snapshots,
+    /// Who takes back what an agent changed outside its folder, once the box has it.
+    own: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn OwnChanges>>>,
+    /// The conversations whose agents' own changes are still to be settled as Kuvo starts.
+    unsettled: std::sync::Arc<tokio::sync::watch::Sender<std::collections::BTreeSet<String>>>,
+    /// Each conversation's own line for what takes its messages back (`rewinding`).
+    rewinding: own_changes::Lines,
     /// What the agents keep going besides each conversation's turn, given to each thread.
     background: crate::background::Background,
     /// Where agents offer turns they began on its own, given to each thread.
@@ -199,6 +208,9 @@ impl SessionStore {
             ask_book: Default::default(),
             child_settings: tokio::sync::watch::channel(None).0,
             snapshots: crate::snapshots::Snapshots::new(snapshot_root),
+            own: Default::default(),
+            unsettled: Default::default(),
+            rewinding: Default::default(),
             background: crate::background::Background::default(),
             own_turns: crate::session::OwnTurns::deferred(),
             reads: Default::default(),
@@ -505,27 +517,29 @@ impl SessionStore {
 
     /// An exhaustive, uncached inventory for deleting attachment files. Unlike a display
     /// listing, one unreadable conversation must stop the sweep rather than disappear.
-    pub async fn retention_headers(&self) -> io::Result<Vec<SessionHeader>> {
+    /// Each comes with its transcript's stamp ([`transcript_stamp`]).
+    pub async fn retention_stamps(&self) -> io::Result<BTreeMap<String, Option<String>>> {
         let root = self.root.clone();
         tokio::task::spawn_blocking(move || {
             let entries = match fs::read_dir(&root) {
                 Ok(entries) => entries,
-                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(BTreeMap::new()),
                 Err(error) => return Err(error),
             };
-            let mut headers = Vec::new();
+            let mut stamps = BTreeMap::new();
             for entry in entries {
                 let entry = entry?;
                 if let Ok(id) = entry.file_name().into_string()
                     && valid_id(&id)
                 {
-                    let header = read_header(&entry.path(), &id)?.ok_or_else(|| {
+                    read_header(&entry.path(), &id)?.ok_or_else(|| {
                         io::Error::new(ErrorKind::InvalidData, format!("Missing conversation header: {id}"))
                     })?;
-                    headers.push(header);
+                    let stamp = transcript_stamp(&entry.path())?;
+                    stamps.insert(id, stamp);
                 }
             }
-            Ok(headers)
+            Ok(stamps)
         })
         .await?
     }
@@ -590,6 +604,10 @@ impl SessionStore {
                 let db = sqlite::open_agent_index(&db, Duration::from_secs(1))
                     .map_err(io::Error::other)?;
                 visit_retention_rows(&db, "SELECT body FROM message", [], &mut visit)?;
+                // (An array still beside it is what a release before the database would read.)
+                if let Some(array) = files::read(&folder.join("messages.json"))? {
+                    visit(&[Value::String(String::from_utf8_lossy(&array).into_owned())]);
+                }
             } else {
                 visit_legacy_retention(&folder, &mut visit)?;
             }
@@ -1893,6 +1911,31 @@ impl RetentionRows {
 const RETENTION_BATCH_ROWS: usize = 256;
 const RETENTION_BATCH_BYTES: usize = 1024 * 1024;
 
+/// Says when the transcript in `folder` changes: the size and time of each of its files. None while
+/// it's being written: a disk may give two changes at once the same time.
+fn transcript_stamp(folder: &Path) -> io::Result<Option<String>> {
+    let settled = SystemTime::now() - Duration::from_secs(2);
+    let mut stamp = String::new();
+    // (The log first: what's folded into the database meanwhile shows there.)
+    for name in ["messages-v1.sqlite-wal", TRANSCRIPT, "messages.json"] {
+        match fs::metadata(folder.join(name)) {
+            // (Reading a database can leave an empty log beside it.)
+            Ok(file) if file.len() == 0 => stamp.push_str("- "),
+            Ok(file) => {
+                let at = file.modified()?;
+                if at > settled {
+                    return Ok(None);
+                }
+                let at = at.duration_since(SystemTime::UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
+                stamp.push_str(&format!("{}.{at} ", file.len()));
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => stamp.push_str("- "),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(Some(stamp))
+}
+
 /// Visit every transcript row in bounded batches. A malformed row stops the
 /// sweep so files referenced by unreadable data stay in place.
 pub(crate) fn visit_retention_rows(
@@ -2571,6 +2614,35 @@ mod tests {
         assert!(checkpoints < 10, "{checkpoints} checkpoints for 40 progress writes");
         assert_eq!(read_row(folder, "sent").unwrap().unwrap()["text"], "Keep this");
         assert_eq!(read_row(folder, "reply").unwrap().unwrap()["content"][0]["text"], "x".repeat(40 * 1024));
+    }
+
+    // A sweep trusts what it knew of a transcript only while its stamp stays: none while it's being
+    // written, and another after any write, also one still in the log.
+    #[test]
+    fn a_transcripts_stamp_changes_with_each_write_and_not_with_a_read() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path();
+        let settle = |ago: u64| {
+            let at = SystemTime::now() - Duration::from_secs(ago);
+            for file in fs::read_dir(folder).unwrap() {
+                fs::File::options().write(true).open(file.unwrap().path()).unwrap().set_modified(at).unwrap();
+            }
+            transcript_stamp(folder).unwrap().expect("a stamp once it's settled")
+        };
+        fs::write(folder.join("messages.json"), r#"[{"id":"old","type":"user","text":"Before"}]"#).unwrap();
+        assert_eq!(transcript_stamp(folder).unwrap(), None, "being written");
+        let mut stamps = vec![settle(60)];
+        let batch = sqlite::WalBatch::default();
+        for (n, progress) in [None, Some(&batch), Some(&batch), None].into_iter().enumerate() {
+            let row = json!({"id":"reply", "type":"assistant", "content":[{"type":"text", "text":format!("{n}")}]});
+            write_messages_retaining(folder, vec![row], None, progress).unwrap();
+            stamps.push(settle(50 - n as u64));
+            read_row(folder, "reply").unwrap().unwrap();
+            assert_eq!(transcript_stamp(folder).unwrap().as_ref(), stamps.last(), "a read changes nothing");
+        }
+        let all = stamps.len();
+        stamps.dedup();
+        assert_eq!(stamps.len(), all, "{stamps:?}");
     }
 
     // Undo and edit cut every agent's native lane in one go: a slot that isn't an object refuses

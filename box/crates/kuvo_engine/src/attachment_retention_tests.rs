@@ -1,0 +1,228 @@
+use super::*;
+use serde_json::json;
+use std::time::Duration;
+
+/// The conversations here: each one's stamp and messages (none: it can't be read), and which were read.
+#[derive(Default)]
+struct Conversations {
+    here: Mutex<BTreeMap<String, (Option<String>, Option<Value>)>>,
+    read: Mutex<Vec<String>>,
+}
+
+impl Conversations {
+    fn set(&self, id: &str, stamp: Option<&str>, says: Option<&str>) {
+        let rows = says.map(|text| json!([{ "id": "msg_1", "type": "user", "text": text }]));
+        self.here.lock().unwrap().insert(id.into(), (stamp.map(str::to_owned), rows));
+    }
+
+    fn read(&self) -> Vec<String> { std::mem::take(&mut *self.read.lock().unwrap()) }
+}
+
+impl AttachmentSource for Conversations {
+    fn conversations(&self) -> AttachmentRead<'_, BTreeMap<String, Option<String>>> {
+        Box::pin(async { Ok(self.here.lock().unwrap().iter().map(|(id, (stamp, _))| (id.clone(), stamp.clone())).collect()) })
+    }
+    fn transcript<'a>(&'a self, session: &'a str, mut visit: AttachmentVisitor) -> AttachmentRead<'a, ()> {
+        Box::pin(async move {
+            self.read.lock().unwrap().push(session.to_owned());
+            let rows = self.here.lock().unwrap()[session].1.clone().ok_or_else(|| io::Error::other("unreadable"))?;
+            visit(rows.as_array().unwrap());
+            Ok(())
+        })
+    }
+    fn protected(&self, _: &str) -> bool { false }
+}
+
+struct Here { home: tempfile::TempDir, conversations: Arc<Conversations> }
+
+impl Here {
+    /// Conversations `ses_a` to `ses_d`, of which `ses_a` names a file of `ses_shared`, deleted before.
+    fn new() -> Self {
+        let here = Self { home: tempfile::tempdir().unwrap(), conversations: Arc::default() };
+        let shared = here.files("ses_shared");
+        here.conversations.set("ses_a", Some("1"), Some(&format!("Read {}", shared.display())));
+        for id in ["ses_b", "ses_c", "ses_d"] {
+            here.conversations.set(id, Some("1"), Some("Hello"));
+        }
+        here
+    }
+
+    fn files(&self, id: &str) -> PathBuf {
+        let file = self.home.path().join("attachments").join(id).join("copy/notes.txt");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, id).unwrap();
+        file
+    }
+
+    /// The box as it starts.
+    fn engine(&self) -> Engine {
+        Engine::new(self.home.path().to_owned(), Default::default()).unwrap().with_attachment_source(self.conversations.clone(), None)
+    }
+
+    async fn delete(&self, engine: &Engine, id: &str) {
+        self.conversations.here.lock().unwrap().remove(id);
+        engine.deleted_attachments(id);
+        let folder = self.home.path().join("attachments").join(id);
+        for _ in 0..1000 {
+            if !folder.exists() { return; }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the files of {id} stayed");
+    }
+}
+
+#[tokio::test]
+async fn a_deletion_reads_only_what_changed_and_a_file_another_conversation_names_stays_until_it_doesnt() {
+    let here = Here::new();
+    let (shared, orphan) = (here.files("ses_shared"), here.files("ses_orphan"));
+    here.files("ses_b");
+    here.files("ses_c");
+    let engine = here.engine();
+    engine.reconcile_attachments().await.unwrap();
+    assert!(!orphan.exists() && shared.exists());
+    assert_eq!(here.conversations.read(), ["ses_a", "ses_b", "ses_c", "ses_d"]);
+
+    here.delete(&engine, "ses_b").await;
+    assert_eq!(here.conversations.read(), [""; 0], "nothing changed since");
+    // After a restart too, and one that's being written is always read.
+    let engine = here.engine();
+    here.conversations.set("ses_d", None, Some("Hello"));
+    here.delete(&engine, "ses_c").await;
+    assert_eq!(here.conversations.read(), ["ses_d"]);
+    assert!(shared.exists());
+
+    here.conversations.set("ses_a", Some("2"), Some("It's rewound"));
+    engine.reconcile_attachments().await.unwrap();
+    assert_eq!(here.conversations.read(), ["ses_a", "ses_d"]);
+    assert!(!shared.exists());
+}
+
+#[tokio::test]
+async fn nothing_goes_while_a_conversation_cant_be_read_and_a_restart_goes_on_from_there() {
+    let here = Here::new();
+    let (shared, orphan) = (here.files("ses_shared"), here.files("ses_orphan"));
+    here.conversations.set("ses_c", Some("1"), None);
+    assert!(here.engine().reconcile_attachments().await.is_err());
+    assert!(orphan.exists() && shared.exists());
+    assert_eq!(here.conversations.read(), ["ses_a", "ses_b", "ses_c"]);
+
+    here.conversations.set("ses_c", Some("1"), Some(&format!("And {}", orphan.display())));
+    here.engine().reconcile_attachments().await.unwrap();
+    assert_eq!(here.conversations.read(), ["ses_c", "ses_d"]);
+    assert!(orphan.exists() && shared.exists());
+}
+
+#[tokio::test]
+async fn a_file_a_group_chat_names_stays() {
+    let here = Here::new();
+    let (posted, orphan) = (here.files("ses_posted"), here.files("ses_orphan"));
+    let group = here.home.path().join("groups/grp_x");
+    std::fs::create_dir_all(&group).unwrap();
+    std::fs::write(group.join("messages.json"), json!([{ "text": format!("Look at {}", posted.display()) }]).to_string()).unwrap();
+    here.engine().reconcile_attachments().await.unwrap();
+    assert!(posted.exists() && !orphan.exists());
+}
+
+#[tokio::test]
+async fn a_file_a_message_that_waits_has_stays_until_the_message_left() {
+    use kuvo_store::messages::{Messages, done, line::{self, Message, Of, State}};
+    let here = Here::new();
+    let [kept, waiting, sending, orphan] = ["ses_kept", "ses_waiting", "ses_sending", "ses_orphan"].map(|id| here.files(id));
+    let named = |file: &Path| json!({ "message": { "files": [{ "uri": format!("file://{}", file.display()), "inline": true }] } });
+    let one = |id: &str, state, file: &Path| Message { id: id.into(), state, input: named(file).to_string() };
+    let (queued, lined, begun) = (one("msg_1", State::Kept, &kept), one("msg_2", State::Waiting, &waiting), named(&sending));
+    let messages = Messages::of(here.home.path());
+    messages.change(move |db| {
+        line::set_messages(db, Of::Queue, "ses_a", &[queued], &[])?;
+        line::set_messages(db, Of::Line, "ses_a", &[lined], &[])?;
+        done::begin(db, "send", "one", None, &begun)
+    }).await.unwrap();
+    here.engine().reconcile_attachments().await.unwrap();
+    assert_eq!([&kept, &waiting, &sending, &orphan].map(|file| file.exists()), [true, true, true, false]);
+
+    messages.change(|db| {
+        line::set_messages(db, Of::Queue, "ses_a", &[], &[])?;
+        line::set_messages(db, Of::Line, "ses_a", &[], &["msg_2".into()])?;
+        done::answer(db, "send", "one", None, &json!({}), 1)
+    }).await.unwrap();
+    here.engine().reconcile_attachments().await.unwrap();
+    assert_eq!([&kept, &waiting, &sending].map(|file| file.exists()), [false; 3]);
+}
+
+#[tokio::test]
+async fn a_file_a_wake_up_a_watch_or_a_bots_job_names_stays_as_long_as_that_does() {
+    use kuvo_store::{files, sqlite, wakes::{Database, Reading, Wake, Watch}};
+    let here = Here::new();
+    let home = here.home.path();
+    let names = ["ses_earlier", "ses_wake", "ses_watch", "ses_job", "ses_undone", "ses_before"];
+    let [earlier, wake, watch, job, undone, before] = names.map(|id| here.files(id));
+    let all = [&earlier, &wake, &watch, &job, &undone, &before];
+    let is_there = || all.map(|file| file.exists());
+    let said = |file: &Path| format!("Go on with {}", file.display());
+    // As the version before kept a wake-up, and the job of a bot with its copies.
+    std::fs::create_dir_all(home.join("wakes/ses_a/wakes")).unwrap();
+    std::fs::write(home.join("wakes/ses_a/session"), "ses_a").unwrap();
+    std::fs::write(home.join("wakes/ses_a/wakes/1800000000-Old"), said(&earlier)).unwrap();
+    let records = [("bots/bot_a/bot.json", &job), ("run/undone/ses_a.json", &undone), ("run/proposals/und_a.json", &before)];
+    for (record, file) in records {
+        let looked = attachment_changes::revision();
+        files::write_secret(&home.join(record), json!({ "job": { "details": said(file) } }).to_string().as_bytes()).unwrap();
+        assert_eq!(attachment_changes::if_unchanged(looked, || ()), None, "{record}");
+    }
+    let orphan = here.files("ses_orphan");
+    here.engine().reconcile_attachments().await.unwrap();
+    assert_eq!((is_there(), orphan.exists()), ([true, false, false, true, true, true], false), "nothing names two of them yet");
+
+    // In the database, which counts once this version stays.
+    for id in ["ses_wake", "ses_watch"] { here.files(id); }
+    let looked = attachment_changes::revision();
+    Database::of(home).write::<_, sqlite::Error>(|tables| {
+        tables.put_place(&kuvo_store::wakes::Place { id: "bot_a".into(), ..Default::default() })?;
+        tables.put_wake("bot_a", &Wake {
+            letters: "Wk".into(), name: "1800000000-Wk".into(), due: Some(1_800_000_000), repeat: None, note: said(&wake), summary: None, made: 1, sending: None,
+        })?;
+        assert_eq!(attachment_changes::if_unchanged(looked, || ()), None, "it isn't saved yet");
+        tables.put_watch("bot_a", &Watch {
+            letters: "Wt".into(), every: "5m".into(), check: format!("cat '{}'", watch.display()), note: "Look".into(), summary: None, next: 1, reading: Reading::default(),
+        })?;
+        tables.put_state("files", "taken")
+    }).unwrap();
+    here.engine().reconcile_attachments().await.unwrap();
+    assert_eq!(is_there(), [false, true, true, true, true, true]);
+
+    Database::of(home).write::<_, sqlite::Error>(|tables| tables.cancel_all("bot_a")).unwrap();
+    for (record, _) in records { std::fs::remove_file(home.join(record)).unwrap(); }
+    here.engine().reconcile_attachments().await.unwrap();
+    assert_eq!(is_there(), [false; 6]);
+}
+
+#[tokio::test]
+async fn whats_kept_of_the_conversations_is_made_again_when_its_damaged() {
+    let here = Here::new();
+    let shared = here.files("ses_shared");
+    here.engine().reconcile_attachments().await.unwrap();
+    here.conversations.read();
+    let kept = here.home.path().join("agents/attachment-uses.sqlite");
+    std::fs::write(&kept, "not a database, and longer than a header of one hundred bytes, so that it's read as a damaged one ".repeat(20)).unwrap();
+    let orphan = here.files("ses_orphan");
+    here.engine().reconcile_attachments().await.unwrap();
+    assert_eq!(here.conversations.read().len(), 4);
+    assert!(!orphan.exists() && shared.exists());
+}
+
+#[test]
+fn a_file_is_found_however_its_path_is_written() {
+    let mut names = BTreeSet::new();
+    for text in [
+        "/home/me/.kuvo-code/attachments/ses_Plain/x.png",
+        "file:///home/me/%2Ekuvo-code/%61ttachments/ses_encoded/x.png",
+        r"C:\\Users\\me\\.kuvo-code\\attachments\\ses_windows\\x.png",
+        r"C:\\\\me\\\\attachments\\\\ses_nested\\\\x.png",
+        "attachments/ses_one/a and attachments/ses_two/b",
+        "attachments/ses_unfinished",
+        "attachments/notes/x.png",
+    ] {
+        named(text, &mut names);
+    }
+    assert_eq!(names.into_iter().collect::<Vec<_>>(), ["ses_encoded", "ses_nested", "ses_one", "ses_plain", "ses_two", "ses_windows"]);
+}

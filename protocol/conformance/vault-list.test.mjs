@@ -760,3 +760,41 @@ test("of what old mains and others bring back, whoever comes first, the latest p
     await until(() => is(each, bank, "newer bank"), "an older password of the bank", 60_000, 500);
   }
 });
+
+// Whatever the Vault holds, a change is its own row and what was signed (docs/architecture/relay-traffic.md).
+test("with thousands of logins and a long history, a change sends its row and no more, and nothing goes at rest", { timeout: 2 * LONG }, async t => {
+  const fixture = await bench(t);
+  const all = await joined(fixture), [main, other] = all;
+  const addresses = all.map(each => relayAddress(Buffer.from(readJSON(linkFile(each)).secret, "base64url")));
+  const carried = () => addresses.map(address => fixture.relay.carried(address))
+    .reduce((sum, each) => ({ messages: sum.messages + each.frames, bytes: sum.bytes + each.bytes }), { messages: 0, bytes: 0 });
+  /** What both sent for it, at most `messages` and `bytes`. */
+  const within = async (what, messages, bytes, run) => {
+    await new Promise(done => setTimeout(done, 6_000));
+    const from = carried();
+    const got = await run();
+    await new Promise(done => setTimeout(done, 8_000));
+    const now = carried(), said = { messages: now.messages - from.messages, bytes: now.bytes - from.bytes };
+    t.diagnostic(`${what}: ${JSON.stringify(said)}`);
+    assert.ok(said.messages <= messages && said.bytes <= bytes, `${what}: ${JSON.stringify(said)}, at most ${messages} and ${bytes}`);
+    return got;
+  };
+  const logins = named("Shop", 3000);
+  await within("import of 3,000", 200, 3_000 * 900, async () => {
+    const answer = await brings(main, logins);
+    assert.equal(answer.json.added?.length, logins.length, answer.text.slice(0, 300));
+    await until(() => values(other).length === logins.length, () => `${values(other).length} are there`, 180_000, 500);
+  });
+  const shops = await listed(main);
+  for (const item of shops.slice(0, 100)) assert.equal((await main.ask("DELETE", `${VAULT}/items/${item.id}`, undefined, app)).status, 200);
+  await until(() => values(other).length === logins.length - 100, "the removals never came", 60_000, 500);
+
+  await within("at rest", 6, 2_000, () => {});
+  const item = await within("one added on the main", 10, 6_000, () => add(main, "One more"));
+  await within("one added on the other", 10, 6_000, () => add(other, "And another"));
+  await within("one permission", 8, 4_000, async () => {
+    const answer = await main.ask("POST", `${VAULT}/grants`, { item: item.id, who: { bots: true }, how: "ask" }, app);
+    assert.equal(answer.status, 200, answer.text);
+  });
+  await within("one removed", 8, 4_000, async () => assert.equal((await main.ask("DELETE", `${VAULT}/items/${item.id}`, undefined, app)).status, 200));
+});

@@ -2,7 +2,7 @@
 //! and its paused queue set going (resume_session). As stop_session and compact_session, every box
 //! answers them alike, for one of its own conversations and for a lead on another computer.
 
-use kuvo_engine::{AfterSwitch, BotEngine, LedQueue, SwitchWaits};
+use kuvo_engine::{AfterSwitch, BotEngine, FirstWaiting, LedQueue, Resumed, SwitchWaits};
 use serde_json::{Map, Value};
 
 use super::tools::{Said, context_of, refusal_words, refused, said, title_of};
@@ -71,7 +71,7 @@ impl Work {
             self.kept().forget_stopped(id).await;
         }
         let resumed = engine.resume_led(id).await;
-        if stopped && !matches!(resumed, Ok(LedQueue::Paused(1..))) {
+        if stopped && !matches!(resumed, Ok(LedQueue::Resumed(Resumed { waited: 1.., .. }))) {
             self.kept().note_stopped(id).await;
         }
         let was = match resumed {
@@ -83,16 +83,32 @@ impl Work {
             LedQueue::UsersPause => refused(format!("\"{title}\" is held for the user, so only they can resume it. Ask them if it should go on.")),
             LedQueue::Limit(why) => refused(format!("\"{title}\" isn't paused: it waits at a usage limit. {why} switch_model can move it to another model or account.")),
             LedQueue::ForUser(why) => refused(format!("\"{title}\" waits for the user to look at it. {why}")),
-            LedQueue::Paused(waited) => {
+            LedQueue::Resumed(resumed) => {
                 self.work_changed(&data, None);
-                said(match waited {
-                    0 => format!("\"{title}\" isn't paused any more. Nothing waited there: send_message starts it."),
-                    1 => format!("Resumed \"{title}\": the message that waited there goes now, or once its turn ends."),
-                    waited => format!("Resumed \"{title}\": the {waited} messages that waited there go in order, the first now or once its turn ends."),
-                })
+                said(resumed_line(title, resumed))
             }
+            LedQueue::Paused(_) => refused(format!("\"{title}\" is still paused.")),
         }
     }
+}
+
+/// What became of the messages that waited in a session its agent let go, in words.
+fn resumed_line(title: &str, Resumed { waited, unconfirmed, first }: Resumed) -> String {
+    let mut line = match (waited, first) {
+        (0, _) => format!("\"{title}\" isn't paused any more. {} waited there: send_message starts it.", if unconfirmed == 0 { "Nothing" } else { "Nothing else" }),
+        (1, FirstWaiting::Went) => format!("Resumed \"{title}\": the message that waited there went."),
+        (_, FirstWaiting::Went) => format!("Resumed \"{title}\": the first of the {waited} messages that waited there went. The others go in order, each once the turn before it ends."),
+        (1, FirstWaiting::AfterTurn) => format!("\"{title}\" isn't paused any more, but its turn hasn't ended yet: the message that waits there goes once it does."),
+        (_, FirstWaiting::AfterTurn) => format!("\"{title}\" isn't paused any more, but its turn hasn't ended yet: the {waited} messages that wait there go in order once it does."),
+        (1, FirstWaiting::Waits) => format!("\"{title}\" isn't paused any more, but no turn began: the message there still waits."),
+        (_, FirstWaiting::Waits) => format!("\"{title}\" isn't paused any more, but no turn began: the {waited} messages there still wait."),
+    };
+    match unconfirmed {
+        0 => {}
+        1 => line += " One sent earlier isn't confirmed: its agent may have it, so it doesn't go again by itself. If read_conversation shows no answer to it, send it again.",
+        more => line += &format!(" {more} sent earlier aren't confirmed: its agent may have them, so they don't go again by themselves. Send again those read_conversation shows no answer to."),
+    }
+    line
 }
 
 /// When a session at work goes on on its new model, in words.

@@ -43,6 +43,7 @@ use crate::{
     typed::{self, Draft},
 };
 
+pub(crate) mod files;
 mod owner_queue;
 
 /// The most that wait for one computer.
@@ -260,6 +261,8 @@ struct Target {
     name: Option<String>,
     /// How the conversation's computer takes what's held for it.
     mail: OwnerMail,
+    /// Whether it brings a message's files itself. None: it hasn't been heard from yet.
+    brings: Option<bool>,
     submitter: Submitter,
 }
 
@@ -297,6 +300,7 @@ impl Target {
                 owner: "here".into(),
                 name: name.map(|here| here.name).filter(|name| !name.is_empty()),
                 mail: OwnerMail::Requests,
+                brings: None,
                 submitter,
             });
         }
@@ -328,10 +332,13 @@ impl Target {
             setup,
             owner: computer,
             mail: OwnerMail::of(&owner.features),
+            brings: files::brings(&owner.features),
             name: Some(owner.name),
             submitter,
         })
     }
+
+    fn named(&self) -> &str { self.name.as_deref().unwrap_or("That computer") }
 
     fn owns(&self, saved: &Saved) -> bool {
         self.setup == saved.setup
@@ -565,6 +572,7 @@ async fn finish(
     }
     disk::durable(file(root, "message-receipts", key), saved.clone()).await?;
     let _ = tokio::fs::remove_file(file(root, "outbox", key)).await;
+    files::forget(root, key).await;
     Ok(Try::Settled)
 }
 
@@ -646,7 +654,7 @@ async fn retry_delivery(at: Option<Instant>) {
 /// `saved_at`: when it was saved here, for its computer to keep where it waited.
 async fn contact_owner(
     engine: &Engine,
-    op: Operation,
+    mut op: Operation,
     saved_at: u64,
     custody_only: bool,
 ) -> Result<Value, Unanswered> {
@@ -683,6 +691,13 @@ async fn contact_owner(
     };
     if OwnerMail::of(&owner_features) == OwnerMail::Neither {
         return Err(unavailable().into());
+    }
+    // (Saved before it was heard from, or it went back to an earlier Kuvo.)
+    if files::waits(&op.body) && files::brings(&owner_features) != Some(true) {
+        if owner_features.is_empty() || !files::fits(&op.body) {
+            return Err(unavailable().into());
+        }
+        files::in_message(&mut op.body).await?;
     }
     let awaiting_announcement = op.delivery && scope.owner.is_none();
     let request = OwnedRequest {
@@ -787,6 +802,11 @@ pub(crate) async fn receive(
     if request.operation != operation(&request.setup, &request.session, id) {
         return Err(bad());
     }
+    let mut draft = message["draft"].clone();
+    if files::waits(&draft) {
+        request.submitter.authorize(authority.as_ref())?;
+        files::bring(engine, peer, &request.session, &mut draft).await?;
+    }
     let delivery_mode =
         serde_json::from_value(message["deliveryMode"].clone()).map_err(|_| bad())?;
     let from = typed::Waited {
@@ -802,7 +822,7 @@ pub(crate) async fn receive(
             record: request.session,
             operation: request.operation,
             owner: "here".into(),
-            body: message["draft"].clone(),
+            body: draft,
             draft: true,
             delivery: true,
             scoped: false,
@@ -1246,6 +1266,7 @@ enum Tried {
 impl Delivery {
     fn start(engine: Engine, list: LocalSessions, name: String) -> Self {
         let store = engine.home.join("run/owned-data");
+        files::sweep(&store);
         let kept = kuvo_store::message_files::Kept::of_home(&engine.home);
         let (wake, nudge) = mpsc::channel::<()>(1);
         let (updates, changes) = watch::channel(0u64);
@@ -1278,11 +1299,24 @@ impl Delivery {
         }
     }
 
-    async fn save(
+    async fn save(&self, engine: &Engine, session: &str, body: Value, target: Target, kind: Form<'_>) -> Result<Saved, Refusal> {
+        if !matches!(kind, Form::Delivery) || target.owner == "here" {
+            return self.save_now(engine, session, body, target, kind).await;
+        }
+        let key = operation(&target.setup, session, body["id"].as_str().ok_or_else(gone)?);
+        let _one = engine.turn(&format!("save {key}")).await;
+        let saved = self.save_now(engine, session, body, target, kind).await;
+        if saved.is_err() && matches!(lookup(&self.store, &key).await, Ok(None)) {
+            files::forget(&self.store, &key).await;
+        }
+        saved
+    }
+
+    async fn save_now(
         &self,
         engine: &Engine,
         session: &str,
-        body: Value,
+        mut body: Value,
         target: Target,
         kind: Form<'_>,
     ) -> Result<Saved, Refusal> {
@@ -1291,8 +1325,8 @@ impl Delivery {
             owner,
             name,
             mail,
+            brings,
             submitter,
-            ..
         } = target;
         let id = body["id"].as_str().ok_or_else(gone)?;
         let (key, digest, submission) = match kind {
@@ -1312,6 +1346,9 @@ impl Delivery {
                 body["submission"].as_str().map(str::to_owned),
             ),
         };
+        if matches!(kind, Form::Delivery) && owner != "here" && lookup(&self.store, &key).await.map_err(store_error)?.is_none() {
+            files::keep(&self.store, &key, &mut body, name.as_deref().unwrap_or("That computer"), brings != Some(false)).await?;
+        }
         let _writer = engine
             .decision_writer
             .acquire()
@@ -1520,7 +1557,7 @@ impl Delivery {
             return Err(checking());
         }
         if matches!(edit, Edit::Change) {
-            return self.change(call, saved, id, &target, outbox).await;
+            return self.change(call, saved, id, &target, &key, outbox).await;
         }
         let op = saved.queued_delivery.as_mut().ok_or_else(missing)?;
         let answer = match edit {
@@ -1534,14 +1571,16 @@ impl Delivery {
                     .as_str()
                     .or_else(|| op.body["text"].as_str())
                     .unwrap_or_default();
+                let mut files = op.body["message"]["files"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                files::given_back(&mut files).await?;
                 let removed = Removed {
                     id: id.to_owned(),
                     draft: words.to_owned(),
                     words: words.to_owned(),
-                    files: op.body["message"]["files"]
-                        .as_array()
-                        .cloned()
-                        .unwrap_or_default(),
+                    files,
                     receipt: token.clone().filter(|token| !token.is_empty()),
                 };
                 saved.queued_delivery = None;
@@ -1553,6 +1592,7 @@ impl Delivery {
                 };
                 disk::durable(terminal, saved).await.map_err(store_error)?;
                 let _ = tokio::fs::remove_file(outbox).await;
+                files::forget(&self.store, &key).await;
                 json!({ "removed": removed })
             }
             Edit::Open => {
@@ -1560,10 +1600,11 @@ impl Delivery {
                     .as_str()
                     .or_else(|| op.body["text"].as_str())
                     .unwrap_or_default();
-                let files = op.body["message"]["files"]
+                let mut files = op.body["message"]["files"]
                     .as_array()
                     .cloned()
                     .unwrap_or_default();
+                files::given_back(&mut files).await?;
                 let attached = queue::sendable(&files);
                 return Ok(
                     json!({ "id": id, "words": words, "draft": words, "files": files,
@@ -1588,6 +1629,7 @@ impl Delivery {
         mut saved: Saved,
         id: &str,
         target: &Target,
+        key: &str,
         outbox: PathBuf,
     ) -> Result<Value, Refusal> {
         let given: Changed = serde_json::from_slice(&call.request.body).map_err(|_| {
@@ -1602,12 +1644,11 @@ impl Delivery {
                 json!({ "message": "It was changed meanwhile.", "revision": saved.revision, "note": crate::queue::edit::STALE_NOTE }),
             ));
         }
-        let local = target.owner == "here";
         if given.words.trim().is_empty()
             || given
                 .files
                 .as_ref()
-                .is_some_and(|files| !files.iter().all(|file| inline(file, local)))
+                .is_some_and(|files| !files.iter().all(|file| inline(file, true)))
         {
             return Err(Refusal::new(
                 StatusCode::BAD_REQUEST,
@@ -1627,6 +1668,9 @@ impl Delivery {
         }
         if let Some(files) = given.files {
             op.body["message"]["files"] = json!(files);
+            if target.owner != "here" {
+                files::keep(&self.store, key, &mut op.body, target.named(), target.brings != Some(false)).await?;
+            }
         }
         saved.revision += 1;
         let revision = saved.revision;
@@ -1665,13 +1709,14 @@ impl Delivery {
         Ok(receipt)
     }
 
+    /// The queue as it's saved: what the agents here hold themselves isn't read for it.
     async fn queue(
         &self,
-        engine: Option<&Engine>,
+        engine: &Engine,
         session: &str,
         target: &Target,
     ) -> Result<Value, Refusal> {
-        self.queue_kept(engine, session, target, &mut None).await
+        self.queue_kept(Some(engine).filter(|_| target.owner != "here"), session, target, &mut None).await
     }
 
     /// The same, for a follow: `kept` holds what the agents listed last, so while they can't be
@@ -1683,12 +1728,11 @@ impl Delivery {
         target: &Target,
         kept: &mut Option<Vec<Value>>,
     ) -> Result<Value, Refusal> {
-        let engine = engine.filter(|_| target.owner == "here");
-        let mut shown = if let Some(engine) = engine {
+        let mut shown = if let Some(engine) = engine.filter(|_| target.owner == "here") {
             queue::snapshot(engine, session, true).await?
         } else {
             let mut shown = json!({"paused":false,"held":[],"items":[]});
-            crate::queue::actions::bar(&mut shown, false);
+            crate::queue::actions::bar(&mut shown, false, true);
             shown
         };
         let mut items = match shown["items"].as_array_mut() {
@@ -1703,7 +1747,7 @@ impl Delivery {
             .iter()
             .filter_map(|row| row["id"].as_str().map(str::to_owned))
             .collect::<std::collections::BTreeSet<_>>();
-        let mut unsent = false;
+        let (mut unsent, mut getting) = (false, None);
         let mut unconfirmed = false;
         // (Each record read with whether its first try is out, under the writer a try marks
         // itself out and tried under, so they agree.)
@@ -1743,7 +1787,7 @@ impl Delivery {
                 );
             let delivery = if steers { "steer" } else { "queue" };
             let mut item = json!({"id":id,"words":words,"files":files,"from":null,"on":"box","delivery":delivery,"held":false});
-            crate::queue::actions::item(&mut item);
+            crate::queue::actions::item(&mut item, true);
             if saved.revision > 0 {
                 item["revision"] = json!(saved.revision);
             }
@@ -1762,6 +1806,7 @@ impl Delivery {
                 op.body["message"].get("metadata"),
             )
             .await;
+            files::unplaced(&op.body, &mut item);
             if target.owner != "here"
                 && let Some(name) = &target.name
             {
@@ -1771,6 +1816,14 @@ impl Delivery {
                 if saved.tried && !first_out {
                     item["deliveryLine"] = json!(format!("Waiting for {name} to confirm delivery"));
                     unconfirmed = true;
+                } else if files::waits(&op.body) && engine.is_some_and(|engine| target.reachable(engine, session)) {
+                    let line = if target.brings == Some(false) && !files::fits(&op.body) {
+                        format!("Not sent yet · {name} needs a newer Kuvo for files over 5 MB")
+                    } else {
+                        format!("Not sent yet · {name} is getting the files")
+                    };
+                    item["deliveryLine"] = json!(line);
+                    getting = Some(line);
                 } else {
                     item["deliveryLine"] = json!(format!("Not sent yet · waiting to reach {name}"));
                     unsent = true;
@@ -1782,6 +1835,8 @@ impl Delivery {
         if let Some(name) = &target.name {
             if unsent {
                 shown["deliveryLine"] = json!(format!("Not sent yet · waiting to reach {name}"));
+            } else if let Some(line) = getting {
+                shown["deliveryLine"] = json!(line);
             } else if unconfirmed {
                 shown["deliveryLine"] = json!(format!("Waiting for {name} to confirm delivery"));
             }
@@ -2011,6 +2066,7 @@ impl Delivery {
             owner: origin.into(),
             name: Some(owner.name.clone()),
             mail: OwnerMail::of(&owner.features),
+            brings: None,
             submitter,
         };
         if !body["id"].as_str().is_some_and(crate::send::valid_id)
@@ -2121,9 +2177,8 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
             let stable = draft.id.strip_prefix("msg_").is_some_and(|id| {
                 (1..=80).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
             });
-            let limit = if target.owner == "here" { 140 * 1024 * 1024 } else { 5 * 1024 * 1024 };
-            if !stable || body["side"] == true || body.to_string().len() > limit || files.is_some_and(|files| !files.as_array().is_some_and(|files| files.iter().all(|file| inline(file, target.owner == "here")))) {
-                return Err(Refusal::new(StatusCode::BAD_REQUEST, "Send a draft with its stable id, text and message fields. Attachments for another computer need to fit in a 5 MiB draft."));
+            if !stable || body["side"] == true || body.to_string().len() > 140 * 1024 * 1024 || files.is_some_and(|files| !files.as_array().is_some_and(|files| files.iter().all(|file| inline(file, true)))) {
+                return Err(Refusal::new(StatusCode::BAD_REQUEST, "Send a draft with its stable id, text and message fields."));
             }
             let saved = store.save(&here, &session, body.clone(), target, Form::Delivery).await?;
             draft_reply(saved, &body)
@@ -2217,7 +2272,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
         async move {
             let session = sessions::id(&call)?;
             let target = Target::for_session(&here, &call, &session)?;
-            let snapshot = store.queue(None, &session, &target).await?;
+            let snapshot = store.queue(&here, &session, &target).await?;
             Ok(RouteReply::json::<200>(sessions::typed(snapshot)?))
         }
     });
@@ -2239,7 +2294,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
             let mut owner = (target.owner != "here").then(|| owner_queue::follow(call.dispatcher(), call.request.caller.clone(), &target.owner, &session, following.clone()));
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
                 let _following = following.drop_guard();
-                let mut fresh = store.queue(None, &session, &target).await.map_err(|error| io::Error::other(error.reply().status.to_string()))?;
+                let mut fresh = store.queue(&here, &session, &target).await.map_err(|error| io::Error::other(error.reply().status.to_string()))?;
                 let mut last = Value::Null;
                 let mut listed = None;
                 // The first line remains the durable queue, then the current local engine queue.

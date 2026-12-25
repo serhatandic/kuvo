@@ -402,7 +402,7 @@ mod tests {
     use super::*;
     use crate::{
         bots::{Bots, Setting, setup::NoSetup},
-        wakes::Wakes,
+        wakes::{Taken, Wakes},
         work::WorkSettings,
     };
     use kuvo_agents::session_store::{MessageOrder, NewSession, SessionStore};
@@ -660,7 +660,7 @@ mod tests {
                 name: computer.into(),
                 is_mac: false,
             },
-            Wakes::new(home, engine.clone()),
+            Wakes::new(home, engine.clone(), Taken::at_start(home).await.unwrap()),
             peers.reader(),
             sessions.clone(),
             engine,
@@ -789,7 +789,7 @@ mod tests {
                 "metadata":{"kuvo":{"note":{"from":"Kuvo","line":""},"goesOn":true}}}),
             step("group_chat_say", &say, 5),
         ]).await.unwrap();
-        let bound = work.bind_group_chat_call("group_chat_say", say.as_object().unwrap(), Some("ses_existing")).await.unwrap();
+        let bound = work.bind_group_chat_call("group_chat_say", say.as_object().unwrap(), Some("ses_existing"), &Default::default()).await.unwrap();
         assert_eq!(bound.grant.as_ref(), Some(&key));
         store.write_messages("ses_existing", vec![
             json!({"type":"idle","id":"idl_end","outcome":"succeeded","time":{"created":6}})
@@ -829,7 +829,7 @@ mod tests {
             row
         };
         // No step makes the call: the agent hears it isn't in the chat.
-        let Err(refused) = work.bind_group_chat_call("group_chat_say", json!({"text":"Ready."}).as_object().unwrap(), Some("ses_existing")).await else {
+        let Err(refused) = work.bind_group_chat_call("group_chat_say", json!({"text":"Ready."}).as_object().unwrap(), Some("ses_existing"), &Default::default()).await else {
             panic!("a call no step makes was taken")
         };
         let heard = unposted::error("group_chat_say", &refused);
@@ -978,7 +978,7 @@ mod tests {
             .await
             .unwrap();
         let public = work
-            .bind_group_chat_call("group_chat_say", say.as_object().unwrap(), Some("ses_existing"))
+            .bind_group_chat_call("group_chat_say", say.as_object().unwrap(), Some("ses_existing"), &Default::default())
             .await
             .unwrap();
         assert_eq!(public.grant.as_ref(), Some(&key));
@@ -1047,7 +1047,7 @@ mod tests {
             step("group_chat_open",&open,2),
         ]).await.unwrap();
         let call = work
-            .bind_group_chat_call("group_chat_open", open.as_object().unwrap(), Some("ses_lead"))
+            .bind_group_chat_call("group_chat_open", open.as_object().unwrap(), Some("ses_lead"), &Default::default())
             .await
             .unwrap();
         assert_eq!(call.member, MemberId::Bot("bot_lead".into()));
@@ -1075,13 +1075,13 @@ mod tests {
             step("group_chat_add",&add,5),
         ]).await.unwrap();
         let call = work
-            .bind_group_chat_call("group_chat_add", add.as_object().unwrap(), Some("ses_lead"))
+            .bind_group_chat_call("group_chat_add", add.as_object().unwrap(), Some("ses_lead"), &Default::default())
             .await
             .unwrap();
         assert_eq!(call.grant, Some(key));
         assert!(matches!(call.tool,GroupChatTool::GroupChatAdd(add) if add.additions.len()==2));
         assert!(
-            work.bind_group_chat_call("group_chat_open", open.as_object().unwrap(), Some("ses_lead"))
+            work.bind_group_chat_call("group_chat_open", open.as_object().unwrap(), Some("ses_lead"), &Default::default())
                 .await
                 .is_err()
         );
@@ -1093,7 +1093,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            work.bind_group_chat_call("group_chat_add", add.as_object().unwrap(), Some("ses_lead"))
+            work.bind_group_chat_call("group_chat_add", add.as_object().unwrap(), Some("ses_lead"), &Default::default())
                 .await
                 .is_err()
         );
@@ -1115,7 +1115,7 @@ mod tests {
                 json!({"id":format!("msg_{at}"),"type":"user","text":text,"time":{"created":at},"metadata":marks}),
                 step("group_chat_open", &open, at + 1),
             ]).await.unwrap();
-            let call = work.bind_group_chat_call("group_chat_open", open.as_object().unwrap(), Some("ses_lead")).await.unwrap();
+            let call = work.bind_group_chat_call("group_chat_open", open.as_object().unwrap(), Some("ses_lead"), &Default::default()).await.unwrap();
             let GroupChatTool::GroupChatOpen(opened) = call.tool else { panic!() };
             assert_eq!(opened.asked, yours, "{text} {marks}");
             store.write_messages("ses_lead", vec![json!({"id":format!("idl_{at}"),"type":"idle","time":{"created":at + 2}})]).await.unwrap();

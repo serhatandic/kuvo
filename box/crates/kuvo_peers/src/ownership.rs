@@ -497,6 +497,11 @@ impl Handle {
         {
             return CustodyStatus::Refused;
         }
+        // (Its files are brought from here: it's woken for them, and takes the message itself.)
+        if request.names_files() {
+            self.wake_rental_after_refusal(peer).await;
+            return CustodyStatus::Refused;
+        }
         match self.custody.as_ref() {
             Some(custody) => {
                 let status = custody.hold(peer, request).await;
@@ -1275,6 +1280,14 @@ fn resolved_replacements(view: &View, setup: &SetupState) -> BTreeMap<ComputerKe
 }
 
 impl Request {
+    /// Whether its message has files that this computer keeps for the other to bring.
+    fn names_files(&self) -> bool {
+        matches!(&self.action, Action::Deliver { message } if message
+            .pointer("/draft/message/files")
+            .and_then(Value::as_array)
+            .is_some_and(|files| files.iter().any(|file| file["kept"].is_object())))
+    }
+
     pub fn validate(&self) -> Result<(), Error> {
         let valid = self
             .setup

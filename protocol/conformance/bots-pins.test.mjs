@@ -1,6 +1,6 @@
 // The bots and group chats pinned on top of the sidebar are the same on every computer: pinned and
 // moved on each, two at once while the main computer is away, at most nine, Chief from the start and
-// never again once unpinned, and with a main computer from before pins (KUVO_CONFORMANCE_PREVIOUS_BOX_BIN).
+// never again once unpinned, and with a main computer from before pins (0.8.0-beta.102: KUVO_CONFORMANCE_BETA102_BOX_BIN).
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -169,9 +169,9 @@ test("Chief stays unpinned where another computer pins its first meanwhile, and 
   await shows(loft.ask, ["bot_mira", "bot_far"], "A pinned bot is missing while its computer is off.");
 });
 
-const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+const previous = process.env.KUVO_CONFORMANCE_BETA102_BOX_BIN;
 
-test("a pin made while the main computer is on an earlier Kuvo counts here, and everywhere once it updates", { timeout: 300000, skip: !previous && "Supply a released executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN." }, async t => {
+test("a pin made while the main computer is on an earlier Kuvo counts here, and everywhere once it updates", { timeout: 300000, skip: !previous && "Supply 0.8.0-beta.102's executable in KUVO_CONFORMANCE_BETA102_BOX_BIN." }, async t => {
   const { computer, leases } = await bench(t, { agents: true });
   const [a, b] = [await computer("Studio"), await computer("Lab")];
   bot(a, "bot_mira", "Mira");

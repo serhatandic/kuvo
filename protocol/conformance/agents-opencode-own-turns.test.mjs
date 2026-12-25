@@ -339,6 +339,26 @@ test("an ask a feed gap hid is shown once, however often it's read, and its answ
   });
 });
 
+test("the person's Send Now stops a turn under way, and the message goes next", {skip, timeout: 90000}, async () => {
+  await scripted(async ({call, route, log, heard, waits, native, session, send, ended}) => {
+    write(log + ".hold", "");
+    await send("msg_long");
+    await waits(() => prompts(heard, "msg_long") === 1, "The first message never arrived.");
+    await send("msg_waits", "queue");
+    await send("msg_now", "now");
+    await waits(() => prompts(heard, "msg_now") === 1, "The message never reached it.", 10000);
+    assert.equal(heard("interrupt").filter(row => row.wasActive).length, 1);
+    await native(`/${session}/fixture-end`, {words: "Did that."});
+    await waits(() => prompts(heard, "msg_waits") === 1, "What waited never went.");
+    await native(`/${session}/fixture-end`, {words: "And that."});
+    const rows = await ended(3);
+    assert.deepEqual(rows.filter(row => row.type === "idle").map(row => [row.outcome, row.reason]),
+      [["interrupted", "superseded"], ["succeeded", undefined], ["succeeded", undefined]]);
+    assert.deepEqual(["msg_long", "msg_now", "msg_waits"].map(id => prompts(heard, id)), [1, 1, 1]);
+    assert.equal((await call("GET", route + "/queue?items=1")).json.paused, false);
+  });
+});
+
 test("a message behind a run nobody follows shows what that run asks, and none of what it does", {skip, timeout: 90000}, async () => {
   await scripted(async context => {
     const {call, route, heard, rows, waits, send, ended, asks, shell} = context;

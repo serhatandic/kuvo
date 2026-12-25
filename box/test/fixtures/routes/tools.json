@@ -1419,7 +1419,7 @@
       "status": 200,
       "json": {
        "isError": true,
-       "text": "Give a passage of your job and its replacement, or a summary and details for all of it, or clear: true to clear it."
+       "text": "Give a line to add to your job, or a passage of it and its replacement. For another job, a summary and details; to clear it, clear: true."
       }
      }
     },
@@ -1463,7 +1463,7 @@
       "status": 200,
       "json": {
        "isError": false,
-       "text": "Changed Scout: its job. The user sees that here and can undo it."
+       "text": "This puts another job in place of your whole job, so the user is asked on a card in this conversation, and nothing changed yet. If they only gave a task, do it now: a task needs no change of the job. To add something to the job, use add."
       }
      }
     }

@@ -342,6 +342,13 @@ agents' versions, and tries a failed update again.
   reached it. It stays the same across retries while that computer is away. The queue's existing `deliveryLine` summarizes these drafts. Draw the item's
   words verbatim with the waiting message; neither treat it as delivered nor as a terminal
   failure. An item already present in the owner's queue takes precedence.
+  - **Its files** (`delivery.files`). A draft's `files` may name files on that box's own computer
+    (`file://`) or carry them (`data:`): at most 50 MB each and 100 MB together. The box keeps its
+    own copy of each at once, and the owner gets the message with `kept: {id, size}` for each (`id`:
+    its SHA-256). The owner brings them itself over the project link, in parts and on from where it
+    stopped, before it takes the message, and answers `503` until it has them all. The
+    copies go once the message is settled. An owner without the feature gets the files in the
+    message, at most 5 MiB of them; more is refused before anything is sent.
 
 ## Features and mixed versions
 
@@ -862,7 +869,9 @@ every client, and with no client connected.
   nothing else in it, the queue says "Queue paused": as its `line`, or, where a usage limit has that,
   as `bar`'s, and a client draws it with nothing listed. A paused queue's `bar.idle` says
   "Queue paused" (unless the queue's `line` says why) and offers Resume. A refusal's words are its
-  `message`. A box before #5616 says none of these: a client offers Steer while the run goes on,
+  `message`. Where the agent takes nothing partway through its turn, `bar.running.menu`
+  offers `queue`: a client queues whatever is sent meanwhile, and offers no Steer on one on its way
+  there. One steered all the same is read once the run ends. A box before #5616 says none of these: a client offers Steer while the run goes on,
   Send Now on one for the next step or on the box, Send with none, and Resume over a paused queue
   while nothing runs.
 - **Given to the turn under way**: a message the agent has, or is being given, waits in the
@@ -901,6 +910,11 @@ are no longer kept. A file that changed since the Undo stays as it is: the answe
 `left` and `warning` for those, as above. (A box from before this overwrites it, and has no `data`.) Send all three requests to the owning computer, using its
 ordinary authenticated connection (including through the relay).
 
+What the agent changed about itself in the messages that go is taken back with them, and Redo puts it
+back: a bot's job, name, personality and model, a setting or skill (whatever offers `undo`, below), its
+memory, and the wake-ups and watches it set. What someone else changed since stays as it is, and
+`warning` names it (`left` is only files). A box from before this leaves all of it as it is.
+
 For computers advertising `agents.edit-resend`, each user entry returned by the
 conversation transcript has a boolean `canEdit`, recalculated on each read from
 the retained snapshots (also present in delivered user message events). A saved
@@ -922,7 +936,7 @@ the original message and everything following it, including waiting messages.
 The accepted reply is `{data:{id}}`: the replacement is durably in the delivery
 line and resumes the native conversation at the cut when possible, otherwise starting
 from the retained transcript. Where files stayed as they were, `data` also has `left` and
-`warning`, as Undo's answer does (and again to a retry).
+`warning`, as Undo's answer does (and again to a retry). What the agent changed about itself goes too, as with Undo.
 No staged revert is shown. Before acceptance, an interrupted edit rolls back
 the cut and file restoration; an already-stopped turn remains stopped. After
 acceptance ordinary prompt delivery and agent failures follow the usual rules. Retry with the same replacement ID

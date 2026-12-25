@@ -6,6 +6,7 @@ mod agent_sessions;
 mod api;
 mod asks;
 mod attachment_retention;
+mod attachment_uses;
 mod attachments;
 mod consent;
 mod context;
@@ -89,6 +90,7 @@ pub const FEATURES: &[&str] = &[
     "typed",
     "typed.draft",
     "typed.delivery",
+    delivery::files::FEATURE,
     "typed.submission-recovery",
 ];
 
@@ -110,13 +112,14 @@ pub use agent_sessions::{
 pub use find::{Finding, Found, Place};
 pub use sessions::SIDE_OF;
 pub use attachments::{attachment_name, shared_attachment};
+pub use delivery::files::BringsFiles;
 pub use attachment_retention::{AttachmentRead, AttachmentSource, AttachmentVisitor};
 pub use external_asks::{
     ProposalPress, AskResult, ExternalAsk, ExternalAskKind, ExternalAsks, ExternalCard, ExternalDecision,
     ExternalReply, ExternalWaiting,
 };
 pub use agent_sessions::SwitchWaits;
-pub use led_session::{AfterSwitch, LedQueue, PickedModel, same_agent};
+pub use led_session::{AfterSwitch, FirstWaiting, LedQueue, PickedModel, Resumed, same_agent};
 pub use launch::native_sign_in_environment;
 pub use lifetime::{Engine, EngineEvent, State};
 pub use project_places::{Placed, ProjectPlaces};

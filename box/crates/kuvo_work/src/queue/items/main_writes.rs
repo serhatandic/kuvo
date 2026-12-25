@@ -906,7 +906,7 @@ impl Writer {
         } else if matches!(failure, Failure::Rejected(_)) && !entry.shown.create && !entry.shown.item.is_empty() {
             data.insert("open".into(), format!("item:{}", entry.shown.item).into());
         }
-        if !crate::notices::Notices::new(home).tell(crate::notices::Notice {
+        let notice = crate::notices::Notice {
             title: match failure {
                 Failure::MissingItem(_) => "Work Queue item couldn’t be added".into(),
                 Failure::Partial(_) => "Work Queue item added with changes missing".into(),
@@ -917,7 +917,8 @@ impl Writer {
             thread: entry.session.clone(),
             data,
             ..Default::default()
-        }) {
+        };
+        if crate::notices::Notices::new(home).apart(|notices| notices.tell(notice)).await != Some(true) {
             return Err(io::Error::other("Could not save the Work Queue refusal notice").into());
         }
         let Some(session) = entry.session.as_deref() else {

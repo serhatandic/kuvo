@@ -289,6 +289,9 @@ impl Inbox {
             && self.metadata().and_then(|m| m.pointer("/kuvo/routineAt")).is_some_and(Value::is_u64)
     }
 
+    /// Its agent has it, or nobody can say whether it does.
+    fn is_given(&self) -> bool { self.unconfirmed || self.handed_over }
+
     pub(crate) fn routine_deferred(&self) -> bool {
         self.metadata().and_then(|m| m.pointer("/kuvo/routineDeferred")) == Some(&Value::Bool(true))
     }
@@ -597,13 +600,15 @@ impl Queue {
     }
 
     // While the agent gathers news, it mustn't block a later queued message
-    // or a failure. Keep the person's order within each group.
+    // or a failure. Keep the person's order within each group. One its agent has or may have
+    // isn't to go again by itself, so it holds up none of the others.
     fn next<'a>(&'a self, inbox: &'a [Inbox]) -> Option<&'a str> {
         let open_edit = |id: &str| {
             self.waiting.iter().any(|row| row.id == id && row.edit_hold)
                 || inbox.iter().any(|row| row.id == id && row.edit_hold)
         };
-        self.order(inbox).into_iter().filter(|id| !open_edit(id)).min_by_key(|id| {
+        let given = |id: &str| inbox.iter().any(|row| row.id == id && row.is_given());
+        self.order(inbox).into_iter().filter(|id| !open_edit(id) && !given(id)).min_by_key(|id| {
             // The first timer wakes the whole batch. A known result has none.
             inbox.iter().find(|item| item.id == *id && item.is_routine()).map(|item| {
                 item.metadata().and_then(|m| message_origin::routine_deadline(&m["kuvo"]))
@@ -857,6 +862,10 @@ async fn with_items(
     inbox: &[Inbox],
 ) -> Result<Value, Refusal> {
     let mut shown = queue.shown(&engine.home);
+    let steers = match Place::passive(engine, session).await {
+        Some(place) => place.target().takes_steers(session).await,
+        None => true,
+    };
     let mut items = Vec::new();
     // What others tell a bot is no more the person's while it waits than once it's read: not listed.
     // (One that may not have reached it still needs them.)
@@ -887,7 +896,7 @@ async fn with_items(
             if let Some(sender) = sender(&message.text, message.metadata.as_ref()) {
                 item["fromSession"] = json!(sender);
             }
-            actions::item(&mut item);
+            actions::item(&mut item, steers);
             item["attachments"] = crate::parts::message_files(&kuvo_store::message_files::Kept::of_home(&engine.home), &message.text, &message.files, message.metadata.as_ref()).await;
             let files = attached(engine, id, &message.text, &waiting.text, &by_address(&message.files), message.metadata.as_ref()).await;
             if let Some(kept) = listed(files) {
@@ -923,7 +932,7 @@ async fn with_items(
             if item.handed_over {
                 row["handedOver"] = json!(true);
             }
-            actions::item(&mut row);
+            actions::item(&mut row, steers);
             // A queued start stays over the composer through preparation
             // and any unconfirmed handoff, with the actions for its real state.
             if item.preparing {
@@ -937,7 +946,7 @@ async fn with_items(
             items.push(row);
         }
     }
-    actions::bar(&mut shown, unseen && items.is_empty());
+    actions::bar(&mut shown, unseen && items.is_empty(), steers);
     shown["items"] = json!(items);
     Ok(shown)
 }
@@ -945,6 +954,12 @@ async fn with_items(
 /// Whether `shown` says it holds only what isn't listed ([`actions::bar`]).
 fn holds_unseen(shown: &Value) -> bool {
     shown["items"].as_array().is_some_and(Vec::is_empty) && (shown["line"] == actions::PAUSED || shown["line"].is_string() && shown["bar"]["idle"]["line"] == actions::PAUSED)
+}
+
+/// Whether `shown`'s agent reads what's sent while it works at its next step, as [`actions::bar`]
+/// said it.
+fn steers(shown: &Value) -> bool {
+    shown["bar"]["running"]["menu"].is_null()
 }
 
 fn wake_summary(text: &str, metadata: Option<&Value>) -> Option<String> {
@@ -1081,7 +1096,7 @@ pub(crate) async fn snapshot(
     } else {
         let mut shown = queue.shown(&engine.home);
         shown["items"] = Value::Null;
-        actions::bar(&mut shown, false);
+        actions::bar(&mut shown, false, true);
         Ok(shown)
     }
 }
@@ -1529,10 +1544,25 @@ pub(crate) async fn resume_move(
     resume_on(engine, target, session).await.map(|_| ())
 }
 
+/// `BotEngine::is_being_given`.
+pub(crate) async fn is_being_given(engine: &Engine, session: &str) -> bool {
+    let Some(place) = Place::passive(engine, session).await else { return false };
+    let agents = place.target().0;
+    let Ok(Some(turn)) = agents.current_turn(session).await else { return false };
+    let rows = agents.recent(session, 10).await.unwrap_or_default();
+    // (The answer's row is there as the turn begins, still empty.)
+    let empty = |row: &Value| row["type"] == "assistant" && row["content"].as_array().is_none_or(|parts| {
+        parts.iter().all(|part| part["type"] == "text" && part["text"].as_str().is_none_or(str::is_empty))
+    });
+    rows.iter().find(|row| !empty(row)).is_some_and(|row| {
+        row["id"] == turn.as_str() && passed_on_by(row["text"].as_str().unwrap_or_default(), row.get("metadata")).is_some()
+    })
+}
+
 /// How `session`'s queue is held, for the agent that started it; with `resume`, let go where its
 /// agent's stop or a failed turn holds it.
 pub(crate) async fn led_queue(engine: &Engine, session: &str, resume: bool) -> Result<crate::LedQueue, Refusal> {
-    use crate::LedQueue;
+    use crate::{FirstWaiting, LedQueue, Resumed};
     let _turn = engine.turn(session).await;
     let _admitted = crate::session_move::admit(engine, session, None).await?;
     let lease = command_target(engine, session).await?;
@@ -1549,11 +1579,25 @@ pub(crate) async fn led_queue(engine: &Engine, session: &str, resume: bool) -> R
     if !queue.is_paused() {
         return Ok(LedQueue::Open);
     }
-    let waiting = inbox(engine, lease.target(), session).await.map_err(queue_failed)?;
-    if resume {
-        resume_on(engine, lease.target(), session).await?;
+    let target = lease.target();
+    let waiting = inbox(engine, target, session).await.map_err(queue_failed)?;
+    let waited = queue.order(&waiting);
+    if !resume {
+        return Ok(LedQueue::Paused(waited.len()));
     }
-    Ok(LedQueue::Paused(queue.order(&waiting).len()))
+    let under_way = is_running(engine, target, session).await.map_err(queue_failed)?;
+    // (While the stopped turn hasn't ended, the message it began with is its agent's too.)
+    let given = |row: &Inbox| row.is_given() || under_way && row.preparing;
+    let unconfirmed = waited.iter().filter(|id| waiting.iter().any(|row| row.id == **id && given(row))).count();
+    resume_on(engine, target, session).await?;
+    let first = match queue.next(&waiting) {
+        _ if under_way => FirstWaiting::AfterTurn,
+        Some(id) if engine.queues.get(session).await.map_err(save_failed)?.contains(id)
+            || !is_running(engine, target, session).await.map_err(queue_failed)?
+                && inbox(engine, target, session).await.map_err(queue_failed)?.iter().any(|row| row.id == id) => FirstWaiting::Waits,
+        _ => FirstWaiting::Went,
+    };
+    Ok(LedQueue::Resumed(Resumed { waited: waited.len() - unconfirmed, unconfirmed, first }))
 }
 
 /// The conversation is on `model` now: what waits at another's limit goes on.
@@ -1932,7 +1976,7 @@ pub(crate) fn register(engine: &Engine, routes: &mut Registry) {
             if wants {
                 let seen = engine.queues.views.refresh(&engine, &session).await;
                 let view = seen.last.as_deref().unwrap_or(&Value::Null);
-                actions::bar(&mut shown, holds_unseen(view));
+                actions::bar(&mut shown, holds_unseen(view), steers(view));
                 shown["items"] = view["items"].clone();
             }
             Ok(RouteReply::json::<200>(sessions::typed(shown)?))

@@ -405,6 +405,9 @@ struct Conversation {
     decline_own: bool,
     /// The model its turn was put on while it got ready.
     switching: Option<crate::session::ModelRef>,
+    /// What the person sent now that stops the turn only once that has its own message, or their
+    /// answer.
+    now_waits: Vec<String>,
     /// A Stop went at once, and its place among what waits for the conversation hasn't come yet
     /// (`Command::Stopped`): nothing starts before it.
     stopped_ahead: bool,
@@ -643,6 +646,12 @@ impl SessionRuns {
     /// worktree that was put away, and keeps it until it ends.
     pub fn use_folders(&self, folders: kuvo_store::folders::Folders) {
         let _ = self.folders.set(folders);
+    }
+
+    /// Who takes back what an agent changed outside its folder as its messages go, and puts it back
+    /// with them.
+    pub fn use_own_changes(&self, own: Arc<dyn crate::session_store::OwnChanges>) {
+        self.store.use_own_changes(own);
     }
 
     /// Whether the person is at one of their computers: said to an agent as a message comes to it
@@ -1263,6 +1272,13 @@ impl SessionRuns {
         }
     }
 
+    /// Whether an agent on `model` takes a message partway through its turn (`Agent::takes_steers`).
+    pub fn takes_steers(&self, model: &Value) -> bool {
+        model["providerID"].as_str().and_then(Provider::of_model)
+            .and_then(|provider| Some(self.agents.roster().find(&provider)?.agent.takes_steers()))
+            .unwrap_or(true)
+    }
+
     /// Steer (it goes next, and now if nothing runs) or queue a waiting
     /// message. `into`: steered into the turn under way, where its agent
     /// takes one partway.
@@ -1805,10 +1821,11 @@ impl Service {
         // Repair transactions before any saved line can send its next message.
         if let Ok(headers) = self.store.headers().await {
             for header in headers {
-                let recovered = match self.store.recover_edit(header.id()).await {
+                let line = self.store.rewinding(header.id()).await;
+                let recovered = match self.store.recover_edit(&line).await {
                     Ok(()) => self
                         .store
-                        .recover_revert(header.id(), self.agents.roster())
+                        .recover_revert(&line, self.agents.roster())
                         .await
                         // (An agent record it can't read is refused, with its file named, by
                         // everything that would change the conversation: not hidden as gone.)
@@ -3292,6 +3309,9 @@ impl Service {
             kind if matches!(kind, TurnKind::AgentStarted)
                 || matches!(kind, TurnKind::Prompt(prompt) if !prompt.synthetic) =>
             {
+                if let Err(error) = self.store.keep_memory(session, vec![input.id.clone()]).await {
+                    eprintln!("Kuvo could not note a bot's memory: {error}");
+                }
                 match self
                     .store
                     .snapshot_start(session, &input.id, &directory)
@@ -3329,6 +3349,7 @@ impl Service {
         let agent = if input.plan { "plan" } else { "build" };
         // (A retry an earlier resident left: its turn is under way in the conversation.)
         let retry = input.is_retry();
+        self.store.own_settled(session).await;
         let header = self.store.read(session).await?.ok_or(ErrorKind::NotFound)?;
         let directory = header
             .directory()

@@ -119,16 +119,7 @@ impl ApprovalService {
             .map(|rules| rules.iter().filter_map(Rule::of).collect())
             .unwrap_or_default();
         let (approval, _) = self.approvals.effective(wanted);
-        let held: Vec<Rule> = at.data["metadata"]["kuvo"]["held"]
-            .as_array()
-            .map(|rules| {
-                rules
-                    .iter()
-                    .filter_map(Rule::of)
-                    .filter(Rule::holds_back)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let held = kuvo_store::session_rules::brought(&at.data);
         let permissions = self.approvals.rules(approval, &current, &held);
         let kuvo = &at.data["metadata"]["kuvo"];
         if json!(permissions) == at.data["permissions"]

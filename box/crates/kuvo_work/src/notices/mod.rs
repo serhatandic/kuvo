@@ -10,12 +10,13 @@ pub mod notify;
 pub mod words;
 
 use std::{
+    io,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
     time::Duration,
 };
 
-use kuvo_store::locks::{OnBusy, StaleLock};
+use kuvo_store::locks::{FileLock, file_lock_within};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -139,6 +140,25 @@ impl Notices {
             .collect()
     }
 
+    /// One change to what's kept at a time. The system lets go of it with its holder: one kept by
+    /// a box that was killed held up the next one's notices for ten seconds, and they were lost.
+    fn changing(&self) -> io::Result<FileLock> {
+        file_lock_within(&self.folder.join(".told.lock"), Duration::from_secs(3))
+    }
+
+    /// `act` on these off the async threads, as another may be changing them; none where it
+    /// couldn't run.
+    pub async fn apart<T: Send + 'static>(&self, act: impl FnOnce(&Self) -> T + Send + 'static) -> Option<T> {
+        let notices = self.clone();
+        tokio::task::spawn_blocking(move || act(&notices)).await.ok()
+    }
+
+    /// `tell`, off the async threads, for one that doesn't wait to hear whether it was kept.
+    pub fn tell_apart(&self, notice: Notice) {
+        let notices = self.clone();
+        tokio::task::spawn_blocking(move || notices.tell(notice));
+    }
+
     /// `notice` kept as told now (short and in plain words), with what's past its time let go;
     /// refused with why where `unless`, given what's kept, says so; none where it couldn't be kept.
     pub fn keep(
@@ -173,13 +193,7 @@ impl Notices {
             return None;
         }
         kuvo_store::files::create_private_dirs(&self.folder).ok()?;
-        let lock = self.folder.join("told.lock");
-        let _lock = StaleLock::acquire(
-            &lock,
-            Duration::from_secs(10),
-            Duration::from_secs(3),
-            OnBusy::Refuse,
-        ).ok()??;
+        let _lock = self.changing().ok()?;
         let mut kept: Vec<Told> = self
             .read()
             .into_iter()
@@ -221,8 +235,7 @@ impl Notices {
     /// The holder has confirmed that one request is no longer outstanding.
     /// Keep other requests, including ones whose notices arrived much earlier.
     pub(crate) fn retire_request(&self, session: &str, request: &str) {
-        let lock = self.folder.join("told.lock");
-        let Ok(Some(_lock)) = StaleLock::acquire(&lock, Duration::from_secs(10), Duration::from_secs(3), OnBusy::Refuse) else { return; };
+        let Ok(_lock) = self.changing() else { return; };
         let mut kept = self.read();
         let before = kept.len();
         kept.retain(|entry| !is_request(entry)
@@ -258,6 +271,17 @@ impl Notices {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A box killed as it kept a notice leaves its lock: the next one's first notices are kept.
+    #[test]
+    fn a_lock_a_killed_box_left_loses_no_notice() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("run/notices");
+        std::fs::create_dir_all(folder.join("told.lock")).unwrap();
+        std::fs::write(folder.join(".told.lock"), "").unwrap();
+        assert!(Notices::new(home.path()).tell(Notice { category: "question".into(), ..Notice::default() }));
+        assert_eq!(Notices::new(home.path()).read().len(), 1);
+    }
 
     #[test]
     fn an_old_request_is_kept_until_its_holder_retires_it() {

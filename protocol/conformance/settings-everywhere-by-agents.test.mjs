@@ -11,7 +11,7 @@ import { openApp } from "./app-settings.mjs";
 
 const NONE = "http://127.0.0.1:1";
 const offline = { KUVO_TEST_MARKETPLACE_CATALOG: `${NONE}/index.json`, KUVO_TEST_PRICE_FEEDS: "off", KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_NPM_REGISTRY: NONE };
-const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+const previous = process.env.KUVO_CONFORMANCE_BETA102_BOX_BIN;
 const ok = said => { assert.equal(said.isError, false, said.text); return said.text; };
 const no = said => { assert.equal(said.isError, true, said.text); return said.text; };
 const rowOf = (page, id) => page.groups.flatMap(group => group.rows).find(row => row.id === id);
@@ -164,7 +164,7 @@ test("what's the person's to decide on another computer waits on a card here, as
   assert.equal(window.row("text-size").value, "large");
 });
 
-test("a computer whose Kuvo is older says that it needs its update, and nothing is asked", { timeout: 300000, skip: !previous && "Supply a released executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN." }, async t => {
+test("a computer whose Kuvo is older says that it needs its update, and nothing is asked", { timeout: 300000, skip: !previous && "Supply 0.8.0-beta.102's executable in KUVO_CONFORMANCE_BETA102_BOX_BIN." }, async t => {
   const { d, read } = await two(t, { older: previous });
   const older = "Lab needs a newer version of Kuvo for this. It updates by itself.";
   const said = await until(async () => { const said = await read({ computer: "Lab", page: "browser" }); return said.text === older && said; }, "It never said so.", 60000);

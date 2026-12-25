@@ -628,7 +628,7 @@ async fn a_limit_is_the_models_its_turn_ran_on_not_the_one_picked_since() {
 #[tokio::test]
 async fn an_agent_resumes_only_what_its_stop_or_a_failure_holds() {
     use super::{QueueEvent, react};
-    use crate::{LedQueue, StoppedBy};
+    use crate::{FirstWaiting, LedQueue, Resumed, StoppedBy};
     for (by, theirs) in [("lead", true), ("failure", true), ("hold", false), ("hold, then lead", false), ("stop", false), ("stop at rest", false), ("older version", false)] {
         let home = tempfile::tempdir().unwrap();
         let agents = Arc::new(Ran::default());
@@ -651,7 +651,7 @@ async fn an_agent_resumes_only_what_its_stop_or_a_failure_holds() {
         }
         assert!(engine.queues.get(SESSION).await.unwrap().is_paused(), "{by}");
         let was = super::led_queue(&engine, SESSION, true).await.unwrap_or_else(|_| panic!("{by}"));
-        assert_eq!(was, if theirs { LedQueue::Paused(1) } else { LedQueue::UsersPause }, "{by}");
+        assert_eq!(was, if theirs { LedQueue::Resumed(Resumed { waited: 1, unconfirmed: 0, first: FirstWaiting::Went }) } else { LedQueue::UsersPause }, "{by}");
         assert_eq!(agents.sent.lock().unwrap().len(), usize::from(theirs), "{by}");
         assert_eq!(engine.queues.get(SESSION).await.unwrap().is_paused(), !theirs, "{by}");
     }
@@ -1838,7 +1838,7 @@ async fn a_waiting_message_leaves_what_is_attached_beside_the_queue() {
 struct NoneHere;
 
 impl crate::AttachmentSource for NoneHere {
-    fn conversations(&self) -> crate::AttachmentRead<'_, std::collections::BTreeSet<String>> {
+    fn conversations(&self) -> crate::AttachmentRead<'_, std::collections::BTreeMap<String, Option<String>>> {
         Box::pin(async { Ok(Default::default()) })
     }
 

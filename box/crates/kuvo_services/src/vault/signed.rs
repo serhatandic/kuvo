@@ -8,7 +8,7 @@ use std::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use kuvo_store::{
     files,
-    locks::{OnBusy, StaleLock},
+    locks::{FileLock, file_lock_within},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -331,9 +331,9 @@ pub(super) fn stringify(data: &Value) -> String {
     String::from_utf8(bytes).expect("JSON is UTF-8")
 }
 
-/// The directory lock used by TypeScript vault writers.
+/// One writer of the vault's files at a time.
 pub(crate) struct Writer {
-    _lock: StaleLock,
+    _lock: FileLock,
 }
 
 impl Writer {
@@ -348,12 +348,13 @@ impl Writer {
     }
 
     fn within(home: &Path, wait: std::time::Duration) -> Result<Option<Self>> {
-        let path = home.join("run/.vault.lock");
-        match StaleLock::acquire(&path, std::time::Duration::from_secs(10), wait, OnBusy::Refuse) {
+        let run = home.join("run");
+        kuvo_store::files::create_private_dirs(&run).map_err(|error| Error::disk("Couldn't lock the vault for writing.", error))?;
+        match file_lock_within(&run.join(".vault-edit.lock"), wait) {
             Err(error) if error.kind() != io::ErrorKind::WouldBlock => {
                 Err(Error::disk("Couldn't lock the vault for writing.", error))
             }
-            lock => Ok(lock.ok().flatten().map(|lock| Self { _lock: lock })),
+            lock => Ok(lock.ok().map(|lock| Self { _lock: lock })),
         }
     }
 }

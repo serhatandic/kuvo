@@ -481,6 +481,15 @@ async fn take(
                 answer = post(engine, place.target(), session, &prompt).await?;
                 delivered = true;
                 engine.queues.notify();
+            } else if !force {
+                let queue = engine.queues.get(session).await.map_err(disk_failure)?;
+                // (Kept only to go after others: with no turn whose end sends them, they go now.)
+                if !queue.is_paused() && !queue.waits_at_limit() {
+                    let entries = queue::inbox(engine, place.target(), session).await.map_err(|_| engine_busy())?;
+                    if let Err(error) = queue::drain(engine, place.target(), session, &queue, &entries).await {
+                        eprintln!("What waits in {session} couldn't go on: {error}");
+                    }
+                }
             }
         }
         if delivered && request.immediate && !arriving

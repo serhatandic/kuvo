@@ -196,7 +196,7 @@ async fn an_undo_that_drops_the_slot_keeps_its_thread_and_a_rollback_takes_it_up
     // An edit that didn't settle puts the record back as it was.
     let journal = json!({"directory":"/work","paths":[],"agent":before,"rows":[]});
     put(&folder.join("edit-resend-v1.json"), journal.to_string());
-    store.recover_edit(ID).await.unwrap();
+    store.recover_edit(&store.rewinding(ID).await).await.unwrap();
     assert_eq!(saved(home.path(), ID), before);
 
     // The cut stands this time, and a new thread follows it.

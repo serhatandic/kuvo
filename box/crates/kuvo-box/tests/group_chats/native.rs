@@ -6,7 +6,7 @@ use kuvo_engine::{AgentCall, AgentLinePrompt, AgentSessionRead, AgentSessionSour
 use kuvo_work::{
     bots::{Bots, Setting, setup::NoSetup},
     queue,
-    wakes::Wakes,
+    wakes::{Taken, Wakes},
     work::{Work, WorkSettings, placements},
 };
 use serde_json::Map;
@@ -445,7 +445,7 @@ impl Machine {
                 name: name.into(),
                 is_mac: false,
             },
-            Wakes::new(root, engine.clone()),
+            Wakes::new(root, engine.clone(), Taken::at_start(root).await.unwrap()),
             peers.reader(),
             sessions.clone(),
             engine.clone(),
@@ -589,6 +589,11 @@ impl Machine {
         self.agent.start(session);
     }
     async fn answer(&self, session: &str, name: &str, args: Value) -> kuvo_work::work::watch::tools::Said {
+        self.step(session, name, &args).await;
+        self.runs(session, name, &args).await
+    }
+    /// The conversation has the step that makes this call.
+    async fn step(&self, session: &str, name: &str, args: &Value) {
         let n = self.agent.tick();
         let step = json!({"id":format!("msg_step{n}"),"type":"assistant","time":{"created":n},
           "content":[{"type":"tool","name":kuvo_store::own_tools::named(name),"id":format!("call_{n}"),"state":{"status":"running","input":args}}]});
@@ -597,6 +602,9 @@ impl Machine {
             .write_messages(session, vec![step])
             .await
             .unwrap();
+    }
+    /// The call itself, as the box gets it.
+    async fn runs(&self, session: &str, name: &str, args: &Value) -> kuvo_work::work::watch::tools::Said {
         // (On the heap, as a route's is: held in every caller, it's too much for a test's stack.)
         Box::pin(self.work.agent_tool(name, args.as_object().unwrap(), Some(session), None, None, &Default::default()))
             .await
@@ -3211,6 +3219,9 @@ async fn work_from_a_job_or_an_open_item_starts_by_itself_on_any_computer() {
         // Closed since, and what others say is nothing to go by.
         a.app("PATCH", &format!("kuvo/work-queue/items/{id}"), json!({"status":"done"})).await;
         a.complete(LEAD).await;
+        // (How it ended comes first, so it can't take the place of the turn the news gives.)
+        a.told().await;
+        a.complete(LEAD).await;
         a.hears_news(&r).await;
         a.take(LEAD).await;
         let no = a.refused(LEAD, "group_chat_finish", finish(&number)).await;
@@ -3220,6 +3231,26 @@ async fn work_from_a_job_or_an_open_item_starts_by_itself_on_any_computer() {
         later(&a, 1).await;
         assert!(a.waits_on_the_card(&r));
         relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
+// An agent's call reaches the box beside what it says of its step, and can be there first.
+#[tokio::test]
+async fn a_call_is_taken_though_its_step_is_saved_a_moment_later() {
+    timeout(LIMIT, async {
+        let mut a = Machine::single().await;
+        let r = a.open("Check the screenshot", json!([{"session":BUILD}])).await;
+        a.take(LEAD).await;
+        let args = json!({"summary":"Nothing to do.","decided":[],"open":[]});
+        let late = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            a.step(LEAD, "group_chat_finish", &args).await;
+        };
+        let (answer, ()) = tokio::join!(a.runs(LEAD, "group_chat_finish", &args), late);
+        assert!(!answer.refused, "{}", answer.text);
+        assert_eq!(a.saved(&r).result().unwrap().summary, "Nothing to do.");
     })
     .await
     .unwrap()
