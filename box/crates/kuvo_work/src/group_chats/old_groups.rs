@@ -1217,6 +1217,80 @@ mod tests {
         assert_eq!(computer.store.list().unwrap(), []);
     }
 
+    /// No conversation here but one, `ses_here`. What's to happen as it's read does once.
+    #[derive(Default)]
+    struct Conversations(std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>);
+
+    impl kuvo_engine::AttachmentSource for Conversations {
+        fn conversations(&self) -> kuvo_engine::AttachmentRead<'_, std::collections::BTreeMap<String, Option<String>>> {
+            Box::pin(async { Ok([("ses_here".to_owned(), None)].into()) })
+        }
+        fn transcript<'a>(&'a self, _: &'a str, _: kuvo_engine::AttachmentVisitor) -> kuvo_engine::AttachmentRead<'a, ()> {
+            if let Some(meanwhile) = self.0.lock().unwrap().take() {
+                meanwhile();
+            }
+            Box::pin(async { Ok(()) })
+        }
+        fn protected(&self, _: &str) -> bool {
+            false
+        }
+    }
+
+    impl Computer {
+        /// A file of a conversation that was deleted.
+        fn left_behind(&self, session: &str) -> PathBuf {
+            let file = self.home.path().join("attachments").join(session).join("copy/plan.png");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, session).unwrap();
+            file
+        }
+        fn post(store: &Store, id: &GroupChatId, text: String) {
+            let was = store.load(id).unwrap();
+            let mut chat = GroupChat { revision: was.revision + 1, ..was.clone() };
+            chat.post(MessageKind::User, None, text);
+            store.save_since(&chat, &was).unwrap();
+        }
+        async fn clean_up(&self, meanwhile: Option<Box<dyn FnOnce() + Send>>) -> io::Result<()> {
+            kuvo_engine::Engine::new(self.home.path().to_owned(), Default::default()).unwrap()
+                .with_attachment_source(Arc::new(Conversations(meanwhile.into())), None)
+                .reconcile_attachments().await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_conversations_file_named_in_a_group_chat_stays_as_long_as_the_chat_does() {
+        let computer = Computer::new();
+        let (old, today, nobodys) = (computer.left_behind("ses_old"), computer.left_behind("ses_today"), computer.left_behind("ses_nobodys"));
+        computer.say("gm_8", &format!("Look at {}", old.display()));
+        computer.start();
+        // (What 0.7.2 finds if it's gone back to isn't needed for it.)
+        fs::remove_dir_all(computer.home.path().join("groups")).unwrap();
+        Computer::post(&computer.store, &computer.id(), format!("And at {}", today.display()));
+        computer.clean_up(None).await.unwrap();
+        assert_eq!([&old, &today, &nobodys].map(|file| file.exists()), [true, true, false]);
+
+        // One said while it's looked for.
+        let (now, nobodys) = (computer.left_behind("ses_now"), computer.left_behind("ses_nobodys"));
+        let (home, id, text) = (computer.home.path().to_owned(), computer.id(), format!("This too: {}", now.display()));
+        computer.clean_up(Some(Box::new(move || Computer::post(&Store::new(&home), &id, text)))).await.unwrap();
+        assert_eq!([&old, &today, &now, &nobodys].map(|file| file.exists()), [true, true, true, false]);
+
+        computer.delete();
+        computer.clean_up(None).await.unwrap();
+        assert_eq!([&old, &today, &now].map(|file| file.exists()), [false; 3]);
+    }
+
+    #[tokio::test]
+    async fn no_file_goes_while_the_group_chats_cant_be_read() {
+        let computer = Computer::new();
+        let left = computer.left_behind("ses_old");
+        computer.start();
+        rusqlite::Connection::open(computer.home.path().join("group_chats/group_chats-1.sqlite")).unwrap()
+            .pragma_update(None, "user_version", 9).unwrap();
+        assert!(computer.clean_up(None).await.is_err());
+        assert!(left.exists());
+    }
+
     /// How long much of it takes: `cargo test … --release -- --ignored --nocapture`.
     #[test]
     #[ignore]

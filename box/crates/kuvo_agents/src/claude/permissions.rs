@@ -213,9 +213,7 @@ impl Request {
                 Ok(match verdict {
                     Preflight::NoOverride => crate::hooks::pre_tool_use(None, background),
                     Preflight::Ask => crate::hooks::pre_tool_use(Some("ask"), background),
-                    Preflight::Deny => refused(
-                        "Kuvo Code's settings don't allow this (Settings › Permissions, or this session's rules).",
-                    ),
+                    Preflight::Deny => refused(crate::permissions::NOT_ALLOWED),
                 })
             }
             Self::CanUseTool {

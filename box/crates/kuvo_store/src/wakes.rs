@@ -5,7 +5,7 @@
 //! name goes into a conversation once, however often it's sent. So a wake-up is marked as being
 //! sent, delivered, and only then settled: cut off in between, it's delivered again by its name.
 
-use crate::{files, format::ObjectFormat, sqlite};
+use crate::{attachment_changes, files, format::ObjectFormat, sqlite};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
@@ -357,6 +357,7 @@ impl Tables<'_> {
     }
 
     pub fn put_wake(&self, place: &str, wake: &Wake) -> Kept<()> {
+        attachment_changes::publishing_until_saved(&serde_json::to_vec(wake).map_err(io::Error::other)?);
         self.0.prepare_cached(
             "INSERT OR REPLACE INTO wake (place, letters, name, due, repeat, note, summary, made, sending) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )?.execute(params![place, wake.letters, wake.name, wake.due, wake.repeat, wake.note, wake.summary, wake.made, wake.sending])?;
@@ -379,6 +380,7 @@ impl Tables<'_> {
     }
 
     pub fn put_watch(&self, place: &str, watch: &Watch) -> Kept<()> {
+        attachment_changes::publishing_until_saved(&serde_json::to_vec(watch).map_err(io::Error::other)?);
         self.0.prepare_cached(
             "INSERT OR REPLACE INTO watch (place, letters, every, checks, note, summary, next, reading) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         )?.execute(params![

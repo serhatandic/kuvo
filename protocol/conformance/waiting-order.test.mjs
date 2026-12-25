@@ -95,6 +95,7 @@ test("a hung turn is stopped, and what its lead sent since goes in order once it
   await box.hears("Work on this", "First", "Second", "Third", "Fourth");
 });
 
+const maybeLost = /^Stopped .+ The message it was just given may not have arrived\. If read_conversation shows no answer to it, send it again\.$/;
 const uncertain = /not confirmed\. Send Now to retry/;
 
 test("a message a hung turn was being given stays with the person who sent it", { timeout: 120000 }, async t => {
@@ -120,7 +121,7 @@ for (const stops of ["person", "lead"]) {
       await box.stop();
       await box.resume();
     } else {
-      await box.tool("stop_session", { session });
+      assert.match(await box.tool("stop_session", { session }), maybeLost);
       await delay(1000);
       // Told while the stopped turn hasn't ended: only the second goes by itself.
       const told = await box.tool("resume_session", { session });
@@ -130,5 +131,16 @@ for (const stops of ["person", "lead"]) {
     await until(async () => uncertain.test((await box.items())[0]?.deliveryLine), "It's never said that the first may not have arrived.", 60000);
     assert.equal((await box.items()).length, 1);
     assert.deepEqual(box.heard(), ["Work on this", "First", "Second"]);
+  });
+}
+
+for (const begun of [false, true]) {
+  test(`a lead whose message began the turn it stops ${begun ? "isn't told it may be lost once its agent answers" : "hears that it may not have arrived"}`, { timeout: 60000 }, async t => {
+    const box = await open(t, "lead-began-" + begun, { scripts: { "Work on this": [...begun ? [chunk("Working.")] : [], { until: "never" }] } });
+    await box.tool("send_message", { to: session, text: "Work on this" });
+    await until(async () => begun ? JSON.stringify(await box.rows()).includes("Working.") : box.heard().length === 1, "Its turn never began.");
+    const told = await box.tool("stop_session", { session });
+    assert.equal(maybeLost.test(told), !begun, told);
+    assert.deepEqual(box.heard(), ["Work on this"]);
   });
 }

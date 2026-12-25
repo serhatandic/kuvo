@@ -119,16 +119,7 @@ impl ApprovalService {
             .map(|rules| rules.iter().filter_map(Rule::of).collect())
             .unwrap_or_default();
         let (approval, _) = self.approvals.effective(wanted);
-        let held: Vec<Rule> = at.data["metadata"]["kuvo"]["held"]
-            .as_array()
-            .map(|rules| {
-                rules
-                    .iter()
-                    .filter_map(Rule::of)
-                    .filter(Rule::holds_back)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let held = kuvo_store::session_rules::brought(&at.data);
         let permissions = self.approvals.rules(approval, &current, &held);
         let kuvo = &at.data["metadata"]["kuvo"];
         if json!(permissions) == at.data["permissions"]
@@ -371,13 +362,15 @@ impl ApprovalService {
                 };
                 if let Some(started) = started {
                     let now = format!("{} {started}", service.approvals.full_access_allowed());
-                    let settings = json!(service.approvals.permissions_here()).to_string();
+                    let here = service.approvals.permissions_here();
+                    let settings = json!(here).to_string();
                     let changed =
                         last.as_ref() != Some(&now) || settings_made.as_ref() != Some(&settings);
                     if let Some(engine) = service.engine.bot_engine() {
                         if changed
                             && service
-                                .reapply(&engine, settings_made.as_ref() != Some(&settings))
+                                // (While yours can't be read, each goes on with those it has.)
+                                .reapply(&engine, here.is_some() && settings_made.as_ref() != Some(&settings))
                                 .await
                         {
                             last = Some(now);

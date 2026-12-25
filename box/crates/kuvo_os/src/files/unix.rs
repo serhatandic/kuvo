@@ -339,6 +339,32 @@ pub fn clone_entry(from: &Path, to: &Path) -> io::Result<bool> {
     }
 }
 
+/// A private clone of the file `from`, made at `to`, sharing its blocks until either changes. An
+/// error where the disk can't.
+#[cfg(target_os = "macos")]
+pub fn clone_file(from: &Path, to: &Path) -> io::Result<File> {
+    use std::os::darwin::fs::MetadataExt as _;
+    // (A locked file's clone is locked too: it could be neither changed nor removed.)
+    const LOCKED: u32 = libc::UF_IMMUTABLE | libc::UF_APPEND | libc::SF_IMMUTABLE | libc::SF_APPEND;
+    if fs::symlink_metadata(from)?.st_flags() & LOCKED != 0 || !clone_entry(from, to)? {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    let made = fs::set_permissions(to, Permissions::from_mode(0o600)).and_then(|()| {
+        let file = OpenOptions::new().read(true).write(true).open(to)?;
+        file.set_modified(std::time::SystemTime::now())?;
+        Ok(file)
+    });
+    made.inspect_err(|_| drop(fs::remove_file(to)))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn clone_file(from: &Path, to: &Path) -> io::Result<File> {
+    let from = no_follow_no_wait(OpenOptions::new().read(true)).open(from)?;
+    let file = private_on_create(OpenOptions::new().read(true).write(true).create_new(true)).open(to)?;
+    let cloned = rustix::fs::ioctl_ficlone(&file, &from).map_err(io::Error::from);
+    cloned.inspect_err(|_| drop(fs::remove_file(to))).map(|()| file)
+}
+
 pub fn directory_conflict(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(libc::EEXIST | libc::ENOTEMPTY))
 }

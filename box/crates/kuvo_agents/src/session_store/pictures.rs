@@ -2,14 +2,14 @@
 //! attachments (`<home>/attachments/<session>/transcript-pictures/<sha256>.<ext>`), so the
 //! transcript holds where they are rather than their bytes.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-const FOLDER: &str = "transcript-pictures";
+use kuvo_store::once::TRANSCRIPT_PICTURES as FOLDER;
 const LARGEST_URI: usize = 35 * 1024 * 1024;
 const LARGEST_FILE: usize = 25 * 1024 * 1024;
 
@@ -158,9 +158,15 @@ fn retain_uri(attachments: &Path, session: &str, uri: &str, mime: &str) -> Optio
         // A full disk must leave the original picture readable.
         let folder = file.parent()?;
         std::fs::create_dir_all(folder).ok()?;
-        kuvo_store::files::write_secret(&file, &data).ok()?;
+        // (One that was sent is among the conversation's attachments too.)
+        let near = files_in(&attachments.join(session)).filter(|folder| !folder.ends_with(FOLDER)).flat_map(|folder| files_in(&folder));
+        kuvo_store::once::write(attachments.parent()?, &file, &data, near).ok()?;
     }
     Some(file_url(&file))
+}
+
+fn files_in(folder: &Path) -> impl Iterator<Item = PathBuf> + use<> {
+    std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path())
 }
 
 fn extension(mime: &str) -> &'static str {

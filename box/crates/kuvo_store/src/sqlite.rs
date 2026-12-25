@@ -427,7 +427,7 @@ impl<S: Schema> Database<S> {
     /// All that `write` does is saved together once it answers, or none of it.
     pub fn write<T, E: From<Error>>(&self, write: impl FnOnce(&S::Tables<'_>) -> Result<T, E>) -> Result<T, E> {
         let mut kept = guard(&self.connection);
-        let done = (|| {
+        let done = crate::attachment_changes::saving(|| {
             let transaction = self.connected(&mut kept)?
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(Error::from)?;
             let done = write(&S::tables(&transaction))?;
@@ -439,7 +439,7 @@ impl<S: Schema> Database<S> {
             #[cfg(debug_assertions)]
             stop_for_test(S::FILE, "after-commit");
             Ok(done)
-        })();
+        });
         if done.is_err() {
             // (A failed commit leaves nothing to go on from: the next use opens it afresh.)
             *kept = None;

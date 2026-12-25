@@ -76,8 +76,9 @@ pub enum Worktree {
 /// plugin and other third-party settings whose schema belongs to their maker.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Settings {
+    /// Each is read by itself (`session_rules::read`): one that can't be takes no other with it.
     #[serde(default)]
-    pub permissions: Option<Vec<Rule>>,
+    pub permissions: Option<Vec<Value>>,
     #[serde(default)]
     pub policies: Option<Vec<Policy>>,
     #[serde(default)]
@@ -525,6 +526,12 @@ pub fn project_opencode(home: &Path) -> io::Result<()> {
                     .or_insert_with(|| value.clone());
             }
         }
+    }
+    // (OpenCode doesn't start with a rule it can't read.)
+    if let Some(Value::Array(rules)) = settings.get_mut("permissions")
+        && !rules.iter().all(crate::session_rules::is_readable)
+    {
+        *rules = crate::session_rules::read(rules).iter().map(|rule| serde_json::json!(rule)).collect();
     }
     for key in SHARED {
         if let Some(value) = settings.get(*key) {

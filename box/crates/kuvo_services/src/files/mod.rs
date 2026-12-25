@@ -53,7 +53,7 @@ pub const FEATURES: &[&str] = &[
 ];
 
 /// The biggest file `kuvo/file` sends.
-pub const FILE_LIMIT: u64 = 25 * 1024 * 1024;
+pub const FILE_LIMIT: u64 = 50 * 1024 * 1024;
 /// The biggest `kuvo/file/text` reads into one answer.
 pub const TEXT_LIMIT: u64 = 4 * 1024 * 1024;
 

@@ -2691,6 +2691,15 @@ test("Permissions changes, adds and removes a rule, keeps the others, refuses a 
   // Another one's change meanwhile doesn't matter to this one.
   assert.equal((await change(row(before,ruleRow("shell","npm test *")),"remove")).status,200);
   assert.deepEqual(rules(),[push,{action:"read",resource:"*.pem",effect:"deny"}]);
+  // One that can't be read is said, and takes none of the others with it.
+  rules([push,{action:"read",effect:"deny"}]);
+  let odd=await page();
+  assert.deepEqual([row(odd,"rules-unreadable").title,row(odd,"rules-unreadable").tone,row(odd,pushRow).value],["One of your rules can’t be read","warning","ask"]);
+  assert.equal((await change(row(odd,pushRow),"deny")).status,200);
+  assert.deepEqual(rules(),[{...push,effect:"deny"},{action:"read",effect:"deny"}]);
+  odd=(await perform(ask,"permissions",row(await page(),"rules-unreadable"),"remove")).json;
+  assert.equal(row(odd,"rules-unreadable"),undefined);
+  assert.deepEqual(rules(),[{...push,effect:"deny"}]);
   rules({shell:"ask"});
   // Said once, in plain words, in place of all that's read from the file; nothing is offered on it.
   const unread=await page();

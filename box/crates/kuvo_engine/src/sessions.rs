@@ -367,7 +367,7 @@ async fn delete_held(
         eprintln!("Removing the deleted conversation's saved queue: {error}");
     }
     engine.forget_words(&id);
-    engine.deleted_attachments(&id).await;
+    engine.deleted_attachments(&id);
     Ok(RouteReply::json::<200>(typed(json!({ "session": id }))?))
 }
 
@@ -871,7 +871,7 @@ async fn forget(engine: &Engine, id: &str) {
         eprintln!("Removing the deleted conversation's saved queue: {error}");
     }
     engine.forget_words(id);
-    engine.deleted_attachments(id).await;
+    engine.deleted_attachments(id);
 }
 
 async fn change_wakes(

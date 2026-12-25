@@ -154,7 +154,6 @@ pub(crate) fn start(
         relay,
         engine,
         ownership: ownership.clone(),
-        forward_evidence: forward_evidence::Index::default(),
         copies: Receiving::default(),
         sending: HashMap::new(),
         relay_connected: None,
@@ -202,7 +201,6 @@ struct Driver {
     relay_connected: Option<bool>,
     engine: Engine,
     ownership: ownership::Handle,
-    forward_evidence: forward_evidence::Index,
     copies: Receiving,
     sending: HashMap<String, Sending>,
     retry: HashMap<String, RetryState>,
@@ -560,19 +558,6 @@ impl Driver {
         self.refresh_waiting(&rows);
         if let Some(at) = self.check_trash(&view, &rows).await? {
             earlier(&mut next, at);
-        }
-        let (mut index, run) = (std::mem::take(&mut self.forward_evidence), self.reader.run.clone());
-        let (index, warmed) = tokio::task::spawn_blocking(move || {
-            let warmed = index.warm(&run);
-            (index, warmed)
-        })
-        .await?;
-        self.forward_evidence = index;
-        if let Err(error) = warmed {
-            eprintln!("Indexing move receipt evidence: {error}");
-            earlier(&mut next, Instant::now() + Duration::from_secs(1));
-        } else if self.forward_evidence.is_warming() {
-            earlier(&mut next, Instant::now() + Duration::from_millis(200));
         }
         for mut row in rows {
             // (A group chat's move that an earlier Kuvo began: only that one can end it.)
@@ -1351,9 +1336,8 @@ impl Driver {
         let sessions = row.sessions.clone();
         let owners = row.sessions.clone();
         let run = self.reader.run.clone();
-        let mut evidence_index = std::mem::take(&mut self.forward_evidence);
-        let (index, packed) = tokio::task::spawn_blocking(move || {
-            let result = (|| {
+        let packed = tokio::task::spawn_blocking(move || {
+            (|| {
                 let stage = directory.join("sending-files");
                 let path = directory.join("bundle.tgz");
                 files::remove_tree_synced(&stage)?;
@@ -1371,7 +1355,7 @@ impl Driver {
                         MAX_BUNDLE_BYTES,
                     )?;
                     manifest.forward_evidence =
-                        evidence_index.pack(&run, setup.as_deref(), &owners)?;
+                        forward_evidence::pack(&run, setup.as_deref(), &owners)?;
                     if manifest.forward_evidence.is_some() && let Some(why) = evidence_refused {
                         return Err(io::Error::other(why));
                     }
@@ -1393,11 +1377,9 @@ impl Driver {
                 cleaned?;
                 let (size, hash) = BundleSize::measure(&path)?;
                 Ok::<_, io::Error>((manifest, path, size, hash))
-            })();
-            (evidence_index, result)
+            })()
         })
         .await?;
-        self.forward_evidence = index;
         let (manifest, path, size, hash) = packed.map_err(|error| {
             if error.kind() == io::ErrorKind::FileTooLarge {
                 io::Error::new(error.kind(), too_large(row.display_name()))
@@ -1510,11 +1492,12 @@ impl Driver {
             .scope(root_of(row), None)
             .map_err(io::Error::other)?
             .setup;
+        let (run, sessions) = (self.reader.run.clone(), row.sessions.clone());
+        let evidence = tokio::task::spawn_blocking(move || forward_evidence::pack(&run, setup.as_deref(), &sessions)).await??;
         if changed_conversation
             || without_clocks(&queues)? != without_clocks(&before)?
             || session_notes::pack(self.run_dir(), &row.sessions)? != sending.manifest.session_notes
-            || self.forward_evidence.pack(&self.reader.run, setup.as_deref(), &row.sessions)?
-                != sending.manifest.forward_evidence
+            || evidence != sending.manifest.forward_evidence
         {
             if row.bundle.generation.unwrap_or_default() >= 3 {
                 return Err(io::Error::other(format!(

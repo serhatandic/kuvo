@@ -1,46 +1,28 @@
 //! Keep an operation's identity and the masked answer across resident restarts.
 use std::{
     collections::HashMap,
-    fs,
     future::Future,
-    io,
-    path::{Path, PathBuf},
-    sync::Mutex,
+    path::Path,
+    sync::{Arc, Mutex},
 };
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use kuvo_store::messages::{Messages, done::{self, VAULT}};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
-use super::{Error, Result, helper::millis, signed, tools::Answer};
+use super::{Error, Result, signed, tools::Answer};
 
 pub(super) struct Ledger {
-    folder: PathBuf,
+    messages: Arc<Messages>,
     running: Mutex<HashMap<String, Live>>,
 }
 
 struct Live {
     digest: String,
     received: watch::Receiver<Option<Answer>>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Claim {
-    #[serde(default, skip_serializing_if = "is_legacy")]
-    format_version: u32,
-    digest: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    answer: Option<Recorded>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    at: Option<u64>,
-}
-
-// COMPAT(2027-03-11): Recognize old vault replay envelopes. Goes when supported upgrades, restores and rollbacks no longer need the old records.
-fn is_legacy(version: &u32) -> bool {
-    *version == 0
 }
 
 #[derive(Serialize, Deserialize)]
@@ -54,7 +36,7 @@ enum Admission {
     Wait(watch::Receiver<Option<Answer>>),
     Run {
         key: String,
-        claim: Claim,
+        digest: String,
         publisher: watch::Sender<Option<Answer>>,
         received: watch::Receiver<Option<Answer>>,
     },
@@ -63,7 +45,7 @@ enum Admission {
 impl Ledger {
     pub fn new(home: &Path) -> Self {
         Self {
-            folder: home.join("run/owned-data/mutations"),
+            messages: Messages::of(home),
             running: Mutex::default(),
         }
     }
@@ -79,42 +61,19 @@ impl Ledger {
             }
             return Ok(Admission::Wait(live.received.clone()));
         }
-        let file = self.file(&key);
-        let claim = Claim {
-            format_version: 1,
-            digest,
-            answer: None,
-            at: None,
-        };
-        let bytes = serde_json::to_vec(&claim).expect("vault operation serializes");
-        match kuvo_store::files::write_new(&file, &bytes) {
-            Ok(()) => {
+        let (asked, as_what) = (key.clone(), digest.clone());
+        let claimed = self.messages.change_blocking(move |db| done::claim(db, VAULT, &asked, Some(&as_what)))
+            .map_err(|error| Error::refused(503, format!("Nothing was done: {}", done::not_begun(&error))))?;
+        match claimed {
+            done::Claim::New => {
                 let (publisher, received) = watch::channel(None);
-                running.insert(
-                    key.clone(),
-                    Live {
-                        digest: claim.digest.clone(),
-                        received: received.clone(),
-                    },
-                );
-                Ok(Admission::Run {
-                    key,
-                    claim,
-                    publisher,
-                    received,
-                })
+                running.insert(key.clone(), Live { digest: digest.clone(), received: received.clone() });
+                Ok(Admission::Run { key, digest, publisher, received })
             }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                let bytes = fs::read(file)
-                    .map_err(|error| Error::disk("Couldn't read the vault's operation.", error))?;
-                let previous: Claim = serde_json::from_slice(&bytes).map_err(|_| stopped())?;
-                if previous.format_version > 1 {
-                    return Err(stopped());
-                }
-                if previous.digest != claim.digest {
-                    return Err(reused());
-                }
-                if let Some(answer) = previous.answer.filter(|answer| answer.status == 200) {
+            done::Claim::Other => Err(reused()),
+            done::Claim::Known(row) => {
+                let answer = row.answer.map(serde_json::from_value::<Recorded>).transpose().map_err(|_| stopped())?;
+                if let Some(answer) = answer.filter(|answer| answer.status == 200) {
                     return Ok(Admission::Recorded(answer.value));
                 }
                 Err(Error::refused(
@@ -122,7 +81,6 @@ impl Ledger {
                     "The owner has claimed this operation. Check the record before trying again.",
                 ))
             }
-            Err(error) => Err(Error::disk("Couldn't keep the vault's operation.", error)),
         }
     }
 
@@ -147,22 +105,24 @@ impl Ledger {
                 Admission::Wait(received) => Ok(received),
                 Admission::Run {
                     key,
-                    mut claim,
+                    digest,
                     publisher,
                     received,
                 } => {
                     tokio::spawn(async move {
+                        #[cfg(debug_assertions)]
+                        kuvo_store::test_stop::at("vault-claimed");
                         let answer = run.await;
-                        claim.answer = Some(Recorded {
-                            status: 200,
-                            value: answer.clone(),
-                        });
-                        claim.at = Some(millis());
+                        #[cfg(debug_assertions)]
+                        kuvo_store::test_stop::at("vault-done");
+                        let recorded = serde_json::to_value(Recorded { status: 200, value: answer.clone() }).expect("vault answer serializes");
+                        let at = kuvo_store::now_ms();
                         let _ = tokio::task::spawn_blocking(move || {
-                            let file = ledger.file(&key);
-                            let bytes = serde_json::to_vec(&claim).expect("vault operation serializes");
-                            if kuvo_store::files::write_secret(&file, &bytes).is_ok() {
-                                publisher.send_replace(Some(answer));
+                            let row = key.clone();
+                            let kept = ledger.messages.change_blocking(move |db| done::answer(db, VAULT, &row, Some(&digest), &recorded, at));
+                            match kept {
+                                Ok(()) => { publisher.send_replace(Some(answer)); }
+                                Err(error) => eprintln!("A vault tool's answer couldn't be kept: {error}"),
                             }
                             if let Ok(mut running) = ledger.running.lock() {
                                 running.remove(&key);
@@ -183,10 +143,6 @@ impl Ledger {
             .await
             .map_err(|_| stopped())?;
         found.clone().ok_or_else(stopped)
-    }
-
-    fn file(&self, key: &str) -> PathBuf {
-        self.folder.join(format!("{key}.json"))
     }
 }
 
