@@ -36,13 +36,34 @@ public static class TestJob {
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetCurrentProcess();
 
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct Privilege { public uint Count; public long Id; public uint Attributes; }
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool LookupPrivilegeValue(string system, string name, out long id);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool AdjustTokenPrivileges(IntPtr token, bool all, ref Privilege change, int size, IntPtr before, IntPtr returned);
+
+    // The test account is an administrator over SSH: with this right it could end anyone's processes, and a
+    // process ID a test noted can be another's by the time it ends it. Gone for good, here and in all it starts.
+    public static void LeaveOthersAlone() {
+        IntPtr token;
+        var change = new Privilege { Count = 1, Attributes = 4 }; // SE_PRIVILEGE_REMOVED
+        if (!OpenProcessToken(GetCurrentProcess(), 0x28, out token) || !LookupPrivilegeValue(null, "SeDebugPrivilege", out change.Id) ||
+            !AdjustTokenPrivileges(token, false, ref change, 0, IntPtr.Zero, IntPtr.Zero)) throw new Win32Exception();
+    }
+
     private const int ExtendedLimitInformation = 9;
     private static readonly int Size = Marshal.SizeOf(typeof(ExtendedLimits));
 
     public static IntPtr ContainSelf() {
         IntPtr job = CreateJobObject(IntPtr.Zero, null);
         if (job == IntPtr.Zero) throw new Win32Exception();
-        var limits = new ExtendedLimits { Limits = new BasicLimits { Flags = 0x2000 } }; // KILL_ON_JOB_CLOSE
+        // Someone works on this PC: half its processors, below normal priority. KILL_ON_JOB_CLOSE too.
+        var limits = new ExtendedLimits { Limits = new BasicLimits { Flags = 0x2000 | 0x10 | 0x20, PriorityClass = 0x4000,
+            Affinity = new UIntPtr((1UL << Math.Max(1, Math.Min(64, Environment.ProcessorCount) / 2)) - 1) } };
         if (!SetInformationJobObject(job, ExtendedLimitInformation, ref limits, Size) ||
             !AssignProcessToJobObject(job, GetCurrentProcess())) throw new Win32Exception();
         // This handle is non-inheritable and lives until the supervisor exits.
@@ -58,6 +79,7 @@ public static class TestJob {
 }
 '@
 
+[TestJob]::LeaveOthersAlone()
 $job = [TestJob]::ContainSelf()
 & $Node $Runner $Config
 $status = $LASTEXITCODE

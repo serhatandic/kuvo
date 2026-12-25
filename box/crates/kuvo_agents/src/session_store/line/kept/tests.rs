@@ -152,7 +152,7 @@ async fn a_kuvo_gone_back_to_has_what_waits_and_what_it_did_holds() {
     assert_eq!(home.filed(), ["msg_a", "msg_b", "msg_c"]);
     assert_eq!(home.agent()["threads"]["codex-cli"]["state"]["codexThread"], "thr_1");
     // Its turn is only starting: a Kuvo that ends now finds it first in line, whichever it is.
-    let starts = Start { agent: "codex-cli".into(), handed: Vec::new() };
+    let starts = Start { agent: "codex-cli".into(), handed: Vec::new(), heard: false };
     home.store.edit_line(CHAT, |line| (line.find_mut("msg_a").unwrap().starts = Some(starts), true)).await.unwrap();
     home.leaves("msg_a", Left::Starts("codex-cli".into())).await;
     assert_eq!(home.waits().await, ["msg_b", "msg_c"]);

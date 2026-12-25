@@ -305,6 +305,11 @@ pub trait Thread: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
+    /// Whether `has_message` ever says: a `None` is then only for now.
+    fn says_what_it_has(&self) -> bool {
+        false
+    }
+
     /// Look for a previously uncertain delivery in the native conversation.
     /// Return `None` while it is still uncertain.
     fn resolve_steer(&self, _receipt: SteerReceipt) -> AdapterCall<'_, Option<bool>> {
