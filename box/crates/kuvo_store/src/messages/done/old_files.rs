@@ -1,10 +1,10 @@
+//! BETA ONLY: goes, with what calls it, before 0.8.0 is out. No release has kept these files.
+//!
 //! The first betas of 0.8.0 kept what was already done in a file each, thousands of them. They're
 //! brought along at the start of each run that finds any, and go once no update is on trial. While
 //! the one this Kuvo came with is, each change here is written there too, just before it's saved:
 //! the Kuvo it may go back to finds its own files, and what was done meanwhile. (Messages have
 //! files of their own: `messages::beta_queue`, `receipts::beta_files`.)
-//!
-//! COMPAT(2027-03-11): Goes when no supported upgrade or rollback has a Kuvo that kept these files.
 
 use super::{ANSWERED, CALL, Row, TOOL, find, text};
 use crate::{files, messages::Messages, sqlite::Error};
