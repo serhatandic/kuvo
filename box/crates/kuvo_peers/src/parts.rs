@@ -16,6 +16,12 @@ use sha2::{Digest, Sha256};
 
 const PART_BYTES: usize = 40_000;
 const MAX_PARTS: usize = 200;
+/// Takes a whole of more parts than a release before did (`MAX_PARTS`): about 45 MB, where a list of
+/// 20,000 conversations is 7.
+pub const LONG_FEATURE: &str = "line.long-lists";
+const LONG_PARTS: usize = 1_500;
+/// The most bytes that go in parts to a computer without `LONG_FEATURE`.
+pub const SHORT_BYTES: usize = MAX_PARTS * PART_BYTES / 4 * 3;
 
 #[derive(Deserialize, Serialize)]
 pub struct Part {
@@ -38,7 +44,7 @@ struct Assembly {
 
 impl Parts {
     pub fn add(&mut self, part: Part) -> Option<Vec<u8>> {
-        if !(2..=MAX_PARTS).contains(&part.of)
+        if !(2..=LONG_PARTS).contains(&part.of)
             || part.i >= part.of
             || part.d.len() > PART_BYTES
             || decode(&part.whole)?.len() != 32
@@ -88,9 +94,18 @@ pub fn fits(len: usize) -> bool {
 }
 
 pub fn split(bytes: &[u8]) -> Option<Arc<[Part]>> {
+    split_up_to(bytes, MAX_PARTS)
+}
+
+/// For a computer with `LONG_FEATURE`.
+pub fn split_long(bytes: &[u8]) -> Option<Arc<[Part]>> {
+    split_up_to(bytes, LONG_PARTS)
+}
+
+fn split_up_to(bytes: &[u8], most: usize) -> Option<Arc<[Part]>> {
     let encoded = encode(bytes);
     let of = encoded.len().div_ceil(PART_BYTES);
-    if !(2..=MAX_PARTS).contains(&of) {
+    if !(2..=most).contains(&of) {
         return None;
     }
     let whole = encode(&Sha256::digest(&encoded));
