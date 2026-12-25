@@ -21,7 +21,7 @@ use tokio::sync::{oneshot, watch};
 
 use crate::{
     Error, SetupHandle,
-    actor::{Command, PersonalityProblem, Request, Response, Unlink, View, computer_requests::ComputerRequest},
+    actor::{Command, PersonalityProblem, Request, Response, Unlink, View, computer_requests::{ComputerRequest, OVER_SSH}},
     edits::Submitter,
     preferences::PersonalityChange,
     seed::source::Selection,
@@ -231,6 +231,11 @@ impl SetupHandle {
     }
 
     pub fn register_add_page(&self, routes: &mut Registry) {
+        // COMPAT(2027-03-11): An app opened before its Kuvo updated can still ask to add one over SSH.
+        routes.retire(
+            |path| path == "kuvo/computers/add" || path.starts_with("kuvo/computers/add/add_"),
+            OVER_SSH,
+        );
         let setup = self.clone();
         routes.register::<get_kuvo_computers_add::Spec, _, _>(Access::Any, move |_| {
             let setup = setup.clone();

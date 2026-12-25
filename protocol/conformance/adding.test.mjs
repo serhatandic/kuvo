@@ -1146,7 +1146,7 @@ test("what adding over SSH left behind is ignored, and its routes say they are g
   ]) {
     const answer = await main(method, route, body, app);
     assert.equal(answer.status, 404, `${method} ${route}: ${answer.text}`);
-    assert.equal(typeof answer.json.message, "string", answer.text);
+    if (route.startsWith("kuvo/computers/add")) assert.match(answer.json.message, /no longer added over SSH/);
   }
 
   const invite = await main("POST", "kuvo/computers/add/code", {}, app);
@@ -1162,16 +1162,16 @@ test("an earlier Kuvo that still offers to add over SSH is told to use a code", 
 }, async t => {
   const { computer, leases } = await bench(t);
   const studio = await computer("Studio");
-  const lab = await computer("Lab", boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN));
+  const lab = await computer("Lab");
   const app = { "x-kuvo-from": "app" };
   const main = studio.connect(await studio.start().ready());
-  const setup = await main("GET", "kuvo/setup");
-  await until(() => leases.leaseFor(setup.json.setup), "Studio did not claim its relay lease.");
   const invite = await main("POST", "kuvo/computers/add/code", {}, app);
   assert.equal(invite.status, 201, invite.text);
+  const { setup } = (await main("GET", "kuvo/setup")).json;
+  await until(() => leases.leaseFor(setup), "Studio did not claim its relay lease.");
   const joined = await lab.join(invite.json.code);
   assert.equal(joined.code, 0, joined.log);
-  const member = lab.connect(await lab.start().ready());
+  const member = lab.connect(await lab.start(boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN)).ready());
   // The page it reads its main computer's answer into.
   const page = await until(async () => {
     const answer = await member("GET", "kuvo/computers/add", undefined, app);

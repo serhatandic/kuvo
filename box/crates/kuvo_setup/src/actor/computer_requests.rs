@@ -32,7 +32,7 @@ const AREA: &str = "addComputer";
 const CHANGED: &str = "The setup changed. Refresh it and try again.";
 const NO_MAIN: &str = "This computer can't reach your main computer.";
 const UNPAIRED: &str = "Pair this device before adding a computer.";
-const OVER_SSH: &str = "Computers are no longer added over SSH. Use the code in Add a Computer.";
+pub(crate) const OVER_SSH: &str = "Computers are no longer added over SSH. Use the code in Add a Computer.";
 const RETRY: Duration = Duration::from_secs(5);
 /// How old and how far ahead a paired device's forwarded operation may be when it's decided.
 const ACT_MEMORY: u64 = 600_000;

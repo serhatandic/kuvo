@@ -958,18 +958,19 @@ impl Dispatcher {
             )
             .reply();
         }
+        let ours = canonical == request.path && path.starts_with("kuvo/");
+        if ours && let Some(retired) = self
+            .0
+            .retired
+            .iter()
+            .find(|retired| (retired.matches)(path))
+        {
+            return Refusal::new(StatusCode::NOT_FOUND, retired.message).reply();
+        }
         if specificity.is_some() {
             return Reply::empty_json(StatusCode::METHOD_NOT_ALLOWED);
         }
-        if canonical == request.path && path.starts_with("kuvo/") {
-            if let Some(retired) = self
-                .0
-                .retired
-                .iter()
-                .find(|retired| (retired.matches)(path))
-            {
-                return Refusal::new(StatusCode::NOT_FOUND, retired.message).reply();
-            }
+        if ours {
             return Reply::empty_json(StatusCode::NOT_FOUND);
         }
         let canonical_route = canonical.split('?').next().unwrap_or_default();

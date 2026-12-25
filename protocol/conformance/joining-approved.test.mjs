@@ -15,7 +15,8 @@ const app = { "x-kuvo-from": "app" };
 const listening = async (t, handle) => {
   const server = createServer(handle);
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise(resolve => server.close(resolve)));
+  // (A computer still running keeps its connection in use: closing alone would wait for it.)
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
   return server.address().port;
 };
 const linkOf = box => readJSON(path.join(box.home, "run", "link.json"));
