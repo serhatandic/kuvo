@@ -7,6 +7,8 @@ use tokio_util::sync::CancellationToken;
 
 type Local = BTreeMap<GroupChatRef, GroupChatSummary>;
 const CLOSED_PAGE: usize = 32;
+/// What changes in a chat goes to who reads it elsewhere this long after the first of it.
+const GATHERS: Duration = Duration::from_millis(250);
 /// Of what arrived, how many deliveries a window is told.
 const RECENT: usize = 32;
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -871,6 +873,10 @@ impl GroupChats {
                 Some(Ok(_)) if once => break,
                 Some(Ok(rx)) => {
                     tokio::select! {r=rx.changed()=>{if r.is_err()&&!group_chat.as_ref().is_some_and(|group_chat|matches!(self.0.actor.watch(group_chat),Err(GroupChatError::Missing))){break}dirty=true},r=reader.changed()=>if r.is_err(){break}}
+                    if dirty {
+                        // (Whoever is asked by a message begins right after it: one frame says both.)
+                        tokio::time::sleep(GATHERS).await;
+                    }
                 }
                 None => {
                     tokio::select! {r=changed.changed()=>if r.is_err(){break},r=reader.changed()=>if r.is_err(){break}}
