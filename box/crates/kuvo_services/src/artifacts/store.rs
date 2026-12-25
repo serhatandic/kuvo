@@ -210,6 +210,7 @@ impl ArtifactStore {
         let chosen_budget = read_settings(&root)?.get("budget").and_then(Value::as_u64);
         let key = key_in(&root)?;
         let artifacts = ArtifactDatabase::open(&root)?;
+        super::beta_log::bring(&artifacts, &root)?;
         let mut inner = StoreInner {
             root,
             bots: options.bots,
