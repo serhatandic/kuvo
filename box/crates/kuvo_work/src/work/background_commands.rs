@@ -27,7 +27,6 @@ use kuvo_agents::{
 };
 use kuvo_engine::Engine;
 use kuvo_os::{
-    platform::user_shell_spawn,
     process::{AdoptedProcess, ChildGroup, ProcessIdentity, Stdio, exit_code},
 };
 use serde::{Deserialize, Serialize};
@@ -270,7 +269,7 @@ impl BackgroundCommands {
             .map_err(|error| format!("Kuvo couldn’t keep the background command’s record: {error}"))?;
 
         let environment = kuvo_services::vault::command_environment();
-        let mut spawn = user_shell_spawn(environment, &folder, command)
+        let mut spawn = kuvo_agents::login_path::agent_shell(environment, &folder, command)
             .map_err(|error| format!("Kuvo couldn’t start the command: {error}"))?;
         spawn.stdout = Stdio::File(
             log_file

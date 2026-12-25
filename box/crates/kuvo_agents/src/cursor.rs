@@ -132,7 +132,7 @@ pub(crate) struct Shared {
 
 impl Shared {
     pub fn environment(&self) -> Environment {
-        let mut env: Environment = crate::login_path::environment();
+        let mut env: Environment = crate::login_path::agent_environment();
         worker::apply_cursor_dirs(&mut env, self.home.root());
         env
     }

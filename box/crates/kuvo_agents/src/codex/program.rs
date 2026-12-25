@@ -146,7 +146,7 @@ impl Program {
     }
 
     pub fn environment(&self) -> Environment {
-        let mut env: Environment = crate::login_path::environment();
+        let mut env: Environment = crate::login_path::agent_environment();
         env.entry("CODEX_INTERNAL_ORIGINATOR_OVERRIDE".into())
             .or_insert_with(|| "kuvo-code".into());
         if let Some(home) = &self.managed {
