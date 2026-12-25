@@ -17,7 +17,7 @@
   "suggestion.rs:follow_suggestion GET format!(\"kuvo/sessions/{}/suggestion/events\", paths::segment(session))": "kuvo/sessions/:session/suggestion/events",
   "group_chats.rs:group_chats GET &asked(\"kuvo/group_chats\", self.advertised(CREATED_FEATURE))": "kuvo/group_chats",
   "group_chats.rs:channel GET route": "-",
-  "group_chats.rs:follow_group_chat GET route": "kuvo/group_chats/:id/events",
+  "group_chats.rs:follow_group_chat GET first": "kuvo/group_chats/:id/events",
   "group_chats.rs:follow_group_chats GET route(self.advertised(CREATED_FEATURE))": "kuvo/group_chats/stream",
   "suggestion.rs:follow_peer_suggestion GET crate::messages::peer_route(computer, session, \"suggestion/events\")": "kuvo/peer-session/:computer/:session/suggestion/events",
   "asks.rs:save_requested_item POST &path": "kuvo/vault/asks/:ask",
