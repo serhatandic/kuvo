@@ -79,7 +79,8 @@ impl Made {
     }
 }
 
-const NEVER: i64 = i64::MAX;
+/// (The largest whole number JavaScript holds: a larger one can't be read there.)
+const NEVER: i64 = (1 << 53) - 1;
 
 /// Why what isn't known here isn't done, by when it was `made`: it may have been done and be
 /// forgotten. None: it's new.

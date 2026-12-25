@@ -137,7 +137,7 @@ A list's number is the setup's leadership and a count, and only goes up. The las
 - `done (kind, id, digest, progress, answer, at, ends)`: what was already done. A row is begun (no `at`) before anything is done and answered after it; one that can't be begun isn't done. How long it's needed is one rule for all that's done once (`kuvo_store::age`):
   - What was asked for more than 30 days ago, or by its date only more than a day from now, and isn't known here isn't done, and who asked is told why. When that was, its ID says (a version 7 UUID, `msg_…`, `wqa_…`), or the call's `made`.
   - So a row goes 31 days after it was begun (`ends`), or answered where that's later: once a day, and first an hour after Kuvo started, never while an update is on trial.
-  - An ID that doesn't say when it was made, like an earlier Kuvo's tool calls or one another program chose, is taken as new where it isn't known. Its row stays (`ends` is the largest number), or it could be done twice. A tool's or a change's answer goes from it after 31 days.
+  - An ID that doesn't say when it was made, like an earlier Kuvo's tool calls or one another program chose, is taken as new where it isn't known. Its row stays (`ends` is 2^53 - 1), or it could be done twice. A tool's or a change's answer goes from it after 31 days.
   - After a damaged database was replaced (`damaged`), what isn't known here and was asked for before that, or doesn't say when, isn't done either, and who asked is told: it may have been done and lost with it. Only a call to stop something goes through.
   - A message is never refused for either, as it may have waited for a computer that was away. Its conversation tells whether it has it.
 
