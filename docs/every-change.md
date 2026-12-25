@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- A bot’s settings name the model it really runs on, also after you switched it in its chat. “Model unavailable” shows only when it can’t run.
 - On Windows, an agent can set its wake-ups and watches from its shell too, with `kuvo-wake`. On every computer that command now asks Kuvo itself. While Kuvo restarts it waits, and it says so when Kuvo isn't running or when it isn't known whether a change went through.
 - A long question named in a conversation (**Asked: …**) stays inside the column, cut off with “…”. An answer an agent gave to several questions of another session at once reads as words, each question with its answer, instead of as code.
 - A conversation that reaches its usage limit, or that you stop, right after your message always waits as it says. On a busy computer that wait could be lost, and what was waiting then stayed where it was.
