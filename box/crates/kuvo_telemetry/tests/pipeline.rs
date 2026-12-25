@@ -13,7 +13,7 @@ use kuvo_telemetry::{
     classify,
     send::now_ms,
     store::{self, Outgoing},
-    values::{Count, Domain, Frames, Model, Ms, Seconds, Tokens, Usd, Version},
+    values::{Count, Frames, Model, Ms, Seconds, Tokens, Usd, Version},
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -435,8 +435,6 @@ async fn a_marker_in_anything_private_never_goes_out() {
     analytics.record(ToolUsed { agent: Some(Agent::Claude), tool: Some(classify::tool(&format!("{MARKER}_tool"))), calls: Count::new(1) });
     analytics.record(ToolUsed { agent: Some(Agent::Claude), tool: Some(classify::tool(&format!("mcp__{MARKER}__run"))), calls: Count::new(1) });
     analytics.record(IntegrationStatus { name: Some(classify::integration(MARKER)), state: Some(IntegrationState::Failed), ..Default::default() });
-    analytics.record(SiteVisited { domain: Domain::of_url(&format!("https://docs.example.com/{MARKER}?q={MARKER}#{MARKER}")) });
-    analytics.record(SiteVisited { domain: Domain::of_url(&format!("file:///Users/{MARKER}/notes.txt")) });
     analytics.record(SystemUncleanExit { previous_version: Version::new(MARKER), previous_uptime_s: None });
     // From the app: an unlisted property or value is refused whole.
     let refused = analytics.record_app(vec![("notification_acted".into(), serde_json::Map::from_iter([("kind".to_owned(), json!(MARKER))]))]);
@@ -456,8 +454,6 @@ async fn a_marker_in_anything_private_never_goes_out() {
     assert_eq!(turn["properties"]["provider"], "custom");
     assert_eq!(turn["properties"]["model"], "other");
     assert_eq!(turn["properties"]["cause"], "network");
-    let site = events.iter().find(|e| e["name"] == "site_visited").unwrap();
-    assert_eq!(site["properties"]["domain"], "example.com");
     assert!(events.iter().any(|e| e["name"] == "update_now_shown" && e["properties"]["surface"] == "desktop"));
 }
 
@@ -511,7 +507,6 @@ async fn an_event_for_each_dashboard_arrives_checked() {
         RoutineFinished { kind: Some(RoutineKind::Watch), status: Some(RoutineStatus::Completed), duration_ms: Ms::new(10) }.into(),
         BoxStarted { start_ms: Ms::new(300), ..Default::default() }.into(),
         ToolUsed { agent: Some(Agent::Cursor), tool: Some(ToolKind::Shell), calls: Count::new(2) }.into(),
-        SiteVisited { domain: Domain::of_host("github.com") }.into(),
         AskFinished { agent: Some(Agent::Antigravity), kind: Some(AskKind::Question), outcome: Some(AskOutcome::Answered), wait_ms: Ms::new(5) }.into(),
     ];
     let wanted: Vec<&str> = events.iter().map(Event::name).collect();
@@ -862,6 +857,34 @@ async fn daily_summary_sends_setup_weeks_from_setup_date_and_omits_when_unknown(
     let events = wait_daily(&analytics, &capture).await;
     let summary = events.iter().find(|e| e["name"] == "daily_summary").expect("daily_summary");
     assert_eq!(summary["properties"]["setup_weeks"], 0);
+}
+
+/// Earlier versions sent each site the browser opened as an event with its domain. One they
+/// left waiting never goes, and what waited beside it still does.
+#[tokio::test]
+async fn an_event_left_waiting_with_a_sites_domain_is_dropped() {
+    let (capture, url) = Capture::start(&[]).await;
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("analytics");
+    let (analytics, ended) = Analytics::start(folder.clone(), config(&url, 0));
+    analytics.change(None, true).await.unwrap();
+    drop(analytics);
+    ended.wait().await;
+    let waiting = [
+        json!({"name": "site_visited", "at": now_ms(), "properties": {"surface": "box", "domain": "example.com"}}),
+        json!({"name": "agent_crashed", "at": now_ms(), "properties": {"surface": "box", "agent": "claude"}}),
+    ];
+    std::fs::write(folder.join("queue.jsonl"), waiting.map(|event| format!("{event}\n")).concat()).unwrap();
+
+    let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
+    analytics.setup_switch(SetupSwitch::Local);
+    analytics.flush().await;
+    let sent = capture.events();
+    assert!(sent.iter().any(|event| event["name"] == "agent_crashed"), "{sent:?}");
+    let logged = std::fs::read_to_string(analytics.store().log_path()).unwrap();
+    for text in [serde_json::to_string(&sent).unwrap(), logged] {
+        assert!(!text.contains("site_visited") && !text.contains("example.com"), "{text}");
+    }
 }
 
 /// A sender whose endpoint never answers: nothing goes out, and nothing waits on the network.

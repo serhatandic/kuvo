@@ -1559,6 +1559,10 @@ fn privacy_shares_anonymous_usage_through_the_windows_computer(cx: &mut TestAppC
     click(cx, "setting-general");
     assert!(shown(cx, "row-share-usage") && shown(cx, "row-share-usage-undo"), "with what Kuvo sends, one press away");
     assert!(!stand_in.seen_at("GET", "kuvo/analytics").is_empty());
+    click(cx, "row-share-usage-undo");
+    // (The page the first-launch note opens too, as the box gives it.)
+    let opened = cx.opened_url().unwrap();
+    assert!(opened.starts_with("https://kuvo.run/privacy?") && opened.ends_with("#usage-data"), "{opened}");
     click(cx, "row-share-usage-switch");
     assert_eq!(stand_in.seen_at("PUT", "kuvo/analytics").into_iter().filter_map(|seen| seen.body).collect::<Vec<_>>(), vec![json!({ "enabled": false })]);
     // Turned off, it says so as the box answers; on again the same way.

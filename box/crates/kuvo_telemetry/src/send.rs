@@ -227,6 +227,7 @@ enum Msg {
     Event(Outgoing, Option<(String, bool)>),
     Pricer(Pricer),
     Pause(Duration),
+    Pages(u64),
     Inventory(Inventory),
     /// The setup's switch as it's kept here, whether that's surely the main computer's now, and
     /// who waits until it holds here.
@@ -263,6 +264,13 @@ pub(crate) fn writing() -> MutexGuard<'static, ()> {
 pub fn record(event: impl Into<Event>) {
     if let Some(analytics) = RECORDER.get() {
         analytics.record(event);
+    }
+}
+
+/// Kuvo's browser opened this many pages: they go as one number in the day's summary.
+pub fn pages_opened(pages: u64) {
+    if let Some(analytics) = RECORDER.get() {
+        let _ = analytics.tx.send(Msg::Pages(pages));
     }
 }
 
@@ -613,6 +621,11 @@ impl Sender {
                         .rposition(|ms| length >= Duration::from_millis(*ms));
                     if let Some(bucket) = bucket {
                         self.daily.pauses[bucket] += 1;
+                    }
+                }
+                Some(Msg::Pages(pages)) => {
+                    if self.sending() {
+                        *self.daily.counts.entry("pages_opened".into()).or_default() += pages;
                     }
                 }
                 Some(Msg::Inventory(read)) => self.inventory = Some(read),
@@ -1016,6 +1029,7 @@ impl Sender {
             tool_calls: count("tool_calls"),
             routines: count("routines"),
             notifications: count("notifications"),
+            pages_opened: count("pages_opened"),
             setup_weeks,
         };
         let mut events = vec![Event::from(summary)];
