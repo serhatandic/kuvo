@@ -82,6 +82,7 @@ timers! {
     PeerCopyHeartbeat => "peers.copy-heartbeat",
     PeerMoveExpiry => "peers.move-expiry",
     PeerListsAgain => "peers.lists-again",
+    PeerListsGathered => "peers.lists-gathered",
     PeerMoveAnnounce => "peers.move-announce",
     PeerWaiting => "peers.waiting",
     PeersFollow => "peers.follow",
