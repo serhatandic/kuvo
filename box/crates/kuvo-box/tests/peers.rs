@@ -2069,7 +2069,9 @@ async fn until_searchable(home: &Path, conversations: usize) {
             .map(|count| count as usize)
     };
     // (Not there, or not made yet, at first.)
+    let began = time::Instant::now();
     while read().unwrap_or(0) < conversations {
+        assert!(began.elapsed() < Duration::from_secs(120), "after two minutes the search has read {:?} of {conversations} conversations", read());
         time::sleep(Duration::from_millis(500)).await;
     }
 }
