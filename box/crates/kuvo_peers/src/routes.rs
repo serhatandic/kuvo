@@ -1010,7 +1010,7 @@ fn computers(
             None => Update::Unknown,
         }
     });
-    let named = |row: &GetKuvoComputersStatus200ComputersItem| GetKuvoComputersAddStatus200TriesItemComputer {
+    let named = |row: &GetKuvoComputersStatus200ComputersItem| GetKuvoComputersStatus200SetupUpdateAwayItem {
         key: row.key.clone(), name: row.name.clone(),
     };
     // How each that isn't up to date stands, as the update menu says it of one.

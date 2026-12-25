@@ -1166,59 +1166,6 @@ impl StandIn {
         }
     }
 
-    /// A try at adding `destination`, as far as `stage` (`asking`: its host key's question;
-    /// `recovery`: clearing an earlier attempt; `copying`: the engine going over; `done`).
-    pub fn adding_at(&self, destination: &str, stage: &str) {
-        let tried = {
-            let mut state = self.state();
-            let now = state.made.unwrap_or_else(now_ms);
-            let begun = areas::adding(&mut state.areas, "POST", "kuvo/computers/add", &serde_json::json!({ "destination": destination }), now);
-            let id = begun.and_then(|((_, value), _)| value["try"]["id"].as_str().map(str::to_owned));
-            if stage == "recovery"
-                && let Some(id) = id.as_deref()
-                && let Some(tried) = state.areas.tries.iter_mut().find(|tried| tried["id"].as_str() == Some(id))
-            {
-                tried["question"] = json!({
-                    "id": "recoverAccount", "at": tried["question"]["at"], "title": format!("Continue adding {destination}?"),
-                    "message": format!("An earlier attempt to add {destination} didn't finish, and it's no longer running. Kuvo can clear it and start again."),
-                    "facts": [],
-                    "answers": [{ "id": "cancel", "label": "Cancel", "kind": "plain" }, { "id": "recover", "label": "Clear and Continue", "kind": "primary" }]
-                });
-            }
-            id
-        };
-        if let (Some(id), "copying" | "done") = (tried, stage) {
-            let now = {
-                let state = self.state();
-                state.made.unwrap_or_else(now_ms)
-            };
-            areas::adding(&mut self.state().areas, "POST", &format!("kuvo/computers/add/{id}/answer"), &serde_json::json!({ "answer": "trust" }), now);
-            if stage == "done" {
-                self.adding_goes_on();
-            }
-        }
-    }
-
-    /// Its tries at adding a computer that are under way come to their end.
-    pub fn adding_goes_on(&self) {
-        let mut state = self.state();
-        if areas::adding_goes_on(&mut state.areas)
-            && let Some((_, now)) = state.area("GET", "kuvo/computers")
-        {
-            let line = now.to_string();
-            state.computers.retain(|_, sender| sender.send(line.clone()).is_ok());
-        }
-    }
-
-    /// It brings the Kuvo of the computer `key` up to date (`computers.update`): how that stands
-    /// (`waiting`, `updating`, `failed`), whether it has waited long, and how many sessions are
-    /// at work there.
-    pub fn bring_up_to_date(&self, key: &str, state: &'static str, long: bool, working: usize) {
-        let mut state_now = self.state();
-        state_now.areas.updates.retain(|updating| updating.key != key);
-        state_now.areas.updates.push(areas::Updating { key: key.to_owned(), state, long, working });
-    }
-
     /// The setup's update to its accepted release, as its list says it (`fleetUpdate`): the
     /// summary, and each computer's progress by key (one left out reports none, as a Kuvo older
     /// than that). It answers Update Now and Dismiss (`update.fleet`).
@@ -1362,7 +1309,7 @@ impl StandIn {
     /// (`waiting`, `updating`, `failed`) with Update Now, asked first while `working` sessions are
     /// at work on it.
     pub fn own_update_waits(&self, state: &'static str, working: usize) {
-        self.state().areas.here_update = Some(areas::Updating { key: String::new(), state, long: false, working });
+        self.state().areas.here_update = Some(areas::Updating { state, working });
     }
 
     pub fn own_update_words(&self, title: String, detail: String) {
@@ -1371,30 +1318,6 @@ impl StandIn {
 
     pub fn finish_own_update(&self) {
         self.state().areas.here_update = None;
-    }
-
-    /// Its list offers to set the computer `key` up again over SSH (Set Up Again), as the box
-    /// that set it up does, without bringing it up to date itself.
-    pub fn sets_up_again(&self, key: &str) {
-        self.state().areas.set_up_again.push(key.to_owned());
-    }
-
-    /// Its try of `kind` (`setup`, `uninstall`, `update`) at `destination` failed, to be tried
-    /// again; `retry_key` names the computer it's about, as a box new enough says (none: older).
-    pub fn failed_try(&self, kind: &str, destination: &str, retry_key: Option<&str>) {
-        let mut state = self.state();
-        state.areas.tried += 1;
-        let title = match kind {
-            "uninstall" => format!("Couldn’t uninstall Kuvo Code from {destination}"),
-            "update" => format!("Couldn’t update Kuvo on {destination}"),
-            _ => format!("Couldn’t set up {destination} again"),
-        };
-        let mut tried = json!({ "id": format!("add_{}", state.areas.tried), "kind": kind, "destination": destination, "name": destination, "state": "failed",
-            "title": title, "steps": [], "failure": { "title": title, "message": format!("Couldn’t reach {destination}."), "again": true } });
-        if let Some(key) = retry_key {
-            tried["retryKey"] = json!(key);
-        }
-        state.areas.tries.insert(0, tried);
     }
 
     /// It lists the computer `key` at the SSH destination `id`.
@@ -1407,16 +1330,6 @@ impl StandIn {
     /// from here (its row's `update`, and `add`).
     pub fn needs_set_up_over_ssh(&self, key: &str) {
         self.state().areas.to_set_up.push(key.to_owned());
-    }
-
-    /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
-    /// It says the older computer `key` needs an update it can't bring itself, in `why`'s words,
-    /// with nothing to press (a Linux box, or one a Mac's setup has as a member).
-    pub fn cant_bring_up(&self, key: &str, why: &str) {
-        let mut state = self.state();
-        state.areas.cant_bring_up.push((key.to_owned(), why.to_owned()));
-        // (It lists your computers then, as every box does.)
-        state.areas.lists_yours = true;
     }
 
     /// Sets the `system` string reported for computer `key` (or clears it when `None`).

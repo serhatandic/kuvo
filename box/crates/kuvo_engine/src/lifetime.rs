@@ -5,7 +5,7 @@
 
 use std::{
     io,
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::SystemTime,
 };
 
@@ -121,10 +121,6 @@ pub(crate) enum Control {
     Restart,
 }
 
-/// COMPAT(2027-03-11): What an SSH installation left of the engine it held for its sign-ins (an older box's).
-/// Goes when all supported peers, clients and rollback releases use the replacement.
-const INSTALL_ENGINE: &str = "run/ssh-engine.json";
-
 impl Engine {
     pub fn new(home: PathBuf, env: Environment) -> io::Result<Self> {
         crate::notes::clear_stale(&home);
@@ -214,11 +210,6 @@ impl Engine {
     /// where it isn't running (a stop you asked for is the engine routes'), else only while it runs.
     pub(crate) async fn opencode(&self, demand: Demand) -> Option<Lease> {
         self.server_lease(demand).await.flatten()
-    }
-
-    /// Once enrollment commits, nothing of the installation's engine is left to clean up.
-    pub fn finish_install_engine(home: &Path) -> io::Result<()> {
-        kuvo_store::files::remove_file_synced(&home.join(INSTALL_ENGINE))
     }
 
     /// Whether this computer has OpenCode, ready to start on first use.

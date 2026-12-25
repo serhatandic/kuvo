@@ -4378,6 +4378,11 @@ fi
   fs.symlinkSync(selected + "/bin", path.join(home, "bin"));
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, "machines.json"), encode([{ destination: "released-lab", identity: returned.identity }]));
+  // An earlier update or add over SSH that never ended left its hold on the account.
+  const leftHold = path.join(returned.account, ".kuvo-code-adding");
+  fs.symlinkSync("guarded-" + "a".repeat(48), leftHold);
+  const longAgo = new Date(Date.now() - 2 * 3600000);
+  fs.lutimesSync(leftHold, longAgo, longAgo);
   const online = path.join(root, "online");
   const reached = path.join(root, "reached");
   const fake = path.join(environment.HOME, "ssh-fixture");

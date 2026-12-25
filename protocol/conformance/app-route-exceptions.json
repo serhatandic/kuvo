@@ -1,5 +1,3 @@
 {
-  "POST kuvo/agents/start": "Compatibility only: the pre-Rust resident can offer Try Again to start a separate agents bridge. Rust owns the agents itself and never offers this route.",
-  "POST kuvo/computers/:param/setup": "Compatibility only: Set Up Again on older SSH-managed computers. Rust's keeper repairs itself.",
-  "POST kuvo/computers/:param/update": "Compatibility only: the old per-computer SSH update. Rust uses the fleet update route."
+  "POST kuvo/agents/start": "Compatibility only: the pre-Rust resident can offer Try Again to start a separate agents bridge. Rust owns the agents itself and never offers this route."
 }
