@@ -5,7 +5,6 @@ use crate::{
     BoxClient, Error, Result,
     asks::{Answer, Asks},
     line::{Said, Watch},
-    messages,
     paths,
     transport::Request,
 };
@@ -38,11 +37,12 @@ pub struct Feed<T> {
 }
 
 impl<T: DeserializeOwned + Send + 'static> Feed<T> {
-    fn channel() -> (impl Fn(Said) + Send + Sync + 'static, async_channel::Receiver<Result<Option<T>>>) {
+    fn channel(route: String) -> (impl Fn(Said) + Send + Sync + 'static, async_channel::Receiver<Result<Option<T>>>) {
         let (tx, updates) = async_channel::bounded(32);
+        let asked = Request::get(route);
         let sink = move |said| {
             let event = match said {
-                Said::Data(value) => serde_json::from_value(value).map(Some).map_err(|e| Error::BadAnswer(e.to_string())),
+                Said::Data(value) => crate::client::read_value(&asked, &value).map(Some),
                 Said::Gap | Said::Fresh => Ok(None),
                 Said::Refused(why) => Err(Error::Refused(why)),
             };
@@ -65,21 +65,6 @@ pub fn asks(detail: &GroupChatDetail) -> Asks {
     serde_json::from_value(serde_json::json!({ "asks": asks })).unwrap_or_default()
 }
 
-/// What a member posted to a group chat: a message, by its place there, or a result, by its id.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Post {
-    Message(u64),
-    Result(String),
-}
-
-/// The conversation a member works in; none while it isn't known.
-pub fn conversation_of(person: &Person) -> Option<&str> {
-    person.conversation.as_deref().or(match &person.member {
-        Member::Session(session) => Some(&session.session),
-        Member::Bot(_) => None,
-    })
-}
-
 impl BoxClient {
     /// The person's answer to what the chat asks, from its card.
     pub fn answer_group_chat(&self, group_chat: &Reference, ask: &str, answer: &Answer) -> Result<ClientReceipt> {
@@ -97,27 +82,9 @@ impl BoxClient {
         self.get(&asked("kuvo/group_chats", self.advertised(CREATED_FEATURE)))
     }
 
-    /// What `person` did in the turn that posted a message to the group chat (or a result, by its
-    /// id), newest first, from its conversation on its own computer.
-    pub fn group_steps(&self, person: &Person, group_chat: &Reference, post: &Post) -> Result<Vec<messages::Message>> {
-        #[derive(serde::Deserialize)]
-        struct Steps {
-            data: Vec<messages::Message>,
-        }
-        let Some(session) = conversation_of(person) else { return Ok(Vec::new()) };
-        let place = self.where_is(session)?;
-        let route = place.read_route(session, format!("kuvo/sessions/{}/group-steps", paths::segment(session)), "group-steps");
-        let post = match post {
-            Post::Message(sequence) => format!("sequence={sequence}"),
-            Post::Result(result) => format!("result={}", paths::query_value(result)),
-        };
-        let route = format!("{route}?groupChat={}&{post}", paths::query_value(&group_chat.id));
-        self.get::<Steps>(&route).map(|steps| steps.data)
-    }
-
     pub fn follow_group_chats(&self) -> Feed<GroupChatList> {
-        let (sink, updates) = Feed::channel();
         let route = |created| asked("kuvo/group_chats/stream", created);
+        let (sink, updates) = Feed::channel(route(false));
         let box_ = self.clone();
         let watch = self.line().watch_negotiated(route(self.advertised(CREATED_FEATURE)), self.gate() == Gate::Unknown, move || {
             box_.connect().ok().map(|info| route(info.has(CREATED_FEATURE)))
@@ -134,11 +101,9 @@ impl BoxClient {
     }
 
     pub fn follow_group_chat(&self, group_chat: &Reference, after: u64) -> Feed<GroupChatDetail> {
-        let (sink, updates) = Feed::channel();
-        let watch = self.line().watch(
-            format!("kuvo/group_chats/{}/events?host={}&after={after}", paths::segment(&group_chat.id), paths::query_value(&group_chat.host)),
-            sink,
-        );
+        let route = format!("kuvo/group_chats/{}/events?host={}&after={after}", paths::segment(&group_chat.id), paths::query_value(&group_chat.host));
+        let (sink, updates) = Feed::channel(route.clone());
+        let watch = self.line().watch(route, sink);
         Feed { _watch: watch, updates }
     }
 

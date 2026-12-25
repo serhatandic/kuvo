@@ -8,6 +8,8 @@
 pub enum Kind {
     /// The New tab page: a search for files or a page, and the tools to open.
     New,
+    /// A bot's job, with what a change made of it: the one last pressed in its conversation.
+    Job,
     /// The folder's files, none open yet.
     Files,
     /// A file, by its full path on the box.

@@ -37,6 +37,9 @@ pub enum AtHome<'a> {
     WipeMember,
     /// Kuvo is removed from this computer, as its resident handed over (`remove-kuvo`).
     RemoveKuvo,
+    /// Kuvo stops on a Mac whose app was deleted (`app-deleted`).
+    #[cfg(target_os = "macos")]
+    AppDeleted,
     Uninstall {
         check: bool,
     },
@@ -133,6 +136,8 @@ pub enum Command<'a> {
     SshKnownHosts(&'a [OsString]),
     /// The independently installed Bun runtime for npm tools.
     Bun(&'a [OsString]),
+    /// `opencode` as an agent's shell runs it (`agents-opencode …`).
+    AgentsOpenCode(&'a [OsString]),
     /// The keeper's update preparation. Its own words are read by the keeper.
     Update(&'a [OsString]),
     /// Kuvo Helper's commands. Its own words are read by the keeper.
@@ -193,6 +198,10 @@ pub enum Command<'a> {
     /// Kuvo's uninstall in a terminal (`uninstall-linux [--keep-data | --all-data]`).
     #[cfg(target_os = "linux")]
     UninstallLinux(Option<kuvo_setup::leaving::Choice>),
+    /// How a removal this Mac's Kuvo handed over ended, for its app that waits (`removal-ended
+    /// keep|all`).
+    #[cfg(target_os = "macos")]
+    RemovalEnded(kuvo_setup::leaving::Choice),
     /// Kuvo's uninstall on this PC, where the Kuvo it has isn't running to be asked
     /// (`uninstall-windows describe|keep|all <root> [<worktrees>]`, `… ended <root> keep|all`).
     #[cfg(windows)]
@@ -294,6 +303,10 @@ impl<'a> Command<'a> {
                 [Some("--all-data")] => Ok(Self::UninstallLinux(Some(kuvo_setup::leaving::Choice::All))),
                 _ => Err(Refusal::Usage(UNINSTALL_LINUX_USAGE)),
             },
+            #[cfg(target_os = "macos")]
+            [Some("removal-ended"), Some("keep")] => Ok(Self::RemovalEnded(kuvo_setup::leaving::Choice::Keep)),
+            #[cfg(target_os = "macos")]
+            [Some("removal-ended"), Some("all")] => Ok(Self::RemovalEnded(kuvo_setup::leaving::Choice::All)),
             #[cfg(windows)]
             [Some("uninstall-windows"), Some(asked), _, rest @ ..] if rest.len() < 2 => {
                 use crate::uninstall_windows::Asked;
@@ -374,8 +387,11 @@ impl<'a> Command<'a> {
             #[cfg(unix)]
             [Some("ssh-rollback-seed")] => home(H::SshSeed { rollback: true }),
             [Some("box"), Some("seed")] => home(H::Seed),
+            [Some(kuvo_agents::opencode::from_agents::COMMAND), ..] => Ok(Self::AgentsOpenCode(rest)),
             [Some("wipe-member")] => home(H::WipeMember),
             [Some("remove-kuvo")] => home(H::RemoveKuvo),
+            #[cfg(target_os = "macos")]
+            [Some("app-deleted")] => home(H::AppDeleted),
             [Some("serve")] => home(H::Serve {
                 helper: false,
                 supervised: false,

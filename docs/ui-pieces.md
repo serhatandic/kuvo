@@ -19,11 +19,12 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `Switch`: a setting that applies at once.
 - `Stepper`: a small whole number picked with − and + between a least and a most (how many computers to buy). `.large()` beside a large button.
 - `Checkbox`: a choice confirmed later (a form, things to include).
-- `OptionCard`, `option_list`, `radio`: choices on cards or in rows, one picked.
+- `OptionCard`, `option_list`, `radio`: choices on cards or in rows, one picked. `.one_line()` keeps cards one height, their words cut and whole under the pointer.
 - `Dropdown`: a field that opens a list to pick one value.
 - `TextInput` puts a frame around a `TextField`; `.line(AnswerLine)` keeps a line under it for its hint, its wait and what went wrong. `TextField::grouped(4)` holds a code in capitals and groups (XXXX-XXXX-XXXX) as it's typed or pasted.
 - Use `TextField::multi_line(min, max).markdown()` for Markdown prose. Preview and Write keep the same draft, selection and undo history. Use `.markdown_source()` where the words are read in the same place before and after (a bot's notes), so it needs no Preview. Set `submits_on_enter(false)` where Return adds a line. Keep commands, secrets and other literal values plain.
 - `TextField::inline()`: a text that's changed where it's read, with no frame: it washes under the pointer and the keyboard. Its owner says what's wrong with it in words beside it.
+- `TextField::title().centered()`: a name in the middle under a face (New Bot's), its placeholder and caret there too.
 - `SearchField`: a field that searches, with its glass and clear button. `.page()` is a page's one field that also takes a pasted link: taller, `.mark()` says what the words turned out to be, and a long link shows both its ends.
 - `UnderlineTabs`, `Tab`: a page's tabs on a rule.
 - `tabs::tab_preview` frames a browser tab preview or the action to open another tab.
@@ -73,9 +74,9 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - Use `limits::provider_stack` for the overlapping provider marks on a group of subagents.
 - `ring`: a share as a ring.
 - `WorkingLine`: the one line under a conversation while its agent works, in every kind of chat: the bot's face or the `Worker`'s provider logo, what its last step does or did (`LineWords`), how long once that's worth saying, and in a session its steps (`StepCount`). Where several may speak, `named` puts whose line it is before the words. It stays one row of one height. The face or logo nods once when a step finishes (`nods`), and nothing in it loops: at rest it asks for no frame. Words and pace are the box's (`activity.line`). A finished turn leaves only its `StepCount`. Pressed, the steps open right above the line, which stays where it is (`ChatListState::hold`); the reply over them isn't rearranged.
-- `MessageFace`, `MessageActions` and `bot_message_inset`: a message in a bot's own chat. Its face, still, where the message starts (`large()` over its name in an empty chat), its words set in beside it in line with the `WorkingLine`'s, and under them its time, Copy, Quote and Steps (`StepCount::small`), which show while it's pointed at, while its steps are open and while the keyboard is in them.
-- `QuietLine`: what a bot did by itself that needs nobody, in one line where it happened: its words, the time and a `Disclosure`; several in a row are one line that counts them (`count`), and opened, each has its own (`listed`), by its time. What it opens to are the messages under it (`ChatListState::open_messages`), and the line stays where it is.
+- `MessageFace`, `MessageActions` and `bot_message_inset`: a message in a bot's own chat. Its face, still, where the message starts (`large()` over its name in an empty chat), its words set in beside it in line with the `WorkingLine`'s, and under them its time, Copy and Quote, which show while it's pointed at and while the keyboard is in them.
 - `PlaceLine`: what a bot has a part in elsewhere (a group chat), in one line where that began: a mark, its name and what goes on there now (none while that isn't known), and an `OpensMark`. It's pressed anywhere and opens that place; its words change where it stands.
+- `ChangedLine`: what an agent changed at once, in one line: what, in a few words how (none where it isn't said), and its `WayBack` (`Undo`, `Undone` or none). Pressed anywhere else it opens what changed; `failed` says under it why it couldn't be taken back.
 - `Disclosure`: the chevron of something that folds. A row or line that folds has it at its end, after its words, as `vertical()` (⌄ folded, ⌃ open), never before its title; a line that opens a list above itself (`StepCount`), as `above()` (› folded, ⌃ open); a `ListRow` that folds gets it from `toggle`. Only a tree (the sidebar's projects and sessions, files) leads with it.
 - `OpensMark`: › after a row, link or crumb that opens a page.
 - `PinnedFace`, in `pinned_faces`: a bot or a group chat pinned on top of the sidebar, three across: a 52 px face with its mark cut out of its lower right corner, and its name on up to two lines. `pin_place` is where a dragged one gets pinned. `narrow_face`: the same in the narrow sidebar, 32 px, without a name.
@@ -111,7 +112,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 
 ## Content
 
-- `Markdown`: a message's text, drawn. Its words are set in `TextRole::Reading` (14 on 22 px lines), its headings 17, 15 and 14; anything else read at length uses the same roles. `.quiet()` draws it small and muted, for what says more about the words above it. Your own message sits on `colors.bubble`. For links of the app's own (from one note to another), parse with `parse_with` and give `.on_link`.
+- `Markdown`: a message's text, drawn. Its words are set in `TextRole::Reading` (14 on 22 px lines), its headings 17, 15 and 14; anything else read at length uses the same roles. Your own message sits on `colors.bubble`. For links of the app's own (from one note to another), parse with `parse_with` and give `.on_link`.
 - `CopyButton`: copies a text and says Copied for two seconds: an icon, with its word, or a link in a line of words.
 - `CodeBlock`: code, highlighted, numbered where asked, scrolling sideways.
 - `OutputWell`: a command's output in a sunken well.

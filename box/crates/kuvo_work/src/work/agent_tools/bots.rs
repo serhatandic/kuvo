@@ -8,7 +8,7 @@ use http::StatusCode;
 use kuvo_engine::{ProposalPress, folded};
 use kuvo_peers::{calls::{BOTS_FEATURE, DELETE_NAMED}, directory::Member, reach::Standing};
 use kuvo_server::Refusal;
-use kuvo_services::proposals::{Answer, Asker, AtOnce, Change, Done, Draft, Later, Named, Offered, ProposalKind, Row, Style, View, refused_text};
+use kuvo_services::proposals::{Answer, Asker, AtOnce, Change, Done, Draft, Later, Named, Offered, ProposalKind, Row, Style, Then, View, refused_text};
 use kuvo_setup::bot_suggestions::{self, Suggestions};
 use serde_json::{Map, Value, json};
 
@@ -555,6 +555,7 @@ impl Work {
             kind: KIND,
             title: SUGGESTED.into(),
             words: kuvo_peers::calls::plain(why, 200),
+            line: None,
             look: bots.first().map(|bot| bot["plan"]["look"].clone()),
             undo: "No, Thanks",
             show: Some("Show Me"),
@@ -688,9 +689,13 @@ impl Work {
         // (One field a line, so that each goes back by itself.)
         for each in done["changes"].as_array().into_iter().flatten() {
             let key = each["key"].as_str().unwrap_or_default();
-            let (words, undo) = changed_line(key, &each["now"], &done["now"][key]);
+            let (mut words, undo) = changed_line(key, &each["now"], &done["now"][key]);
+            let own = caller.bot.as_ref().is_some_and(|bot| bot.id == found.id);
+            // (Whose, where it isn't the bot's own chat.)
+            if key == "job" && !own { words = format!("{named}’s job changed"); }
+            let line = if key == "job" { few_words(args) } else { None };
             let only = |of: &str| json!({ (key): done[of][key] });
-            let payload = json!({ "bot": found.id, "name": named, "was": only("was"), "now": only("now"), "wasWords": each["was"], "session": caller.session });
+            let payload = json!({ "bot": found.id, "name": named, "was": only("was"), "now": only("now"), "wasWords": each["was"], "session": caller.session, "words": line });
             let change = Change {
                 key: key.to_owned(),
                 title: each["title"].as_str().unwrap_or_default().to_owned(),
@@ -699,11 +704,11 @@ impl Work {
                 now: each["now"].as_str().map(str::to_owned),
                 ..Change::default()
             };
-            // (A job shows the lines that differ; the rest is said by the line itself.)
-            let changes = if key == "job" { vec![kuvo_services::proposals::changed(change, each["was"].as_str())] } else { Vec::new() };
+            // (A job opens whole, with what changed marked; the rest is said by the line itself.)
+            let changes = if key == "job" { vec![marked_job(change)] } else { Vec::new() };
             let kept = if why_lost.is_some() { Err(String::new()) } else {
                 proposals.done_at_once(asker(caller), AtOnce {
-                    kind: KIND, title: named.clone(), words, look: look.clone(), undo, show: None, changes,
+                    kind: KIND, title: named.clone(), words, line, look: look.clone(), undo, show: None, changes,
                     open: Some(format!("bot:{}", found.id)), payload,
                 })
             };
@@ -717,6 +722,10 @@ impl Work {
                     lost.insert(key.to_owned(), json!(null));
                 }
             }
+        }
+        // (An older Kuvo passes over a part of the job it's asked to change.)
+        if args.contains_key("passage") && done["now"]["job"].is_null() {
+            told.push("not its job, as its computer's Kuvo is older: give the whole job there".into());
         }
         // (Without its Undo a change doesn't stay.)
         let mut stopped = done["stopped"].as_str().map(|why| format!(" The rest wasn't changed: {why}")).unwrap_or_default();
@@ -777,6 +786,10 @@ impl Work {
             None if account.is_empty() => format!("Uses {model}"),
             None => format!("Uses your {account} account with {model}"),
         }));
+        // (Another computer than this one is said at once.)
+        let there = payload["computer"]["name"].as_str();
+        let runs_on = |name: &str| fact("computer", "computer", "Runs on", format!("Runs on {name}"));
+        changes.extend(there.map(runs_on));
         // (What it's told each time, whole: the person says yes to that too.)
         let one = wakes.len() == 1;
         changes.extend(wakes.iter().enumerate().map(|(at, (when, note))| {
@@ -786,9 +799,8 @@ impl Work {
         let more = |change: Change| Change { more: true, ..change };
         if let Some(words) = field("personalityWords") { changes.push(more(fact("personality", "personality", "Personality", format!("Personality: {words}")))); }
         if let Some(words) = field("projectWords") { changes.push(more(fact("project", "project", "Project", format!("Works in {words}")))); }
-        let there = payload["computer"]["name"].as_str();
-        if there.is_some() || !self.members_now().is_empty() {
-            changes.push(more(fact("computer", "computer", "Runs on", format!("Runs on {}", there.unwrap_or(&self.own_name())))));
+        if there.is_none() && !self.members_now().is_empty() {
+            changes.push(more(runs_on(&self.own_name())));
         }
         let different: Vec<String> = payload["changed"].as_array().into_iter().flatten().filter_map(|key| key.as_str().map(str::to_owned)).collect();
         for change in &mut changes {
@@ -1151,6 +1163,21 @@ impl Work {
         let caller = self.asking(payload["session"].as_str().unwrap_or_default()).await;
         let done = self.take_back(found.there.as_ref(), caller.as_ref(), payload).await.map_err(|failed| no(failed.why))?;
         let name = done["name"].as_str().unwrap_or(&found.name).to_owned();
+        if payload["now"].get("job").is_some() {
+            let own = caller.as_ref().and_then(|caller| caller.bot.as_ref()).is_some_and(|bot| bot.id == id);
+            let whose = if own { "your job".to_owned() } else { format!("the job of the bot {name}") };
+            let what = payload["words"].as_str().map(|words| format!(" ({words})")).unwrap_or_default();
+            return Ok(Done {
+                line: format!("You undid the change to {name}’s job."),
+                words: undone_line(payload),
+                title: Some(name),
+                look: found.row.get("look").cloned(),
+                open: Some(format!("bot:{id}")),
+                told: format!("The user undid your change to {whose}{what}: it's as it was before that. Don't change it back unless they ask."),
+                then: Then::NextTurn,
+                ..Done::default()
+            });
+        }
         Ok(Done {
             line: format!("You undid the change to {name}."),
             words: undone_line(payload),
@@ -1177,6 +1204,20 @@ fn changed_line(key: &str, words: &Value, value: &Value) -> (String, &'static st
         _ if value == true => ("Paused. It won’t start by itself.".into(), "Resume"),
         _ => ("No longer paused".into(), "Undo"),
     }
+}
+
+/// What changed of a job, in the agent's few words.
+fn few_words(args: &Map<String, Value>) -> Option<String> {
+    let words = kuvo_peers::calls::plain(text(args, "changed")?, 80);
+    Some(words.trim_end_matches('.').to_owned()).filter(|words| !words.is_empty())
+}
+
+/// A changed job as its line carries it: the whole of it with what changed marked, and the lines that
+/// differ, for an app from before that.
+fn marked_job(change: Change) -> Change {
+    let (was, now) = (change.was.clone().unwrap_or_default(), change.now.clone().unwrap_or_default());
+    let (lines, ..) = kuvo_services::artifacts::changes::marked(&was, &now);
+    Change { marked: Some(json!(kuvo_services::artifacts::changes::phrases(lines))), was: None, now: None, ..kuvo_services::proposals::changed(change, Some(&was)) }
 }
 
 /// The line once it's taken back.

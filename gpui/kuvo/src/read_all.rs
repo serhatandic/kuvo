@@ -130,7 +130,7 @@ impl Workspace {
         match error {
             kuvo_box::Error::NeedsUpdating { .. } => format!("{name} needs a newer Kuvo Code to mark conversations as read. It catches up by itself."),
             kuvo_box::Error::Refused(refusal) if !refusal.older_box && refusal.has_words() => refusal.message,
-            kuvo_box::Error::Refused(_) | kuvo_box::Error::BadAnswer(_) => format!("{name} couldn’t mark its conversations as read. Try again in a moment."),
+            kuvo_box::Error::Refused(_) | kuvo_box::Error::BadAnswer(_) | kuvo_box::Error::Unreadable => format!("{name} couldn’t mark its conversations as read. Try again in a moment."),
             _ => format!("{name} didn’t answer."),
         }
     }

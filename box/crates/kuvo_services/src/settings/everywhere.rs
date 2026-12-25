@@ -268,16 +268,20 @@ fn say(row: &mut Value, section: Section, key: &str, said: &Said, others: &Other
 
 /// What each computer that's here offers (`runs`: what sessions can run on), this one called `title`.
 fn offers<'a>(runs: &'a Value, title: &'a str) -> Vec<Offers<'a>> {
+    offers_of(runs, title, |each| each["away"] != true)
+}
+
+fn offers_of<'a>(runs: &'a Value, title: &'a str, counts: impl Fn(&Value) -> bool) -> Vec<Offers<'a>> {
     runs["computers"].as_array().into_iter().flatten()
-        .filter(|each| each["away"] != true && each["pending"] != true)
+        .filter(|each| each["pending"] != true && counts(each))
         .map(|each| {
             let here = each["here"] == true;
             Offers { name: if here { title } else { each["computer"]["name"].as_str().unwrap_or_default() }, here, offered: &each["offered"] }
         }).collect()
 }
 
-/// Names a model this computer doesn't offer as another does, and says which computers can't use what's
-/// chosen, and what happens there.
+/// Says of each model to pick where it runs, when that isn't everywhere. Names a model this computer
+/// doesn't offer as another does, and says which computers can't use what's chosen, and what happens there.
 async fn name_and_check(ctx: &Context, section: Section, page: &mut Value) {
     if !matches!(section, Section::Models | Section::NewSessions) {
         return;
@@ -286,7 +290,14 @@ async fn name_and_check(ctx: &Context, section: Section, page: &mut Value) {
     let runs = serde_json::to_value(others.view.runs_on(others.now)).unwrap_or_default();
     let title = computer_title(ctx).await;
     let computers = offers(&runs, &title);
+    // (One that's away still has the models it told of.)
+    let everyone = offers_of(&runs, &title, |_| true);
     for row in kuvo_protocol::settings_pages::rows_mut(page) {
+        for choice in row.get_mut("choices").and_then(Value::as_array_mut).into_iter().flatten().filter(|choice| choice["model"].is_object()) {
+            if let Some(place) = choice["id"].as_str().and_then(|id| words::only_on(id, &everyone)) {
+                choice["place"] = json!(place);
+            }
+        }
         let Some(value) = row["value"].as_str().filter(|value| *value != AUTOMATIC).map(str::to_owned) else { continue };
         let cant = match row["id"].as_str() {
             Some("new-model") => words::cant_use_model(&value, &computers, Instead::LastUsed),
@@ -295,7 +306,7 @@ async fn name_and_check(ctx: &Context, section: Section, page: &mut Value) {
             Some("suggestion-model") => {
                 let told = !row["notice"].is_null();
                 let computers: Vec<_> = computers.iter().filter(|each| !(told && each.here)).copied().collect();
-                words::cant_use_model(&value, &computers, Instead::NothingSuggested)
+                words::cant_use_model(&value, &computers, Instead::KuvoPicks)
             }
             _ => None,
         };
@@ -303,7 +314,7 @@ async fn name_and_check(ctx: &Context, section: Section, page: &mut Value) {
             row["line"] = json!(line);
         }
         if let Some(name) = words::model_name(&value, &computers) {
-            for choice in row["choices"].as_array_mut().into_iter().flatten().filter(|choice| choice["id"] == value && choice["title"] == value) {
+            for choice in row.get_mut("choices").and_then(Value::as_array_mut).into_iter().flatten().filter(|choice| choice["id"] == value && choice["title"] == value) {
                 choice["title"] = json!(name);
             }
             if let Some(shown) = row["words"].as_str().and_then(|shown| shown.strip_prefix(value.as_str())) {

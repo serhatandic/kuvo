@@ -1,472 +1,626 @@
-//! New Bot, drawn: one centred column, face first (the bot as it will be, its colours and shapes
-//! under it), its name and what it should help with, one row of pickers each with its default
-//! (model, personality, computer), Create Bot, and the box's suggestions as cards below. A bot
-//! always gets a folder of its own: where it works is changed later, not chosen here.
-//! Everything offered is the box's (`kuvo/bots/templates`, the models offered, Runs on).
+//! New Bot: a new bot is a new chat. Its face (pressed, its colors and shapes; shuffled beside it),
+//! its name if you want to give it one, and the message box, whose first message makes it: it's
+//! made with those words as its job, its chat opens, and it starts on them. Suggestions sit under
+//! the box until something's written.
+//! What it offers is its computer's to say (`kuvo/bots/templates`, the models), and the bot is made
+//! on the computer picked under the box.
+
+use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
+use kuvo_box::BoxClient;
 use kuvo_box::areas::Look;
-use kuvo_box::bots::{Template, Templates};
+use kuvo_box::bots::{NewBot, Template, Templates};
+use kuvo_box::models::RunsOnComputer;
 use kuvo_ui::{
-    ActiveTheme, AnswerKind, AnswerLine, Divider, Icon, IconName, IconSize, ListHeader, StyledType, TypeSize,
+    ActiveTheme, IconName, Raised as _, TextField, TextFieldEvent, Tone,
     button::{Button, ButtonSize},
-    menu::{PopoverMenu, Tooltip},
+    menu::{PopoverMenu, PopoverMenuHandle, Tooltip},
     theme::{radius, space},
 };
 
-use super::{Act, BotsView, Reading};
 use super::page::profile_face;
+use crate::areas::Reading;
+use crate::composer::{Composer, ComposerEvent, First, Target};
+use crate::entries::COLUMN;
 
-/// How wide the form is, and the suggestions under it, at most.
-const FORM_WIDTH: f32 = 540.;
-const SUGGESTIONS_WIDTH: f32 = 820.;
-const FACE_SIZE: f32 = 84.;
-/// Chief's face beside the field a bot is described in.
-const DESCRIBE_FACE: f32 = 28.;
-/// How many suggestions show before Show All.
-const FIRST_SUGGESTIONS: usize = 6;
-/// The narrowest a suggestion card gets before a row holds one fewer.
-const CARD_MIN_WIDTH: f32 = 200.;
+const FACE: Pixels = px(84.);
+/// A long name scrolls in this much.
+const NAME_WIDTH: Pixels = px(480.);
+/// Under the message box, whatever's there (suggestions, what went wrong, nothing): so the box
+/// never moves.
+const UNDER: Pixels = px(88.);
+/// Suggestions go two in a row where the box is narrower than this, else three.
+const NARROW: Pixels = px(600.);
+/// The most of a first message that's kept as a bot's job, in characters: what its box takes.
+const LONGEST_JOB: usize = 8_000;
 
-use super::{OWN_WAY as DEFAULT_TONE, OWN_WAY_DESCRIPTION as DEFAULT_TONE_LINE};
+/// A bot was made here, with what it's to be told first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BotMade {
+    pub bot: String,
+    pub session: String,
+    /// The computer it was made on, by its key (none: this window's).
+    pub computer: Option<String>,
+    pub first: First,
+}
 
-impl BotsView {
-    /// New Bot, as the box offers it.
-    pub(super) fn new_page(&mut self, templates: &Templates, cx: &mut Context<Self>) -> AnyElement {
+pub struct NewBotPage {
+    live: bool,
+    name: Entity<TextField>,
+    composer: Entity<Composer>,
+    templates: Reading<Templates>,
+    offered_on: Option<String>,
+    /// The looks your other bots have, once they're known.
+    taken: Option<Vec<(String, String)>>,
+    look: Option<Look>,
+    shuffles: u64,
+    /// The suggestion it started from.
+    template: Option<String>,
+    /// This one's own id: made again after a lost answer, it's still one bot.
+    request: String,
+    making: bool,
+    error: Option<String>,
+    looks: PopoverMenuHandle,
+    width: Rc<Cell<Pixels>>,
+    wants_focus: Option<FocusHandle>,
+    #[cfg(feature = "stand-in")]
+    held: Option<async_channel::Receiver<()>>,
+    reading: Option<gpui::Task<()>>,
+    making_it: Option<gpui::Task<()>>,
+    _subscriptions: [Subscription; 4],
+}
+
+impl EventEmitter<BotMade> for NewBotPage {}
+
+impl NewBotPage {
+    pub(super) fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> Self {
+        let name = cx.new(|cx| TextField::new(cx).within("New Bot").bare().title().centered().placeholder("Name (optional)"));
+        let composer = cx.new(|cx| Composer::new(client, Target::NewBot, live, cx));
+        let field = composer.read(cx).field().clone();
+        let subscriptions = [
+            cx.subscribe(&name, |this: &mut Self, _, event: &TextFieldEvent, cx| match event {
+                // (With nothing to do yet, on to what it should do.)
+                TextFieldEvent::Submit(_) if this.is_blank(cx) => this.focus_composer(cx),
+                TextFieldEvent::Submit(_) => this.composer.update(cx, |composer, cx| composer.send(cx)),
+                TextFieldEvent::Changed => this.set_error(None, cx),
+                TextFieldEvent::Cancel => {}
+            }),
+            cx.subscribe(&field, |this: &mut Self, _, event: &TextFieldEvent, cx| {
+                if *event == TextFieldEvent::Changed {
+                    this.words_changed(cx);
+                }
+            }),
+            cx.subscribe(&composer, |this: &mut Self, _, event: &ComposerEvent, cx| match event {
+                ComposerEvent::Submitted => this.make(cx),
+                ComposerEvent::RunsOn(_) => this.read(cx),
+                _ => {}
+            }),
+            cx.observe(&composer, |_, _, cx| cx.notify()),
+        ];
+        Self {
+            live,
+            name,
+            composer,
+            templates: Reading::NotYet,
+            offered_on: None,
+            taken: None,
+            look: None,
+            shuffles: 0,
+            template: None,
+            request: super::new_request(),
+            making: false,
+            error: None,
+            looks: PopoverMenuHandle::default(),
+            width: Rc::new(Cell::new(px(COLUMN))),
+            wants_focus: None,
+            #[cfg(feature = "stand-in")]
+            held: None,
+            reading: None,
+            making_it: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub fn name(&self) -> &Entity<TextField> {
+        &self.name
+    }
+
+    pub fn composer(&self) -> &Entity<Composer> {
+        &self.composer
+    }
+
+    /// The look it shows and is made with. None until its computer says which there are.
+    pub fn look(&self) -> Option<&Look> {
+        self.look.as_ref()
+    }
+
+    /// The computer it's made on, by its key (none: this window's).
+    pub(super) fn runs_on<'a>(&self, cx: &'a App) -> Option<&'a str> {
+        self.composer.read(cx).runs_on()
+    }
+
+    pub(super) fn set_runs_on(&mut self, computers: Vec<RunsOnComputer>, now: f64, cx: &mut Context<Self>) {
+        self.composer.update(cx, |composer, cx| composer.set_runs_on(computers, now, cx));
+    }
+
+    /// The looks your other bots have, as the list says them.
+    pub(super) fn set_taken(&mut self, taken: Vec<(String, String)>, cx: &mut Context<Self>) {
+        self.taken = Some(taken);
+        self.first_look(cx);
+    }
+
+    /// It's on screen: what it offers is read again, and the keyboard goes to the message box.
+    pub(super) fn show(&mut self, cx: &mut Context<Self>) {
+        self.read(cx);
+        self.focus_composer(cx);
+    }
+
+    fn focus_composer(&mut self, cx: &mut Context<Self>) {
+        self.wants_focus = Some(self.composer.focus_handle(cx));
+        cx.notify();
+    }
+
+    fn read(&mut self, cx: &mut Context<Self>) {
+        self.composer.update(cx, |composer, cx| {
+            if composer.reads() {
+                composer.read_models(cx);
+            } else {
+                #[cfg(feature = "stand-in")]
+                composer.read_at_once(cx);
+            }
+        });
+        let client = self.composer.read(cx).client().clone();
+        let on = self.runs_on(cx).map(str::to_owned);
+        // (What another computer suggested isn't this one's to suggest.)
+        if self.offered_on != on || self.offered().is_none() {
+            self.templates = Reading::NotYet;
+        }
+        self.offered_on.clone_from(&on);
+        self.reading = self.run(move || client.bot_templates(), move |this, read, cx| this.took(read, on.as_deref(), cx), cx);
+        cx.notify();
+    }
+
+    /// Runs `work` on its computer: in the app off the window's thread, in tests and shots at once,
+    /// unless it's held.
+    fn run<T: Send + 'static>(&mut self, work: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> Option<gpui::Task<()>> {
+        #[cfg(feature = "stand-in")]
+        if let Some(wait) = self.held.take() {
+            return Some(cx.spawn(async move |this, cx| {
+                let done = work();
+                let _ = wait.recv().await;
+                this.update(cx, |this, cx| then(this, done, cx)).ok();
+            }));
+        }
+        crate::live::run(self, self.live, cx, work, then).into_task()
+    }
+
+    fn took(&mut self, read: kuvo_box::Result<Templates>, on: Option<&str>, cx: &mut Context<Self>) {
+        if self.runs_on(cx) != on {
+            return;
+        }
+        self.templates = crate::areas::reading(read, &self.templates);
+        // (One this computer doesn't suggest: what it filled in stays, as yours.)
+        if let Reading::Ready(templates) = &self.templates
+            && self.template.as_ref().is_some_and(|id| !templates.templates.iter().any(|each| each.id == *id))
+        {
+            self.template = None;
+        }
+        self.first_look(cx);
+        cx.notify();
+    }
+
+    fn offered(&self) -> Option<&Templates> {
+        match &self.templates {
+            Reading::Ready(templates) => Some(templates),
+            _ => None,
+        }
+    }
+
+    fn picked_template(&self) -> Option<&Template> {
+        let id = self.template.as_ref()?;
+        self.offered()?.templates.iter().find(|each| each.id == *id)
+    }
+
+    // MARK: Its look
+
+    /// The face it opens with: no other bot's, once both the looks and the bots are known.
+    fn first_look(&mut self, cx: &mut Context<Self>) {
+        if self.look.is_none() && self.taken.is_some() {
+            self.shuffle(cx);
+        }
+    }
+
+    /// Another color and shape, at once.
+    pub fn shuffle(&mut self, cx: &mut Context<Self>) {
+        let Some(looks) = self.offered().map(|templates| templates.looks.clone()) else { return };
+        self.shuffles += 1;
+        let seed = self.request.bytes().fold(self.shuffles.wrapping_mul(7_919), |seed, byte| seed.wrapping_mul(31).wrapping_add(byte.into()));
+        let now = self.look.as_ref().map(|look| (look.color.as_str(), look.shape.as_str()));
+        let Some((color, shape)) = kuvo_box::bots::another_look(&looks.colors, &looks.shapes, self.taken.as_deref().unwrap_or_default(), now, seed) else { return };
+        let Some(face) = usize::try_from(seed % looks.faces.len().max(1) as u64).ok().and_then(|at| looks.faces.get(at)) else { return };
+        self.look = Some(Look { color, shape, face: face.clone() });
+        cx.notify();
+    }
+
+    pub fn pick_look(&mut self, color: Option<&str>, shape: Option<&str>, cx: &mut Context<Self>) {
+        if let Some(look) = self.look.as_mut().filter(|_| !self.making) {
+            look.color = color.unwrap_or(&look.color).to_owned();
+            look.shape = shape.unwrap_or(&look.shape).to_owned();
+            cx.notify();
+        }
+    }
+
+    /// The color or the shape `by` further on in its list, around its ends.
+    fn step_look(&mut self, colors: bool, by: isize, cx: &mut Context<Self>) {
+        let (Some(looks), Some(look)) = (self.offered().map(|templates| &templates.looks), &self.look) else { return };
+        let (all, now) = if colors { (&looks.colors, &look.color) } else { (&looks.shapes, &look.shape) };
+        let at = all.iter().position(|each| each == now).unwrap_or_default() as isize;
+        let Some(next) = all.get((at + by).rem_euclid(all.len().max(1) as isize) as usize).cloned() else { return };
+        if colors { self.pick_look(Some(&next), None, cx) } else { self.pick_look(None, Some(&next), cx) }
+    }
+
+    // MARK: What it's told
+
+    fn is_blank(&self, cx: &App) -> bool {
+        let composer = self.composer.read(cx);
+        composer.text(cx).trim().is_empty() && composer.attached().is_empty()
+    }
+
+    fn set_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
+        if self.error != error {
+            self.error = error;
+            cx.notify();
+        }
+    }
+
+    /// Emptied, it's no suggestion's any more: the suggestions are back, and its name goes unless
+    /// it's yours.
+    fn words_changed(&mut self, cx: &mut Context<Self>) {
+        self.set_error(None, cx);
+        if self.making || self.template.is_none() || !self.composer.read(cx).text(cx).trim().is_empty() {
+            return;
+        }
+        let named = self.picked_template().map(|template| template.name.clone());
+        self.template = None;
+        if named.is_some_and(|named| self.name.read(cx).text() == named) {
+            self.name.update(cx, |field, cx| field.set_text("", cx));
+        }
+        cx.notify();
+    }
+
+    /// A suggestion fills in its name, its look and its words, each yours to change before Return.
+    pub fn pick_template(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(picked) = self.offered().and_then(|templates| templates.templates.iter().find(|each| each.id == id)).cloned() else { return };
+        self.name.update(cx, |field, cx| field.set_text(picked.name.clone(), cx));
+        self.composer.read(cx).field().clone().update(cx, |field, cx| field.set_text(picked.instructions.trim().to_owned(), cx));
+        if picked.look.is_some() {
+            self.look = picked.look;
+        }
+        self.template = Some(picked.id);
+        self.set_error(None, cx);
+        self.focus_composer(cx);
+    }
+
+    /// Makes the bot from what's written, which stays until it's made.
+    fn make(&mut self, cx: &mut Context<Self>) {
+        if self.making {
+            return;
+        }
+        let composer = self.composer.read(cx);
+        let mut first = composer.first_message(cx);
+        let (client, computer, model) = (composer.client().clone(), composer.runs_on().map(str::to_owned), composer.model());
+        let place = composer.runs_on_name(computer.as_deref());
+        let details: String = first.draft.text.trim().chars().take(LONGEST_JOB).collect();
+        let template = self.picked_template();
+        let new = NewBot {
+            name: self.name.read(cx).text().trim().to_owned(),
+            look: self.look.clone(),
+            personality: template.map(|template| template.personality.clone()),
+            // (As the box under it says: the one it starts on too.)
+            model,
+            // (A bot gets a folder of its own: where it works is changed later, not here.)
+            project: None,
+            template: self.template.clone(),
+            // (A suggestion's words, untouched, keep its own short line.)
+            job: (template.is_some() || !details.is_empty()).then(|| (template.filter(|template| template.instructions.trim() == details).map(|template| template.job.clone()), details)),
+            request: self.request.clone(),
+        };
+        self.making = true;
+        self.error = None;
+        self.composer.update(cx, |composer, cx| composer.set_making(true, cx));
+        self.name.update(cx, |field, cx| field.set_disabled(true, cx));
+        let pasted = crate::pasted::folder(cx);
+        let work = move || {
+            // (Its files first: one that can't go makes nothing.)
+            first.read_files(&client, &pasted)?;
+            let made = client.make_bot(&new).map_err(|error| not_made(&error, &place))?;
+            Ok::<_, String>((made.bot, first))
+        };
+        let then = move |this: &mut Self, made: Result<(kuvo_box::areas::Bot, First), String>, cx: &mut Context<Self>| {
+            this.making = false;
+            this.composer.update(cx, |composer, cx| composer.set_making(false, cx));
+            this.name.update(cx, |field, cx| field.set_disabled(false, cx));
+            match made {
+                Ok((bot, first)) => {
+                    this.start_again(cx);
+                    cx.emit(BotMade { bot: bot.id, session: bot.session, computer, first });
+                }
+                Err(why) => {
+                    this.set_error(Some(why), cx);
+                    this.focus_composer(cx);
+                }
+            }
+            cx.notify();
+        };
+        self.making_it = self.run(work, then, cx);
+        cx.notify();
+    }
+
+    /// Made: the next one starts blank, with an id and a face of its own.
+    fn start_again(&mut self, cx: &mut Context<Self>) {
+        self.composer.update(cx, |composer, cx| composer.clear_sent(cx));
+        self.name.update(cx, |field, cx| field.set_text("", cx));
+        self.template = None;
+        self.request = super::new_request();
+        // (The one just made has this one, before the list says so.)
+        if let (Some(look), Some(taken)) = (self.look.take(), &mut self.taken) {
+            taken.push((look.color, look.shape));
+        }
+        self.first_look(cx);
+    }
+
+    /// What it asks its computer next (what it offers, or the bot) is answered once it's let go.
+    #[cfg(feature = "stand-in")]
+    pub fn hold_next(&mut self) -> async_channel::Sender<()> {
+        let (release, wait) = async_channel::bounded(1);
+        self.held = Some(wait);
+        release
+    }
+
+    /// Its colors and shapes, open (for shots, which press nothing).
+    pub fn open_looks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.look.is_some() && !self.making {
+            let looks = LookCard::new(&cx.entity(), cx);
+            self.looks.open(looks, window, cx);
+        }
+    }
+
+    // MARK: Drawn
+
+    fn face(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let creating = self.form.creating;
-        let form = div()
-            .w_full()
-            .max_w(px(FORM_WIDTH))
-            .flex()
-            .flex_col()
-            .gap(space::S4)
-            .child(self.new_name_field(cx))
-            .child(self.new_job_field(cx))
-            .child(self.new_pickers(templates, cx))
-            .child(
-                div()
-                    .pt(space::S2)
-                    .flex()
-                    .justify_center()
-                    .child(Button::new("new-create", "Create Bot").primary().size(ButtonSize::Large).pill().loading(creating).on_click(cx.listener(|this, _, _, cx| this.act(Act::Create, cx)))),
-            )
-            .children(self.form.error.clone().map(|error| div().flex().justify_center().child(kuvo_ui::Notice::said("new-error", kuvo_ui::Tone::Error, error))));
+        let Some(look) = self.look.clone() else {
+            return div().debug_selector(|| "new-face-blank".into()).child(crate::groups::chat::blank_face(FACE)).into_any_element();
+        };
+        let drawn = profile_face("new-bot", &look, FACE);
+        // (Pressed, the keyboard stays where it was: back in the message box as its card closes.)
+        let face = div().id("new-face").debug_selector(|| "new-face".into()).rounded(radius::CARD).on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default()).child(drawn);
+        let shown = if self.making {
+            face.into_any_element()
+        } else {
+            let face = face
+                .role(gpui::Role::Button)
+                .aria_label("Color and shape")
+                .cursor_pointer()
+                .tab_index(0)
+                .border_1()
+                .m(px(-1.))
+                .border_color(gpui::transparent_black())
+                .focus_visible(|s| s.border_color(c.accent))
+                .tooltip(|_, cx| Tooltip::new("Color and shape").build(cx))
+                // (A press is the popover's own; this is Return and Space.)
+                .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
+                    if event.is_keyboard() {
+                        this.open_looks(window, cx);
+                    }
+                }));
+            let page = cx.entity();
+            PopoverMenu::view("new-looks", face, move |_, cx| page.update(cx, |_, cx| LookCard::new(&cx.entity(), cx))).with_handle(self.looks.clone()).align_center().into_any_element()
+        };
+        let shuffle = Button::icon_only("new-shuffle", IconName::Shuffle, "Shuffle").quiet().size(ButtonSize::Small).disabled(self.making).on_click(cx.listener(|this, _, _, cx| this.shuffle(cx)));
         div()
-            .id("new-bot-scroll")
-            .size_full()
-            .bg(c.sidebar)
-            .overflow_y_scroll()
-            .track_scroll(&self.new_scroll)
-            .child(
+            .relative()
+            .child(shown)
+            .child(div().absolute().left_full().top_0().bottom_0().pl(space::S4).flex().items_center().child(shuffle))
+            .into_any_element()
+    }
+
+    /// What's under the message box: what went wrong, else what it could be while nothing's written.
+    fn under(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(error) = &self.error {
+            return Some(kuvo_ui::Notice::said("new-error", Tone::Error, error.clone()).into_any_element());
+        }
+        if let Some(note) = self.composer.read(cx).note() {
+            return Some(kuvo_ui::Notice::said("new-note", if note.warning { Tone::Warning } else { Tone::Info }, note.text.clone()).into_any_element());
+        }
+        if self.making || !self.is_blank(cx) {
+            return None;
+        }
+        match &self.templates {
+            Reading::NotYet => None,
+            Reading::Failed(why) => Some(kuvo_ui::CouldntLoad::new("new-failed", why.clone()).line().on_retry(cx.listener(|this, _, _, cx| this.read(cx))).into_any_element()),
+            Reading::Ready(templates) if templates.templates.is_empty() => None,
+            Reading::Ready(templates) => {
+                let fit = if self.width.get() < NARROW { 2 } else { 3 };
+                let shown: Vec<_> = templates.templates.iter().take(fit).map(|template| self.suggestion(template, cx)).collect();
+                // (Fewer than fit keep the width.)
+                let room = (shown.len()..fit).map(|_| div().flex_1().min_w_0());
+                Some(div().debug_selector(|| "new-suggestions".into()).w_full().flex().gap(space::S3).children(shown).children(room).into_any_element())
+            }
+        }
+    }
+
+    fn suggestion(&self, template: &Template, cx: &mut Context<Self>) -> AnyElement {
+        let id = template.id.clone();
+        let mut card = kuvo_ui::OptionCard::new(format!("new-suggestion-{id}"), template.name.clone())
+            .mark(kuvo_ui::OptionMark::None)
+            .compact()
+            .one_line()
+            .description(template.job.clone());
+        if let Some(look) = template.look.as_ref().or(self.look.as_ref()) {
+            card = card.leading(profile_face(&format!("new-suggestion-{id}"), look, px(32.)));
+        }
+        div().flex_1().min_w_0().child(card.on_click(cx.listener(move |this, _, _, cx| this.pick_template(&id, cx)))).into_any_element()
+    }
+}
+
+/// Why a bot wasn't made, in its computer's words where it said, else that it stopped answering.
+fn not_made(error: &kuvo_box::Error, computer: &str) -> String {
+    match error {
+        kuvo_box::Error::NotRunning(_) | kuvo_box::Error::Unreachable(_) => format!("{computer} stopped answering, so the bot wasn’t made. Your words are still here."),
+        error => kuvo_box::accounts::said(error),
+    }
+}
+
+impl Focusable for NewBotPage {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.composer.focus_handle(cx)
+    }
+}
+
+impl Render for NewBotPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(focus) = self.wants_focus.take() {
+            window.focus(&focus, cx);
+        }
+        let (measured, page) = (self.width.clone(), cx.entity().downgrade());
+        let measure = gpui::canvas(
+            move |bounds, _, cx| {
+                if measured.replace(bounds.size.width) != bounds.size.width {
+                    // (Drawn again once this one's done: said while it draws, it would be missed.)
+                    let page = page.clone();
+                    cx.defer(move |cx| drop(page.update(cx, |_, cx| cx.notify())));
+                }
+            },
+            |_, _, _, _| {},
+        );
+        div().id("new-bot-scroll").size_full().bg(cx.theme().colors.surface).overflow_y_scroll().child(
+            div().w_full().min_h_full().flex().flex_col().items_center().justify_center().px(space::S6).py(space::S6).child(
                 div()
+                    .relative()
                     .w_full()
-                    .px(space::S8)
-                    .pt(space::S4)
-                    .pb(space::S10)
+                    .max_w(px(COLUMN))
                     .flex()
                     .flex_col()
                     .items_center()
-                    .child(div().w_full().flex().justify_end().child(Button::new("new-cancel", "Cancel").ghost().quiet().disabled(creating).on_click(cx.listener(|this, _, _, cx| this.act(Act::CancelNew, cx)))))
-                    .children(self.new_describe_field(cx))
-                    .child(div().pt(space::S1).child(self.new_look(templates, cx)))
-                    .child(div().h(space::S6))
-                    .child(form)
-                    .child(div().h(space::S8))
-                    .children(self.new_suggestions(templates, cx))
-                    .children(self.new_import(cx)),
-            )
-            .into_any_element()
-    }
-
-    /// The bot in a sentence, for Chief or a session to put on a card: the box says who, and why.
-    /// Not drawn with a box from before: the form below makes one too.
-    fn new_describe_field(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let looking = kuvo_box::bots::Describe { looking: true, words: "Looking for Chief".into(), ..Default::default() };
-        let said = match &self.describe {
-            Reading::Ready(said) => said.clone()?,
-            _ => looking,
-        };
-        let look = said.bot.as_deref().and_then(|bot| Some((bot.to_owned(), self.look_of(bot)?)));
-        let mark = match (look, said.looking) {
-            (Some((bot, look)), _) => crate::areas::bot_face(&bot, &look, px(DESCRIBE_FACE)),
-            (None, true) => crate::groups::chat::blank_face(px(DESCRIBE_FACE)),
-            (None, false) => Icon::new(IconName::Message).size(IconSize::Nav).color(cx.theme().colors.icon).into_any_element(),
-        };
-        let line = match &self.describe_error {
-            Some(error) => AnswerLine::new("describe-line", AnswerKind::Failed, error.clone()),
-            None => AnswerLine::new("describe-line", AnswerKind::Hint, said.words.clone()),
-        };
-        let label = said.button.clone().unwrap_or_else(|| "Ask Chief".into());
-        let send = Button::new("new-describe", label).pill().loading(self.describing).disabled(said.looking || self.form.creating)
-            .on_click(cx.listener(|this, _, _, cx| this.act(Act::Describe, cx)));
-        let c = &cx.theme().colors;
-        Some(
-            div().w_full().max_w(px(FORM_WIDTH)).pt(space::S2).pb(space::S5).flex().flex_col().gap(space::S5)
-                .child(kuvo_ui::TextInput::new(&self.new_describe).selector("new-describe-field").grows().leading(mark).trailing(send).line(line))
-                .child(div().flex().justify_center().text_ui(TypeSize::Caption).text_color(c.text_muted).child("or fill it in yourself"))
-                .into_any_element(),
+                    .child(measure.absolute().top_0().left_0().size_full())
+                    .child(self.face(cx))
+                    .child(div().id("new-name").debug_selector(|| "new-name".into()).role(gpui::Role::TextInput).aria_label("Name (optional)").w_full().max_w(NAME_WIDTH).pt(space::S3).pb(space::S5).child(self.name.clone()))
+                    .child(self.composer.clone())
+                    .child(div().debug_selector(|| "new-under".into()).w_full().min_h(UNDER).pt(space::S6).children(self.under(cx))),
+            ),
         )
     }
+}
 
-    /// A quiet way to Import Bots, at the foot, where New Bot's computer brings bots over.
-    fn new_import(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        // (The other app is on the computer this window is on: Runs on is where a new bot lives.)
-        if !self.client.imports_bots() {
-            return None;
+/// Its colors and its shapes (in that color), in a card under its face, which changes as they're
+/// picked. ← and → go through the colors, ↑ and ↓ the shapes.
+struct LookCard {
+    page: Entity<NewBotPage>,
+    focus: FocusHandle,
+    _page: Subscription,
+}
+
+impl EventEmitter<DismissEvent> for LookCard {}
+
+impl Focusable for LookCard {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl LookCard {
+    fn new(page: &Entity<NewBotPage>, cx: &mut App) -> Entity<Self> {
+        let page = page.clone();
+        cx.new(|cx| Self { focus: cx.focus_handle(), _page: cx.observe(&page, |_, _, cx| cx.notify()), page })
+    }
+
+    fn pick(&self, color: Option<&str>, shape: Option<&str>, cx: &mut Context<Self>) {
+        self.page.update(cx, |page, cx| page.pick_look(color, shape, cx));
+    }
+
+    fn key(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.modified() {
+            return;
         }
-        let c = cx.theme().colors.clone();
-        Some(
-            div()
-                .debug_selector(|| "new-import".into())
-                .pt(space::S8)
-                .flex()
-                .items_center()
-                .gap(space::S1)
-                .text_ui(TypeSize::Caption)
-                .text_color(c.text_muted)
-                .child("Switching from another bot app?")
-                .child(
-                    div()
-                        .id("new-import-link")
-                        .debug_selector(|| "new-import-link".into())
-                        .flex()
-                        .items_center()
-                        .gap(space::S0_5)
-                        .tab_index(0)
-                        .cursor_pointer()
-                        .text_color(c.text)
-                        .hover(|s| s.underline())
-                        .child("Bring your bots over")
-                        .child(kuvo_ui::OpensMark::new().small())
-                        .on_click(cx.listener(|this, _, _, cx| this.act(Act::ImportBots, cx))),
-                )
-                .into_any_element(),
-        )
+        let (colors, by) = match event.keystroke.key.as_str() {
+            "escape" => {
+                cx.stop_propagation();
+                return cx.emit(DismissEvent);
+            }
+            "left" => (true, -1),
+            "right" => (true, 1),
+            "up" => (false, -1),
+            "down" => (false, 1),
+            _ => return,
+        };
+        cx.stop_propagation();
+        self.page.update(cx, |page, cx| page.step_look(colors, by, cx));
     }
+}
 
-    /// The bot as it will look, large, with the box's colours and its shapes (in that colour) under it.
-    fn new_look(&self, templates: &Templates, cx: &mut Context<Self>) -> AnyElement {
+impl Render for LookCard {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = cx.theme().colors.clone();
-        let tone = c.art.bot.clone();
-        let Some(look) = self.form_look() else { return div().into_any_element() };
-        let looks = &templates.looks;
-        let colors = looks.colors.iter().map(|color| {
-            let on = *color == look.color;
-            let selector = format!("new-color-{color}");
-            let picked = color.clone();
-            let named = crate::queue::marks::color_name(color);
+        let page = self.page.read(cx);
+        let card = div()
+            .id("new-looks-card")
+            .debug_selector(|| "new-looks-card".into())
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
+            .occlude()
+            .popover_shell(cx)
+            .p(space::S4)
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(space::S2);
+        let (Some(looks), Some(look)) = (page.offered().map(|templates| templates.looks.clone()), page.look.clone()) else { return card };
+        // One to pick: named under the pointer and to VoiceOver, which says whether it's on.
+        let choice = |id: String, named: String, on: bool| {
+            let (selector, tip) = (id.clone(), named.clone());
             div()
-                .id(SharedString::from(selector.clone()))
+                .id(SharedString::from(id))
                 .debug_selector(move || selector)
-                .size(px(26.))
+                .role(gpui::Role::RadioButton)
+                .aria_label(named)
+                .aria_toggled(on.into())
                 .flex()
                 .items_center()
                 .justify_center()
+                .tab_index(0)
+                .cursor_pointer()
+                .tooltip(move |_, cx| Tooltip::new(tip.clone()).build(cx))
+        };
+        let colors: Vec<_> = looks.colors.iter().map(|color| {
+            let (on, picked) = (*color == look.color, color.clone());
+            choice(format!("new-color-{color}"), crate::queue::marks::color_name(color), on)
+                .size(px(26.))
                 .rounded(radius::PILL)
                 .border_2()
                 .border_color(if on { c.text } else { gpui::transparent_black() })
-                .tab_index(0)
-                .cursor_pointer()
                 .focus_visible(|s| s.border_color(c.accent))
-                .tooltip(move |_, cx| Tooltip::new(named.clone()).build(cx))
-                .on_click(cx.listener(move |this, _, _, cx| this.act(Act::FormColor(picked.clone()), cx)))
-                .child(div().size(px(18.)).rounded(radius::PILL).bg(kuvo_ui::bot::face_fill(kuvo_ui::bot::Shape::of(&look.shape), color, &tone)))
-        });
-        let shapes = looks.shapes.iter().map(|shape| {
-            let on = *shape == look.shape;
-            let selector = format!("new-shape-{shape}");
-            let picked = shape.clone();
-            let preview = Look { shape: shape.clone(), ..look.clone() };
-            let named = super::capitalized(shape);
-            div()
-                .id(SharedString::from(selector.clone()))
-                .debug_selector(move || selector)
+                .on_click(cx.listener(move |this, _, _, cx| this.pick(Some(&picked), None, cx)))
+                .child(div().size(px(18.)).rounded(radius::PILL).bg(kuvo_ui::bot::face_fill(kuvo_ui::bot::Shape::of(&look.shape), color, &c.art.bot)))
+        }).collect();
+        let shapes: Vec<_> = looks.shapes.iter().map(|shape| {
+            let (on, picked) = (*shape == look.shape, shape.clone());
+            choice(format!("new-shape-{shape}"), super::capitalized(shape), on)
                 .size(px(36.))
-                .flex()
-                .items_center()
-                .justify_center()
                 .rounded(radius::NAV)
                 .border_1()
-                .tab_index(0)
-                .cursor_pointer()
-                .when(on, |d| d.bg(c.card).border_color(c.accent).shadow(cx.theme().card_shadow()))
-                .when(!on, |d| d.border_color(gpui::transparent_black()).hover(|s| s.bg(c.hover)))
+                .border_color(if on { c.accent } else { gpui::transparent_black() })
+                .when(!on, |d| d.hover(|s| s.bg(c.hover)))
                 .focus_visible(|s| s.border_color(c.accent))
-                .tooltip(move |_, cx| Tooltip::new(named.clone()).build(cx))
-                .on_click(cx.listener(move |this, _, _, cx| this.act(Act::FormShape(picked.clone()), cx)))
-                .child(profile_face(&format!("new-shape-face-{shape}"), &preview, px(22.)))
-        });
-        div()
-            .debug_selector(|| "new-look".into())
-            .flex()
-            .flex_col()
-            .items_center()
-            .child(div().debug_selector(|| "new-face".into()).child(profile_face("new-bot", &look, px(FACE_SIZE))))
-            .child(div().pt(space::S4).flex().flex_wrap().items_center().justify_center().gap(space::S1_5).children(colors))
-            .child(div().pt(space::S2).flex().flex_wrap().items_center().justify_center().gap(space::S1_5).children(shapes))
-            .into_any_element()
+                .on_click(cx.listener(move |this, _, _, cx| this.pick(None, Some(&picked), cx)))
+                .child(profile_face(&format!("new-shape-face-{shape}"), &Look { shape: shape.clone(), ..look.clone() }, px(22.)))
+        }).collect();
+        let row = || div().flex().flex_none().items_center().justify_center().gap(space::S1_5);
+        card.child(row().children(colors)).child(row().children(shapes))
     }
-
-    fn new_name_field(&self, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap(space::S1_5)
-            .child(label("Name", cx))
-            .child(kuvo_ui::TextInput::new(&self.new_name).selector("new-name-field"))
-            .into_any_element()
-    }
-
-    /// What it should help with; started from a suggestion, it says which, with Clear.
-    fn new_job_field(&self, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let from = self.form_template().map(|template| template.name.clone());
-        div()
-            .flex()
-            .flex_col()
-            .gap(space::S1_5)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(space::S2)
-                    .child(label("What should it help with?", cx))
-                    .children(from.map(|name| {
-                        div()
-                            .debug_selector(|| "new-from".into())
-                            .flex()
-                            .items_center()
-                            .gap(space::S1_5)
-                            .text_ui(TypeSize::Caption)
-                            .child(div().text_color(c.text_muted).child(format!("From {name}")))
-                            .child(div().text_color(c.text_faint).child("·"))
-                            .child(
-                                div()
-                                    .id("new-template-clear")
-                                    .debug_selector(|| "new-template-clear".into())
-                                    .tab_index(0)
-                                    .cursor_pointer()
-                                    .text_color(c.accent_text)
-                                    .hover(|s| s.underline())
-                                    .child("Clear")
-                                    .on_click(cx.listener(|this, _, _, cx| this.act(Act::PickTemplate(None), cx))),
-                            )
-                    })),
-            )
-            .child(kuvo_ui::TextInput::new(&self.new_job).selector("new-job-field").multi_line(3))
-            .into_any_element()
-    }
-
-    /// Model, personality and computer: one row, each showing its default until changed.
-    fn new_pickers(&mut self, templates: &Templates, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let icon = |name: IconName, picked: bool| Icon::new(name).size(IconSize::XSmall).color(if picked { c.icon_on } else { c.icon }).into_any_element();
-
-        let model = crate::shot_points::capture("new-model-menu".into(), div().child(self.new_model(cx)));
-
-        // Personality: the default tone, or one of the box's, each with its whole description.
-        let personality = self.form_personality();
-        let picked = personality.as_ref().and_then(|id| templates.personalities.iter().find(|each| &each.id == id));
-        let mut choices = vec![(DEFAULT_TONE.to_owned(), DEFAULT_TONE_LINE.to_owned(), Act::FormPersonality(None), personality.is_none())];
-        choices.extend(templates.personalities.iter().map(|each| (each.name.clone(), each.description.clone(), Act::FormPersonality(Some(each.id.clone())), personality.as_ref() == Some(&each.id))));
-        let shown = picked.map(|each| each.name.clone()).unwrap_or_else(|| DEFAULT_TONE.to_owned());
-        let trigger = pill("new-personality", icon(IconName::Sparkle, picked.is_some()), shown, picked.is_some());
-        let personality = self.menu_popover("new-personality-popover".into(), trigger, choices, true, cx);
-
-        // Computer: where it lives and works (an away one listed, and can't be picked).
-        let computers: Vec<_> = if self.runs_on.len() > 1 {
-            self.runs_on
-                .iter()
-                .map(|row| {
-                    let key = (!row.here).then(|| row.computer.id.clone());
-                    let said = if !row.away { String::new() } else if row.updating { "Updating…".to_owned() } else { row.last_seen.map(|seen| format!("seen {}", crate::time::relative(seen, self.runs_on_now, crate::time::Direction::Past).short)).unwrap_or_else(|| "Away".into()) };
-                    let checked = key == self.form.on;
-                    (self.runs_on_name(key.as_deref()), said, Act::FormRunsOn(key), checked)
-                })
-                .collect()
-        } else {
-            vec![(self.runs_on_name(None), String::new(), Act::FormRunsOn(None), self.form.on.is_none())]
-        };
-        let elsewhere = self.form.on.is_some();
-        let computer_name = self.runs_on_name(self.form.on.as_deref());
-        let trigger = pill("new-runs-on", icon(IconName::Computer, elsewhere), computer_name.clone(), elsewhere)
-            .min_width(px(120.)).max_width(px(120.)).tooltip(computer_name);
-        // Keep the tab stop from taking the caret before the menu records where to return it.
-        let computer = div()
-            .capture_any_mouse_down(|_, window, _| window.prevent_default())
-            .child(self.menu_popover("new-runs-on-popover".into(), trigger, computers, false, cx));
-
-        div()
-            .debug_selector(|| "new-pickers".into())
-            .w_full()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_center()
-            .gap(space::S1_5)
-            .child(model)
-            .child(personality)
-            .child(computer)
-            .into_any_element()
-    }
-
-    fn new_model(&self, cx: &mut Context<Self>) -> AnyElement {
-        let color = cx.theme().colors.icon;
-        let icon = || Icon::new(IconName::Bot).size(IconSize::XSmall).color(color).into_any_element();
-        // Model: the box's starting model unless another's picked.
-        let width = px(168.);
-        let unavailable = |label: &str| {
-            pill("new-model", icon(), label.into(), false)
-                .min_width(width).max_width(width).disabled(true)
-        };
-        let starting = match (&self.starting, &self.offered) {
-            (Reading::Failed(why), _) | (_, Reading::Failed(why)) => return unavailable("Models unavailable").tooltip(why.clone()).into_any_element(),
-            (Reading::NotYet, _) | (_, Reading::NotYet) => return unavailable("Reading…").into_any_element(),
-            (Reading::Ready(starting), Reading::Ready(_)) => starting,
-        };
-        let model = self.form.model.clone().or_else(|| starting.clone());
-        let model_name = |model: &kuvo_box::typed::ModelRef| self.model_name(model).unwrap_or_else(|| model.id.clone());
-        // (An effort picked for it shows beside it, as on a bot's page.)
-        let effort = self.form.model.as_ref().and_then(|model| kuvo_box::models::effort_beside(model.variant.as_deref(), None));
-        let shown = match (model.as_ref().map(model_name), effort) {
-            (Some(name), Some(effort)) => format!("{name} · {effort}"),
-            (Some(name), None) => name,
-            (None, _) => "Picked for you".into(),
-        };
-        let mark = model.as_ref().and_then(|model| super::page::model_mark(&model.provider_id, IconSize::XSmall)).unwrap_or_else(icon);
-        // (Its first row, the box's own: "Default · Opus", its provider's mark, nothing crowding it.)
-        let unset = (starting.as_ref().map(|starting| format!("Default · {}", model_name(starting))).unwrap_or_else(|| "Picked for you".into()), String::new());
-        let open = self.model_opener(self.form.model.clone(), Some(unset), cx);
-        let trigger = pill("new-model", mark, shown.clone(), true).min_width(width).max_width(width).tooltip(shown);
-        PopoverMenu::view("new-model-popover", trigger, open).into_any_element()
-    }
-
-    /// The box's suggestions as cards, the first few unless all are asked for.
-    fn new_suggestions(&self, templates: &Templates, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let c = cx.theme().colors.clone();
-        let total = templates.templates.len();
-        let status = match &self.starting {
-            Reading::NotYet => Some(kuvo_ui::small::LoadingLabel::new("new-catalog-loading", "Loading…").into_any_element()),
-            Reading::Failed(why) => Some(kuvo_ui::CouldntLoad::new("new-catalog-failed", why.clone()).line()
-                .on_retry(cx.listener(|this, _, _, cx| this.act(Act::TryAgain, cx))).into_any_element()),
-            Reading::Ready(_) => None,
-        };
-        if let Some(status) = status {
-            return Some(div().flex().flex_col().items_center().child(status).into_any_element());
-        }
-        if total == 0 {
-            return None;
-        }
-        let all = self.form.all_suggestions || total <= FIRST_SUGGESTIONS;
-        let shown: Vec<&Template> = templates.templates.iter().take(if all { total } else { FIRST_SUGGESTIONS }).collect();
-        // As many in a row as fit (three at most), as wide as it was last drawn.
-        let width = self.suggestions_width.get();
-        let columns = ((f32::from(width) + f32::from(space::S3)) / (CARD_MIN_WIDTH + f32::from(space::S3))).floor().clamp(1., 3.) as usize;
-        let rows = shown.chunks(columns).map(|row| {
-            div()
-                .w_full()
-                .flex()
-                .items_stretch()
-                .gap(space::S3)
-                .children(row.iter().map(|template| self.suggestion_card(template, cx)))
-                // (A short last row keeps the cards' width.)
-                .children((row.len()..columns).map(|_| div().flex_1().min_w_0()))
-        }).collect::<Vec<_>>();
-        let link = |id: &'static str, words: String, act: Act| {
-            div()
-                .id(id)
-                .debug_selector(move || id.into())
-                .flex()
-                .items_center()
-                .gap(space::S0_5)
-                .tab_index(0)
-                .cursor_pointer()
-                .text_color(c.text_muted)
-                .hover(|s| s.text_color(c.text))
-                .child(words)
-                .on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx)))
-        };
-        let more = (total > FIRST_SUGGESTIONS).then(|| {
-            if self.form.all_suggestions { link("new-show-all", "Show Fewer".into(), Act::AllSuggestions(false)) } else { link("new-show-all", format!("Show All ({total})"), Act::AllSuggestions(true)) }
-        });
-        let measured = self.suggestions_width.clone();
-        Some(
-            div()
-                .debug_selector(|| "new-suggestions".into())
-                .relative()
-                .w_full()
-                .max_w(px(SUGGESTIONS_WIDTH))
-                .flex()
-                .flex_col()
-                .child(Divider::horizontal())
-                .child(
-                    ListHeader::new("new-suggestions-heading", "Suggestions").end_slot(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::S2)
-                            .text_ui(TypeSize::Caption)
-                            .children(more),
-                    ),
-                )
-                .child(div().flex().flex_col().gap(space::S3).children(rows))
-                .child(
-                    gpui::canvas(
-                        move |bounds, window, _| {
-                            if measured.get() != bounds.size.width {
-                                measured.set(bounds.size.width);
-                                window.refresh();
-                            }
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
-                )
-                .into_any_element(),
-        )
-    }
-
-    fn suggestion_card(&self, template: &Template, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let picked = self.form.template.as_ref() == Some(&template.id);
-        let id = template.id.clone();
-        let look = template.look.clone().or_else(|| self.form_look());
-        let card = kuvo_ui::OptionCard::new(format!("new-suggestion-{}", template.id), template.name.clone())
-            .mark(kuvo_ui::OptionMark::None)
-            .compact()
-            .description(template.job.clone())
-            .selected(picked)
-            .on_click(cx.listener(move |this, _, _, cx| this.act(Act::PickTemplate(Some(id.clone())), cx)));
-        let card = match look {
-            Some(look) => card.leading(profile_face(&format!("new-suggestion-face-{}", template.id), &look, px(36.))),
-            None => card,
-        };
-        let card = if picked { card.title_end(Icon::new(IconName::Check).size(IconSize::XSmall).color(c.accent_text)) } else { card };
-        div().flex_1().min_w_0().child(card).into_any_element()
-    }
-}
-
-/// A field's name, over it.
-fn label(words: &'static str, cx: &App) -> gpui::Div {
-    div().text_ui(TypeSize::Small).medium().text_color(cx.theme().colors.text_muted).child(words)
-}
-
-/// One of the picker row's: its icon, what's chosen (stronger once it's not the default) and a
-/// chevron. `key`-menu, for tests.
-fn pill(key: &str, icon: AnyElement, shown: String, chosen: bool) -> kuvo_ui::Dropdown {
-    kuvo_ui::Dropdown::new(format!("{key}-menu"), shown.clone())
-        .chip()
-        .tab_stop()
-        .leading(icon)
-        .max_width(px(240.))
-        .muted(!chosen)
-        .value_selector(format!("{key}-value-{shown}"))
 }

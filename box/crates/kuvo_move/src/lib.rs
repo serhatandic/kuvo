@@ -59,6 +59,32 @@ pub enum Error {
     AppPreferences(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
+impl Error {
+    /// What a person is told where this stops setting Kuvo up or a move. What it is in the code is for
+    /// the log.
+    pub fn said(&self) -> String {
+        let words = match self {
+            #[cfg(target_os = "macos")]
+            Self::Database(_) | Self::Sql(_) => UNREADABLE,
+            Self::Input { .. } => UNREADABLE,
+            // (One of Kuvo's own is in words already; the system's names a file or a number.)
+            Self::Io(error) if error.raw_os_error().is_some() => match error.kind() {
+                io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => "This computer’s disk is full, so Kuvo couldn’t be set up. Free up some space, then try again.",
+                io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => "Kuvo isn’t allowed to write in its folder, .kuvo-code in your home folder. Check that you own it, then try again.",
+                _ => UNFINISHED,
+            },
+            Self::AppFolder(_) | Self::PreviousMove(_) | Self::Busy(_) => UNFINISHED,
+            Self::UnknownHome(_) => "Kuvo doesn’t recognize what’s in its folder, .kuvo-code in your home folder, and left it as it is. Move that folder somewhere else, then try again.",
+            _ => return self.to_string(),
+        };
+        eprintln!("Setting Kuvo up stopped: {self}");
+        words.into()
+    }
+}
+
+const UNFINISHED: &str = "Kuvo couldn’t finish setting up this time, and kept everything of yours. Try again.";
+const UNREADABLE: &str = "Kuvo couldn’t read some of its files on this computer, and left them as they are. Try again.";
+
 /// A boundary reached after all writes for a machine step are durable.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Step {
@@ -191,26 +217,42 @@ fn app_source(app: &Path) -> Result<Option<install::Verdict>, Error> {
             return Ok(Some(install::Verdict::AppBox));
         }
     }
-    let rules: &[(&str, &[&str])] = &[
-        (
-            "",
-            &[
-                "engine", "box", "desktop", "Caches", "cache", "tmp", "logs", "Logs", "opencode",
-            ],
-        ),
-        ("opencode", &["cache"]),
-        ("box", &["run", "bin"]),
-    ];
-    for (folder, excluded) in rules {
-        for entry in entries(&app.join(folder))? {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if !name.starts_with('.') && !excluded.contains(&name.as_ref()) {
-                return Ok(Some(install::Verdict::App07));
-            }
+    // (What the move brings over: a folder with none of it isn't the earlier app's to move.)
+    for name in APP_DATA {
+        if holds_a_file(&app.join(name))? {
+            return Ok(Some(install::Verdict::App07));
+        }
+    }
+    for entry in entries(&app.join("box"))? {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with('.') && !["run", "bin"].contains(&name.as_ref()) && holds_a_file(&entry.path())? {
+            return Ok(Some(install::Verdict::App07));
         }
     }
     Ok(None)
+}
+
+/// What the retired Mac app kept in its folder, beside its box.
+const APP_DATA: &[&str] = &[
+    "opencode/data", "opencode/config", "opencode/state", "opencode/workspace", "opencode-files",
+    "Chats", "Attachments", "Browser", "agents", "bots", "groups", "integrations", "wakes",
+    "agent-letters.json", "agent-letters-seen.json", "agent-messages.json", "bots.json", "groups.json",
+    "personalities.json", "personalities-removed.json", "phone-link.json",
+];
+
+/// Whether there's a file at this path or anywhere under it. (Finder's own notes aren't.)
+fn holds_a_file(path: &Path) -> io::Result<bool> {
+    let Some(meta) = metadata(path)? else { return Ok(false) };
+    if !meta.is_dir() {
+        return Ok(true);
+    }
+    for entry in entries(path)? {
+        if entry.file_name() != ".DS_Store" && holds_a_file(&entry.path())? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Resolve known in-home paths without using a linked directory as a write target.

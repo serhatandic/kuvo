@@ -119,6 +119,15 @@ impl Generator {
             "static SHAPE_{id}: crate::shape::Shape = {check};"
         )
         .unwrap();
+        // (A type of its own has one shape, so what holds it can be read by it.)
+        if self.shapes[id].ty.starts_with("crate::routes::types::") {
+            writeln!(
+                self.checks,
+                "impl crate::later::Shaped for {} {{ const SHAPE: &'static crate::shape::Shape = &SHAPE_{id}; }}",
+                self.shapes[id].ty
+            )
+            .unwrap();
+        }
         id
     }
 

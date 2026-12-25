@@ -7,7 +7,8 @@
 //! reinstall (Keep Data) or erases it with what Kuvo left beside it (All Data).
 //!
 //! On Windows and Linux the app goes too, with all the system knows of it (`leaving/app.rs`,
-//! `leaving/linux_app.rs`): its own uninstall (Installed apps, `Kuvo.exe --uninstall`; on Linux
+//! `leaving/linux_app.rs`), and on a Mac it goes to the Trash (`leaving/mac_app.rs`). There, its own
+//! uninstall (Installed apps, `Kuvo.exe --uninstall`; on Linux
 //! `install.sh --uninstall`) is this removal, asked from outside the app.
 //!
 //! What works without Kuvo stays (#5626): project folders and their branches, and the coding
@@ -38,6 +39,10 @@ use crate::storage::Files;
 mod app;
 #[cfg(windows)]
 pub use app::{Changing, hand_over_app, remove_app_alone};
+#[cfg(target_os = "macos")]
+mod mac_app;
+#[cfg(target_os = "macos")]
+pub use mac_app::{MacApp, changing_on_a_mac};
 #[cfg(unix)]
 mod linux_app;
 #[cfg(unix)]
@@ -58,6 +63,12 @@ const APP_ID: &str = "run.kuvo.code";
 const RECEIPTS: &str = ".kuvo-code-removal-receipts";
 /// Kuvo's folder there, while it's being deleted; its process's number follows.
 const DETACHED: &str = "erase-removal-";
+/// How long a window that says Kuvo was removed has to be read and closed.
+#[cfg(unix)]
+const READ: Duration = Duration::from_secs(120);
+/// How long the open app has to end once it's asked to.
+#[cfg(unix)]
+const CLOSING: Duration = Duration::from_secs(20);
 
 /// What's removed.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -129,6 +140,9 @@ pub struct Places {
     /// The app, where it would be installed for this account: Windows' (never for a scratch one) and
     /// Linux's.
     app: Option<kuvo_installed_app::App>,
+    /// The app of this Mac, where it said it opens.
+    #[cfg(target_os = "macos")]
+    pub mac_app: Option<MacApp>,
     /// How long another program may hold something open in the folder before its erase is given up.
     #[cfg(windows)]
     pub held: Duration,
@@ -172,6 +186,8 @@ impl Places {
         Ok(Self {
             #[cfg(unix)]
             app: linux_app_of(&account, platform),
+            #[cfg(target_os = "macos")]
+            mac_app: mac_app::MacApp::of(&account.join(".kuvo-code"), platform),
             home: account.join(".kuvo-code"),
             tmp: if real { PathBuf::from(if platform == Platform::Mac { "/private/tmp" } else { "/tmp" }) } else { account.join("tmp") },
             account,
@@ -186,8 +202,12 @@ impl Places {
         })
     }
 
-    /// Whether the app is installed here and goes with Kuvo (Windows' and Linux's).
+    /// Whether the app is installed here and goes with Kuvo.
     pub fn app_goes(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.mac_app.is_some() {
+            return true;
+        }
         self.app.as_ref().is_some_and(kuvo_installed_app::App::installed)
     }
 
@@ -215,6 +235,8 @@ impl Places {
         Ok(Self {
             #[cfg(unix)]
             app: linux_app_of(&account, platform),
+            #[cfg(target_os = "macos")]
+            mac_app: mac_app::MacApp::of(&account.join(".kuvo-code"), platform),
             home: account.join(".kuvo-code"),
             tmp: account.join("tmp"),
             tools: Some(tools),
@@ -379,7 +401,6 @@ pub fn give_up(home: &Path, job: &Job, problem: &str) -> bool {
     let note = serde_json::json!({"choice": job.choice, "problems": [format!("{problem}{left}")]});
     if !home.join("run").is_dir() {
         // (Its folder moved aside and not all deleted: noted beside it, for who waits to hear.)
-        #[cfg(not(target_os = "macos"))]
         if let Some(account) = home.parent()
             && let Err(error) = Files::new(account.join(RECEIPTS)).write(FAILED_BESIDE, &note)
         {
@@ -404,7 +425,7 @@ pub fn give_up(home: &Path, job: &Job, problem: &str) -> bool {
 
 /// Carries the removal out once nothing of Kuvo's runs here: the startup entries first (by
 /// `startup`), then the sign-ins outside the folder, then the folder kept (Keep) or erased with
-/// what's beside it (All), and last, on Windows and Linux, the app. `backup`: an already
+/// what's beside it (All), and last the app, which on a Mac goes to the Trash. `backup`: an already
 /// journaled pre-wipe backup point from a released computer.
 pub fn finish(places: &Places, choice: Choice, backup: Option<&Value>, startup: Startup) -> io::Result<Report> {
     #[cfg(unix)]
@@ -413,6 +434,8 @@ pub fn finish(places: &Places, choice: Choice, backup: Option<&Value>, startup: 
     #[cfg(unix)]
     {
         linux_app::remove(places, in_keyring, &mut report);
+        #[cfg(target_os = "macos")]
+        mac_app::to_the_trash(places, &mut report);
         linux_app::note_left(places, &report);
     }
     #[cfg(windows)]
@@ -525,14 +548,14 @@ fn erase_home(places: &Places) -> io::Result<()> {
     }
 }
 
-/// The app where it would be installed on Linux; a Mac's isn't Kuvo's to remove.
+/// The app where it would be installed on Linux.
 #[cfg(unix)]
 fn linux_app_of(account: &Path, platform: Platform) -> Option<kuvo_installed_app::App> {
     matches!(platform, Platform::Linux | Platform::Wsl).then(|| kuvo_installed_app::App::in_home(account))
 }
 
 /// Whether nothing in Kuvo's folder is a Kuvo's: the app's own settings at most, and what setting it
-/// up had staged. (None there: nothing is.)
+/// up had staged. (None there: nothing is. On a Mac, where the app says it opens too.)
 fn only_the_apps(home: &Path) -> io::Result<bool> {
     let entries = match fs::read_dir(home) {
         Ok(entries) => entries,
@@ -541,7 +564,7 @@ fn only_the_apps(home: &Path) -> io::Result<bool> {
     };
     for entry in entries {
         let name = entry?.file_name();
-        if name != "desktop" && name != "updates" {
+        if name != "desktop" && name != "updates" && !(cfg!(target_os = "macos") && name == "app") {
             return Ok(false);
         }
     }
@@ -929,6 +952,13 @@ pub fn hand_over(home: &Path, job: &Job) -> io::Result<()> {
     start_worker(home, &["remove-kuvo"])
 }
 
+/// The app of this Mac was deleted: has a worker outside this resident stop Kuvo here (`kuvo-box
+/// app-deleted`), with all that's in its folder kept.
+#[cfg(target_os = "macos")]
+pub fn stop_without_app(home: &Path) -> io::Result<()> {
+    start_worker(home, &["app-deleted"])
+}
+
 /// Starts this program outside Kuvo's folders to carry a removal out.
 fn start_worker(home: &Path, args: &[&str]) -> io::Result<()> {
     let program = std::env::current_exe()?;
@@ -997,7 +1027,6 @@ pub fn failed(home: &Path) -> Option<String> {
         noted["problems"][0].as_str().map(str::to_owned)
     };
     let noted = read(Files::new(home.to_owned()), FAILED);
-    #[cfg(not(target_os = "macos"))]
     let noted = noted.or_else(|| read(Files::new(home.parent()?.join(RECEIPTS)), FAILED_BESIDE));
     noted
 }
@@ -1005,7 +1034,6 @@ pub fn failed(home: &Path) -> Option<String> {
 /// Forgets why the last one stopped, as another begins: it's never read as this one's.
 pub fn forget_failed(home: &Path) {
     let _ = files::remove_file_synced(&home.join(FAILED));
-    #[cfg(not(target_os = "macos"))]
     if let Some(account) = home.parent() {
         let _ = files::remove_file_synced(&account.join(RECEIPTS).join(FAILED_BESIDE));
     }

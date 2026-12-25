@@ -322,7 +322,7 @@ impl MarketplaceService {
             _ => return Came::Said("That's asked on a card.".into()),
         };
         let step = AtOnce {
-            kind: KIND, title: plain_title(skill), words, look: None, undo: "Undo", show: None, changes: Vec::new(),
+            kind: KIND, title: plain_title(skill), words, line: None, look: None, undo: "Undo", show: None, changes: Vec::new(),
             open: (!matches!(act, Act::Delete { .. })).then(|| format!("skill:{skill}")), payload: json!(act),
         };
         Came::Done(step, format!("{told} The user sees that here, with Undo."))

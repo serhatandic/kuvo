@@ -178,7 +178,7 @@ impl TestCommand {
 
     /// A command whose agent names its shell's process and follows its output (OpenCode's).
     fn named(output: &str, pid: u32, started: Option<u64>) -> (Arc<Self>, Arc<AtomicBool>) {
-        Self::build(output, CommandProcess { pid: Some(pid), started, follows_output: true })
+        Self::build(output, CommandProcess { pid: Some(pid), started, follows_output: true, ..Default::default() })
     }
 
     fn build(output: &str, process: CommandProcess) -> (Arc<Self>, Arc<AtomicBool>) {
@@ -1251,26 +1251,70 @@ async fn a_working_subagent_is_never_flagged_as_producing_nothing() {
     assert!(fixture.work.notices.read().is_empty());
 }
 
-/// A build submitted through run_in_background can spend a long time waiting
-/// for a compiler slot without printing or using CPU.
+/// A turn waiting for the build it sent to the background, in a step of its own, is no silence
+/// however long the build waits for a compiler slot; once that step ends its quiet counts, though
+/// the build still runs.
 #[tokio::test]
-async fn a_queued_background_build_does_not_wake_the_overseer() {
+async fn a_turn_waiting_in_a_step_for_its_background_build_does_not_wake_the_overseer() {
     let t0 = 1_701_930_000_000u64;
     let fixture = fixture(Some(FakeProcesses::new(command_tree(900, t0)))).await;
     led(&fixture, "ses_build", "Build");
     let (source, _) = TestCommand::named("Waiting", 901, Some(t0 + 10));
-    let id = fixture.background.add(
+    fixture.background.add(
         "ses_build", "/work", "cargo build", source, t0, WorkOrder::next(), false,
     );
     let stalls = fixture.work.stalls();
     stalls.check_at(t0).await;
+    stalls.note_agent_event("ses_build", "session.tool.called", &json!({"id": "wait"}), t0 + 1);
     let done = t0 + 90 * MIN;
     stalls.check_at(done).await;
     assert_eq!(stalls_file(fixture._home.path()).get("ses_build"), None);
     assert!(fixture.agent.prompts_for("ses_lead").is_empty());
-    fixture.background.end(&id, Some(0));
+    stalls.note_agent_event("ses_build", "session.tool.success", &json!({"id": "wait"}), done);
     stalls.check_at(done + ms(SILENT_TURN)).await;
     assert_eq!(fixture.agent.prompts_for("ses_lead").len(), 1);
+}
+
+/// A command left running says nothing of the turn: one whose agent went quiet beside it is as
+/// stuck as any.
+#[tokio::test]
+async fn a_background_command_does_not_hide_a_silent_turn() {
+    let t0 = 1_701_935_000_000u64;
+    let fixture = fixture(Some(FakeProcesses::new(command_tree(900, t0)))).await;
+    led(&fixture, "ses_quiet", "Quiet");
+    let (source, _) = TestCommand::named("Serving", 901, Some(t0 + 10));
+    fixture.background.add(
+        "ses_quiet", "/work", "npm run dev", source, t0, WorkOrder::next(), false,
+    );
+    let stalls = fixture.work.stalls();
+    stalls.check_at(t0).await;
+    stalls.check_at(t0 + ms(SILENT_TURN) - MIN).await;
+    assert_eq!(stalls_file(fixture._home.path()).get("ses_quiet"), None);
+    stalls.check_at(t0 + ms(SILENT_TURN)).await;
+    assert_eq!(stalls_file(fixture._home.path())["ses_quiet"]["reason"], "silent");
+    assert_eq!(fixture.agent.prompts_for("ses_lead").len(), 1);
+}
+
+/// A step its agent never began, with nothing asked about it, is said to be stuck; one that waits
+/// for the person isn't.
+#[tokio::test]
+async fn a_command_its_agent_never_started_is_said_to_be_stuck() {
+    let fixture = fixture(Some(FakeProcesses::new(Vec::new()))).await;
+    led(&fixture, "ses_never", "Never");
+    let t0 = 1_701_937_000_000u64;
+    let (source, _) = TestCommand::build("", CommandProcess { unstarted: true, ..Default::default() });
+    add_foreground(&fixture, "ses_never", "git status", &source, t0);
+    let stalls = fixture.work.stalls();
+    stalls.check_at(t0).await;
+    stalls.check_at(t0 + ms(NO_OUTPUT_STALL) - MIN).await;
+    assert_eq!(stalls_file(fixture._home.path()).get("ses_never"), None);
+    stalls.check_at(t0 + ms(NO_OUTPUT_STALL)).await;
+    assert_eq!(stalls_file(fixture._home.path())["ses_never"]["words"], "Stuck: command never started");
+    let told = fixture.agent.prompts_for("ses_lead");
+    assert_eq!(told.len(), 1);
+    let text = told[0]["text"].as_str().unwrap();
+    assert!(text.contains("git status") && text.contains("never started"), "{text}");
+    assert!(!text.contains("CPU") && !text.contains("output"), "{text}");
 }
 
 /// A stale parent must not mask the bot the session reports to.

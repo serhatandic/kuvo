@@ -40,5 +40,6 @@ url = "2"
 webpki-roots = "1"
 
 [dev-dependencies]
+kuvo_protocol = { path = "../kuvo_protocol", features = ["later-cases"] }
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "process", "test-util"] }

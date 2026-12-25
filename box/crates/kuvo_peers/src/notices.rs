@@ -97,6 +97,11 @@ impl Marks {
         kept::write_durable(&Self::path(run), self)
     }
 
+    /// What another computer says was decided: one it words as this one doesn't know is left out.
+    fn told<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        kuvo_protocol::later::rows(from).map(Self)
+    }
+
     fn mark(&mut self, id: String, decision: Decision) {
         self.0
             .entry(id)
@@ -137,6 +142,7 @@ impl Marks {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct MarkPublication {
+    #[serde(deserialize_with = "Marks::told")]
     pub marks: Marks,
     #[serde(rename = "marksBase", skip_serializing_if = "Option::is_none")]
     pub base: Option<Millis>,

@@ -1,6 +1,6 @@
 //! Installing again after Remove Kuvo, Keep Data goes on with what was kept, and a Kuvo that stopped is
 //! started again: in a scratch account, where nothing starts by itself. (A Mac's own is Kuvo Helper's to
-//! start: what's here of it is that a start that fails changes nothing.)
+//! start: what's here of it is that it's asked to, and that a start that fails changes nothing.)
 
 mod support;
 
@@ -191,6 +191,45 @@ fn a_kuvo_that_cant_write_its_files_says_so_instead_of_starting() {
 }
 
 /// Everything in `folder`, by its path.
+/// A Mac's own Kuvo in `home`, with an app to open it from.
+#[cfg(unix)]
+fn a_macs_own(user: &Path, home: &Home) {
+    fs::create_dir_all(home.root().join("box")).unwrap();
+    fs::write(home.root().join("box/kind"), "mac\n").unwrap();
+    let program = home.bin().join("Kuvo Helper.app/Contents/MacOS/Kuvo Helper");
+    fs::create_dir_all(program.parent().unwrap()).unwrap();
+    fs::write(&program, "").unwrap();
+    fs::create_dir_all(user.join("Fixture.app/Contents")).unwrap();
+    fs::write(user.join("Fixture.app/Contents/Info.plist"), "<plist><dict><key>CFBundleIdentifier</key><string>run.kuvo.code.fixture</string></dict></plist>").unwrap();
+}
+
+/// Kept as Remove Kuvo keeps it, and as it's left where the app was deleted: a Mac's app, installed and
+/// opened again, has Kuvo Helper start at login once more and starts Kuvo with all it had.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_s_app_opened_again_starts_the_kuvo_that_was_kept() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for left in [&["run/off", "run/removed.json"][..], &["run/paused"]] {
+        let (_scratch, user, home) = set_up();
+        a_macs_own(&user, &home);
+        let tools = user.join("tools");
+        fs::create_dir_all(&tools).unwrap();
+        fs::create_dir_all(user.join("Library/LaunchAgents")).unwrap();
+        // (Nothing of Kuvo's is known to launchd, until it's told of it.)
+        fs::write(tools.join("launchctl"), format!("#!/bin/sh\necho \"$1\" >> '{0}/asked'\n[ \"$1\" = print ] && exit 1\n[ \"$1\" = bootstrap ] && [ -e '{1}/off' ] && exit 5\nexit 0\n", user.display(), home.run().display())).unwrap();
+        fs::set_permissions(tools.join("launchctl"), fs::Permissions::from_mode(0o700)).unwrap();
+        for mark in left {
+            fs::write(home.root().join(mark), if mark.ends_with("json") { r#"{"choice":"keep","removed":[],"signedOut":[],"kept":[],"problems":[]}"# } else { "" }).unwrap();
+        }
+        let answer = installed_with(&user, &[("KUVO_TEST_UNINSTALL_TOOLS", tools.as_os_str())]);
+        assert_eq!((&answer["verdict"], &answer["started"]), (&Value::from("ours"), &Value::from(true)), "{answer}");
+        assert!(fs::read_to_string(user.join("asked")).unwrap().contains("bootstrap"));
+        assert_eq!(fs::read_dir(user.join("Library/LaunchAgents")).unwrap().count(), 1, "it starts at login again");
+        assert!(!home.run().join("off").exists() && !home.root().join("run/removed.json").exists());
+        assert!(home.root().join("agents/sessions/ses_kept/session.json").exists());
+    }
+}
+
 fn files_in(folder: &Path, found: &mut BTreeMap<PathBuf, Vec<u8>>) {
     for entry in fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();
@@ -224,13 +263,7 @@ fn a_start_that_fails_leaves_the_kuvo_that_is_set_up_as_it_is() {
             fs::set_permissions(tools.join(name), fs::Permissions::from_mode(0o700)).unwrap();
         };
         if cfg!(target_os = "macos") {
-            fs::create_dir_all(home.root().join("box")).unwrap();
-            fs::write(home.root().join("box/kind"), "mac\n").unwrap();
-            let program = home.bin().join("Kuvo Helper.app/Contents/MacOS/Kuvo Helper");
-            fs::create_dir_all(program.parent().unwrap()).unwrap();
-            fs::write(&program, "").unwrap();
-            fs::create_dir_all(user.join("Fixture.app/Contents")).unwrap();
-            fs::write(user.join("Fixture.app/Contents/Info.plist"), "<plist><dict><key>CFBundleIdentifier</key><string>run.kuvo.code.fixture</string></dict></plist>").unwrap();
+            a_macs_own(&user, &home);
             tool("launchctl", "echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5");
             tool("open", "exit 1");
         } else {
@@ -259,4 +292,56 @@ fn a_start_that_fails_leaves_the_kuvo_that_is_set_up_as_it_is() {
         assert_eq!(after.get(file), Some(bytes), "{} was changed", file.display());
     }
     assert!(!home.run().join("off").exists() && !home.root().join("trash").exists());
+}
+
+/// A disk image or a setup over data from before 0.8.0 names 0.8.0 to download, whatever version its own
+/// release requires, and changes nothing.
+#[cfg(unix)]
+#[test]
+fn a_release_that_requires_a_later_stop_still_sends_older_data_through_0_8_0() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use ed25519_dalek::Signer as _;
+    use serde_json::json;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let user = scratch.path().canonicalize().unwrap();
+    let home = Home::new(user.join(".kuvo-code")).unwrap();
+    let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+    let public = STANDARD.encode(key.verifying_key().as_bytes());
+    let media = user.join("media");
+    fs::create_dir_all(&media).unwrap();
+    fs::write(media.join("pack.tar.gz"), "").unwrap();
+    let pack = json!({"url": "https://example.invalid/pack.tar.gz", "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"});
+    let target = kuvo_keeper::manifest::local_target().unwrap();
+    let manifest = json!({"kuvo": "box/2", "version": "1.2.0", "requires": "0.9.0", "spreads": true, "launch": "rust",
+        "switchAt": "2026-01-01T00:00:00Z", "pack": pack, "packs": {target: pack}}).to_string();
+    let signature = key.sign(format!("kuvo-box v1\n{manifest}").as_bytes());
+    fs::write(media.join("boxes.json"), json!({"key": public, "manifest": STANDARD.encode(&manifest),
+        "signature": STANDARD.encode(signature.to_bytes())}).to_string()).unwrap();
+    let mut command = support::box_command_with(home.root(), &user);
+    if cfg!(target_os = "macos") {
+        let app = user.join("Fixture.app");
+        fs::create_dir_all(app.join("Contents")).unwrap();
+        fs::write(app.join("Contents/Info.plist"), "<plist><dict><key>CFBundleIdentifier</key><string>run.kuvo.code.fixture</string></dict></plist>").unwrap();
+        let earlier = user.join("Library/Application Support/run.kuvo.code.fixture/opencode/data");
+        fs::create_dir_all(&earlier).unwrap();
+        fs::write(earlier.join("opencode.db"), "sessions").unwrap();
+        command.arg("install-media").arg(&media).arg(".kuvo-code").arg(app);
+    } else {
+        kuvo_store::files::create_private_dirs(home.root()).unwrap();
+        kuvo_store::layout::publish(&home).unwrap();
+        command.args(["install-linux", "new"]).arg(&media).arg(".kuvo-code");
+    }
+    let mut before = BTreeMap::new();
+    files_in(&user, &mut before);
+    let output = command.env("KUVO_TEST_RELEASE_KEY", public).output().unwrap();
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"));
+    assert_eq!(answer["result"], "refused", "{answer}");
+    assert_eq!(answer["download"]["label"], "Download Kuvo 0.8.0", "{answer}");
+    assert!(answer["download"]["url"].as_str().is_some_and(|url| url.contains("/v0.8.0")), "{answer}");
+    let mut after = BTreeMap::new();
+    files_in(&user, &mut after);
+    for (file, bytes) in &before {
+        assert_eq!(after.get(file), Some(bytes), "{} was changed", file.display());
+    }
 }

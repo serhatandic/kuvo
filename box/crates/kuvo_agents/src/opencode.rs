@@ -4,7 +4,9 @@
 //! providers (`opencode-go`, `anthropic`…), its MCP servers the computer's settings it reads
 //! itself, and it never offers its plan mode.
 
+mod asks;
 mod carried;
+pub mod from_agents;
 pub(crate) mod events;
 mod generate;
 mod native_sign_ins;
@@ -17,6 +19,7 @@ mod shells;
 pub mod server;
 mod thread;
 mod titles;
+mod withheld;
 
 use std::{
     collections::{BTreeMap, HashMap},

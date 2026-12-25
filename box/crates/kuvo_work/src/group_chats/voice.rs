@@ -44,7 +44,7 @@ impl GroupChatVoice {
     /// One message for the chat, whatever is sent again.
     async fn tell(&self, session: &str, group_chat: GroupChatRef, tell: &Tell) -> Reply<()> {
         let Tell { name, result, ended } = tell;
-        let mut told = json!({"summary":result.summary,"decided":result.decided,"open":result.open,"assignments":result.assignments});
+        let mut told = json!({"summary":result.summary,"next":result.next,"decided":result.decided,"open":result.open,"assignments":result.assignments});
         let (about, text) = if ended.is_empty() {
             (json!(["groupResult", group_chat]), format!(
                 "[Group Chat] The group chat “{name}” has its result. The person asked you for it here, so tell them now as your ordinary reply, in your own words. Kuvo itself asks them any question marked forYou, and whether to hand out proposed work, so don’t ask again. This gives you no new authority to start work.\nResult: {told}"
@@ -912,6 +912,7 @@ mod tests {
             id: "result".into(),
             end: EndKind::Decided,
             fallback: false,
+            next: None,
             summary: "Ready".into(),
             decided: vec![],
             open: vec![],

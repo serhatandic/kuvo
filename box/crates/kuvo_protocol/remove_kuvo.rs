@@ -39,13 +39,15 @@ pub(super) fn add_beside(shape: &mut Shape, beside: &str, extra: &Field) -> usiz
 
 /// GET kuvo/removal: what removing Kuvo from this computer does, for its sheet. `computer` names
 /// it; `line` is the sheet's one calming line, `mainMoves` (the main computer) who takes its role
-/// first. `choices` are Keep Data (`keep`) and All Data (`all`), never one picked for you; a choice
+/// first. `choices` are Keep Data (`keep`) and All Data (`all`), the first one picked; a choice
 /// with `why` can't be done here. All Data says its `size`; neither touches the coding agents'
 /// programs or their own sign-ins. `uncommitted` lists Kuvo's worktrees here with
 /// work that isn't committed (each `line` as drawn, `path` to open or copy), and `discard` is the
 /// box's words for the box a client asks to have ticked before All Data. `done` says what's left
-/// once each choice is done (on a Mac, `app`: Kuvo Code.app still to move to the Trash).
-/// `why`: Kuvo can't be removed from here at all.
+/// once each choice is done. `trash` (asked on that Mac itself, where its app goes to the Trash as the
+/// last step): what's said instead once `kuvo-box removal-ended` says that it has.
+/// `why`: Kuvo can't be removed from here at all. `state`: a removal is under way; `problem`: why the last
+/// one stopped.
 ///
 /// POST kuvo/removal {"choice","discard?"}: All Data with uncommitted work needs `discard`, the
 /// number of those worktrees. The box leaves your setup first (the main computer hands its role
@@ -97,7 +99,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 "discard?": "string",
                 "button": "string",
                 "done": {"object": {"keep": words, "all": words}},
-                "app?": "string",
+                "trash?": {"object": {"keep": "string", "all": "string"}},
+                "state?": {"literal": "removing"},
+                "problem?": "string",
                 "why?": "string"
             }}
         }

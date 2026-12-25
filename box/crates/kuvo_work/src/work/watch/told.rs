@@ -533,11 +533,13 @@ impl Kept {
         self.add_lines(&[(starter.to_owned(), line)], true).await;
     }
 
-    /// A report for `starter`, kept until it's sent, and noted told (`from` as for `note_told`).
+    /// A report for `starter`, kept until it's sent, and noted told (`from` as for `note_told`): its
+    /// finish waits no longer, once it's kept.
     pub async fn tell_report(&self, starter: &str, line: String, report: Report, from: Option<&str>) {
         let (starter, from) = (starter.to_owned(), from.map(str::to_owned));
         self.save(move |kept| {
             kept.add_report_now(&starter, line, report.clone());
+            kept.let_go_of_now(&report.session);
             kept.note_told_now(&report.session, report.note, from.as_deref());
         })
         .await;
@@ -559,6 +561,7 @@ impl Kept {
             let waiting = waiting.filter_map(|row| serde_json::from_value::<Waiting>(row).ok());
             for report in waiting.flat_map(|waiting| waiting.reports.into_values()) {
                 if kept.session_told_now(&report.session).at < report.note.at {
+                    kept.let_go_of_now(&report.session);
                     kept.note_told_now(&report.session, report.note, None);
                 }
             }

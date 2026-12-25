@@ -780,6 +780,11 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Ok((Vec::new(), Vec::new())) })
     }
 
+    /// The conversations that ask something now; none where only `asks` of each can say.
+    fn asking(&self) -> AgentCall<'_, Option<BTreeSet<String>>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Its ask `ask` answered with `body`: a permission's `decision` (`once`, `always`,
     /// `reject`), a question's `answer`.
     fn answer_ask<'a>(&'a self, _id: &'a str, _ask: &'a str, _body: Value) -> AgentCall<'a, ()> {
@@ -801,6 +806,21 @@ pub trait AgentSessionSource: Send + Sync {
     /// it (`commands`, `subagents`, `tasks`); none for nothing.
     fn left_running<'a>(&'a self, _id: &'a str) -> AgentCall<'a, Option<Value>> {
         Box::pin(async { Ok(None) })
+    }
+
+    /// As `left_running`, for every conversation that left something, read at once.
+    fn all_left_running(&self) -> AgentCall<'_, BTreeMap<String, Value>> {
+        Box::pin(async {
+            let mut all = BTreeMap::new();
+            for row in self.listing().await? {
+                if let Some(id) = row.header.get("id").and_then(Value::as_str)
+                    && let Some(left) = self.left_running(id).await?
+                {
+                    all.insert(id.to_owned(), left);
+                }
+            }
+            Ok(all)
+        })
     }
 
     /// Whether something the conversation left running ended, and its agent is still to go on with

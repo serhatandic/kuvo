@@ -7,7 +7,7 @@ use gpui::{
 };
 use kuvo_box::{BoxClient, Result, group_chats::*};
 use kuvo_ui::{
-    ActiveTheme, AvatarFrame, Button, ButtonSize, Card, CouldntLoad, Empty, Icon, IconName as I, IconSize, ListHeader, LoadingLabel, Notice,
+    ActiveTheme, AvatarFrame, Button, ButtonSize, CouldntLoad, Empty, Icon, IconName as I, IconSize, ListHeader, LoadingLabel, Notice,
     OptionCard, OptionMark, SearchField, StyledType, TextField, TextFieldEvent, Tone, TypeSize as T, option_list, bot::{Look, Shape}, theme::space::*, LineWords, Worker, WorkingLine,
 };
 use std::collections::{HashMap, HashSet};
@@ -15,7 +15,6 @@ use std::collections::{HashMap, HashSet};
 mod chat;
 mod create;
 mod projection;
-mod steps;
 mod transcript;
 use chat::Chat;
 
@@ -37,7 +36,6 @@ pub(crate) fn is_group_chat(key: &str) -> bool {
 pub(crate) enum Event {
     Pick(String),
     Back,
-    Item(String),
 }
 
 pub(crate) struct GroupChats {
@@ -135,10 +133,6 @@ impl GroupChats {
                 .entry(key.into())
                 .or_insert_with(|| cx.new(|cx| Chat::new(self.client.clone(), group_chat, self.live, cx)))
                 .clone();
-            self.links.push(cx.subscribe(&chat, |_, _, event: &Event, cx| match event {
-                Event::Item(id) => cx.emit(Event::Item(id.clone())),
-                _ => {}
-            }));
             self.links.push(cx.observe(&chat, |_, _, cx| cx.notify()));
             chat.update(cx, |v, cx| {
                 v.computer = self.list.as_ref().and_then(|list| list.computers.first()).map(|c| c.name.clone());

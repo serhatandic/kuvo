@@ -54,6 +54,7 @@ impl ActivityCard {
         if !query.is_empty() {
             self.search.update(cx, |field, cx| field.set_text(query.to_owned(), cx));
         }
+        self.since_whole = true;
         self.shown_most = self.activity.upgrade().map_or(0, |bars| bars.read(cx).recent_rows.len());
         self.scroll.scroll_to_bottom();
         cx.notify();
@@ -98,8 +99,11 @@ pub struct ActivityCard {
     pub(super) listing: Option<Section>,
     /// How many of what the list may cut short it shows: ended sessions, files, pictures.
     pub(super) shown_most: usize,
+    /// All that ended since you last looked at the bot shows, not only the first of many.
+    pub(super) since_whole: bool,
     /// What it scrolls, and the ended sessions its list draws of thousands.
     pub(super) scroll: gpui::ScrollHandle,
+    pub(super) since_rows: kuvo_ui::long_list::LongList,
     pub(super) ended_rows: kuvo_ui::long_list::LongList,
     pub(super) search: Entity<TextField>,
     _search: Subscription,
@@ -191,8 +195,9 @@ impl ActivityCard {
             // (Emptied as another list opens too, which shows as many as it does.)
             if matches!(event, TextFieldEvent::Changed) && this.listing == Some(Section::Sessions) {
                 let words = field.read(cx).text().trim().to_lowercase();
+                let words_none = words.is_empty();
                 if this.activity.update(cx, |bars, cx| bars.seek(words, cx)).unwrap_or(false) {
-                    this.shown_most = LIST_FIRST;
+                    this.shown_most = if words_none { 0 } else { LIST_FIRST };
                 }
                 cx.notify();
             }
@@ -204,9 +209,11 @@ impl ActivityCard {
             activity: activity.downgrade(),
             focus: cx.focus_handle(),
             listing: None,
-            shown_most: LIST_FIRST,
+            shown_most: 0,
+            since_whole: false,
             scroll: gpui::ScrollHandle::new(),
             ended_rows: Default::default(),
+            since_rows: Default::default(),
             search,
             _search: search_sub,
             outputs: Heard::Not,
@@ -234,6 +241,7 @@ impl ActivityCard {
             _activity_subscription: cx.observe(activity, |this: &mut ActivityCard, _, cx| {
                 // (Kept for its conversation while another's shows: it draws nothing meanwhile.)
                 if !this.paused {
+                    this.read_wanted(cx);
                     cx.notify();
                 }
             }),
@@ -594,28 +602,51 @@ impl ActivityCard {
 
     /// More of what the list cuts short.
     pub(super) fn show_older(&mut self, cx: &mut Context<Self>) {
-        self.shown_most += LIST_MORE;
         if self.listing == Some(Section::Sessions) {
-            self.read_older(cx);
+            let earlier = self.activity.upgrade().map_or(0, |bars| self.earlier_shown(bars.read(cx), cx));
+            self.shown_most = if earlier == 0 { LIST_FIRST } else { earlier + LIST_MORE };
+            self.read_on(cx);
+        } else {
+            self.shown_most += LIST_MORE;
         }
         self.read_thumbnails(cx);
         self.read_enough(cx);
         cx.notify();
     }
 
-    /// Reads on where the sessions' list shows all of those read, and there are more.
-    fn read_older(&mut self, cx: &mut Context<Self>) {
+    /// All that ended since you last looked.
+    pub(super) fn show_since(&mut self, cx: &mut Context<Self>) {
+        self.since_whole = true;
+        self.read_on(cx);
+        cx.notify();
+    }
+
+    /// Reads on where the sessions' list shows more than was read, and there is more. (One that just
+    /// failed is read again only when that's asked for.)
+    fn read_wanted(&mut self, cx: &mut Context<Self>) {
+        if self.listing == Some(Section::Sessions) && self.activity.upgrade().is_some_and(|bars| !bars.read(cx).older_shown().failed) {
+            self.read_on(cx);
+        }
+    }
+
+    fn read_on(&mut self, cx: &mut Context<Self>) {
         let query = self.search.read(cx).text().trim().to_lowercase();
-        let most = self.shown_most;
+        let (most, since) = (self.shown_most, self.since_whole);
         self.activity.update(cx, |bars, cx| {
-            let read = bars.recent_rows.iter().filter(|row| query.is_empty() || row.title.to_lowercase().contains(&query)).count();
-            if read < most && bars.is_more_older() && !bars.older_shown().reading {
+            let ended = |group: EndedGroup| bars.recent_rows.iter().filter(|row| row.group == group).count();
+            let short = if query.is_empty() {
+                ended(EndedGroup::Earlier) < most || since && ended(EndedGroup::New) < bars.since_visit()
+            } else {
+                bars.recent_rows.iter().filter(|row| row.title.to_lowercase().contains(&query)).count() < most
+            };
+            if short && bars.is_more_older() && !bars.older_shown().reading {
                 bars.read_older(cx);
             }
         }).ok();
     }
 
-    /// Scrolled to the end of the sessions' list, more of it shows, unless that just failed.
+    /// Scrolled to the end of the sessions' list, more of the older ones it shows by then show,
+    /// unless that just failed.
     fn show_older_at_end(&mut self, cx: &mut Context<Self>) {
         if self.listing != Some(Section::Sessions) || !kuvo_ui::long_list::is_near_end(&self.scroll) {
             return;
@@ -623,7 +654,8 @@ impl ActivityCard {
         let Some(bars) = self.activity.upgrade() else { return };
         let bars = bars.read(cx);
         let older = bars.older_shown();
-        if !older.reading && !older.failed && (bars.recent_rows.len() > self.shown_most || bars.is_more_older()) {
+        let shown = self.earlier_shown(bars, cx);
+        if shown > 0 && !older.reading && !older.failed && (bars.recent_rows.len() > shown || bars.is_more_older()) {
             self.show_older(cx);
         }
     }
@@ -731,7 +763,13 @@ impl ActivityCard {
     /// `section`'s list in the lines' place.
     pub(super) fn open_list(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         self.listing = Some(section);
-        self.shown_most = if section == Section::Pictures { GRID_FIRST } else { LIST_FIRST };
+        self.since_whole = false;
+        self.shown_most = match section {
+            Section::Pictures => GRID_FIRST,
+            // (Those from before you last looked show once they're asked for.)
+            Section::Sessions => 0,
+            _ => LIST_FIRST,
+        };
         self.search.update(cx, |field, cx| field.set_text(String::new(), cx));
         self.scroll.set_offset(gpui::Point::default());
         if section == Section::Sessions {

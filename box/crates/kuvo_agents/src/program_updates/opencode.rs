@@ -221,7 +221,7 @@ pub(super) fn upgrade_from_v1(
     updater
 }
 
-pub async fn install_computer_opencode(home: &Path) -> InstallResult {
+pub async fn install_computer_opencode(home: &Path, cancel: &tokio_util::sync::CancellationToken) -> InstallResult {
     if kuvo_os::rental::rented(home) {
         let result = rental::install(home, false).await;
         return InstallResult {
@@ -229,6 +229,7 @@ pub async fn install_computer_opencode(home: &Path) -> InstallResult {
             version: result.version,
             message: result.message,
             ran_installer: result.updated,
+            cancelled: false,
         };
     }
     let mut result = install(
@@ -236,6 +237,7 @@ pub async fn install_computer_opencode(home: &Path) -> InstallResult {
         Installer::here(crate::accounts::AgentKind::OpenCode).expect("OpenCode has an installer"),
         &home.join("tmp"),
         home,
+        cancel,
         || definition(home).map(|found| found.executable),
     )
     .await;

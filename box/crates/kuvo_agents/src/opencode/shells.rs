@@ -3,7 +3,7 @@
 //! once in a new turn that carries its exit status and the last lines it printed.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
@@ -24,12 +24,17 @@ use crate::{
 use super::{
     own_runs::OwnRuns,
     server::{self, Caller, Event, Kind, Server},
+    thread::active_id,
 };
 
 /// How often a running command is asked about when its server sends no end event.
 const POLL: Duration = Duration::from_millis(350);
-/// How long a native continuation has to begin before Kuvo starts the turn itself.
-const GRACE: Duration = Duration::from_millis(1200);
+/// How long OpenCode has to have let a command's end go by, as its own state says, before Kuvo
+/// starts the turn itself: enough for its report to be sent and heard.
+const LET_GO: Duration = if cfg!(test) { Duration::from_millis(1500) } else { Duration::from_secs(5) };
+/// How long that state can't be read before Kuvo starts the turn anyway. OpenCode runs one turn of
+/// a session at a time, so it never runs beside one begun meanwhile.
+const UNREADABLE: Duration = if cfg!(test) { Duration::from_secs(4) } else { Duration::from_secs(60) };
 /// The most output characters carried into the new turn.
 const TAIL_CHARS: usize = 2_000;
 /// The most output lines carried into the new turn.
@@ -44,10 +49,8 @@ struct Tracked {
     outlived: bool,
     /// You stopped the conversation.
     stopped: bool,
-    /// Its end was taken (its turn ended, or its wake was started).
+    /// Nothing more is to come of it: its end was told, or a turn for it began.
     done: bool,
-    /// A new turn was started for it.
-    woken: bool,
 }
 
 #[derive(Default)]
@@ -120,11 +123,18 @@ impl Shells {
         self.state().commands.values().any(|command| !command.done)
     }
 
-    /// Tracks `shell`, started by `call` with `command`, as a running background command.
+    /// The steps of `session` (this conversation or a subagent of it) whose command OpenCode
+    /// never started, with nothing asked about them.
+    pub fn never_started(&self, session: &str, calls: HashSet<String>) {
+        self.background.set_unstarted(session, calls);
+    }
+
+    /// Tracks `shell`, started in the native session `native` with `command`, as a running
+    /// background command.
     pub fn started(
         self: &Arc<Self>,
         caller: &Caller,
-        _call: &str,
+        native: &str,
         shell: &str,
         command: &str,
     ) -> bool {
@@ -158,7 +168,7 @@ impl Shells {
         );
         drop(state);
         let events = self.server.events();
-        tokio::spawn(self.clone().watch(caller.clone(), shell.to_owned(), events));
+        tokio::spawn(self.clone().watch(caller.clone(), native.to_owned(), shell.to_owned(), events));
         true
     }
 
@@ -186,8 +196,8 @@ impl Shells {
 
     /// Reconstructs running commands from OpenCode's transcript after the resident took the
     /// conversation up again.
-    pub async fn restore(self: &Arc<Self>, caller: &Caller, rows: &[Value], first: &str) {
-        let mut found: HashMap<String, (String, String, bool)> = HashMap::new();
+    pub async fn restore(self: &Arc<Self>, caller: &Caller, native: &str, rows: &[Value], first: &str) {
+        let mut found: HashMap<String, (String, bool)> = HashMap::new();
         let first = rows.iter().position(|row| row["id"] == first).unwrap_or(rows.len());
         for (at, row) in rows.iter().enumerate() {
             for part in row["content"].as_array().into_iter().flatten() {
@@ -199,19 +209,18 @@ impl Shells {
                     continue;
                 }
                 let Some(shell) = state["metadata"]["shellID"].as_str() else { continue };
-                let call = part["id"].as_str().unwrap_or("").to_owned();
                 let command = state["input"]["command"].as_str().unwrap_or("").to_owned();
-                found.insert(shell.to_owned(), (call, command, at >= first));
+                found.insert(shell.to_owned(), (command, at >= first));
             }
         }
-        for (shell, (call, command, in_current_turn)) in found {
+        for (shell, (command, in_current_turn)) in found {
             let Some(info) = shell_info(caller, &self.directory, &shell).await else {
                 continue;
             };
             if info.status.as_deref() != Some("running") {
                 continue;
             }
-            if !self.started(caller, &call, &shell, &command) {
+            if !self.started(caller, native, &shell, &command) {
                 continue;
             }
             let mut state = self.state();
@@ -227,6 +236,7 @@ impl Shells {
     async fn watch(
         self: Arc<Self>,
         caller: Caller,
+        native: String,
         shell: String,
         mut events: tokio::sync::broadcast::Receiver<Arc<Event>>,
     ) {
@@ -267,7 +277,7 @@ impl Shells {
                 }
             }
         };
-        self.finish(&caller, &shell, end).await;
+        self.finish(&caller, &native, &shell, end).await;
     }
 
     fn heard(&self, event: &Event, shell: &str) -> Option<ShellEnd> {
@@ -317,19 +327,15 @@ impl Shells {
         None
     }
 
-    async fn finish(&self, caller: &Caller, shell: &str, end: ShellEnd) {
+    async fn finish(&self, caller: &Caller, native: &str, shell: &str, end: ShellEnd) {
         if end.lost {
             return self.end_without_result(shell);
         }
         let (background, command, outlived, stopped) = {
-            let mut state = self.state();
-            let Some(tracked) = state.commands.get_mut(shell) else {
+            let state = self.state();
+            let Some(tracked) = state.commands.get(shell).filter(|tracked| !tracked.done) else {
                 return;
             };
-            if tracked.done {
-                return;
-            }
-            tracked.done = true;
             (
                 tracked.background.clone(),
                 tracked.command.clone(),
@@ -338,6 +344,7 @@ impl Shells {
             )
         };
         if !outlived || stopped {
+            self.settle(shell);
             self.background.end(&background, end.exit);
             return;
         }
@@ -354,28 +361,65 @@ impl Shells {
             command
         };
         self.background.end(&background, exit);
-        let until = tokio::time::Instant::now() + GRACE;
-        while tokio::time::Instant::now() < until {
-            if self.own.native_started(shell) || self.stopped_for(shell) || self.stopped.is_cancelled() {
-                return;
+        // (Not settled yet: the conversation stays open for what comes of it.)
+        if self.let_go(caller, native, shell).await {
+            let output = match end.output.filter(|text| !text.is_empty()) {
+                Some(text) => text,
+                None => shell_output(caller, &self.directory, shell).await.map(|(text, _)| text).unwrap_or_default(),
+            };
+            if !self.is_over(shell) {
+                let (note, text) = command_message(&command, status.as_deref(), exit, &output);
+                self.admit(shell, note, text).await;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        if self.own.native_started(shell) || self.stopped_for(shell) || self.stopped.is_cancelled() {
-            return;
+        self.settle(shell);
+    }
+
+    fn settle(&self, shell: &str) {
+        if let Some(tracked) = self.state().commands.get_mut(shell) {
+            tracked.done = true;
         }
-        let output = match end.output.filter(|text| !text.is_empty()) {
-            Some(text) => text,
-            None => shell_output(caller, &self.directory, shell).await.map(|(text, _)| text).unwrap_or_default(),
-        };
-        if self.own.native_started(shell) || self.stopped_for(shell) || self.stopped.is_cancelled() {
-            return;
-        }
-        let (note, text) = command_message(&command, status.as_deref(), exit, &output);
-        if self.admit(shell, note, text).await {
-            if let Some(tracked) = self.state().commands.get_mut(shell) {
-                tracked.woken = true;
+    }
+
+    /// Whether the command's end needs nothing more: OpenCode took it where a turn here hears it,
+    /// or the conversation was stopped.
+    fn is_over(&self, shell: &str) -> bool {
+        self.own.told(shell) || self.stopped_for(shell) || self.stopped.is_cancelled()
+    }
+
+    /// Waits for what becomes of an ended command: true once OpenCode let its end go by, so that
+    /// Kuvo is to start the turn; false once it's over. OpenCode reports the end into the session
+    /// and runs it, one run at a time. While it's at work with a report a turn here will hear,
+    /// however long its first step takes, that run is the one. Quiet, or at work in a run nobody
+    /// here follows, it isn't coming; and nothing runs on a server that's gone.
+    async fn let_go(&self, caller: &Caller, native: &str, shell: &str) -> bool {
+        let mut since: Option<(bool, tokio::time::Instant)> = None;
+        while !self.is_over(shell) {
+            let read = self.at_work(caller, native).await;
+            if read == Some(true) && self.own.will_tell(native, shell) {
+                since = None;
+            } else {
+                let readable = read.is_some();
+                let from = match since {
+                    Some((before, from)) if before == readable => from,
+                    _ => since.insert((readable, tokio::time::Instant::now())).1,
+                };
+                if from.elapsed() >= if readable { LET_GO } else { UNREADABLE } {
+                    return true;
+                }
             }
+            tokio::time::sleep(POLL).await;
+        }
+        false
+    }
+
+    /// Whether OpenCode runs the session now. None where it doesn't say.
+    async fn at_work(&self, caller: &Caller, native: &str) -> Option<bool> {
+        match caller.call(Method::GET, "api/session/active", None, None).await {
+            Ok(active) => active_id(&active["data"], native),
+            // (It answered, so it's there.)
+            Err(failure) if failure.status.is_some() => None,
+            Err(_) => self.server.observe().await.is_none().then_some(false),
         }
     }
 
@@ -401,9 +445,9 @@ impl Shells {
         self.background.end(&background, None);
     }
 
-    async fn admit(&self, shell: &str, note: String, text: String) -> bool {
+    async fn admit(&self, shell: &str, note: String, text: String) {
         let Some(store) = self.completion.clone() else {
-            return false;
+            return;
         };
         use sha2::{Digest, Sha256};
         let hash = Sha256::digest(format!("command-result:{}:{shell}", self.session));
@@ -419,7 +463,7 @@ impl Shells {
         });
         for attempt in 0..3 {
             match store.admit_completion(&self.session, input.clone()).await {
-                Ok(()) => return true,
+                Ok(()) => return,
                 Err(error) => {
                     eprintln!(
                         "Kuvo could not keep the end of an OpenCode command in {}: {error}",
@@ -431,7 +475,6 @@ impl Shells {
                 }
             }
         }
-        false
     }
 }
 
@@ -763,6 +806,8 @@ mod tests {
     struct ShellServer {
         status: Arc<Mutex<(String, Option<i64>)>>,
         output: Arc<Mutex<String>>,
+        /// Whether it runs the session, where it can say.
+        active: Arc<Mutex<Option<bool>>>,
     }
 
     impl ShellServer {
@@ -777,13 +822,14 @@ mod tests {
         let output = Arc::new(Mutex::new(String::new()));
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let (kept, printed) = (status.clone(), output.clone());
+        let active = Arc::new(Mutex::new(Some(false)));
+        let (kept, printed, runs) = (status.clone(), output.clone(), active.clone());
         tokio::spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
-                let (status, output) = (kept.clone(), printed.clone());
+                let (status, output, active) = (kept.clone(), printed.clone(), runs.clone());
                 tokio::spawn(async move {
                     let service = service_fn(move |request: Request<Incoming>| {
-                        let (status, output) = (status.clone(), output.clone());
+                        let (status, output, active) = (status.clone(), output.clone(), active.clone());
                         async move {
                             let path = request.uri().path().to_owned();
                             let query = request.uri().query().unwrap_or("").to_owned();
@@ -808,6 +854,12 @@ mod tests {
                                 let to = from + limit;
                                 let page = String::from_utf8_lossy(&bytes[from as usize..to as usize]).into_owned();
                                 (200, json!({"location": {}, "data": {"output":page, "cursor":to, "size":size, "truncated":false}}))
+                            } else if path == "/api/session/active" {
+                                match *active.lock().unwrap() {
+                                    Some(true) => (200, json!({"data": {"ses_shellWake": true}})),
+                                    Some(false) => (200, json!({"data": {}})),
+                                    None => (500, json!({"message": "Not now"})),
+                                }
                             } else {
                                 (404, json!({"message":"Not found"}))
                             };
@@ -825,7 +877,7 @@ mod tests {
                 });
             }
         });
-        (port, ShellServer { status, output })
+        (port, ShellServer { status, output, active })
     }
 
     async fn setup() -> (
@@ -890,7 +942,7 @@ mod tests {
             Some(store.clone()),
             own,
         );
-        assert!(shells.started(&caller, "call_1", "sh_1", "npm test"));
+        assert!(shells.started(&caller, id, "sh_1", "npm test"));
         (
             scratch,
             root,
@@ -975,6 +1027,37 @@ mod tests {
         assert!(tokio::time::timeout(Duration::from_millis(1500), turn_started(&mut events, &id)).await.is_err());
         assert_eq!(prompts.len(), 2);
         assert!(store.background().work(false).get(&id).is_none(), "the ended command still holds work");
+    }
+
+    /// Its state unreadable, OpenCode may be going on by itself: nothing is started meanwhile, but
+    /// the command's end isn't lost either.
+    #[tokio::test]
+    async fn a_command_that_ends_while_opencode_cant_say_what_it_does_wakes_the_conversation_once() {
+        for readable_later in [true, false] {
+            let (_scratch, _root, _store, runs, prompts, shells, shell, id) = setup().await;
+            let mut events = runs.events();
+            runs.prompt(
+                id.clone(),
+                Input::new("msg_first".into(), "Run the tests.".into(), Vec::new(), Delivery::Steer),
+                None,
+            )
+            .await
+            .unwrap();
+            idle(&mut events, &id).await;
+            shells.turn_ended(false);
+            *shell.active.lock().unwrap() = None;
+            shell.set("exited", Some(0), "done\n");
+            assert!(tokio::time::timeout(LET_GO + Duration::from_millis(700), turn_started(&mut events, &id)).await.is_err());
+            assert!(shells.keeps_working(), "the conversation could be let go");
+            if readable_later {
+                *shell.active.lock().unwrap() = Some(false);
+            }
+            assert!(tokio::time::timeout(UNREADABLE + Duration::from_secs(4), turn_started(&mut events, &id)).await.unwrap());
+            idle(&mut events, &id).await;
+            assert!(tokio::time::timeout(UNREADABLE, turn_started(&mut events, &id)).await.is_err());
+            assert_eq!(prompts.lock().unwrap().len(), 2);
+            assert!(!shells.keeps_working());
+        }
     }
 
     #[tokio::test]

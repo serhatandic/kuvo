@@ -27,6 +27,7 @@ pub async fn read(ctx: &Context) -> Value {
     // (Not known whether there are others: it's kept here either way, and shown.)
     let alone = setup_read.as_ref().is_some_and(|setup| setup["computers"].as_array().is_none_or(|computers| computers.len() < 2));
     let others = (!alone).then(|| value(&approval).and_then(|approval| approval["otherComputers"].as_bool()).ok_or(()));
+    let rented = kuvo_setup::leaving::rented(&ctx.settings.home);
     let mut page = computer::page(&Computer {
         title: &title,
         name: info["name"].as_str().unwrap_or("this computer"),
@@ -39,6 +40,7 @@ pub async fn read(ctx: &Context) -> Value {
         screen,
         opened: &opened_now(&ctx.settings.opened, asks_screen.then_some(screen)),
         idle: value(&accounts).as_ref().and_then(computer::no_agent),
+        rented,
     });
     // The same rows are used on a read, while it is pending and on a refusal.
     for row in kuvo_protocol::settings_pages::rows_mut(&mut page) {
@@ -64,7 +66,7 @@ pub async fn read(ctx: &Context) -> Value {
     if ctx.for_agent
         && let Some(groups) = page["groups"].as_array_mut()
     {
-        groups.push(computer::persons(kuvo_setup::leaving::rented(&ctx.settings.home)));
+        groups.push(computer::persons(rented));
     }
     stamped(page)
 }
@@ -156,6 +158,11 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusa
         );
         let name = info.unwrap_or_default()["name"].as_str().unwrap_or("this Mac").to_owned();
         let permissions = permissions?;
+        // (macOS lists only a program that asked, so Kuvo Helper asks before its list is opened, and
+        // only where this account is at the screen to answer.)
+        if from_here(ctx) || ctx.settings.screen.at_screen() == Some(AtScreen::You) {
+            let _ = ctx.ask(Method::POST, "kuvo/box/permissions", Some(json!({ "ask": id }))).await;
+        }
         let (settings, id, here) = (ctx.settings.clone(), id.to_owned(), from_here(ctx));
         tokio::task::spawn_blocking(move || open_and_keep(&*settings.screen, &settings.opened, &permissions, &id, &name, here))
             .await
@@ -239,6 +246,7 @@ mod tests {
             screen: None,
             opened: &[],
             idle: None,
+            rented: false,
         };
         change(&mut computer);
         computer::page(&computer)

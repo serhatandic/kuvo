@@ -21,8 +21,10 @@ const pendingSteers = new Map();
 const slowChildren = new Map();
 // Sessions whose interrupt it acts on only after this many milliseconds, and only if still asked.
 const slowInterrupts = new Map();
-// Runs it began by itself that wait for an answer, by the permission they asked for.
+// Runs that wait for an answer, by the permission or form they asked for (`row`, as it lists them).
 const asking = new Map();
+// Commands left running, by their shell ID.
+const shells = new Map();
 let streamReady;
 const connected = new Promise(resolve => { streamReady = resolve; });
 let sequence = prior.sequence;
@@ -31,12 +33,29 @@ function heard(value) { fs.appendFileSync(file, JSON.stringify(value) + "\n"); }
 function publish(type, data) {
   for (const stream of streams) stream.write(`data: ${JSON.stringify({ type, data })}\n\n`);
 }
+// The event feed breaks: what's said until the box listens again reaches nobody.
+function dropFeed() {
+  for (const stream of streams) stream.destroy();
+  streams.clear();
+}
 function finish(id, data, words) {
-  sessions.get(id).active = false;
+  const record = sessions.get(id);
+  record.active = false;
   keep();
   publish("session.text.ended", {...data, text: words});
   publish("session.step.ended", data);
   publish("session.execution.succeeded", {sessionID: id});
+  // What was sent meanwhile begins the next run.
+  const waiting = (record.inbox ?? []).splice(0);
+  if (!waiting.length) return;
+  const step = `asst_${++sequence}`, next = {sessionID: id, assistantMessageID: step};
+  for (const item of waiting) record.messages.push({id: item.id, type: "user", text: item.payload.text});
+  record.messages.push({id: step, type: "assistant"});
+  record.active = true;
+  publish("session.execution.started", {sessionID: id});
+  for (const item of waiting) publish("session.inbox.delivered", {sessionID: id, inboxID: item.id});
+  publish("session.step.started", next);
+  finish(id, next, "Answered.");
 }
 const server = http.createServer(async (req, res) => {
   let bytes = "";
@@ -70,6 +89,10 @@ const server = http.createServer(async (req, res) => {
     keep();
     heard({kind: "created", session: id});
     return reply(200, {data: info});
+  }
+  const shell = at.match(/^\/api\/shell\/([^/]+)(\/output)?$/);
+  if (shell && shells.has(shell[1])) {
+    return reply(200, {data: shell[2] ? {output: "", size: 0} : shells.get(shell[1])});
   }
   const match = at.match(/^\/api\/session\/([^/]+)(?:\/(.*))?$/);
   if (at.startsWith("/api/experimental/session/") && at.includes("/instructions/")) return reply(204);
@@ -204,6 +227,31 @@ const server = http.createServer(async (req, res) => {
     publish("session.tool.progress", {sessionID: id, id: "call_left", metadata: {shellID: "sh_left", status: "running"}});
     return reply(200, {});
   }
+  if (op === "fixture-shell-left") {
+    // The turn under way leaves a command running.
+    const data = {sessionID: id, assistantMessageID: messages.at(-1).id};
+    shells.set("sh_left", {id: "sh_left", status: "running", command: "npm run build"});
+    publish("session.tool.called", {...data, id: "call_left", name: "shell", input: {command: "npm run build", background: true}});
+    publish("session.tool.success", {...data, id: "call_left", metadata: {shellID: "sh_left", status: "running"},
+      content: [{type: "text", text: "Running."}]});
+    return reply(200, {});
+  }
+  if (op === "fixture-drop-feed") {
+    dropFeed();
+    return reply(200, {});
+  }
+  if (op === "fixture-ask") {
+    // The turn under way asks. `gap`: its feed breaks just before. `stale`: still listed once
+    // answered. `failures`: how many answers it fails to take first.
+    const data = {sessionID: id, assistantMessageID: messages.at(-1).id};
+    const input = {command: "touch built.txt"};
+    const row = {id: body.ask, sessionID: id, action: "shell", resources: [input.command], source: {type: "tool", id: "call_own"}};
+    publish("session.tool.called", {...data, id: "call_own", name: "shell", input});
+    if (body.gap) dropFeed();
+    asking.set(body.ask, {id, data, row, stale: body.stale, failures: body.failures ?? 0});
+    publish("permission.asked", row);
+    return reply(200, {});
+  }
   if (op === "fixture-shell-ended") {
     // A command left running ended: its report begins a run nobody sent anything for.
     const told = {sessionID: id, inboxID: body.report};
@@ -217,25 +265,32 @@ const server = http.createServer(async (req, res) => {
       keep();
       heard({kind: "own-run", session: id, report: body.report});
     }
+    if (shells.has("sh_left")) Object.assign(shells.get("sh_left"), {status: "exited", exit: 0});
+    if (body.gap) dropFeed();
     publish("session.inbox.enqueued", {...told, item: {type: "synthetic", payload: {metadata: {source: "shell", shellID: "sh_left"}}}});
     publish("session.execution.started", {sessionID: id});
     publish("session.inbox.delivered", told);
+    // (Its model takes this long to begin.)
+    if (body.delay) await new Promise(resolve => setTimeout(resolve, body.delay));
     publish("session.step.started", data);
     // (Told again, it has nothing new to say.)
     if (again >= 0) publish("session.execution.succeeded", {sessionID: id});
     else if (body.form) {
       const form = {...body.form, sessionID: id};
-      asking.set(form.id, {id, data, words: body.words});
+      asking.set(form.id, {id, data, words: body.words, form: true, row: form});
       publish("form.created", {sessionID: id, form});
     } else if (body.ask) {
-      asking.set(body.ask, {id, data, words: body.words});
       const permission = body.permission ?? {action: "shell", resources: ["touch built.txt"]};
+      const row = {id: body.ask, sessionID: id, ...permission, source: {type: "tool", id: "call_own"}};
+      asking.set(body.ask, {id, data, words: body.words, row});
       publish("session.tool.called", {...data, id: "call_own", name: permission.action, input: permission.metadata ?? {command: "touch built.txt"}});
-      publish("permission.asked", {id: body.ask, sessionID: id, ...permission, source: {type: "tool", id: "call_own"}});
+      publish("permission.asked", row);
     } else if (!body.hold) finish(id, data, body.words);
     return reply(200, {});
   }
-  if (op === "permission" || op === "form") return reply(200, {data: []});
+  if (op === "permission" || op === "form") {
+    return reply(200, {data: [...asking.values()].filter(run => run.id === id && Boolean(run.form) === (op === "form")).map(run => run.row)});
+  }
   if (/^form\/[^/]+(\/reply)?$/.test(op)) {
     const ask = decodeURIComponent(op.split("/")[1]), run = asking.get(ask);
     if (run?.id !== id) return reply(404, {});
@@ -248,13 +303,19 @@ const server = http.createServer(async (req, res) => {
   }
   if (/^permission\/[^/]+\/reply$/.test(op)) {
     const ask = decodeURIComponent(op.split("/")[1]), run = asking.get(ask);
+    if (run?.failures > 0) {
+      run.failures--;
+      heard({kind: "permission-failed", id: ask, decision: body.decision});
+      return reply(500, {message: "Not now"});
+    }
     heard({kind: "permission", id: ask, decision: body.decision});
-    if (!run) return reply(404, {message: "No such permission"});
-    asking.delete(ask);
+    if (!run || run.answered) return reply(404, {message: "No such permission"});
+    run.answered = true;
+    if (!run.stale) asking.delete(ask);
     reply(204);
     publish("permission.replied", {sessionID: id, requestID: ask, reply: body.decision});
     publish("session.tool.success", {...run.data, id: "call_own", content: [{type: "text", text: "Built."}]});
-    finish(id, run.data, run.words);
+    if (run.words !== undefined) finish(id, run.data, run.words);
     return;
   }
   if (op === "prompt") {

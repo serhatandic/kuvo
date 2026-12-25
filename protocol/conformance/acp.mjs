@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
-  boxBinary, isolatedEnv, localRelay, privateHome, readJSON, releasedStart, request, scratch, startBox, until, write,
+  boxBinary, isolatedEnv, keptRows, localRelay, privateHome, readJSON, releasedStart, request, scratch, startBox, until, write,
 } from "./adapter.mjs";
 import { headers, stopFixtureHolders, transcript } from "./claude.mjs";
 
@@ -481,6 +481,7 @@ export function agentsOn(home, env) {
     started: () => agents.heard().filter((line) => line.argv && line.argv[0] !== "models"),
     /** The conversation's rows as `listener` shows them, oldest first. */
     rows: (listener, id) => transcript(listener, `kuvo/agents/api/session/${id}`),
+    kept: (id) => keptRows(home, id),
     /** The IDs of its messages from the user, in order. */
     async users(listener, id) {
       return (await agents.rows(listener, id)).filter((row) => row.type === "user").map((row) => row.id);

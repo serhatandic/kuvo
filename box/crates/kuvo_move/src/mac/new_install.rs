@@ -61,7 +61,7 @@ pub fn new_readiness(
     account: &Path,
 ) -> NewReadiness {
     check(home, app_box, engine_data, account, None)
-        .unwrap_or_else(|error| NewReadiness::refused(error.to_string()))
+        .unwrap_or_else(|error| NewReadiness::refused(error.said()))
 }
 
 fn check(
@@ -269,7 +269,7 @@ fn make_home(
         files::remove_file_synced(&marker)?;
         Ok((say("done", None), set_aside))
     };
-    make().unwrap_or_else(|error| (say("failed", Some(error.to_string())), None))
+    make().unwrap_or_else(|error| (say("failed", Some(error.said())), None))
 }
 
 fn release_refusal(release: &Path) -> Result<Option<&'static str>, Error> {

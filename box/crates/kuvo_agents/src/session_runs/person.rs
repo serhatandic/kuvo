@@ -1,7 +1,7 @@
-//! What an agent is told of the person as a message comes to it without them: one line at the end
-//! of its prompt, for every agent alike, never in the conversation the person reads.
+//! What an agent is told of the person as a message comes to it without them: at the end of its
+//! prompt, whether they're at a computer, and, as it begins a bot's turn, who reads what it says, for every agent alike, never in the conversation the person reads.
 
-use kuvo_store::{at_computer::{Presence, waited_for_return}, message_origin::persons_word};
+use kuvo_store::{bot_turns, bot_words, at_computer::{Presence, waited_for_return}, message_origin::persons_word};
 use serde_json::Value;
 use tokio::sync::watch;
 
@@ -34,7 +34,21 @@ fn line(input: &Input, presence: Presence, now: i64) -> Option<String> {
     without_the_person(input).then(|| if waited { presence.back_line(now) } else { presence.line(now) })
 }
 
+/// Who reads what a bot says to `input`, as that begins its turn; none where the person is behind
+/// it, or it goes on with a turn.
+fn readers(input: &Input) -> Option<&'static str> {
+    let kuvo = input.row()["metadata"]["kuvo"].take();
+    (without_the_person(input) && kuvo["goesOn"] != true).then(|| bot_words::who_reads(bot_turns::owed(&kuvo)))
+}
+
 impl Service {
+    /// Tells a bot who reads what it says in the turn `input` begins.
+    pub(super) fn say_who_reads(&self, input: &Input, prompt: &mut Prompt) {
+        if let Some(line) = readers(input) {
+            prompt.text = format!("{}\n\n{line}", prompt.text.trim_end());
+        }
+    }
+
     /// Adds the line to what the agent is handed.
     pub(super) fn say_of_the_person(&self, input: &Input, prompt: &mut Prompt) {
         let presence = self.person.get().map(|person| *person.borrow());
@@ -80,6 +94,22 @@ mod tests {
             ("Go on", json!({"relayedTo":"ses_child","note":{"from":"Kuvo"}})),
         ] {
             assert!(!without_the_person(&input(text, kuvo)), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_bot_is_told_who_reads_what_it_says() {
+        let quiet = Some(bot_words::who_reads(false));
+        let theirs = Some(bot_words::who_reads(true));
+        for (text, kuvo, line) in [
+            ("[Session finished] \"Parser\" (address ses_p):\nDone.", json!({"note":{"from":"Its sessions","line":"“Parser” finished"}}), quiet),
+            ("[Session finished] \"Parser\" (address ses_p):\nDone.", json!({"note":{"from":"Its sessions","line":"“Parser” finished"},"answersYou":true}), theirs),
+            ("[Wake-up] Check CI", json!({"wake":{"occurrence":"1800000000-Abc","for":"bot"}}), quiet),
+            ("[Wake-up] Say good morning", json!({"wake":{"occurrence":"1800000000-Abc"}}), theirs),
+            ("[Limit reset] Go on.", json!({"note":{"from":"Kuvo","line":""},"goesOn":true}), None),
+            ("Ship it", json!({}), None),
+        ] {
+            assert_eq!(readers(&input(text, kuvo)), line, "{text}");
         }
     }
 

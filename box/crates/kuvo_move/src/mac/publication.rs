@@ -46,6 +46,7 @@ const FAILED: &str =
 const OURS: &str = "Kuvo is set up on this Mac already, so nothing was moved over it. An earlier Kuvo Code's sessions are still in its own folder.";
 const NOT_BACK: &str = "Kuvo on this Mac was moved from an earlier Kuvo Code, whose own folder is as it was: there's nothing to move back.";
 const NOT_MOVED: &str = "Kuvo on this Mac hasn't moved: there's nothing to move back.";
+const NEEDS_KEYCHAIN: &str = "The move needs its Claude Code Keychain handover to continue.";
 const ROUNDS: usize = 3;
 const VERSION: u8 = 1;
 
@@ -477,7 +478,7 @@ impl Run<'_> {
                 result: "refused",
                 status: crate::rehome_status(self.home),
                 started: None,
-                message: Some(error.to_string()),
+                message: Some(Error::from(error).said()),
             },
         }
     }
@@ -507,7 +508,7 @@ impl Run<'_> {
                 },
                 status: status(None),
                 started: None,
-                message: Some(error.to_string()),
+                message: Some(error.said()),
             }
         })
     }
@@ -546,7 +547,7 @@ impl Run<'_> {
                     result: "stuck",
                     status: crate::rehome_status(self.home),
                     started: None,
-                    message: Some(error.to_string()),
+                    message: Some(error.said()),
                 });
             }
             return Err(error);
@@ -554,6 +555,14 @@ impl Run<'_> {
         let _layout = layout::lock_for_move(self.home, Duration::from_secs(3))?;
         let _handover = take_rehome(&disk, Duration::from_secs(3))?;
         let progress = Progress(disk.path("updates/rehome/run.phase")?);
+        // A move being taken back is finished first, then it's made anew.
+        if let Some(publication) = read_pending(&pending)?.filter(|publication| publication.phase == Phase::Abort) {
+            publication.validate(self, &app)?;
+            if items.is_none() && !publication.credentials.is_empty() {
+                return Err(invalid(NEEDS_KEYCHAIN));
+            }
+            publication.rollback(&disk, self.account, items)?;
+        }
         // COMPAT(2027-03-11): A legacy record is a startup fence in its own right, even when
         // there is no Rust publication record beside it.
         // Goes when supported upgrades, restores and rollbacks no longer need the old records.
@@ -611,7 +620,7 @@ impl Run<'_> {
                             ChangePoint::Place => "place",
                             ChangePoint::Fix => "fix",
                         };
-                        return note_failure(&disk, "failed", step, &error.to_string());
+                        return note_failure(&disk, "failed", step, &error.said());
                     }
                     eprintln!(
                         "Running the move again ({} of {ROUNDS}): the source changed while it was copied.",
@@ -645,7 +654,7 @@ impl Run<'_> {
             .and_then(|_| processes::quiesce(&source, &app.bundle, &app.id, real))
             .and_then(|_| source::require_quiet(&Disk(source.join("box"))))
         {
-            return note_failure(disk, "refused", "plan", &error.to_string());
+            return note_failure(disk, "refused", "plan", &error.said());
         }
         if !source::recorded_workers(disk)?.is_empty() {
             return note_failure(
@@ -936,9 +945,7 @@ impl Publication {
         complete: &mut impl FnMut(CutoverStep),
     ) -> Result<Outcome, Error> {
         if items.is_none() && !self.credentials.is_empty() {
-            return Err(invalid(
-                "The move needs its Claude Code Keychain handover to continue.",
-            ));
+            return Err(invalid(NEEDS_KEYCHAIN));
         }
         if self.phase == Phase::Install {
             self.plan.write_journal(disk, "install")?;
@@ -965,7 +972,7 @@ impl Publication {
                 if matches!(error, Error::SourceChanged(_)) {
                     return Err(error);
                 }
-                return note_failure(disk, "failed", "keys", &error.to_string());
+                return note_failure(disk, "failed", "keys", &error.said());
             }
             clean_key_tool_lock(disk)?;
             self.advance(Phase::Place, disk)?;

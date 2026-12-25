@@ -230,14 +230,14 @@ impl Work {
         let after = args.get("after").map(Laid::deserialize);
         let after = after.and_then(Result::ok).unwrap_or_default();
         let now = kuvo_store::now_ms();
-        let (working, _) = self.at_work_now(engine).await;
+        let live = self.now(engine).await;
         let mut page = Page::new(wanted.page, after);
-        for (data, row) in self.brief_rows(engine, lead, &working).await? {
+        for (data, row) in self.brief_rows(engine, lead, &live).await? {
             let Some(whole) = listed(&wanted, &row, now) else {
                 page.pass();
                 continue;
             };
-            let row = if whole { self.full_row(engine, &data, &working).await } else { row };
+            let row = if whole { self.full_row(engine, &data, &live).await } else { row };
             page.put_row(row, whole, |row| self.line_and_size(row, whole, now).1);
         }
         Some(Ok(page.answer()))
@@ -258,13 +258,13 @@ impl Work {
             Err(why) => return refused(why),
         };
         let now = kuvo_store::now_ms();
-        let (working, _) = self.at_work_now(engine).await;
-        let here = self.brief_rows(engine, &caller.session, &working).await;
+        let live = self.now(engine).await;
+        let here = self.brief_rows(engine, &caller.session, &live).await;
         let mut page = Page::new(wanted.page, Laid::default());
         for (data, row) in here.iter().flatten() {
             // (Its last reply and context read only for one said whole.)
             let (line, size) = match listed(&wanted, row, now) {
-                Some(true) => self.line_and_size(&self.full_row(engine, data, &working).await, true, now),
+                Some(true) => self.line_and_size(&self.full_row(engine, data, &live).await, true, now),
                 Some(false) => self.line_and_size(row, false, now),
                 None => {
                     page.pass();

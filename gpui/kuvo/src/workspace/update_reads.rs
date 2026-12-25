@@ -98,7 +98,7 @@ impl Workspace {
             && let Some(page) = self
                 .area_view(Area::Bots)
                 .and_then(|view| view.read(cx).page())
-            && let Some(key) = page.read(cx).new_bot_destination()
+            && let Some(key) = page.read(cx).new_bot_destination(cx)
         {
             return Some(key.to_owned());
         }

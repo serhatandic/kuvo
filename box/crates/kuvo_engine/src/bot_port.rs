@@ -1,7 +1,11 @@
 //! Bots' side of the coding agents: a bot's conversation made, told what it is, renamed, put on
 //! another model and read, as the box's bot routes reach the agents.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use kuvo_server::Refusal;
 use serde_json::Value;
@@ -51,11 +55,10 @@ impl BotEngine {
     }
 
     /// What the conversations here ask now: whose, and each ask's id.
-    pub fn asking(&self) -> Vec<(String, String)> {
+    pub fn waiting_asks(&self) -> Vec<(String, String)> {
         let waiting = self.engine.agent_source().and_then(|source| source.waiting());
         waiting.map(|asks| asks.borrow().iter().map(|ask| (ask.session.clone(), ask.id.clone())).collect()).unwrap_or_default()
     }
-
 
     /// A conversation's record, as clients read it; why not where it isn't here.
     pub async fn session_data(&self, session: &str) -> Result<Value, Unreachable> {
@@ -252,6 +255,22 @@ impl BotEngine {
         source.left_running(session).await.ok().flatten()
     }
 
+    /// As `left_running`, for every conversation that left something.
+    pub async fn all_left_running(&self) -> BTreeMap<String, Value> {
+        let Some(source) = self.engine.agent_sessions.get() else {
+            return BTreeMap::new();
+        };
+        source.all_left_running().await.unwrap_or_default()
+    }
+
+    /// The conversations that ask something now; none where only `asks` of each can say.
+    pub async fn asking(&self) -> Option<BTreeSet<String>> {
+        let Some(source) = self.engine.agent_sessions.get() else {
+            return Some(BTreeSet::new());
+        };
+        source.asking().await.unwrap_or_else(|_| Some(BTreeSet::new()))
+    }
+
     /// Whether something the conversation left running ended, and its agent is still to go on with
     /// it in a turn of its own.
     pub fn completion_waits(&self, session: &str) -> bool {
@@ -294,6 +313,11 @@ impl BotEngine {
     pub async fn limit_stop(&self, session: &str) -> Option<String> {
         let queue = self.engine.queues.get(session).await.ok()?;
         queue.limit_line(&self.engine.home)
+    }
+
+    /// As `limit_stop`, for every conversation held at one.
+    pub async fn limit_stops(&self) -> BTreeMap<String, String> {
+        self.engine.queues.limit_lines(&self.engine.home).await.unwrap_or_default()
     }
 
     /// Whether the conversation stopped at a usage limit and may go on by itself once it's over.
@@ -490,7 +514,12 @@ impl BotEngine {
     /// Start the new bot with the user's job under a normal conversation message id.
     pub async fn start_job(&self, session: &str, text: &str) -> bool {
         let Ok(message) = crate::send::new_id(&self.engine) else { return false };
-        self.prompt_as(session, &message, text, true).await
+        self.start_job_as(session, &message, text).await
+    }
+
+    /// The same, as `message`: sent again, it's taken once.
+    pub async fn start_job_as(&self, session: &str, message: &str, text: &str) -> bool {
+        self.prompt_as(session, message, text, true).await
     }
 
     /// `text` sent into the conversation as `message`, its turn started; whether it got there.
@@ -525,7 +554,7 @@ impl BotEngine {
         };
         if self.engine.agent_models.as_ref().is_some_and(|models| models.has_plan_caps()) {
             let Ok(message) = crate::send::new_id(&self.engine) else { return false; };
-            let meta = serde_json::json!({"kuvo":{"note":{"from":"Kuvo","line":description}}});
+            let meta = serde_json::json!({"kuvo":{"note":{"from":"Kuvo","line":description},"answersYou":true}});
             let prompt = crate::AgentLinePrompt {
                 id: message, text: text.to_owned(), files: vec![], queue: true, send_now: false,
                 metadata: meta.as_object().cloned(),

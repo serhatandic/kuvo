@@ -464,6 +464,8 @@ pub struct Workspace {
     /// The first run just finished: Chief's conversation opens once the box's bots name it,
     /// while you're still where the first run left you.
     chief_after_first_run: bool,
+    /// The first run once it's over, while an install or a sign-in it started is still going.
+    first_run_left: Option<(Entity<FirstRun>, Subscription)>,
     /// Bots (or ⇧⌘C) was asked for before its list was read: Chief opens once it is.
     chief_when_listed: bool,
     /// Whether Bots' main view was on screen as the window was last drawn (a group chat there is
@@ -633,14 +635,12 @@ impl Workspace {
                         }
                     }
                 }
-                Go::BotItem(id) => this.open_queue_reference(id, window, cx),
                 Go::BotChat { bot, session, draft } => this.open_bot_chat(bot, session, draft.as_deref(), window, cx),
                 Go::BotFile { bot, session, path } => {
                     this.panel_shown_later.insert(session.clone(), (Kind::File(path.clone()), None));
                     this.open_bot_chat(bot, session, None, window, cx);
                 }
-                Go::AskBot { bot, session, text } => this.ask_bot(bot, session, text, window, cx),
-                Go::Started { started, text } => this.open_started(started, text, window, cx),
+                Go::BotMade { made, open } => this.bot_made(made, *open, window, cx),
                 Go::BotRehomed => {
                     if this.area == Area::Bots {
                         this.area_picked(&view, window, cx);
@@ -651,7 +651,6 @@ impl Workspace {
                 }
                 Go::Session(session) => this.open_session_now(session, window, cx),
                 Go::Sessions => this.show_area(Area::Sessions, window, cx),
-                Go::ImportBots(computer) => this.import_bots(computer.clone(), None, cx),
                 Go::Back => this.back_from_page(&view, window, cx),
                 Go::Integration(id, computer) => this.open_integration(id, computer.as_deref(), window, cx),
                 Go::BotSettings(key) => this.open_bot_settings(key, window, cx),
@@ -664,8 +663,8 @@ impl Workspace {
                 Go::PairAgain => cx.emit(Switch::PairAgain),
                 Go::Reinstall => cx.emit(Switch::Reinstall),
                 Go::AddComputer => cx.emit(Switch::ShowComputer(None)),
-                // System Settings opened from Settings › This Mac: a permission added by hand
-                // gets the tile beside it, as from the heads-up.
+                // System Settings opened from Settings › This Mac: the permission is waited for,
+                // and Kuvo comes back to the front once it's allowed.
                 Go::Opened(what) => {
                     this.permissions.update(cx, |permissions, cx| permissions.opened(what, cx));
                 }
@@ -699,6 +698,9 @@ impl Workspace {
         }));
         // The app brought forward or its window focused: the box is asked for a read of the limits.
         area_subscriptions.push(cx.observe_window_activation(window, |this: &mut Workspace, window, cx| {
+            if let Some(bots) = this.area_view(Area::Bots).cloned() {
+                bots.update(cx, |bots, cx| bots.set_window_away(!window.is_window_active(), cx));
+            }
             if window.is_window_active() {
                 this.rings.update(cx, |rings, cx| rings.attend(cx));
                 // Coming back from System Settings, the Mac may now allow a permission.
@@ -830,6 +832,7 @@ impl Workspace {
             in_bot_chat: false,
             chief_dismissed: HashSet::new(),
             chief_after_first_run: false,
+            first_run_left: None,
             chief_when_listed: false,
             groups_on_screen: false,
             import_on_screen: false,

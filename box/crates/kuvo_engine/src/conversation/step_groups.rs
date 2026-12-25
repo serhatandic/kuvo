@@ -76,7 +76,7 @@ impl Engine {
         let around = self.around(session, &page["data"], false).await;
         turn_words::fill_within(&mut page, around);
         self.limit_words(session, &mut page).await;
-        self.bot_turns(session, &mut page).await;
+        self.bot_turns(session, &mut page, "data").await;
         rows_of(page)
     }
 

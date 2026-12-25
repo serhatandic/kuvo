@@ -265,7 +265,6 @@ impl BotsView {
     pub(super) fn owner_client(&self) -> BoxClient {
         match self.owner() {
             Some(owner) => self.client.peer_for_owner(&owner.computer_key, &owner.computer),
-            None if self.shown == Shown::New => self.form_client(),
             None => self.client.clone(),
         }
     }

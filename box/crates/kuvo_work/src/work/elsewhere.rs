@@ -28,7 +28,7 @@ use super::{
     Work,
     watch::{
         started_by,
-        tools::{Ask, line_of, working_now},
+        tools::{Ask, line_of},
     },
 };
 
@@ -269,9 +269,10 @@ impl Work {
                 .map_err(|error| not_now(error.to_string()))?,
             text: text.to_owned(),
             // (Marked as the box's, as a letter with such an answer is: it's never the user's word.)
-            metadata: Some(json!({ "kuvo": { "note": {
-                "from": "Your other computers", "line": text.chars().take(300).collect::<String>(),
-            } } })),
+            metadata: Some(json!({ "kuvo": {
+                "note": { "from": "Your other computers", "line": text.chars().take(300).collect::<String>() },
+                "answersYou": self.answers(session, &text.lines().map(str::to_owned).collect::<Vec<_>>()).await,
+            } })),
             from: "Your other computers",
             words: text,
             steer: false,
@@ -353,8 +354,10 @@ impl Work {
         let engine = self.list.engine().bot_engine()?;
         let all = super::watch::tools::all_work(&engine).await?;
         let here: HashSet<&str> = all.iter().filter_map(|each| each["id"].as_str()).collect();
-        let by_id = |id: &str| all.iter().find(|each| each["id"] == id);
-        let working = working_now(&engine).await;
+        let all_by_id = super::watch::tools::by_id(&all);
+        let mut now = self.now(&engine).await;
+        // (Only a turn is work here: what one left running is told beside it.)
+        now.working.clone_from(&now.turns);
         let mut leads = RowsByLead::new();
         for each in &all {
             let mut above: Vec<&str> = Vec::new();
@@ -372,7 +375,7 @@ impl Work {
                 if !here.contains(starter) && !above.contains(&starter) {
                     above.push(starter);
                 }
-                at = by_id(starter);
+                at = all_by_id.get(starter).copied();
             }
             let mut row: Option<Row> = None;
             for lead in above {
@@ -381,7 +384,7 @@ impl Work {
                     continue;
                 }
                 if row.is_none() {
-                    let described = self.describe_work(&engine, each, &working, false).await;
+                    let described = self.describe_work(&engine, each, &now, false).await;
                     row = serde_json::from_value(described).ok();
                 }
                 rows.extend(row.clone());

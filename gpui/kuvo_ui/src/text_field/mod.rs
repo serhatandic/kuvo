@@ -335,6 +335,7 @@ pub struct TextField {
     kind: FieldType,
     /// Drawn without its own border and fill (inside a composer card).
     bare: bool,
+    centered: bool,
     /// Inside a [`crate::TextInput`], which draws its frame and its error.
     in_frame: bool,
     /// Drawn as the text it is, on a card it's part of.
@@ -463,6 +464,7 @@ impl TextField {
             submits: true,
             kind: FieldType::default(),
             bare: false,
+            centered: false,
             in_frame: false,
             inline: false,
             disabled: false,
@@ -589,6 +591,13 @@ impl TextField {
     /// written, over the body under it).
     pub fn title(mut self) -> Self {
         self.kind = FieldType { size: crate::theme::TypeSize::Title, weight: Some(crate::theme::MEDIUM), ..Default::default() };
+        self
+    }
+
+    /// Its one line in the middle of its width, the caret with it, for a name under a face. One too
+    /// long for it scrolls as any does.
+    pub fn centered(mut self) -> Self {
+        self.centered = true;
         self
     }
 

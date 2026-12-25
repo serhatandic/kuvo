@@ -219,7 +219,7 @@ pub const FINISHED_PAGE: usize = 60;
 /// Which of a bot's ended sessions are read: the latest, or those older than one.
 #[derive(Clone, Debug, Default)]
 pub struct Older {
-    /// When the last one read started (ms), and its id: those after it in the list.
+    /// When the last one read ended (ms), and its id: those after it in the list.
     pub before: Option<(u64, String)>,
     /// Words in their titles, lowercase.
     pub find: Option<String>,
@@ -233,8 +233,10 @@ pub struct Finished {
     pub more: bool,
     /// How many ended, whatever `rows` has.
     pub all: usize,
-    /// How many of them failed, not looked at since.
+    /// How many of them failed since you last looked, at them or at the bot.
     pub failed: usize,
+    /// How many ended since you last looked at the bot, without those that failed.
+    pub since: usize,
     /// When the last of them ended (ms).
     pub last: Option<f64>,
 }
@@ -242,36 +244,49 @@ pub struct Finished {
 /// One that ended, before its row is read whole.
 struct Ended<'a> {
     id: &'a str,
-    created: u64,
     title: &'a str,
     state: &'static str,
-    /// Nobody has looked at it since it ended.
+    /// Nobody has looked at it since it ended, nor at its bot.
     unseen: bool,
+    /// It ended since you last looked at its bot.
+    since: bool,
     at: f64,
 }
 
-/// `ended` counted whole, and those `older` asks for, the latest started first, cut to a page
+impl Ended<'_> {
+    fn failed_unseen(&self) -> bool {
+        self.unseen && self.state == "failed"
+    }
+}
+
+/// `ended` counted whole, and those `older` asks for, the last to end first, cut to a page
 /// (each row still to be read, by its place in `ended`).
 fn page<'a>(mut ended: Vec<Ended<'a>>, older: &Older) -> (Finished, Vec<Ended<'a>>) {
     let mut found = Finished {
         all: ended.len(),
-        failed: ended.iter().filter(|one| one.state == "failed" && one.unseen).count(),
+        failed: ended.iter().filter(|one| one.failed_unseen()).count(),
+        since: ended.iter().filter(|one| one.since && !one.failed_unseen()).count(),
         last: ended.iter().map(|one| one.at).filter(|at| *at > 0.0).max_by(f64::total_cmp),
         ..Finished::default()
     };
     ended.retain(|one| {
-        older.before.as_ref().is_none_or(|(created, id)| (one.created, one.id) < (*created, id.as_str()))
+        older.before.as_ref().is_none_or(|(at, id)| (one.at as u64, one.id) < (*at, id.as_str()))
             && older.find.as_ref().is_none_or(|words| one.title.to_lowercase().contains(words))
     });
-    ended.sort_unstable_by(|a, b| (b.created, b.id).cmp(&(a.created, a.id)));
+    ended.sort_unstable_by(|a, b| (b.at as u64, b.id).cmp(&(a.at as u64, a.id)));
     found.more = ended.len() > FINISHED_PAGE;
-    ended.truncate(FINISHED_PAGE);
+    let rest = ended.split_off(ended.len().min(FINISHED_PAGE));
+    // (One that failed is said from the start, however long ago it was.)
+    if older.before.is_none() && older.find.is_none() {
+        ended.splice(0..0, rest.into_iter().filter(|one| one.failed_unseen()).take(FINISHED_PAGE));
+    }
     (found, ended)
 }
 
-/// A bot's sessions that ended (finished, failed or stopped), the latest started first, as its
+/// A bot's sessions that ended (finished, failed or stopped), the last to end first, as its
 /// conversation's Activity lists them (`finished` in `kuvo/work/background/<session>`, #5196):
-/// each as `kuvo/work?bot=` lists it. Its conversation (`conversation`) and those still at work
+/// each as `kuvo/work?bot=` lists it, with the `group` of the list it's in (`failed`, `new`:
+/// since you last looked at the bot, or `earlier`). Its conversation (`conversation`) and those still at work
 /// (`at_work`) aren't among them. `run` is the box's `run` folder. All are counted from what the
 /// list has in memory: only the rows given are read whole.
 pub fn finished_sessions(
@@ -283,6 +298,8 @@ pub fn finished_sessions(
     older: &Older,
 ) -> Finished {
     let stopped = read(&run.join("work/stopped.json"));
+    // (One you never came to has nothing that's new since.)
+    let looked = crate::bots::seen::before_visit(run, bot).map_or(f64::INFINITY, |at| at as f64);
     let ended = catalog
         .work_by_bot(bot)
         .iter()
@@ -295,7 +312,7 @@ pub fn finished_sessions(
             // (The idle time goes once the session is looked at: it last changed when it ended.)
             let at = Some(num(ended(work, known))).filter(|at| *at > 0.0).unwrap_or(row.updated() as f64);
             // (The catalog keeps the unread timestamp only until the session is viewed.)
-            (state != "idle").then(|| Ended { id, created: row.created(), title: row.title().unwrap_or("New Session"), state, unseen: unread.is_some(), at })
+            (state != "idle").then(|| Ended { id, title: row.title().unwrap_or("New Session"), state, unseen: unread.is_some() || at > looked, since: at > looked, at })
         })
         .collect();
     let (mut found, cut) = page(ended, older);
@@ -315,6 +332,11 @@ pub fn finished_sessions(
                 row["acknowledged"] = json!(true);
             }
             row["state"] = json!(one.state);
+            row["group"] = json!(match one.state {
+                _ if one.failed_unseen() => "failed",
+                _ if one.since => "new",
+                _ => "earlier",
+            });
             if one.at > 0.0 {
                 row["ended"] = json!(one.at);
             }
@@ -386,8 +408,8 @@ mod tests {
     /// `count` sessions, the first the oldest; every tenth failed unseen, and the oldest ended last.
     fn ended(ids: &[String]) -> Vec<Ended<'_>> {
         ids.iter().enumerate().map(|(at, id)| Ended {
-            id, created: 1_000 + at as u64 / 2, title: if at % 7 == 0 { "Check the Cart" } else { "Other" },
-            state: if at % 10 == 0 { "failed" } else { "finished" }, unseen: true, at: if at == 0 { 9e9 } else { 1e9 + at as f64 },
+            id, title: if at % 7 == 0 { "Check the Cart" } else { "Other" },
+            state: if at % 10 == 0 { "failed" } else { "finished" }, unseen: true, since: true, at: if at == 0 { 9e9 } else { 1e9 + (at / 2) as f64 },
         }).collect()
     }
 
@@ -401,9 +423,11 @@ mod tests {
         loop {
             let (found, cut) = page(ended(ids), &older);
             assert_eq!(found.all, ids.len(), "the number is of all of them, on every page");
+            // (Failed ones from further back are over the first page, and in their place too.)
+            let cut = &cut[cut.len().saturating_sub(FINISHED_PAGE)..];
             pages.push(cut.len());
-            older.before = cut.last().map(|last| (last.created, last.id.to_owned()));
-            all.extend(cut.into_iter().map(|one| one.id.to_owned()));
+            older.before = cut.last().map(|last| (last.at as u64, last.id.to_owned()));
+            all.extend(cut.iter().map(|one| one.id.to_owned()));
             if !found.more { return (all, pages); }
         }
     }
@@ -413,12 +437,15 @@ mod tests {
         for count in [0, 1, FINISHED_PAGE, 61, 2_345] {
             let ids = ids(count);
             let (found, cut) = page(ended(&ids), &Older::default());
-            assert_eq!((found.all, cut.len(), found.more), (count, count.min(FINISHED_PAGE), count > FINISHED_PAGE));
+            let failed = cut.iter().filter(|one| one.state == "failed").count();
+            assert_eq!((found.all, found.more), (count, count > FINISHED_PAGE));
+            assert!(failed == count.div_ceil(10) || failed > FINISHED_PAGE, "those that failed are there from the start: {failed}");
+            assert_eq!(found.since, count - count.div_ceil(10));
             assert_eq!(found.failed, count.div_ceil(10), "one that failed is said however old it is");
             assert_eq!(found.last, (count > 0).then_some(9e9), "an old one that ended last is the last");
             let mut newest_first = ids.clone();
-            newest_first.reverse();
-            assert_eq!(walk(&ids, None).0, newest_first, "{count}: each once, ones started together too");
+            newest_first[count.min(1)..].reverse();
+            assert_eq!(walk(&ids, None).0, newest_first, "{count}: each once, the last to end first, ones that ended together too");
         }
     }
 
@@ -426,6 +453,6 @@ mod tests {
     fn a_search_reads_only_what_its_words_are_in_however_old() {
         let ids = ids(2_345);
         let (found, pages) = walk(&ids, Some("cart"));
-        assert_eq!((found.len(), found.last().unwrap().as_str(), pages.len()), (335, "ses_00000", 6));
+        assert_eq!((found.len(), found.last().unwrap().as_str(), pages.len()), (335, "ses_00007", 6));
     }
 }

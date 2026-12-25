@@ -71,7 +71,7 @@ pub use card::Card;
 pub use on_box::OnBox;
 pub use ask::{AskFact, AskFold, AskFrame, AskLead, AskOption, AskRow, AskText, FactIcon};
 pub use divider::Divider;
-pub use bot_message::{MessageActions, MessageFace, PlaceLine, QuietLine, bot_message_inset};
+pub use bot_message::{ChangedLine, MessageActions, MessageFace, PlaceLine, WayBack, bot_message_inset};
 pub use button::{Button, ButtonSize, ButtonStyle, Leads, ShownState};
 pub use group::{Empty, ListHeader};
 pub use icon::{Assets, Icon, IconName, IconSize};

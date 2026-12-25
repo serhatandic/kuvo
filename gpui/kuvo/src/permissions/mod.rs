@@ -1,56 +1,26 @@
 //! What macOS allows the program this Mac's agents run under, where it needs you: a step of
 //! setting up (the first run, and after a move from an earlier Kuvo Code), listing each permission
-//! with its own Open System Settings, and, for a permission macOS has you add by hand, a small tile
-//! beside System Settings with the program's icon to drag into the list ([`tile`]). Nothing is
-//! brought up over the main window: Settings › This Mac shows how each stands afterwards, and
-//! opening one from there gets the same tile ([`HeadsUp::opened`]).
+//! with its own Open System Settings. Pressed, that program asks macOS for it, so the list it's
+//! switched on in has it, and System Settings opens there; the row waits, and says Allowed by
+//! itself. Nothing is brought up over the main window: Settings › This Mac shows how each stands
+//! afterwards ([`HeadsUp::opened`]).
 //!
-//! Every fact and name is the box's (`kuvo/box/permissions`): each permission's name and line, what
-//! System Settings calls it, the address of its list there, the program's name and bundle, whether
-//! to ask about it (`asks`), and "Not Now" kept so it isn't asked about again. This only draws
-//! them, and opens what only an app on that Mac can: System Settings, for the box on this computer
-//! alone.
+//! Every fact and name is the box's (`kuvo/box/permissions`): each permission's name and lines, the
+//! address of its list in System Settings, the program's name, whether to ask about it (`asks`), and
+//! "Not Now" kept so it isn't asked about again. This only draws them, and opens what only an app on
+//! that Mac can: System Settings, for the box on this computer alone.
 
-pub mod icns;
-#[cfg(target_os = "macos")]
-mod mac;
-pub mod tile;
-
-use std::path::PathBuf;
 use std::time::Duration;
 
-use gpui::{prelude::FluentBuilder as _, AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Subscription, Task, Window, WindowHandle, div};
+use gpui::{AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div};
 use kuvo_box::BoxClient;
-use kuvo_box::permissions::{Permission, Permissions};
-use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, StyledType, TypeSize, theme::space};
+use kuvo_box::permissions::{Missing, Permission, Permissions};
+use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize, small, theme::space};
 
-use tile::Tile;
-
-/// How often the tile is put beside System Settings' window while it's open, and how many of
-/// those go by between asks of the box (once a second).
-pub const FOLLOWS_EVERY: Duration = Duration::from_millis(250);
-const ASKS_EVERY: u32 = 4;
-/// How many of those System Settings' window may be gone before the tile goes too (two seconds),
-/// and after how many the tile is given up on whatever happens (ten minutes).
-const GONE_AFTER: u32 = 8;
-const GIVEN_UP_AFTER: u32 = 2400;
-/// How long a tile that's gone is kept, hidden, before its window is let go: well past AppKit's
-/// next look at the app's windows (see [`HeadsUp::close_tile`]).
-const LET_GO_AFTER: Duration = Duration::from_secs(1);
-
-/// The tile: one window from the first permission added by hand until none is left to add, hidden
-/// in between and shown again where it was.
-struct KeptTile {
-    window: WindowHandle<Tile>,
-    shown: bool,
-    /// System Settings' window as it was when the tile was last put beside it: put there again
-    /// only when that window moves, so from one permission to the next it stays where it is, or
-    /// where you moved it.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    beside: Option<gpui::Bounds<gpui::Pixels>>,
-    /// Hearing it closed with its own button.
-    _closed: Subscription,
-}
+/// How often the box is asked while a permission is waited for (macOS says nothing when Screen
+/// Recording changes), and after how many it's given up on (ten minutes).
+const ASKS_EVERY: Duration = Duration::from_secs(1);
+const GIVEN_UP_AFTER: u32 = 600;
 
 pub struct HeadsUp {
     client: BoxClient,
@@ -61,8 +31,6 @@ pub struct HeadsUp {
     asked: u64,
     /// The permission System Settings was opened for.
     asking: Option<String>,
-    /// The tile to drag the program from, where one's added by hand.
-    tile: Option<KeptTile>,
     /// A change that couldn't be made, in the box's words.
     problem: Option<SharedString>,
     _follow: Option<Task<()>>,
@@ -78,7 +46,7 @@ impl HeadsUp {
                 this.read(cx);
             }
         });
-        HeadsUp { client, live, facts: None, asked: 0, asking: None, tile: None, problem: None, _follow: None, tasks: Vec::new(), _activation: activation }
+        HeadsUp { client, live, facts: None, asked: 0, asking: None, problem: None, _follow: None, tasks: Vec::new(), _activation: activation }
     }
 
     /// Whether this is the box on this computer, and can be asked (System Settings can't be
@@ -114,21 +82,6 @@ impl HeadsUp {
     /// The permission System Settings was opened for, while it's asked for.
     pub fn asking(&self) -> Option<&str> {
         self.asking.as_deref()
-    }
-
-    /// The tile's window, while it's shown.
-    pub fn tile(&self) -> Option<WindowHandle<Tile>> {
-        self.tile.as_ref().filter(|kept| kept.shown).map(|kept| kept.window)
-    }
-
-    /// The tile's window, shown or kept hidden for the next permission.
-    pub fn kept_tile(&self) -> Option<WindowHandle<Tile>> {
-        self.tile.as_ref().map(|kept| kept.window)
-    }
-
-    /// Whether one still asked about is added by hand, with the tile.
-    fn asks_by_hand(&self) -> bool {
-        self.list().iter().any(|permission| permission.asks && permission.by_hand)
     }
 
     fn run<T: Send + 'static>(&mut self, work: impl FnOnce(&BoxClient) -> T + Send + 'static, then: impl FnOnce(&mut HeadsUp, T, &mut Context<HeadsUp>) + 'static, cx: &mut Context<Self>) {
@@ -172,23 +125,15 @@ impl HeadsUp {
     }
 
     fn take(&mut self, facts: Permissions, cx: &mut Context<Self>) {
-        // Allowed, the one System Settings was opened for: its tile is put away, and Kuvo comes
-        // back to the front.
-        let allowed = self.asking.as_ref().is_some_and(|id| facts.of(id).is_some_and(|permission| permission.allowed == Some(true)));
+        // Allowed, the one System Settings was opened for: Kuvo comes back to the front. Not over
+        // macOS's own question whether to quit Kuvo Helper and open it again: once it's back, or
+        // you came back yourself (Later).
+        let allowed = self.asking.as_ref().is_some_and(|id| facts.of(id).is_some_and(|permission| permission.allowed == Some(true) && (!permission.reopens || cx.active_window().is_some())));
         // (One the box no longer lists at all isn't asked for any more, with nothing claimed.)
         let gone = self.asking.as_ref().is_some_and(|id| facts.of(id).is_none());
         self.facts = Some(facts);
         if allowed || gone {
             self.asking = None;
-        }
-        // Between permissions the tile waits, hidden, for the next one added by hand; with none
-        // left, it goes.
-        if self.asking.is_none() {
-            if self.asks_by_hand() {
-                self.hide_tile(cx);
-            } else {
-                self.close_tile(cx);
-            }
         }
         if allowed && self.live {
             cx.activate(true);
@@ -196,184 +141,75 @@ impl HeadsUp {
         cx.notify();
     }
 
-    /// Opens System Settings on the list for one permission, with the tile beside it where macOS
-    /// has you add the program by hand.
+    /// Has the program ask macOS for one permission, then opens System Settings on its list: macOS
+    /// lists only a program that asked. It opens whatever becomes of the asking (a box from before it
+    /// could, one that starts again): the list is where you switch it on.
     pub fn open_settings(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(permission) = self.list().iter().find(|permission| permission.id == id).cloned() else { return };
         // (Only an address of System Settings' own is ever opened, whatever a box says.)
         if !permission.settings.starts_with("x-apple.systempreferences:") {
             return;
         }
-        kuvo_ui::links::open(&permission.settings, kuvo_ui::links::Place::Permissions, cx);
-        self.ask_for(permission, cx);
+        self.wait_for(&permission, cx);
+        self.asked += 1;
+        let (asked, id) = (self.asked, permission.id.clone());
+        self.run(
+            move |client| client.ask_permission(&id),
+            move |this, facts, cx| {
+                let allowed = facts.as_ref().is_ok_and(|facts| facts.of(&permission.id).is_some_and(|now| now.allowed == Some(true)));
+                let waits = this.asking() == Some(permission.id.as_str());
+                if waits && !allowed {
+                    kuvo_ui::links::open(&permission.settings, kuvo_ui::links::Place::Permissions, cx);
+                }
+                if asked == this.asked
+                    && let Ok(facts) = facts
+                {
+                    this.take(facts, cx);
+                }
+            },
+            cx,
+        );
     }
 
     /// Something was opened from somewhere else in the window (Settings › This Mac, where the
     /// permissions are looked up after "Not Now"): a permission's list, by its name or its address
-    /// in System Settings. Where it's of a permission this Mac's Kuvo says isn't allowed, it's helped along as the heads-up's own
-    /// button does, with the tile for one added by hand. Says whether it was one.
+    /// in System Settings. Where this Mac's Kuvo says it isn't allowed, it's waited for as after the
+    /// step's own button. Says whether it was one.
     pub fn opened(&mut self, what: &str, cx: &mut Context<Self>) -> bool {
         if !self.reachable() {
             return false;
         }
         let Some(permission) = self.facts.as_ref().and_then(|facts| facts.list.iter().find(|permission| (permission.id == what || permission.settings == what) && permission.allowed == Some(false))).cloned() else { return false };
-        self.ask_for(permission, cx);
+        self.wait_for(&permission, cx);
         true
     }
 
-    /// System Settings is open on `permission`'s list: the tile beside it where macOS has you
-    /// add the program by hand, and the box asked until it's allowed.
-    fn ask_for(&mut self, permission: Permission, cx: &mut Context<Self>) {
+    /// The box asked every second whether `permission` is allowed yet, until it is.
+    fn wait_for(&mut self, permission: &Permission, cx: &mut Context<Self>) {
         self.problem = None;
-        let (name, bundle) = match &self.facts {
-            Some(facts) => (facts.name.clone().unwrap_or_default(), facts.bundle.clone()),
-            None => (String::new(), None),
-        };
-        // (Only a program that's really there is offered to drag; one that isn't is said, with
-        // System Settings open all the same.)
-        let bundle = bundle.filter(|_| permission.by_hand).map(PathBuf::from);
-        if let Some(missing) = bundle.as_ref().filter(|bundle| !(bundle.extension().is_some_and(|extension| extension == "app") && bundle.is_dir())) {
-            self.problem = Some(format!("{name} isn’t where it should be ({}), so there’s nothing to drag. Try again once Kuvo has finished starting.", missing.display()).into());
-        }
-        match bundle.filter(|_| self.problem.is_none()) {
-            Some(bundle) => self.show_tile(name.into(), bundle, cx),
-            None => self.hide_tile(cx),
-        }
         self.asking = Some(permission.id.clone());
-        self.follow(cx);
-        cx.notify();
-    }
-
-    /// While it's asked for, or the tile waits for the next: the tile kept beside System Settings
-    /// (and gone once that's closed), and the box asked each second whether it's allowed yet
-    /// (macOS says nothing when Screen Recording changes).
-    fn follow(&mut self, cx: &mut Context<Self>) {
         self._follow = Some(cx.spawn(async move |this, cx| {
-            let mut ticks = 0u32;
-            // System Settings' window seen, and how long it's been gone since.
-            let (mut seen, mut gone) = (false, 0u32);
-            loop {
-                cx.background_executor().timer(FOLLOWS_EVERY).await;
-                ticks += 1;
+            for _ in 0..GIVEN_UP_AFTER {
+                cx.background_executor().timer(ASKS_EVERY).await;
                 let going = this.update(cx, |this, cx| {
-                    if this.asking.is_none() && this.tile.is_none() {
-                        return false;
-                    }
-                    // System Settings closed without it (its window gone two seconds), or left
-                    // open and forgotten: the tile goes, and the box is asked no more.
-                    match this.place(cx) {
-                        Some(true) => (seen, gone) = (true, 0),
-                        Some(false) if seen => gone += 1,
-                        _ => {}
-                    }
-                    if gone >= GONE_AFTER || ticks >= GIVEN_UP_AFTER {
-                        this.stop_asking(cx);
-                        return false;
-                    }
-                    // (Only while one's asked for: the tile waiting, hidden, needs no answer, and
-                    // coming back to the window asks anyway.)
-                    if this.asking.is_some() && ticks.is_multiple_of(ASKS_EVERY) {
+                    let waits = this.asking.is_some();
+                    if waits {
                         this.read(cx);
                     }
-                    true
+                    waits
                 });
                 if !going.unwrap_or(false) {
                     return;
                 }
             }
+            this.update(cx, |this, cx| this.stop_asking(cx)).ok();
         }));
+        cx.notify();
     }
 
-    /// The tile shown for the program to drag: the one kept from the permission before, where
-    /// it was, or a new one.
-    fn show_tile(&mut self, name: SharedString, bundle: PathBuf, cx: &mut Context<Self>) {
-        let live = self.live;
-        if let Some(kept) = &mut self.tile {
-            let shown = kept
-                .window
-                .update(cx, |tile, window, cx| {
-                    tile.set(name.clone(), bundle.clone(), cx);
-                    #[cfg(target_os = "macos")]
-                    if live {
-                        mac::set_shown(window, true);
-                    }
-                    let _ = (window, live);
-                })
-                .is_ok();
-            if shown {
-                kept.shown = true;
-                return;
-            }
-            // (Its window went some other way: a new one.)
-            self.tile = None;
-        }
-        let Some(window) = Tile::open(name, bundle, cx) else { return };
-        let Ok(tile) = window.entity(cx) else { return };
-        let closed = cx.subscribe(&tile, |this: &mut HeadsUp, _, _: &tile::Closed, cx| this.stop_asking(cx));
-        #[cfg(target_os = "macos")]
-        if live {
-            window.update(cx, |_, window, _| mac::never_key(window)).ok();
-        }
-        self.tile = Some(KeptTile { window, shown: true, beside: None, _closed: closed });
-    }
-
-    /// The tile hidden where it is, kept for the next permission.
-    fn hide_tile(&mut self, cx: &mut Context<Self>) {
-        let live = self.live;
-        let Some(kept) = self.tile.as_mut().filter(|kept| kept.shown) else { return };
-        kept.shown = false;
-        #[cfg(target_os = "macos")]
-        if live {
-            kept.window.update(cx, |_, window, _| mac::set_shown(window, false)).ok();
-        }
-        let _ = (cx, live);
-    }
-
-    /// The tile gone: hidden at once, and its window let go a moment later. That order is what
-    /// keeps the app up: freed while AppKit's Touch Bar still watched it (as the key window), the
-    /// tile stopped the app ("removeObserver … not registered"). Hidden, it's no longer key, AppKit
-    /// looks elsewhere at its next update, and only then is it let go. (It's rarely key at all:
-    /// [`mac::never_key`].)
-    fn close_tile(&mut self, cx: &mut Context<Self>) {
-        let Some(kept) = self.tile.take() else { return };
-        let window = kept.window;
-        #[cfg(target_os = "macos")]
-        if self.live {
-            window.update(cx, |_, window, _| mac::set_shown(window, false)).ok();
-        }
-        // (Let go whatever becomes of this: the step may be over by then.)
-        cx.spawn(async move |_, cx| {
-            cx.background_executor().timer(LET_GO_AFTER).await;
-            window.update(cx, |_, window, _| window.remove_window()).ok();
-        })
-        .detach();
-    }
-
-    /// Puts the tile beside System Settings' window when it first has one on screen, and again only
-    /// when that window has moved. Says whether that window is there (none where that isn't looked
-    /// for: tests and shots follow no real window).
-    fn place(&mut self, cx: &mut Context<Self>) -> Option<bool> {
-        #[cfg(target_os = "macos")]
-        if self.live {
-            let Some(settings) = mac::settings_window() else { return Some(false) };
-            if let Some(kept) = self.tile.as_mut().filter(|kept| kept.shown && kept.beside != Some(settings)) {
-                let displays: Vec<_> = cx.displays().iter().map(|display| display.bounds()).collect();
-                let main = cx.primary_display().map(|display| display.bounds())?;
-                let screen = displays.into_iter().find(|display| display.intersects(&settings)).unwrap_or(main);
-                let to = tile::beside(settings, screen);
-                kept.beside = Some(settings);
-                kept.window.update(cx, |_, window, _| mac::move_window(window, to, main.size.height)).ok();
-            }
-            return Some(true);
-        }
-        let _ = cx;
-        None
-    }
-
-    /// The tile goes, and the box is no longer asked each second.
+    /// The one waited for isn't any more, and the box is no longer asked each second.
     pub fn stop_asking(&mut self, cx: &mut Context<Self>) {
         self.asking = None;
-        self.close_tile(cx);
         self._follow = None;
         cx.notify();
     }
@@ -414,44 +250,70 @@ impl HeadsUp {
         );
     }
 
-    /// One permission's row: its name, the box's line (or, while System Settings is open on a
-    /// list it's added to by hand, what to do there), and at its end Allowed, or its own Open
-    /// System Settings.
+    /// One permission's row: its name, the box's line (or, while its list is open in System
+    /// Settings, what to do there), and at its end Allowed, or its own Open System Settings.
     fn row(&self, permission: &Permission, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let asking = self.asking() == Some(permission.id.as_str());
-        let (detail, color) = match permission.allowed {
-            Some(true) => (permission.line.clone(), c.text_muted),
-            _ if asking && permission.by_hand => (permission.by_hand_line.clone(), c.text),
-            Some(_) => (permission.line.clone(), c.text_muted),
-            None => (permission.unknown_line.clone(), c.text_muted),
+        let allowed = permission.allowed == Some(true);
+        let waits = !allowed && self.asking() == Some(permission.id.as_str());
+        // COMPAT(0.8.0): a box from before `waiting_line` has nothing asked of macOS.
+        let by_hand = permission.by_hand_line.as_ref().filter(|_| permission.waiting_line.is_none());
+        let (detail, color) = match (permission.allowed, permission.waiting_line.as_ref().or(by_hand)) {
+            (Some(_) | None, Some(waiting)) if waits => (waiting.clone(), c.text),
+            (None, _) => (permission.unknown_line.clone(), c.text_muted),
+            (Some(_), _) => (permission.line.clone(), c.text_muted),
         };
         let icon = match permission.id.as_str() {
             "screenRecording" => IconName::Computer,
             "fullDiskAccess" => IconName::Folder,
-            _ => IconName::Return,
+            _ => IconName::Pointer,
         };
+        let missing = permission.missing.clone().or(by_hand.map(|_| Missing { line: String::new(), link: "Show in Finder".into() }));
+        let missing = missing.filter(|_| waits).zip(self.facts.as_ref().and_then(|facts| facts.bundle.clone()));
+        let missing = missing.map(|(missing, bundle)| {
+            let selector = format!("permission-{}-show", permission.id);
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_x(space::S1)
+                .text_ui(TypeSize::Caption)
+                .text_color(c.text_muted)
+                .children((!missing.line.is_empty()).then(|| missing.line.clone()))
+                .child(
+                    div()
+                        .id(SharedString::from(selector.clone()))
+                        .debug_selector(move || selector)
+                        .tab_index(0)
+                        .cursor_pointer()
+                        .text_color(c.accent_text)
+                        .hover(|s| s.underline())
+                        .focus_visible(|s| s.underline())
+                        .child(missing.link.clone())
+                        .on_click(move |_, _, cx| cx.reveal_path(std::path::Path::new(&bundle))),
+                )
+        });
         let id = permission.id.clone();
-        let end: AnyElement = match permission.allowed {
-            Some(true) => div()
-                .debug_selector({
-                    let id = id.clone();
-                    move || format!("permission-{id}-allowed")
-                })
+        let open = |title: &'static str, cx: &mut Context<Self>| {
+            let id = id.clone();
+            Button::new(SharedString::from(format!("permission-{id}-open")), title).size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.open_settings(&id, cx)))
+        };
+        let standing = |what: &'static str| {
+            let selector = format!("permission-{}-{what}", permission.id);
+            div().debug_selector(move || selector).flex().flex_none().items_center().gap(space::S1_5).text_ui(TypeSize::Small).text_color(c.text_muted)
+        };
+        let end = if allowed {
+            standing("allowed").child(Icon::new(IconName::Check).color(c.success)).child("Allowed").into_any_element()
+        } else if waits {
+            div()
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(space::S1_5)
-                .text_ui(TypeSize::Small)
-                .text_color(c.text_muted)
-                .child(Icon::new(IconName::Check).color(c.success))
-                .child("Allowed")
-                .into_any_element(),
-            _ => Button::new(SharedString::from(format!("permission-{id}-open")), "Open System Settings")
-                .size(ButtonSize::Small)
-                .when(asking, |button| button.primary())
-                .on_click(cx.listener(move |this, _, _, cx| this.open_settings(&id, cx)))
-                .into_any_element(),
+                .gap(space::S3)
+                .child(standing("waiting").child(small::spinner("permission-waiting", IconSize::Nav, c.text_muted)).child("Waiting"))
+                .child(open("Open Again", cx))
+                .into_any_element()
+        } else {
+            open("Open System Settings", cx).into_any_element()
         };
         let selector = format!("permission-{}", permission.id);
         div()
@@ -470,7 +332,8 @@ impl HeadsUp {
                     .flex()
                     .flex_col()
                     .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).truncate().child(permission.name.clone()))
-                    .child(div().text_ui(TypeSize::Caption).text_color(color).child(detail)),
+                    .child(div().text_ui(TypeSize::Caption).text_color(color).child(detail))
+                    .children(missing),
             )
             .child(end)
             .into_any_element()

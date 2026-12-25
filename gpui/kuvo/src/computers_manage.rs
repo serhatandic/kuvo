@@ -13,7 +13,7 @@ use kuvo_box::accounts::said;
 use kuvo_box::areas::{Computer, ComputerRemoval, Removals};
 use kuvo_box::setup::{SetupOffer, SetupView};
 use kuvo_ui::{
-    ActiveTheme, IconName, StyledType, TypeSize,
+    IconName,
     button::Button,
     text_field::{TextField, TextFieldEvent},
     theme::space,
@@ -27,8 +27,6 @@ use crate::remove_kuvo::{RemoveKuvo, RemoveKuvoEvent, Removes, sheet_parts};
 pub enum Sheet {
     /// Remove a computer from your setup: unlinked, or unlinked and wiped, as the box allows.
     Remove { key: String, wipe: bool },
-    /// Remove the only computer of your setup, as the box says it is: it's wiped.
-    RemoveLast { key: String },
     /// Remove Kuvo from a computer (#5111), as its own box describes it.
     RemoveKuvo { key: String, view: Entity<RemoveKuvo> },
     /// A computer that's away: unlinked now, its files left alone, never wiped later.
@@ -36,7 +34,7 @@ pub enum Sheet {
 }
 
 /// What a computer's Kuvo answers (`features`): none where it didn't say.
-fn has(computer: &Computer, feature: &str) -> bool {
+pub(super) fn has(computer: &Computer, feature: &str) -> bool {
     computer.features.as_ref().is_some_and(|features| features.iter().any(|has| has == feature))
 }
 
@@ -184,8 +182,7 @@ impl ComputersView {
         self.listed(key)?.actions.into_iter().find(|action| action.id == "remove" && action.why.is_none())?.removal
     }
 
-    /// Remove…: the sheet for the removals the box allows, the last computer's where it says it's
-    /// that (wiped); nothing where it allows none.
+    /// Remove…: the sheet for the removals the box allows; nothing where it allows none.
     pub fn open_removal(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(computer) = self.listed(key) else { return };
         // COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
@@ -205,10 +202,17 @@ impl ComputersView {
         }
         if has(&computer, "remove-kuvo") {
             let (name, here, live) = (self.setup_name(key), computer.here && self.this_mac, self.live);
+            // (An older Kuvo leaves the app where it is, and says so.)
+            #[cfg(target_os = "macos")]
+            let on_its_page = has(&computer, "remove-kuvo.page");
             let asks = self.reach_box(key).map(|client| {
                 #[cfg(windows)]
                 if here && live {
                     return crate::uninstall::in_the_app(client);
+                }
+                #[cfg(target_os = "macos")]
+                if here && live && on_its_page {
+                    return crate::remove_kuvo::in_the_app(client);
                 }
                 Arc::new(client) as Arc<dyn Removes>
             });
@@ -227,13 +231,10 @@ impl ComputersView {
             return view.update(cx, |view, cx| view.read(cx));
         }
         let Some(removals) = self.removals(key) else { return };
-        self.sheet = Some(if removals.last {
-            Sheet::RemoveLast { key: key.to_owned() }
-        } else if removals.unlinks() || removals.wipes() {
-            Sheet::Remove { key: key.to_owned(), wipe: !removals.unlinks() }
-        } else {
+        if !removals.unlinks() && !removals.wipes() {
             return;
-        });
+        }
+        self.sheet = Some(Sheet::Remove { key: key.to_owned(), wipe: !removals.unlinks() });
         self.open_sheet(cx);
     }
 
@@ -294,9 +295,8 @@ impl ComputersView {
                     this.rebuild(cx);
                 }, cx);
             }
-            Sheet::Remove { ref key, .. } | Sheet::RemoveLast { ref key } if !key.is_empty() => {
+            Sheet::Remove { ref key, wipe } if !key.is_empty() => {
                 let key = key.clone();
-                let wipe = match &sheet { Sheet::Remove { wipe, .. } => *wipe, _ => true };
                 let name = self.setup_name(&key);
                 let asked = key.clone();
                 let work = move || client.unlink_computer(&asked, wipe);
@@ -352,7 +352,6 @@ impl ComputersView {
         }
         let card = match &sheet {
             Sheet::Remove { key, wipe } => self.remove_sheet(key, *wipe, cx).into_any_element(),
-            Sheet::RemoveLast { key } => self.remove_last_sheet(key, cx).into_any_element(),
             Sheet::RemoveKuvo { view, .. } => view.clone().into_any_element(),
             Sheet::UnlinkAway { key } => self.unlink_away_sheet(key, cx).into_any_element(),
         };
@@ -430,18 +429,6 @@ impl ComputersView {
         self.sheet_foot(sheet, label.into(), true, true, cx)
     }
 
-    /// Remove the last computer: it's wiped, and your setup ends.
-    fn remove_last_sheet(&self, key: &str, cx: &mut Context<Self>) -> kuvo_ui::Modal {
-        let c = cx.theme().colors.clone();
-        let name = self.setup_name(key);
-        let sheet = self
-            .sheet_frame(520., "Remove your last computer?".into(), format!("{name} is the only computer in your setup. Removing the last computer wipes Kuvo on this computer and ends your setup — Unlink alone isn’t available."))
-            .head(sheet_parts::tile(IconName::Warning, c.danger))
-            .child(div().text_ui(TypeSize::Small).text_color(c.text_faint).child("After wiping, Kuvo will offer to reinstall cleanly on this computer."))
-            .children(self.sheet_problem_view(cx));
-        self.sheet_foot(sheet, "Wipe This Computer".into(), true, true, cx)
-    }
-
     /// A computer that's away: unlinked from your setup now, its trust revoked, its files left
     /// alone; it's never left a wipe to do later. In its lister's words (an older one gave none).
     fn unlink_away_sheet(&self, key: &str, cx: &mut Context<Self>) -> kuvo_ui::Modal {
@@ -452,8 +439,8 @@ impl ComputersView {
             note: "Not while it can’t be reached. Once it’s back, remove Kuvo on it to delete them.".into(),
             button: "Remove".into(),
         });
-        let keep = kuvo_ui::OptionCard::new("unlink-away-keep", "Keep what Kuvo has there").description(words.line.clone()).selected(true);
-        let delete = kuvo_ui::OptionCard::new("unlink-away-delete", "Delete it too").description(words.note.clone()).disabled(true);
+        let keep = kuvo_ui::OptionCard::new("unlink-away-keep", "Keep its sessions and bots").description(words.line.clone()).selected(true);
+        let delete = kuvo_ui::OptionCard::new("unlink-away-delete", "Delete everything").description(words.note.clone()).disabled(true);
         let sheet = self.sheet_frame(560., words.title.clone(), String::new())
             .child(div().flex().flex_col().gap(space::S2).child(div().debug_selector(|| "unlink-away-now".into()).child(keep)).child(div().debug_selector(|| "unlink-away-files".into()).child(delete)))
             .children(self.sheet_problem_view(cx));
@@ -468,7 +455,6 @@ impl ComputersView {
     pub fn sheet_open(&self) -> Option<&'static str> {
         self.sheet.as_ref().map(|sheet| match sheet {
             Sheet::Remove { .. } => "remove",
-            Sheet::RemoveLast { .. } => "remove-last",
             Sheet::RemoveKuvo { .. } => "remove-kuvo",
             Sheet::UnlinkAway { .. } => "unlink-away",
         })
@@ -522,9 +508,9 @@ impl ComputersView {
 
     /// Remove Kuvo's sheet as it ends: the computer stopped answering (tests and shots).
     #[cfg(feature = "stand-in")]
-    pub fn removal_finished(&mut self, cx: &mut Context<Self>) {
+    pub fn removal_finished(&mut self, ended: crate::remove_kuvo::Ended, cx: &mut Context<Self>) {
         if let Some(Sheet::RemoveKuvo { view, .. }) = &self.sheet {
-            view.update(cx, |view, cx| view.finished(cx));
+            view.update(cx, |view, cx| view.finished(ended, cx));
         }
     }
 

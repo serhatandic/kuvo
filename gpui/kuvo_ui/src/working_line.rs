@@ -265,13 +265,12 @@ pub struct StepCount {
     id: ElementId,
     words: SharedString,
     open: bool,
-    small: bool,
     on_click: Option<OnClick>,
 }
 
 impl StepCount {
     pub fn new(id: impl Into<ElementId>, count: Option<usize>, open: bool) -> Self {
-        Self { id: id.into(), words: Self::words(count), open, small: false, on_click: None }
+        Self { id: id.into(), words: Self::words(count), open, on_click: None }
     }
 
     pub fn on_click(mut self, click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
@@ -282,12 +281,6 @@ impl StepCount {
     /// Its words, where what it opens to isn't steps ("Thought").
     pub fn saying(mut self, words: impl Into<SharedString>) -> Self {
         self.words = words.into();
-        self
-    }
-
-    /// Among a message's actions, at the size of its time.
-    pub fn small(mut self) -> Self {
-        self.small = true;
         self
     }
 
@@ -313,11 +306,11 @@ impl RenderOnce for StepCount {
             .aria_label(words.clone())
             .aria_expanded(self.open)
             .flex_none()
-            .h(if self.small { TypeSize::Small.line_height() } else { working_line_height() })
+            .h(working_line_height())
             .flex()
             .items_center()
             .gap(space::S0_5)
-            .text_ui(if self.small { TypeSize::Caption } else { TypeSize::Small })
+            .text_ui(TypeSize::Small)
             .text_color(c.text_faint)
             .child(words)
             .child(Disclosure::new(self.open).above())

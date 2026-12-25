@@ -18,6 +18,7 @@ struct Setup {
     home: PathBuf,
     store: SessionStore,
     engine: BotEngine,
+    whole: Engine,
     list: LocalSessions,
     names: ProjectNames,
     at: u64,
@@ -55,8 +56,8 @@ impl Setup {
                 events: Default::default(),
             }));
         let list = engine.register(&mut Registry::new());
-        let engine = engine.bot_engine().unwrap();
-        Self { home, store, engine, list, names: Default::default(), at: 1_000 }
+        let (whole, engine) = (engine.clone(), engine.bot_engine().unwrap());
+        Self { home, store, engine, whole, list, names: Default::default(), at: 1_000 }
     }
 
     /// The list's `unread` for `id`, once it has the header as it's saved now.
@@ -108,6 +109,27 @@ impl Setup {
         saved["time"]["idle"] = json!(at);
         kuvo_store::files::write_atomic(&file, saved.to_string().as_bytes()).unwrap();
         at
+    }
+
+    /// A page of a conversation as a client reads it (the words on it, newest first), and the way on.
+    async fn page(&self, id: &str, cursor: Option<&str>) -> (Vec<String>, Option<String>) {
+        use http_body_util::BodyExt;
+        use kuvo_server::{Caller, DispatchRequest, LineTiming, LocalOrigin, Transport};
+        let mut routes = Registry::new();
+        super::sessions::register(self.store.clone(), None, self.whole.clone(), &mut routes);
+        let request = DispatchRequest {
+            method: http::Method::GET,
+            path: format!("kuvo/agents/api/session/{id}/message?limit=100&cursor={}", cursor.unwrap_or_default()),
+            headers: Default::default(),
+            body: Default::default(),
+            caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+        };
+        let answer = routes.build(LineTiming::default()).dispatch(request, Default::default()).await;
+        let status = answer.status;
+        let page: Value = serde_json::from_slice(&answer.body.collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(status, http::StatusCode::OK, "{page}");
+        let words = |row: &Value| row["text"].as_str().or(row["content"][0]["text"].as_str()).map(str::to_owned);
+        (page["data"].as_array().unwrap().iter().filter_map(words).collect(), page["cursor"]["next"].as_str().map(str::to_owned))
     }
 
     async fn notified(&self, id: &str, event: &str) -> bool {
@@ -196,24 +218,26 @@ async fn another_agents_conversation_draws_you_only_when_it_answers_you() {
     assert_eq!(setup.drew("ses_mine").await, (Some(ended), false));
 }
 
-/// A bot's own chat (#6628): what it says by itself notifies you unless it's a note, up to its
+/// A bot's own chat (#6705): what it says by itself notifies you where it's for you, up to its
 /// limits, and what you wrote is always answered. The notification never says the mark.
 #[tokio::test]
-async fn a_bots_messages_notify_and_its_notes_dont() {
+async fn a_bot_notifies_of_what_is_for_you() {
     let scratch = tempfile::tempdir().unwrap();
     let header = json!({"time": {"created": 1, "updated": 1}, "metadata": {"kuvo": {"bot": "bot_ada"}}});
     let mut setup = Setup::start(scratch.path().canonicalize().unwrap(), &[("ses_bot", "/scratch/app", header)]).await;
-    let wake = || json!({"text": "[Wake-up] Check the build", "metadata": {"kuvo": {"person": false, "wake": {"summary": "Check the build"}}}});
+    let wake = |whose: &str| json!({"text": "[Wake-up] Check the build", "metadata": {"kuvo": {"person": false, "wake": {"summary": "Check the build", "for": whose}}}});
     let done = "session.execution.succeeded";
 
-    setup.turn_saying("ses_bot", wake(), "**[note]** The build is green.").await;
-    assert!(!setup.notified("ses_bot", done).await, "a note");
-    setup.turn_saying("ses_bot", letter(), "[note] Told Lead.").await;
-    assert!(!setup.notified("ses_bot", done).await, "a note to another agent");
-    setup.turn_saying("ses_bot", wake(), "The build is **red**: the relay test fails.").await;
+    setup.turn_saying("ses_bot", wake("bot"), "The build is green.").await;
+    assert!(!setup.notified("ses_bot", done).await, "a check of its own");
+    setup.turn_saying("ses_bot", letter(), "Told Lead.").await;
+    assert!(!setup.notified("ses_bot", done).await, "another agent's message");
+    setup.turn_saying("ses_bot", wake("bot"), "Checked.\n\n**[for you]** The build is **red**: the relay test fails.").await;
     let heard = setup.heard("ses_bot", done).await.expect("a message");
     assert_eq!((heard.notice.body.as_deref(), heard.notice.category.as_str(), heard.unasked), (Some("The build is red: the relay test fails."), "report", true));
-    setup.turn_saying("ses_bot", typed(), "[note] Only the timer.").await;
+    setup.turn_saying("ses_bot", wake("user"), "Good morning.").await;
+    assert_eq!(setup.heard("ses_bot", done).await.expect("what you asked for").notice.body.as_deref(), Some("Good morning."));
+    setup.turn_saying("ses_bot", typed(), "Only the timer.").await;
     let heard = setup.heard("ses_bot", done).await.expect("an answer to you");
     assert_eq!((heard.notice.body.as_deref(), heard.unasked), (Some("Only the timer."), false));
 
@@ -221,12 +245,74 @@ async fn a_bots_messages_notify_and_its_notes_dont() {
     let notices = Notices::new(&setup.home);
     let mut told = Vec::new();
     for _ in 0..=HOUR_MOST {
-        setup.turn_saying("ses_bot", wake(), "The build is red.").await;
+        setup.turn_saying("ses_bot", wake("user"), "The build is red.").await;
         told.push(notices.hear(setup.heard("ses_bot", done).await.unwrap()));
     }
     assert_eq!(told, [true, true, true, false]);
     assert!(!notices.hear(setup.heard("ses_bot", "session.execution.failed").await.unwrap()), "its own failure");
+    let report = json!({"text": "[Session finished] \"Build\" in app (address ses_1):\nDone.", "metadata": {"kuvo": {"person": false, "note": {"sessions": ["ses_1"]}, "answersYou": true}}});
+    setup.turn_saying("ses_bot", report, "The build works again.").await;
+    assert!(notices.hear(setup.heard("ses_bot", done).await.unwrap()), "the last report on what you asked for");
     setup.turn("ses_bot", typed()).await;
     assert!(notices.hear(setup.heard("ses_bot", done).await.unwrap()));
     assert!(notices.hear(setup.heard("ses_bot", "session.execution.failed").await.unwrap()), "your turn's failure");
+}
+
+/// Behind a long stretch of a bot's quiet work its page still leads on to what's before it, and no
+/// row is skipped.
+#[tokio::test]
+async fn a_bots_page_leads_past_any_amount_of_quiet_work() {
+    let scratch = tempfile::tempdir().unwrap();
+    let header = json!({"time": {"created": 1, "updated": 1}, "metadata": {"kuvo": {"bot": "bot_ada"}}});
+    let mut setup = Setup::start(scratch.path().canonicalize().unwrap(), &[("ses_bot", "/scratch/app", header)]).await;
+    setup.turn_saying("ses_bot", typed(), "Before the night.").await;
+    let quiet: Vec<Value> = (0..900).flat_map(|n| {
+        let at = 10_000 + n * 10;
+        [
+            json!({"type": "user", "id": format!("msg_{at}"), "text": "[Session finished] Tidy", "metadata": {"kuvo": {"person": false}}, "time": {"created": at}}),
+            json!({"type": "assistant", "id": format!("msg_{at}_said"), "content": [{"type": "text", "text": "Noted."}], "time": {"created": at + 1}}),
+            json!({"type": "idle", "id": format!("msg_{at}_end"), "outcome": "succeeded", "time": {"created": at + 2}}),
+        ]
+    }).collect();
+    setup.store.write_messages("ses_bot", quiet).await.unwrap();
+    setup.at = 100_000;
+    setup.turn_saying("ses_bot", typed(), "After it.").await;
+
+    let (mut words, mut next) = setup.page("ses_bot", None).await;
+    let mut pages = 1;
+    while let Some(cursor) = next.take() {
+        let (more, on) = setup.page("ses_bot", Some(&cursor)).await;
+        assert_ne!(on.as_ref(), Some(&cursor));
+        words.extend(more);
+        (next, pages) = (on, pages + 1);
+        assert!(pages < 10);
+    }
+    let said: Vec<&str> = words.iter().map(String::as_str).filter(|words| words.ends_with("night.") || words.ends_with("it.") || *words == "Noted.").collect();
+    assert_eq!(said, ["After it.", "Before the night."]);
+}
+
+/// Someone who starts to follow a bot while its quiet turn runs is told to read again as something
+/// of it is for them, whatever was so when they came; its own steps aren't told.
+#[tokio::test]
+async fn who_comes_during_a_quiet_turn_hears_of_whats_for_them() {
+    use super::rows::{BotTurns, Hears};
+    let scratch = tempfile::tempdir().unwrap();
+    let header = json!({"time": {"created": 1, "updated": 1}, "metadata": {"kuvo": {"bot": "bot_ada"}}});
+    let mut setup = Setup::start(scratch.path().canonicalize().unwrap(), &[("ses_bot", "/scratch/app", header)]).await;
+    setup.turn_saying("ses_bot", typed(), "Yes.").await;
+    let step = |content: Value| json!({"type": "assistant", "id": "msg_9001", "time": {"created": 9_001}, "content": content});
+    let picture = json!({"type": "tool", "id": "p", "name": "generate_image", "state": {"status": "completed", "input": {}, "content": []}});
+    let write = |row: Value| setup.store.write_messages("ses_bot", vec![row]);
+    write(json!({"type": "user", "id": "msg_9000", "text": "[Session finished] Draw", "metadata": {"kuvo": {"person": false}}, "time": {"created": 9_000}})).await.unwrap();
+    write(step(json!([{"type": "text", "text": "Looking."}]))).await.unwrap();
+    let data = json!({"sessionID": "ses_bot"});
+    let mut bots = BotTurns::default();
+    assert!(matches!(bots.hear(&setup.whole, "session.tool.success", &data).await, Hears::Nothing), "its own work");
+    assert!(matches!(bots.hear(&setup.whole, "session.message.updated", &data).await, Hears::It), "a message of before");
+    write(step(json!([{"type": "text", "text": "Looking."}, picture]))).await.unwrap();
+    let mut late = BotTurns::default();
+    for (who, bots) in [("there all along", &mut bots), ("just came", &mut late)] {
+        assert!(matches!(bots.hear(&setup.whole, "session.tool.success", &data).await, Hears::ToRead(_)), "{who}");
+        assert!(matches!(bots.hear(&setup.whole, "session.tool.success", &data).await, Hears::Nothing), "{who}: once");
+    }
 }

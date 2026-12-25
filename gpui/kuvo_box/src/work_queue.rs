@@ -717,7 +717,7 @@ impl BoxClient {
     fn queue_view(&self, path: &str) -> Result<QueueSaid> {
         let answer: Value = self.get(path)?;
         if !answer.get("items").is_some_and(Value::is_array) {
-            return Err(Error::BadAnswer("The box didn’t list its Work Queue.".into()));
+            return Err(Error::Unreadable);
         }
         Ok(QueueSaid {
             statuses: read_all(answer.get("statuses")),
@@ -742,9 +742,10 @@ impl BoxClient {
 
     /// An item whole, by its id.
     pub fn work_item(&self, item: &str) -> Result<Whole> {
-        let answer: Value = self.get(&item_route(item))?;
+        let request = Request::get(item_route(item));
+        let answer: Value = self.value(&request)?;
         let said = answer.get("item").cloned().unwrap_or(Value::Null);
-        let item: Item = serde_json::from_value(said.clone()).map_err(|error| Error::BadAnswer(format!("The item couldn't be read: {error}")))?;
+        let item = answered_item(&request, &answer)?;
         Ok(Whole {
             item,
             told: said.get("told").and_then(Value::as_bool).unwrap_or(false),
@@ -818,11 +819,11 @@ impl BoxClient {
     /// Changes an item: what it says, where it stands, its priority, labels, assignee or due day.
     pub fn change_work_item(&self, item: &str, change: &ItemChange) -> Result<Item> {
         let request = Request { method: "PATCH".into(), path: item_route(item), headers: Vec::new(), body: Some(change.body()) };
-        let answer = self.item_reply(request)?;
+        let answer: Value = self.value(&request)?;
         if !change.remove_inline_images.is_empty() && answer.get("inlineImagesApplied").and_then(Value::as_bool) != Some(true) {
             return Err(Error::BadAnswer("The picture couldn’t be removed: the computer that keeps this item needs a newer Kuvo Code for that. It updates by itself: try again once it has.".into()));
         }
-        Self::answered_item(answer)
+        answered_item(&request, &answer)
     }
 
     /// Changes what one of an item's notes says, by its id.
@@ -877,26 +878,23 @@ impl BoxClient {
     fn labels_answer(&self, body: Value) -> Result<(Vec<Label>, Option<Label>)> {
         let answer: Value = self.value(&Request::post("kuvo/work-queue/labels", body))?;
         if !answer.get("labels").is_some_and(Value::is_array) {
-            return Err(Error::BadAnswer("The box didn’t list its labels.".into()));
+            return Err(Error::Unreadable);
         }
         Ok((read_all(answer.get("labels")), answer.get("label").cloned().and_then(|label| serde_json::from_value(label).ok())))
     }
 
     fn item_answer(&self, request: Request) -> Result<Item> {
-        Self::answered_item(self.item_reply(request)?)
+        answered_item(&request, &self.value(&request)?)
     }
+}
 
-    fn item_reply(&self, request: Request) -> Result<Value> {
-        let response = self.send(&request)?;
-        if !response.is_success() {
-            return Err(Error::Refused(Refusal::from_answer(response.status, &response.body)));
-        }
-        serde_json::from_slice(&response.body).map_err(|error| Error::BadAnswer(format!("The answer couldn't be read: {error}")))
+/// The item an answer holds.
+fn answered_item(request: &Request, answer: &Value) -> Result<Item> {
+    #[derive(Deserialize)]
+    struct Answer {
+        item: Item,
     }
-
-    fn answered_item(answer: Value) -> Result<Item> {
-        serde_json::from_value(answer.get("item").cloned().unwrap_or(Value::Null)).map_err(|error| Error::BadAnswer(format!("The item couldn't be read: {error}")))
-    }
+    crate::client::read_value::<Answer>(request, answer).map(|answer| answer.item)
 }
 
 #[cfg(test)]

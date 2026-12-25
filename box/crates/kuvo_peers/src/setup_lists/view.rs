@@ -46,6 +46,8 @@ pub struct View {
     pub(crate) reach: Arc<Reach>,
     pub(crate) announced: Arc<Announcements>,
     pub(crate) lists: BTreeMap<ComputerKey, Arc<Copy<Lists>>>,
+    /// The models each of the others last told of.
+    pub(crate) models: BTreeMap<ComputerKey, Arc<lists::ToldModels>>,
     /// What a computer said of its accounts before it started again and hasn't read them yet.
     pub(crate) earlier_accounts: BTreeMap<ComputerKey, Arc<lists::accounts::Accounts>>,
     pub(crate) notice_copies: BTreeMap<ComputerKey, Arc<Copy<History>>>,
@@ -98,7 +100,7 @@ impl View {
                 && now.iter().zip(then).all(|((key, now), (other, then))| key == other && Arc::ptr_eq(now, then))
         }
         let Self {
-            roster, local, queue_waiting, local_lists, reach, announced, lists, earlier_accounts, notice_copies, local_archives, rental_plans,
+            roster, local, queue_waiting, local_lists, reach, announced, lists, models, earlier_accounts, notice_copies, local_archives, rental_plans,
             archive_copies, notices, bell_marks, live_requests, awaiting_live_requests, move_notices, move_waiting, activities, relay_connected, bridge,
             update, work_calls, transfers, agent_moves, submission_recovery, conversation_search,
             served, endpoint, system, versions, legacy_macs, reaching,
@@ -107,6 +109,7 @@ impl View {
             && same_maybe(queue_waiting, &before.queue_waiting)
             && same_maybe(local_lists, &before.local_lists) && same(reach, &before.reach)
             && same(announced, &before.announced) && same_each(lists, &before.lists)
+            && same_each(models, &before.models)
             && same_each(earlier_accounts, &before.earlier_accounts)
             && same_each(notice_copies, &before.notice_copies)
             && same_maybe(local_archives, &before.local_archives)

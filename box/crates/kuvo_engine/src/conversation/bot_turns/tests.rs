@@ -1,13 +1,13 @@
-//! What a bot's turns are to the person, decided once: said to its page as clients read it, a page
-//! at a time, and to what asks about its last turn. The rows are a stand-in's, given as the box's
-//! store gives them, with the mark in the bot's own words; the engine is the real one.
+//! What of a bot's turns is for the person, decided once: for its page as clients read it, a page
+//! at a time, and for what asks about its last turn. The rows are a stand-in's, given as the box's
+//! store gives them, with the marks in the bot's own words; the engine is the real one.
 
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value, json};
 
 use kuvo_store::bot_turns::{Says, asked_for, last_words, says};
-use crate::{GroupPost, AgentCall, AgentSessionRead, AgentSessionSource, Engine};
+use crate::{AgentCall, AgentSessionRead, AgentSessionSource, Engine};
 
 struct Rows {
     bot: bool,
@@ -110,98 +110,146 @@ fn shell() -> Value {
 fn ended(outcome: &str) -> Value {
     json!({ "type": "idle", "outcome": outcome })
 }
-fn quiet(row: &Value) -> Option<&str> {
-    row["metadata"]["kuvo"]["quiet"]["line"].as_str()
+/// What a page shows, a word or two a row: whose words, what they say, a step, an end.
+fn shown(page: &[Value]) -> Vec<String> {
+    page.iter().map(|row| match row["type"].as_str().unwrap() {
+        "user" => format!("in: {}", row["text"].as_str().unwrap()),
+        "idle" => format!("end: {}", row["outcome"].as_str().unwrap()),
+        "assistant" => {
+            let parts = row["content"].as_array().unwrap().iter().filter_map(|part| match part["type"].as_str() {
+                Some("text") => part["text"].as_str().filter(|text| !text.is_empty()).map(str::to_owned),
+                _ => Some(format!("<{}>", part["name"].as_str().unwrap())),
+            });
+            parts.collect::<Vec<_>>().join(" ")
+        }
+        kind => kind.to_owned(),
+    }).collect()
+}
+fn news(kind: &str) -> Value {
+    json!({ "type": "user", "text": format!("[Session {kind}] \"Build\" in app (address ses_1): it did."), "metadata": { "kuvo": { "person": false } } })
+}
+fn owed(mut row: Value, key: &str, value: Value) -> Value {
+    row["metadata"]["kuvo"][key] = value;
+    row
 }
 fn folded(row: &Value) -> Value {
     row["metadata"]["kuvo"]["folded"].clone()
 }
 
-/// A note is one quiet line on its page, and no news to the dot or the notification; the mark is
-/// in none of what they read.
+/// What a bot writes in a turn the person didn't start stays out of its chat, and is no news to
+/// the dot or the notification, unless it's marked for them.
 #[tokio::test]
-async fn a_note_is_one_quiet_line_everywhere() {
-    for note in ["[note] The build is **green**.", "[note]\n\nThe build is green.", "**[note]** The build is green."] {
-        let chat = chat(true, vec![wake(), wrote(&[shell()]), wrote(&[text(note)]), ended("succeeded")]);
-        let page = chat.whole().await;
-        assert_eq!(quiet(&page[3]), Some("The build is green."), "{note}");
-        assert!(!serde_json::to_string(&page).unwrap().contains("[note]"), "{note}");
-        let (says, asked, words) = chat.last().await;
-        assert_eq!((says, asked), (Says::Quiet, false), "{note}");
-        assert!(!words.contains("note]"), "{words}");
+async fn a_turn_of_its_own_is_quiet() {
+    for words in ["The build is **green**.", "[note] The build is green.", "Checked:\n- the login test\n- the search test"] {
+        let chat = chat(true, vec![you("Hi"), wrote(&[text("Hello.")]), ended("succeeded"), news("finished"), wrote(&[text("Looking."), shell()]), wrote(&[text(words)]), ended("succeeded")]);
+        assert_eq!(shown(&chat.whole().await), ["in: Hi", "Hello.", "end: succeeded"], "{words}");
+        assert_eq!((chat.last().await.0, chat.last().await.1), (Says::Quiet, false), "{words}");
     }
-    // (One with nothing said is as quiet: the line is what it was about.)
-    let chat = chat(true, vec![wake(), wrote(&[shell()]), ended("succeeded")]);
-    assert_eq!(quiet(&chat.whole().await[2]), Some("Check the build"));
+    // One you stopped says nothing either.
+    let stopped = chat(true, vec![news("finished"), wrote(&[text("Looking at the")]), ended("interrupted")]);
+    assert!(stopped.whole().await.is_empty());
 }
 
-/// Forgetting the mark makes a message: it's never lost.
+/// What it marks for them is all of the turn there is, wherever in it that is, and the mark is in
+/// none of what they read.
 #[tokio::test]
-async fn a_bot_that_forgets_the_mark_wrote_a_message() {
-    let chat = chat(true, vec![wake(), wrote(&[shell()]), wrote(&[text("The build is green.")]), ended("succeeded")]);
-    assert_eq!(quiet(&chat.whole().await[3]), None);
-    assert_eq!(chat.last().await, (Says::Message, false, "The build is green.".to_owned()));
-}
-
-/// A marked note is a message all the same where the person wrote, or it holds more than a note.
-#[tokio::test]
-async fn a_note_that_holds_more_is_a_message() {
-    let note = || wrote(&[text("[note] Done.")]);
-    let cases: Vec<(&str, Vec<Value>)> = vec![
-        ("you wrote", vec![you("Look at the build"), note(), ended("succeeded")]),
-        ("you wrote as it worked", vec![wake(), wrote(&[shell()]), you("Hurry"), note(), ended("succeeded")]),
-        ("a question", vec![wake(), wrote(&[text("[note] The build is red. Should I revert it?")]), ended("succeeded")]),
-        ("a bold question", vec![wake(), wrote(&[text("[note] **Revert it?**\nIt broke at noon.")]), ended("succeeded")]),
-        ("a card", vec![wake(), wrote(&[tool("mcp__kuvo__browser_ask_code", json!({}))]), note(), ended("succeeded")]),
-        ("a question card", vec![wake(), wrote(&[tool("question", json!({}))]), note(), ended("succeeded")]),
-        ("a card for a setting", vec![wake(), wrote(&[told("settings_change", "It's for the user to decide: asked them, on a card in this conversation.")]), note(), ended("succeeded")]),
-        ("a card for a move", vec![wake(), wrote(&[told("move_session", "Moving it is for the user to decide: asked them, on a card in this conversation.")]), note(), ended("succeeded")]),
-        ("a card for a report", vec![wake(), wrote(&[told("report_problem", "Sending it is for the user to decide: showed them the report, on a card in this conversation.")]), note(), ended("succeeded")]),
-        ("a card for a limit", vec![wake(), wrote(&[tool("use_limit_reset", json!({ "account": "a" }))]), note(), ended("succeeded")]),
-        ("a question answered since", vec![wake(), json!({ "type": "assistant", "content": [text("[note] Done.")], "metadata": { "kuvo": { "asked": [{ "answer": "m", "line": "Asked you" }] } } }), ended("succeeded")]),
-        ("a picture it made", vec![wake(), wrote(&[tool("generate_image", json!({}))]), note(), ended("succeeded")]),
-        ("a screenshot it shows", vec![wake(), wrote(&[tool("kuvo_browser_screenshot", json!({ "show": true }))]), note(), ended("succeeded")]),
-        ("a question without a space after it", vec![wake(), wrote(&[text("[note] 要回滚吗？中午坏了。")]), ended("succeeded")]),
-        ("a loud question", vec![wake(), wrote(&[text("[note] It's red (revert it?). Or not.")]), ended("succeeded")]),
-        ("a file", vec![wake(), wrote(&[tool("kuvo_show_file", json!({ "path": "/tmp/report.pdf" }))]), note(), ended("succeeded")]),
-        ("a picture", vec![wake(), wrote(&[text("[note] ![The chart](chart.png)")]), ended("succeeded")]),
-        ("it failed", vec![wake(), note(), ended("failed")]),
-        ("what you asked a group chat", vec![
-            json!({ "type": "user", "text": "[Group Chat] Its result", "metadata": { "kuvo": { "person": false, "groupResult": { "result": "r" }, "note": { "from": "Group Chat", "line": "Launch" } } } }),
-            note(), ended("succeeded"),
-        ]),
+async fn whats_marked_for_the_person_is_all_that_shows() {
+    let cases = [
+        (vec![wrote(&[text("Looking."), shell()]), wrote(&[text("[for you] The build is red.")])], "The build is red."),
+        (vec![wrote(&[text("**[for you]** The build is red."), shell()]), wrote(&[text("Noted it.")])], "The build is red."),
+        (vec![wrote(&[text("Noted it.\n\n[for you] The build is red.")])], "The build is red."),
     ];
-    for (why, rows) in cases {
-        let end = rows.len() - 1;
+    for (rows, words) in cases {
+        let rows = [vec![news("finished")], rows, vec![ended("succeeded")]].concat();
         let chat = chat(true, rows);
-        assert_eq!(quiet(&chat.whole().await[end]), None, "{why}");
+        assert_eq!(shown(&chat.whole().await).iter().map(|row| row.trim()).collect::<Vec<_>>(), [words, "end: succeeded"]);
+        assert_eq!(chat.last().await, (Says::Message, false, words.to_owned()));
+    }
+    let two = chat(true, vec![news("finished"), wrote(&[text("[for you] One."), shell()]), wrote(&[text("[for you] Two.")]), ended("succeeded")]);
+    assert_eq!(two.last().await.2, "One.\n\nTwo.");
+}
+
+/// An answer they wait for that a restart cuts short says so: nothing else would come.
+#[tokio::test]
+async fn an_answer_a_restart_cut_short_says_so() {
+    let mut cut = ended("interrupted");
+    cut["reason"] = json!("restart");
+    for (began, says) in [(owed(news("finished"), "answersYou", json!(true)), Says::Message), (news("finished"), Says::Quiet)] {
+        let chat = chat(true, vec![began, wrote(&[text("Looking at the")]), cut.clone()]);
+        assert_eq!(chat.last().await.0, says);
+        assert_eq!(shown(&chat.whole().await).last().map(String::as_str), (says == Says::Message).then_some("end: interrupted"));
+    }
+}
+
+/// Whoever forgets the mark, nothing that needs the person is lost, and what they'd wait for comes.
+#[tokio::test]
+async fn what_needs_the_person_shows_without_the_mark() {
+    let done = || wrote(&[text("It is done.")]);
+    let cases: Vec<(&str, Vec<Value>, &[&str])> = vec![
+        ("a question", vec![news("finished"), wrote(&[text("The build is red. Should I revert it?")])], &["The build is red. Should I revert it?"]),
+        ("one in the middle", vec![news("finished"), wrote(&[text("**Revert it?**\nIt broke at noon.")])], &["**Revert it?**\nIt broke at noon."]),
+        ("one in another script", vec![news("finished"), wrote(&[text("要回滚吗？中午坏了。")])], &["要回滚吗？中午坏了。"]),
+        ("one it asked on the way", vec![news("finished"), wrote(&[text("Should I revert it?"), shell()]), done()], &["Should I revert it?"]),
+        ("one beside what it marked", vec![news("finished"), wrote(&[text("[for you] It's red."), shell()]), wrote(&[text("Shall I?")])], &["It's red.", "Shall I?"]),
+        ("a card, with what it says of it", vec![news("finished"), wrote(&[text("The site needs your code."), tool("mcp__kuvo__browser_ask_code", json!({}))]), done()], &["The site needs your code. <mcp__kuvo__browser_ask_code>"]),
+        ("a card for a setting", vec![news("finished"), wrote(&[told("settings_change", "It's for the user to decide: asked them, on a card in this conversation.")]), done()], &["<settings_change>"]),
+        ("a question answered since", vec![news("finished"), json!({ "type": "assistant", "content": [text("Which one?")], "metadata": { "kuvo": { "asked": [{ "answer": "m", "line": "Asked you" }] } } }), done()], &["Which one?"]),
+        ("a picture it made", vec![news("finished"), wrote(&[tool("generate_image", json!({}))]), done()], &["<generate_image>"]),
+        ("a screenshot it shows", vec![news("finished"), wrote(&[tool("kuvo_browser_screenshot", json!({ "show": true }))]), done()], &["<kuvo_browser_screenshot>"]),
+        ("a file", vec![news("finished"), wrote(&[tool("kuvo_show_file", json!({ "path": "/tmp/report.pdf" }))]), done()], &["<kuvo_show_file>"]),
+        ("a picture", vec![news("finished"), wrote(&[text("![The chart](chart.png)")])], &["![The chart](chart.png)"]),
+        ("a changed job", vec![news("finished"), owed(wrote(&[tool("kuvo_set_job", json!({}))]), "toolResults", json!({ "t": { "changed": { "id": "c" } } })), done()], &["<kuvo_set_job>"]),
+        ("a wake-up they set", vec![wake(), wrote(&[text("Looking."), shell()]), done()], &["It is done."]),
+        ("a late answer", vec![owed(news("finished"), "answersYou", json!(true)), wrote(&[text("Looking."), shell()]), done()], &["It is done."]),
+        ("work it started", vec![news("finished"), owed(wrote(&[tool("kuvo_start_session", json!({}))]), "startedSessions", json!({ "t": { "session": "ses_2" } })), done()], &["It is done."]),
+        ("a failure it did nothing about", vec![news("failed"), wrote(&[text("Looking."), shell()]), done()], &["It is done."]),
+        ("a session's question it left", vec![news("asks"), done()], &["It is done."]),
+    ];
+    for (why, mut rows, expected) in cases {
+        rows.push(ended("succeeded"));
+        let chat = chat(true, rows);
+        let page = shown(&chat.whole().await);
+        let rows: Vec<&str> = page.iter().map(|row| row.trim()).collect();
+        assert_eq!(rows, [expected, &["end: succeeded"]].concat(), "{why}");
         assert_eq!(chat.last().await.0, Says::Message, "{why}");
     }
-    for (why, words) in [
-        ("a question mark in code", "[note] Ran `ls *.r?` and\n```\nwhat?\n```\nAll good."),
-        ("one in a link", "[note] Read https://example.org/?q=1 and it's fine."),
+    for (why, rows) in [
+        ("a question mark in code", vec![news("finished"), wrote(&[text("Ran `ls *.r?` and\n```\nwhat?\n```\nAll good.")])]),
+        ("one in a link", vec![news("finished"), wrote(&[text("Read https://example.org/?q=1 and it's fine.")])]),
+        ("one to itself, on the way", vec![news("finished"), wrote(&[text("Why does it fail? I'm looking at the log."), shell()]), done()]),
+        ("a wake-up it set for itself", vec![json!({ "type": "user", "text": "[Wake-up] Check", "metadata": { "kuvo": { "person": false, "wake": { "summary": "Check", "for": "bot" } } } }), done()]),
+        ("its command's end", vec![json!({ "type": "user", "text": "[Wake-up] Background command ended.", "metadata": { "kuvo": { "person": false, "wake": { "occurrence": "background-command:1" } } } }), done()]),
+        ("a wake-up it had nothing to say to", vec![wake(), wrote(&[text("[note] Nothing new.")])]),
+        ("an undo it's told of with the report", vec![owed(owed(news("finished"), "withNext", json!(true)), "wake", json!({ "occurrence": "undone:prp_a" })), done()]),
+        ("a failure it saw to", vec![news("failed"), wrote(&[tool("kuvo_send_message", json!({}))]), done()]),
     ] {
-        let chat = chat(true, vec![wake(), wrote(&[text(words)]), ended("succeeded")]);
+        let chat = chat(true, [rows, vec![ended("succeeded")]].concat());
         assert_eq!(chat.last().await.0, Says::Quiet, "{why}");
+        assert!(chat.whole().await.is_empty(), "{why}");
     }
+    // A failure stays with its reason, and nothing of what came before it.
+    let failed = chat(true, vec![news("finished"), wrote(&[text("Looking."), shell()]), json!({ "type": "assistant", "content": [text("Now the")], "error": { "message": "Overloaded" } }), ended("failed")]);
+    assert_eq!(shown(&failed.whole().await), ["", "end: failed"]);
+    assert_eq!(failed.last().await.0, Says::Message);
+    // A message to a session that its box refused did nothing about its failure.
+    let refused = owed(wrote(&[tool("kuvo_send_message", json!({}))]), "sendResults", json!({ "t": { "outcome": "refused" } }));
+    assert_eq!(chat(true, vec![news("failed"), refused, done(), ended("succeeded")]).last().await.0, Says::Message);
 }
 
-/// A note after something it said that's more than one doesn't make that quiet: the turn is a
-/// message, and that's what it tells.
+/// In what the person wrote in, all it says shows, but what else came to the bot; what it did
+/// before they wrote stays its own.
 #[tokio::test]
-async fn a_note_after_a_report_hides_nothing() {
-    let report = "The build is red:\n- the login test\n- the search test";
-    for (said, words) in [(report, report), ("It broke at noon. Should I revert it?", "It broke at noon. Should I revert it?")] {
-        let chat = chat(true, vec![wake(), wrote(&[shell()]), wrote(&[text(said), shell()]), wrote(&[text("[note] Memory updated.")]), ended("succeeded")]);
-        assert_eq!(chat.last().await, (Says::Message, false, words.to_owned()));
-        assert_eq!(quiet(&chat.whole().await[4]), None);
-    }
-    // What it says to itself on the way is no report; nor is one that's a note itself.
-    for said in ["Why does it fail? I'm looking at the log.", "[note] Checked:\n- the login test\n- the search test"] {
-        let chat = chat(true, vec![wake(), wrote(&[text(said), shell()]), wrote(&[text("[note] All good.")]), ended("succeeded")]);
-        assert_eq!(chat.last().await.0, Says::Quiet, "{said}");
-        assert_eq!(quiet(&chat.whole().await[3]), Some("All good."));
-    }
+async fn what_the_person_wrote_in_is_theirs_from_there() {
+    let chat = chat(true, vec![
+        news("finished"), wrote(&[text("Looking at the build."), shell()]), you("Hurry"), news("finished"),
+        wrote(&[text("On it.")]), ended("succeeded"),
+    ]);
+    assert_eq!(shown(&chat.whole().await), ["in: Hurry", "On it.", "end: succeeded"]);
+    assert_eq!(chat.last().await, (Says::Message, true, "On it.".to_owned()));
+    let result = json!({ "type": "user", "text": "[Group Chat] Its result", "metadata": { "kuvo": { "person": false, "groupResult": { "result": "r" } } } });
+    let asked = self::chat(true, vec![result, wrote(&[text("They agreed.")]), ended("succeeded")]);
+    assert_eq!(shown(&asked.whole().await), ["They agreed.", "end: succeeded"]);
+    assert_eq!(asked.last().await, (Says::Message, true, "They agreed.".to_owned()));
 }
 
 /// A turn that went on after a usage limit is still the one you asked for; one of the bot's own
@@ -209,12 +257,14 @@ async fn a_note_after_a_report_hides_nothing() {
 #[tokio::test]
 async fn a_turn_that_went_on_after_a_limit_is_the_same_one() {
     let on = || json!({ "type": "user", "text": "Go on", "metadata": { "kuvo": { "goesOn": true, "person": false } } });
-    for (began, said) in [(you("Look at the build"), Says::Message), (wake(), Says::Quiet)] {
+    for (began, said) in [(you("Look at the build"), Says::Message), (news("finished"), Says::Quiet)] {
         let chat = chat(true, vec![
-            ended("succeeded"), began, wrote(&[shell()]), ended("failed"), on(), wrote(&[text("[note] Done.")]), ended("succeeded"),
+            ended("succeeded"), began, wrote(&[shell()]), ended("failed"), on(), wrote(&[text("Done.")]), ended("succeeded"),
         ]);
         assert_eq!(chat.last().await.0, said);
-        assert_eq!(quiet(&chat.page(4, 7).await[2]).is_some(), said == Says::Quiet);
+        for (from, to) in [(4, 7), (1, 4), (1, 7)] {
+            assert_eq!(chat.page(from, to).await.is_empty(), said == Says::Quiet, "{from}..{to}");
+        }
     }
 }
 
@@ -229,21 +279,23 @@ async fn a_group_chats_turn_is_the_groups() {
 }
 
 /// A page that starts in the middle of a group chat's turn says whose it is, as the message that
-/// began it would; what it does once you wrote there is yours.
+/// began it would; once you wrote there, only what follows that is on it, as yours.
 #[tokio::test]
 async fn a_page_cut_in_a_group_chats_turn_names_it() {
     let turn = json!({ "groupChat": { "host": "k", "id": "group_chat_1" }, "name": "Launch", "kind": "speak" });
     let grant = json!({ "type": "user", "text": "[Group Chat] Answer", "metadata": { "kuvo": { "groupChatGrant": { "prompt": "p" }, "groupTurn": turn, "person": false } } });
     let mut rows = vec![ended("succeeded"), grant];
     rows.extend((0..30).map(|_| wrote(&[shell()])));
-    rows.extend([you("What's this?"), wrote(&[shell()]), wrote(&[text("The launch.")]), ended("succeeded")]);
+    let yours = [rows.clone(), vec![you("What's this?"), wrote(&[shell()]), wrote(&[text("The launch.")]), ended("succeeded")]].concat();
+    rows.push(ended("succeeded"));
     let all = rows.len();
-    let chat = chat(true, rows);
+    let group = chat(true, rows);
     let named = |row: &Value| row["metadata"]["kuvo"]["groupTurn"].clone();
-    assert_eq!(named(&chat.page(20, all).await[0]), turn);
-    assert_eq!(named(&chat.page(20, 24).await[0]), turn, "while it runs");
-    assert_eq!(named(&chat.page(all - 3, all).await[0]), Value::Null);
-    assert_eq!(named(&chat.page(1, all).await[1]), Value::Null, "what began it is there");
+    assert_eq!(named(&group.page(20, all).await[0]), turn);
+    assert_eq!(named(&group.page(20, 24).await[0]), turn, "while it runs");
+    assert_eq!(named(&group.page(1, all).await[1]), Value::Null, "what began it is there");
+    let page = chat(true, yours.clone()).page(20, yours.len()).await;
+    assert_eq!((page[0]["text"].as_str(), named(&page[0])), (Some("What's this?"), Value::Null));
 }
 
 /// One that went on after a usage limit is the group chat's still: what has it go on names it.
@@ -257,37 +309,13 @@ async fn a_group_chats_turn_that_went_on_after_a_limit_names_it() {
     for from in [0, 4] {
         assert_eq!(chat.page(from, 7).await[4 - from]["metadata"]["kuvo"]["groupTurn"], turn, "from {from}");
     }
-    let steps = chat.engine.group_steps(CHAT, "group_chat_1", &GroupPost::Message(4)).await.unwrap().unwrap();
-    assert_eq!(steps.len(), 2, "from before it and after");
     assert_eq!(chat.last().await.0, Says::Private);
 }
 
-/// The steps behind one of its messages in a group chat are those of the turn that posted it.
-#[tokio::test]
-async fn a_message_in_a_group_chat_has_the_steps_of_its_turn() {
-    let turn = |sequence: u64| json!({ "type": "user", "text": "[Group Chat] Answer", "metadata": { "kuvo": {
-        "groupTurn": { "groupChat": { "host": "k", "id": "group_chat_1" }, "name": "Launch", "kind": "speak" }, "person": false,
-        "groupChatPosted": [{ "groupChat": { "host": "k", "id": "group_chat_1" }, "sequence": sequence }, { "groupChat": { "host": "k", "id": "group_chat_1" }, "result": format!("result_{sequence}") }] } } });
-    let mut rows = vec![turn(4), wrote(&[shell()]), wrote(&[text("I answered.")]), ended("succeeded")];
-    rows.extend((0..260).flat_map(|_| [wake(), wrote(&[text("[note] Nothing new.")]), ended("succeeded")]));
-    rows.extend([turn(9), wrote(&[shell()]), you("What's this?"), wrote(&[text("The launch.")]), ended("succeeded")]);
-    let chat = chat(true, rows);
-    let ids = async |group: &str, sequence: u64| {
-        let steps = chat.engine.group_steps(CHAT, group, &GroupPost::Message(sequence)).await.unwrap()?;
-        assert!(steps.iter().all(|row| row["metadata"]["kuvo"]["groupTurn"].is_null()), "a client would leave them out");
-        Some(steps.iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>())
-    };
-    assert_eq!(ids("group_chat_1", 4).await.unwrap(), ["m002", "m001"], "far back");
-    assert_eq!(ids("group_chat_1", 9).await.unwrap(), ["m785"], "until the person wrote");
-    assert_eq!(chat.engine.group_steps(CHAT, "group_chat_1", &GroupPost::Result("result_9".into())).await.unwrap().unwrap().len(), 1);
-    assert_eq!(ids("group_chat_1", 5).await, None);
-    assert_eq!(ids("group_chat_2", 4).await, None);
-}
-
-/// What it says along the way goes with its steps, unless it's long or built of more than a
+/// What it says along the way gives way to its last message, unless it's long or built of more than a
 /// sentence or two; its last message always stays, whatever it does after it.
 #[tokio::test]
-async fn words_along_the_way_go_with_the_steps() {
+async fn words_along_the_way_give_way_to_the_last() {
     let long = "The relay drops the first message after a wake-up. ".repeat(7);
     let rows = vec![
         you("Fix the relay"),
@@ -312,18 +340,18 @@ async fn words_along_the_way_go_with_the_steps() {
         let cut_gone: Vec<Value> = older.iter().chain(&newer).map(folded).collect();
         assert_eq!(cut_gone, gone, "cut at {cut}");
     }
-    // A coding session's words are its own, its mark too.
-    let theirs = chat(false, vec![wake(), wrote(&[text("Looking."), shell()]), wrote(&[text("[note] Done.")]), ended("succeeded")]);
+    // A coding session's words are its own, a bot's marks too.
+    let theirs = chat(false, vec![news("finished"), wrote(&[text("Looking."), shell()]), wrote(&[text("[for you] Done.")]), ended("succeeded")]);
     let page = theirs.whole().await;
-    assert_eq!((folded(&page[1]), quiet(&page[3])), (Value::Null, None));
-    assert_eq!(page[2]["content"][0]["text"], "[note] Done.");
+    assert_eq!((page.len(), folded(&page[1])), (4, Value::Null));
+    assert_eq!(page[2]["content"][0]["text"], "[for you] Done.");
 }
 
 /// The first words after a message you wrote as it worked stay under it, whatever it writes later.
 #[tokio::test]
 async fn its_first_words_after_yours_stay() {
     let rows = vec![
-        wake(),
+        you("Look at the build"),
         wrote(&[text("Looking at the build."), shell()]),
         you("Did you forget the relay?"),
         wrote(&[shell()]),
@@ -345,24 +373,56 @@ async fn its_first_words_after_yours_stay() {
     assert_eq!(cut, gone[2..]);
 }
 
-/// A page cut inside a turn says what the whole of it is, however far back you wrote.
+/// A page cut anywhere shows what the whole of it would, however far off a turn began or ends.
 #[tokio::test]
-async fn a_cut_page_knows_who_began_its_turn() {
-    for (began, quiet_line) in [(you("Check the build"), None), (wake(), Some("Done."))] {
-        let mut rows = vec![ended("succeeded"), began];
+async fn a_cut_page_shows_what_the_whole_does() {
+    for (began, last) in [(you("Check the build"), "Done."), (news("finished"), "Done."), (news("finished"), "[for you] Done.")] {
+        let mut rows = vec![ended("succeeded"), began, wrote(&[text("Looking."), shell()])];
         rows.extend((0..150).map(|_| wrote(&[shell()])));
-        rows.extend([wrote(&[text("[note] Done.")]), ended("succeeded")]);
+        rows.extend([wrote(&[text(last)]), ended("succeeded"), you("Thanks"), wrote(&[text("Any time.")]), ended("succeeded")]);
         let all = rows.len();
         let chat = chat(true, rows);
-        assert_eq!(quiet(&chat.page(all - 5, all).await[4]), quiet_line);
+        let whole = chat.whole().await;
+        for cut in [1, 2, 3, 5, 80, all - 5, all - 4, all - 3, all - 1] {
+            let cut_page = [chat.page(0, cut).await, chat.page(cut, all).await].concat();
+            assert_eq!(shown(&cut_page), shown(&whole), "{last} cut at {cut}");
+        }
     }
 }
 
-/// While it works, the words before its next message fold as that one starts, and half a mark
+/// While it works, what a turn of its own does stays out until some of it is for the person; what
+/// they wrote in comes as it's written.
+#[tokio::test]
+async fn a_running_turn_shows_once_its_for_the_person() {
+    let chat = chat(true, vec![ended("succeeded"), news("finished"), wrote(&[text("Looking."), shell()]), wrote(&[text("Green so far."), shell()])]);
+    let quiet = chat.engine.live_turn(CHAT).await.unwrap().unwrap();
+    assert!(!quiet.theirs);
+    assert_eq!(shown(&chat.whole().await), ["end: succeeded"]);
+    let add = |mut row: Value| {
+        let mut rows = chat.source.rows.lock().unwrap();
+        row["id"] = json!(format!("m{:03}", rows.len()));
+        row["time"] = json!({ "created": 9, "completed": row["time"]["open"].is_null().then_some(9) });
+        rows.push(row);
+    };
+    add(json!({ "type": "assistant", "time": { "open": true }, "content": [text("[for you] It's r")] }));
+    assert_eq!(chat.engine.live_turn(CHAT).await.unwrap().unwrap(), quiet, "it's still writing it");
+    chat.source.rows.lock().unwrap().pop();
+    add(wrote(&[text("[for you] It's red."), shell()]));
+    let marked = chat.engine.live_turn(CHAT).await.unwrap().unwrap();
+    assert!(!marked.theirs && marked != quiet);
+    assert_eq!(shown(&chat.whole().await), ["end: succeeded", "It's red."]);
+    add(wrote(&[shell()]));
+    assert_eq!(chat.engine.live_turn(CHAT).await.unwrap().unwrap(), marked);
+    add(you("Why?"));
+    assert!(chat.engine.live_turn(CHAT).await.unwrap().unwrap().theirs);
+    assert_eq!(self::chat(false, vec![you("Hi")]).engine.live_turn(CHAT).await, Ok(None));
+}
+
+/// While it works, the words before its next message give way as that one starts, and half a mark
 /// isn't shown.
 #[tokio::test]
 async fn a_running_turn_shows_its_last_words_only() {
-    let chat = chat(true, vec![wake(), wrote(&[text("Looking at the build."), shell()]), wrote(&[shell()]), wrote(&[text("[no")])]);
+    let chat = chat(true, vec![you("Look at it"), wrote(&[text("Looking at the build."), shell()]), wrote(&[shell()]), wrote(&[text("[fo")])]);
     chat.source.rows.lock().unwrap()[3]["time"] = json!({ "created": 4 });
     let live = chat.engine.live_folded(CHAT, "m003").await;
     assert_eq!(live, Some(json!({ "m001": [0] })));

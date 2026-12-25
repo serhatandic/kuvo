@@ -10,6 +10,7 @@ agent-tools.own
 agents
 agents.accounts
 agents.edit-resend
+agents.installs
 agents.send-result
 agents.start
 agents.undo.status
@@ -48,6 +49,7 @@ bots.job-base
 bots.job-fields
 bots.make
 bots.make.job
+bots.make.unnamed
 bots.memory
 bots.memory.remove
 bots.now
@@ -214,6 +216,7 @@ models.offered.sides
 models.readiness
 models.speed
 models.starred
+models.told
 moves
 moves.agents
 moves.check
@@ -253,6 +256,7 @@ queue.stop.arriving
 queue.stop.turn
 queue.waits
 remove-kuvo
+remove-kuvo.page
 rental.export
 rental.export.file
 rental.guest

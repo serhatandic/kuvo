@@ -16,6 +16,14 @@ use crate::error::{Error, Refusal, Result};
 use crate::transport::{Request, Response};
 use crate::typed::ModelRef;
 
+/// A look at a bot's chat: how long ago you `arrived` at it (ms) and left it here before that, where
+/// its box wasn't told.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Visit {
+    pub arrived: Option<u64>,
+    pub left: Option<u64>,
+}
+
 /// A change or a delete a box holds for the computer a bot lives on (`bots.held`).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Held {
@@ -394,39 +402,6 @@ pub struct BotProject {
     pub name: String,
 }
 
-/// Who a bot described in New Bot goes to now (`kuvo/bots/describe`), with the line under the field
-/// and its button.
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-#[serde(default)]
-pub struct Describe {
-    /// The box doesn't know yet: nothing to press.
-    pub looking: bool,
-    pub to: DescribeTo,
-    pub words: String,
-    pub button: Option<String>,
-    /// What the sentence starts with where it's sent.
-    pub asks: String,
-    /// The model its session starts on, where that isn't this computer's own choice.
-    #[serde(deserialize_with = "lenient")]
-    pub model: Option<ModelRef>,
-    /// Chief, among the bots, and its conversation.
-    pub bot: Option<String>,
-    pub session: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum DescribeTo {
-    Chief,
-    Session,
-    /// Settings › Accounts: no agent is signed in that could.
-    Accounts,
-    /// One a newer box names: nothing this app can do.
-    #[default]
-    #[serde(other)]
-    Unknown,
-}
-
 /// What New Bot offers on a box (`kuvo/bots/templates`).
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 pub struct Templates {
@@ -453,6 +428,7 @@ impl Templates {
 /// A new bot, as `POST kuvo/bots` takes it. What's left out is the box's to pick.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct NewBot {
+    /// Empty: it names itself.
     pub name: String,
     pub look: Option<Look>,
     /// `Some(None)`: the default tone, picked (over a template's).
@@ -467,12 +443,10 @@ pub struct NewBot {
     pub request: String,
 }
 
-/// A bot the box made and any unsent first message for the composer.
+/// A bot the box made. (It has had no message yet: what it's asked first is sent to it.)
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Made {
     pub bot: Bot,
-    #[serde(default, rename = "firstMessage")]
-    pub first_message: Option<String>,
 }
 
 /// An edit of the file and revision selected by the bot's own computer.
@@ -505,6 +479,11 @@ pub struct BotChange {
 /// A box that keeps New Bot's typed job (over a template's) and takes a null personality says this.
 pub const MAKE_JOB: &str = "bots.make.job";
 
+pub use kuvo_protocol::new_bot::another_look;
+
+/// A box that makes a bot without a name, and has it name itself, says this.
+pub const MAKE_UNNAMED: &str = "bots.make.unnamed";
+
 /// A box that takes a bot's job line and details apart says this.
 const JOB_FIELDS: &str = "bots.job-fields";
 
@@ -515,9 +494,15 @@ impl NewBot {
     /// What `POST kuvo/bots` is sent. A box without [`MAKE_JOB`] keeps a template's job over a
     /// typed one and its personality over a null: there the template is left out once a job is
     /// typed or the tone cleared, and what it gave (look, personality) is sent as picked.
-    fn body(&self, keeps_job: bool) -> Value {
+    /// One without [`MAKE_UNNAMED`] is given the name a newer one would start it with.
+    fn body(&self, keeps_job: bool, names_itself: bool) -> Value {
         let mut body = Map::new();
-        body.insert("name".into(), json!(self.name));
+        if !self.name.is_empty() {
+            body.insert("name".into(), json!(self.name));
+        } else if !names_itself {
+            let words = self.job.as_ref().map_or("", |(_, details)| details);
+            body.insert("name".into(), json!(kuvo_protocol::new_bot::name_from(words)));
+        }
         body.insert("request".into(), json!(self.request));
         if let Some(look) = &self.look {
             body.insert("look".into(), look_json(look));
@@ -541,10 +526,6 @@ impl NewBot {
             }
             job.insert("details".into(), json!(details));
             body.insert("job".into(), Value::Object(job));
-            // Older boxes ignore this and still return an unsent firstMessage.
-            if keeps_job {
-                body.insert("startJob".into(), json!(true));
-            }
         }
         for (field, value) in [("project", &self.project), ("template", &template.cloned())] {
             if let Some(value) = value {
@@ -608,7 +589,7 @@ fn outcome_of(request: &Request, response: &Response) -> Result<Outcome> {
     if !response.is_success() {
         return Err(Error::Refused(Refusal::from_answer(response.status, &response.body)));
     }
-    let answer: Answer = decode(response)?;
+    let answer: Answer = decode(request, response)?;
     // An older owner can accept a PATCH while ignoring fields it doesn't know.
     if let Some(file) = request.body.as_ref().and_then(|body| body["memory"]["file"].as_str())
         && answer.memory_saved.as_deref() != Some(file)
@@ -703,9 +684,30 @@ pub struct WorkSession {
     pub ended: Option<f64>,
     #[serde(default, rename = "endedShort")]
     pub ended_short: Option<String>,
+    /// Which of its bot's lists it's in once it ended (none from an older box).
+    #[serde(default, deserialize_with = "lenient")]
+    pub group: Option<EndedGroup>,
+}
+
+/// How an ended session stands to the last time you looked at its bot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EndedGroup {
+    /// It failed, and you haven't looked since.
+    Failed,
+    /// It ended since.
+    New,
+    Earlier,
 }
 
 impl WorkSession {
+    /// Its list. COMPAT(2027-03-25): an older box says none: those it says you haven't seen fail
+    /// stand out, and what ended since you looked isn't known. Goes with the app's other old-box
+    /// fallbacks.
+    pub fn group(&self) -> EndedGroup {
+        self.group.unwrap_or(if self.failed_unseen() { EndedGroup::Failed } else { EndedGroup::Earlier })
+    }
+
     /// It failed, and nobody has opened it since.
     pub fn failed_unseen(&self) -> bool {
         self.state == WorkState::Failed && !self.acknowledged
@@ -802,7 +804,7 @@ impl BoxClient {
     pub fn bots_said(&self) -> Result<BotsSaid> {
         let answer: Value = self.get("kuvo/bots")?;
         if !answer.get("bots").is_some_and(Value::is_array) {
-            return Err(Error::BadAnswer("The box didn’t list its bots.".into()));
+            return Err(Error::Unreadable);
         }
         Ok(said(&answer))
     }
@@ -814,15 +816,6 @@ impl BoxClient {
 
     pub fn unpin(&self, id: &str) -> Result<Pins> {
         self.value(&Request::delete(format!("kuvo/pins/{}", crate::paths::segment(id))))
-    }
-
-    /// Who a bot described in New Bot goes to; none from a box from before.
-    pub fn bot_describe(&self) -> Result<Option<Describe>> {
-        match self.get("kuvo/bots/describe") {
-            Ok(said) => Ok(Some(said)),
-            Err(Error::Refused(refusal)) if refusal.status == 404 => Ok(None),
-            Err(error) => Err(error),
-        }
     }
 
     /// What New Bot offers on this box.
@@ -845,7 +838,7 @@ impl BoxClient {
 
     /// Makes a bot on this box.
     pub fn make_bot(&self, new: &NewBot) -> Result<Made> {
-        let body = new.body(self.has_feature(MAKE_JOB).unwrap_or(false));
+        let body = new.body(self.has_feature(MAKE_JOB).unwrap_or(false), self.has_feature(MAKE_UNNAMED).unwrap_or(false));
         self.value(&Request::post("kuvo/bots", body))
     }
 
@@ -873,7 +866,7 @@ impl BoxClient {
         let request = Self::patch(bot, &change);
         let response = self.send(&request)?;
         // (Another refusal, like a bot being moved, is only its words.)
-        if response.status == 409 && let Ok(changed) = serde_json::from_slice(&response.body) {
+        if response.status == 409 && let Ok(changed) = crate::client::read(&request, &response) {
             return Ok(JobSaved::Changed(Box::new(changed)));
         }
         self.said_behind(&change, outcome_of(&request, &response)).map(JobSaved::Done)
@@ -929,8 +922,13 @@ impl BoxClient {
 
     /// You've seen what a bot did (its conversation shown): the box reads its sessions that ended
     /// since you last did, so it's no longer done or blocked on any client (`bots.state`).
-    pub fn bot_seen(&self, bot: &str) -> Result<()> {
-        let response = self.send(&Request::post(format!("kuvo/bots/{}/seen", crate::paths::segment(bot)), serde_json::json!({})))?;
+    pub fn bot_seen(&self, bot: &str, visit: Visit) -> Result<()> {
+        let visit = match visit {
+            Visit { arrived: None, .. } => String::new(),
+            Visit { arrived: Some(came), left: None } => format!("visit={came}"),
+            Visit { arrived: Some(came), left: Some(left) } => format!("visit={came}&left={left}"),
+        };
+        let response = self.send(&Request::post(format!("kuvo/bots/{}/seen?{visit}", crate::paths::segment(bot)), serde_json::json!({})))?;
         if !response.is_success() {
             return Err(Error::Refused(Refusal::from_answer(response.status, &response.body)));
         }
@@ -1131,7 +1129,8 @@ impl BoxClient {
             path.push_str("&memoryFile=");
             path.push_str(&crate::paths::query_value(file));
         }
-        let mut said: serde_json::Value = self.get(&path)?;
+        let request = Request::get(path);
+        let mut said: serde_json::Value = self.value(&request)?;
         // COMPAT(2027-06-22): a computer from before `work=short` lists its work whole.
         let sections = said["sections"].as_array();
         if sections.is_some_and(|sections| sections.iter().any(|section| section["id"] == "sources")) {
@@ -1139,7 +1138,7 @@ impl BoxClient {
             kuvo_protocol::bot_page::short(&mut said, None);
             said["sections"][0]["rest"] = kuvo_protocol::bot_page::left_out(&said["sections"][0], listed.unwrap_or_default());
         }
-        let page: BotPage = serde_json::from_value(said).map_err(|error| Error::BadAnswer(error.to_string()))?;
+        let page: BotPage = crate::client::read_value(&request, &said)?;
         if page.bot.id != id {
             return Err(Error::BadAnswer("The computer answered for another bot.".into()));
         }

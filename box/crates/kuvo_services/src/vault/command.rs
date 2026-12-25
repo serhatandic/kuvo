@@ -405,7 +405,7 @@ fn missing_here(resident: &Resident, listed: &[Item], name: &str) -> Error {
 
 /// The user's shell, as a login shell, or Git for Windows' Bash.
 fn shell(environment: kuvo_os::platform::Environment, folder: &Path, command: &str) -> Result<Spawn> {
-    kuvo_os::platform::user_shell_spawn(environment, folder, command)
+    kuvo_agents::login_path::agent_shell(environment, folder, command)
         .map_err(|error| Error::refused(503, error.to_string()))
 }
 

@@ -53,7 +53,7 @@ impl Watcher {
     /// Hands on each ask its starter is done with, or can't take: only `starter`'s, where given.
     pub(super) async fn look_at_held(&self, starter: Option<&str>) {
         let Some(engine) = self.work().list.engine().bot_engine() else { return };
-        let asking = engine.asking();
+        let asking = engine.waiting_asks();
         if asking.is_empty() {
             return;
         }

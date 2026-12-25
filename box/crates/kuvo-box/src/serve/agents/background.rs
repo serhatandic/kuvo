@@ -341,10 +341,17 @@ fn worded(activity: Activity, finished: &mut Finished, now: f64) -> (Value, Opti
     soonest(away_due);
     let mut activity = json!(activity);
     for rows in ["sessions", "lastSeenSessions"] {
+        // (What changed last comes first.)
+        if let Some(rows) = activity.get_mut(rows).and_then(Value::as_array_mut) {
+            let since = |row: &Value| row["since"].as_f64().unwrap_or_default();
+            rows.sort_by(|a, b| since(b).total_cmp(&since(a)));
+        }
         for row in activity.get_mut(rows).and_then(Value::as_array_mut).into_iter().flatten() {
             soonest(time_fields(row, "since", TimestampUnit::Milliseconds, now, Direction::Past));
         }
     }
+    // (More of them than its feed lists, maybe.)
+    activity["endedSinceVisit"] = json!(finished.since);
     activity["words"] = json!(words);
     activity["line"] = json!(line);
     if let Some(words) = away_words {
@@ -483,7 +490,9 @@ where
     let mut changes = background.changes();
     let hub = kuvo_os::watch::WatchHub::default();
     let mut files = kuvo_os::watch::FileSet::new(hub.clone());
-    files.set_files(vec![file]);
+    // (When you last looked at a bot says which of its sessions ended since.)
+    let looks = listed.as_ref().filter(|_| activity).and_then(|listed| Some(listed.bots.parent()?.join("run/bots-seen/seen.json")));
+    files.set_files(std::iter::once(file).chain(looks).collect());
     let mut bots = kuvo_os::watch::FileSet::new(hub);
     if activity && let Some(listed) = &listed { bots.set_child_files(listed.bots.clone(), ["bot.json", "session"]); }
     async_stream::try_stream! {
