@@ -227,8 +227,10 @@ pub fn remove_file(path: &Path) -> io::Result<()> {
     fs::remove_file(path)
 }
 
+/// Hands the names in a folder to its disk, as `write_out` does: on a Mac the disk keeps them once
+/// `settle_disks` has waited for it. On Linux this `fsync` of the folder is the whole flush.
 pub fn sync_dir(folder: &Path) -> io::Result<()> {
-    File::open(folder)?.sync_all()
+    write_out(folder, true)
 }
 
 /// Flushes everything written to the file system `path` is on, in one call where the system has
@@ -247,7 +249,7 @@ pub fn sync_file_system(path: &Path) -> io::Result<bool> {
 }
 
 /// Hands a file's or a folder's writes to its disk. A Mac's disk may still hold them in its own
-/// cache until `settle_disk`, which waits once for all of them: asking it to empty that cache
+/// cache until `settle_disks`, which waits once for all of them: asking it to empty that cache
 /// for every file of a large tree takes many minutes. Elsewhere this is the whole flush.
 pub fn write_out(path: &Path, _folder: bool) -> io::Result<()> {
     let file = File::open(path)?;
@@ -257,13 +259,47 @@ pub fn write_out(path: &Path, _folder: bool) -> io::Result<()> {
     file.sync_all()
 }
 
-/// After `write_out`s: the disk holding `path` keeps everything it was handed.
-pub fn settle_disk(path: &Path) -> io::Result<()> {
+/// After `write_out`s and `sync_dir`s: the disks holding `paths` keep everything they were handed,
+/// each waited for once (`F_FULLFSYNC`, which empties the disk's own cache). On Linux there is
+/// nothing left to wait for: each `fsync` before this returned once the disk kept it. Says which
+/// of `paths` stand for all the disks waited for.
+pub fn settle_disks<'a>(paths: impl IntoIterator<Item = &'a Path>) -> io::Result<Vec<&'a Path>> {
     #[cfg(target_os = "macos")]
-    rustix::fs::fcntl_fullfsync(File::open(path)?)?;
+    {
+        let waited = one_on_each_volume(paths)?;
+        for path in &waited {
+            rustix::fs::fcntl_fullfsync(File::open(path)?)?;
+        }
+        Ok(waited)
+    }
     #[cfg(not(target_os = "macos"))]
-    let _ = path;
-    Ok(())
+    Ok(paths.into_iter().collect())
+}
+
+/// The first of `paths` on each volume that has something to keep.
+#[cfg(target_os = "macos")]
+fn one_on_each_volume<'a>(paths: impl IntoIterator<Item = &'a Path>) -> io::Result<Vec<&'a Path>> {
+    let mut seen = std::collections::HashSet::new();
+    let mut found = vec![];
+    for path in paths {
+        if let Some(volume) = writable_volume(path)?
+            && seen.insert(volume)
+        {
+            found.push(path);
+        }
+    }
+    Ok(found)
+}
+
+/// The volume `path` is on, or `None` where nothing can be written to it, as on a Mac's own system,
+/// which `/` is on. (Its device and its file system's number, as neither tells all apart: the
+/// system's volume and the one with the data are on the same device. One taken for two costs a
+/// wait; two taken for one could lose a name.)
+#[cfg(target_os = "macos")]
+pub fn writable_volume(path: &Path) -> io::Result<Option<(u64, u64)>> {
+    let stats = rustix::fs::statvfs(path)?;
+    let read_only = stats.f_flag.contains(rustix::fs::StatVfsMountFlags::RDONLY);
+    Ok(if read_only { None } else { Some((fs::metadata(path)?.dev(), stats.f_fsid)) })
 }
 
 /// A Mac's clone of `from` (a file, a link, or a folder with everything in it) made at `to` in
@@ -1028,4 +1064,25 @@ pub fn copy_download_origin(from: &File, to: &File) -> io::Result<()> {
     #[cfg(not(target_os = "macos"))]
     let _ = (from, to);
     Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_disk_a_save_is_on_is_waited_for_once() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().canonicalize().unwrap();
+        // The folders up to the root, whichever comes first: one of them, on the volume with the data.
+        for up in [folder.ancestors().collect::<Vec<_>>(), folder.ancestors().collect::<Vec<_>>().into_iter().rev().collect()] {
+            let waited = settle_disks(up).unwrap();
+            assert_eq!(waited.len(), 1, "{waited:?}");
+            assert_eq!(writable_volume(waited[0]).unwrap(), writable_volume(&folder).unwrap());
+        }
+        assert!(writable_volume(&folder).unwrap().is_some());
+        // Another volume on the way is waited for too.
+        let dev = Path::new("/dev");
+        assert_eq!(one_on_each_volume([dev, &folder, dev, &folder]).unwrap(), [dev, &folder]);
+    }
 }

@@ -289,7 +289,7 @@ fn publish_batch(
     if staging != folder {
         hand_over_names(staging)?;
     }
-    settle(folder)
+    settle([folder])
 }
 
 /// Atomically install a record only if no entry is already there.
@@ -485,17 +485,12 @@ pub fn sync_parent(file: &Path) -> io::Result<()> {
 fn sync_ancestry(folder: &Path) -> io::Result<()> {
     let absolute = std::path::absolute(folder)?;
     let real = absolute.canonicalize()?;
-    let mut synced = std::collections::HashSet::new();
+    let mut synced = std::collections::BTreeSet::new();
     let mut branch = |root: &Path| -> io::Result<()> {
-        let mut changed = false;
         for ancestor in root.ancestors() {
             if synced.insert(ancestor.to_owned()) {
                 hand_over_names(ancestor)?;
-                changed = true;
             }
-        }
-        if changed {
-            settle(root)?;
         }
         Ok(())
     };
@@ -507,7 +502,7 @@ fn sync_ancestry(folder: &Path) -> io::Result<()> {
             branch(&ancestor.canonicalize()?)?;
         }
     }
-    Ok(())
+    settle(synced.iter().map(PathBuf::as_path))
 }
 
 /// Re-seal either the current file or its absence, for a no-op retry.
@@ -581,7 +576,7 @@ pub fn sync_entries(entries: &[(PathBuf, bool)], disk: &Path) -> io::Result<()> 
             })
         })?;
     }
-    settle(disk)
+    settle([disk])
 }
 
 /// `sync_tree` for a large tree: the whole file system flushed in one call where it can be, as
@@ -667,11 +662,13 @@ fn hand_over_names(folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The disk `path` is on keeps everything it was handed.
-fn settle(path: &Path) -> io::Result<()> {
-    platform::settle_disk(path).map_err(|error| at("syncing", path, error))?;
+/// The disks `paths` are on keep everything they were handed. Once, after all of a save's folders:
+/// on a Mac waiting for the disk costs milliseconds, and once covers them all.
+fn settle<'a>(paths: impl IntoIterator<Item = &'a Path>) -> io::Result<()> {
+    let _waited = platform::settle_disks(paths)
+        .map_err(|error| io::Error::new(error.kind(), format!("settling the disk: {error}")))?;
     #[cfg(test)]
-    power::note(|| power::Step::Settled);
+    power::note(|| power::Step::Settled(_waited.into_iter().map(Path::to_owned).collect()));
     Ok(())
 }
 
@@ -681,7 +678,7 @@ fn settle_file(file: &fs::File, _path: &Path) -> io::Result<()> {
     #[cfg(test)]
     {
         power::note(|| power::Step::Bytes(_path.to_owned(), fs::read(_path).unwrap()));
-        power::note(|| power::Step::Settled);
+        power::note(|| power::Step::Settled(vec![parent(_path).unwrap().to_owned()]));
     }
     Ok(())
 }
@@ -698,11 +695,12 @@ fn removed(_path: &Path) {
 }
 
 fn sync_directories(mut folder: &Path, through: &Path) -> io::Result<()> {
-    let disk = folder;
+    let mut folders = vec![];
     loop {
         hand_over_names(folder)?;
+        folders.push(folder);
         if folder == through {
-            return settle(disk);
+            return settle(folders);
         }
         folder = parent(folder)?;
     }
@@ -1041,12 +1039,19 @@ mod durability_scenarios {
         power::check_each_is_needed(&steps, &file, None, Some(b"old"));
         let steps = power::record(|| write_atomic(&file, b"new").unwrap());
         power::check_each_is_needed(&steps, &file, Some(b"old"), Some(b"new"));
+        #[cfg(target_os = "macos")]
+        {
+            // Waiting for another volume's disk keeps nothing here.
+            let mut elsewhere = steps.clone();
+            *elsewhere.last_mut().unwrap() = power::Step::Settled(vec!["/dev".into()]);
+            assert!(power::check(&elsewhere, &file, Some(b"old"), Some(b"new")).is_err());
+        }
 
         let other = root.join("record");
         let steps = power::record(|| replace_synced(&file, &other).unwrap());
         power::check(&steps, &file, Some(b"new"), None).unwrap();
         // (Its bytes are settled already: a move hands over only names.)
-        let steps = [vec![power::Step::Bytes(file.clone(), b"new".to_vec()), power::Step::Settled], steps].concat();
+        let steps = [vec![power::Step::Bytes(file.clone(), b"new".to_vec()), power::Step::Settled(vec![root.clone()])], steps].concat();
         power::check(&steps, &other, None, Some(b"new")).unwrap();
 
         let steps = power::record(|| remove_file_synced(&other).unwrap());
@@ -1067,7 +1072,7 @@ mod durability_scenarios {
         append_journal_record(&journal, b"first\n").unwrap();
         let steps = power::record(|| append_journal_record(&journal, b"second\n").unwrap());
         assert!(steps.contains(&power::Step::Bytes(journal.clone(), b"first\nsecond\n".to_vec())));
-        assert_eq!(steps.last(), Some(&power::Step::Settled));
+        assert_eq!(steps.last().map(power::Step::settles), Some(true));
 
         let alias = root.join("aliases/here");
         fs::create_dir(root.join("aliases")).unwrap();
@@ -1075,7 +1080,7 @@ mod durability_scenarios {
         let steps = power::record(|| write_atomic(&alias.join("record"), b"new").unwrap());
         // (The alias's own name is kept too, in the folder it's in.)
         assert!(steps.contains(&power::Step::Names(root.join("aliases"))));
-        assert_eq!(steps.last(), Some(&power::Step::Settled));
+        assert_eq!(steps.last().map(power::Step::settles), Some(true));
     }
 
     /// A save that waits for nothing may be lost, and even leave half a file.

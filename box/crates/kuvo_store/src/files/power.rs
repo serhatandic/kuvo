@@ -1,7 +1,8 @@
 //! What a disk still holds after the power is cut at any moment of a save (for tests): the saves
 //! note each file and folder they hand to the disk, each name they change and each time they wait
 //! for the disk to keep what it was handed. A cut leaves what such a wait covered, and of the rest
-//! anything or nothing.
+//! anything or nothing. It trusts the calls themselves to do what they say, and
+//! `kuvo_os::files::writable_volume` to tell volumes apart.
 
 use std::{
     cell::RefCell,
@@ -17,8 +18,28 @@ pub enum Step {
     Names(PathBuf),
     Renamed(PathBuf, PathBuf),
     Removed(PathBuf),
-    /// The disk keeps all it was handed.
-    Settled,
+    /// The disks these are on keep all they were handed.
+    Settled(Vec<PathBuf>),
+}
+
+impl Step {
+    pub fn settles(&self) -> bool {
+        matches!(self, Self::Settled(waited) if !waited.is_empty())
+    }
+}
+
+/// Whether waiting for the disks `waited` are on covers what `folder` holds.
+fn covers(waited: &[PathBuf], folder: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let volume = |path: &Path| kuvo_os::files::writable_volume(path).unwrap();
+        volume(folder).is_none_or(|one| waited.iter().any(|path| volume(path) == Some(one)))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = folder;
+        !waited.is_empty()
+    }
 }
 
 thread_local! {
@@ -53,7 +74,7 @@ pub fn check(steps: &[Step], file: &Path, old: Option<&[u8]>, new: Option<&[u8]>
     // What a cut may leave under the name: what the disk keeps, and each change since.
     let mut maybe = vec![live.clone()];
     let mut handed = false;
-    let (mut names, mut kept) = (BTreeSet::new(), BTreeSet::new());
+    let (mut names, mut kept) = (BTreeSet::<PathBuf>::new(), BTreeSet::<PathBuf>::new());
     for (at, step) in steps.iter().enumerate() {
         match step {
             Step::Bytes(path, bytes) if path == file => live = Some((bytes.clone(), false)),
@@ -82,12 +103,17 @@ pub fn check(steps: &[Step], file: &Path, old: Option<&[u8]>, new: Option<&[u8]>
                 handed |= Some(folder.as_path()) == file.parent();
                 names.insert(folder.clone());
             }
-            Step::Settled => {
-                files.values_mut().chain(&mut live).for_each(|(_, kept)| *kept = true);
-                if handed {
-                    maybe = vec![live.clone()];
+            // (Everything of one save's own is in folders on one disk.)
+            Step::Settled(waited) => {
+                if covers(waited, file.parent().unwrap()) {
+                    files.values_mut().chain(&mut live).for_each(|(_, kept)| *kept = true);
+                    if handed {
+                        maybe = vec![live.clone()];
+                    }
                 }
-                kept.append(&mut names);
+                let (mut covered, left): (BTreeSet<_>, _) = std::mem::take(&mut names).into_iter().partition(|folder| covers(waited, folder));
+                kept.append(&mut covered);
+                names = left;
             }
         }
         for found in &maybe {
@@ -115,7 +141,7 @@ pub fn check(steps: &[Step], file: &Path, old: Option<&[u8]>, new: Option<&[u8]>
 /// any one of them left out, a cut can lose the save.
 pub fn check_each_is_needed(steps: &[Step], file: &Path, old: Option<&[u8]>, new: Option<&[u8]>) {
     check(steps, file, old, new).unwrap();
-    let last = steps.iter().rposition(|step| *step == Step::Settled).expect("the disk is waited for");
+    let last = steps.iter().rposition(Step::settles).expect("the disk is waited for");
     for (at, step) in steps.iter().enumerate() {
         if at == last || matches!(step, Step::Names(_)) {
             let mut without = steps.to_vec();
