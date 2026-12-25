@@ -22,6 +22,11 @@ pub const ANSWERED: &str = "call-answer";
 /// The message a late answer is told in, by its call's ID.
 pub const TOLD: &str = "told";
 
+/// A change of one of this computer's records, named by its operation.
+pub const OWNER: &str = "owner";
+/// A Vault tool's call, by its conversation and operation. Its answer has every value masked.
+pub const VAULT: &str = "vault";
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Row {
     /// What was asked. None: its ID alone tells it.

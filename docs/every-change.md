@@ -7,7 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
-- What an agent asks Kuvo to do, here or on another of your computers, isn't done twice after a restart, a crash or an update in the middle of it, however late it's asked again. Where Kuvo can't note it first, like on a full disk, it does nothing and says why. The thousands of small files this took before are now in one database.
+- What an agent asks Kuvo to do, here or on another of your computers, isn't done twice after a restart, a crash or an update in the middle of it, however late it's asked again. Where Kuvo can't note it first, like on a full disk, it does nothing and says why. The thousands of small files this took before are now in one database, those of the Vault too, so moving a conversation from a computer that has done much begins sooner.
 - The files and changes of a session on a Windows computer open from your other computers too. And on Windows and Mac, a folder written with other capital letters, like `C:\App` and `C:\app`, no longer becomes a second project.
 - Find in a conversation answers at once, however long the conversation is and whichever computer it’s on. It covers everything back to the very first message, starts at the newest match and says exactly how many there are. **Esc** takes you back to where you were reading.
 - Going to an old message, from Find, a link or a search, opens it right away, without reading everything after it first. You can read on from there both ways, and the arrow button takes you to the newest.

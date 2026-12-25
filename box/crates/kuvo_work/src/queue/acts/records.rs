@@ -4,12 +4,13 @@ use crate::queue::{saved::ACT, store::{Error, Store}};
 use kuvo_store::{
     files,
     format::{Fields, ObjectFormat},
-    locks::{LineLock, OnBusy, StaleLock},
+    locks::{OnBusy, StaleLock},
+    messages::{Messages, done::{self, Claim, OWNER}},
     work_queue::{self, change},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{io, path::{Path, PathBuf}, time::Duration};
+use std::{io, path::{Path, PathBuf}, sync::Arc, time::Duration};
 
 const REQUEST: ObjectFormat = ObjectFormat::additive("Work Queue forwarded request");
 const ANSWER: ObjectFormat = ObjectFormat::additive("Work Queue forwarded answer");
@@ -365,85 +366,49 @@ fn in_receipts<T>(store: &Store, make: impl FnOnce(&mut Fields) -> Result<T, Err
 }
 
 // A named owner write has a longer-lived decision than its individual forwarded act.
-// This is the TypeScript ownership/mutation.ts record (format and digest).
 pub(in crate::queue) struct Mutation {
-    path: PathBuf,
+    messages: Arc<Messages>,
+    key: String,
     digest: String,
 }
 
 impl Mutation {
     pub fn new(
-        run: &std::path::Path,
+        run: &Path,
         setup: &str,
         operation: &str,
         path: &str,
         value: &Value,
     ) -> Self {
         use kuvo_peers::forward_ledger::fingerprint;
-        let key = fingerprint(&json!([setup, operation]));
         Self {
-            path: run.join("owned-data/mutations").join(format!("{key}.json")),
+            messages: Messages::of(run.parent().unwrap_or(run)),
+            key: fingerprint(&json!([setup, operation])),
             digest: fingerprint(&json!({"path":path,"method":"POST","value":value})),
         }
     }
 
+    /// On disk before anything is done. None: it's this caller's to do.
     pub fn claim(&self) -> Result<Option<Reply>, Error> {
-        let _lock = self.lock()?;
-        let format = ObjectFormat::additive("Owned data");
-        if let Some(record) = format.read(&self.path)? {
-            if record.fields.get("digest").and_then(Value::as_str) != Some(self.digest.as_str()) {
-                return Ok(Some(Reply::refused("That operation id is already in use.")));
-            }
-            let answer = record
-                .fields
-                .get("answer")
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(io::Error::other)?;
-            return Ok(Some(answer.unwrap_or_else(|| {
-                Reply::refused(
+        let (key, digest) = (self.key.clone(), self.digest.clone());
+        let claimed = self.messages.change_blocking(move |db| done::claim(db, OWNER, &key, Some(&digest)))
+            .map_err(|error| io::Error::new(error.kind(), format!("Nothing was changed: {}", done::not_begun(&error))))?;
+        Ok(match claimed {
+            Claim::New => None,
+            Claim::Other => Some(Reply::refused("That operation id is already in use.")),
+            Claim::Known(row) => Some(match row.answer {
+                Some(answer) => serde_json::from_value(answer).map_err(io::Error::other)?,
+                None => Reply::refused(
                     "The owner has claimed this operation. Check the record before trying again.",
-                )
-            })));
-        }
-        self.write(None, None)?;
-        Ok(None)
+                ),
+            }),
+        })
     }
 
     pub fn decide(&self, answer: &Reply, now: i64) -> Result<(), Error> {
-        let _lock = self.lock()?;
-        self.write(Some(answer), Some(now))
-    }
-
-    /// (This program's writers take their turn: only another program's hold is waited on with a
-    /// limit.)
-    fn lock(&self) -> Result<LineLock, Error> {
-        let folder = self.path.parent().expect("mutation in owned data");
-        std::fs::create_dir_all(folder)?;
-        let lock = folder.parent().expect("owned data").join(".mutations.lock");
-        Ok(LineLock::acquire(&lock, Duration::from_secs(3))?)
-    }
-
-    fn write(&self, answer: Option<&Reply>, at: Option<i64>) -> Result<(), Error> {
-        let mut fields = serde_json::Map::new();
-        fields.insert("digest".into(), self.digest.clone().into());
-        if let Some(answer) = answer {
-            fields.insert(
-                "answer".into(),
-                serde_json::to_value(answer).map_err(io::Error::other)?,
-            );
-        }
-        if let Some(at) = at {
-            fields.insert("at".into(), at.into());
-        }
-        if let Some(folder) = self.path.parent() {
-            std::fs::create_dir_all(folder)?;
-        }
-        let bytes = serde_json::to_vec(&ObjectFormat::additive("Owned data").encode(fields))
-            .map_err(io::Error::other)?;
-        files::write_atomic(&self.path, &bytes)?;
-        Ok(())
+        let (key, digest) = (self.key.clone(), self.digest.clone());
+        let answer = serde_json::to_value(answer).map_err(io::Error::other)?;
+        Ok(self.messages.change_blocking(move |db| done::answer(db, OWNER, &key, Some(&digest), &answer, now))?)
     }
 }
 

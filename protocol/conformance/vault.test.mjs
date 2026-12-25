@@ -12,6 +12,7 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import { boxBinary, helperFixtureKeeper, isolatedEnv, launch, readJSON, request, scratch, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { allDone, doneRows } from "./done-store.mjs";
 import { sessionOf } from "./engine.mjs";
 import { providers, seedAcpSession } from "./acp.mjs";
 
@@ -48,6 +49,15 @@ function checkNoPlaintext(home, forbidden) {
     }
     assert.ok(forbidden.every(secret => !bytes.includes(secret)), "fixture plaintext was written into a file");
   }
+}
+
+/** What the Vault's tools answered is kept, and nothing that's kept has a value, as it's written or encoded. */
+function checkAnswersKept(home, answers, values) {
+  const kept = doneRows(home, "vault").map(row => row.answer?.value);
+  for (const answer of answers) assert.ok(kept.some(value => value?.text === answer.text && value.isError === answer.isError), "a vault answer wasn't kept: " + answer.text);
+  const all = allDone(home);
+  for (const value of values) for (const form of [value, ...["base64", "base64url", "hex"].map(as => Buffer.from(value).toString(as))])
+    assert.ok(!all.includes(form) && !all.includes(JSON.stringify(form).slice(1, -1)), "a value is in what was already done");
 }
 
 test("the plaintext scan passes over a folder that goes while it's walked, and still reads what stays", () => {
@@ -479,9 +489,40 @@ test("asks wait for the user, a grant is used once, and command output is masked
     session: session.id, name: "vault_run", arguments: { ...command, why: "Different input." }, operation,
   });
   assert.equal(changed.status, 409);
+  checkAnswersKept(box.home, [run.json], [secret, key]);
   checkNoPlaintext(box.home, [secret, key]);
   assert.ok(!proc.log().includes(secret) && !proc.log().includes(key), "resident log hides secret material");
 });
+
+for (const step of ["vault-claimed", "vault-done"])
+  test(`a vault command isn't run again after Kuvo stopped at ${step}`, { skip: process.platform === "win32" }, async t => {
+    const { computer } = await bench(t);
+    const box = await computer("Vault", boxBinary(), () => ({ KUVO_VAULT_AGENTS: "1", KUVO_TEST_LOGIN_ENV: "off" }));
+    const secret = value();
+    const { ask, proc, key, item } = await create(box, secret);
+    const session = fullAccess(sessionOf({ id: "ses_cut", title: "Release", directory: box.home }));
+    box.engine.sessions.push(session);
+    assert.equal((await ask("POST", vault + "/grants", { item: item.id, who: { everyone: true }, how: "own" }, header)).status, 200);
+    await proc.stop();
+    const ran = path.join(box.home, "ran");
+    const command = { command: `echo once >> '${ran}'`, variables: { VAULT_TEST: item.name }, why: "Check the authorized fixture." };
+    const cut = box.start(undefined, { KUVO_TEST_SEND_STOP: step });
+    const first = box.connect(await cut.ready());
+    calling(box, session, "vault_run", command, "call_cut");
+    const given = { session: session.id, name: "vault_run", arguments: command, operation: "vault-cut" };
+    const asked = first("POST", vault + "/tools", given).catch(() => undefined);
+    await cut.exited;
+    await asked;
+    const times = () => fs.existsSync(ran) ? fs.readFileSync(ran, "utf8").trim().split("\n").length : 0;
+    assert.equal(times(), step === "vault-done" ? 1 : 0);
+    const again = box.connect(await box.start().ready());
+    const said = await again("POST", vault + "/tools", given);
+    assert.equal(said.status, 409, said.text);
+    assert.match(said.json.message, /has claimed this operation\. Check the record before trying again\./);
+    assert.equal(times(), step === "vault-done" ? 1 : 0);
+    checkAnswersKept(box.home, [], [secret, key]);
+    checkNoPlaintext(box.home, [secret, key]);
+  });
 
 test("a closed gate still fills a pre-approved sign-in once for its running browser call", async t => {
   const { computer } = await bench(t);
@@ -967,7 +1008,7 @@ test("a bot runs a command with an API key, a file and a note, asks for the one 
   const notes = (await add({ kind: "note", name: "Deploy notes", values: { text: note }, who: [] })).json.item;
   assert.equal(creds.fileSize, file.length);
   assert.deepEqual((await ask("GET", vault + "/tools")).json.tools.map(tool => tool.name), ["vault_items", "vault_ask", "vault_withdraw", "vault_run", "vault_ask_to_save"]);
-  const post = (name, args) => ask("POST", vault + "/tools", { session: session.id, name, arguments: args });
+  const post = (name, args, operation) => ask("POST", vault + "/tools", { session: session.id, name, arguments: args, operation });
 
   calling(box, session, "vault_items", {}, "call_items");
   const listed = (await post("vault_items", {})).json.text;
@@ -999,7 +1040,7 @@ test("a bot runs a command with an API key, a file and a note, asks for the one 
     files: { NOTES_FILE: "Deploy notes" }, why: "Deploy the release.",
   };
   calling(box, session, "vault_run", run, "call_run");
-  const ran = await post("vault_run", run);
+  const ran = await post("vault_run", run, "vault-run-files");
   assert.equal(ran.json.isError, false, ran.json.text);
   const said = ran.json.text;
   for (const secret of [apiKey, fileSecret, noteSecret, Buffer.from(note).toString("base64"), "ünïcode"]) {
@@ -1025,6 +1066,7 @@ test("a bot runs a command with an API key, a file and a note, asks for the one 
   assert.ok(entries.json.entries.filter(row => row.what === "used").every(row => row.bot === bot));
   const secrets = [apiKey, fileSecret, noteSecret, vaultKey];
   assert.ok(secrets.every(secret => !entries.text.includes(secret)), "the activity holds no value");
+  checkAnswersKept(box.home, [ran.json], [...secrets, note]);
   checkNoPlaintext(box.home, secrets);
   assert.ok(secrets.every(secret => !proc.log().includes(secret)), "the box's log holds no value");
 });
