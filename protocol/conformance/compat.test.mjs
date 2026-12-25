@@ -576,7 +576,13 @@ test("the current TypeScript beta's durable records survive opening at layout 23
       if (!result.startsWith("Preserved")) continue;
       for (const { file, bytes } of entries) assert.deepEqual(readFileSync(path.join(root, file)), bytes, family + " · " + file);
     }
-    durable.forEach((file, i) => assert.deepEqual(readFileSync(path.join(home, file)), bytes[i], file));
+    durable.forEach((file, i) => {
+      if (file !== "box/projects.json") return assert.deepEqual(readFileSync(path.join(home, file)), bytes[i], file);
+      // (Each project gets an ID as Kuvo starts, and has its other folders written, none here. The rest stays.)
+      const before = JSON.parse(bytes[i]);
+      before.projects = before.projects.map((project, at) => ({ folders: [], ...project, id: projects[at].id }));
+      assert.deepEqual(readJSON(path.join(home, file)), before, file);
+    });
     const transcript = new DatabaseSync(path.join(home, "agents/sessions/ses_golden/messages-v1.sqlite"), { readOnly: true });
     const insights = new DatabaseSync(path.join(home, "agents/usage/insights.sqlite"), { readOnly: true });
     try {
