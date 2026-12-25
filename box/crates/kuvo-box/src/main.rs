@@ -477,6 +477,9 @@ fn serve(home: &Home, helper: bool, supervised: bool) -> Outcome {
         return Ok(ExitCode::SUCCESS);
     }
     open_moved(home)?;
+    // (A removal that was cut short before this Kuvo was set up here: nothing waits for it.)
+    let root = home.root().to_owned();
+    std::thread::Builder::new().name("earlier-removal".into()).spawn(move || finish_earlier_removal(kuvo_setup::leaving::finish_left(&root)))?;
     let mut owner = serve::ResidentHome::default();
     let runtime = runtime()?;
     let result = runtime.block_on(async {
@@ -856,6 +859,14 @@ fn rehome(root: &std::ffi::OsString, action: Rehome) -> Outcome {
             "status":kuvo_move::rehome_status(&Home::new(target)?)})
         );
         Ok(ExitCode::FAILURE)
+    }
+}
+
+/// An All Data that was cut short here is finished before a Kuvo is put there again. What of it still
+/// can't be deleted keeps no one from installing.
+fn finish_earlier_removal(finished: io::Result<()>) {
+    if let Err(error) = finished {
+        eprintln!("Finishing an earlier removal: {error}");
     }
 }
 

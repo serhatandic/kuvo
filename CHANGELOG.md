@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- **Delete everything** takes your sign-ins, keys and the Vault first, and a file it can’t delete no longer stops the rest: Kuvo names the folder that stays. If the computer goes off half way, the next Kuvo you install here finishes it, and Git forgets the worktrees that went.
+- Removing Kuvo and keeping its data signs out all it can, also when one sign-in can’t be cleared.
 - Just after Kuvo starts, what you change on another computer (its Marketplace, Library, archived conversations or waiting messages) works right away. It could fail because the Work Queue was still starting. Work Queue items, search and changes wait a moment for it too, and items named in a chat always get their links.
 - Kuvo clears its old copies of your OpenCode conversations once it has checked, message by message, that they’re all in OpenCode’s own database. It can hand back more than a gigabyte. Your own OpenCode isn’t touched.
 - Conversations from before Kuvo’s faster way of saving them move over by themselves, quietly and a few at a time, and their old copies go once every message is checked. On a computer with many of them that frees hundreds of megabytes, and an old conversation opens at once.

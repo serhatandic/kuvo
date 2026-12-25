@@ -671,3 +671,304 @@ fn an_agents_program_on_path_and_its_own_sign_in_survive_all_data() {
         assert!(!asked.contains(&codex_item(&account.join(".codex"))), "{platform:?}: your own Codex's item stays: {asked}");
     }
 }
+
+// MARK: Nothing stops an All Data half way
+
+/// A project with a worktree in Kuvo's folder, a conversation, and one of the app's folders.
+fn with_a_worktree(scratch: &Scratch) -> (PathBuf, PathBuf) {
+    let project = scratch.account.join("projects/app");
+    write(&project.join("README.md"), "hi");
+    git(&project, &["init", "-q", "-b", "main"]);
+    git(&project, &["-c", "user.name=t", "-c", "user.email=t@t", "add", "."]);
+    git(&project, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one"]);
+    let tree = scratch.home().join("data/opencode/worktree/a51f30/gentle-otter-2");
+    fs::create_dir_all(tree.parent().unwrap()).unwrap();
+    git(&project, &["worktree", "add", "-q", "-b", "kuvo/gentle-otter-2", tree.to_str().unwrap()]);
+    write(&scratch.home().join("agents/sessions/ses_a/messages-v1.sqlite"), "a conversation");
+    write(&scratch.account.join("Library/Caches/run.kuvo.code/cache.db"), "x");
+    (project, tree)
+}
+
+fn receipts(scratch: &Scratch) -> PathBuf {
+    scratch.account.join(".kuvo-code-removal-receipts")
+}
+
+/// Every file under `folder`.
+fn files_in(folder: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        if entry.file_type().unwrap().is_dir() {
+            found.extend(files_in(&entry.path()));
+        } else {
+            found.push(entry.path());
+        }
+    }
+    found
+}
+
+/// A program at `program` that runs until it's ended: this one, as a Mac doesn't run a copy of its own
+/// `sleep`. It runs once it has said so.
+fn sleeps(program: &Path) -> std::process::Child {
+    fs::create_dir_all(program.parent().unwrap()).unwrap();
+    fs::copy(std::env::current_exe().unwrap(), program).unwrap();
+    let mut child = Command::new(program).args(["--exact", "a_program_that_runs", "--ignored", "--nocapture"]).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut said = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    while !line.contains("runs now") {
+        line.clear();
+        assert_ne!(std::io::BufRead::read_line(&mut said, &mut line).unwrap(), 0, "it ended by itself");
+    }
+    child
+}
+
+#[test]
+#[ignore = "what `sleeps` runs"]
+fn a_program_that_runs() {
+    println!("\nruns now");
+    std::thread::sleep(std::time::Duration::from_secs(120));
+}
+
+/// Nothing Kuvo kept is left, in its folder or outside it; what isn't Kuvo's is as it was.
+fn assert_all_gone(scratch: &Scratch, project: &Path, platform: Platform) {
+    assert!(!scratch.home().exists());
+    assert_eq!(files_in(&receipts(scratch)), Vec::<PathBuf>::new());
+    assert!(!receipts(scratch).exists());
+    assert_signed_out(scratch, platform);
+    assert!(!git(project, &["worktree", "list"]).contains("gentle-otter-2"));
+    assert!(git(project, &["branch", "--list", "kuvo/gentle-otter-2"]).contains("kuvo/gentle-otter-2"));
+    assert!(project.join("README.md").is_file() && scratch.account.join(".claude/.credentials.json").is_file());
+}
+
+/// The keys outside the folder were asked to go.
+fn assert_signed_out(scratch: &Scratch, platform: Platform) {
+    let asked = scratch.asked();
+    if platform == Platform::Mac {
+        assert!(asked.contains("security delete-generic-password -s kuvo-vault-"), "{asked}");
+        assert!(asked.contains("-s Claude Code-credentials-"), "{asked}");
+        assert!(!scratch.account.join("Library/Caches/run.kuvo.code/cache.db").exists());
+    } else {
+        assert!(asked.contains("secret-tool clear service kuvo-vault vault kuvo-vault-"), "{asked}");
+    }
+    assert!(asked.contains(&codex_item(&scratch.home().join("agents/codex/accounts/c3d4e5f6"))), "{asked}");
+}
+
+/// A cache no one may write to (Go's, Bazel's, files unpacked read-only) is Kuvo's to delete all the
+/// same; a link in it leads out, and what's there keeps its rights.
+#[test]
+fn all_data_takes_a_write_protected_folder_too() {
+    for platform in [Platform::Mac, Platform::Linux] {
+        let scratch = Scratch::new();
+        let (project, tree) = with_a_worktree(&scratch);
+        let outside = scratch.account.join("projects/locked");
+        write(&outside.join("mine.txt"), "mine");
+        for (folder, mode) in [("vendor/pkg/mod", 0o555), ("vendor/closed", 0o000)] {
+            write(&tree.join(folder).join("lib.go"), "package lib");
+            std::os::unix::fs::symlink(&outside, tree.join(folder).join("out")).unwrap();
+            fs::set_permissions(tree.join(folder), fs::Permissions::from_mode(mode)).unwrap();
+        }
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o555)).unwrap();
+        let report = leaving::finish(&scratch.places(platform), Choice::All, None, &mut || Ok(())).unwrap();
+        assert!(report.problems.is_empty(), "{report:?}");
+        assert_all_gone(&scratch, &project, platform);
+        assert_eq!(fs::metadata(&outside).unwrap().permissions().mode() & 0o777, 0o555, "a link is never followed");
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(outside.join("mine.txt").is_file());
+    }
+}
+
+/// A person's program that still writes in a worktree as it goes (a dev server left running).
+#[test]
+fn all_data_outlasts_a_program_that_writes_in_a_worktree() {
+    for pause in ["sleep 0.2", ":"] {
+        let scratch = Scratch::new();
+        let (project, tree) = with_a_worktree(&scratch);
+        for at in 0..3_000 {
+            write(&tree.join(format!("dist/{}/{at}.js", at % 30)), "x");
+        }
+        let script = format!("i=0; while :; do i=$((i+1)); mkdir -p dist/live; echo x > dist/live/$i.js; {pause}; done 2>/dev/null");
+        let mut writer = Command::new("sh").args(["-c", &script]).current_dir(&tree).spawn().unwrap();
+        let report = leaving::finish(&scratch.places(Platform::Mac), Choice::All, None, &mut || Ok(()));
+        writer.kill().unwrap();
+        writer.wait().unwrap();
+        let report = report.unwrap();
+        assert!(report.problems.is_empty(), "{pause}: {report:?}");
+        assert_all_gone(&scratch, &project, Platform::Mac);
+    }
+}
+
+/// What really can't be deleted (here by a rule of its own, as a Mac's administrator sets one): that
+/// folder is named, everything else is gone, and the next install takes it once it can.
+#[cfg(target_os = "macos")]
+#[test]
+fn what_cant_be_deleted_is_named_and_stops_nothing_else() {
+    let rule = |args: &[&str], folder: &Path| assert!(Command::new("/bin/chmod").args(args).arg(folder).status().unwrap().success());
+    let scratch = Scratch::new();
+    let (project, tree) = with_a_worktree(&scratch);
+    write(&tree.join("dist/kept.js"), "x");
+    write(&tree.join("dist/beside/more.js"), "x");
+    rule(&["+a", "everyone deny delete_child"], &tree.join("dist"));
+    let mut places = scratch.places(Platform::Mac);
+    places.held = std::time::Duration::from_secs(1);
+    let report = leaving::finish(&places, Choice::All, None, &mut || Ok(())).unwrap();
+
+    let aside = receipts(&scratch).join(format!("erase-removal-{}", std::process::id()));
+    let kept = aside.join("data/opencode/worktree/a51f30/gentle-otter-2/dist");
+    assert_eq!(report.problems.len(), 1, "{report:?}");
+    assert!(report.problems[0].starts_with(&format!("{}", kept.display())) && report.problems[0].contains(" stays: "), "{report:?}");
+    let note = receipts(&scratch).join("removal-going.json");
+    let mut left = files_in(&receipts(&scratch));
+    left.retain(|file| !file.starts_with(&kept));
+    left.sort();
+    assert_eq!(left, [note.clone(), receipts(&scratch).join("removal-left.json")], "only its notes besides");
+    assert!(kept.join("kept.js").is_file() && !kept.join("beside/more.js").exists());
+    let noted = fs::read_to_string(note).unwrap();
+    assert!(!noted.contains("secret") && !noted.contains("anthropic"), "names and paths only: {noted}");
+    assert_signed_out(&scratch, Platform::Mac);
+    assert!(!git(&project, &["worktree", "list"]).contains("gentle-otter-2"));
+
+    rule(&["-N"], &kept);
+    assert!(places.finish_left().unwrap().problems.is_empty());
+    assert_all_gone(&scratch, &project, Platform::Mac);
+}
+
+/// The power went, or Kuvo was ended, with the folder just moved aside by another process. Whatever
+/// comes next finishes it: the next install, or Kuvo itself where it's set up again already.
+#[test]
+fn a_removal_cut_short_is_finished_by_what_comes_next() {
+    for platform in [Platform::Mac, Platform::Linux] {
+        for set_up_again in [false, true] {
+            let scratch = Scratch::new();
+            let (project, tree) = with_a_worktree(&scratch);
+            write(&tree.join("vendor/lib.go"), "package lib");
+            fs::set_permissions(tree.join("vendor"), fs::Permissions::from_mode(0o555)).unwrap();
+            fs::create_dir_all(receipts(&scratch)).unwrap();
+            fs::rename(scratch.home(), receipts(&scratch).join("erase-removal-1")).unwrap();
+            if set_up_again {
+                write(&scratch.home().join("bots/bot_b/bot.json"), "{}");
+                write(&scratch.home().join("box/vault/key.json"), "{}");
+                write(&scratch.home().join("agents/claude/accounts/e5f6a7b8/.credentials.json"), "{}");
+            }
+            let mut engine = set_up_again.then(|| sleeps(&scratch.home().join("engine/bin/opencode")));
+            let places = scratch.places(platform);
+            assert!(places.unfinished().unwrap());
+            let report = places.finish_left().unwrap();
+            if let Some(engine) = &mut engine {
+                let runs = engine.try_wait().unwrap().is_none();
+                engine.kill().unwrap();
+                engine.wait().unwrap();
+                assert!(runs, "the new Kuvo's engine runs on");
+            }
+            assert!(report.problems.is_empty(), "{report:?}");
+            assert!(!places.unfinished().unwrap());
+            assert_eq!(files_in(&receipts(&scratch)), Vec::<PathBuf>::new());
+            assert!(!git(&project, &["worktree", "list"]).contains("gentle-otter-2"));
+            let asked = scratch.asked();
+            // (The Vault's key is named after the folder's path: the new Kuvo's has the same name.)
+            assert_eq!(asked.contains("kuvo-vault-"), !set_up_again, "{asked}");
+            assert!(!asked.contains("phone-link") || !set_up_again, "{asked}");
+            assert!(asked.contains(&codex_item(&scratch.home().join("agents/codex/accounts/c3d4e5f6"))), "{asked}");
+            if set_up_again {
+                for kept in ["bots/bot_b/bot.json", "box/vault/key.json", "agents/claude/accounts/e5f6a7b8/.credentials.json"] {
+                    assert!(scratch.home().join(kept).is_file(), "{kept} is the new Kuvo's");
+                }
+                leaving::finish(&places, Choice::All, None, &mut || Ok(())).unwrap();
+            }
+            assert!(scratch.asked().contains("kuvo-vault-"));
+            assert!(!scratch.home().exists() && !receipts(&scratch).exists());
+        }
+    }
+}
+
+/// Cut short later: only the removal's own note still names the repository and the accounts, whose
+/// folders are gone.
+#[test]
+fn a_removal_cut_short_near_its_end_still_knows_what_it_named() {
+    let scratch = Scratch::new();
+    let (project, tree) = with_a_worktree(&scratch);
+    let going = serde_json::json!({
+        "formatVersion": 1,
+        "claude": [["a1b2c3d4", ["Claude Code-credentials-0a1b2c3d"]]],
+        "codex": [["c3d4e5f6", "cli|0123456789abcdef"]],
+        "repositories": [project],
+        "appKey": false,
+    });
+    write(&receipts(&scratch).join("removal-going.json"), &going.to_string());
+    let aside = receipts(&scratch).join("erase-removal-1");
+    fs::rename(scratch.home(), &aside).unwrap();
+    for gone in [aside.join(tree.strip_prefix(scratch.home()).unwrap()), aside.join("agents")] {
+        fs::remove_dir_all(gone).unwrap();
+    }
+    scratch.places(Platform::Mac).finish_left().unwrap();
+    assert!(!git(&project, &["worktree", "list"]).contains("gentle-otter-2"));
+    let asked = scratch.asked();
+    assert!(asked.contains("-s Claude Code-credentials-0a1b2c3d") && asked.contains("-s Codex Auth -a cli|0123456789abcdef"), "{asked}");
+    assert!(!receipts(&scratch).exists());
+}
+
+/// A program of Kuvo's own that outlived it is ended; a person's, in a worktree, isn't.
+#[test]
+fn all_data_ends_kuvos_own_programs_and_no_one_elses() {
+    let scratch = Scratch::new();
+    let (project, tree) = with_a_worktree(&scratch);
+    let mut own = sleeps(&scratch.home().join("engine/bin/opencode"));
+    let mut persons = sleeps(&tree.join("target/debug/server"));
+    leaving::finish(&scratch.places(Platform::Linux), Choice::All, None, &mut || Ok(())).unwrap();
+    let persons_runs = persons.try_wait().unwrap().is_none();
+    persons.kill().unwrap();
+    persons.wait().unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let own_ended = loop {
+        match own.try_wait().unwrap() {
+            Some(_) => break true,
+            None if std::time::Instant::now() >= until => break false,
+            None => std::thread::sleep(std::time::Duration::from_millis(20)),
+        }
+    };
+    let _ = own.kill();
+    assert!(own_ended && persons_runs, "Kuvo's ended: {own_ended}, the person's runs on: {persons_runs}");
+    assert_all_gone(&scratch, &project, Platform::Linux);
+}
+
+/// A person's program that knows Kuvo's folder by name writes there again as it goes (here while the
+/// first key is asked to go): the vault's key goes all the same, and so does what was written.
+#[test]
+fn all_data_takes_what_is_written_again_meanwhile() {
+    let scratch = Scratch::new();
+    let (project, _) = with_a_worktree(&scratch);
+    let tool = scratch.account.join("tools/security");
+    let again = scratch.home().join("agents/claude/accounts/a1b2c3d4");
+    let script = format!("#!/bin/sh\nmkdir -p \"{0}\" && echo {{}} > \"{0}/.credentials.json\"\n", again.display());
+    fs::write(&tool, fs::read_to_string(&tool).unwrap().replacen("#!/bin/sh\n", &script, 1)).unwrap();
+    let report = leaving::finish(&scratch.places(Platform::Mac), Choice::All, None, &mut || Ok(())).unwrap();
+    assert!(report.problems.is_empty(), "{report:?}");
+    assert_all_gone(&scratch, &project, Platform::Mac);
+}
+
+/// Who waits hears what stays as soon as the removal has ended, not once its time is up.
+#[test]
+fn what_stays_is_told_to_who_waits_without_waiting_longer() {
+    let scratch = Scratch::new();
+    with_the_app(&scratch);
+    let places = scratch.places(Platform::Linux);
+    let words = "somewhere stays: Permission denied";
+    fs::remove_dir_all(scratch.home()).unwrap();
+    write(&receipts(&scratch).join("erase-removal-1/data/kept"), "x");
+    write(&receipts(&scratch).join("removal-left.json"), &serde_json::json!({"choice": "all", "removed": [], "signedOut": [], "kept": [], "problems": [words]}).to_string());
+    assert_eq!(places.wait_ended(Choice::All, std::time::Duration::ZERO).unwrap(), [words]);
+    assert!(places.unfinished().unwrap(), "the rest is still to be finished");
+}
+
+/// Keep Data signs out whatever it can: a sign-in it can't clear doesn't keep the others.
+#[test]
+fn keep_data_goes_on_past_a_sign_in_it_cant_clear() {
+    let scratch = Scratch::new();
+    let home = scratch.home();
+    write(&home.join("data/opencode/opencode.db"), "not a database, whatever its name says");
+    std::os::unix::fs::symlink(scratch.account.join(".codex"), home.join("agents/grok")).unwrap();
+    let report = leaving::finish(&scratch.places(Platform::Mac), Choice::Keep, None, &mut || Ok(())).unwrap();
+    assert!(report.problems.iter().any(|problem| problem.starts_with("Some sign-ins in Kuvo’s folder stay")), "{report:?}");
+    for gone in ["data/opencode/auth.json", "agents/claude/tokens", "agents/codex/accounts/c3d4e5f6/auth.json", "agents/antigravity/profile", "keys", "integrations"] {
+        assert!(!home.join(gone).exists(), "{gone} is signed out");
+    }
+    assert!(scratch.account.join(".codex/auth.json").is_file(), "never through a link");
+}

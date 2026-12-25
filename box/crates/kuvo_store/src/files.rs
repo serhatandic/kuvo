@@ -455,6 +455,99 @@ pub fn remove_tree_synced(path: &Path) -> io::Result<()> {
     remove_synced(path, platform::remove_tree)
 }
 
+/// What a deletion had to leave, and why.
+#[derive(Debug)]
+pub struct Stays {
+    /// It alone, or the folder that has all that stays.
+    pub path: PathBuf,
+    pub error: io::Error,
+}
+
+impl std::fmt::Display for Stays {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{} stays: {}", self.path.display(), self.error)
+    }
+}
+
+impl From<Stays> for io::Error {
+    fn from(stays: Stays) -> Self {
+        Self::new(stays.error.kind(), stays.to_string())
+    }
+}
+
+/// Deletes a folder (or a file) that's all Kuvo's, without following its links: what can't go doesn't
+/// keep the rest, and what's only closed to writing is opened first. Where a program still writes in it,
+/// or on Windows holds something in it open, it's tried again until `until`.
+pub fn erase_tree(path: &Path, until: std::time::Instant) -> Result<(), Stays> {
+    let stays = |error| Stays { path: path.to_owned(), error };
+    crate::fence::check().map_err(stays)?;
+    loop {
+        let mut left = Erasing::default();
+        left.erase(path);
+        let Some(left_there) = left.stays else {
+            removed(path);
+            return existing_ancestor(parent(path).map_err(stays)?).and_then(sync_ancestry).map_err(stays);
+        };
+        if !left.may_pass || std::time::Instant::now() >= until {
+            return Err(left_there);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+#[derive(Default)]
+struct Erasing {
+    stays: Option<Stays>,
+    /// Whether some of it may go later: something was written there meanwhile, or is open.
+    may_pass: bool,
+    count: usize,
+}
+
+impl Erasing {
+    fn erase(&mut self, path: &Path) {
+        let gone = |done: &io::Result<()>| done.as_ref().map_or_else(|error| error.kind() == io::ErrorKind::NotFound, |()| true);
+        // (Whole, which is quick, and part by part only where that stopped.)
+        if gone(&platform::remove_tree_once(path)) {
+            return;
+        }
+        // (Where it can't be opened, deleting it says why.)
+        let _ = platform::let_delete(path);
+        if !fs::symlink_metadata(path).is_ok_and(|info| platform::plain_directory(path, &info)) {
+            let done = platform::remove_tree_once(path);
+            if !gone(&done)
+                && let Err(error) = done
+            {
+                self.left(path, error);
+            }
+            return;
+        }
+        let before = self.count;
+        match fs::read_dir(path) {
+            Ok(entries) => entries.flatten().for_each(|entry| self.erase(&entry.path())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+            Err(error) => self.left(path, error),
+        }
+        let done = fs::remove_dir(path);
+        if self.count == before
+            && !gone(&done)
+            && let Err(error) = done
+        {
+            self.left(path, error);
+        }
+    }
+
+    fn left(&mut self, path: &Path, error: io::Error) {
+        self.count += 1;
+        self.may_pass |= cfg!(windows) || error.kind() == io::ErrorKind::DirectoryNotEmpty;
+        match &mut self.stays {
+            None => self.stays = Some(Stays { path: path.to_owned(), error }),
+            Some(stays) => {
+                while !path.starts_with(&stays.path) && stays.path.pop() {}
+            }
+        }
+    }
+}
+
 pub fn remove_empty_dir_synced(path: &Path) -> io::Result<()> {
     remove_synced(path, |path| fs::remove_dir(path))
 }
