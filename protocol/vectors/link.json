@@ -68,6 +68,27 @@
       "reason": 9,
       "reads": "left",
       "bytes": "0734dc906174094645b96aeceff36552bd09"
+    },
+    {
+      "name": "renew",
+      "from": "device",
+      "pass": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "at": 1798200000123,
+      "bytes": "08a0a1a2a3a4a5a6a7a8a9aaabacadaeaf000001a2ad127e7b"
+    },
+    {
+      "name": "lease",
+      "from": "relay",
+      "at": 1798200000123,
+      "expires": 1798200060123,
+      "remaining": 60000,
+      "bytes": "08000001a2ad127e7b000001a2ad1368db0000ea60"
+    },
+    {
+      "name": "lease",
+      "from": "relay",
+      "at": 1798200000123,
+      "bytes": "08000001a2ad127e7b"
     }
   ],
   "frames": [
