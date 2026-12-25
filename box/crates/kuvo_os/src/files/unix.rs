@@ -569,11 +569,39 @@ fn stamp(meta: &Metadata) -> super::FileStamp {
 }
 
 pub fn remove_tree(path: &Path) -> io::Result<()> {
+    remove_tree_once(path)
+}
+
+/// One attempt at it. (What's deleted is never followed through a link.)
+pub fn remove_tree_once(path: &Path) -> io::Result<()> {
     if fs::symlink_metadata(path)?.is_dir() {
         fs::remove_dir_all(path)
     } else {
         fs::remove_file(path)
     }
+}
+
+/// Gives its owner the right to delete what's at `path`, never through a link: a folder closed to
+/// writing opens, and on a Mac what's locked is unlocked (a file with another name elsewhere isn't,
+/// as that name would be too).
+pub fn let_delete(path: &Path) -> io::Result<()> {
+    let info = fs::symlink_metadata(path)?;
+    let name = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()))?;
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt as _;
+        let locked = libc::UF_IMMUTABLE | libc::UF_APPEND;
+        // SAFETY: a path that ends with its null, and plain flags.
+        if info.st_flags() & locked != 0 && (info.is_dir() || info.nlink() == 1) && unsafe { libc::lchflags(name.as_ptr(), info.st_flags() & !locked) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    let mode = info.mode() & 0o7777;
+    // SAFETY: a path that ends with its null, and plain flags.
+    if info.is_dir() && mode & 0o700 != 0o700 && unsafe { libc::fchmodat(libc::AT_FDCWD, name.as_ptr(), (mode | 0o700) as libc::mode_t, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// How Node reads an error's kind: as the system says.

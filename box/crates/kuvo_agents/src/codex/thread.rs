@@ -3751,11 +3751,8 @@ fn policy(plan: bool, approve_all: bool) -> (&'static str, Value) {
     if approve_all {
         return ("on-request", json!({ "type": "dangerFullAccess" }));
     }
-    // Ask First: what it runs can write in the project and where Kuvo Code keeps wake-ups.
-    let roots: Vec<String> = ["KUVO_WAKES", "KUVO_BOTS"]
-        .into_iter()
-        .filter_map(|name| std::env::var(name).ok().filter(|root| !root.is_empty()))
-        .collect();
+    // Ask First: what it runs can write in the project and in the bots' folders.
+    let roots: Vec<String> = std::env::var("KUVO_BOTS").ok().filter(|root| !root.is_empty()).into_iter().collect();
     (
         "untrusted",
         json!({ "type": "workspaceWrite", "writableRoots": roots, "networkAccess": true }),

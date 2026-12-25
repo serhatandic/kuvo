@@ -233,6 +233,10 @@ digest. Nothing different: `base` is the acknowledged revision. Otherwise a `set
 `base` follows. A box that kept nothing, or too much of whose copy differs, answers
 `setupListsAck: 0` and gets a full copy, as does one that doesn't answer within a minute.
 
+What doesn't fit one mail goes in parts of 40,000 characters, and counts only once all of them are
+there. A box with `line.long-lists` takes up to 1,500 parts, about 45 MB. Any other takes 200, about
+6 MB: its `setupLists` has only the conversations used last, as many as fit.
+
 `agents` is what a box announces of itself. With `line.agents-delta`, a change to it goes as
 `agentsDelta`: `base`, `at`, and `delta` in the form of `line.copy-deltas`, over the announcement's
 compact JSON without its `at`. The minute's heartbeat has its revision in `agentsAt`. A box without
@@ -411,7 +415,9 @@ copy on, and no clock decides anything.
   the origin wrote it. `s` signs `"kuvo-link doc v1\0"` followed by those bytes. Boxes keep and
   forward the bytes unchanged. `n` goes up by one with each change (from 1 to 2^53−1). A document is
   at most 512 KiB plus up to 4.25 MiB for the Marketplace installation value alone in a
-  `setup-shared` replica or snapshot, or a `setup-checkpoint` manifest. A checkpoint never omits the
+  `setup-shared` replica or snapshot, or a `setup-checkpoint` manifest. Boxes read up to 2 MiB in
+  place of the 512 KiB (released betas don't), so a later version can write larger ones; one that
+  takes over a setup larger than it would make goes on writing it. A checkpoint never omits the
   library: released versions take that as an empty one. Where skills are over the previous limits
   (100 files and 64 KiB each), it has the same revision without them, named in `skillsLeftOut`. See
   [Marketplace sharing](../docs/architecture/skills.md#sharing-installed-skills). Vectors: `vectors/docs.json`.
@@ -424,9 +430,9 @@ copy on, and no clock decides anything.
   `leadership`. A member takes `peers` only from its setup's main, and never at a lower
   epoch.
 - **Exchange** (`docs` mail): a box sends `{give}`, or a big document in parts (40,000 characters
-  each). It also sends a digest, `{have: [[origin, kind, n, h]]}`, when it connects to the relay and
-  every ten minutes. A box that gets a digest answers with what the sender lacks, and with its own
-  digest when the sender has something newer. A document a box takes goes on to the other peers
+  each; unfinished ones take at most 32 MB per sender). It also sends a digest, `{have: [[origin,
+  kind, n, h]]}`, when it connects to the relay and every ten minutes. A box that gets a digest
+  answers with what the sender lacks, and with its own digest when the sender has something newer. A document a box takes goes on to the other peers
   that would take it, never back to where it came from.
 - **After reconnecting**, a member asks the main (`phoneSync`) for its signed `peers`, `phones` and
   shared values, and closes revoked devices' sessions as removals arrive.
@@ -1126,6 +1132,9 @@ A successful `answer_ask` step similarly carries optional `answeredSession: {ses
 resolved on the computer that answered the ask (even when the tool was given a name), and kept on
 the calling step across completion and receipt replays. Where the native step arrives late, the box
 recovers the saved identity from the exact successful call rather than looking up its current title.
+Where the answer was given as JSON (to several questions, or several choices), `answeredSession.answer:
+{line, words}` says it in words: in one line, and whole in Markdown, each question with its answer in the
+questions' order. Without it a client shows the call's own `answer` as it was written.
 
 A Kuvo `send_message` call has a `sendResult: {outcome, target, words}` on its tool step in
 conversation pages (a `session.message.updated` event tells clients to read that row again) and,

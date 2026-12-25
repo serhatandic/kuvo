@@ -18,6 +18,8 @@ pub const SAME: &str = "same";
 pub const DIFFERENT: &str = "different";
 /// The row, and its action, that adds a rule.
 pub const ADD: &str = "add";
+/// Which rule counts where several are for the same thing (`kuvo_store::agent_rules`).
+const ORDER: &str = "Never allow counts before Always ask, and Always ask before Never ask, unless what never asks is only a part of what’s always asked.";
 /// A rule's value that takes it away.
 pub const REMOVE: &str = "remove";
 /// Of what's asked most (`asked-*`): your own rule lets agents go on, or is taken back.
@@ -174,9 +176,10 @@ fn named(id: &str) -> Option<(String, String)> {
     Some((action.to_owned(), resource.to_owned()))
 }
 
-/// What the rule for `action` and `resource` comes to in `rules`: the last one counts.
+/// What the rule for `action` and `resource` comes to in `rules`: there twice, the strictest counts.
 pub fn effect<'a>(rules: &'a [Value], action: &str, resource: &str) -> Option<&'a str> {
-    rules.iter().rev().filter(|rule| is_shown(rule)).find(|rule| rule["action"] == action && rule["resource"] == resource)?["effect"].as_str()
+    let said = rules.iter().filter(|rule| is_shown(rule) && rule["action"] == action && rule["resource"] == resource).filter_map(|rule| rule["effect"].as_str());
+    said.max_by_key(|effect| match *effect { "allow" => 0, "ask" => 1, _ => 2 })
 }
 
 /// `rules` with the one for `action` and `resource` coming to `effect`; none: without it.
@@ -424,22 +427,27 @@ fn add() -> Value {
 }
 
 fn rules(rules: Rules, agents: Option<&[Agent]>) -> Value {
+    let mut note = None;
     let rows = match rules {
         Rules::Unread(why) => vec![json!({ "id": "rules-unread", "title": "What’s always the same couldn’t be read", "line": why, "kind": "status", "tone": "warning" })],
         Rules::Are(all) => {
             let mut rows: Vec<Value> = Vec::new();
             for each in all.iter().filter(|rule| is_shown(rule)) {
                 let (action, resource) = (each["action"].as_str().unwrap_or_default(), each["resource"].as_str().unwrap_or_default());
-                // (One there twice comes to its last.)
                 if !rows.iter().any(|row| row["id"] == rule_id(action, resource).as_str()) && let Some(effect) = effect(all, action, resource) {
                     rows.push(rule(each, effect, agents));
                 }
             }
             rows.push(add());
+            note = Some(ORDER);
             rows
         }
     };
-    titled("rules", "Always the Same, in Every Session", rows)
+    let mut group = titled("rules", "Always the Same, in Every Session", rows);
+    if let Some(note) = note {
+        group["note"] = note.into();
+    }
+    group
 }
 
 /// The page. `mode`: how sessions start on every computer, or the card in its place (`damaged`).

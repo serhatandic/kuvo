@@ -18,7 +18,7 @@ use crate::queue::{
     saved::Place,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use kuvo_peers::directory::ComputerKey;
+use kuvo_peers::{copies::PAGE_BYTES, directory::ComputerKey};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io::{Read, Seek, SeekFrom, Write},
@@ -30,8 +30,6 @@ use std::{
 };
 
 pub(in crate::queue) const FEATURE: &str = kuvo_peers::WORK_QUEUE_MOVE;
-/// Rows of items in one page of mail.
-const PAGE_BYTES: usize = 2_500_000;
 /// Bytes of an attachment in one mail.
 const CHUNK: usize = 2_000_000;
 /// How long a computer waits for the main's answer before sending it all again.

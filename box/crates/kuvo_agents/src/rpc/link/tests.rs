@@ -546,6 +546,19 @@ async fn an_agent_prepared_for_the_next_resident_is_left_for_it() {
     assert_eq!(agent.record().generation, 1);
 }
 
+/// A resident that leaves just after a turn ended: the next one reads the holder's record at once.
+#[tokio::test]
+async fn an_ended_turn_is_kept_as_ended_before_an_idle_agent_is_left() {
+    let (_wire, mut agent, rpc, _incoming) = connect().await;
+    prompt(&rpc, &mut agent).await;
+    for turn in 0..50 {
+        rpc.note(Metadata::from_iter([("turns".into(), json!({ "native": { "request": turn } }))])).await;
+        rpc.note(Metadata::from_iter([("turns".into(), json!({}))])).await;
+        rpc.prepare_idle().await;
+        assert_eq!(agent.record().meta["turns"], json!({}), "{turn}");
+    }
+}
+
 #[tokio::test]
 async fn looking_for_the_holder_never_holds_up_a_handover() {
     let (wire, mut agent, rpc, mut incoming) = connect().await;

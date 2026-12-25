@@ -312,6 +312,40 @@ fn signed_documents_verify_or_fail_as_the_shared_cases_require() {
 }
 
 #[test]
+fn a_document_may_be_larger_to_read_than_to_write() {
+    use kuvo_wire::documents::{
+        Error, Kind, MAX_BYTES, Parts, sign, sign_up_to, split, verify,
+    };
+    let body = |bytes: usize| {
+        serde_json::json!({"text": "x".repeat(bytes)}).as_object().unwrap().clone()
+    };
+    let seed = [3; 32];
+    // (Computers in use read this much for good, so it's written out here.)
+    const READ: usize = 2 * 1024 * 1024;
+    for kind in [Kind::Peers, Kind::SetupShared, Kind::SetupCheckpoint] {
+        assert_eq!(sign(&seed, kind, 1, body(MAX_BYTES)), Err(Error::Size));
+        let large = sign_up_to(&seed, kind, 1, body(READ - 1024), READ).unwrap();
+        assert_eq!(verify(large).unwrap().body, body(READ - 1024));
+        assert_eq!(sign_up_to(&seed, kind, 1, body(READ), usize::MAX), Err(Error::Size));
+    }
+
+    // Three large ones and a small one of one sender can come in side by side, in any order.
+    let sent: Vec<_> = [READ - 1024, READ - 2048, READ - 4096, 60_000]
+        .map(|bytes| sign_up_to(&seed, Kind::SetupShared, 1, body(bytes), READ).unwrap())
+        .into();
+    let mut parts = Parts::default();
+    let mut whole = Vec::new();
+    let pieces: Vec<_> = sent.iter().map(|doc| split(doc).unwrap()).collect();
+    for i in (0..pieces[0].len()).rev() {
+        for piece in pieces.iter().filter_map(|pieces| pieces.get(i)) {
+            whole.extend(parts.receive([1; 32], piece.clone()).unwrap());
+        }
+    }
+    assert_eq!(whole.len(), sent.len());
+    assert!(whole.iter().all(|doc| sent.contains(&doc.envelope)));
+}
+
+#[test]
 fn a_peers_document_signed_with_ed25519_dalek_2_still_verifies() {
     use kuvo_wire::documents::{Envelope, Kind, sign, verify};
 

@@ -194,6 +194,11 @@ The setup test's own account never signs in, and the test compares those rules b
 
 `scripts/desktop-pc/test-linux-release.sh` makes a release signed with a test key (run it for two versions), and `scripts/desktop-pc/test-install.sh <release> <newer> <test key's public half>` runs their `install.sh` for real on Linux, in WSL or a container, covering install, repair, update, refusals, bad downloads and both uninstalls with this computer's Kuvo running. Only the app and crontab are stand-ins.
 
+### Installing from a terminal on a Mac or Windows
+
+- **Mac:** `scripts/test_install_mac.sh [<a released app-<version>-aarch64-apple-darwin.zip>]` runs `install.sh` with a stand-in app, server, `open` and Applications folder, so the Mac's own Kuvo is never reached. With a released zip it also goes through Apple's real checks.
+- **Windows:** `scripts/windows-installer.py <folder with both setups>`, then `test-install.ps1 <folder>/install.ps1` (`scripts/desktop-pc/`) in Windows PowerShell 5.1 or PowerShell 7, on any system. Nothing is installed or opened. The release runs it on the PC in 5.1. After a change, check both files' syntax for 5.1 and 7 with PSScriptAnalyzer's `PSUseCompatibleSyntax`.
+
 ### The installed app's updates
 
 `protocol/conformance/app-updates.test.mjs` runs a real keeper, box and app folder against releases from a web server of the test's own. The app's program is a stand-in (`kuvo-app-stand-in`, from `kuvo_keeper`) that opens no window. `updater-itself.test.mjs` replaces the updater, also with one that crashes or can't read the feed (`kuvo-updater-stand-in`). Both run on a Mac too:

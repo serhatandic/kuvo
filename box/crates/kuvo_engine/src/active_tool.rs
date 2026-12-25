@@ -10,6 +10,17 @@ pub struct StartedSession {
     pub session: String,
     pub title: String,
     pub computer: StartedComputer,
+    /// What was answered, in words, where the call gave it as JSON (`answer_ask`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<AnswerWords>,
+}
+
+/// An answer to one or several questions as people read it: in one line, and whole, each question
+/// with its answer.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AnswerWords {
+    pub line: String,
+    pub words: String,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
