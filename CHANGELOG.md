@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A skill with a file name that Windows can't keep, or with two names that differ only in capital letters, is refused when you add it, and Kuvo says which file it is. Skills you already have stay as they are.
+- The Marketplace list can grow much longer, and an entry this version can't read is left out by itself.
 - If Kuvo can't read this app's settings file, it keeps that file beside the new one instead of writing over it.
 - Usage from your other computers comes when you look at it, and Insights says **Updating…** until it’s all there. For a computer that’s offline it shows the last numbers and says from when they are.
 - Only a computer you approved can join your computers. Your main computer now checks that itself, also when a computer that hasn’t updated yet made the code. If it refuses one, update Kuvo on the computer that showed the code and get a new code there.
