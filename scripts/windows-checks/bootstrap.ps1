@@ -6,10 +6,10 @@ if ([Security.Principal.WindowsIdentity]::GetCurrent().Name.Split('\')[-1] -ine 
     throw 'The Windows logon is not the disposable test account.'
 }
 if ($action -eq 'create') {
-    # (Other apps' own Node isn't in the way: native.ps1.)
+    # (Only this account's own are in the way: native.ps1.)
     $active = @(Get-CimInstance Win32_Process | Where-Object {
-        $_.Name -eq 'kuvo-box.exe' -or ($_.Name -in @('node.exe','bun.exe','opencode.exe') -and
-            (!$_.ExecutablePath -or $_.ExecutablePath -match '\\(\.kuvo-code|kuvo-checks)\\'))
+        $_.Name -in @('node.exe','kuvo-box.exe','bun.exe','opencode.exe') -and
+        (!$_.ExecutablePath -or $_.ExecutablePath.StartsWith("$env:USERPROFILE\", 'OrdinalIgnoreCase'))
     })
     if ($active.Count) { $active | Select-Object ProcessId,Name | Format-Table; throw 'Another native test process is running.' }
 }
