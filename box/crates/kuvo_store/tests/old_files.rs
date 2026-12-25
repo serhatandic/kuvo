@@ -190,7 +190,21 @@ fn the_files_go_once_the_update_stays_and_what_they_said_is_still_known() {
 #[test]
 fn the_kuvo_that_runs_as_the_next_update_begins_goes_on_with_its_records() {
     let home = tempfile::tempdir().unwrap();
-    let home = home.path();
+    goes_on_with_its_records(home.path());
+}
+
+/// SQLite tells the database's real path, which isn't the one Kuvo was given.
+#[cfg(unix)]
+#[test]
+fn it_does_where_its_folder_is_reached_through_a_link() {
+    let folder = tempfile::tempdir().unwrap();
+    fs::create_dir(folder.path().join("real")).unwrap();
+    let home = folder.path().join("linked");
+    std::os::unix::fs::symlink("real", &home).unwrap();
+    goes_on_with_its_records(&home);
+}
+
+fn goes_on_with_its_records(home: &Path) {
     // An ordinary start: nothing to bring along.
     old_files::start(home);
     let messages = Messages::of(home);
