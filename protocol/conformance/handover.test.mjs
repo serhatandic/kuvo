@@ -256,7 +256,7 @@ test("a computer that was off follows a main added since, by what the mains it k
   const setup = box => readJSON(path.join(box.home, "run/link.json")).setup;
   const running = { studio: studio.start() };
   let main = studio.connect(await running.studio.ready());
-  const { id } = setup(studio);
+  const id = (await main("GET", "kuvo/setup")).json.setup;
   const adds = async (box, start = true) => {
     let offer;
     await until(async () => (offer = await main("POST", "kuvo/computers/add/code", {}, fromMac)).status === 201, () => offer.text, 60_000, 500);
