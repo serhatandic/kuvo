@@ -410,11 +410,7 @@ async fn a_new_session_starts_on_the_configured_agent_default_model() {
     for folder in ["box", "run", "chats"] {
         std::fs::create_dir_all(home.path().join(folder)).unwrap();
     }
-    std::fs::write(
-        home.path().join("box/kuvo-settings-v1.json"),
-        r#"{"model":"claude-code/opus"}"#,
-    )
-    .unwrap();
+    kuvo_store::settings::save(home.path(), json!({"model":"claude-code/opus"}).as_object().unwrap()).unwrap();
     std::fs::write(
         home.path().join("box/new-sessions.json"),
         r#"{"agent":"codex-cli"}"#,

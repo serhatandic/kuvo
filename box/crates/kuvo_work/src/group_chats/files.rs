@@ -13,6 +13,9 @@ use std::{collections::HashSet, path::PathBuf, time::Duration};
 /// As with a message to a session on another computer.
 const MOST_FILE: u64 = 50 * 1024 * 1024;
 const MOST_MESSAGE: u64 = 100 * 1024 * 1024;
+/// The most a message's words can be as they're sent, so one always fits in a page.
+pub(super) const MOST_WORDS: usize = 256 * 1024;
+const WHOLE: &str = "Whole answer.md";
 /// How long a computer that isn't connected at this moment is waited for, as this one starts or
 /// the connection comes back.
 const COMES_BACK: Duration = Duration::from_secs(20);
@@ -68,6 +71,57 @@ fn is_on(text: &mut String, name: &str, computer: &str) {
         text.push('\n');
     }
     text.push_str(&format!("{name} is on {computer}."));
+}
+
+/// The bytes of `c` in JSON, as serde_json writes it.
+fn sent(c: char) -> usize {
+    match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        '\0'..='\u{1f}' => 6,
+        _ => c.len_utf8(),
+    }
+}
+
+/// The beginning of words too long for a message, with `rest` said below it. None: they fit.
+fn beginning(text: &str, rest: &str) -> Option<String> {
+    let (mut all, mut end) = (2, 0);
+    for (at, c) in text.char_indices() {
+        all += sent(c);
+        if all <= MOST_WORDS - 1024 {
+            end = at + c.len_utf8();
+        }
+        if all > MOST_WORDS {
+            // At the end of a line, where one is near.
+            let end = text[..end].rfind('\n').filter(|line| end - line < 1024).unwrap_or(end);
+            let mut cut = text[..end].to_owned();
+            if cut.lines().filter(|line| line.trim_start().starts_with("```")).count() % 2 == 1 {
+                cut.push_str("\n```");
+            }
+            cut.push_str("\n\n");
+            cut.push_str(rest);
+            return Some(cut);
+        }
+    }
+    None
+}
+
+/// What's said under the beginning of an answer whose file is on `computer`.
+fn whole_on(computer: &str) -> String {
+    format!("This is only the beginning. The whole answer is in “{WHOLE}” on {computer}.")
+}
+
+/// A message's words as they're shown: an earlier Kuvo took longer ones than can be sent now.
+pub(super) fn words(text: &str) -> String {
+    beginning(text, "This is only the beginning. The message is too long to show here.").unwrap_or_else(|| text.to_owned())
+}
+
+/// Refuses what the person wrote where it's too long to be sent.
+pub(super) fn short_enough(command: &ClientCommand) -> Reply<()> {
+    let sent = match command {
+        ClientCommand::Send(send) => serde_json::to_vec(&send.text)?,
+        other => serde_json::to_vec(other)?,
+    };
+    rules::require(sent.len() <= MOST_WORDS, "This message is too long for a group chat. Attach it as a file.")
 }
 
 /// A message's words, or its files' names where it has no words.
@@ -196,6 +250,26 @@ impl GroupChats {
             }
         }
         Ok(shared)
+    }
+
+    /// An answer too long for a message is never lost: the message is its beginning, and all of it
+    /// comes with it as a file. Anything else that long, its agent says again in fewer words.
+    pub(super) async fn fit(&self, call: &mut ToolCall) -> Reply<()> {
+        call.whole = None;
+        if let GroupChatTool::GroupChatSay(say) = &mut call.tool
+            && let Some(cut) = beginning(&say.text, &whole_on(&self.computer_name(&self.here()).unwrap_or_else(|| "the group chat’s computer".into())))
+        {
+            let bytes = std::mem::replace(&mut say.text, cut).into_bytes();
+            let size = bytes.len() as u64;
+            fits(WHOLE, size)?;
+            let id = self.native()?.engine().share_attachment(WHOLE, bytes).await?;
+            call.whole = Some(SharedFile { id, name: WHOLE.into(), size, computer: self.here(), missing: vec![], path: None });
+        }
+        let rest = match &call.tool {
+            GroupChatTool::GroupChatSay(say) => serde_json::to_vec(&say.objections)?,
+            other => serde_json::to_vec(other)?,
+        };
+        rules::require(rest.len() <= MOST_WORDS, "That’s over 256 KB, too long for a group chat. Give it in fewer words, with the details in a file.")
     }
 
     /// What was given, in words for an older group chat's computer: at least where it is.
@@ -377,6 +451,10 @@ impl GroupChats {
                 file.uri = path.as_ref().and_then(|path| url::Url::from_file_path(path).ok()).map(String::from);
                 file.path = path.map(|path| path.to_string_lossy().into_owned());
                 file.computer = self.computer_name(&file.computer).unwrap_or_else(|| "another computer".into());
+                // (Where it can be opened, it's under these words.)
+                if file.path.is_some() && let Some(cut) = message.text.strip_suffix(&whole_on(&file.computer)) {
+                    message.text = format!("{cut}This is only the beginning. The whole answer is in the file below.");
+                }
             }
         }
     }

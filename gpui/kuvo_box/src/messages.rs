@@ -16,7 +16,9 @@ use crate::parts::Parts;
 use crate::paths;
 
 mod activity;
+mod stretch;
 pub use activity::{Activity, Line};
+pub use stretch::{Found, Place, Reader, Way};
 
 /// Where a conversation lives on its box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -403,7 +405,7 @@ impl Step {
     /// Its parts whose words only say its agent reached its usage limit (`kuvo.limitWords`, #5631):
     /// the limit's state says them instead.
     pub fn limit_words(&self) -> Vec<usize> {
-        self.parts_marked("limitWords")
+        self.metadata.as_ref().and_then(|metadata| metadata.get("kuvo")?.get("limitWords")).and_then(|parts| serde_json::from_value(parts.clone()).ok()).unwrap_or_default()
     }
 
     /// The group chat whose turn a page begins in the middle of with it, as its box says
@@ -412,15 +414,6 @@ impl Step {
         group_turn(self.metadata.as_ref())
     }
 
-    /// Its parts whose words go with the steps around them, as its box says of a bot's own chat
-    /// (`kuvo.folded`).
-    pub fn folded(&self) -> Vec<usize> {
-        self.parts_marked("folded")
-    }
-
-    fn parts_marked(&self, mark: &str) -> Vec<usize> {
-        self.metadata.as_ref().and_then(|metadata| metadata.get("kuvo")?.get(mark)).and_then(|parts| serde_json::from_value(parts.clone()).ok()).unwrap_or_default()
-    }
 }
 
 /// The group chat a bot's words were posted to: its id, and its name then.
@@ -529,6 +522,16 @@ pub struct StartedSession {
     pub title: String,
     #[serde(default)]
     pub computer: Option<StartedComputer>,
+    /// What was answered, in its box's words, where the call gave it as JSON.
+    #[serde(default)]
+    pub answer: Option<AnswerWords>,
+}
+
+/// An answer to one or several questions: in one line, and whole, each question with its answer.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct AnswerWords {
+    pub line: String,
+    pub words: String,
 }
 
 /// The computer a session was started on: its key (`here` on an unpaired computer) and its name.
@@ -666,7 +669,7 @@ impl Message {
         }
     }
 
-    pub(crate) fn created(&self) -> f64 {
+    pub fn created(&self) -> f64 {
         match self {
             Message::User(message) => message.time.created,
             Message::Assistant(message) => message.time.created,
@@ -692,6 +695,9 @@ pub struct Page {
     /// Its project being put on the computer it runs on, as its nearest box says it (`projects.place`).
     #[serde(default)]
     pub project: Option<crate::project_place::Project>,
+    /// Where the words asked for are, on a page that answers only that.
+    #[serde(default)]
+    pub found: Option<Found>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -737,6 +743,9 @@ pub struct Cursor {
     pub previous: Option<String>,
     #[serde(default)]
     pub next: Option<String>,
+    /// The way on from the newest of a page read round a message, while there may be some.
+    #[serde(default)]
+    pub later: Option<String>,
     /// There's more before the page, though it isn't full: its box left some of it out (a bot's
     /// quiet work).
     #[serde(default)]
@@ -859,6 +868,8 @@ pub struct Conversation {
     pub activity: Option<Activity>,
     /// The way back to messages before these, while there may be some.
     pub earlier: Option<String>,
+    /// The way on to messages after these, where they aren't the newest (a stretch further back).
+    pub later: Option<String>,
     /// The last page shown here, still awaiting a complete newest read.
     pub cached: bool,
     /// Its computer isn't answering: these are its last copy, as the client's own box kept it.
@@ -958,6 +969,7 @@ impl Conversation {
             working_title: None,
             activity: None,
             earlier: None,
+            later: None,
             away: None,
             wake: None,
             project: None,
@@ -1083,15 +1095,6 @@ impl Conversation {
             }
             "session.text.started" | "session.reasoning.started" => {
                 let text = kind == "session.text.started";
-                // (What a bot said before its next message goes in with its steps as that starts.)
-                for (row, parts) in data.get("folded").and_then(Value::as_object).into_iter().flatten() {
-                    let Some(said) = self.step(row) else { continue };
-                    let metadata = said.metadata.get_or_insert_with(|| serde_json::json!({}));
-                    if metadata.pointer("/kuvo/folded") != Some(parts) {
-                        metadata["kuvo"]["folded"] = parts.clone();
-                        self.changed(row);
-                    }
-                }
                 match self.step(&step) {
                     Some(found) => {
                         let count = found.content.iter().filter(|c| if text { c.is_text() } else { c.is_reasoning() }).count();

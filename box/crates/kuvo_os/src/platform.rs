@@ -33,6 +33,15 @@ pub fn node_absolute(path: &str) -> bool {
     Path::new(path).is_absolute() || (ON_WINDOWS && path.starts_with(['/', '\\']))
 }
 
+/// Whether a path is a full one on the computer that named it, whichever system reads it: a Mac's
+/// or Linux's (`/…`) or Windows' (`C:\…`, `\\server\…`).
+pub fn absolute_anywhere(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    path.starts_with('/')
+        || path.starts_with("\\\\")
+        || bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/')
+}
+
 /// On Windows, the conventional spelling of a path canonicalization gave as an extended one.
 pub fn conventional_path(path: PathBuf) -> PathBuf {
     if ON_WINDOWS {

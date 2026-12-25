@@ -365,14 +365,12 @@ impl Owner {
         closed: Arc<Notify>,
     ) {
         let hub = kuvo_os::watch::WatchHub::default();
-        let mut files = kuvo_os::watch::FileSet::new(hub.clone());
-        let mut records = kuvo_os::watch::FileSet::new(hub);
+        let mut files = kuvo_os::watch::FileSet::new(hub);
         let run = self.reader.run.as_ref();
         files.set_targets(
             vec![run.join("work/homes.json"), run.join("moves/moved.json"), run.join("test-setup-clock.json")],
             vec![(run.join("outbox/sending"), false)],
         );
-        records.set_targets(Vec::new(), vec![(run.join("work/call-results"), false), (run.join("work/call-answers"), false)]);
         let mut view = self.reader.view();
         let mut awaiting_announcement = unannounced_work(&self.reader, &view);
         let mut next = self.recover().await;
@@ -406,7 +404,7 @@ impl Owner {
                         }
                         relevant
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => { self.calls.invalidate_results(); true },
+                    Err(broadcast::error::RecvError::Lagged(_)) => true,
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
                 change = self.reader.changed_or_agents_told() => {
@@ -419,7 +417,6 @@ impl Owner {
                     relevant
                 }
                 _ = files.changed() => true,
-                _ = records.changed() => { self.calls.invalidate_results(); true }
                 _ = closed.notified() => true,
                 _ = wait_round(next) => true,
             };
@@ -501,7 +498,7 @@ impl Owner {
 
     /// A call as things stand now: answered, or a job to do it.
     async fn look_at(&mut self, view: &View, key: ComputerKey, call: serde_json::Value, now: Millis) -> Option<Job> {
-        match self.calls.take(key, call.clone(), now, &view.roster.name, |session| home(view, &self.reader, session, now)) {
+        match self.calls.take(key, call.clone(), now, &view.roster.name, |session| home(view, &self.reader, session, now)).await {
             Received::Do(taken) => Some(Job::Do(Box::new(taken), call)),
             Received::Answered(replies) => {
                 for reply in replies {
@@ -541,7 +538,7 @@ impl Owner {
             Finished::Done(taken, came) => {
                 let key = taken.key;
                 let home = |session: &str| home(&view, &self.reader, session, now);
-                match self.calls.done(*taken, came, now, &view.roster.name, home) {
+                match self.calls.done(*taken, came, now, &view.roster.name, home).await {
                     Ok(replies) => {
                         for reply in replies {
                             self.mail(&view, key, reply).await;
@@ -552,7 +549,7 @@ impl Owner {
                 }
             }
             Finished::Told(tell, Ok(())) => match tell.of {
-                Told::Answered { key, call } => self.accept(&view, key, &call, &tell.letter, tell.lead, now).await,
+                Told::Answered { key, call } => self.accept(&view, key, &call, &tell.letter, &tell.lead, now).await,
                 Told::Failed => self.calls.finish(&tell.letter),
             },
             Finished::Told(_, Err(error)) => Err(error),
@@ -563,8 +560,8 @@ impl Owner {
     }
 
     /// The answer to `call` has reached who it's for: kept, and its computer told so.
-    async fn accept(&mut self, view: &View, key: ComputerKey, call: &Id, letter: &Id, lead: String, now: Millis) -> io::Result<()> {
-        self.calls.accept_answer(key, call, lead, now)?;
+    async fn accept(&mut self, view: &View, key: ComputerKey, call: &Id, letter: &Id, lead: &str, now: Millis) -> io::Result<()> {
+        self.calls.accept_answer(key, call, lead).await?;
         self.mail(view, key, calls::receipt(letter, None, now)).await;
         Ok(())
     }
@@ -686,7 +683,7 @@ impl Owner {
         for (key, envelope) in rows {
             self.mail(view, key, envelope).await;
         }
-        let (answers, answer_at) = self.calls.retry_answers(now, view.relay_connected, &view.roster.name)?;
+        let (answers, answer_at) = self.calls.retry_answers(now, view.relay_connected, &view.roster.name).await?;
         for (key, envelope) in answers {
             self.mail(view, key, envelope).await;
         }
@@ -763,13 +760,13 @@ impl Owner {
                         let _ = wake.send(());
                     }
                     self.snapshots.acknowledge(*key, &receipt)?;
-                    self.calls.answer_receipt(*key, &receipt)?;
+                    self.calls.answer_receipt(*key, &receipt).await?;
                     if let Some(send) = self.calls.receipt(*key, &receipt)? {
                         self.send(view, send).await?;
                     }
                 }
                 if let Some(letter) = decode(envelope, "letter")
-                    && let Some(answer) = self.calls.answer(*key, letter, now)
+                    && let Some(answer) = self.calls.answer(*key, letter, now).await?
                 {
                     self.answer(view, *key, now, answer).await?;
                 }
@@ -810,7 +807,7 @@ impl Owner {
                     let of = Told::Answered { key, call };
                     self.jobs.add(Job::Tell(Box::new(Tell { letter, lead, answer, of })), &self.work);
                 } else {
-                    self.accept(view, key, &call, &letter, lead, now).await?;
+                    self.accept(view, key, &call, &letter, &lead, now).await?;
                 }
             }
         }
@@ -1047,12 +1044,13 @@ mod tests {
 
     async fn calls_wait_for_a_confirmation(changed: bool) {
         tokio::time::timeout(Duration::from_secs(10), async {
-            let run = tempfile::tempdir().unwrap();
+            let home = tempfile::tempdir().unwrap();
+            let run = home.path().join("run");
             let key = [2; 32];
             let now = 1_800_000_000_000;
             let bridge = PreparedRelease { version: "0.8.0-beta.49".into(), sha256: "bridge".into() };
             let member = Member { id: None, key, address: None, name: "Returning".into(), kind: ComputerKind::Machine };
-            let (reader, published) = controlled_reader(run.path().to_owned(), Roster {
+            let (reader, published) = controlled_reader(run.clone(), Roster {
                 here: Some([1; 32]), main: Some([1; 32]), name: "Main".into(), members: vec![member.clone()],
             }, BridgeAdmission { release: bridge.clone(), local_trial: false }, now);
             let trial = json!({"at":now - 1, "list":[], "computer":{
@@ -1076,8 +1074,8 @@ mod tests {
             });
             let engine = Arc::new(Engine(AtomicUsize::new(0)));
             let owner = Owner {
-                reader, relay: relay.handle(), work: engine.clone(), calls: Calls::open(run.path()),
-                snapshots: Snapshots::open(run.path()), waiting: BTreeMap::new(), away: BTreeSet::new(),
+                reader, relay: relay.handle(), work: engine.clone(), calls: Calls::open(&run),
+                snapshots: Snapshots::open(&run), waiting: BTreeMap::new(), away: BTreeSet::new(),
                 incoming_lists: BTreeMap::new(), deferred: VecDeque::new(), jobs: Jobs::default(),
             };
             let (events, receiving) = broadcast::channel(16);
@@ -1100,21 +1098,21 @@ mod tests {
             // A row snapshot written by the same actor proves it has handled both calls
             // while the directory still reports the old trial. No timer or race with the writer.
             mail(json!({"rows":{"id":"rws_afterCalls","at":now,"leads":{}}}));
-            let rows = run.path().join("work/elsewhere").join(format!("{}.json", encode(&key)));
+            let rows = run.join("work/elsewhere").join(format!("{}.json", encode(&key)));
             file_changed(&rows, || rows.is_file()).await;
             assert_eq!(engine.0.load(Ordering::Relaxed), 0);
-            let result = |id: &str| run.path().join("work/call-results").join(format!("{id}.json"));
-            assert!(!result(before).exists());
-            assert!(!result(after).exists());
+            let messages = kuvo_store::messages::Messages::of(home.path());
+            let result = |id: &'static str| messages.read(move |db| kuvo_store::messages::done::find(db, kuvo_store::messages::done::CALL, id));
+            assert_eq!(result(before).await.unwrap(), None);
+            assert_eq!(result(after).await.unwrap(), None);
 
             let announcement = view.incoming_announcement(&member, confirmed, now).unwrap();
             Arc::make_mut(&mut view.announced).insert(encode(&key), announcement);
             assert!(view.work_admitted(&encode(&key)));
             published.send_replace(Arc::new(view));
-            let done = result(after);
-            file_changed(&done, || done.is_file()).await;
+            while !result(after).await.unwrap().is_some_and(|row| row.at.is_some()) { tokio::time::sleep(Duration::from_millis(5)).await; }
             assert_eq!(engine.0.load(Ordering::Relaxed), 1);
-            assert!(!result(before).exists());
+            assert_eq!(result(before).await.unwrap(), None);
             drop(offers);
             worker.await.unwrap();
         }).await.expect("the remote-work actor should resume on publication without another packet");

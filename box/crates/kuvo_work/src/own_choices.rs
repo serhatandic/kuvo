@@ -1,7 +1,5 @@
 //! What each computer keeps for itself of the setup's choices: how it's kept awake, whether
 //! your other computers may start work on it, and how sessions start there where that's its own. Changed from anywhere, it's written where its page does.
-use std::path::PathBuf;
-
 use kuvo_services::setup_choices::Own;
 use kuvo_setup::choices::{KEEP_AWAKE, OTHER_COMPUTERS, START};
 use serde_json::{Map, Value, json};
@@ -15,9 +13,11 @@ pub struct OwnChoices {
 
 impl Own for OwnChoices {
     fn read(&self) -> Map<String, Value> {
-        let shown = self.work.shown();
-        let mut own = Map::from_iter([(OTHER_COMPUTERS.to_owned(), json!(self.approvals.other_computers_allowed()))]);
+        // (What can't be read isn't said.)
+        let shown = self.work.shown().unwrap_or_default();
+        let mut own = Map::new();
         if let Ok(start) = self.approvals.start() {
+            own.insert(OTHER_COMPUTERS.to_owned(), json!(self.approvals.other_computers_allowed()));
             own.insert(START.to_owned(), json!(start.own));
         }
         // (Kuvo keeps only a Mac awake.)
@@ -34,7 +34,7 @@ impl Own for OwnChoices {
                 if value["awakeOnBattery"].is_boolean() {
                     given["awakeOnBattery"] = value["awakeOnBattery"].clone();
                 }
-                self.work.change(&given).map(drop).map_err(|(_, words)| words)
+                self.work.keep(&given).map_err(|(_, words)| words)
             }
             OTHER_COMPUTERS => self.approvals.change_access(None, value.as_bool()).map_err(|error| error.to_string()),
             START => self.approvals.start_here(value.as_str()).map_err(|error| error.to_string()),
@@ -42,7 +42,4 @@ impl Own for OwnChoices {
         }
     }
 
-    fn files(&self) -> Vec<PathBuf> {
-        vec![self.work.file().to_owned(), self.approvals.file()]
-    }
 }

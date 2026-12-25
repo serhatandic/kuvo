@@ -67,17 +67,10 @@ impl Workspace {
         });
     }
 
-    pub(super) fn panel_group<'a>(&self, cx: &'a App) -> Option<&'a str> {
-        if self.area != Area::Bots || self.bot_chat().is_some() { return None; }
-        let bots = self.area_view(Area::Bots)?.read(cx);
-        let key = bots.selected().filter(|key| crate::areas::is_group_key(key))?;
-        matches!(bots.groups()?.read(cx).shown(), crate::groups::Shown::Chat(_)).then_some(key)
-    }
-
     /// Whether the side panel goes beside what's in view: a conversation in Sessions (or the
-    /// landing view), or a bot or group conversation in Bots.
-    pub fn panel_here(&self, cx: &App) -> bool {
-        self.area == Area::Sessions && self.sessions_page().is_none() || self.bot_chat().is_some() || self.panel_group(cx).is_some()
+    /// landing view), or a bot's conversation in Bots.
+    pub fn panel_here(&self) -> bool {
+        self.area == Area::Sessions && self.sessions_page().is_none() || self.bot_chat().is_some()
     }
 
     /// Whether the window has another card over it, as it's drawn.
@@ -85,12 +78,11 @@ impl Workspace {
         self.noted = noted;
     }
 
-    /// Where what's in view has a composer: how tall the bar of its own over the conversation is (a group chat's).
-    pub(super) fn bar_over_conversation(&self, cx: &App) -> Option<Pixels> {
-        if self.area == Area::Sessions && self.sessions_page().is_none() || self.bot_chat().is_some() {
-            return Some(px(0.));
-        }
-        self.panel_group(cx).map(|_| crate::groups::STRIP)
+    /// Whether what's in view has a composer: a conversation, or a group chat in Bots.
+    pub(super) fn composer_in_view(&self, cx: &App) -> bool {
+        self.panel_here()
+            || self.area == Area::Bots
+                && self.area_view(Area::Bots).and_then(|view| view.read(cx).selected()).is_some_and(|key| key.starts_with("group_chat:"))
     }
 
     /// The conversation the side panel goes beside: a bot's in Bots, the open one in Sessions.
@@ -121,7 +113,7 @@ impl Workspace {
         if !self.activity_open {
             self.activity_cards.clear();
         }
-        if self.activity.is_some() && self.panel_shown(cx) && !self.layout_widths(self.last_wide, cx).docks {
+        if self.activity.is_some() && self.panel_shown() && !self.layout_widths(self.last_wide, cx).docks {
             self.set_panel_open(false, cx);
         }
         cx.notify();
@@ -135,7 +127,7 @@ impl Workspace {
     /// The Activity of the conversation the column goes beside: a bot's in Bots, the open one in
     /// Sessions (none: no conversation, or one not started yet).
     fn activity_bars(&self, cx: &App) -> Option<Entity<crate::work_bars::WorkBars>> {
-        (self.panel_here(cx) && !self.client.gate().is_held() && self.sidebar_available() && self.panel_session().is_some())
+        (self.panel_here() && !self.client.gate().is_held() && self.sidebar_available() && self.panel_session().is_some())
             .then(|| self.bot_chat().map(|(_, view)| view).or_else(|| self.conversation()))
             .flatten()
             .map(|view| view.read(cx).bars().clone())
@@ -179,7 +171,7 @@ impl Workspace {
     pub(super) fn layout_widths(&self, wide: Pixels, cx: &App) -> LayoutWidths {
         let activity_narrow = if self.activity.is_some() { crate::work_bars::COLUMN_NARROWEST } else { px(0.) };
         let shows_sidebar = self.sidebar_available() && self.sidebar_shown();
-        let panel_shown = self.panel_shown(cx);
+        let panel_shown = self.panel_shown();
         let docks_sidebar = if shows_sidebar {
             self.sidebar_width_within(wide - panel::NARROWEST - activity_narrow, cx)
         } else {
@@ -242,8 +234,7 @@ impl Workspace {
     /// worktree's, for one in a worktree; a bot's in Bots), or on the landing view the project a
     /// new one starts in.
     pub(super) fn place_panel(&mut self, cx: &mut Context<Self>) {
-        let group = self.panel_group(cx).map(str::to_owned);
-        let key = group.clone().or_else(|| self.panel_session().map(str::to_owned));
+        let key = self.panel_session().map(str::to_owned);
         let switching = key != self.panel_key;
         if switching {
             self.remember_panel(cx);
@@ -255,7 +246,6 @@ impl Workspace {
             self.resizing = None;
         }
         let place = match self.panel_session() {
-            None if group.is_some() => None,
             Some(session) => self.listing.facts(session).and_then(|facts| {
                 // (A chat's own folder, where it isn't its computer's chats folder: this one's, as its box says.)
                 let chats = facts.on.is_none().then(|| self.info.as_ref()?.chats.as_deref()).flatten();
@@ -267,7 +257,7 @@ impl Workspace {
             },
         };
         // (Another computer's session: its files, terminals, browser and Changes are that one's.)
-        let view = self.bot_chat().map(|(_, view)| view).or_else(|| self.conversation().filter(|_| group.is_none()));
+        let view = self.bot_chat().map(|(_, view)| view).or_else(|| self.conversation());
         let elsewhere = view
             .map(|view| view.read(cx).client())
             .filter(|client| !client.same_connection(&self.client))
@@ -441,8 +431,8 @@ impl Workspace {
         self.first_run().is_none() && !self.awaits_box()
     }
 
-    pub(super) fn panel_shown(&self, cx: &App) -> bool {
-        self.panel_here(cx) && self.panel_open && !self.client.gate().is_held()
+    pub(super) fn panel_shown(&self) -> bool {
+        self.panel_here() && self.panel_open && !self.client.gate().is_held()
             && self.sidebar_available()
     }
 

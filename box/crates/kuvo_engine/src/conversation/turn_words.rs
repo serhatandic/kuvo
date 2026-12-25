@@ -28,6 +28,17 @@ pub(super) fn fill_within(page: &mut Value, around: Around) {
     }
 }
 
+/// Only what each of the page's rows says on its own; of whole turns (`turns`), which words only say
+/// that one reached a limit too.
+pub(crate) fn rows_words(page: &mut Value, turns: bool) {
+    if let Some(rows) = page["data"].as_array_mut() {
+        rows.iter_mut().for_each(row_words);
+        if turns {
+            limits(rows);
+        }
+    }
+}
+
 /// Accounts on the conversation's computer owns installation, updates and sign-in.
 /// An older failed start may have only the diagnostic, without a model.
 fn engine_failure(error: &Value) -> Option<String> {
@@ -110,7 +121,7 @@ pub(crate) fn oldest_first(rows: &[Value]) -> Vec<usize> {
 /// turn ended at the limit with none going through since, a try the client may fold), and the
 /// agent's own words that only say it reached its limit, last in that turn, as
 /// `metadata.kuvo.limitWords` (their parts) on their row.
-fn limits(rows: &mut [Value]) {
+pub(crate) fn limits(rows: &mut [Value]) {
     let order = oldest_first(rows);
     let mut limited = false;
     // (The last row of the agent's words in the turn so far, and its last part with words.)
@@ -249,7 +260,7 @@ pub(crate) fn agent_title(provider: &str) -> Option<&'static str> {
 }
 
 /// The row's `metadata.kuvo`, made where it has none.
-pub(super) fn kuvo_marks(row: &mut Value) -> &mut Map<String, Value> {
+pub(crate) fn kuvo_marks(row: &mut Value) -> &mut Map<String, Value> {
     if !row["metadata"].is_object() {
         row["metadata"] = json!({});
     }

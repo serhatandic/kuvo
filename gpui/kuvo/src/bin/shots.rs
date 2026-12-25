@@ -20,7 +20,6 @@ use kuvo_box::moves::{Kind as MoveKind, Target as MoveTarget};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::BoxState;
 use kuvo::bots::{Act as BotAct, BotsView};
-use kuvo::groups::{Act as GroupAct, GroupsView};
 use kuvo::queue::{Act as QueueAct, Field, Filter, QueueView, Target};
 use kuvo::settings::{SettingsView, sign_in::SignIn};
 use kuvo::{Workspace, bind_keys};
@@ -1107,6 +1106,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "landed-changing", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "landed-lines", width: 1280., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "landed-lines-narrow", width: 760., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    // Asked a long question, and an answer it gave to a session's two.
+    Screen { slug: "landed-long", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "landed-long-narrow", width: 760., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "landed-steps", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[("m2", 1)], walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-elsewhere", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "proposal-setting-gone", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -1483,28 +1485,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "group-chat-split", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-handed-out", width: 1180., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "group-chat-asks-narrow", width: 760., height: 920., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
-    // Group chats (`kuvo/src/groups`): one mid-discussion, "@" offering its bots, one paused with
-    // a wrap-up and a bot that left, an empty one, its editor and deletion.
-    Screen { slug: "group-chat", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat) },
-    // #5321: what's pasted long in a chat's message, in a box of its own as in a conversation's.
-    Screen { slug: "group-pasted", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat) },
-    Screen { slug: "group-mention", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_mention) },
-    Screen { slug: "group-wrap-up", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_wrap_up) },
-    Screen { slug: "group-empty", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_empty) },
-    Screen { slug: "group-edit", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_edit) },
-    Screen { slug: "group-delete", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_delete) },
-    Screen { slug: "group-narrow", width: 760., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat) },
-    // A bot finishing a task of its own before it answers the chat.
-    Screen { slug: "group-busy", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat) },
-    // What its bots ask you in its turns, in the chat: one, two at once, and the line once answered.
-    Screen { slug: "group-ask-one", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat) },
-    Screen { slug: "group-ask-two", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat) },
-    Screen { slug: "group-ask-two-clicked", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_card_clicked) },
-    Screen { slug: "group-ask-answered", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat) },
-    Screen { slug: "group-split", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat) },
-    Screen { slug: "group-split-narrow", width: 820., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat) },
-    Screen { slug: "group-split-started", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat) },
-    Screen { slug: "group-ask-folded", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_folded) },
     Screen { slug: "group-first-run", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], walks: 0, attach: &[], panel: Some(bot_none) },
     // The Work Queue (`kuvo/src/queue`): the queue under each scope, filtered and searched, an
     // item's page and its chips' menus, New Item with each of its menus, and the labels' sheets.
@@ -2356,9 +2336,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "conversation-header-running", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "floating-composer-end", width: 1280., height: 820., session: Some("ses_lighthouse"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     // The same in a long group chat and a long side chat: the last message clear of the composer at
-    // the end; read up, what's above goes on under it.
-    Screen { slug: "floating-composer-group-end", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat) },
-    Screen { slug: "floating-composer-group-scrolled", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat) },
+    // the end.
+    Screen { slug: "floating-composer-group-end", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(group_chat_live) },
     Screen { slug: "floating-composer-side-end", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(side_chat_long) },
     Screen { slug: "floating-composer-scrolled", width: 1280., height: 820., session: Some("ses_lighthouse"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "floating-composer-grown", width: 1280., height: 820., session: Some("ses_lighthouse"), typed: Some("Here are the two screens: the header still wraps on the narrow one, and the footer’s links run into each other."), empty: false, opens: &[], walks: 0, attach: &["shots/theme-dark.png", "kuvo_ui/src/theme.rs"], panel: None },
@@ -2382,6 +2361,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "chief-first-run-no-agent", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], walks: 0, attach: &[], panel: Some(chief_open) },
     Screen { slug: "chief-checklist-partly", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], walks: 0, attach: &[], panel: Some(chief_open) },
     Screen { slug: "chief-ready-to-go", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], walks: 0, attach: &[], panel: Some(chief_open) },
+    // Its Job: the role Kuvo gives it, and under it what the person added (none yet; some; being written).
+    Screen { slug: "chief-job", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(chief_job) },
+    Screen { slug: "chief-job-added", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(chief_job) },
+    Screen { slug: "chief-job-edit", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(chief_job_edit) },
     Screen { slug: "chief-bots-list", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(chief_open) },
     // Bot sidebar status marks (at a row's end, and at the corner of a face) and the Outputs popover media strip.
     Screen { slug: "calm-sessions", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -2480,6 +2463,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bots-compact-states", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "outputs-popover-media", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(conversation_activity) },
     Screen { slug: "outputs-popover-images", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(conversation_activity_images) },
+    Screen { slug: "outputs-copy-went", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(output_copy_went) },
+    Screen { slug: "outputs-copy-went-picture", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(output_copy_went_picture) },
     Screen { slug: "outputs-popover-bot", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_activity) },
     // A long schedule in the same popover: a few of each, then Show All (it scrolls as one).
     Screen { slug: "outputs-popover-bot-long", width: 1280., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_activity) },
@@ -2511,6 +2496,16 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "caps-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(plan_caps::waiting) },
     Screen { slug: "caps-waiting-unknown", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(plan_caps::waiting) },
 ];
+
+fn chief_job(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Bots, "bot:bot_chief", window, cx);
+    bots_page(workspace, cx).update(cx, |page, cx| page.show_tab("job", cx));
+}
+
+fn chief_job_edit(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    chief_job(workspace, window, cx);
+    bots_page(workspace, cx).update(cx, |page, cx| page.edit_job(cx));
+}
 
 /// Chief's conversation among the bots, its Activity open: three sessions at work.
 fn site_chief(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -2551,6 +2546,17 @@ fn landed(stand_in: &StandIn, slug: &str) {
         record("key", "vault", "STAGING_API_KEY", if slug == "asking-save-saved" { "You saved it in your Vault." } else { "Not saved." }, None);
         return;
     }
+    if slug.starts_with("landed-long") {
+        const LONG: &str = "Should a request over the limit wait its turn or be refused at once? Waiting keeps older apps working, and refusing at once says plainly what happened and lets the caller decide when to try again.";
+        stand_in.add_message("ses_dark", step("m1", 60_000., says("One thing first: where the limits are counted decides the rest."), json!([{ "line": format!("Asked: {LONG}"), "answer": "msg_ask_a" }])));
+        stand_in.add_message("ses_dark", step("m2", 50_000., json!([{ "type": "tool", "id": "t1", "name": "kuvo-browser_answer_ask", "title": "Answered a session", "doing": "Answering a session",
+            "answeredSession": { "session": "ses_copy", "title": "Pricing page copy", "computer": { "id": "here", "name": "Studio" },
+                "answer": { "line": "Price: Yearly first; Trial: Two weeks", "words": "**Which price comes first?**\n\nYearly first\n\n**How long is the trial?**\n\nTwo weeks" } },
+            "state": { "status": "completed", "input": { "session": "ses_copy", "answer": "{\"1\": \"Yearly first\", \"2\": \"Two weeks\"}", "reason": "The brief says so." }, "content": [{ "type": "text", "text": "Answered." }] } }]), json!([])));
+        stand_in.add_message("ses_dark", step("m3", 45_000., says("Meanwhile I moved the counter out of the request handler."), json!([])));
+        stand_in.add_message("ses_dark", answer("msg_ask_a", 40_000., LONG.into(), "Refuse it at once", false));
+        return;
+    }
     let asked = json!([{ "line": format!("Asked: {ASKED}"), "answer": "msg_ask_a" }]);
     stand_in.add_message("ses_dark", step("m1", 60_000., says("One thing first: where the limits are counted decides the rest."), asked));
     if slug.starts_with("landed-lines") {
@@ -2578,7 +2584,7 @@ fn landed(stand_in: &StandIn, slug: &str) {
 
 /// The "Release 2.4" group chat, the sidebar folded.
 fn site_group(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Bots, "group:grp_release", window, cx);
+    pick(workspace, Area::Bots, "group_chat:group_chat_search:keyA", window, cx);
     workspace.toggle_sidebar(window, cx);
 }
 /// Computers, build-server's page.
@@ -2735,52 +2741,11 @@ fn bots_page(workspace: &Workspace, cx: &gpui::App) -> gpui::Entity<BotsView> {
     workspace.area_view(Area::Bots).and_then(|view| view.read(cx).page().cloned()).expect("Bots")
 }
 
-fn groups_view(workspace: &Workspace, cx: &Context<Workspace>) -> gpui::Entity<GroupsView> {
-    workspace.area_view(Area::Bots).and_then(|view| view.read(cx).groups().cloned()).expect("Bots")
+fn group_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Bots, "group_chat:group_chat_grplaunch:keyA", window, cx);
 }
 fn group_chat_live(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "group_chat:group_chat_search:keyA", window, cx);
-}
-fn group_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Bots, "group:grp_launch", window, cx);
-}
-/// The same, folded to its one line.
-fn group_chat_folded(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    group_chat(workspace, window, cx);
-    let chat = groups_view(workspace, cx).read(cx).chat("grp_launch").cloned().expect("the chat");
-    for (_, card) in chat.read(cx).asking_cards(cx) {
-        card.update(cx, |card, cx| card.fold(cx));
-    }
-}
-/// The same, Release Captain's card clicked: it has the keyboard, so its numbers show.
-fn group_chat_card_clicked(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    group_chat(workspace, window, cx);
-    let chat = groups_view(workspace, cx).read(cx).chat("grp_launch").cloned().expect("the chat");
-    let card = chat.read(cx).asking_cards(cx).into_iter().find(|(bot, _)| bot == "bot_release").map(|(_, card)| card);
-    if let Some(card) = card {
-        window.focus(&card.read(cx).focus_handle(cx), cx);
-    }
-}
-/// "@" in a chat's composer: its bots.
-fn group_mention(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Bots, "group:grp_planning", window, cx);
-    let chat = groups_view(workspace, cx).read(cx).chat("grp_planning").cloned().expect("the chat");
-    let field = chat.read(cx).composer().read(cx).field().clone();
-    field.update(cx, |field, cx| field.set_text("What’s on this week? @", cx));
-    window.focus(&field.focus_handle(cx), cx);
-}
-fn group_wrap_up(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Bots, "group:grp_design", window, cx);
-}
-fn group_empty(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Bots, "group:grp_planning", window, cx);
-}
-fn group_edit(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Bots, "edit-group:grp_launch", window, cx);
-}
-fn group_delete(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    group_edit(workspace, window, cx);
-    groups_view(workspace, cx).update(cx, |view, cx| view.act(GroupAct::Delete, cx));
 }
 /// A bot with nothing under way and no sessions.
 fn bot_quiet(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -2860,6 +2825,23 @@ fn conversation_activity_loading(workspace: &mut Workspace, _: &mut Window, cx: 
 
 fn conversation_activity_images(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     activity_with(workspace, cx, |card, cx| card.show_list(Section::Pictures, window, cx));
+}
+
+/// A deleted file opened from the Activity column after its last copy went.
+fn output_copy_went(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    activity_with(workspace, cx, |card, cx| card.open_output(&serde_json::from_value(copy_went("pricing-notes.md")).expect("a file"), window, cx));
+}
+
+fn output_copy_went_picture(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    activity_with(workspace, cx, |card, cx| card.open_output(&serde_json::from_value(copy_went("pricing.png")).expect("a file"), window, cx));
+}
+
+fn copy_went(name: &str) -> serde_json::Value {
+    let (kind, media) = if name.ends_with(".png") { ("image", "image/png") } else { ("document", "text/markdown") };
+    serde_json::json!({
+        "id": format!("art_{name}"), "path": format!("/Users/sam/Projects/website/{name}"), "name": name, "kind": kind, "type": media,
+        "shelf": if kind == "image" { "images" } else { "docs" }, "gone": 1_760_000_000., "latest": { "n": 1, "reason": "cleared" },
+    })
 }
 
 /// The Activity column open on all of its commands, its smallest.
@@ -3142,6 +3124,11 @@ fn chief_setup(stand_in: &StandIn, slug: &str) {
             chief.bot_made = true;
         }),
         "chief-ready-to-go" | "chief-bots-list" => stand_in.set_chief(|chief| chief.session_run = true),
+        "chief-job-added" | "chief-job-edit" => stand_in.set_bot_job(
+            "bot_chief",
+            "- Never more than two sessions at once.\n- Tell me every morning at nine what's red in CI.\n- Never push on Fridays.",
+            NOW - 2. * 86_400_000.,
+        ),
         _ => {}
     }
 }
@@ -7286,7 +7273,7 @@ fn main() -> anyhow::Result<()> {
             "group-chat-long-result" => stand_in.long_group_chat_result(),
             "group-chat-split" => stand_in.rested_group_chat(1),
             "group-chat-handed-out" => stand_in.rested_group_chat(2),
-            "group-busy" => stand_in.group_busy("grp_launch", "bot_docs", false),
+
             "bot-unfinished-elsewhere" => stand_in.set_bot_unfinished("bot_wren"),
             "bot-unfinished-here" => stand_in.set_bot_unfinished("bot_docs"),
             "sidebar-narrow-bots" => stand_in.set_bot_now("bot_mira", serde_json::json!({ "working": 1, "asking": 0, "state": "working", "since": NOW - 60_000. })),
@@ -7886,14 +7873,6 @@ fn main() -> anyhow::Result<()> {
                 "questions": [{ "key": "code", "question": "Code", "masked": false, "multiple": false, "required": true, "custom": true }]
             })]),
             _ if screen.slug.starts_with("landed-") => landed(&stand_in, screen.slug),
-            _ if screen.slug.starts_with("group-split") => {
-                stand_in.group_splits(true);
-                if screen.slug.ends_with("-started") {
-                    let client = BoxClient::new(stand_in.clone());
-                    let split = client.group_chat("grp_launch").ok().and_then(|chat| chat.messages?.pop()).expect("the split");
-                    client.start_work("grp_launch", &split.id).expect("started");
-                }
-            },
             "asking-elsewhere" => {
                 let mut ask = kuvo::stand_in::redis_permission();
                 ask["shown"] = serde_json::json!({ "title": ask["title"], "line": "In Fix the upload tests: Codex says: “The tests need a fresh database”", "about": "command", "waits": true,
@@ -7960,24 +7939,6 @@ fn main() -> anyhow::Result<()> {
             "asking-vault" => stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask()]),
             _ => if let Some(has_key) = match screen.slug { "asking-vault-key" => Some(true), "asking-vault-no-key" => Some(false), _ => None } {
                 stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask_for_key(has_key)]);
-            },
-            _ if screen.slug.starts_with("group-ask-") => {
-                let ours = |mut ask: serde_json::Value, session: &str| {
-                    ask["group"] = serde_json::json!("grp_launch");
-                    ask["session"] = serde_json::json!(session);
-                    ask
-                };
-                let mut vault = kuvo::stand_in::vault_ask();
-                vault["title"] = serde_json::json!("Mira needs the staging Redis password");
-                if screen.slug == "group-ask-answered" {
-                    stand_in.group_note("grp_launch", "Mira got “Staging Redis”, this once.");
-                } else {
-                    stand_in.set_asks("ses_mira", vec![ours(vault, "ses_mira")]);
-                    stand_in.group_asking("grp_launch", true);
-                }
-                if screen.slug.starts_with("group-ask-two") || screen.slug == "group-ask-folded" {
-                    stand_in.set_asks("ses_release", vec![ours(kuvo::stand_in::redis_permission(), "ses_release")]);
-                }
             },
             // Its agent waited a minute and goes on: the step says that it asked, and nothing waits.
             _ if screen.slug.starts_with("asking-vault-run-on") => {
@@ -8395,6 +8356,9 @@ fn main() -> anyhow::Result<()> {
                     }
                 }
             },
+            "outputs-copy-went" | "outputs-copy-went-picture" => {
+                for name in ["pricing-notes.md", "pricing.png"] { stand_in.add_output("ses_signup", copy_went(name), b""); }
+            },
             "outputs5505-totals" => {
                 use serde_json::json;
                 stand_in.enable_output_kind_filter();
@@ -8510,9 +8474,10 @@ fn main() -> anyhow::Result<()> {
                 }
             },
             "calm-bots" | "calm-bots-compact" => {
-                stand_in.live_group_chat();
-                stand_in.group_asking("grp_design", true);
-                stand_in.group_says("grp_planning", "bot_release", "The **week** is planned. Backups move to Sunday.");
+                stand_in.list_group_chats(&[
+                    ("group_chat_design", "Design review", serde_json::json!({ "waitsForYou": 1 })),
+                    ("group_chat_planning", "Weekly planning", serde_json::json!({ "activity": "Release Captain: The week is planned. Backups move to Sunday." })),
+                ]);
             },
             "calm-reply" => {
                 use serde_json::json;
@@ -8786,28 +8751,23 @@ fn main() -> anyhow::Result<()> {
                 let watches = ["ci", "inbox", "deploys", "errors"].iter().enumerate().map(|(ix, letters)| serde_json::json!({ "letters": letters, "next": NOW / 1000. + 180. * (ix as f64 + 1.), "every": "5m", "summary": format!("Watch {letters}") })).collect();
                 stand_in.set_bot_wakes("bot_mira", wakes, watches);
             },
-            "group-pasted" => {
-                // Written through the client, as the composer writes it: the words, and where in them what was pasted is.
-                let lead = "The release candidate's CI failed on the last step, here's its log:\n\n";
-                let log = (0..30).map(|n| format!("2026-12-04 09:{:02}:{:02} +0300 build-ci[4182]: step 7/9 retrying upload chunk {n} of 30 (attempt {}) [status=503 host=artifacts.internal]", 10 + n / 6, (n * 11) % 60, 1 + n % 3)).collect::<Vec<_>>().join("\n");
-                let words = format!("{lead}{log}");
-                let pasted = [kuvo_box::parts::Pasted { start: lead.len(), end: words.len() }];
-                BoxClient::new(stand_in.clone()).write_to_group("grp_launch", &words, &pasted).expect("written to the chat");
-            },
-            _ if screen.slug.starts_with("floating-composer-group") => {
+            "floating-composer-group-end" => {
+                stand_in.live_group_chat();
                 let lines = [
-                    ("bot_release", "I’ve moved the pricing copy to Thursday morning so legal has a full day with it."),
-                    ("bot_docs", "Release notes are drafted. I left a gap for the sign-up fix until it merges, and linked the two issues it closes."),
-                    ("bot_mira", "The taken-email message is in: “That email already has an account. Sign in instead?” with the link going to sign in, the email filled in."),
-                    ("bot_release", "Good. Staging is on the release branch now. I’ll tag the candidate once the notes are in."),
-                    ("bot_docs", "Notes are in. Two screenshots still show the old header; I’ll take new ones after the candidate is up."),
-                    ("bot_mira", "Ran the full suite against the candidate: 412 pass, 0 fail. The slowest is still the import test at 41 seconds."),
-                    ("bot_release", "Tagged 2.4.0-rc.1. If nothing turns up by Thursday noon, it ships Friday at ten."),
-                    ("bot_docs", "New screenshots are in the notes. That’s everything from me for 2.4."),
+                    "I’ve moved the pricing copy to Thursday morning so legal has a full day with it.",
+                    "Release notes are drafted. I left a gap for the sign-up fix until it merges, and linked the two issues it closes.",
+                    "The taken-email message is in: “That email already has an account. Sign in instead?” with the link going to sign in, the email filled in.",
+                    "Good. Staging is on the release branch now. I’ll tag the candidate once the notes are in.",
+                    "Notes are in. Two screenshots still show the old header; I’ll take new ones after the candidate is up.",
+                    "Ran the full suite against the candidate: 412 pass, 0 fail. The slowest is still the import test at 41 seconds.",
+                    "Tagged 2.4.0-rc.1. If nothing turns up by Thursday noon, it ships Friday at ten.",
+                    "New screenshots are in the notes. That’s everything from me for 2.4.",
                 ];
-                for (bot, text) in lines {
-                    stand_in.group_says("grp_launch", bot, text);
-                }
+                let authors = [serde_json::json!({ "bot": "bot_mira" }), serde_json::json!({ "session": "ses_neon" })];
+                stand_in.change_group_chat(|detail| {
+                    let messages = lines.iter().enumerate().map(|(ix, text)| serde_json::json!({ "sequence": ix + 1, "at": 124 + ix, "timeWords": "10:15", "kind": "speech", "author": authors[ix % 2], "text": text }));
+                    detail["page"] = serde_json::json!({ "after": 0, "through": lines.len(), "more": false, "messages": messages.collect::<Vec<_>>() });
+                });
             },
             "floating-composer-grown" => {
                 stand_in.set_queue("ses_lighthouse", ["Check the form on mobile", "Add a changelog entry"].iter().enumerate().map(|(index, text)| {
@@ -9650,16 +9610,6 @@ fn main() -> anyhow::Result<()> {
                 cx.run_until_parked();
             }
             // Read up a little: the way back to the end shows over the composer.
-            if screen.slug == "floating-composer-group-scrolled" {
-                cx.update_window(any, |root, window, cx| {
-                    let workspace = root.downcast::<Workspace>().expect("the workspace");
-                    workspace.read(cx).area_view(Area::Bots).and_then(|view| view.read(cx).groups().cloned()).expect("Bots").read(cx).chat("grp_launch").expect("the chat").read(cx).list().scroll_by(px(-360.));
-                    window.refresh();
-                })?;
-                cx.run_until_parked();
-                cx.update_window(any, |_, window, _| window.refresh())?;
-                cx.run_until_parked();
-            }
             if screen.slug == "floating-composer-scrolled" {
                 cx.update_window(any, |root, window, cx| {
                     let workspace = root.downcast::<Workspace>().expect("the workspace");
@@ -10019,7 +9969,6 @@ fn group_faces_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::pa
         });
         let stand_in = StandIn::at(Replies::Never, NOW);
         stand_in.set_usage_sample(UsageSample::Cards);
-        stand_in.set_group_members("grp_planning", &["bot_release", "bot_docs", "bot_mira", "bot_inbox", "bot_wren"]);
         let client = BoxClient::new(stand_in);
         let window = cx.open_window(size(px(1280.), px(820.)), |window, cx| cx.new(|cx| Workspace::new(client, false, window, cx)))?;
         let any = window.into();

@@ -8,7 +8,12 @@ pub(super) const AGENTS_REVISION: &str = "line.agents-revision";
 /// Reads what changed in a computer's announcement (`agentsDelta`), and has the minute's mail say
 /// which one it should have.
 pub(super) const AGENTS_DELTA: &str = "line.agents-delta";
+/// The longest change that goes in one mail with others.
+pub(super) const ALONG: usize = 8_192;
 const ANNOUNCEMENT_REFRESH: Millis = 10 * 60_000;
+/// What changes here goes to the others this long after the first of it: a turn that begins or ends
+/// changes its session, its bot and what's at work one after another.
+const GATHERS: Duration = Duration::from_millis(250);
 
 #[derive(Default)]
 pub(super) struct Received {
@@ -89,6 +94,12 @@ impl RefreshBatch {
         }
     }
 
+    /// Whether it's only what changed here, which nobody asked for.
+    fn can_wait(&self) -> bool {
+        self.plain && !self.disconnected && !self.heartbeat && !self.moves && !self.all
+            && self.peers.is_empty() && self.reach.is_empty()
+    }
+
     pub(super) fn repeat_moves(&self) -> bool {
         self.peers.values().any(|ask| *ask)
     }
@@ -120,6 +131,28 @@ pub(super) struct Publisher {
     held: Arc<AtomicBool>,
 }
 
+/// Until something is to be published. `since` keeps when the first of it came, also when this is
+/// dropped half way.
+async fn due(changes: &mut watch::Receiver<u64>, pending: &Mutex<Option<PendingPublication>>, since: &mut Option<tokio::time::Instant>) -> Result<(), watch::error::RecvError> {
+    loop {
+        match *since {
+            None => changes.changed().await?,
+            Some(at) => tokio::select! {
+                changed = changes.changed() => changed?,
+                () = timer_fires::sleep_until(Timer::PeerListsGathered, at + GATHERS) => {
+                    *since = None;
+                    return Ok(());
+                }
+            },
+        }
+        if !pending.lock().unwrap().as_ref().is_some_and(|pending| pending.refresh.can_wait()) {
+            *since = None;
+            return Ok(());
+        }
+        since.get_or_insert_with(tokio::time::Instant::now);
+    }
+}
+
 impl Drop for Publisher {
     fn drop(&mut self) {
         self.task.abort();
@@ -147,9 +180,10 @@ impl Publisher {
             let mut next = None;
             // When lists go again to who asked for them while they were on their way.
             let mut again = None::<tokio::time::Instant>;
+            let mut since = None;
             loop {
                 tokio::select! {
-                    changed = changes.changed() => {
+                    changed = due(&mut changes, &inbox, &mut since) => {
                         if changed.is_err() { break; }
                         if holding.load(Ordering::Acquire) { continue; }
                         let request = inbox.lock().unwrap().take();
@@ -174,9 +208,10 @@ impl Publisher {
                             }).collect::<Vec<_>>();
                             let compared = std::mem::take(&mut *answers.lock().unwrap());
                             for (key, has) in compared {
+                                let long = view.announced.get(&encode(&key)).is_some_and(|known| known.supports(parts::LONG_FEATURE));
                                 if let Some(state) = deltas.get_mut(&key)
                                     && let Some(host) = view.roster.member(&key).and_then(|peer| peer.host())
-                                    && state.answer(&relay, &host, &has, now).await
+                                    && state.answer(&relay, &host, &has, now, long).await
                                 {
                                     acknowledged.push(key);
                                 }
@@ -196,7 +231,7 @@ impl Publisher {
                                             && let Some(state) = deltas.get_mut(&key)
                                         {
                                             let current = lists_for(known, lists, &mut projected);
-                                            state.publish(&relay, &host, current, now, delta::Repeat::No, known).await;
+                                            state.publish(&relay, &host, current, now, delta::Repeat::No, known, None).await;
                                         }
                                     }
                                 }
@@ -238,7 +273,7 @@ impl Publisher {
                                 if let Some(known) = view.announced.get(&encode(key)).filter(|_| !view.away(key))
                                     && let Some(host) = view.roster.member(key).and_then(|peer| peer.host())
                                 {
-                                    state.publish(&relay, &host, lists_for(known, lists, &mut projected), clock(), delta::Repeat::AtOnce, known).await;
+                                    state.publish(&relay, &host, lists_for(known, lists, &mut projected), clock(), delta::Repeat::AtOnce, known, None).await;
                                 }
                             }
                         }
@@ -296,10 +331,11 @@ impl Publisher {
 // must compare the same projection against the recipient's baseline.
 pub(super) fn lists_for(known: &Announcement, lists: &Arc<Lists>, older: &mut OlderLists) -> Arc<Lists> {
     let (primary, accounts, asked) = (known.supports("bots.primary"), known.supports(lists::accounts::FEATURE), known.supports(lists::asked::FEATURE));
-    if primary && accounts && asked {
+    let long = known.supports(parts::LONG_FEATURE);
+    if primary && accounts && asked && (long || lists.sessions.len() <= SURELY_SHORT) {
         return lists.clone();
     }
-    older.entry((primary, accounts, asked)).or_insert_with(|| {
+    older.entry((primary, accounts, asked, long)).or_insert_with(|| {
         let mut copy = lists.as_ref().clone();
         if !accounts {
             copy.accounts = None;
@@ -315,13 +351,42 @@ pub(super) fn lists_for(known: &Announcement, lists: &Arc<Lists>, older: &mut Ol
                 row.agent = None;
             }
         }
+        if !long {
+            shorten(&mut copy, parts::SHORT_BYTES);
+        }
         Arc::new(copy)
     }).clone()
 }
 
+/// Lists of no more sessions than this always reach a computer without `parts::LONG_FEATURE`.
+const SURELY_SHORT: usize = 2_000;
+
+fn size(value: &impl Serialize) -> usize {
+    serde_json::to_vec(value).expect("lists serialize").len()
+}
+
+/// Only the sessions used last, as many as fit in `most` bytes with all else.
+fn shorten(lists: &mut Lists, most: usize) {
+    if lists.sessions.len() <= SURELY_SHORT {
+        return;
+    }
+    let all = std::mem::take(&mut lists.sessions);
+    // (The revision and the names around the rows go with them.)
+    let mut left = most.saturating_sub(size(lists) + 1_000);
+    let mut newest: Vec<_> = all.iter().enumerate().collect();
+    newest.sort_by_key(|(_, row)| std::cmp::Reverse(row.facts.updated.as_f64().unwrap_or(0.) as i64));
+    let mut kept = BTreeSet::new();
+    for (index, row) in newest {
+        let Some(rest) = left.checked_sub(size(row.as_ref()) + 1) else { break };
+        left = rest;
+        kept.insert(index);
+    }
+    lists.sessions = kept.into_iter().map(|index| Arc::clone(&all[index])).collect();
+}
+
 /// The lists as computers from before some of what they say get them, made once a round: by whether
-/// they read a primary bot's facts, accounts, and what was asked.
-pub(super) type OlderLists = BTreeMap<(bool, bool, bool), Arc<Lists>>;
+/// they read a primary bot's facts, accounts, what was asked, and long lists.
+pub(super) type OlderLists = BTreeMap<(bool, bool, bool, bool), Arc<Lists>>;
 
 fn say_usage(fields: &mut Value, heartbeat: &Mutex<Heartbeat>) {
     if let Some(usage) = heartbeat.lock().unwrap().usage {
@@ -517,8 +582,18 @@ async fn publish_round(
         // COMPAT(2027-06-25): 0.8.0-beta.103 and earlier read only a whole announcement.
         // Goes when all supported peers and rollback releases name it.
         let by_delta = known.is_some_and(|entry| entry.supports(AGENTS_DELTA));
-        // Goes along with this minute's mail to that computer.
+        // Reconnection calls for an immediate check. Only a negative
+        // receipt (or a legacy reader) calls for an identical body.
+        let needs = |field| refresh.missing.contains(&(peer.key, field));
+        let revisions = view.supports_activity_revisions(&peer.key);
+        // An activity sent before we learned the receiver's capabilities
+        // isn't a revisioned base. Start that exchange with a full activity.
+        let changed = needs("activity") || previous.activity.get(&peer.key).is_none_or(|(hash, _, checked)| {
+            *hash != activity_digest || revisions && !checked
+        });
+        // Goes along with what's at work, which changes with it, or this minute's mail.
         let mut agents_change = None;
+        let joins = revisions && !forced && !away && (refresh.heartbeat || changed);
         if forced
             || before.is_none_or(|sent| {
                 &sent.digest != announcement_digest
@@ -574,8 +649,8 @@ async fn publish_round(
                 // (Work and letters go once this is told: what they rest on isn't left for later.)
                 let rests = sent_agents.borrow().get(&peer.key)
                     .is_none_or(|told| told.lacks(&sessions, lists.is_some(), view.local_work_admitted()));
-                let alone = forced || same || rests || !refresh.heartbeat || !view.supports_activity_revisions(&peer.key)
-                    || fields["agentsDelta"].is_null() || fields["agentsDelta"].to_string().len() > 8_192;
+                let alone = same || rests || !joins
+                    || fields["agentsDelta"].is_null() || fields["agentsDelta"].to_string().len() > ALONG;
                 let sent = if same && !forced {
                     Ok(())
                 } else if alone {
@@ -621,6 +696,7 @@ async fn publish_round(
             continue;
         }
         let mut lists_at = None;
+        let mut lists_change = None;
         if let Some(known) = known
             && known.supports(lists::FEATURE)
             && let Some(lists) = lists
@@ -630,7 +706,7 @@ async fn publish_round(
             let lists = lists_for(known, lists, &mut projected);
             let state = deltas.entry(peer.key).or_default();
             if known.supports(delta::FEATURE) && known.supports(lists::BOT_FEATURE) && lists.bots.is_some() {
-                lists_at = state.publish(relay, &host, lists, now, refresh.repeats(&peer.key), known).await;
+                lists_at = state.publish(relay, &host, lists, now, refresh.repeats(&peer.key), known, joins.then_some(&mut lists_change)).await;
             } else {
                 let content = if known.supports(lists::BOT_FEATURE) {
                     serde_json::to_value(lists.as_ref()).expect("lists serialize")
@@ -646,20 +722,11 @@ async fn publish_round(
                 state.publish_legacy(relay, &host, content, now, forced).await;
             }
         }
-        let revisions = view.supports_activity_revisions(&peer.key);
         let mut fields = json!({"at": now});
         if let Some(at) = lists_at {
             fields["setupListsAt"] = json!(at);
         }
-        // Reconnection calls for an immediate check. Only a negative
-        // receipt (or a legacy reader) calls for an identical body.
-        let needs = |field| refresh.missing.contains(&(peer.key, field));
         let before = previous.activity.get(&peer.key).copied();
-        // An activity sent before we learned the receiver's capabilities
-        // isn't a revisioned base. Start that exchange with a full activity.
-        let changed = needs("activity") || before.is_none_or(|(hash, _, checked)| {
-            hash != activity_digest || revisions && !checked
-        });
         let due = forced || changed || if revisions {
             refresh.heartbeat
         } else {
@@ -684,11 +751,12 @@ async fn publish_round(
         }
         let Some(known) = known else { continue };
         let deltas = known.supports(crate::copy_delta::FEATURE);
+        let long = known.supports(parts::LONG_FEATURE);
         let archives_checked = revisions || known.supports(ARCHIVE_REVISION);
         if known.supports(ARCHIVE_FEATURE)
             && let Some(archives) = &archives
             && let Some(at) = publish_copy(relay, &host, "archiveCopy", archives,
-                now, needs("archiveCopy") || forced && !archives_checked, archives_checked, deltas, previous).await
+                now, needs("archiveCopy") || forced && !archives_checked, archives_checked, deltas, long, previous).await
         {
             if revisions {
                 fields["archiveAt"] = json!(at);
@@ -699,28 +767,37 @@ async fn publish_round(
         // Never confirm a history from before live requests have been restored.
         if known.supports(notices::FEATURE) && !view.awaiting_live_requests
             && let Some(at) = publish_copy(relay, &host, "noticeCopy", &notice,
-                now, needs("noticeCopy") || forced && !revisions, revisions, deltas, previous).await
+                now, needs("noticeCopy") || forced && !revisions, revisions, deltas, long, previous).await
         {
             fields["noticeAt"] = json!(at);
         }
         if known.supports("notices.retained")
             && let Some(at) = publish_copy(relay, &host, "noticeMarks", &bell,
-                now, needs("noticeMarks") || forced && !revisions, revisions, deltas, previous).await
+                now, needs("noticeMarks") || forced && !revisions, revisions, deltas, long, previous).await
         {
             fields["noticeMarksAt"] = json!(at);
         }
         if let Some(models) = list {
             let mut content = serde_json::to_value(models.as_ref()).expect("models serialize");
             content["at"] = json!(now);
-            if send_content(relay, &host, "models", &content, now).await {
+            if send_content(relay, &host, "models", &content, now, long).await {
                 previous.models.insert(peer.key, (models.fingerprint.clone(), now));
             }
         }
         if revisions && due {
+            // (That the other copies still hold is the minute's to say, not each turn's.)
+            if !refresh.heartbeat && !forced && let Some(fields) = fields.as_object_mut() {
+                for held in ["setupListsAt", "archiveAt", "noticeAt", "noticeMarksAt"] { fields.remove(held); }
+            }
+            let told_agents = agents_change.is_some();
+            if let Some(change) = agents_change {
+                fields["agentsDelta"] = change;
+            }
+            if let Some(change) = lists_change {
+                fields["setupListsDelta"] = change;
+            }
             if refresh.heartbeat {
-                if let Some(change) = agents_change {
-                    fields["agentsDelta"] = change;
-                } else if by_delta && let Some(told) = announcements.get(&peer.key) {
+                if !told_agents && by_delta && let Some(told) = announcements.get(&peer.key) {
                     fields["agentsAt"] = json!(told.at);
                 }
                 let hints = heartbeat.lock().unwrap();
@@ -873,7 +950,7 @@ async fn send_activity(
 /// requests a full copy when a revision or delta doesn't match.
 async fn publish_copy(
     relay: &relay::Sender, host: &Host, field: &'static str, copy: &Publication,
-    now: Millis, full: bool, revisions: bool, deltas: bool, previous: &mut Sent,
+    now: Millis, full: bool, revisions: bool, deltas: bool, long: bool, previous: &mut Sent,
 ) -> Option<Millis> {
     let key = (host.key, field);
     let before = previous.copies.get(&key);
@@ -915,18 +992,25 @@ async fn publish_copy(
     let mut content = content.unwrap_or_else(whole);
     let at = before.map_or(now, |(_, at)| now.max(at.saturating_add(1)));
     content["at"] = json!(at);
-    if send_content(relay, host, field, &content, now).await {
+    if send_content(relay, host, field, &content, now, long).await {
         previous.copies.insert(key, (copy.bytes.clone(), at));
     }
     None
 }
 
-pub(super) async fn send_content(relay: &relay::Sender, host: &Host, field: &str, content: &Value, now: Millis) -> bool {
+/// `long`: the computer it goes to takes `parts::LONG_FEATURE`.
+pub(super) async fn send_content(relay: &relay::Sender, host: &Host, field: &'static str, content: &Value, now: Millis, long: bool) -> bool {
     let single = envelope(json!({"at":now,field:content}));
     if single.encode().len() <= MAX_PLAINTEXT {
         relay.mail(host.clone(), single).await.is_ok()
     } else {
-        let Some(parts) = parts::split(content.to_string().as_bytes()) else {
+        let bytes = content.to_string();
+        let Some(parts) = (if long { parts::split_long(bytes.as_bytes()) } else { parts::split(bytes.as_bytes()) }) else {
+            // (It's tried at every round, and said once.)
+            static SAID: Mutex<BTreeSet<(ComputerKey, &str)>> = Mutex::new(BTreeSet::new());
+            if SAID.lock().unwrap().insert((host.key, field)) {
+                eprintln!("{field} for another computer is {} bytes, too much to send{}.", bytes.len(), if long { "" } else { " until it’s updated" });
+            }
             return false;
         };
         for part in parts.iter() {
@@ -960,4 +1044,46 @@ pub(super) fn project_name(lists: &lists::Lists, facts: &lists::Facts) -> Option
     std::path::Path::new(directory)
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod long_tests {
+    use super::*;
+
+    /// 22,000 conversations are 7 MB: whole for a computer that takes it, the newest for one that doesn't.
+    #[test]
+    fn a_long_list_goes_whole_or_as_its_newest_conversations() {
+        let list = json!({
+            "epoch": "fixture", "seq": 1, "gone": {}, "projects": {},
+            "sessions": (0..22_000).map(|n| (format!("ses_{:05}", (n * 7_919) % 22_000), json!({
+                "facts": {"kind": "chat", "directory": "/scratch/customer-portal", "created": 1, "updated": n, "title": format!("Fix the sign-in page and its tests for customers, {}", "part ".repeat(35))},
+                "place": "bridge",
+            }))).collect::<BTreeMap<_, _>>()
+        });
+        let lists = Arc::new(lists::Local {
+            list: Some(serde_json::from_value(list).unwrap()),
+            bots: Some(BTreeMap::new()),
+            ..Default::default()
+        }.publication().unwrap());
+        let with = |features: &[&str]| Announcement {
+            features: Some(["bots.primary", lists::accounts::FEATURE, lists::asked::FEATURE].iter().chain(features).map(|name| (*name).to_owned()).collect()),
+            ..Announcement::default()
+        };
+        let bytes = |lists: &Lists| serde_json::to_vec(lists).unwrap();
+        let whole = lists_for(&with(&[parts::LONG_FEATURE]), &lists, &mut OlderLists::new());
+        assert!(Arc::ptr_eq(&whole, &lists));
+        assert!(parts::split(&bytes(&whole)).is_none());
+        let mut arriving = Parts::default();
+        let sent = parts::split_long(&bytes(&whole)).unwrap();
+        let taken: Vec<_> = sent.iter().filter_map(|part| arriving.add(serde_json::from_value(json!(part)).unwrap())).collect();
+        assert_eq!(taken, [bytes(&whole)], "once, when all of it is there");
+
+        let some = lists_for(&with(&[]), &lists, &mut OlderLists::new());
+        assert!(parts::split(&bytes(&some)).is_some());
+        let updated = |lists: &Lists| lists.sessions.iter().map(|row| row.facts.updated.as_i64().unwrap()).collect::<BTreeSet<_>>();
+        let count = some.sessions.len() as i64;
+        assert!(count > 10_000 && count < 22_000, "{count}");
+        assert_eq!(updated(&some), (22_000 - count..22_000).collect());
+        assert!(some.sessions.is_sorted_by(|a, b| a.id < b.id));
+    }
 }

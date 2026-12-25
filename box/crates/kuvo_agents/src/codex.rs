@@ -627,9 +627,11 @@ impl Agent for Codex {
                 thread.prepare_children().await?;
             }
             for server in self.shared.all_running().await {
-                if let Some(from) = server.earliest_turn()
-                    && !server.rpc.prepare(from).await
-                {
+                let Some(from) = server.earliest_turn() else {
+                    server.rpc.prepare_idle().await;
+                    continue;
+                };
+                if !server.rpc.prepare(from).await {
                     return Err(io::Error::other(
                         "Codex's holder couldn't keep its turns for the next resident.",
                     ));

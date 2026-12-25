@@ -179,7 +179,8 @@ pub(super) fn retire(root: &Path, folder: &Path, id: &str) -> io::Result<()> {
         Err(error) => eprintln!("Keeping the earlier native conversations of {id}: {error}"),
     }
     for (provider, native) in threads {
-        if provider.kind == AgentKind::OpenCode {
+        // (OpenCode deletes its own, and Grok Build's are in the conversation's own folder.)
+        if matches!(provider.kind, AgentKind::OpenCode | AgentKind::Cursor) {
             continue;
         }
         let is_shared = match shared(root, id, provider.kind, &native) {
@@ -234,7 +235,7 @@ fn remove(
     }
     if matches!(kind, AgentKind::Cursor | AgentKind::OpenCode) {
         return Err(io::Error::other(
-            "Native store uses shared files that cannot be safely rewritten while other conversations may run",
+            "This agent's conversations aren't deleted file by file",
         ));
     }
     let agents = home.root().join("agents");
@@ -369,7 +370,7 @@ fn linked(meta: &fs::Metadata) -> bool {
     }
 }
 
-fn plain_chain(anchor: &Path, path: &Path) -> io::Result<bool> {
+pub(crate) fn plain_chain(anchor: &Path, path: &Path) -> io::Result<bool> {
     let relative = path.strip_prefix(anchor).map_err(io::Error::other)?;
     let mut current = anchor.to_owned();
     for part in std::iter::once(None).chain(relative.components().map(Some)) {

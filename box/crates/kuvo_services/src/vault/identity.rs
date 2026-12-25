@@ -124,10 +124,6 @@ impl Reader {
         let _ = self.engine.set(engine);
     }
 
-    pub async fn turn_group(&self, session: &str) -> Option<kuvo_engine::group_turn::TurnGroup> {
-        self.engine.get()?.turn_group(session).await
-    }
-
     pub async fn native_running(&self, id: &str) -> bool {
         let Some(engine) = self.engine.get() else {
             return false;
@@ -420,7 +416,8 @@ impl Identity {
                 Who::Bots { bots: true } if self.bot.is_some() || self.holder.is_some() => Some(1),
                 Who::Bot { bot } if !self.ambiguous && self.bot.as_ref().is_some_and(|you| you.id == *bot) => Some(2),
                 Who::Project { project } if !self.ambiguous && self.folder.as_ref().is_some_and(|folder| {
-                    folder == Path::new(project) || Path::new(project).parent().is_some() && folder.starts_with(project)
+                    let project = Path::new(project);
+                    folder == project || project.parent().is_some() && kuvo_os::files::folder_holds(project, folder)
                 }) => Some(2),
                 // An ambiguous shared holder may use an unscoped grant, but
                 // cannot bypass a narrower Ask that could apply to this call.
@@ -538,10 +535,43 @@ impl super::Resident {
                 told: &text,
                 line: &line,
                 card: Some(&card),
-                group: ask.group.as_deref(),
             }).await.is_ok() {
                 let _ = book.remove(&ask.id, None);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A project's permission opens nothing in a folder that only differs in its letters' case: not
+    /// where the disk tells the two apart, and not where one of them isn't there.
+    #[test]
+    fn a_projects_permission_never_reaches_another_folder_by_letter_case() {
+        let root = tempfile::tempdir().unwrap();
+        let (granted, other) = (root.path().join("App"), root.path().join("app"));
+        std::fs::create_dir_all(granted.join("src")).unwrap();
+        let one = other.exists();
+        let item: Item = serde_json::from_value(serde_json::json!({
+            "id": "v_1", "name": "Key", "kind": "key", "sites": [], "fields": [], "created": 1, "changed": 1
+        })).unwrap();
+        let grants = |folder: &Path| -> Vec<Grant> {
+            vec![serde_json::from_value(serde_json::json!({ "item": "v_1", "who": { "project": folder }, "how": "own", "at": 1 })).unwrap()]
+        };
+        let may = |folder: PathBuf, granted: &Path| {
+            Identity { folder: Some(folder), ..Identity::default() }.grant(&item, &grants(granted), false).is_some()
+        };
+        assert!(may(granted.clone(), &granted) && may(granted.join("src"), &granted));
+        // Its other spelling is the same folder only where the disk says so.
+        assert_eq!(may(other.clone(), &granted), one);
+        assert_eq!(may(other.join("src"), &granted), one);
+        if !one {
+            std::fs::create_dir_all(other.join("src")).unwrap();
+            assert!(!may(other.clone(), &granted) && !may(other.join("src"), &granted) && !may(granted.clone(), &other));
+        }
+        let gone = root.path().join("Gone");
+        assert!(!may(root.path().join("gone"), &gone) && !may(root.path().join("gone/src"), &gone));
     }
 }

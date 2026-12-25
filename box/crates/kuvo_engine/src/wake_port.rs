@@ -92,7 +92,6 @@ pub struct LateAnswer<'a> {
     pub line: &'a str,
     /// The card as it was answered.
     pub card: Option<&'a Value>,
-    pub group: Option<&'a str>,
 }
 
 impl LateAnswer<'_> {
@@ -175,7 +174,6 @@ impl WakeEngine {
         let id = occurrence_id(session, occurrence);
         let queues = &self.engine.queues;
         if queues.get(session).await.map_err(|error| Unreachable(error.to_string()))?.contains(&id) {
-            queues.seal_waiting(session, &id).await.map_err(|error| Unreachable(error.to_string()))?;
             return Ok(true);
         }
         let Some(source) = self.theirs(session).await? else {
@@ -248,7 +246,7 @@ impl WakeEngine {
         }
         self.engine
             .queues
-            .clear(session, id)
+            .clear(session, id, false)
             .await
             .map_err(|error| Unreachable(error.to_string()))?;
         Ok(!self.waits(session, id).await)
@@ -329,10 +327,6 @@ impl WakeEngine {
         if let Some(card) = answer.card {
             kuvo["proposal"] = card.clone();
         }
-        // (Asked in a group chat's turn: what it goes on with is that group's.)
-        if let Some(group) = answer.group {
-            kuvo["groupCard"] = json!(group);
-        }
         self.tell(answer.session, BoxMessage {
             id: answer.message(),
             text: format!("[The user answered] {}", answer.told),
@@ -356,9 +350,6 @@ impl WakeEngine {
         let mut kuvo = json!({ "notice": true });
         if let Some(card) = left.card {
             kuvo["proposal"] = card.clone();
-        }
-        if let Some(group) = left.group {
-            kuvo["groupCard"] = json!(group);
         }
         source.keep_line(left.session, &left.message(), left.line.to_owned(), json!({ "kuvo": kuvo })).await
             .map(|_| ())
@@ -421,7 +412,6 @@ impl WakeEngine {
         };
         let queues = &self.engine.queues;
         if queues.get(session).await.map_err(|error| Unreachable(error.to_string()))?.contains(&prompt.id) {
-            queues.seal_waiting(session, &prompt.id).await.map_err(|error| Unreachable(error.to_string()))?;
             return Ok(Delivered::Held);
         }
         let theirs = self.theirs(session).await?.ok_or_else(|| Unreachable("That conversation isn't here.".into()))?;
@@ -431,7 +421,7 @@ impl WakeEngine {
         }
         let force = queue::limit::admit(&self.engine, target, session, prompt.delivery).await.map_err(|error| Unreachable(error.to_string()))?;
         let held = queues
-            .keep_for_turn(
+            .keep(
                 session,
                 &prompt,
                 Some(words),

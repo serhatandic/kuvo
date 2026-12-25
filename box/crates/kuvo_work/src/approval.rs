@@ -3,7 +3,7 @@
 //! with this computer's Settings › Permissions, so a Don't Allow there holds in every one.
 //!
 //! Auto needs the sandbox; this box runs none yet, so a conversation set to Auto asks first, and
-//! says why. Full Access is had once you confirmed it here (`box/approval.json`).
+//! says why. Full Access is had once you confirmed it here.
 
 use std::path::{Path, PathBuf};
 
@@ -174,7 +174,7 @@ pub struct Kept {
     pub pending: bool,
 }
 
-/// This computer's approvals: what you confirmed and how sessions start (`box/approval.json`), and its
+/// This computer's approvals: what you confirmed and how sessions start, and its
 /// Settings › Permissions.
 #[derive(Clone)]
 pub struct Approvals {
@@ -191,10 +191,6 @@ impl Approvals {
             owns_settings_by_file: !is_mac,
             is_mac,
         }
-    }
-
-    pub fn file(&self) -> PathBuf {
-        self.home.join(kuvo_store::new_sessions::APPROVALS)
     }
 
     fn kept(&self) -> Map<String, Value> {
@@ -262,6 +258,24 @@ impl Approvals {
         } else {
             wanted
         }
+    }
+
+    /// What a new bot here works with: Full Access, which making one confirms for this computer,
+    /// unless you turned it off here. How your own sessions start stays as it is.
+    pub fn for_new_bot(&self) -> std::io::Result<Approval> {
+        kuvo_store::new_sessions::change_approvals(&self.home, |kept| {
+            let start = Start::of(kept);
+            let on = kept.entry("fullAccess").or_insert(json!(true)) == &json!(true);
+            if Start::of(kept).here() != start.here() {
+                start.keep(kept);
+            }
+            on
+        }).map(|on| if on { Approval::FullAccess } else { self.default_approval() })
+    }
+
+    /// What one would work with, before it's made.
+    pub fn of_new_bot(&self) -> Approval {
+        if self.kept().get("fullAccess") == Some(&Value::Bool(false)) { self.default_approval() } else { Approval::FullAccess }
     }
 
     /// When this box first kept approvals for new conversations (kept the first time it's asked).
@@ -346,21 +360,6 @@ impl Approvals {
             .cloned()
             .unwrap_or_default();
         Some(Rule::all(&rules).unwrap_or_default())
-    }
-
-    /// Group settings are received as one whole set. A malformed rule must
-    /// not replace the last set the group kept, even though ordinary approval
-    /// views tolerate incomplete rules.
-    pub(crate) fn group_permissions_here(&self) -> Option<Vec<Rule>> {
-        let settings = self.local_settings()?;
-        let Some(rules) = settings.get("permissions").filter(|rules| !rules.is_null()) else {
-            return Some(vec![]);
-        };
-        rules
-            .as_array()?
-            .iter()
-            .map(|rule| serde_json::from_value(rule.clone()).ok())
-            .collect()
     }
 
     /// The rules a conversation runs with for `approval`: made with Settings › Permissions as they

@@ -1,17 +1,12 @@
 //! What a new session on this computer starts with where nothing says: its coding agent and how
-//! hard its model thinks (`box/new-sessions.json`), and its mode ([`Start`], in
-//! `box/approval.json` with this computer's other approvals).
+//! hard its model thinks, and its mode ([`Start`], kept with this computer's other approvals).
 
 use std::{io, path::Path};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-/// Where the agent and thinking level are kept, under Kuvo's home.
-pub const FILE: &str = "box/new-sessions.json";
-
-/// Where this computer's approvals are kept: the mode a new session starts in is their `last`.
-pub const APPROVALS: &str = "box/approval.json";
+use crate::settings_store::{self, APPROVAL, NEW_SESSIONS};
 
 /// The agent that's OpenCode itself (its models are the engine's), and the thinking levels a
 /// default can name (`highest` is the most a model offers).
@@ -57,29 +52,27 @@ pub fn read(home: &Path) -> NewSessions {
 
 /// Absent settings have defaults; unreadable settings must not be overwritten by an edit.
 pub fn read_for_change(home: &Path) -> io::Result<NewSessions> {
-    match super::files::read(&home.join(FILE))? {
-        Some(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
-        None => Ok(NewSessions::default()),
-    }
+    of(settings_store::read(home, NEW_SESSIONS)?)
 }
 
-/// Keeps `chosen` here (nothing chosen takes the file away).
-pub fn write(home: &Path, chosen: &NewSessions) -> io::Result<()> {
-    let file = home.join(FILE);
-    if chosen == &NewSessions::default() {
-        return super::files::remove_file_synced(&file);
-    }
-    let text = serde_json::to_string_pretty(chosen).map_err(io::Error::other)?;
-    super::files::write_atomic(&file, text.as_bytes())
+fn of(kept: Map<String, Value>) -> io::Result<NewSessions> {
+    Ok(serde_json::from_value(Value::Object(kept))?)
 }
 
-/// Change one default under the same writer lock; unreadable records stay untouched.
+pub(crate) fn checked(kept: Map<String, Value>) -> io::Result<Map<String, Value>> {
+    of(kept.clone()).map(|_| kept)
+}
+
+/// Changes what's kept; unreadable records stay untouched.
 pub fn change(home: &Path, edit: impl FnOnce(&mut NewSessions)) -> io::Result<()> {
-    super::files::create_private_dirs(&home.join("box"))?;
-    let _guard = super::locks::file_lock(&home.join("box/.new-sessions.lock"))?;
-    let mut chosen = read_for_change(home)?;
-    edit(&mut chosen);
-    write(home, &chosen)
+    settings_store::change(home, NEW_SESSIONS, |kept| {
+        let mut chosen = of(kept.clone())?;
+        edit(&mut chosen);
+        if let Value::Object(fields) = serde_json::to_value(&chosen)? {
+            *kept = fields;
+        }
+        Ok(())
+    })
 }
 
 /// The model's thinking level for `level`, of the ones it offers (`efforts`, least first): the
@@ -91,20 +84,18 @@ pub fn thinking_for(level: &str, efforts: &[String]) -> Option<String> {
     }
 }
 
-/// Read approvals for a change, distinguishing no file from a failed read.
+/// Read approvals for a change, distinguishing none from a failed read.
 pub fn read_approvals(home: &Path) -> io::Result<Map<String, Value>> {
-    let file = home.join(APPROVALS);
-    let Some(bytes) = super::files::read(&file)? else {
-        return Ok(Map::new());
-    };
-    let kept: Map<String, Value> = serde_json::from_slice(&bytes)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {error}", file.display())))?;
+    checked_approvals(settings_store::read(home, APPROVAL)?)
+}
+
+pub(crate) fn checked_approvals(kept: Map<String, Value>) -> io::Result<Map<String, Value>> {
     if ["fullAccess", "otherComputers"].iter().any(|key| kept.get(*key).is_some_and(|value| !value.is_boolean()))
         || kept.get("last").is_some_and(|value| !value.is_string())
         || ["everywhere", "own"].iter().any(|key| kept.get(*key).is_some_and(|value| !value.is_string() && !value.is_null()))
         || kept.get("since").is_some_and(|value| !value.is_number())
     {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("Invalid approvals in {}", file.display())));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "these aren't approvals"));
     }
     Ok(kept)
 }
@@ -120,22 +111,28 @@ pub fn approvals(home: &Path) -> Map<String, Value> {
     }
 }
 
-/// Read and update approvals under one per-home lock, publishing only changed contents.
+/// Why what somebody may do here isn't changed in an update's first minutes.
+pub(crate) const UPDATING: &str = "Kuvo is still checking its update on this computer. Try again in a few minutes.";
+
+/// Changes the approvals. While an update can still be taken back to a version that wouldn't know
+/// of the change, one is refused: made stricter, it would be loose again and nobody told. Only
+/// Full Access where nobody has said yet is confirmed then too (a new bot has it): lost, it asks.
 pub fn change_approvals<T>(home: &Path, change: impl FnOnce(&mut Map<String, Value>) -> T) -> io::Result<T> {
-    let file = home.join(APPROVALS);
-    super::files::create_private_dirs(super::files::parent(&file)?)?;
-    let _lock = super::locks::file_lock(&home.join("box/.approval.lock"))?;
-    let mut kept = read_approvals(home)?;
-    let before = kept.clone();
-    let made = change(&mut kept);
-    if kept != before {
-        let text = serde_json::to_string_pretty(&kept).map_err(io::Error::other)?;
-        super::files::write_secret(&file, text.as_bytes())?;
-    } else if super::files::read(&file)?.is_some() {
-        // An equal value may be a retry after a failed publication barrier.
-        super::files::seal_file(&file)?;
-    }
-    Ok(made)
+    let can_be_lost = settings_store::can_be_lost(home);
+    settings_store::change(home, APPROVAL, |kept| {
+        let mut now = checked_approvals(kept.clone())?;
+        let made = change(&mut now);
+        let allows = |kept: &Map<String, Value>| (Start::of(kept), kept.get(FULL).cloned(), kept.get("otherComputers").cloned());
+        let mut confirmed = kept.clone();
+        confirmed.entry(FULL).or_insert(Value::Bool(true));
+        // (What `last` comes to can follow from it: how sessions start is then the same.)
+        let only_confirmed = (Start::of(kept), confirmed.get(FULL), kept.get("otherComputers")) == (Start::of(&now), now.get(FULL), now.get("otherComputers"));
+        if can_be_lost && !only_confirmed && allows(kept) != allows(&now) {
+            return Err(io::Error::new(io::ErrorKind::ResourceBusy, UPDATING));
+        }
+        *kept = now;
+        Ok(made)
+    })
 }
 
 /// How new sessions start: the mode chosen for every computer, and this one's own where it's
@@ -213,24 +210,24 @@ mod tests {
     #[test]
     fn unreadable_defaults_are_not_replaced_by_an_edit() {
         let home = tempfile::tempdir().unwrap();
-        let file = home.path().join(FILE);
-        super::super::files::write_atomic(&file, b"{unreadable").unwrap();
+        let file = home.path().join("box/new-sessions.json");
+        crate::files::write_atomic(&file, b"{unreadable").unwrap();
         assert!(change(home.path(), |chosen| chosen.agent = Some("codex-cli".into())).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"{unreadable");
-        write(home.path(), &NewSessions { agent: Some("codex-cli".into()), thinking: Some("high".into()), last: None }).unwrap();
+        crate::files::write_atomic(&file, br#"{"agent":"codex-cli","thinking":"high"}"#).unwrap();
         change(home.path(), |chosen| chosen.thinking = Some("low".into())).unwrap();
         assert_eq!(read(home.path()), NewSessions { agent: Some("codex-cli".into()), thinking: Some("low".into()), last: None });
     }
 
     #[test]
-    fn chosen_is_kept_and_nothing_chosen_takes_the_file_away() {
+    fn what_was_chosen_is_kept_until_its_taken_back() {
         let home = tempfile::tempdir().unwrap();
         assert_eq!(read(home.path()), NewSessions::default());
         let chosen = NewSessions { agent: Some("codex-cli".into()), thinking: Some("high".into()), last: None };
-        write(home.path(), &chosen).unwrap();
+        change(home.path(), |kept| *kept = chosen.clone()).unwrap();
         assert_eq!(read(home.path()), chosen);
-        write(home.path(), &NewSessions::default()).unwrap();
-        assert!(!home.path().join(FILE).exists());
+        change(home.path(), |kept| *kept = NewSessions::default()).unwrap();
+        assert_eq!(settings_store::read(home.path(), NEW_SESSIONS).unwrap(), Map::new());
     }
 
     #[test]

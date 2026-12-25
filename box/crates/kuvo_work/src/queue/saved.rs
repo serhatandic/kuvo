@@ -242,6 +242,7 @@ pub(super) struct Saved {
     view: RwLock<Option<Arc<View>>>,
     /// Changes go to disk, and then into the view, one after another.
     saving: Mutex<()>,
+    removing_labels: tokio::sync::Mutex<()>,
 }
 
 static OPEN: LazyLock<Mutex<HashMap<PathBuf, Weak<Saved>>>> = LazyLock::new(Default::default);
@@ -271,6 +272,7 @@ impl Saved {
             database: Database::at(root.join("queue.db")),
             view: RwLock::new(None),
             saving: Mutex::new(()),
+            removing_labels: Default::default(),
         });
         open.insert(root.into(), Arc::downgrade(&saved));
         saved
@@ -378,6 +380,12 @@ impl Store {
         }
         undo.done = true;
         Ok(done)
+    }
+
+    /// Held while a label goes from the setup and then from the items. (It can wait for the setup, so
+    /// it isn't the queue's turn, which no one waits with.)
+    pub(super) async fn removing_labels(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.saved.removing_labels.lock().await
     }
 
     /// Runs `then` once this thread's change is saved, and never where it isn't: what a saved

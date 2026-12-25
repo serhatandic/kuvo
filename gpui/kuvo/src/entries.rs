@@ -28,7 +28,7 @@ use crate::dots::Dot;
 use crate::pictures::Looks;
 use crate::queue::chat_references::Items;
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, CouldntLoad, Icon, IconName, IconSize, LineWords, LoadingLabel, MessageActions, MessageFace, Notice, PlaceLine, StepCount, StyledType, TextRole, TextRow, Tone, TypeSize, Timed, Worker, WorkingLine,
+    ActiveTheme, Button, ButtonSize, CouldntLoad, Icon, IconName, IconSize, LineWords, LoadingLabel, MessageActions, MessageHead, Notice, PlaceLine, StepCount, StyledType, TextRole, TextRow, Tone, TypeSize, Timed, Worker, WorkingLine,
     bot::Look, bot_message_inset,
     chat_list::{Opened, Reached},
     markdown::{self, Markdown, Selectable},
@@ -47,6 +47,8 @@ use crate::time;
 pub enum Entry {
     /// The way back to earlier messages: they load as it comes into view.
     Earlier,
+    /// The way on to later messages, where those shown aren't the newest: they load the same way.
+    Later,
     /// One of its messages (boxed: a message is large, and most rows are one): yours, a note, a
     /// command you ran. (The agent's steps are drawn as their words and their groups.)
     Message(Box<Message>),
@@ -66,21 +68,21 @@ pub enum Entry {
     Sent { key: String, step: Rc<Step>, part: usize, ends_turn: bool },
     /// Where the agent asked something, once other things stand between that and your answer: a line
     /// that shows it.
-    Asked { key: String, line: String, answer: String },
+    Asked { key: String, line: String, answer: String, at: f64 },
     /// What an agent proposed, as you answered it.
-    Proposed { id: String, record: Box<kuvo_box::asks::ProposalRecord> },
+    Proposed { id: String, record: Box<kuvo_box::asks::ProposalRecord>, at: f64 },
     /// Something the agent changed at once, with its way back; or that it was taken back. `joined`:
     /// the next change stands right after it.
-    Changed { key: String, record: Box<kuvo_box::asks::ProposalRecord>, joined: bool, ends_turn: bool },
+    Changed { key: String, record: Box<kuvo_box::asks::ProposalRecord>, joined: bool, ends_turn: bool, at: f64 },
     /// How a turn ended, at its end, where its box words it (stopped, or failed): its `line`, in
     /// the box's words, and whether it's said as a failure (`danger`). A finished turn shows
     /// nothing there (the user, 11-17: no "Worked for" line).
-    TurnEnd { id: String, line: String, detail: Option<String>, danger: bool, actions: Vec<kuvo_box::messages::StopAction> },
+    TurnEnd { id: String, line: String, detail: Option<String>, danger: bool, actions: Vec<kuvo_box::messages::StopAction>, at: f64 },
     /// A turn that ended at its agent's usage limit, as its box words it (#5631): its title, the
     /// account, how it goes on (`detail`: while its conversation is held, as its queue says it, if
     /// it's the newest, `live`; else once it went on, `past`), and the agent's own words of it,
     /// which the row opens to.
-    Limit { id: String, title: String, account: Option<String>, detail: Option<String>, past: Option<String>, live: bool, words: Option<String> },
+    Limit { id: String, title: String, account: Option<String>, detail: Option<String>, past: Option<String>, live: bool, words: Option<String>, at: f64 },
     /// A group chat it has a part in, where that began: the one line of all its turns there, which
     /// say nothing here. `chat`: which one, and its name then.
     Group { key: String, chat: kuvo_box::messages::GroupTurn },
@@ -297,6 +299,7 @@ impl Entry {
     pub fn key(&self) -> &str {
         match self {
             Entry::Earlier => "earlier",
+            Entry::Later => "later",
             Entry::Working(_) => "working",
             Entry::Count(count) => &count.key,
             Entry::Message(message) => message.id(),
@@ -457,13 +460,13 @@ fn rows_of(mut conversation: Conversation, bot: bool) -> (Vec<Entry>, Vec<u64>) 
                 }
             }
             turn.over = ends(&step);
-            let (id, asked) = (step.id.clone(), step.asked());
+            let (id, asked, at) = (step.id.clone(), step.asked(), step.time.created);
             if shows(&step) {
                 agent_rows(Rc::new(step), revision, bot, &mut group, &mut rows, &mut revisions);
             }
             for asked in asked {
                 group = None;
-                rows.push(Entry::Asked { key: format!("{id}-asked-{}", asked.answer), line: asked.line, answer: asked.answer });
+                rows.push(Entry::Asked { key: format!("{id}-asked-{}", asked.answer), line: asked.line, answer: asked.answer, at });
                 revisions.push(revision);
             }
             continue;
@@ -497,10 +500,11 @@ fn rows_of(mut conversation: Conversation, bot: bool) -> (Vec<Entry>, Vec<u64>) 
             revisions[at] = revisions[at].max(revision);
             continue;
         }
+        let at = message.created();
         let row = match &message {
             // (Answered, or left until it ended by itself.)
             Message::User(_) | Message::Synthetic(_) if let Some(record) = message.proposal() => {
-                (answered.get(&record.id).map(String::as_str) == Some(message.id())).then(|| Entry::Proposed { id: message.id().to_owned(), record: Box::new(record) })
+                (answered.get(&record.id).map(String::as_str) == Some(message.id())).then(|| Entry::Proposed { id: message.id().to_owned(), record: Box::new(record), at })
             }
             // Your answer is a message of yours, in the words you know it by.
             Message::User(user) if let Some(answer) = user.your_answer() => {
@@ -527,12 +531,12 @@ fn rows_of(mut conversation: Conversation, bot: bool) -> (Vec<Entry>, Vec<u64>) 
                 summarizing = None;
                 let words = limit_words.take();
                 end.limit.as_ref().and_then(|limit| limit.said.as_ref()).filter(|_| !end.limit.as_ref().is_some_and(|limit| limit.again)).map(|said| Entry::Limit {
-                    id: id.clone(), title: said.title.clone(), account: said.account.clone(), detail: said.past.clone(), past: said.past.clone(), live: said.live, words,
+                    id: id.clone(), title: said.title.clone(), account: said.account.clone(), detail: said.past.clone(), past: said.past.clone(), live: said.live, words, at,
                 })
             }
             Message::Idle { id, end, .. } => {
                 summarizing = None;
-                end.as_ref().and_then(|end| end.line.clone().map(|line| Entry::TurnEnd { id: id.clone(), line, detail: end.detail.clone(), actions: end.actions.clone(), danger: end.tone.as_deref() == Some("danger") }))
+                end.as_ref().and_then(|end| end.line.clone().map(|line| Entry::TurnEnd { id: id.clone(), line, detail: end.detail.clone(), actions: end.actions.clone(), danger: end.tone.as_deref() == Some("danger"), at }))
             }
             _ => None,
         };
@@ -544,6 +548,15 @@ fn rows_of(mut conversation: Conversation, bot: bool) -> (Vec<Entry>, Vec<u64>) 
             revisions.push(revision);
             if yours { began = rows.len(); }
         }
+    }
+    // (Further back than its newest: how the last turn went on, and how many steps it took, isn't
+    // here to say.)
+    if conversation.later.is_some() {
+        turn.whole = false;
+        turn.close(true, &mut rows, &mut revisions);
+        rows.push(Entry::Later);
+        revisions.push(0);
+        return (rows, revisions);
     }
     if !conversation.running {
         turn.close(false, &mut rows, &mut revisions);
@@ -767,7 +780,6 @@ fn agent_rows(step: Rc<Step>, revision: u64, bot: bool, group: &mut Option<usize
     // (Words its box marks as posted to a group chat went there whole, all its words joined: one
     // message line, after what it did.)
     let posted = step.posted().is_some();
-    let folded = step.folded();
     let mut words: Vec<usize> = Vec::new();
     let flush = |words: &mut Vec<usize>, error: bool, at: usize, rows: &mut Vec<Entry>, revisions: &mut Vec<u64>| {
         if words.is_empty() && !error {
@@ -779,7 +791,7 @@ fn agent_rows(step: Rc<Step>, revision: u64, bot: bool, group: &mut Option<usize
     };
     for (n, content) in step.content.iter().enumerate() {
         match content {
-            Content::Text(text) if !text.trim().is_empty() && !folded.contains(&n) => {
+            Content::Text(text) if !text.trim().is_empty() => {
                 if !posted {
                     *group = None;
                 }
@@ -792,7 +804,7 @@ fn agent_rows(step: Rc<Step>, revision: u64, bot: bool, group: &mut Option<usize
                 revisions.push(revision);
             }
             Content::Text(text) if text.trim().is_empty() => {}
-            Content::Reasoning { .. } | Content::Tool { .. } | Content::Text(_) => {
+            Content::Reasoning { .. } | Content::Tool { .. } => {
                 if !posted {
                     flush(&mut words, false, n, rows, revisions);
                 }
@@ -801,6 +813,10 @@ fn agent_rows(step: Rc<Step>, revision: u64, bot: bool, group: &mut Option<usize
                 if group.is_none() && matches!(content, Content::Tool { changed, .. } if !changed.is_empty()) {
                     let first = rows.iter().rposition(|row| !matches!(row, Entry::Changed { .. })).filter(|ix| ix + 1 < rows.len());
                     *group = first.filter(|ix| matches!(rows[*ix], Entry::Steps { .. }));
+                }
+                // (What a bot shows after other steps isn't of the message over them.)
+                if bot && shows_you(content) && group.is_some_and(|ix| shown_apart(rows, ix, &step)) {
+                    *group = None;
                 }
                 match *group {
                     Some(ix) => {
@@ -822,7 +838,7 @@ fn agent_rows(step: Rc<Step>, revision: u64, bot: bool, group: &mut Option<usize
                         if let (Some(Entry::Changed { joined, .. }), Some(before)) = (rows.last_mut(), revisions.last_mut()) {
                             (*joined, *before) = (true, revision.max(*before));
                         }
-                        rows.push(Entry::Changed { key: format!("changed-{}", record.id), record: Box::new(record.clone()), joined: false, ends_turn: false });
+                        rows.push(Entry::Changed { key: format!("changed-{}", record.id), record: Box::new(record.clone()), joined: false, ends_turn: false, at: step.time.created });
                         revisions.push(revision);
                     }
                 }
@@ -836,6 +852,29 @@ fn agent_rows(step: Rc<Step>, revision: u64, bot: bool, group: &mut Option<usize
         *group = None;
     }
     flush(&mut words, error, step.content.len(), rows, revisions);
+}
+
+/// Whether `content` is a picture or a file shown in the conversation itself.
+fn shows_you(content: &Content) -> bool {
+    matches!(content, Content::Tool { name, state, .. } if kuvo_box::pictures::is_made(name, state) && state["status"] == "completed")
+}
+
+/// Whether what `step` shows goes apart from the steps at `ix`: those go with the words over them,
+/// of another step, or what they showed was a while ago.
+fn shown_apart(rows: &[Entry], ix: usize, step: &Step) -> bool {
+    let Entry::Steps { items, .. } = &rows[ix] else { return false };
+    let over = ix.checked_sub(1).and_then(|over| match &rows[over] {
+        Entry::Words { step, .. } if items[0].0.id == step.id => Some(&step.id),
+        _ => None,
+    });
+    over.is_some_and(|over| *over != step.id) || shown_first_and_last(items).is_some_and(|(_, last)| step.time.created - last >= SHOWN_WITH)
+}
+
+/// When the first and the last of what `items` show in the conversation was there.
+fn shown_first_and_last(items: &[(Rc<Step>, usize)]) -> Option<(f64, f64)> {
+    let mut shown = items.iter().filter(|(step, n)| shows_you(&step.content[*n])).map(|(step, _)| step.time.completed.unwrap_or(step.time.created));
+    let first = shown.next()?;
+    Some((first, shown.next_back().unwrap_or(first)))
 }
 
 /// Whether a tool step sends words elsewhere, drawn as a message line: a message to a session or
@@ -1002,7 +1041,7 @@ pub fn render(
         (actions_row(&actions.of, matches!(entry, Entry::Message(_)), &actions, cx), shown)
     });
     let body: AnyElement = match entry {
-        Entry::Earlier => own,
+        Entry::Earlier | Entry::Later => own,
         Entry::Outgoing { words, pasted, files, failed, waits, held, editing, delivery_line, .. } => {
             let sel = Selectable::new(selection.clone(), SharedString::from(entry.key().to_owned()), &[]);
             // (Its words with the names written for its files, as the composer drew them; its files
@@ -1068,13 +1107,13 @@ pub fn render(
             let (open, chat) = (around.open_group_chat.clone(), chat.group_chat.clone());
             PlaceLine::new(SharedString::from(key.clone()), mark, name, says, move |window, cx| open(&chat, window, cx)).into_any_element()
         }
-        Entry::Asked { key, line, answer } => asked_line(key, line, answer, around),
+        Entry::Asked { key, line, answer, .. } => asked_line(key, line, answer, around),
         // (Open again, it's the card over the composer: its place here is empty.)
         Entry::Proposed { record, .. } if around.records.as_ref().is_some_and(|records| records.open.contains(&record.id)) => {
             let selector = format!("entry-{}", entry.key());
             return div().debug_selector(move || selector).w_full().when(ix == 0, |d| d.pt(space::S6)).into_any_element();
         }
-        Entry::Proposed { id, record } => {
+        Entry::Proposed { id, record, .. } => {
             let fold = Fold::Card(id.clone(), 0);
             let whole = open.contains(&fold);
             crate::proposal::record(record, around.records.as_ref(), whole, Rc::new(move |_, cx| toggle(fold.clone(), cx)), cx)
@@ -1105,13 +1144,13 @@ pub fn render(
     };
     match bot {
         Some(row) => {
-            // (How tall its first line is, which the face stands beside.)
-            let first = match entry {
-                Entry::TurnEnd { danger: true, .. } => Notice::line_height(),
-                Entry::Words { parts, .. } if parts.is_empty() => Notice::line_height(),
-                _ => TextRole::Reading.line_height(),
+            let gap = match row.next {
+                _ if nothing => px(0.),
+                Next::Message => space::S6,
+                Next::Its => PARAGRAPHS,
+                Next::Other => if matches!(entry, Entry::Words { .. } | Entry::Steps { .. }) { space::S5 } else { gap },
             };
-            framed_for_bot(ix, entry.key(), body, gap, actions, (row, &around.worker, first), looks)
+            frame_for_bot(ix, entry, body, gap, actions, row, around, looks)
         }
         None => framed(ix, entry.key(), body, gap, actions),
     }
@@ -1178,25 +1217,26 @@ pub fn frame_with(ix: usize, key: &str, body: AnyElement, last: bool, actions: O
     framed(ix, key, body, if last { space::S8 } else { space::S5 }, actions)
 }
 
-/// [`frame_with`], for a row of a bot's own chat: its face where a message starts, and the row beside it.
-pub fn frame_for_bot(ix: usize, key: &str, body: AnyElement, actions: Option<(AnyElement, bool)>, row: BotRow, worker: &Worker, looks: &Looks) -> AnyElement {
-    framed_for_bot(ix, key, body, space::S5, actions, (row, worker, TextRole::Reading.line_height()), looks)
-}
-
-fn framed_for_bot(ix: usize, key: &str, body: AnyElement, gap: gpui::Pixels, actions: Option<(AnyElement, bool)>, (row, worker, first): (BotRow, &Worker, gpui::Pixels), looks: &Looks) -> AnyElement {
+/// [`frame_with`], for `entry` of a bot's own chat: its face and its time where a message starts,
+/// and what it says in line under the time.
+#[allow(clippy::too_many_arguments)]
+pub fn frame_for_bot(ix: usize, entry: &Entry, body: AnyElement, gap: gpui::Pixels, actions: Option<(AnyElement, bool)>, row: BotRow, around: &Around, looks: &Looks) -> AnyElement {
+    let key = entry.key();
     if !row.inset {
         return framed(ix, key, body, gap, actions);
     }
-    let face = row.face.then(|| {
-        let selector = format!("face-{key}");
-        div().debug_selector(move || selector).absolute().top_0().left_0().h(first).flex().items_center().child(MessageFace::new(worker.clone()))
+    let head = row.began.map(|time| {
+        let said = crate::time::said_at(time, around.now);
+        // (Words have their line's own room over them.)
+        let room = if matches!(entry, Entry::Words { parts, .. } if !parts.is_empty()) { px(0.) } else { space::S1 };
+        div().pb(room).child(MessageHead::new(key, around.worker.clone(), said))
     });
     let actions = actions.map(|(actions, shown)| {
         let shows = MessageActions::new(SharedString::from(format!("actions-{key}")), format!("row-{key}"), shown, actions).on_reach(looks.reach.clone());
-        // (The time has a little room around it: its digits are what lines up with the words.)
+        // (A button has a little room around its mark, which is what lines up with the words.)
         div().absolute().left(bot_message_inset() - space::S1).right_0().bottom(-ACTIONS).h(ACTIONS).child(shows)
     });
-    let body = div().relative().w_full().min_w_0().pl(bot_message_inset()).child(body).children(face).children(actions);
+    let body = div().relative().w_full().min_w_0().children(head).child(div().w_full().min_w_0().pl(bot_message_inset()).child(body)).children(actions);
     framed(ix, key, body.into_any_element(), gap, None)
 }
 
@@ -1236,8 +1276,8 @@ pub(crate) const ACTIONS: gpui::Pixels = space::S5;
 pub struct Actions {
     /// The row whose words they're of.
     pub of: String,
-    /// When the message was written (ms since 1970).
-    pub time: f64,
+    /// When the message was written (ms since 1970); none where it says so itself.
+    pub time: Option<f64>,
     /// Shown now, the pointer being on another row of its reply.
     pub shown: bool,
     /// Now, for saying its day.
@@ -1289,27 +1329,45 @@ pub fn reply_ends(rows: &[Entry]) -> Vec<Option<usize>> {
     ends
 }
 
-/// Where a row stands in a bot's own chat. What a turn says there is one message: its face where it
-/// starts, and under it one row with its time, Copy and Quote.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Where a row stands in a bot's own chat. Everything it wrote apart is a message there, with its
+/// face and its time over it, and Copy and Quote under its words. A picture or a file it showed
+/// goes with the words it was shown with; a card, a change and how its turn ended go with the
+/// message before them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct BotRow {
     /// It's in the bot's column, beside its face; not what you wrote.
     pub inset: bool,
-    pub face: bool,
+    /// Where a message starts: when it was written.
+    pub began: Option<f64>,
+    pub next: Next,
     /// A group chat's line, with another right under it.
     pub listed: bool,
     /// Its turn's end, which the message has said more of already (why its agent stopped).
     pub said: bool,
-    /// The last words of the message, which its actions are of and under; none while its turn goes on.
+    /// The words of its message, which its actions are of and under; none while they're written.
     pub end: Option<usize>,
 }
 
-/// How far a bot's message has come, row by row.
+/// What comes under a row of a bot's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Next {
+    #[default]
+    Other,
+    /// Its next message.
+    Message,
+    /// The words its pictures go with.
+    Its,
+}
+
+/// Words this soon after pictures are what they're shown with.
+const SHOWN_WITH: f64 = 60_000.;
+
+/// How far a bot's turn has come, row by row.
 #[derive(Clone, Copy, PartialEq)]
 enum Told {
     Nothing,
     Some,
-    /// Its turn is over.
+    /// It's over.
     All,
 }
 
@@ -1324,24 +1382,42 @@ pub fn bot_rows(rows: &[Entry], there: impl Fn(usize) -> bool, unread: impl Fn(&
         Entry::Proposed { .. } => there(ix),
         _ => true,
     };
-    let close = |stands: &mut Vec<BotRow>, message: &mut Vec<usize>, running: bool| {
-        let message = std::mem::take(message);
-        for (n, &ix) in message.iter().enumerate() {
+    let close = |stands: &mut Vec<BotRow>, turn: &mut Vec<usize>, running: bool| {
+        let turn = std::mem::take(turn);
+        for (n, &ix) in turn.iter().enumerate() {
             stands[ix].inset = true;
             stands[ix].said = matches!(&rows[ix], Entry::TurnEnd { danger: true, actions, .. } if actions.is_empty())
-                && message[..n].iter().any(|&before| matches!(&rows[before], Entry::Words { error: true, step, .. } if step.stopped().is_some()));
+                && turn[..n].iter().any(|&before| matches!(&rows[before], Entry::Words { error: true, step, .. } if step.stopped().is_some()));
         }
-        // (While it works its face is on the line that says what it's doing.)
-        if running { return; }
-        let words = message.iter().copied().rfind(|&ix| copies(&rows[ix]));
-        for &ix in &message {
-            stands[ix].end = words;
+        let seen: Vec<usize> = turn.iter().copied().filter(|&ix| shows(ix) && !stands[ix].said).collect();
+        let mut starts = Vec::new();
+        for (n, &ix) in seen.iter().enumerate() {
+            // (Not where a summary, or something of yours, stands between them.)
+            let before = n.checked_sub(1).map(|n| seen[n]).filter(|before| (before + 1..ix).all(|between| turn.binary_search(&between).is_ok()));
+            let goes_on = before.is_some_and(|before| match (&rows[before], &rows[ix]) {
+                // (Those that go with the words over them stay there.)
+                (Entry::Steps { items, ended_on: None, .. }, Entry::Words { step, parts, .. }) if !parts.is_empty() => {
+                    let its = starts.last() == Some(&before) && shown_first_and_last(items).is_some_and(|(_, last)| step.time.created - last < SHOWN_WITH);
+                    if its { stands[before].next = Next::Its; }
+                    its
+                }
+                (_, Entry::Words { parts, .. }) => parts.is_empty(),
+                (before, Entry::Steps { items, ended_on: None, .. }) => matches!(before, Entry::Words { step, .. } if items.iter().any(|(shown, _)| shown.id == step.id)),
+                _ => true,
+            });
+            if !goes_on {
+                stands[ix].began = Some(shown_at(&rows[ix]));
+                starts.push(ix);
+            }
         }
-        if let Some(first) = message.iter().copied().find(|&ix| shows(ix)) {
-            stands[first].face = true;
+        for message in seen.chunk_by(|_, ix| !starts.contains(ix)) {
+            let words = message.iter().copied().rfind(|&ix| copies(&rows[ix])).filter(|&ix| !(running && turn.last() == Some(&ix) && being_written(&rows[ix])));
+            for &ix in message {
+                stands[ix].end = words;
+            }
         }
     };
-    let mut message: Vec<usize> = Vec::new();
+    let mut turn: Vec<usize> = Vec::new();
     let mut told = Told::Nothing;
     for (ix, row) in rows.iter().enumerate() {
         match row {
@@ -1349,43 +1425,66 @@ pub fn bot_rows(rows: &[Entry], there: impl Fn(usize) -> bool, unread: impl Fn(&
             Entry::Outgoing { .. } => {}
             Entry::Message(note) if unread(note.id()) => stands[ix].inset = true,
             Entry::Working(_) => {
-                close(&mut stands, &mut message, told != Told::All);
+                close(&mut stands, &mut turn, told != Told::All);
                 told = Told::Nothing;
             }
             Entry::Message(note) => match &**note {
                 // (A summary, or a command you ran, while its turn goes on.)
                 note if !matches!(note, Message::User(_)) && told == Told::Some => {}
                 _ => {
-                    close(&mut stands, &mut message, false);
+                    close(&mut stands, &mut turn, false);
                     told = Told::Nothing;
                 }
             },
-            Entry::Earlier => {}
+            Entry::Earlier | Entry::Later => {}
             Entry::Group { .. } => {
-                close(&mut stands, &mut message, false);
+                close(&mut stands, &mut turn, false);
                 told = Told::Nothing;
                 stands[ix].inset = true;
                 stands[ix].listed = matches!(rows.get(ix + 1), Some(Entry::Group { .. }));
             }
             Entry::Words { ends_turn, .. } | Entry::Steps { ends_turn, .. } | Entry::Sent { ends_turn, .. } | Entry::Changed { ends_turn, .. } => {
                 if told == Told::All {
-                    close(&mut stands, &mut message, false);
+                    close(&mut stands, &mut turn, false);
                 }
-                message.push(ix);
+                turn.push(ix);
                 told = if *ends_turn { Told::All } else { Told::Some };
             }
             Entry::Count(_) | Entry::TurnEnd { .. } | Entry::Limit { .. } => {
-                message.push(ix);
+                turn.push(ix);
                 told = Told::All;
             }
             Entry::Asked { .. } | Entry::Proposed { .. } => {
-                message.push(ix);
+                turn.push(ix);
                 if told != Told::All { told = Told::Some; }
             }
         }
     }
-    close(&mut stands, &mut message, false);
+    close(&mut stands, &mut turn, false);
+    let mut under: Option<usize> = None;
+    for ix in (0..rows.len()).rev().filter(|&ix| shows(ix)) {
+        if stands[ix].said { continue; }
+        if stands[ix].inset && under.is_some_and(|under| stands[under].began.is_some()) {
+            stands[ix].next = Next::Message;
+        }
+        under = Some(ix);
+    }
     stands
+}
+
+/// When what a bot's row shows was: of several pictures, the first.
+fn shown_at(entry: &Entry) -> f64 {
+    match entry {
+        Entry::Words { step, .. } | Entry::Sent { step, .. } => step.time.created,
+        Entry::Steps { items, .. } => shown_first_and_last(items).map(|(first, _)| first).or(items.last().map(|(step, _)| step.time.created)).unwrap_or_default(),
+        Entry::Asked { at, .. } | Entry::Proposed { at, .. } | Entry::Changed { at, .. } | Entry::TurnEnd { at, .. } | Entry::Limit { at, .. } => *at,
+        _ => 0.,
+    }
+}
+
+/// Whether the words of `entry` are still coming.
+fn being_written(entry: &Entry) -> bool {
+    matches!(entry, Entry::Words { step, parts, .. } if step.time.completed.is_none() && parts.last().is_some_and(|last| last + 1 == step.content.len()))
 }
 
 /// A step that only failed, where its box says why at the turn's end: nothing to see of it.
@@ -1443,14 +1542,14 @@ pub(crate) fn actions_row(key: &str, yours: bool, actions: &Actions, cx: &App) -
     let c = &cx.theme().colors;
     let id = |what: &str| SharedString::from(format!("{what}-{key}"));
     let (copy, quote, edit) = (actions.copy.clone(), actions.quote.clone(), actions.edit.clone());
-    let time = {
-        let clock = crate::time::clock(actions.time);
-        let when = crate::time::when(actions.time, actions.now);
+    let time = actions.time.map(|time| {
+        let clock = crate::time::clock(time);
+        let when = crate::time::when(time, actions.now);
         div().id(id("message-time")).debug_selector({ let selector = format!("message-time-{key}"); move || selector }).px(space::S1).text_ui(TypeSize::Caption).text_color(c.text_faint).child(clock.clone()).when(when != clock, |d| {
         let when = SharedString::from(when.clone());
         d.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(when.clone()).build(cx))
         })
-    };
+    });
     div()
         .debug_selector({ let selector = format!("message-actions-{key}"); move || selector })
         .size_full()
@@ -1458,7 +1557,7 @@ pub(crate) fn actions_row(key: &str, yours: bool, actions: &Actions, cx: &App) -
         .items_center()
         .gap(space::S0_5)
         .when(yours, |d| d.justify_end())
-        .child(time)
+        .children(time)
         .children(copy.map(|copy| {
             Button::icon_only(id("message-copy"), if actions.copied { IconName::Check } else { IconName::Copy }, if actions.copied { "Copied" } else { "Copy" })
                 .ghost()
@@ -1543,6 +1642,17 @@ fn letter_units(letter: &Letter, base: &[u32], opened: bool, items: Option<&Item
         units.extend(Notice::units(&[base, &[NOTICE]].concat(), error, ""));
     }
     units
+}
+
+/// The message what's drawn at `path` of `entry` is in: one of its turn's steps', where it's a line
+/// that opens them.
+pub(crate) fn message_at<'a>(entry: &'a Entry, path: &[u32]) -> &'a str {
+    match entry {
+        Entry::Words { step, .. } | Entry::Sent { step, .. } => &step.id,
+        Entry::Steps { items, .. } => path.first().and_then(|&at| items.get(at as usize)).or(items.first()).map_or("", |(step, _)| &step.id),
+        Entry::Count(_) | Entry::Working(_) => entry.line().zip(path.first()).and_then(|((_, did), &at)| did.get(at as usize)).map_or("", |(step, _)| &step.id),
+        _ => entry.key(),
+    }
 }
 
 /// Read the full text without expanding the transcript. When visiting a hit, open only
@@ -2859,7 +2969,7 @@ pub fn sent_letters(step: &Step, part: usize) -> Vec<Letter> {
         from: sent.to,
         status: None,
         said: sent.text,
-        preview: None,
+        preview: answered.as_ref().filter(|_| kind == Kind::Answered).and_then(|answered| Some(answered.answer.as_ref()?.line.clone())),
         target: sent.session.clone().map(Opens::Session),
         busy: sent.busy,
         error: sent.error,
@@ -3465,17 +3575,20 @@ fn your_answer(id: &str, answer: &kuvo_box::messages::YourAnswer, words: AnyElem
 /// Where something was asked that's answered further down: it shows the answer.
 fn asked_line(key: &str, line: &str, answer: &str, around: &Around) -> AnyElement {
     let selector = SharedString::from(format!("asked-{key}"));
-    let button = Button::new(selector.clone(), line.to_owned()).ghost().size(ButtonSize::Small).icon(IconName::Question).accessible_name(format!("{line}. Show your answer"));
+    let button = Button::new(selector.clone(), line.to_owned()).ghost().size(ButtonSize::Small).icon(IconName::Question).shrinks().hanging().label_selector(format!("{selector}-label")).accessible_name(format!("{line}. Show your answer"));
     let button = match around.records.as_ref().map(|records| records.reveal.clone()) {
         Some(reveal) => { let answer = answer.to_owned(); button.on_click(move |_, _, cx| reveal(&answer, cx)) }
         None => button,
     };
-    div().debug_selector(move || selector.to_string()).w_full().min_w_0().flex().child(button).into_any_element()
+    div().debug_selector(move || format!("{selector}-row")).w_full().min_w_0().flex().child(button).into_any_element()
 }
 
+/// A line between the messages, in the middle: what's too long for it goes on below, never past
+/// the conversation's edge.
 fn quiet_line(words: String, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
-    div().flex().justify_center().text_ui(TypeSize::Caption).text_color(c.text_faint).child(words).into_any_element()
+    let words = div().debug_selector(|| "quiet-line-words".into()).min_w_0().max_w_full().text_center().child(words);
+    div().debug_selector(|| "quiet-line".into()).w_full().min_w_0().flex().justify_center().text_ui(TypeSize::Caption).text_color(c.text_faint).child(words).into_any_element()
 }
 
 /// The room the working line takes, with the gap under it.
@@ -3532,18 +3645,18 @@ mod tests {
         }).collect()
     }
 
-    /// In a bot's chat, the rows with its face, and where each message's actions are.
+    /// In a bot's chat, the rows a message of its starts at, and where each message's actions are.
     fn faces(rows: &[Entry], stands: &[BotRow]) -> (Vec<String>, Vec<String>) {
-        let faces = rows.iter().zip(stands).filter(|(_, row)| row.face).map(|(entry, _)| entry.key().to_owned()).collect();
+        let faces = rows.iter().zip(stands).filter(|(_, row)| row.began.is_some()).map(|(entry, _)| entry.key().to_owned()).collect();
         let mut ends: Vec<usize> = stands.iter().filter_map(|row| row.end).collect();
         ends.dedup();
         (faces, ends.into_iter().map(|ix| rows[ix].key().to_owned()).collect())
     }
 
-    // A bot's turn is one message: its face is where the first of it is to be seen, one that says
-    // nothing has none, and a change it made at its end doesn't join it to the next one.
+    // Everything a bot wrote apart starts a message, also while it works; a turn that says nothing
+    // starts none, and a change it made at its end goes with what it said before it.
     #[test]
-    fn a_bots_turn_is_one_message() {
+    fn everything_a_bot_wrote_apart_is_a_message() {
         let says = |id: &str, at: f64| step(id, at, json!([tool_part(&format!("t-{id}"), "shell", "completed", json!({ "command": "ls" })), { "type": "text", "text": "Done." }]));
         let idle = |id: &str, at: f64| json!({ "type": "idle", "id": id, "time": { "created": at }, "outcome": "succeeded" });
         let mut changed = tool_part("t-d", "kuvo-browser_set_job", "completed", json!({ "job": "Watch CI." }));
@@ -3563,13 +3676,51 @@ mod tests {
         assert!(rows.iter().any(|row| matches!(row, Entry::Changed { .. })) && !rows.iter().any(|row| matches!(row, Entry::Count(_))));
         assert!(rows.iter().zip(&stands).all(|(entry, row)| row.inset != matches!(entry.key(), "m1" | "m2" | "m3")));
 
-        // While the last one runs, its face is on the line that says so. Where nothing of it is to
-        // be seen, what came before keeps its own.
-        for (upto, wanted) in [(7, ["a#1", "b#1"].as_slice()), (5, &["a#1", "b#1"]), (10, &["a#1", "b#1"])] {
+        // While the last one runs, or nothing of it is to be seen, what came before stays as it is.
+        for (upto, wanted) in [(7, ["a#1", "b#1"].as_slice()), (5, &["a#1", "b#1"]), (10, &["a#1", "b#1", "d"])] {
             let (rows, _) = bot_entries(conversation(json!(messages.as_array().unwrap()[..upto]), true, None));
             assert_eq!(faces(&rows, &bot_rows(&rows, |_| false, |_| false)).0, wanted, "{upto}");
             assert!(live(&rows).turn.is_none());
         }
+    }
+
+    // What it showed goes with the words it came with: those of the same step, else those right
+    // after it, but not ones from later. Words that are still coming can't be copied yet, and each
+    // message's actions are of its own words.
+    #[test]
+    fn what_a_bot_shows_goes_with_its_words() {
+        let picture = |id: &str| tool_part(id, "kuvo_show_file", "completed", json!({ "path": "/a.png" }));
+        let says = |words: &str| json!({ "type": "text", "text": words });
+        let mut writes = step("f", 200_000., json!([says("Nearly")]));
+        writes["time"] = json!({ "created": 200_000. });
+        writes["finish"] = Value::Null;
+        let messages = json!([{ "type": "user", "id": "m1", "time": { "created": 100 }, "text": "Draw it" },
+            step("a", 1_000., json!([says("Here it is."), picture("p1")])),
+            step("b", 2_000., json!([picture("p2")])), step("c", 3_000., json!([says("And in dark.")])),
+            step("d", 10_000., json!([picture("p3")])), step("e", 100_000., json!([says("It took long.")])), writes]);
+        let (rows, _) = bot_entries(conversation(messages, true, None));
+        assert_eq!(keys(&rows), ["m1", "a", "a#1", "b", "c", "d", "e", "f", "working"]);
+        let stands = bot_rows(&rows, |_| true, |_| false);
+        assert_eq!(stands.iter().map(|row| row.began).collect::<Vec<_>>(), [None, Some(1_000.), None, Some(2_000.), None, Some(10_000.), Some(100_000.), Some(200_000.), None]);
+        assert_eq!(stands.iter().map(|row| row.end).collect::<Vec<_>>(), [None, Some(1), Some(1), Some(4), Some(4), None, Some(6), None, None]);
+        assert_eq!((stands[2].next, stands[3].next, stands[5].next), (Next::Message, Next::Its, Next::Message));
+        assert_eq!(stands[7].next, Next::Other, "the line of what it's doing isn't one");
+
+        let (rows, _) = bot_entries(conversation(json!([step("b", 2_000., json!([picture("p2")])), step("c", 61_000., json!([says("In dark.")]))]), false, None));
+        let stands = bot_rows(&rows, |_| true, |_| false);
+        assert_eq!((stands[0].began, stands[0].next, stands[0].end, stands[1].began), (Some(2_000.), Next::Its, Some(1), None));
+
+        // One that took long to make is from when it was there, whatever ran since, and one much
+        // later is a message of its own.
+        let made = |id: &str| tool_part(id, "generate_image", "completed", json!({ "prompt": "It" }));
+        let mut slow = step("b", 2_000., json!([made("p2")]));
+        slow["time"]["completed"] = json!(300_000.);
+        let ran = |id: &str, at: f64| step(id, at, json!([tool_part(&format!("t-{id}"), "shell", "completed", json!({ "command": "ls" }))]));
+        let messages = json!([step("a", 1_000., json!([says("Drawing it.")])), ran("r1", 1_500.), slow, ran("r2", 310_000.), step("c", 320_000., json!([made("p3")])), ran("r3", 330_000.), step("d", 500_000., json!([made("p4")])), step("e", 501_000., json!([says("Three of them.")]))]);
+        let (rows, _) = bot_entries(conversation(messages, false, None));
+        let shown = |ix: usize| matches!(&rows[ix], Entry::Steps { items, .. } if items.iter().any(|(step, n)| shows_you(&step.content[*n])));
+        let began: Vec<_> = rows.iter().zip(bot_rows(&rows, shown, |_| false)).filter_map(|(row, stands)| Some((row.key(), stands.began?))).collect();
+        assert_eq!(began, [("a", 1_000.), ("r1", 300_000.), ("d", 500_000.)]);
     }
 
     // A summary doesn't end what it's at, and its end is hidden only where the reason is said.
@@ -3580,7 +3731,7 @@ mod tests {
         let messages = json!([{ "type": "user", "id": "m1", "time": { "created": 100 }, "text": "Build it" },
             step("a", 200., json!([ran("a"), { "type": "text", "text": "Halfway." }])), summary, step("b", 400., json!([ran("b")]))]);
         let (rows, _) = bot_entries(conversation(messages.clone(), true, None));
-        assert_eq!(faces(&rows, &bot_rows(&rows, |_| false, |_| false)), (vec![], vec![]), "it's still at it");
+        assert_eq!(faces(&rows, &bot_rows(&rows, |_| false, |_| false)), (vec!["a#1".to_owned()], vec!["a#1".to_owned()]), "it's still at it");
         let (rows, _) = bot_entries(conversation(messages, false, None));
         assert_eq!(faces(&rows, &bot_rows(&rows, |_| false, |_| false)), (vec!["a#1".to_owned()], vec!["a#1".to_owned()]));
 
@@ -3808,9 +3959,9 @@ mod tests {
         ]), false, None));
         let ends: Vec<&Entry> = rows.iter().filter(|row| matches!(row, Entry::TurnEnd { .. })).collect();
         assert_eq!(ends, [
-            &Entry::TurnEnd { actions: vec![], detail: None, id: "i1".into(), line: "Halted by you".into(), danger: false },
-            &Entry::TurnEnd { actions: vec![], detail: None, id: "i2".into(), line: "It broke".into(), danger: true },
-            &Entry::TurnEnd { actions: vec![], detail: None, id: "i4".into(), line: "The turn didn’t finish".into(), danger: true },
+            &Entry::TurnEnd { actions: vec![], detail: None, id: "i1".into(), line: "Halted by you".into(), danger: false, at: 2. },
+            &Entry::TurnEnd { actions: vec![], detail: None, id: "i2".into(), line: "It broke".into(), danger: true, at: 4. },
+            &Entry::TurnEnd { actions: vec![], detail: None, id: "i4".into(), line: "The turn didn’t finish".into(), danger: true, at: 7. },
         ]);
         let mut running = conversation(json!([{ "type": "user", "id": "u1", "time": { "created": 1 }, "text": "Go" }]), true, None);
         running.working_title = Some("Busy".into());
@@ -4333,6 +4484,28 @@ mod tests {
         assert_eq!(sent, [Letter { kind: Kind::Answered, from: "Pricing copy".into(), status: None, said: "Not on production.".into(), preview: None, target: Some(Opens::Session("ses_copy".into())), busy: false, error: None, note: None }]);
         assert_eq!(sent[0].line(false), ("Answered".into(), Some("Pricing copy".into())));
         assert!(matches!(&rows[1], Entry::Steps { .. }), "unnamed by its box: a step");
+    }
+
+    /// An answer to several questions, given as JSON, reads as its box words it: in one line, and each
+    /// question with its answer once it's opened. One its box doesn't word stays as it was written.
+    #[test]
+    fn an_answer_to_several_questions_reads_as_words() {
+        let raw = r#"{"1": "Wait for it", "2": "Yes"}"#;
+        let letter = |words: Option<Value>| {
+            let mut named = json!({ "session": "ses_copy", "title": "Pricing copy" });
+            if let Some(words) = words {
+                named["answer"] = words;
+            }
+            let tool = json!({ "type": "tool", "id": "t1", "name": "kuvo-browser_answer_ask", "title": "Answered a session", "answeredSession": named, "state": {
+                "status": "completed", "input": { "session": "Pricing", "ask": "ask_1", "answer": raw, "reason": "As agreed." }, "content": [{ "type": "text", "text": "Answered." }] } });
+            let (rows, _) = entries(conversation(json!([step("a1", 1.0, json!([tool]))]), false, None));
+            let Entry::Sent { step, part, .. } = &rows[0] else { panic!("the answer, as words sent") };
+            sent_letters(step, *part).remove(0)
+        };
+        let whole = "**Go on now?**\n\nWait for it\n\n**Tell the testers?**\n\nYes";
+        let several = letter(Some(json!({ "line": "Now: Wait for it; Testers: Yes", "words": whole })));
+        assert_eq!((several.folded_line().as_str(), several.said.as_str()), ("Now: Wait for it; Testers: Yes", whole));
+        assert_eq!((letter(None).folded_line().as_str(), letter(None).said.as_str()), (raw, raw));
     }
 
     /// The question kept open is the one its box names, and only that: never a guess.

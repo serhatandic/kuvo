@@ -37,17 +37,17 @@ pub(in crate::queue) fn runs(numbers: Vec<u64>) -> Vec<[u64; 2]> {
     )
 }
 
-impl Numbers {
-    pub async fn used(&self) -> Result<Vec<[u64; 2]>, Error> {
-        self.ledger(|ledger| ranges(ledger.get("used"))).await
+impl Turn {
+    pub fn used(&self) -> Result<Vec<[u64; 2]>, Error> {
+        Ok(ranges(self.store.fields(state::NUMBERS)?.get("used")))
     }
 
-    pub(crate) async fn asking_claims(&self) -> Result<Vec<[u64; 2]>, Error> {
-        self.ledger(|ledger| ranges(ledger.get("asking").and_then(|ask| ask.get("claims")))).await
+    pub fn asking_claims(&self) -> Result<Vec<[u64; 2]>, Error> {
+        Ok(ranges(self.store.fields(state::NUMBERS)?.get("asking").and_then(|ask| ask.get("claims"))))
     }
 
-    pub async fn claim(
-        &self,
+    pub fn claim(
+        &mut self,
         numbers: Vec<u64>,
         restores: Vec<u64>,
         high: u64,
@@ -57,11 +57,11 @@ impl Numbers {
         if claimed.is_empty() {
             return Ok(None);
         }
-        self.change(high, move |ledger, scope| {
+        self.change(high, |ledger, scope| {
             let ready = !scope.setup.as_ref().is_some_and(|setup| setup.merging);
             if ready
                 && scope.main()
-                && let Some(ceiling) = ledger.ceiling(scope.setup.as_ref(), scope.lease)
+                && let Some(ceiling) = ledger.ceiling(scope.setup.as_ref(), scope.lease.as_ref())
                 && ledger.claim_room(&claimed, 0, ceiling)
             {
                 let granted = ledger.grant_claims("self", &claimed, ceiling);
@@ -93,7 +93,6 @@ impl Numbers {
             ledger.fields.insert("asking".into(), ask);
             Ok(None)
         })
-        .await
     }
 }
 

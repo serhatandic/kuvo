@@ -301,6 +301,8 @@ pub(super) fn register(routes: &mut Registry, settings: Arc<Settings>) {
             let mut ctx = ctx.for_tab(tab.0).await;
             let mut completed = ctx.parts.as_ref().map(|p| p.changed.subscribe());
             let mut changed = ctx.settings.changed.subscribe();
+            use kuvo_store::settings_store::{APPROVAL, SETTINGS, WORK};
+            let mut chosen = kuvo_store::settings_store::changes(&ctx.settings.home, &[SETTINGS, WORK, APPROVAL]);
             let mut agent = matches!(tab.0, "accounts" | "agents").then(|| ctx.settings.agent_feed.as_ref().map(|feed| feed.subscribe())).flatten();
             let mut merges = matches!(tab.0, "storage" | "overview").then(|| ctx.settings.worktrees.merges.changed.subscribe());
             let mut old = (tab.0 == "storage").then(|| ctx.settings.old_sessions.changed.subscribe());
@@ -346,6 +348,7 @@ pub(super) fn register(routes: &mut Registry, settings: Arc<Settings>) {
                         _ = watched(&mut completed) => ctx.refresh = false,
                         _ = ctx.cancel.cancelled() => break,
                         result = changed.changed() => if result.is_err() { break; },
+                        _ = chosen.changed() => {},
                         _ = agent_events(&mut agent) => {},
                         _ = watched(&mut merges) => {},
                         _ = watched(&mut old) => {},

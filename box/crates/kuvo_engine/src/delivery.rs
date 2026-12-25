@@ -45,6 +45,7 @@ use crate::{
 
 mod owner_queue;
 
+/// The most that wait for one computer.
 const MAX_PENDING: usize = 200;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -1332,10 +1333,10 @@ impl Delivery {
             ));
         }
         let rows = pending(&self.store).await.map_err(store_error)?;
-        if rows.len() >= MAX_PENDING {
+        if rows.iter().filter(|(_, op)| op.owner == owner).count() >= MAX_PENDING {
             return Err(Refusal::new(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "Too many messages are waiting for their computers.",
+                "Too many messages are waiting for that computer.",
             ));
         }
         let at = rows.last().map_or(disk::now(), |(prior, _)| {
@@ -1687,7 +1688,7 @@ impl Delivery {
             queue::snapshot(engine, session, true).await?
         } else {
             let mut shown = json!({"paused":false,"held":[],"items":[]});
-            crate::queue::actions::bar(&mut shown);
+            crate::queue::actions::bar(&mut shown, false);
             shown
         };
         let mut items = match shown["items"].as_array_mut() {

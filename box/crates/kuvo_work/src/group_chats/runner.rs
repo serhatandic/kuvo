@@ -97,8 +97,8 @@ impl Runner {
         let snapshot = match self.store.load(&key.id) {
             Ok(group_chat) if group_chat.group_chat == *key => Some(watch::channel(Arc::new(group_chat)).0),
             Err(GroupChatError::Missing) => None,
-            Ok(_) => return Err(GroupChatError::Conflict),
-            Err(e) => return Err(e),
+            // (It's asked again each time, and opens once it can.)
+            _ => return Err(store::unopened()),
         };
         let (tx, rx) = mpsc::channel(64);
         let mailbox = Mailbox {
@@ -142,6 +142,7 @@ impl GroupChatActor for Runner {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
+            .filter(|saved| !saved.borrow().deleted)
             .map(Snapshot::subscribe)
             .ok_or(GroupChatError::Missing)
     }
@@ -187,8 +188,12 @@ impl Actor {
             .map(|tx| tx.borrow().clone())
     }
     fn save(&self, group_chat: GroupChat, previous: Option<u64>) -> Reply<()> {
-        self.store.save(&group_chat, previous)?;
-        news::committed(self.current().as_deref(), &group_chat);
+        let current = self.current();
+        match current.as_deref().filter(|saved| Some(saved.revision) == previous) {
+            Some(saved) => self.store.save_since(&group_chat, saved)?,
+            None => self.store.save(&group_chat, previous)?,
+        }
+        news::committed(current.as_deref(), &group_chat);
         let mut snapshot = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(tx) = snapshot.as_ref() {
             tx.send_replace(Arc::new(group_chat));
@@ -236,9 +241,11 @@ impl Actor {
         let last = group_chat.updated_at;
         group_chat.revision += 1;
         group_chat.updated_at = now.max(last);
+        // (Reading does nothing twice, and what was read isn't worth a copy of its own.)
+        let reads = matches!(&c, Command::Tool(call) if matches!(call.tool, GroupChatTool::GroupChatRead(_)));
         let outcome = group_chat.apply(self.host.as_ref(), c)?;
         if let (Some((origin, operation, digest)), Outcome::Receipt(response)) =
-            (identity, &outcome)
+            (identity.filter(|_| !reads), &outcome)
         {
             group_chat.receipts.push(Receipt {
                 origin,
@@ -292,10 +299,12 @@ impl Actor {
                     let waits=match &delivery.effect{
                         Effect::Task(_)=>!matches!(error,GroupChatError::Refused(_)),
                         Effect::Note{..}|Effect::Card{..}|Effect::Cancel(_)=>matches!(error,GroupChatError::Unavailable(_)),
+                        // (A conversation that isn't there has nothing to forget.)
+                        Effect::Forget(_)=>!matches!(error,GroupChatError::Missing|GroupChatError::Refused(_)|GroupChatError::Conflict),
                         _=>false,
                     };
                     if waits{
-                        if matches!(delivery.effect,Effect::Card{tell:true,..}|Effect::Task(_)){
+                        if matches!(delivery.effect,Effect::Card{tell:true,..}|Effect::Task(_)|Effect::Forget(_)){
                             let at=Instant::now()+Duration::from_secs(60);
                             again=Some(at);
                             alarm=Some(alarm.map_or(at,|old:Instant|old.min(at)));
@@ -383,14 +392,14 @@ impl Actor {
                 _ => d.status == DeliveryStatus::Pending,
             };
             active.retain(|id, handle| {
-                if group_chat.outbox.iter().any(|d| d.id == *id && pending(d)) {
+                if group_chat.deliveries().any(|d| d.id == *id && pending(d)) {
                     true
                 } else {
                     handle.abort();
                     false
                 }
             });
-            for d in group_chat.outbox.iter().filter(|d| pending(d)) {
+            for d in group_chat.deliveries().filter(|d| pending(d)) {
                 if active.contains_key(&d.id) && !(resume && active[&d.id].is_aborted()) {
                     continue;
                 }
@@ -541,7 +550,7 @@ mod tests {
                 computer: key.computer.clone(),
                 prompt: key.prompt.clone(),
                 grant: Some(key),
-                work_source: None,
+                work_source: None, whole: None,
                 tool: serde_json::from_value(json!({"name":name,"arguments":args})).unwrap(),
             })
         }
@@ -569,7 +578,7 @@ mod tests {
                 conversation: "ses_lead".into(),
                 prompt: "home".into(),
                 grant: None,
-                work_source: None,
+                work_source: None, whole: None,
                 tool: GroupChatTool::GroupChatOpen(Open {
                     name: "Review".into(),
                     purpose: "Ready?".into(),
@@ -780,7 +789,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_result_reads_as_the_leaders_message() {
         let said = |chat: &GroupChat| result::words(chat, chat.result().unwrap());
-        let mut s = Script::new();
+        let s = Script::new();
         s.open(json!([{"session":"builder"}])).await;
         s.act("group_chat_finish",json!({"summary":"**No database.** The faults have small fixes.","next":"I fix the first one today. ",
             "decided":[{"point":"p","text":"No database before the release.","why":"Nothing needs one.","cites":{}}],
@@ -788,7 +797,7 @@ mod tests {
         assert_eq!(said(&s.group_chat()), "**No database.** The faults have small fixes.\n\n**What happens now:** I fix the first one today.\n\n**Your call:** Should I time saving first? I'd say yes.");
 
         // A leader that left out what happens now still says who does what, and what's open.
-        let mut s = Script::new();
+        let s = Script::new();
         s.open(json!([{"session":"builder"}])).await;
         let builder = s.group_chat().members.iter().find(|m| matches!(&m.admission.member, Some(MemberId::Session(_)))).unwrap().name.clone();
         s.act("group_chat_finish",json!({"summary":"Titles first.","decided":[],
@@ -979,16 +988,13 @@ mod tests {
     async fn a_failed_check_in_write_recovers_without_another_command() {
         let s = release().await;
         let mut updates = s.actor.watch(&s.key).unwrap();
-        let file = s.home.path().join("group_chats/group_chat_test/group_chat-v2.json");
-        let saved = file.with_extension("saved");
-        std::fs::rename(&file, &saved).unwrap();
-        std::fs::create_dir(&file).unwrap();
+        let database = rusqlite::Connection::open(s.home.path().join("group_chats/group_chats-1.sqlite")).unwrap();
+        database.execute_batch("ALTER TABLE rows RENAME TO away").unwrap();
         tokio::time::advance(Duration::from_secs(7001)).await;
         tokio::task::yield_now().await;
         tokio::task::yield_now().await;
         assert_eq!(updates.borrow().state, GroupChatState::WaitingForEvidence);
-        std::fs::remove_dir(&file).unwrap();
-        std::fs::rename(saved, file).unwrap();
+        database.execute_batch("ALTER TABLE away RENAME TO rows").unwrap();
         tokio::time::timeout(
             Duration::from_secs(30),
             updates.wait_for(|r| r.checks[0].outcome == Some(CheckOutcome::Overdue)),
@@ -1468,7 +1474,7 @@ mod tests {
                 conversation: "ses_archive".into(),
                 prompt: "independent".into(),
                 grant: None,
-                work_source: None,
+                work_source: None, whole: None,
                 tool: GroupChatTool::GroupChatRequestFloor(RequestFloor {
                     group_chat: s.key.clone(),
                     point: "p".into(),
@@ -1583,7 +1589,7 @@ mod tests {
             member,
             prompt: prompt.into(),
             grant: None,
-            work_source: None,
+            work_source: None, whole: None,
             tool: serde_json::from_value(json!({"name":name,"arguments":args})).unwrap(),
         })
     }
@@ -1805,6 +1811,7 @@ mod tests {
         let file = s.home.path().join("group_chats/group_chat_test/group_chat.json");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, old.to_string()).unwrap();
+        assert_eq!(old_files::bring(s.home.path(), &store::Store::new(s.home.path())).unwrap(), 0);
         // Nothing old is asked again by itself.
         assert!(asked(&s).is_empty());
         let answer = |operation: &str| s.client("answer", json!({"operation":operation,"ask":"split:result_old","yes":true}));
@@ -1844,7 +1851,7 @@ mod tests {
         s.actor = Runner::new(Arc::new(store::Store::new(s.home.path())), Arc::new(Away(tx)), s.directory.clone());
         s.send(Command::Tool(ToolCall {
             operation: "open".into(), member: MemberId::Bot("lead".into()), computer: "A".into(), conversation: "ses_lead".into(),
-            prompt: "home".into(), grant: None, work_source: None,
+            prompt: "home".into(), grant: None, work_source: None, whole: None,
             tool: GroupChatTool::GroupChatOpen(Open { name: "Review".into(), purpose: "Ready?".into(), item: None, asked: true, members: vec![] }),
         })).await;
         s.finish().await;
@@ -2006,5 +2013,135 @@ mod tests {
         );
         s.act("group_chat_pass", json!({})).await;
         s.finish().await;
+    }
+
+    // A chat from 0.7.2 whose leader is on another computer: nobody is invited before the person
+    // writes, and what they wrote waits for the leader to join.
+    #[tokio::test]
+    async fn a_member_from_an_earlier_version_joins_with_the_next_message() {
+        let mut s = Script::new();
+        let bot = |id: &str, status| Member {
+            spec: MemberSpec::Bot(id.into()),
+            name: String::new(),
+            computer_name: None,
+            model: None,
+            admission: AdmissionReceipt { operation: format!("old_{id}"), member: Some(MemberId::Bot(id.into())), status, computer: None, conversation: None, reason: None },
+            invited_at: None,
+            unavailable: None,
+            read_through: 7,
+        };
+        let create = s.client("create", json!({"operation":"make","host":"A","leader":"far"}));
+        let mut chat = discussion::new(s.key.clone(), &create, s.now).unwrap();
+        chat.purpose = Some("Ship it".into());
+        chat.state = GroupChatState::Resting;
+        chat.rest = Some(Rest { reason: RestReason::Answered, at: 1, member: None });
+        chat.members = vec![bot("far", Admission::Pending), bot("gone", Admission::Failed)];
+        chat.revision = 1;
+        store::Store::new(s.home.path()).save(&chat, None).unwrap();
+        s.restart().await;
+        assert_eq!(s.group_chat(), chat, "a start sends nothing");
+
+        s.say_as_user("first", "Are we ready?", json!([])).await;
+        let chat = s.group_chat();
+        let invited: Vec<_> = chat.outbox.iter().filter(|d| matches!(d.effect, Effect::Admit(_))).collect();
+        assert_eq!(invited.len(), 1);
+        assert!(chat.grant.is_none() && chat.rest.is_none());
+        assert_eq!((chat.members[0].name.as_str(), chat.members[0].read_through), ("far", 7));
+
+        s.directory.joined.store(true, Ordering::SeqCst);
+        let receipt = AdmissionReceipt { status: Admission::Joined, ..chat.members[0].admission.clone() };
+        s.send(Command::Admitted(receipt)).await;
+        let grant = s.grant();
+        assert_eq!(grant.key.member, MemberId::Bot("far".into()));
+        assert!(grant.question.contains("Are we ready?"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_name_you_gave_stays_whatever_its_leader_plans() {
+        let s = Script::new();
+        s.open(json!([])).await;
+        let points = json!([{"id":"p","question":"Ready?","sources":[{"id":"a","role":"lead"}]}]);
+        s.act("group_chat_plan", json!({"name":"Its plan","points":points})).await;
+        assert_eq!(s.group_chat().name, "Its plan");
+        let before = s.group_chat();
+        for name in ["", " \n "] {
+            let empty = s.client("rename", json!({"operation":"empty","name":name}));
+            let refused = s.actor.submit(s.key.clone(), empty, s.now).await.unwrap_err();
+            assert_eq!(refused.to_string(), "Give the group chat a name.");
+        }
+        let name = s.client("rename", json!({"operation":"name","name":" Search\n offline "}));
+        s.send(name.clone()).await;
+        s.send(name).await;
+        let named = s.group_chat();
+        assert_eq!(named.name, "Search offline");
+        // Its turn goes on, and nothing was said.
+        assert_eq!((&named.grant, &named.messages), (&before.grant, &before.messages));
+        s.act("group_chat_finish", json!({"summary":"Hold.","decided":[],"open":[]})).await;
+        s.say_as_user("more", "And tags?", json!([])).await;
+        s.act("group_chat_plan", json!({"name":"Another plan","scopeMessage":s.group_chat().messages.last().unwrap().sequence,"points":points})).await;
+        assert_eq!(s.group_chat().name, "Search offline");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_deleted_one_leaves_nothing_and_what_is_still_said_to_it_finds_no_chat() {
+        // Everyone rests; someone works here; someone works on another computer.
+        for at_work in [None, Some("builder"), Some("review")] {
+            let mut s = Script::new();
+            s.open(json!([{"session":"builder"},{"session":"review"}])).await;
+            s.plan(sources()).await;
+            match at_work {
+                Some(id) => s.ask(id, &need("a")).await,
+                None => s.finish().await,
+            }
+            let turn = at_work.map(|_| s.grant().key);
+            let late = turn.as_ref().map(|_| s.call("group_chat_say", json!({"text":"Titles."})));
+            let mut open = s.actor.watch(&s.key).unwrap();
+            let delete = s.client("delete", json!({"operation":"delete"}));
+            s.send(delete.clone()).await;
+            assert!(open.borrow_and_update().deleted, "whoever has it open is told");
+            assert!(matches!(s.actor.watch(&s.key), Err(GroupChatError::Missing)));
+            let saved = serde_json::to_string(&s.group_chat()).unwrap();
+            for said in ["Ready?", "Review", "What changed?", "Hold."] {
+                assert!(!saved.contains(said), "{said}: {saved}");
+            }
+            // Its turn ends and its members are told, also after a restart.
+            s.restart().await;
+            let cancelled = turn.iter().map(|key| Effect::Cancel(key.clone()));
+            let told = [MemberId::Bot("lead".into()), MemberId::Session("builder".into()), MemberId::Session("review".into())].map(Effect::Forget);
+            let due: Vec<_> = cancelled.chain(told).collect();
+            assert_eq!(s.group_chat().deliveries().map(|d| d.effect.clone()).collect::<Vec<_>>(), due);
+            for _ in 0..due.len() {
+                let delivery = s.next().await.1;
+                assert!(due.contains(&delivery.effect), "{delivery:?}");
+                s.send(Command::Delivery(Delivery { status: DeliveryStatus::Accepted, ..delivery })).await;
+            }
+            assert!(s.group_chat().deliveries().all(|d| d.status == DeliveryStatus::Accepted));
+
+            let write = s.client("send", json!({"operation":"late","text":"Are you there?"}));
+            for call in late.into_iter().chain([write]) {
+                assert!(matches!(s.actor.submit(s.key.clone(), call, s.now).await, Err(GroupChatError::Missing)));
+            }
+            let before = s.group_chat();
+            if let Some(key) = turn {
+                s.send(Command::Settled { key, outcome: Settlement::NoReply, unposted: None }).await;
+            }
+            assert_eq!(s.group_chat(), before);
+            // Deleted again, from here or another app.
+            s.send(delete).await;
+            s.send(s.client("delete", json!({"operation":"again"}))).await;
+            assert!(s.group_chat().deleted);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_who_joins_as_the_chat_goes_is_let_go() {
+        let s = Script::new();
+        s.open(json!([{"session":"far"}])).await;
+        let far = s.group_chat().members.iter().find(|m| m.name == "far").unwrap().admission.clone();
+        s.send(s.client("delete", json!({"operation":"delete"}))).await;
+        let forgets = |id: &str| s.group_chat().partings.iter().any(|d| d.effect == Effect::Forget(MemberId::Session(id.into())));
+        assert!(!forgets("far"));
+        s.send(Command::Admitted(AdmissionReceipt { status: Admission::Joined, ..far })).await;
+        assert!(forgets("far"));
     }
 }

@@ -192,11 +192,6 @@ export function releasedStart(home, env) {
   const K = home;
   const own = (name) => env[name] ?? "";
   for (const folder of ["data", "config", "state", "cache", "workspace", "integrations", "tmp", "bin"]) fs.mkdirSync(path.join(K, folder), { recursive: true });
-  // (Its programs, as a release puts them in its folder: the wake-ups' runner.)
-  if (process.platform !== "win32") {
-    fs.copyFileSync(new URL("../../box/resources/keeper/kuvo-wake", import.meta.url), path.join(K, "bin", "kuvo-wake"));
-    fs.chmodSync(path.join(K, "bin", "kuvo-wake"), 0o755);
-  }
   const script = 'K="$HOME/.kuvo-code"; E="$K/engine/2.2.5/opencode"; [ -x "$E" ] || E="$K/engine/$(for d in "$K"/engine/*/; do [ -x "${d}opencode" ] && basename "$d"; done | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)/opencode"; XDG_DATA_HOME="$K/data" XDG_CONFIG_HOME="$K/config" XDG_STATE_HOME="$K/state" XDG_CACHE_HOME="$K/cache" BUN_INSTALL="$K/cache/bun" KUVO_HOME="$K" KUVO_LANG="en" BUN_BE_BUN=1 exec "$E" --config=/dev/null --no-env-file "$HOME/.kuvo-code/bin/kuvo-browser.js" mcp';
   const tools = { mcp: { servers: { "kuvo-browser": {
     type: "local", codemode: false, timeout: { execution: 960000 }, command: ["sh", "-c", script],
@@ -317,9 +312,18 @@ export async function until(check, why, timeout = 10000, interval = 15) {
   for (;;) {
     const result = await check();
     if (result) return result;
-    if (performance.now() >= deadline) throw new Error(typeof why === "function" ? why() : why);
+    if (performance.now() >= deadline) throw new Error(typeof why === "function" ? await why() : why);
     await delay(interval);
   }
+}
+
+/** That `count` gives `wanted` and still does once a second of the same would have come. */
+export async function staysAt(wanted, count, why, time = 6000) {
+  const end = performance.now() + time;
+  do {
+    assert.equal(count(), wanted, why);
+    await delay(50);
+  } while (performance.now() < end);
 }
 
 /** The resident answers health before the Work Queue is loaded (c0b922fd20).

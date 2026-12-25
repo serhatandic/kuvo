@@ -9,6 +9,9 @@ function identity(seed, prefix) {
   return { key, pub };
 }
 
+// How others name the computer with that key (link.json's `key`).
+export const publicKey = key => identity(Buffer.from(key, "base64url"), "302e020100300506032b656e04220420").pub;
+
 export function seedPeerSetup(home, relay, own = 1, count = 2, retired, additional = {}, adjustMembership = () => {}, which = 1) {
   const bytes = (value, size = 32) => Buffer.alloc(size, value);
   const computers = Array.from({ length: count }, (_, index) => index + 1).map(number => {

@@ -42,9 +42,10 @@ fn is_folder(path: &Path) -> bool {
 /// for one is to find none).
 pub(crate) fn keep(home: &Path, installed: bool) -> io::Result<()> {
     let folder = folder(home);
-    let own = home.join("bin").join(if cfg!(windows) { "kuvo-box.exe" } else { "kuvo-box" });
-    // (`bin` is always the version in use. A box run from elsewhere, as a developer's, is itself.)
-    let own = if own.is_file() { own } else { std::env::current_exe()? };
+    let own = home.join("bin/kuvo-box");
+    // (`bin` is always the version in use, but on Windows, where it's the one Kuvo was set up with.
+    // A box run from elsewhere, as a developer's, is itself.)
+    let own = if !cfg!(windows) && own.is_file() { own } else { std::env::current_exe()? };
     for (name, text) in scripts(&own) {
         let file = folder.join(name);
         if !installed {
@@ -68,6 +69,55 @@ pub(crate) fn keep(home: &Path, installed: bool) -> io::Result<()> {
         made.into_temp_path().persist(&file).map_err(|error| error.error)?;
     }
     Ok(())
+}
+
+const WAKE: &str = "kuvo-wake";
+/// One that was replaced while it ran starts with this until it's gone.
+const REPLACED: &str = ".replaced-";
+
+/// `kuvo-wake` for the agents on Windows, where `bin` isn't the version in use: this program itself
+/// under that name, so that no shell there reads its words a second time, as cmd does for a script.
+pub(crate) fn keep_wake(home: &Path) -> io::Result<()> {
+    let folder = folder(home);
+    kuvo_store::files::create_private_dirs(&folder)?;
+    let own = std::env::current_exe()?;
+    let wake = format!("{WAKE}{}", std::env::consts::EXE_SUFFIX);
+    for (from, name) in [(own.with_file_name("libunwind.dll"), "libunwind.dll"), (own, wake.as_str())] {
+        let to = folder.join(name);
+        let stamp = |file: &Path| fs::metadata(file).and_then(|file| Ok((file.len(), file.modified()?))).ok();
+        // (A program that needs no such library has none beside it.)
+        if stamp(&from).is_none_or(|own| stamp(&to) == Some(own)) {
+            continue;
+        }
+        // A program that runs can be renamed, not replaced or deleted (nor can another link to it): the
+        // one there goes aside first, and the link is made in its place.
+        let aside = folder.join(format!("{REPLACED}{}-{name}", kuvo_store::now_ms()));
+        match kuvo_store::files::replace_synced(&to, &aside) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        // (Copied where the home is on a disk that has no links.)
+        let put = fs::hard_link(&from, &to).or_else(|_| {
+            let fresh = folder.join(format!(".new-{name}"));
+            fs::copy(&from, &fresh)?;
+            kuvo_store::files::replace_synced(&fresh, &to)
+        });
+        if let Err(error) = put {
+            let _ = kuvo_store::files::replace_synced(&aside, &to);
+            return Err(error);
+        }
+    }
+    for old in fs::read_dir(&folder)?.flatten().filter(|file| file.file_name().to_string_lossy().starts_with(REPLACED)) {
+        let _ = fs::remove_file(old.path());
+    }
+    Ok(())
+}
+
+/// The home of the Kuvo whose `kuvo-wake` this process was started as (`keep_wake`).
+pub fn started_as_wake() -> Option<PathBuf> {
+    let own = std::env::current_exe().ok()?;
+    let folder = own.parent().filter(|folder| is_folder(folder))?;
+    (own.file_stem()? == WAKE).then(|| folder.ancestors().nth(3).map(Path::to_owned))?
 }
 
 fn scripts(own: &Path) -> Vec<(&'static str, String)> {
@@ -295,6 +345,75 @@ mod tests {
         assert_eq!(without(&agents), person);
         keep(home.path(), false).unwrap();
         assert!(!command.exists());
+    }
+
+    #[test]
+    fn kuvo_wake_is_this_very_program() {
+        let home = tempfile::tempdir().unwrap();
+        keep_wake(home.path()).unwrap();
+        let wake = folder(home.path()).join(format!("kuvo-wake{}", std::env::consts::EXE_SUFFIX));
+        let own = fs::read(std::env::current_exe().unwrap()).unwrap();
+        assert!(fs::read(&wake).unwrap() == own);
+        // One from the version before is replaced.
+        fs::rename(&wake, home.path().join("was")).unwrap();
+        fs::write(&wake, "older").unwrap();
+        keep_wake(home.path()).unwrap();
+        assert!(fs::read(&wake).unwrap() == own);
+        assert_eq!(started_as_wake(), None, "this process has another name");
+    }
+
+    /// Not a test of its own: what `kuvo-wake` is while an agent waits for it.
+    #[test]
+    #[ignore]
+    fn runs_for_a_while() {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+
+    #[test]
+    fn one_that_runs_or_is_held_is_replaced_as_soon_as_it_can_be() {
+        let own = std::env::current_exe().unwrap();
+        // (On this program's disk, so that it's a link.)
+        let home = tempfile::tempdir_in(own.parent().unwrap()).unwrap();
+        keep_wake(home.path()).unwrap();
+        let wake = folder(home.path()).join(format!("kuvo-wake{}", std::env::consts::EXE_SUFFIX));
+        let stamp = |file: &Path| fs::metadata(file).unwrap().modified().unwrap();
+        // The version before, in the middle of a call.
+        let older = || {
+            fs::rename(&wake, home.path().join(kuvo_store::now_ms().to_string())).unwrap();
+            fs::copy(&own, &wake).unwrap();
+            fs::File::options().write(true).open(&wake).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+        };
+        older();
+        let mut running = std::process::Command::new(&wake).args(["--ignored", "--exact", "opencode::from_agents::tests::runs_for_a_while"])
+            .stdout(std::process::Stdio::piped()).spawn().unwrap();
+        // (Once it says something: macOS ends a program whose file moves while it's being started.)
+        std::io::Read::read_exact(running.stdout.as_mut().unwrap(), &mut [0]).unwrap();
+        keep_wake(home.path()).unwrap();
+        assert_eq!(stamp(&wake), stamp(&own));
+        assert!(running.try_wait().unwrap().is_none(), "the call goes on");
+        running.kill().unwrap();
+        running.wait().unwrap();
+        keep_wake(home.path()).unwrap();
+        let left = || fs::read_dir(folder(home.path())).unwrap().flatten()
+            .filter(|file| file.file_name().to_string_lossy().starts_with('.')).count();
+        assert_eq!(left(), 0, "the one before is gone once its call ended");
+        // Kuvo ended right after it put the one before aside.
+        older();
+        fs::rename(&wake, folder(home.path()).join(format!("{REPLACED}1-kuvo-wake"))).unwrap();
+        keep_wake(home.path()).unwrap();
+        assert_eq!((stamp(&wake), left()), (stamp(&own), 0));
+        // One another program holds stays whole, and is replaced once it's let go.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            older();
+            let scanned = fs::File::options().read(true).share_mode(1).open(&wake).unwrap();
+            assert!(keep_wake(home.path()).is_err());
+            assert_eq!(stamp(&wake), std::time::UNIX_EPOCH);
+            drop(scanned);
+            keep_wake(home.path()).unwrap();
+            assert_eq!((stamp(&wake), left()), (stamp(&own), 0));
+        }
     }
 
     #[test]

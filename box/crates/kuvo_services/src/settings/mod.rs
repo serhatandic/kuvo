@@ -107,6 +107,24 @@ impl Section {
         Self::Away,
     ];
 
+    /// Which of this computer's settings its page shows.
+    fn chosen(self) -> &'static [&'static str] {
+        use kuvo_store::settings_store::{AGENT_UPDATES, APPROVAL, BROWSER, NEW_SESSIONS, SETTINGS, SETUP_CHOICES, UPDATES, WORK};
+        // (`SETUP_CHOICES`: who changed a choice, and what waits for the main computer.)
+        match self {
+            Self::NewSessions => &[SETTINGS, NEW_SESSIONS, SETUP_CHOICES],
+            Self::Permissions => &[SETTINGS, APPROVAL, SETUP_CHOICES],
+            Self::Worktrees => &[WORK],
+            Self::Computer => &[WORK, APPROVAL, SETUP_CHOICES],
+            Self::Updates => &[UPDATES, AGENT_UPDATES, SETUP_CHOICES],
+            Self::Browser => &[BROWSER, SETUP_CHOICES],
+            Self::Models | Self::Agents => &[SETTINGS, SETUP_CHOICES],
+            Self::Storage | Self::Mcp | Self::Skills => &[SETTINGS],
+            Self::Away => &[SETUP_CHOICES],
+            _ => &[],
+        }
+    }
+
     fn id(self) -> &'static str {
         match self {
             Self::Clock => "clock",
@@ -148,7 +166,6 @@ struct Settings {
     tabs: tabs::Reads,
     home: PathBuf,
     account: PathBuf,
-    config_file: PathBuf,
     setup: SetupHandle,
     /// The display settings the activity card's switches are kept with.
     usage: crate::usage::settings::Service,
@@ -166,6 +183,7 @@ struct Settings {
     turns: [Mutex<()>; Section::ALL.len()],
     changed: watch::Sender<u64>,
     worktrees: crate::git::Worktrees,
+    artifacts: crate::artifacts::ArtifactStore,
     old_sessions: storage::Lookup,
     measurement: Arc<sizes::Measurement>,
     /// Your Servers' sign-ins under way, and those that ended a moment ago.
@@ -190,17 +208,16 @@ impl Settings {
             Section::Conversations => vec!["box/conversation-compaction.json", kuvo_agents::session_view::BOTS_FILE, kuvo_agents::session_view::SESSIONS_FILE],
             Section::Activity => vec![],
             Section::Away => vec![],
-            Section::Permissions => vec![kuvo_store::new_sessions::APPROVALS, kuvo_store::asked::FILE],
+            Section::Permissions => vec![kuvo_store::asked::FILE],
             Section::Advanced | Section::Accounts | Section::EveryAccount => vec![],
             Section::Updates => updates::FILES.to_vec(),
             Section::Models => vec!["run/engine.json", kuvo_store::subagents::FILE],
             Section::Usage => vec![],
-            Section::NewSessions => vec![kuvo_store::new_sessions::FILE, "run/engine.json"],
+            Section::NewSessions => vec!["run/engine.json"],
             Section::Agents => vec!["run/engine.json", kuvo_store::subagents::FILE],
-            Section::Browser => vec!["browser/settings.json"],
-            Section::Worktrees => vec!["box/work.json"],
+            Section::Browser | Section::Worktrees => vec![],
             Section::Storage => vec!["box/worktrees.json", "box/projects.json", "run/storage-sizes.json"],
-            Section::Computer => vec!["box/work.json", kuvo_store::new_sessions::APPROVALS, "run/permissions.json"],
+            Section::Computer => vec!["run/permissions.json"],
             Section::Archived => vec!["run/stopped", "run/engine.json"],
             Section::Vault => vec![
                 "box/vault/items.json",
@@ -223,23 +240,7 @@ impl Settings {
             .into_iter()
             .map(|path| self.home.join(path))
             .collect::<Vec<_>>();
-        // (Who changed a choice, and what waits for the main computer.)
-        if everywhere::SHARED.contains(&section) || matches!(section, Section::Computer | Section::Away) {
-            files.push(self.home.join(crate::setup_choices::FILE));
-        }
         let mut folders = Vec::new();
-        if matches!(
-            section,
-            Section::Permissions
-                | Section::NewSessions
-                | Section::Models
-                | Section::Agents
-                | Section::Storage
-                | Section::Mcp
-                | Section::Skills
-        ) {
-            files.push(self.config_file.clone());
-        }
         if matches!(section, Section::Activity | Section::Usage | Section::Models) {
             // (What's kept with them here, where this computer has no setup.)
             files.push(self.usage.file().to_owned());
@@ -249,9 +250,6 @@ impl Settings {
         }
         if section == Section::Archived {
             folders.push((self.home.join("run/moves"), false));
-        }
-        if section == Section::Storage {
-            folders.push((self.home.join("artifacts/log"), false));
         }
         if section == Section::Vault {
             let bots = self.home.join("bots");
@@ -458,9 +456,7 @@ impl Context {
         row: &Value,
         body: &Value,
     ) -> Result<Option<Value>, Refusal> {
-        let changed = pages::change(self, section, row, body).await;
-        crate::setup_choices::look();
-        changed
+        pages::change(self, section, row, body).await
     }
 }
 
@@ -778,14 +774,13 @@ pub fn register(
     suggestions: Option<kuvo_agents::suggestions::Suggestions>,
     archive_forward: Arc<dyn ArchiveForward>,
     worktrees: crate::git::Worktrees,
+    artifacts: crate::artifacts::ArtifactStore,
 ) -> ArchiveHandle {
     claude::register(routes, home.clone(), account.clone(), is_mac);
-    let config_file = crate::config::ConfigPaths::for_home(&home, is_mac).config_file;
     let settings = Arc::new(Settings {
         tabs: Default::default(),
         home,
         account,
-        config_file,
         setup,
         usage,
         vault,
@@ -800,6 +795,7 @@ pub fn register(
         turns: std::array::from_fn(|_| Mutex::new(())),
         changed: watch::channel(0).0,
         worktrees,
+        artifacts,
         old_sessions: storage::Lookup::default(),
         measurement: Arc::new(sizes::Measurement::default()),
         mcp_sign_ins: Default::default(),
@@ -868,6 +864,7 @@ pub fn register(
             let section = Section::parse(&decoded(call.param("section")))?;
             let mut changed = ctx.settings.changed.subscribe();
             let mut files = FileSet::new(ctx.settings.watches.clone());
+            let mut chosen = kuvo_store::settings_store::changes(&ctx.settings.home, section.chosen());
             let mut peer = (everywhere::SHARED.contains(&section) || matches!(section, Section::Archived | Section::Computer | Section::Vault | Section::Away | Section::EveryAccount)).then(|| ctx.settings.peers.clone());
             let mut setup = matches!(section, Section::Clock | Section::Instructions | Section::Activity | Section::Usage | Section::Models | Section::Archived | Section::Computer | Section::Mcp | Section::Away).then(|| ctx.settings.setup.clone());
             let mut sessions = matches!(section, Section::Archived | Section::Worktrees | Section::Storage).then(|| ctx.settings.sessions.clone());
@@ -877,6 +874,7 @@ pub fn register(
             let mut asks = (section == Section::Vault).then(|| ctx.settings.vault.session_waiting());
             let mut checks = matches!(section, Section::Storage | Section::Computer).then(|| ctx.settings.worktrees.merges.changed.subscribe());
             let mut sizes = (section == Section::Storage).then(|| ctx.settings.measurement.changes());
+            let mut artifacts = (section == Section::Storage).then(|| ctx.settings.artifacts.subscribe());
             Ok(RouteReply::ndjson::<200>(async_stream::stream! {
                 let mut previous = None;
                 loop {
@@ -901,11 +899,13 @@ pub fn register(
                         _ = ctx.cancel.cancelled() => break,
                         result = changed.changed() => if result.is_err() { break; },
                         _ = files.changed() => {},
+                        _ = chosen.changed() => {},
                         _ = watched(&mut engine) => {},
                         _ = watched(&mut vault) => {},
                         _ = watched(&mut asks) => {},
                         _ = watched(&mut checks) => {},
                         _ = watched(&mut sizes) => {},
+                        _ = async { match &mut artifacts { Some(changes) => drop(changes.recv().await), None => std::future::pending().await } } => {},
                         _ = agent_events(&mut agent) => {},
                         result = async { match &mut setup { Some(s) => s.changed().await, None => std::future::pending().await } } => if !result { setup = None; },
                         result = async { match &mut peer { Some(p) => p.changed().await.is_ok(), None => std::future::pending().await } } => if !result { peer = None; },

@@ -93,6 +93,9 @@ pub struct Work {
     /// Projects put on this computer from your others.
     pub placements: placements::Placements,
     home: PathBuf,
+    messages: std::sync::Arc<kuvo_store::messages::Messages>,
+    /// The tool calls being done now.
+    in_hand: agent_tools::InHand,
     late_delivery: std::sync::Arc<tokio::sync::Mutex<()>>,
     bots: PathBuf,
     list: crate::bots::Bots,
@@ -167,6 +170,8 @@ impl Work {
             records: Records::new(&home.join("run")),
             unanswering: Unanswerings::new(&home.join("run")),
             home: home.to_owned(),
+            messages: kuvo_store::messages::Messages::of(home),
+            in_hand: Default::default(),
             late_delivery: std::sync::Arc::default(),
             bots: bots.bots_folder().to_owned(),
             list: bots,
@@ -501,6 +506,7 @@ impl Work {
         let hub = kuvo_os::watch::WatchHub::default();
         let mut files = kuvo_os::watch::FileSet::new(hub.clone());
         let mut bot_files = kuvo_os::watch::FileSet::new(hub);
+        let mut chosen = kuvo_store::settings_store::changes(&self.home, &[kuvo_store::settings_store::WORK]);
         if kind != Follow::Oversight { bot_files.set_child_files(self.bots.clone(), ["bot.json", "session"]); }
         async_stream::try_stream! {
             let mut previous: Option<Value> = None;
@@ -529,6 +535,7 @@ impl Work {
                 tokio::select! {
                     () = cancel.cancelled() => break,
                     _ = files.changed() => {},
+                    _ = chosen.changed(), if kind == Follow::Asks => {},
                     _ = asked.changed(), if kind != Follow::Oversight => {},
                     _ = bot_files.changed(), if kind != Follow::Oversight => {},
                     changed = bots.changed(), if kind != Follow::Oversight => if changed.is_err() { break; },
@@ -573,7 +580,7 @@ impl Work {
         let here = self.settings.clone();
         routes.register::<settings_get::Spec, _, _>(Access::Any, move |_| {
             let settings = here.clone();
-            async move { Ok(RouteReply::json::<200>(typed(settings.shown())?)) }
+            async move { Ok(RouteReply::json::<200>(typed(settings.shown().map_err(refused)?)?)) }
         });
         let here = self.settings.clone();
         routes.register::<settings_patch::Spec, _, _>(Access::Any, move |call| {

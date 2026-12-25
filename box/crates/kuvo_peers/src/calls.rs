@@ -6,8 +6,10 @@ use std::{
     io,
     path::{Path, PathBuf},
     pin::Pin,
+    sync::Arc,
 };
 
+use kuvo_store::messages::{Messages, damaged, done::{self, ANSWERED, CALL, Claim}};
 use kuvo_wire::{
     keys::{decode_exact, encode},
     mail::{Envelope, MAX_PLAINTEXT},
@@ -67,6 +69,9 @@ pub const COMPUTERS_FEATURE: &str = "computers.by-agents";
 pub const SETTINGS_FEATURE: &str = "settings.by-agents";
 /// Checks the name on the person's delete card under the bot's edit lock.
 pub const DELETE_NAMED: &str = "bots.delete-named";
+/// Says when a changed job is another one, which the person is asked about, and puts it in place
+/// on their yes.
+pub const JOB_ASKS: &str = "bots.job-asks";
 
 impl Tool {
     fn name(self) -> &'static str {
@@ -105,6 +110,17 @@ impl Tool {
             self,
             Self::ListSessions | Self::StartSession | Self::ListModels | Self::ListProjects | Self::Bots | Self::Computers | Self::Settings
         )
+    }
+
+    /// Whether it changes nothing, so it can be done again at any time.
+    fn reads(self) -> bool {
+        matches!(self, Self::ListSessions | Self::ListModels | Self::ListProjects)
+    }
+
+    /// Whether one that was cut short is done again: a start goes on from where it got to, and
+    /// what's stopped can be stopped again.
+    fn goes_on(self) -> bool {
+        matches!(self, Self::StartSession | Self::StopSession | Self::StopWork)
     }
 
     /// Whether its answer goes only to the tool that waits, whole.
@@ -453,9 +469,10 @@ pub enum Home {
 
 /// Engine/session boundary (3.2). Inspection checks the session's ancestry, resolves its current
 /// ask, and returns the derived policy checks. The open-work switch also belongs to inspection.
-/// Effects recheck session authority, use the call ID as a durable idempotency key, and return
-/// the same answer on replay. Queue delivery uses the stable answer ID and follows the lead's
-/// current home when it has moved (2.4).
+/// A call is claimed on disk before `apply`, which gets the same call again only for what goes on
+/// from where it was cut short. An error from it says that nothing was done yet, or that it can go
+/// on. Queue delivery uses the stable answer ID and follows the lead's current home when it has
+/// moved (2.4).
 pub trait RemoteWork: Send + Sync + 'static {
     fn inspect<'a>(
         &'a self,
@@ -473,12 +490,10 @@ pub trait RemoteWork: Send + Sync + 'static {
 
 pub type WorkFuture<'a, T> = Pin<Box<dyn Future<Output = io::Result<T>> + Send + 'a>>;
 
+/// What a call came to, until the computer that asked has it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Completed {
-    #[serde(default)]
     at: Millis,
-    #[serde(default)]
-    acknowledged: bool,
     sender: ComputerKey,
     lead: String,
     tool: Tool,
@@ -487,37 +502,46 @@ struct Completed {
     answer: Option<Answer>,
 }
 
+impl Completed {
+    fn expires(&self) -> Millis {
+        self.at.saturating_add(if self.tool.is_list() { ANSWER_LIFE } else { 30 * DAY })
+    }
+}
+
+/// Who a call or an answer is from and for: the same ID from another isn't the same.
+fn between(key: &ComputerKey, lead: &str) -> String {
+    format!("{} {lead}", encode(key))
+}
+
 pub struct Calls {
     run: PathBuf,
     tries: BTreeMap<String, (Millis, Millis)>, // sent at, retry interval
-    answers_sent: BTreeMap<String, Millis>,
+    /// The answers the computers that asked don't have yet: when each was last sent, and when it
+    /// no longer is.
+    answers_sent: BTreeMap<String, (Millis, Millis)>,
     heard: BTreeMap<ComputerKey, Millis>,
-    prune_at: Option<Millis>,
-    scan_results: bool,
+    messages: Arc<Messages>,
+    /// Whether the answers an earlier run left are in `answers_sent`.
+    recovered: bool,
 }
 
 impl Calls {
-    /// The resident owns one writer for call records. Letter delivery skips call records.
+    /// `run` is the home's. The resident owns one writer for call records. Letter delivery skips
+    /// call records.
     pub fn open(run: &Path) -> Self {
         Self {
             run: run.into(),
             tries: BTreeMap::new(),
             answers_sent: BTreeMap::new(),
             heard: BTreeMap::new(),
-            prune_at: None,
-            scan_results: true,
+            messages: Messages::of(run.parent().unwrap_or(run)),
+            recovered: false,
         }
     }
 
     fn outgoing(&self, id: &Id) -> PathBuf {
         self.run
             .join("outbox/sending")
-            .join(format!("{}.json", id.as_str()))
-    }
-
-    fn result(&self, id: &Id) -> PathBuf {
-        self.run
-            .join("work/call-results")
             .join(format!("{}.json", id.as_str()))
     }
 
@@ -760,7 +784,7 @@ impl Calls {
     /// A call from another computer, looked at: answered at once, or to be done (`Taken::run`) and
     /// then kept (`done`). Doing it can take as long as a new checkout does, so nothing else
     /// waits for it here.
-    pub fn take(
+    pub async fn take(
         &self,
         key: ComputerKey,
         given: Value,
@@ -800,14 +824,22 @@ impl Calls {
         if !session(&call.from) || !call.request.lead.received() {
             return no("That isn't a call.", false);
         }
-        if let Some(prior) = kept::read::<Completed>(&self.result(&id)) {
-            if prior.sender != key || prior.lead != call.from {
+        let asked = id.as_str().to_owned();
+        let begun = match self.messages.read(move |db| done::find(db, CALL, &asked)).await {
+            Ok(prior) => prior,
+            Err(error) => return no(&not_kept(&error), true),
+        };
+        if let Some(prior) = &begun {
+            if prior.digest.as_ref().is_some_and(|digest| *digest != between(&key, &call.from)) {
                 return no(
                     "This call id already belongs to another conversation.",
                     false,
                 );
             }
-            return Received::Answered(reply(&id, &prior, here, now));
+            if prior.at.is_some() {
+                let came = prior.answer.clone().and_then(|answer| serde_json::from_value::<Completed>(answer).ok());
+                return Received::Answered(reply(&id, came.as_ref(), here, now));
+            }
         }
         match home(&call.from) {
             Home::Local => {
@@ -850,11 +882,11 @@ impl Calls {
                 );
             }
         }
-        Received::Do(Taken { id, key, call, now })
+        Received::Do(Taken { id, key, call, now, begun: begun.is_some(), messages: self.messages.clone() })
     }
 
     /// What a call that was taken came to: kept, with the mail that says it.
-    pub fn done(
+    pub async fn done(
         &mut self,
         taken: Taken,
         came: Came,
@@ -874,22 +906,25 @@ impl Calls {
         }
         let done = Completed {
             at: now,
-            acknowledged: false,
             sender: key,
             lead: call.from,
             tool: call.request.tool,
             session: call.request.session().map(str::to_owned),
             answer: (call.request.tool != Tool::StopWork).then_some(answer),
         };
-        kept::write_durable(&self.result(&id), &done)?;
-        earlier(&mut self.prune_at, now.saturating_add(31 * DAY + 1));
-        if done.tool != Tool::StopWork {
-            self.answers_sent.insert(id.as_str().into(), now);
+        let (kept, digest, answer) = (id.as_str().to_owned(), between(&key, &done.lead), serde_json::to_value(&done)?);
+        let waits = done.answer.is_some();
+        self.messages.change(move |db| {
+            done::answer(db, CALL, &kept, Some(&digest), &answer, now)?;
+            if waits { Ok(()) } else { done::let_answer_go(db, CALL, &kept) }
+        }).await?;
+        if waits {
+            self.answers_sent.insert(id.as_str().into(), (now, done.expires()));
         }
-        Ok(reply(&id, &done, here, now))
+        Ok(reply(&id, Some(&done), here, now))
     }
 
-    pub(crate) fn answer_receipt(
+    pub(crate) async fn answer_receipt(
         &mut self,
         key: ComputerKey,
         receipt: &Delivered,
@@ -902,151 +937,127 @@ impl Calls {
             .as_str()
             .strip_suffix("-a")
             .filter(|id| call_id(id))
+            .map(str::to_owned)
         else {
             return Ok(());
         };
-        let path = self.result(&Id::try_from(id.to_owned()).map_err(io::Error::other)?);
-        if let Some(mut done) = kept::read::<Completed>(&path)
-            && done.sender == key
-            && !done.acknowledged
-        {
-            done.acknowledged = true;
-            done.answer = None;
-            kept::write_durable(&path, &done)?;
-            self.answers_sent.remove(id);
+        let from = format!("{} ", encode(&key));
+        let kept = id.clone();
+        let theirs = self.messages.change(move |db| {
+            let theirs = done::find(db, CALL, &kept)?.is_some_and(|row| row.digest.is_some_and(|who| who.starts_with(&from)));
+            if theirs { done::let_answer_go(db, CALL, &kept)?; }
+            Ok(theirs)
+        }).await?;
+        if theirs {
+            self.answers_sent.remove(&id);
         }
         Ok(())
     }
 
-    pub(crate) fn invalidate_results(&mut self) { self.scan_results = true; }
+    /// The answers an earlier run left to send, and none that nobody waits for any more.
+    async fn recover_answers(&mut self, now: Millis) -> io::Result<()> {
+        let left = self.messages.change(move |db| {
+            let mut left = Vec::new();
+            for (id, answer) in done::answers(db, CALL)? {
+                match serde_json::from_value::<Completed>(answer) {
+                    Ok(done) if done.expires() >= now => left.push((id, (now.saturating_sub(RETRY), done.expires()))),
+                    _ => done::let_answer_go(db, CALL, &id)?,
+                }
+            }
+            Ok(left)
+        }).await?;
+        for (id, sent) in left {
+            self.answers_sent.entry(id).or_insert(sent);
+        }
+        self.recovered = true;
+        Ok(())
+    }
 
-    pub(crate) fn retry_answers(
+    pub(crate) async fn retry_answers(
         &mut self,
         now: Millis,
         online: bool,
         here: &str,
     ) -> io::Result<MailRound> {
-        if self.scan_results || self.prune_at.is_some_and(|at| at <= now) {
-            let mut prune_at = None;
-            for (id, path, done) in self.records::<Completed>("work/call-results")? {
-                if now.saturating_sub(done.at) > 31 * DAY {
-                    self.answers_sent.remove(id.as_str());
-                    remove(&path)?;
-                } else {
-                    earlier(&mut prune_at, done.at.saturating_add(31 * DAY + 1));
-                    if !done.acknowledged && done.tool != Tool::StopWork {
-                        let life = if done.tool.is_list() { ANSWER_LIFE } else { 30 * DAY };
-                        if now.saturating_sub(done.at) <= life {
-                            self.answers_sent.entry(id.into()).or_insert(now.saturating_sub(RETRY));
-                        }
-                    }
-                }
-            }
-            for (_, path, answer) in self.records::<AnswerFrom>("work/call-answers")? {
-                if now.saturating_sub(answer.at) > 31 * DAY {
-                    remove(&path)?;
-                } else {
-                    earlier(&mut prune_at, answer.at.saturating_add(31 * DAY + 1));
-                }
-            }
-            self.prune_at = prune_at;
-            self.scan_results = false;
+        if !self.recovered || self.answers_sent.values().any(|(_, expires)| *expires < now) {
+            self.answers_sent.retain(|_, (_, expires)| *expires >= now);
+            self.recover_answers(now).await?;
         }
         let mut messages = vec![];
-        if !online {
-            return Ok((messages, self.prune_at));
-        }
-        let due: Vec<_> = self
-            .answers_sent
-            .iter()
-            .filter(|(_, at)| now.saturating_sub(**at) >= RETRY)
-            .map(|(id, _)| Id::try_from(id.clone()).expect("validated call id"))
-            .collect();
-        for id in due {
-            let Some(done) = kept::read::<Completed>(&self.result(&id)).filter(|done| {
-                !done.acknowledged
-                    && now.saturating_sub(done.at)
-                        <= if done.tool.is_list() {
-                            ANSWER_LIFE
-                        } else {
-                            30 * DAY
-                        }
-            }) else {
-                self.answers_sent.remove(id.as_str());
-                continue;
-            };
-            if let Some(letter) = answer_letter(&id, &done, here, now) {
-                messages.push((done.sender, letter));
-                self.answers_sent.insert(id.into(), now);
-            } else {
-                self.answers_sent.remove(id.as_str());
+        let mut next = None;
+        if online {
+            let due: Vec<_> = self
+                .answers_sent
+                .iter()
+                .filter(|(_, (sent, _))| now.saturating_sub(*sent) >= RETRY)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in due {
+                let kept = id.clone();
+                let done = self.messages.read(move |db| done::find(db, CALL, &kept)).await?
+                    .and_then(|row| serde_json::from_value::<Completed>(row.answer?).ok());
+                let letter = done.as_ref().and_then(|done| {
+                    let id = Id::try_from(id.clone()).ok()?;
+                    Some((done.sender, answer_letter(&id, done, here, now)?))
+                });
+                if let Some(letter) = letter {
+                    messages.push(letter);
+                    self.answers_sent.entry(id).and_modify(|(sent, _)| *sent = now);
+                } else {
+                    self.answers_sent.remove(&id);
+                }
+            }
+            for (sent, _) in self.answers_sent.values() {
+                earlier(&mut next, sent.saturating_add(RETRY));
             }
         }
-        let mut next = self.prune_at;
-        for at in self.answers_sent.values() {
-            earlier(&mut next, at.saturating_add(RETRY));
+        for (_, expires) in self.answers_sent.values() {
+            earlier(&mut next, expires.saturating_add(1));
         }
         Ok((messages, next))
     }
 
-    fn records<T: serde::de::DeserializeOwned>(
-        &self,
-        directory: &str,
-    ) -> io::Result<Vec<(Id, PathBuf, T)>> {
-        let listing = match std::fs::read_dir(self.run.join(directory)) {
-            Ok(listing) => listing,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
-            Err(error) => return Err(error),
-        };
-        let mut records = vec![];
-        for entry in listing {
-            let path = entry?.path();
-            if path.extension().is_none_or(|ext| ext != "json") {
-                continue;
-            }
-            let Some(id) = path
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .filter(|id| call_id(id))
-                .and_then(|id| Id::try_from(id.to_owned()).ok())
-            else {
-                continue;
-            };
-            if let Some(value) = kept::read::<T>(&path) {
-                records.push((id, path, value));
-            }
+    /// The call made here that `mail` answers; none for any other letter. Such an answer is only
+    /// `remote_work`'s: it goes to the tool that waits for it, or its conversation is told. An error
+    /// where that isn't known yet.
+    pub(crate) async fn asked(&self, key: ComputerKey, mail: &IncomingLetter) -> io::Result<Option<Asked>> {
+        let Some(call) = mail.letter.answers.as_ref().filter(|call| call_id(call.as_str())) else { return Ok(None) };
+        if mail.id.as_str() != format!("{}-a", call.as_str()) {
+            return Ok(None);
         }
-        Ok(records)
+        // (In this order: an answer is noted before its call goes.)
+        let queued = kept::read::<Pending>(&self.outgoing(call));
+        let answered = call.as_str().to_owned();
+        if let Some(prior) = self.messages.read(move |db| done::find(db, ANSWERED, &answered)).await? {
+            return Ok((prior.digest == Some(between(&key, &mail.letter.to))).then_some(Asked::Answered));
+        }
+        Ok(queued
+            .filter(|queued| {
+                queued.sent_to.as_deref() == Some(&encode(&key))
+                    && queued.from == mail.letter.to
+                    && queued.call.tool != Tool::StopWork
+                    && mail.letter.read.is_some() == queued.call.tool.is_list()
+            })
+            .map(|queued| Asked::Waits(Box::new(queued))))
     }
 
-    fn received_answer(&self, id: &Id) -> PathBuf {
-        self.run
-            .join("work/call-answers")
-            .join(format!("{}.json", id.as_str()))
-    }
-
-    pub(crate) fn answer(
+    pub(crate) async fn answer(
         &self,
         key: ComputerKey,
         mail: IncomingLetter,
         now: Millis,
-    ) -> Option<ReceivedAnswer> {
-        let call = mail.letter.answers.as_ref()?;
-        if !call_id(call.as_str()) || mail.id.as_str() != format!("{}-a", call.as_str()) {
-            return None;
-        }
+    ) -> io::Result<Option<ReceivedAnswer>> {
+        let asked = self.asked(key, &mail).await?;
+        Ok(asked.and_then(|asked| Self::answered(key, asked, mail, now)))
+    }
+
+    fn answered(key: ComputerKey, asked: Asked, mail: IncomingLetter, now: Millis) -> Option<ReceivedAnswer> {
         let ack = |message| ReceivedAnswer::Ack(receipt(&mail.id, message, now));
-        if let Some(prior) = kept::read::<AnswerFrom>(&self.received_answer(call)) {
-            return (prior.key == key && prior.lead == mail.letter.to).then(|| ack(None));
-        }
-        let queued = kept::read::<Pending>(&self.outgoing(call))?;
-        if queued.sent_to.as_deref() != Some(&encode(&key))
-            || queued.from != mail.letter.to
-            || queued.call.tool == Tool::StopWork
-            || mail.letter.read.is_some() != queued.call.tool.is_list()
-        {
-            return None;
-        }
+        let queued = match asked {
+            Asked::Answered => return Some(ack(None)),
+            Asked::Waits(queued) => queued,
+        };
+        let call = mail.letter.answers.as_ref()?;
         if mail.refusal(now.max(0) as u64).is_some() {
             return Some(ack(Some(("That isn't a current call answer.", true))));
         }
@@ -1080,31 +1091,26 @@ impl Calls {
         })
     }
 
-    pub(crate) fn accept_answer(
-        &mut self,
-        key: ComputerKey,
-        call: &Id,
-        lead: String,
-        now: Millis,
-    ) -> io::Result<()> {
-        kept::write_durable(
-            &self.received_answer(call),
-            &AnswerFrom { key, lead, at: now },
-        )?;
-        earlier(&mut self.prune_at, now.saturating_add(31 * DAY + 1));
+    pub(crate) async fn accept_answer(&mut self, key: ComputerKey, call: &Id, lead: &str) -> io::Result<()> {
+        let (id, digest) = (call.as_str().to_owned(), between(&key, lead));
+        self.messages.change(move |db| done::claim(db, ANSWERED, &id, Some(&digest)).map(drop)).await?;
         self.remove(call)
     }
+}
+
+/// Why something wasn't begun: what this computer notes first couldn't be saved.
+fn not_kept(error: &io::Error) -> String {
+    format!("Nothing was done there: {}", done::not_begun(error))
 }
 
 fn earlier(next: &mut Option<Millis>, at: Millis) {
     *next = Some(next.map_or(at, |before| before.min(at)));
 }
 
-#[derive(Serialize, Deserialize)]
-struct AnswerFrom {
-    key: ComputerKey,
-    lead: String,
-    at: Millis,
+/// Where a call made here stands (`Calls::asked`).
+pub(crate) enum Asked {
+    Waits(Box<Pending>),
+    Answered,
 }
 
 /// What `Calls::take` makes of a call.
@@ -1120,6 +1126,9 @@ pub struct Taken {
     pub key: ComputerKey,
     call: MailedCall,
     now: Millis,
+    /// Claimed already: it was cut short.
+    begun: bool,
+    messages: Arc<Messages>,
 }
 
 /// What came of doing a call, for `Calls::done`.
@@ -1137,7 +1146,7 @@ struct NotDone {
 impl Taken {
     /// Whether it only reads, so it needn't wait for what the same computer asked before.
     pub fn reads(&self) -> bool {
-        matches!(self.call.request.tool, Tool::ListSessions | Tool::ListModels | Tool::ListProjects)
+        self.call.request.tool.reads()
     }
 
     pub async fn run(&self, work: &dyn RemoteWork) -> Came {
@@ -1158,6 +1167,10 @@ impl Taken {
         let again = |why: String| NotDone { why, retry: true };
         let call = &self.call;
         let temporary = |error| again(format!("It couldn't be done now: {error}"));
+        let tool = call.request.tool;
+        if self.begun && !tool.goes_on() {
+            return Ok(Answer::refused(CUT_SHORT));
+        }
         match work.inspect(self.key, call).await.map_err(temporary)? {
             Admission::Reject(why) => return Err(NotDone { why, retry: false }),
             Admission::Retry(why) => return Err(again(why)),
@@ -1174,9 +1187,40 @@ impl Taken {
             }
             _ => {}
         }
-        work.apply(self.key, call).await.map_err(temporary)
+        if !tool.reads() && !self.claim().await? {
+            return Ok(Answer::refused(CUT_SHORT));
+        }
+        #[cfg(debug_assertions)]
+        if !tool.reads() { kuvo_store::test_stop::at("call-claimed"); }
+        let came = work.apply(self.key, call).await;
+        #[cfg(debug_assertions)]
+        if !tool.reads() { kuvo_store::test_stop::at("call-done"); }
+        if came.is_err() && !tool.reads() && !tool.goes_on() {
+            // (It didn't begin. Were this not saved either, it's only refused when it comes again.)
+            let id = self.id.as_str().to_owned();
+            let _ = self.messages.change(move |db| done::forget(db, CALL, &id)).await;
+        }
+        came.map_err(temporary)
+    }
+
+    /// On disk before anything is done. False: it may have been done already.
+    async fn claim(&self) -> Result<bool, NotDone> {
+        let (id, digest, made) = (self.id.as_str().to_owned(), between(&self.key, &self.call.from), self.call.made);
+        let tool = self.call.request.tool;
+        self.messages.change(move |db| Ok(match done::claim(db, CALL, &id, Some(&digest))? {
+            // (Made before a damaged database was replaced, it may be one that was lost with it.)
+            Claim::New => matches!(tool, Tool::StopSession | Tool::StopWork) || damaged(db)?.is_none_or(|at| made > at),
+            Claim::Known(row) => tool.goes_on() && row.at.is_none(),
+            Claim::Other => false,
+        })).await.map_err(|error| NotDone {
+            why: not_kept(&error),
+            // (A full disk can stay full for long: the one who asked hears of it now.)
+            retry: error.kind() == io::ErrorKind::WouldBlock,
+        })
     }
 }
+
+const CUT_SHORT: &str = "Kuvo can't tell there whether this was already done: it stopped in the middle of it, or its record of it was lost. Check how things stand there before you ask again.";
 
 pub(crate) enum ReceivedAnswer {
     Ack(Envelope),
@@ -1295,9 +1339,9 @@ pub(crate) fn receipt(id: &Id, refused: Option<(&str, bool)>, now: Millis) -> En
     .envelope(now.max(0) as u64)
 }
 
-fn reply(id: &Id, done: &Completed, here: &str, now: Millis) -> Vec<Envelope> {
+fn reply(id: &Id, done: Option<&Completed>, here: &str, now: Millis) -> Vec<Envelope> {
     let mut messages = vec![];
-    if let Some(letter) = answer_letter(id, done, here, now) {
+    if let Some(letter) = done.and_then(|done| answer_letter(id, done, here, now)) {
         messages.push(letter);
     }
     messages.push(receipt(id, None, now));
@@ -1338,6 +1382,12 @@ fn answer_letter(id: &Id, done: &Completed, here: &str, now: Millis) -> Option<E
         && packet(json!({"letter":letter, "at":now})).encode().len() > MAX_PLAINTEXT
     {
         // An exceptionally long title must not stop the existing tool answer reaching its lead.
+        // (Long answers leave its name.)
+        if let Some(answered) = letter.get_mut("answeredSession").and_then(Value::as_object_mut) { answered.remove("answer"); }
+    }
+    if (letter.get("startedSession").is_some() || letter.get("answeredSession").is_some())
+        && packet(json!({"letter":letter, "at":now})).encode().len() > MAX_PLAINTEXT
+    {
         if let Some(fields) = letter.as_object_mut() { fields.remove("startedSession"); fields.remove("answeredSession"); }
     }
     Some(packet(json!({"letter":letter, "at":now})))
@@ -1385,9 +1435,28 @@ pub fn note_homes<'a>(
     Ok(())
 }
 
-fn remove(path: &Path) -> io::Result<()> {
-    match std::fs::remove_file(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        other => other,
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An answer's words go along to its lead's computer; too long for a letter, they stay behind
+    /// and the session it answered is still named.
+    #[test]
+    fn a_long_answers_words_never_cost_the_name_of_the_session_it_answered() {
+        let id = Id::try_from("call_answer1".to_owned()).unwrap();
+        let sent = |words: String| {
+            let done = Completed {
+                at: 1, sender: [3; 32], lead: "ses_lead".into(), tool: Tool::AnswerAsk, session: Some("ses_child".into()),
+                answer: Some(Answer { text: "Answered \"Child\".".into(), refused: false, started_session: None, answered_session: Some(kuvo_engine::StartedSession {
+                    session: "ses_child".into(), title: "Child".into(),
+                    computer: kuvo_engine::StartedComputer { id: "here".into(), name: "Lab".into() },
+                    answer: Some(kuvo_engine::AnswerWords { line: "Yes; No".into(), words }),
+                }) }),
+            };
+            answer_letter(&id, &done, "Lab", 2).unwrap().0["letter"]["answeredSession"].clone()
+        };
+        assert_eq!(sent("short".into())["answer"], json!({ "line": "Yes; No", "words": "short" }));
+        let long = sent("x".repeat(MAX_PLAINTEXT));
+        assert_eq!((&long["session"], &long["title"], long.get("answer")), (&json!("ses_child"), &json!("Child"), None));
     }
 }

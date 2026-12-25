@@ -28,10 +28,10 @@ use crate::{
         Accounts, CHECKED_FOR, Changed, Definition, FileStamp, InstallResult, Maintenance, Program, ProgramUpdates, UpdateResult,
         Installer, Newest, Target, file_stamp,
         install,
-        notices::{ProgramNow, Served, UpdateNotices, agents_update_themselves, THEMSELVES},
+        notices::{ProgramNow, Served, UpdateNotices, agent_updates, agents_update_themselves},
         store,
     },
-    removed::{EarlyVersions, EARLY},
+    removed::EarlyVersions,
     resident::ResidentAgents,
     roster::Entry,
 };
@@ -377,16 +377,15 @@ impl AccountRows {
     /// The shared maintenance cache limits ordinary remote checks to the same interval;
     /// locally replaced executables invalidate cached readings and retire their notices.
     fn check_programs(&self) {
-        let rows = Arc::downgrade(&self.0);
+        let (rows, home) = (Arc::downgrade(&self.0), self.0.home.clone());
         tokio::spawn(async move {
             // (How they're updated: chosen anew, it counts at once.)
-            let mut choice = FileSet::new(WatchHub::default());
+            let mut choice = kuvo_store::settings_store::changes(&home, &[kuvo_store::settings_store::AGENT_UPDATES]);
             let mut chosen;
             {
                 let Some(inner) = rows.upgrade() else { return };
                 let rows = AccountRows(inner);
-                choice.set_files(rows.choice_files().into());
-                chosen = rows.chosen();
+                chosen = agent_updates(&rows.0.home);
                 for entry in rows.programs() {
                     rows.remember_program(&entry).await;
                 }
@@ -395,12 +394,11 @@ impl AccountRows {
             loop {
                 let newest = tokio::select! {
                     () = timer_fires::sleep_until(Timer::AgentProgramCheck, due) => Newest::Kept,
-                    () = choice.changed() => Newest::Read,
+                    _ = choice.changed() => Newest::Read,
                 };
                 let Some(inner) = rows.upgrade() else { return };
                 let rows = AccountRows(inner);
-                // (The files are also looked at as their watch begins, with nothing chosen anew.)
-                let before = std::mem::replace(&mut chosen, rows.chosen());
+                let before = std::mem::replace(&mut chosen, agent_updates(&rows.0.home));
                 if newest == Newest::Read && before == chosen {
                     continue;
                 }
@@ -413,15 +411,6 @@ impl AccountRows {
                 }
             }
         });
-    }
-
-    /// Where how the agents are updated is kept.
-    fn choice_files(&self) -> [PathBuf; 2] {
-        [THEMSELVES, EARLY].map(|file| self.0.home.join(file))
-    }
-
-    fn chosen(&self) -> [Option<Vec<u8>>; 2] {
-        self.choice_files().map(|file| std::fs::read(file).ok())
     }
 
     /// An account of each program here, but of those removed.
@@ -958,7 +947,7 @@ impl AccountRows {
         if self.0.updates.is_updating(program) {
             return Err(Refused { status: 409, message: format!("{} is updating. Try again when it’s done.", entry.account.kind.display_name()) });
         }
-        EarlyVersions::at(&self.0.home.join("agents")).keep_from(entry.account.kind, target == Target::Normal)
+        EarlyVersions::of(&self.0.home).keep_from(entry.account.kind, target == Target::Normal)
             .map_err(|error| Refused { status: 500, message: format!("Kuvo couldn’t save that: {error}") })?;
         self.pressed(program);
         drop(self.0.updates.update_to(Arc::new(entry), target));

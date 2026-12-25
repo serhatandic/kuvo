@@ -26,6 +26,7 @@ mod project_place;
 mod project_removal;
 mod project_remote;
 mod remove_kuvo;
+mod conversation_find;
 mod search_names;
 mod rehome_import;
 mod queue_edit;
@@ -322,7 +323,10 @@ fn build() -> Result<(), Box<dyn Error>> {
     // COMPAT(2027-03-11): Old boxes may still report retired capabilities in info; keep the
     // historical literals readable without advertising them on new boxes.
     // Goes when all supported peers, clients and rollback releases use the replacement.
-    let retired = ["box.backups", "box.backups.relay", "box.backups.status", "mcp.catalog"];
+    let retired = [
+        "box.backups", "box.backups.relay", "box.backups.status", "groups", "groups.delete", "groups.edit", "groups.joinable",
+        "groups.make", "groups.mentions", "groups.seats", "groups.task-title", "mcp.catalog",
+    ];
     if baseline.iter().any(|name| !retired.contains(name) && !features.iter().any(|feature| feature == name)) {
         return Err("FEATURES is missing a baseline feature".into());
     }
@@ -365,6 +369,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     vault_display::extend(&mut answers)?;
     vault_page::extend(&mut answers)?;
     setup_update::extend(&mut answers)?;
+    conversation_find::extend(&mut answers)?;
     search_names::extend(&mut answers)?;
     skill_chat::extend(&mut answers)?;
     skill_import::extend(&mut answers)?;

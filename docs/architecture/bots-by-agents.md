@@ -23,6 +23,11 @@ What the person said yes to, with what they changed on the card, is kept before 
 (`Answer::keep`, `accepted` in the payload). Cut short, the card is that plan, no text on it can be
 changed, and only it is finished. Where it's certain that no bot was made, the card is open again.
 
+**A new bot works with Full Access** (`Approvals::for_new_bot`), however it's made: Chief, the New Bot
+page, a card, or one brought over. Making it confirms Full Access for that computer, as nothing is confirmed
+for one bot alone, unless it was turned off there: then it starts as sessions do. A card says it where the
+computer it would run on says so (`approval` in its plan). Sessions a bot starts have at most its own.
+
 **The card shows all the bot will be told:** the start of its job, and for each wake-up its instruction
 (`wake:<n>`), each with the rest a press away. When it starts and works and whose model it uses are a
 line each, and the rest is behind Details. While its agent reads something the person wrote since, the
@@ -70,7 +75,24 @@ are kept with the setup’s display settings (`botSuggestions`,
 `kuvo_setup::bot_suggestions`), so all their computers count together, and with the main computer away
 nothing is shown.
 
-**Changes happen at once, with Undo.** A bot keeping or clearing its own job with `set_job`
+**A request is a task, never the job.** What bots are told (`bot-words.json`), `set_job` and
+`bot_change` all say so, and what a model makes of those words is measured, not guessed: after changing
+any of them, run `scripts/measure-bot-jobs.mjs` on a few models and compare it with `--ref main`.
+
+**Another job in place of a bot's own asks first** (`bots/another_job.rs`). It's another one when less
+than half of the old job's words still stand in the new one beside a word they stood beside, or when it's cleared.
+The computer the bot is on decides, however the change was given (whole, a passage, a line), and holds
+it against the job the person last had a say in too (`jobAgreed`), so a job can't be swapped in small
+steps. Nothing is changed then: its answer carries `asks`, the asker's computer puts up a card, and the
+yes is `replace`, for the job the card showed and no other. A bot without a job takes its first at once.
+An owner without `bots.job-asks` puts any job in place, so its bots' jobs aren't changed from another computer.
+
+**Chief's role isn't its job.** The role is Kuvo's (`bots/primary.rs`): always in what Chief is told, in
+this release's words, and out of reach of every tool. Its job is what the person wants on top, and their
+words win. A Kuvo before 0.8.0-beta.104 reads the role in Chief's files, so they keep it: the job is written
+after a text that never changes (`KEPT_ROLE`), and read without it. Only `job.rs` knows of that.
+
+**Changes happen at once, with Undo.** A bot adding to its own job or changing part of it with `set_job`
 uses the same change and Undo as `bot_change`. What it was is kept in `run/proposals/und_*.json`, and the
 agent's step offers Undo, a line and an Undo for each field, so one goes back without the others. A line
 says itself when something changed that field since (`ProposalKind::past`). What it was, the change, and what it is now are read and written in the bot's
@@ -78,7 +100,7 @@ one turn (`one_at_a_time`), and only the fields the agent named are kept, so nob
 taken for the agent's. Undo checks and writes in that same turn: a field something else has changed
 since is never undone. A change whose Undo can't be kept is taken back.
 
-A job is changed whole, or by a `passage` of it and its `replacement`: the passage has to be there
+A job is changed by a line to `add`, by a `passage` of it and its `replacement`, or whole: the passage has to be there
 exactly once, else nothing changes and the agent is told why. `changed` is what changed in a few of
 the agent's words, for the line in the chat. The step's record carries the whole job with what came and went
 marked (`marked`, `artifacts::changes`), so an app shows it without asking. After an Undo of a job

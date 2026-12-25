@@ -6,8 +6,10 @@ import path from "node:path";
 import { test } from "node:test";
 import { boxBinary, isolatedEnv, openLine, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { savedQueue } from "./line.mjs";
 import { providers, seedAcpSession } from "./acp.mjs";
 import { allowFixtureGit, git } from "./engine.mjs";
+import { saveSettings } from "./settings-store.mjs";
 
 // The box makes real checkouts with Git directly, and its conversations are the scripted Antigravity's,
 // without an OpenCode server.
@@ -713,7 +715,7 @@ test("Storage keeps an old session while a message waits for its side chat", {ti
   const sent=await ask("POST",at+"/send",{id:"msg_storageSideWaits",words,delivery:"queue"});
   assert.equal(sent.status,200,sent.text);
   assert.deepEqual(sent.json,{waits:true});
-  const waiting=()=>fs.existsSync(path.join(here.home,"run/waiting/msg_storageSideWaits.json"));
+  const waiting=()=>savedQueue(here.home,side)?.waiting.some(row=>row.id==="msg_storageSideWaits")??false;
   // (Read with the message there already: Storage leaves the session out, and says no more.)
   const whole=await remove(await shown());
   assert.deepEqual([whole.status,...kept(),waiting()],[200,true,true,true],whole.text);
@@ -746,8 +748,7 @@ test("new checkouts use the chosen folder and current commit, and a refused bran
   const head = git(env, project, "rev-parse", "HEAD");
   write(path.join(project, "file"), "Uncommitted\n");
   write(path.join(parent, "existing", "sentinel"), "Keep this.");
-  const config = path.join(here.home, "box/kuvo-settings-v1.json");
-  write(config, JSON.stringify({ worktree: { directory: parent }, branch_prefix: "blocked/" }));
+  saveSettings(here.home, { worktree: { directory: parent }, branch_prefix: "blocked/" });
   git(env, project, "branch", "blocked");
   const ask = here.connect(await here.start().ready());
   const before = git(env, project, "worktree", "list", "--porcelain");

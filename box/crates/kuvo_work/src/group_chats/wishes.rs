@@ -10,7 +10,7 @@ const MOST: usize = 48 * 1024;
 /// What the person typed in `text`, without the parts of it they pasted (`pasted`, in UTF-8 bytes)
 /// or quoted.
 pub(super) fn typed(text: &str, pasted: &[(usize, usize)]) -> Option<String> {
-    kuvo_engine::group_turn::typed_words(text, pasted)
+    kuvo_engine::turn_origin::typed_words(text, pasted)
 }
 
 impl GroupChat {
@@ -82,6 +82,11 @@ impl GroupChats {
     /// Whether that computer passes on what the person asked for and lets its agents say no to it.
     pub(super) fn reads_wishes(&self, computer: &str) -> bool {
         self.advertises(computer, WISHES_FEATURE)
+    }
+
+    /// Whether that computer renames and deletes its group chats, and forgets others' deleted ones.
+    pub(super) fn manages(&self, computer: &str) -> bool {
+        self.advertises(computer, MANAGE_FEATURE)
     }
 
     fn advertises(&self, computer: &str, feature: &str) -> bool {
