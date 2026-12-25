@@ -5,8 +5,12 @@ use std::{io, path::Path};
 use serde_json::{Value, json};
 
 use super::{Bots, here::{self, BotHere}, job::{Job, trimmed}};
+use crate::approval::Approval;
 
-pub(super) const GREETING: &str = "Hi, I'm Chief. I run things for you in Kuvo: I can do quick things myself, hand bigger work to sessions and your other bots, keep track of it, and tell you when something needs you. What should we get done, or want a quick look around?";
+const HELLO: &str = "Hi, I'm Chief. I run things for you in Kuvo: I can do quick things myself, hand bigger work to sessions and your other bots, keep track of it, and tell you when something needs you.";
+/// True of every coding agent: that it asks is in what Chief is told, not in the agent's own rules.
+const ON_ITS_OWN: &str = "I work without stopping to ask at every step, and I ask you before I delete, pay for or send anything.";
+const WHAT_FIRST: &str = "What should we get done, or want a quick look around?";
 /// What Chief is for, in the line under its name. It's Kuvo's, and never part of its job.
 pub(super) const ROLE_LINE: &str = "Your main bot: runs things for you across Kuvo, starts and follows sessions, hands work to your other bots and agents, tells you what needs you";
 const ROLE_LINE_AT_FIRST: &str = concat!("Your main bot: runs things for you across Kuvo, starts and follows sessions, hands work to your other bots and agents, tells you what needs you", ", and shows new users around");
@@ -101,6 +105,11 @@ pub(super) fn told(added: &str, ours: bool, active: bool) -> super::kit::JobText
         section.push_str(&format!("\n\n{ON_TOP}\n{added}"));
     }
     super::kit::JobText { line: role_line(ours, active).to_owned(), section }
+}
+
+/// Chief's first words, working as `applied` lets it.
+pub(super) fn greeting(applied: Approval) -> String {
+    if applied == Approval::FullAccess { format!("{HELLO} {ON_ITS_OWN} {WHAT_FIRST}") } else { format!("{HELLO} {WHAT_FIRST}") }
 }
 
 pub(super) fn onboarding_active(bot: &BotHere) -> bool {
