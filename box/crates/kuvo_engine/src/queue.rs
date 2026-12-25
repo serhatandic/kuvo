@@ -1757,7 +1757,11 @@ pub(crate) async fn place_move(
         queues.insert(id, row);
     }
     let mut unpaused = Vec::new();
-    for (id, row) in queues {
+    for (id, mut row) in queues {
+        for carried in &mut row.waiting {
+            let files = std::mem::take(&mut carried.message.files);
+            carried.message.files = crate::attachments::aside(engine, &id, files).await;
+        }
         let _turn = engine.turn(&id).await;
         forget_moved(engine, &id).await?;
         let was_held = row.held_by.is_some();
@@ -2409,7 +2413,7 @@ async fn remove_once(
                 &prompt.text,
                 &waiting.text,
                 prompt.delivery,
-                &prompt.files,
+                &crate::attachments::whole(prompt.files.clone()).await,
                 prompt.metadata.as_ref(),
             );
             if let Some(from) = &waiting.from {
@@ -2429,7 +2433,7 @@ async fn remove_once(
                 text,
                 &words,
                 item.delivery,
-                item.files(),
+                &crate::attachments::whole(item.files().to_vec()).await,
                 item.metadata(),
             );
             if let Some(from) = from {

@@ -89,6 +89,7 @@ async fn editing(
     revision: u32,
 ) -> Value {
     let attached = attached(engine, id, text, words, files, metadata).await;
+    let files = crate::attachments::whole(files.to_vec()).await;
     json!({ "id": id, "words": words, "draft": words, "files": files, "attached": attached, "revision": revision })
 }
 

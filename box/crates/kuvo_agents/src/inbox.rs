@@ -680,6 +680,12 @@ pub fn next_in_line(
 fn prompt_file(file: &Value) -> Option<PromptFile> {
     let uri = file.get("uri")?.as_str()?.to_owned();
     let name = file.get("name").and_then(Value::as_str).map(str::to_owned);
+    match kuvo_store::message_files::inline_bytes(file) {
+        Some(Ok((mime, data))) => return Some(PromptFile { mime: mime.to_owned(), data: Some(data), path: None, uri, name }),
+        // (Its agent is told where it was.)
+        Some(Err(error)) => eprintln!("A message's file can't be read ({error}): {uri}"),
+        None => {}
+    }
     let mime = file
         .get("mime")
         .and_then(Value::as_str)
@@ -887,5 +893,32 @@ mod tests {
         assert_eq!(prompt.files.len(), 1);
         assert_eq!(prompt.files[0].mime, "image/png");
         assert_eq!(prompt.files[0].data.as_deref(), Some("AAAA"));
+    }
+
+    // What's attached waits as a copy on disk. Its agent and its row get it as if its bytes had
+    // waited in the message.
+    #[test]
+    fn a_file_kept_aside_reaches_its_agent_as_one_carried_in_the_message() {
+        let folder = tempfile::tempdir().unwrap();
+        let kept = |name: &str, mime: &str, bytes: &[u8]| {
+            let path = folder.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            kuvo_store::message_files::inline_at(&path, mime, Some(name)).unwrap()
+        };
+        // (Longer than a text file named by its path may be to go in the words.)
+        let notes = "remember ".repeat(30_000);
+        let carried = |mime: &str, name: &str, bytes: &[u8]| serde_json::json!({"uri": format!("data:{mime};base64,{}", STANDARD.encode(bytes)), "name": name});
+        let mut inline = input("msg_files", Delivery::Steer);
+        inline.text = "look".into();
+        let mut aside = inline.clone();
+        inline.files = vec![carried("image/png", "shot.png", b"picture"), carried("text/plain", "notes.md", notes.as_bytes())];
+        aside.files = vec![kept("shot.png", "image/png", b"picture"), kept("notes.md", "text/plain", notes.as_bytes())];
+        let given = |input: &Input| {
+            let prompt = input.prompt();
+            (prompt.text, prompt.files.into_iter().map(|file| (file.name, file.mime, file.path, file.data)).collect::<Vec<_>>())
+        };
+        assert_eq!(given(&aside), given(&inline));
+        let row = |input: &Input| input.row()["files"].clone();
+        assert_eq!(row(&aside), row(&inline));
     }
 }

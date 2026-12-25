@@ -9,6 +9,7 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http::{HeaderMap, Method};
 use kuvo_server::{DispatchRequest, LocalOrigin, Transport};
+use kuvo_store::message_files::{inline_at, inline_bytes};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::fs;
@@ -27,7 +28,7 @@ pub(crate) struct Attachments {
 
 impl Attachments {
     pub async fn keep(engine: &Engine, session: &str, files: Vec<Value>) -> Self {
-        Self::keep_in(engine, session, files, &HeaderMap::new()).await
+        Self::keep_in(engine, session, files, &HeaderMap::new(), true).await
     }
 
     async fn keep_in(
@@ -35,6 +36,7 @@ impl Attachments {
         session: &str,
         files: Vec<Value>,
         headers: &HeaderMap,
+        aside: bool,
     ) -> Self {
         let mut kept = Self::default();
         let mut input = None;
@@ -67,7 +69,9 @@ impl Attachments {
                             STANDARD.encode(bytes)
                         ));
                     }
-                    kept.files.push(file);
+                    let mime = if text { "text/plain" } else { &mime };
+                    let light = saved.as_ref().filter(|_| aside).and_then(|path| inline_at(Path::new(path), mime, file["name"].as_str()));
+                    kept.files.push(light.unwrap_or(file));
                     kept.included.extend(saved);
                 }
                 (false, Some(path)) => kept.paths.push(path),
@@ -95,10 +99,11 @@ impl Attachments {
                 }
                 if accepts_input(input.as_ref().and_then(Option::as_deref), "image") {
                     room -= bytes.len() as u64;
-                    kept.files.push(serde_json::json!({
+                    let name = path.file_name().map(|name| name.to_string_lossy());
+                    kept.files.push(inline_at(&path, mime, name.as_deref()).unwrap_or_else(|| serde_json::json!({
                         "uri": format!("data:{mime};base64,{}", STANDARD.encode(bytes)),
-                        "name": path.file_name().map(|name| name.to_string_lossy()),
-                    }));
+                        "name": name,
+                    })));
                     kept.included.push(said);
                     continue;
                 }
@@ -243,7 +248,7 @@ pub(crate) async fn raw(engine: &Engine, request: &DispatchRequest) -> Option<Ve
         return None;
     }
     let kept =
-        Attachments::keep_in(engine, &session, std::mem::take(files), &request.headers).await;
+        Attachments::keep_in(engine, &session, std::mem::take(files), &request.headers, false).await;
     let from_mac = matches!(
         request.caller.transport(),
         Transport::Http {
@@ -272,6 +277,37 @@ pub(crate) async fn raw(engine: &Engine, request: &DispatchRequest) -> Option<Ve
         given.insert("files".into(), Value::Array(kept.files));
     }
     serde_json::to_vec(&given).ok()
+}
+
+/// `files` that wait here from now on, the bytes of those carried inline kept in the conversation's
+/// folder. One that can't be kept there stays as it is.
+pub(crate) async fn aside(engine: &Engine, session: &str, mut files: Vec<Value>) -> Vec<Value> {
+    let folder = engine.home.join("attachments").join(session);
+    for file in &mut files {
+        let Some((mime, bytes)) = inline(file) else { continue };
+        let saved = save(&folder, file["name"].as_str().unwrap_or_default(), &bytes).await;
+        if let Some(light) = saved.and_then(|path| inline_at(&path, &mime, file["name"].as_str())) {
+            *file = light;
+        }
+    }
+    files
+}
+
+/// `files` with the bytes of those carried inline in them, for whoever isn't to know where they're
+/// kept. One that can't be read stays as it is.
+pub(crate) async fn whole(files: Vec<Value>) -> Vec<Value> {
+    let light = files.clone();
+    let read = move || files.into_iter().map(|file| match inline_bytes(&file) {
+        Some(Ok((mime, data))) => {
+            let mut whole = serde_json::json!({ "uri": format!("data:{mime};base64,{data}") });
+            if let Some(name) = file.get("name") {
+                whole["name"] = name.clone();
+            }
+            whole
+        }
+        _ => file,
+    }).collect();
+    tokio::task::spawn_blocking(read).await.unwrap_or(light)
 }
 
 fn inline_data(file: &Value) -> Option<(&str, &str)> {
