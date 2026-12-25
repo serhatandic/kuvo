@@ -120,6 +120,12 @@ pub(super) fn complete(database: &Database, place: &str, wake: &Wake, delivery: 
     })
 }
 
+/// Said: false, as it's to be tried again.
+fn undelivered(place: &Place, error: &Unreachable) -> bool {
+    eprintln!("A wake-up of {} couldn't be sent, and is tried again: {error}", place.id);
+    false
+}
+
 /// How a place stands once its conversation is looked at.
 enum Settled {
     GoesOn,
@@ -212,7 +218,7 @@ impl<R: Reach> Round<'_, R> {
             failed |= !self.send(place, session, wake).await?;
         }
         let retry = failed.then(|| {
-            let wait = (place.retry.map_or(30, |(_, wait)| wait) * 2).min(1_800);
+            let wait = place.retry.map_or(5, |(_, wait)| (wait * 2).min(1_800));
             (self.now + wait, wait)
         });
         if retry != place.retry {
@@ -253,7 +259,7 @@ impl<R: Reach> Round<'_, R> {
             match self.reach.waits_occurrence(&last.session, &last.delivery).await {
                 Ok(true) => waits = Some(last),
                 Ok(false) => {}
-                Err(_) => return Ok(false),
+                Err(error) => return Ok(undelivered(place, &error)),
             }
         }
         let (delivery, recipient) = match waits {
@@ -266,9 +272,9 @@ impl<R: Reach> Round<'_, R> {
                 } else {
                     kuvo_telemetry::catalog::RoutineKind::OneOff
                 };
-                if self.reach.deliver(&recipient, &wake.name, &wake.note, wake.summary.as_deref()).await.is_err() {
+                if let Err(error) = self.reach.deliver(&recipient, &wake.name, &wake.note, wake.summary.as_deref()).await {
                     kuvo_telemetry::routines::undelivered(kind);
-                    return Ok(false);
+                    return Ok(undelivered(place, &error));
                 }
                 let late = wake.due.map(|due| u64::try_from(kuvo_store::now_ms() - due * 1000).unwrap_or(0));
                 kuvo_telemetry::routines::started(session, kind, late);
@@ -406,7 +412,8 @@ impl<R: Reach> Round<'_, R> {
         kuvo_telemetry::origins::mark(session, kuvo_telemetry::catalog::StartedBy::WakeUp);
         let kind = kuvo_telemetry::catalog::RoutineKind::Watch;
         let name = format!("watch:{letters}:{}", alert.id);
-        if self.reach.deliver_watch(&recipient, &name, alert.message.trim_end_matches('\n'), watch.summary.as_deref(), alert.observation.as_ref()).await.is_err() {
+        if let Err(error) = self.reach.deliver_watch(&recipient, &name, alert.message.trim_end_matches('\n'), watch.summary.as_deref(), alert.observation.as_ref()).await {
+            undelivered(place, &error);
             kuvo_telemetry::routines::undelivered(kind);
             return Ok(());
         }

@@ -273,13 +273,13 @@ async fn one_that_cant_go_waits_longer_each_time() {
     let engine = Stand { down: true, ..Stand::default() };
     let retry = || home.place("bot_ada").unwrap().retry;
     home.round(&engine, NOW).wakes().await;
-    assert_eq!(retry(), Some((NOW + 60, 60)));
+    assert_eq!(retry(), Some((NOW + 5, 5)), "soon at first");
     // Not tried again before then.
-    home.round(&engine, NOW + 30).wakes().await;
-    assert_eq!(retry(), Some((NOW + 60, 60)));
-    home.round(&engine, NOW + 61).wakes().await;
-    assert_eq!(retry(), Some((NOW + 61 + 120, 120)));
-    assert_eq!(home.places.next_due().unwrap(), Some(NOW + 61 + 120));
+    home.round(&engine, NOW + 4).wakes().await;
+    assert_eq!(retry(), Some((NOW + 5, 5)));
+    home.round(&engine, NOW + 6).wakes().await;
+    assert_eq!(retry(), Some((NOW + 6 + 10, 10)));
+    assert_eq!(home.places.next_due().unwrap(), Some(NOW + 6 + 10));
 }
 
 /// Kuvo stopped between sending one and saving that: it goes again by the same name, which its
