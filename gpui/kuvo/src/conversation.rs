@@ -1346,8 +1346,12 @@ impl ConversationView {
     /// Yours sent from here for after the run that its box's queue doesn't list yet: drawn in the
     /// queue at once, as the box's row will be, until its row takes their place. What's offered on
     /// one is what its box said beforehand (`sendingOffer`); its row's own, once it's listed.
-    fn pending_queued(&self, cx: &App) -> Vec<Item> {
-        let offer = self.client.sending_offer();
+    pub fn pending_queued(&self, cx: &App) -> Vec<Item> {
+        let mut offer = self.client.sending_offer();
+        if let Some(offer) = &mut offer && let Some(now) = self.queue.bar.while_working().map(|said| said.now) {
+            offer.actions.running.menu.retain(|action| action.id != "steer");
+            offer.actions.running.go = Some(now);
+        }
         let listed: HashSet<&str> = self.queued().iter().map(|item| item.id.as_str()).collect();
         self.composer.read(cx).outgoing().iter()
             .filter(|outgoing| outgoing.is_queued() && !outgoing.arrived && outgoing.failed.is_none() && !listed.contains(outgoing.id.as_str()))
@@ -1448,7 +1452,7 @@ impl ConversationView {
                 failed: None, waits: running, held: false, editing: false, delivery_line: item.delivery_line.clone(), read: None,
             }, if running { u64::MAX - 2 } else { u64::MAX })));
         // (Where its agent reads it only once it finishes, its box says so.)
-        let read = self.queue.bar.while_working().and_then(|said| said.waiting);
+        let read = self.queue.bar.while_working().map(|said| said.waiting);
         if read.is_some() {
             for (entry, revision) in &mut drawn {
                 if let Entry::Outgoing { read: shown, .. } = entry {

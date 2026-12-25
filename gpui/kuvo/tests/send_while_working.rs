@@ -37,6 +37,7 @@ fn bounds(cx: &mut VisualTestContext, selector: &str) -> Option<Bounds<Pixels>> 
     cx.debug_bounds(Box::leak(selector.to_owned().into_boxed_str()))
 }
 
+#[track_caller]
 fn click(cx: &mut VisualTestContext, selector: &str) {
     let at = bounds(cx, selector).unwrap_or_else(|| panic!("{selector} isn't on screen"));
     cx.simulate_click(at.center(), Modifiers::default());
@@ -148,6 +149,17 @@ fn an_agent_that_reads_it_when_it_finishes_is_said_to(cx: &mut TestAppContext) {
         _ => None,
     }));
     assert_eq!(read, Some(Some("Reaches it when it finishes".into())));
+    // One for after the run offers Send Now, not Steer, on its way as once it's listed.
+    cx.simulate_input("Then run the tests");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    let offered = |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| view.queued().iter().cloned().chain(view.pending_queued(cx)).map(|item| {
+        let running = &item.actions.as_ref().expect("what's offered on it").running;
+        (running.go.as_ref().map(|go| go.id.clone()), running.menu.iter().any(|action| action.id == "steer"))
+    }).collect::<Vec<_>>());
+    assert_eq!(offered(cx).last(), Some(&(Some("now".into()), false)), "on its way");
+    follow_queue(&view, &workspace, "ses_signup", cx);
+    assert_eq!(offered(cx).last(), Some(&(Some("now".into()), false)), "listed");
     // (Said still while its box can't read what waits.)
     let unread = serde_json::from_value(json!({ "paused": false, "bar": { "running": {}, "idle": {} }, "items": null })).unwrap();
     view.update(cx, |view, cx| view.take_queue(unread, cx));
@@ -182,6 +194,35 @@ fn the_menu_beside_send_queues_or_sends_now(cx: &mut TestAppContext) {
     click(cx, "menu-item-Send Now");
     // Send Now: one send its box takes as that (for the next step, the step under way stopped for it).
     assert_eq!(sent(&stand_in, "ses_signup"), vec![("Stop and use the new copy instead".into(), "now".into())]);
+}
+
+// Where the agent reads either once it finishes, Queue differs from Send only by what already waits:
+// it's offered to go behind that, and Send goes ahead.
+#[gpui::test]
+fn an_agent_that_reads_it_when_it_finishes_is_queued_for_only_behind_others(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.takes_nothing_mid_turn("ses_signup");
+    stand_in.set_queue("ses_signup", vec![]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (view, _) = open_session(&workspace, "ses_signup", cx);
+    follow_queue(&view, &workspace, "ses_signup", cx);
+    cx.simulate_input("Run the tests");
+    cx.run_until_parked();
+    click(cx, "send-choices");
+    assert!(bounds(cx, "menu-item-Send").is_some() && bounds(cx, "menu-item-Send Now").is_some());
+    assert!(bounds(cx, "menu-item-Queue for After This Run").is_none(), "the same as Send");
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("cmd-enter");
+    assert_eq!(sent(&stand_in, "ses_signup"), vec![("Run the tests".into(), "steer".into())]);
+    stand_in.set_queue("ses_signup", vec![json!({ "id": "msg_w1", "words": "Then commit", "files": [], "from": null, "on": "engine", "delivery": "queue", "held": false })]);
+    follow_queue(&view, &workspace, "ses_signup", cx);
+    cx.simulate_input("And push");
+    cx.run_until_parked();
+    click(cx, "send-choices");
+    assert!(bounds(cx, "menu-item-Queue for After This Run").is_some(), "it goes behind the one that waits");
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("cmd-enter");
+    assert_eq!(sent(&stand_in, "ses_signup").last(), Some(&("And push".into(), "queue".into())));
 }
 
 #[gpui::test]

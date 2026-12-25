@@ -899,6 +899,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "send-while-working-menu", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Also keep the focus on the email field after the error shows"), empty: false, opens: &[], walks: 0, attach: &[], panel: Some(send_menu_open) },
     // The same with an agent that takes nothing partway through its turn: its words, on an empty box too.
     Screen { slug: "send-while-working-finishes", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    // (With nothing waiting, then behind what waits.)
+    Screen { slug: "send-while-working-finishes-alone-menu", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Also keep the focus on the email field after the error shows"), empty: false, opens: &[], walks: 0, attach: &[], panel: Some(send_menu_open) },
     Screen { slug: "send-while-working-finishes-menu", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Also keep the focus on the email field after the error shows"), empty: false, opens: &[], walks: 0, attach: &[], panel: Some(send_menu_open) },
     // (#5354) A menu with a highlighted row carrying faint detail and shortcut text.
     Screen { slug: "contrast-menu-highlighted", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Also keep the focus on the email field after the error shows"), empty: false, opens: &[], walks: 0, attach: &[], panel: Some(send_menu_highlighted) },
@@ -7680,11 +7682,12 @@ fn main() -> anyhow::Result<()> {
                 if screen.slug.contains("finishes") {
                     stand_in.takes_nothing_mid_turn("ses_signup");
                 }
-                stand_in.set_queue("ses_signup", vec![
+                let waits = vec![
                     serde_json::json!({ "id": "msg_w0", "words": "Check the error copy against the tone guide too", "files": [], "from": null, "on": "engine", "delivery": "steer", "held": false }),
                     serde_json::json!({ "id": "msg_w1", "words": "Then do the same for the password field: keep it, and say what's wrong with it", "files": [], "from": null, "on": "engine", "delivery": "queue", "held": false }),
                     serde_json::json!({ "id": "msg_w2", "words": "The design review is at 3: the error copy should match the new tone guide.", "files": ["tone-guide.pdf"], "from": "Mira", "on": "box", "delivery": "queue", "held": false }),
-                ]);
+                ];
+                stand_in.set_queue("ses_signup", if screen.slug.contains("alone") { vec![] } else { waits });
             },
             _ if screen.slug.starts_with("project-place-") => {
                 use serde_json::json;

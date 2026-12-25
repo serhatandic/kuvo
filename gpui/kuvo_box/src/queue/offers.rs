@@ -46,12 +46,18 @@ impl ByState {
 pub struct WhileWorking {
     /// Beside Send in its menu: "When it finishes".
     pub when: String,
+    /// The same where others wait for after the run, which it goes ahead of.
+    pub first: String,
+    /// Beside Queue for After This Run, which goes behind them.
+    pub last: String,
     /// On Send, before its keys.
     pub tooltip: String,
     /// In the empty message box.
     pub placeholder: String,
     /// Under one that waits in the conversation.
-    pub waiting: Option<String>,
+    pub waiting: String,
+    /// Offered on one on its way there, instead of Steer.
+    pub now: Action,
 }
 
 impl ByState {
@@ -59,7 +65,11 @@ impl ByState {
     pub fn while_working(&self) -> Option<WhileWorking> {
         let said = |id: &str| self.running.menu.iter().find(|action| action.id == id);
         let steer = said("steer")?;
-        Some(WhileWorking { when: steer.title.clone(), tooltip: steer.tooltip.clone()?, placeholder: said("typing")?.title.clone(), waiting: said("waiting").map(|action| action.title.clone()) })
+        let title = |id: &str| said(id).map(|action| action.title.clone());
+        Some(WhileWorking {
+            when: steer.title.clone(), first: title("first")?, last: title("last")?, tooltip: steer.tooltip.clone()?,
+            placeholder: title("typing")?, waiting: title("waiting")?, now: said("now")?.clone(),
+        })
     }
 }
 

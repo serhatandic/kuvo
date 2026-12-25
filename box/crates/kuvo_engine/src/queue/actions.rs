@@ -13,6 +13,11 @@ fn action(id: &str, title: &str, tooltip: Option<&str>) -> Value {
     action
 }
 
+/// Send Now, while the run goes on.
+fn send_now() -> Value {
+    action("now", "Send Now", Some("Send Now: stops the agent's current step and gives it this"))
+}
+
 /// A waiting message's actions in each state, and where it's drawn (`shownIn`): over the composer,
 /// or in the conversation, for the agent's next step. `steers`: its agent reads one at its next
 /// step; others read it when they finish.
@@ -24,7 +29,8 @@ pub(crate) fn item(row: &mut Value, steers: bool) {
     let yours = row["from"].is_null();
     // Taken into the run for its next step (steered), in the agent's own line.
     let steered = !queued && !on_box;
-    let steers = queued && !on_box;
+    // (Where nothing is taken before the run ends, there's nothing to steer it into.)
+    let steers = queued && !on_box && taken_mid_turn;
     let menu = |steer: bool| {
         let mut menu = Vec::new();
         if steer {
@@ -40,13 +46,9 @@ pub(crate) fn item(row: &mut Value, steers: bool) {
     // While the run goes on: Steer one that waits for it to end; one already for the agent's next
     // step, or held on the box, goes as Send Now sends it.
     let go = if steers {
-        action("steer", "Steer", Some(if taken_mid_turn {
-            "Steer: the agent takes this at its next step, without waiting for the run to end"
-        } else {
-            "Steer: the agent takes this when it finishes, before what else waits"
-        }))
+        action("steer", "Steer", Some("Steer: the agent takes this at its next step, without waiting for the run to end"))
     } else {
-        action("now", "Send Now", Some("Send Now: stops the agent's current step and gives it this"))
+        send_now()
     };
     let mut running = json!({ "go": go, "menu": menu(steers) });
     if steered {
@@ -86,8 +88,10 @@ pub(crate) const PAUSED: &str = "Queue paused";
 /// its `line`, or at a usage limit, which has a line of its own, in the `bar`.
 ///
 /// Where the agent doesn't take a message at its next step (`steers`), the running state's `menu`
-/// says when it reads one sent meanwhile: `steer`, Send's words, `typing`, the
-/// message box's, and `waiting`, those under one that waits in the conversation.
+/// says when it reads one sent meanwhile: `steer`, Send's words, `first` and `last`, those of Send
+/// and of Queue for After This Run where others wait (only then do the two differ), `typing`, the
+/// message box's, `waiting`, those under one that waits in the conversation, and `now`, offered on
+/// one on its way here instead of Steer.
 /// (Not a field of its own: an older box refuses a queue with one it doesn't know.)
 pub(crate) fn bar(shown: &mut Value, unseen: bool, steers: bool) {
     let mut idle = json!({});
@@ -113,8 +117,11 @@ pub(crate) fn bar(shown: &mut Value, unseen: bool, steers: bool) {
     let running = if steers { json!({}) } else {
         json!({ "menu": [
             action("steer", WHEN_IT_FINISHES, Some("Send: the agent reads it when it finishes")),
+            action("first", "When it finishes, first", None),
+            action("last", "When it finishes, last", None),
             action("typing", "Sent to the agent when it finishes…", None),
             action("waiting", "Reaches it when it finishes", None),
+            send_now(),
         ] })
     };
     shown["bar"] = json!({ "running": running, "idle": idle });
@@ -154,6 +161,7 @@ mod tests {
             let mut row = json!({ "id": "m1", "from": null, "on": "engine", "delivery": delivery, "held": false });
             super::item(&mut row, false);
             assert!(!row.to_string().contains("next step"), "{row}");
+            assert_eq!((&row["actions"]["running"]["go"]["id"], ids(&row["actions"]["running"])), (&json!("now"), vec!["now", "edit", "remove"]));
             assert_eq!(row["actions"]["running"]["line"], if delivery == "steer" { json!("When it finishes") } else { Value::Null });
         }
         for steers in [true, false] {

@@ -8,7 +8,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - **Send Now** stops what the agent is doing and gives it your message right away again, with every coding agent, also while a command runs for minutes. In earlier betas it waited for the step, or on Antigravity for the whole answer. The conversation doesn’t say “Stopped” for it, and what else waits goes after it.
-- With an agent that can’t take a message partway through its answer (Antigravity), Kuvo says your message goes “When it finishes” instead of “At its next step”.
+- With an agent that can’t take a message partway through its answer (Antigravity), Kuvo says your message goes “When it finishes” instead of “At its next step”, and a message that waits there offers **Send Now** instead of Steer. **Queue for After This Run** is there only when other messages wait: it goes after them, Send before them.
 - What waits in a conversation that was stopped goes in the order it came once it goes on, and what you or an agent queue after that goes behind it. One message its agent may already have no longer keeps all the others waiting. An agent that resumes a session is told whether its first message went, or what it still waits for.
 - The files and changes of a session on a Windows computer open from your other computers too. And on Windows and Mac, a folder written with other capital letters, like `C:\App` and `C:\app`, no longer becomes a second project.
 - Find in a conversation answers at once, however long the conversation is and whichever computer it’s on. It covers everything back to the very first message, starts at the newest match and says exactly how many there are. **Esc** takes you back to where you were reading.
