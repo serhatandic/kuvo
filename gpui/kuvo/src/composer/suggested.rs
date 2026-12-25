@@ -1,6 +1,6 @@
-//! The next prompt, suggested: once an answer is in, the conversation's box may suggest what
-//! you'd write next (`kuvo_box::suggestion`), shown faintly where you'd write it. Tab, → or its key
-//! beside Send writes it in the box, to change or send; Escape puts it away for that answer; what
+//! The next prompt, suggested: while what an agent told you last has no answer, also while it goes
+//! on working, the conversation's box may suggest what you'd write next
+//! (`kuvo_box::suggestion`), shown faintly where you'd write it. Tab, → or its key beside Send writes it in the box, to change or send; Escape puts it away for that answer; what
 //! you write yourself takes its place. It never sends anything, and never shows over a draft, an
 //! attachment, a list or a question. The box decides whether there's one; this only shows it.
 
@@ -90,13 +90,11 @@ impl Composer {
         }
     }
 
-    /// The suggestion, where it can show: the agent done, and nothing written, attached, quoted,
-    /// edited or on its way.
+    /// The suggestion, where it can show: nothing written, attached, quoted, edited or
+    /// on its way.
     pub fn suggestion(&self, cx: &App) -> Option<&Suggestion> {
         let now = self.suggested.now.as_ref().filter(|now| self.suggested.over.as_ref() != Some(&now.id))?;
         let free = matches!(self.target, Target::Session { .. })
-            && !self.running
-            && !self.has_queue
             && !self.sending
             && !self.read_only
             && !self.suggested.asking

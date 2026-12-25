@@ -1,13 +1,15 @@
-//! What the person would most likely write next, once an agent has answered them: one short
-//! message, made by the model they picked for it, for whoever has the conversation open. It's
-//! kept only in memory and never becomes part of the conversation.
+//! What the person would most likely write next: one short message, made by the model they picked
+//! for it, for whoever has the conversation open. It belongs to the last thing the agent said to
+//! them that they haven't answered, whatever began that turn. It stays while the agent goes on and
+//! other messages wait, and goes when they send something or the agent says something new to them.
+//! It's kept only in memory and never becomes part of the conversation.
 
 use crate::{
     accounts::Provider,
     generate::OneOff,
     inbox::InboxEvent,
     resident::ResidentAgents,
-    session::{ModelRef, Outcome, Usage},
+    session::{ModelRef, Usage},
     session_runs::{SessionRuns, cheap_model},
     session_store::{MessageOrder, SessionHeader, SessionStore},
 };
@@ -36,20 +38,24 @@ pub const FEATURE: &str = "sessions.suggestion";
 
 const ANSWER: Duration = Duration::from_secs(45);
 const CHECK: Duration = Duration::from_secs(5);
-/// Conversations nobody has open whose last answer is remembered.
+/// Conversations nobody has open whose last suggestion is remembered.
 const UNOPENED: usize = 256;
 /// How many of the last messages a suggestion is made from.
 const MESSAGES: usize = 6;
 const LAST_ANSWER: usize = 3000;
 const EARLIER: usize = 900;
 const PAGE: u32 = 60;
-const PAGES: usize = 8;
+/// How far back what was said to the person last is looked for, and then what was said before it.
+const PAGES: usize = 20;
+const BEFORE: usize = 4;
+/// How long after it was said something still gets one: opening an old conversation asks no model.
+const FRESH: u64 = 24 * 3_600_000;
 /// The most a suggestion may be (it's asked to be 120): a longer answer isn't one message.
 const LONGEST: usize = 200;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Suggestion {
-    /// The turn it follows: the same for as long as it's the same suggestion.
+    /// The turn that said what it answers: the same for as long as it's the same suggestion.
     pub id: String,
     pub text: String,
 }
@@ -65,8 +71,13 @@ pub struct Held {
     pub until: Option<u64>,
 }
 
-/// What the box knows of the plans the suggestions are made on.
+/// What the box knows that the suggestions need: of the plans they're made on, and of what a turn
+/// is to the person.
 pub trait Plans: Send + Sync {
+    /// Whether the turn that ended at `end` in `rows` (newest first) says something to the person:
+    /// not a bot's quiet note, a group chat's turn or work another agent asked for. `whole`: the
+    /// rows reach back to the conversation's start.
+    fn tells_person(&self, header: &Value, rows: &[Value], end: usize, whole: bool) -> bool;
     fn held(&self, provider: &str, model: &str, session: Option<&str>) -> Option<Held>;
     /// A suggestion was made: its tokens count in Usage, on its conversation.
     fn spent(&self, session: &str, model: &ModelRef, usage: Usage);
@@ -94,21 +105,12 @@ enum Picked {
 struct Conversation {
     /// Its followers have the conversation open.
     shown: watch::Sender<Option<Suggestion>>,
-    /// What was picked as it was made.
-    by: Option<Picked>,
-    turn: Option<String>,
-    /// What went into the conversation since it was last idle, and whether the person typed it.
-    delivered: Vec<(String, bool)>,
-    /// Summaries that wait: their turns answer nobody.
-    compactions: Vec<String>,
-    /// The turn that answered the person, until the conversation is idle.
-    answered: Option<String>,
-    /// The person's last message was answered, and they wrote nothing since: another turn (a
-    /// session's report, a wake-up) is followed by a suggestion too.
-    owed: bool,
-    /// The answer a suggestion is still to be made for.
-    due: Option<String>,
+    /// The turn a model was last asked for one about, and what was picked then: never twice.
+    made: Option<(String, Picked)>,
+    /// The turn whose suggestion shows or is being made.
+    about: Option<String>,
     epoch: u64,
+    looking: Option<AbortOnDropHandle<()>>,
     making: Option<AbortOnDropHandle<()>>,
 }
 
@@ -116,8 +118,9 @@ impl Conversation {
     /// What's shown goes, and what's being made stops: a late answer finds another epoch.
     fn clear(&mut self) {
         self.epoch += 1;
+        self.looking = None;
         self.making = None;
-        self.due = None;
+        self.about = None;
         self.shown.send_if_modified(|shown| shown.take().is_some());
     }
 }
@@ -166,14 +169,15 @@ impl Suggestions {
         let mut conversations = self.0.conversations();
         let conversation = conversations.entry(session.to_owned()).or_default();
         let receiver = conversation.shown.subscribe();
-        self.0.make_due(session, conversation);
+        self.0.look(session, conversation);
         receiver
     }
 
     /// Another model was picked, or none: what the one before suggested goes.
     pub fn setting_changed(&self) {
-        for conversation in self.0.conversations().values_mut() {
+        for (session, conversation) in self.0.conversations().iter_mut() {
             conversation.clear();
+            self.0.look(session, conversation);
         }
     }
 
@@ -231,10 +235,9 @@ async fn follow(
         if missed {
             // What was missed may have been a newer message.
             let Some(service) = service.upgrade() else { return };
-            for conversation in service.conversations().values_mut() {
+            for (session, conversation) in service.conversations().iter_mut() {
                 conversation.clear();
-                conversation.answered = None;
-                conversation.owed = false;
+                service.look(session, conversation);
             }
         }
     }
@@ -246,12 +249,12 @@ impl Inner {
     }
 
     /// What another model than the one picked now suggested goes.
-    fn keep_only_the_picked(&self) {
+    fn keep_only_the_picked(self: &Arc<Self>) {
         let picked = self.picked();
-        for conversation in self.conversations().values_mut() {
-            let made = conversation.shown.borrow().is_some();
-            if made && conversation.by != picked {
+        for (session, conversation) in self.conversations().iter_mut() {
+            if conversation.made.as_ref().map(|(_, by)| by) != picked.as_ref() {
                 conversation.clear();
+                self.look(session, conversation);
             }
         }
     }
@@ -259,92 +262,98 @@ impl Inner {
     fn taken_back(&self, session: &str) {
         if let Some(conversation) = self.conversations().get_mut(session) {
             conversation.clear();
-            conversation.answered = None;
-            conversation.owed = false;
         }
     }
 
     fn happened(self: &Arc<Self>, event: InboxEvent) {
         let mut conversations = self.conversations();
         match event {
+            // (Anything else that comes answers nothing: a report, a wake-up, a group chat's turn.)
             InboxEvent::Enqueued { session, input } => {
-                // (Routine news waits without a turn, and may never start one.)
-                if input.is_routine() {
-                    return;
-                }
-                let conversation = conversations.entry(session).or_default();
-                conversation.clear();
-                if input.is_compaction() {
-                    conversation.compactions.push(input.id.clone());
+                if !input.is_compaction() && says_person(&input)
+                    && let Some(conversation) = conversations.get_mut(&session)
+                {
+                    conversation.clear();
                 }
             }
-            InboxEvent::Delivered { session, id, row } => {
-                let conversation = conversations.entry(session).or_default();
-                if !conversation.compactions.contains(&id) {
-                    conversation.delivered.push((id, typed(&row)));
+            InboxEvent::Delivered { session, row, .. } => {
+                if persons(&row)
+                    && let Some(conversation) = conversations.get_mut(&session)
+                {
+                    conversation.clear();
                 }
             }
-            InboxEvent::Started { session, turn } => {
-                let conversation = conversations.entry(session).or_default();
-                conversation.clear();
-                if !conversation.compactions.contains(&turn) {
-                    conversation.answered = None;
-                }
-                conversation.turn = Some(turn);
-            }
-            InboxEvent::Ended { session, outcome, stopped, resuming, interrupted_followup, .. } => {
-                let Some(conversation) = conversations.get_mut(&session) else { return };
-                let Some(turn) = conversation.turn.take() else { return };
-                if let Some(at) = conversation.compactions.iter().position(|id| *id == turn) {
-                    conversation.compactions.remove(at);
-                    return;
-                }
-                let whole = matches!(outcome, Some(Outcome::Succeeded))
-                    && !stopped && !resuming && !interrupted_followup;
-                if conversation.delivered.iter().any(|(_, typed)| *typed) {
-                    conversation.owed = whole;
-                } else if stopped {
-                    conversation.owed = false;
-                }
-                conversation.answered = (whole && conversation.owed).then_some(turn);
-            }
-            InboxEvent::Idle { session } => {
+            // (Its rows are saved by now, whatever starts next.)
+            InboxEvent::Ended { session, .. } => {
                 if let Some(conversation) = conversations.get_mut(&session) {
-                    conversation.delivered.clear();
-                    conversation.compactions.clear();
-                    if let Some(turn) = conversation.answered.take() {
-                        conversation.due = Some(turn);
-                        self.make_due(&session, conversation);
-                    }
+                    self.look(&session, conversation);
                 }
-                tidy(&mut conversations);
             }
+            InboxEvent::Idle { .. } => tidy(&mut conversations),
             _ => {}
         }
     }
 
-    /// Makes what's due for a conversation somebody has open: once for each answer.
-    fn make_due(self: &Arc<Self>, session: &str, conversation: &mut Conversation) {
+    /// Finds what the agent said to the person last, for a conversation somebody has open, and
+    /// makes the suggestion for it: once for each thing said.
+    fn look(self: &Arc<Self>, session: &str, conversation: &mut Conversation) {
         if conversation.shown.receiver_count() == 0 {
             return;
         }
-        let Some(turn) = conversation.due.take() else { return };
+        // Off: nothing is read, and nothing leaves this computer.
+        let Some(picked) = self.picked() else { return };
         let (service, session, epoch) = (Arc::downgrade(self), session.to_owned(), conversation.epoch);
-        conversation.making = Some(AbortOnDropHandle::new(tokio::spawn(async move {
+        conversation.looking = Some(AbortOnDropHandle::new(tokio::spawn(async move {
             let Some(service) = service.upgrade() else { return };
-            let made = match service.make(&session).await {
-                Ok(made) => made,
+            let open = match service.open(&session).await {
+                Ok(open) => open,
                 Err(error) => {
-                    eprintln!("Kuvo made no suggestion for {session}: {error}");
-                    None
+                    eprintln!("Kuvo couldn't read {session} for a suggestion: {error}");
+                    return;
                 }
             };
-            let Some((text, picked)) = made else { return };
-            if let Some(conversation) = service.conversations().get_mut(&session)
-                && conversation.epoch == epoch
+            let mut conversations = service.conversations();
+            let Some(conversation) = conversations.get_mut(&session).filter(|c| c.epoch == epoch) else { return };
+            let open = match open {
+                Open::Said(open) => open,
+                Open::Nothing => return conversation.clear(),
+                // (An ask that waits comes first. What shows stays.)
+                Open::Later => return,
+            };
+            if conversation.about.as_ref() == Some(&open.turn) {
+                return;
+            }
+            conversation.making = None;
+            conversation.about = None;
+            conversation.shown.send_if_modified(|shown| shown.take().is_some());
+            if conversation.made.as_ref() == Some(&(open.turn.clone(), picked.clone())) {
+                return;
+            }
+            service.make(&session, conversation, open, picked);
+        })));
+    }
+
+    fn make(self: &Arc<Self>, session: &str, conversation: &mut Conversation, open: LastSaid, picked: Picked) {
+        let (service, session, epoch) = (Arc::downgrade(self), session.to_owned(), conversation.epoch);
+        conversation.about = Some(open.turn.clone());
+        conversation.making = Some(AbortOnDropHandle::new(tokio::spawn(async move {
+            let Some(service) = service.upgrade() else { return };
+            let made = service.ask(&session, &open, &picked, epoch).await.unwrap_or_else(|error| {
+                eprintln!("Kuvo made no suggestion for {session}: {error}");
+                None
+            });
+            let mut conversations = service.conversations();
+            let now = service.picked();
+            if let Some(conversation) = conversations.get_mut(&session)
+                && conversation.epoch == epoch && conversation.about.as_ref() == Some(&open.turn)
             {
-                conversation.by = Some(picked);
-                conversation.shown.send_replace(Some(Suggestion { id: turn, text }));
+                match made {
+                    Some(text) if now.as_ref() == Some(&picked) => {
+                        conversation.shown.send_replace(Some(Suggestion { id: open.turn, text }));
+                    }
+                    // (One no model was asked for yet is tried again as the next turn ends.)
+                    _ => conversation.about = None,
+                }
             }
         })));
     }
@@ -417,18 +426,10 @@ impl Inner {
         }
     }
 
-    async fn make(&self, session: &str) -> io::Result<Option<(String, Picked)>> {
-        // Off: nothing is read, and nothing leaves this computer.
-        let Some(picked) = self.picked() else { return Ok(None) };
+    /// Has the model write it. None: nothing to offer, or no model that can now.
+    async fn ask(&self, session: &str, open: &LastSaid, picked: &Picked, epoch: u64) -> io::Result<Option<String>> {
         let Some(header) = self.store.read(session).await? else { return Ok(None) };
-        let marks = header.shared_fields().get("metadata");
-        if header.parent().is_some()
-            || marks.is_some_and(|marks| marks["kuvoSubagent"] == true)
-            || self.waits(session).await?
-        {
-            return Ok(None);
-        }
-        let own = match &picked {
+        let own = match picked {
             Picked::Model(model) => match self.standing(model, Some(session)).await {
                 Standing::Ready => Some(model.clone()),
                 // (It's chosen for every computer, and this one can't run it.)
@@ -446,10 +447,6 @@ impl Inner {
                 _ => return Ok(None),
             },
         };
-        let messages = self.recent(session).await?;
-        if !matches!(messages.last(), Some(Said::Agent(_))) {
-            return Ok(None);
-        }
         let Some(provider) = Provider::of_model(&model.provider) else { return Ok(None) };
         let roster = self.agents.roster();
         let Some(entry) = roster.find(&provider).filter(|entry| entry.agent.can_generate()) else {
@@ -460,51 +457,137 @@ impl Inner {
                 .find(|listed| is(listed, &model))
                 .and_then(|listed| effort(&listed.efforts, level.as_deref()));
         }
-        let prompt = prompt(&messages);
-        let OneOff { text, usage } = tokio::time::timeout(ANSWER, entry.agent.generate(&prompt, Some(&model)))
+        match self.conversations().get_mut(session) {
+            Some(conversation) if conversation.epoch == epoch => {
+                conversation.made = Some((open.turn.clone(), picked.clone()));
+            }
+            _ => return Ok(None),
+        }
+        let OneOff { text, usage } = tokio::time::timeout(ANSWER, entry.agent.generate(&prompt(&open.said), Some(&model)))
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "The model took too long."))??;
         if let Some(usage) = usage {
             self.plans.spent(session, &model, usage);
         }
-        if self.picked().as_ref() != Some(&picked) || self.waits(session).await? {
-            return Ok(None);
-        }
-        let last = messages.iter().rev().find_map(|said| match said {
+        let last = open.said.iter().rev().find_map(|said| match said {
             Said::Person(text) => Some(text.as_str()),
             Said::Agent(_) => None,
         });
-        Ok(clean(&text, last).map(|text| (text, picked)))
+        Ok(clean(&text, last))
     }
 
-    /// Whether something of `session` waits already: a message to go, or a question to answer.
-    async fn waits(&self, session: &str) -> io::Result<bool> {
-        let asks = self.runs.asks().pending().borrow().keys().any(|ask| ask.session == session);
-        Ok(asks || self.runs.inbox(session).await?.is_some_and(|line| line.iter().any(|input| !input.is_routine())))
-    }
-
-    /// The last messages, oldest first: what the person typed and how each answer ended. No tool
-    /// calls, no thinking and no files.
-    async fn recent(&self, session: &str) -> io::Result<Vec<Said>> {
-        let mut said = Vec::new();
-        let mut after = None;
+    /// What the agent said to the person last that they haven't answered, with what was said
+    /// before it.
+    async fn open(&self, session: &str) -> io::Result<Open> {
+        let Some(header) = self.store.read(session).await? else { return Ok(Open::Nothing) };
+        let marks = header.shared_fields().get("metadata");
+        if header.parent().is_some() || marks.is_some_and(|marks| marks["kuvoSubagent"] == true) {
+            return Ok(Open::Nothing);
+        }
+        if self.runs.inbox(session).await?.is_some_and(|line| line.iter().any(says_person)) {
+            return Ok(Open::Nothing);
+        }
+        if self.runs.asks().pending().borrow().keys().any(|ask| ask.session == session) {
+            return Ok(Open::Later);
+        }
+        let header = Value::Object((**header.shared_fields()).clone());
+        let (mut rows, mut after, mut found) = (Vec::new(), None, None);
         for _ in 0..PAGES {
-            let Some(page) = self.store.message_page(session, after.take(), PAGE, MessageOrder::NewestFirst).await? else {
+            let Some(mut page) = self.store.message_page(session, after.take(), PAGE, MessageOrder::NewestFirst).await? else {
                 break;
             };
-            for row in &page.messages {
-                gather(&mut said, row);
-                if said.len() == MESSAGES {
-                    break;
+            after = page.messages.last().and_then(|row| row["id"].as_str()).map(str::to_owned);
+            let whole = !page.more || after.is_none();
+            if kuvo_store::bot_note::is_bot(&header) {
+                kuvo_store::bot_note::read(&mut page.messages);
+            }
+            rows.extend(page.messages);
+            let tells = |end: usize| self.plans.tells_person(&header, &rows, end, whole);
+            match last_said(&rows, whole, tells) {
+                Read::Further => {}
+                Read::Nothing => return Ok(Open::Nothing),
+                Read::Said { last, all } => {
+                    let (_, pages) = found.take().unwrap_or((None, 0));
+                    if all || pages == BEFORE {
+                        return Ok(Open::Said(last));
+                    }
+                    found = Some((Some(last), pages + 1));
                 }
             }
-            after = page.messages.last().and_then(|row| row["id"].as_str()).map(str::to_owned);
-            if said.len() == MESSAGES || !page.more || after.is_none() {
+            if whole {
                 break;
             }
         }
-        said.reverse();
-        Ok(said)
+        Ok(found.and_then(|(last, _)| last).map_or(Open::Nothing, Open::Said))
+    }
+}
+
+enum Open {
+    Said(LastSaid),
+    /// Nothing, or it's answered.
+    Nothing,
+    /// Not while something waits for them.
+    Later,
+}
+
+struct LastSaid {
+    turn: String,
+    /// The last messages, oldest first: what the person typed and how each answer to them ended.
+    /// No tool calls, no thinking and no files.
+    said: Vec<Said>,
+}
+
+enum Read {
+    /// `all`: with everything before it that it needs.
+    Said { last: LastSaid, all: bool },
+    Nothing,
+    /// It's further back than these rows.
+    Further,
+}
+
+/// Reads `rows` (newest first) back to what was said to the person last. `tells`: whether the turn
+/// that ended there says something to them.
+fn last_said(rows: &[Value], whole: bool, tells: impl Fn(usize) -> bool) -> Read {
+    let mut said: Vec<Said> = Vec::new();
+    let mut turn: Option<String> = None;
+    let mut told: Option<String> = None;
+    for (at, row) in rows.iter().enumerate() {
+        match row["type"].as_str() {
+            Some("idle") => {
+                let begins = rows[at + 1..].iter().position(|row| row["type"] == "idle").map(|end| at + 1 + end);
+                if begins.is_none() && !whole {
+                    break;
+                }
+                let of_turn = &rows[at + 1..begins.unwrap_or(rows.len())];
+                let first = of_turn.iter().rev().find(|row| row["type"] == "user" && row["delivery"] != "queue");
+                let counts = turn.is_some() || row["outcome"] == "succeeded";
+                told = first.and_then(|row| row["id"].as_str()).filter(|_| counts && tells(at)).map(str::to_owned);
+                if turn.is_none() && told.is_some()
+                    && row["time"]["created"].as_f64().is_some_and(|at| (at as u64).saturating_add(FRESH) < kuvo_store::now_ms_u64())
+                {
+                    return Read::Nothing;
+                }
+            }
+            Some("user") if turn.is_none() && persons(row) => return Read::Nothing,
+            Some("user") => gather(&mut said, row),
+            Some("assistant") if told.is_some() => {
+                gather(&mut said, row);
+                if turn.is_none() && !said.is_empty() {
+                    turn = told.clone();
+                }
+            }
+            _ => {}
+        }
+        if said.len() == MESSAGES {
+            break;
+        }
+    }
+    let all = whole || said.len() == MESSAGES;
+    said.reverse();
+    match turn {
+        Some(turn) => Read::Said { last: LastSaid { turn, said }, all },
+        None if whole => Read::Nothing,
+        None => Read::Further,
     }
 }
 
@@ -514,10 +597,10 @@ fn is(listed: &crate::catalog::Model, model: &ModelRef) -> bool {
         || listed.id.strip_prefix(&model.provider).and_then(|id| id.strip_prefix('/')) == Some(&model.id)
 }
 
-/// Forgets conversations nobody has open: at once where nothing is due, else past `UNOPENED`.
+/// Forgets conversations nobody has open: at once where none was made, else past `UNOPENED`.
 fn tidy(conversations: &mut HashMap<String, Conversation>) {
-    let open = |conversation: &Conversation| conversation.shown.receiver_count() > 0 || conversation.turn.is_some();
-    conversations.retain(|_, conversation| open(conversation) || conversation.due.is_some());
+    let open = |conversation: &Conversation| conversation.shown.receiver_count() > 0;
+    conversations.retain(|_, conversation| open(conversation) || conversation.made.is_some());
     let unopened: Vec<String> = conversations.iter()
         .filter(|(_, conversation)| !open(conversation))
         .map(|(session, _)| session.clone())
@@ -539,6 +622,23 @@ fn typed(row: &Value) -> bool {
         && row["text"].as_str().is_some_and(|text| {
             !text.starts_with("[Group chat \"") && !kuvo_store::message_origin::has_automated_opening(text)
         })
+}
+
+/// Whether the person sent `row` to the agent: something they typed, or their answer to what it
+/// asked.
+fn persons(row: &Value) -> bool {
+    kuvo_store::message_origin::persons_word(row) && !groups(row["text"].as_str())
+}
+
+/// The same for a message on its way in.
+fn says_person(input: &crate::inbox::Input) -> bool {
+    let metadata = input.metadata.clone().map(Value::Object);
+    kuvo_store::message_origin::from_person(&input.text, metadata.as_ref()) && !groups(Some(&input.text))
+}
+
+/// A group chat's message from before it was marked.
+fn groups(text: Option<&str>) -> bool {
+    text.is_some_and(|text| text.starts_with("[Group chat \""))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
