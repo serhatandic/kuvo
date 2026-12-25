@@ -10,6 +10,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use std::io;
 
+pub mod from_files;
+
 pub const FILE: &str = "wakes/wakes.db";
 pub const FAMILY: &str = "Wake-ups and watches";
 
