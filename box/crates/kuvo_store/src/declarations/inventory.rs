@@ -1177,7 +1177,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         owner: Authority::Fixed(Owner::SessionComputer),
         conflict: Conflict::OwnerOrder,
         backup: Backup::Storage(&[
-            Location::bytes("artifacts/log/*.jsonl"),
+            Location { snapshot: Snapshot::Sqlite, ..Location::bytes("artifacts/artifacts.db") },
             Location::bytes("artifacts/copies/"),
         ]),
         restore: Restore::Portable,

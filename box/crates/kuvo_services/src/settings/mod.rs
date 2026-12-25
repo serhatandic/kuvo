@@ -251,7 +251,7 @@ impl Settings {
             folders.push((self.home.join("run/moves"), false));
         }
         if section == Section::Storage {
-            folders.push((self.home.join("artifacts/log"), false));
+            files.push(self.home.join("artifacts/artifacts.db-wal"));
         }
         if section == Section::Vault {
             let bots = self.home.join("bots");

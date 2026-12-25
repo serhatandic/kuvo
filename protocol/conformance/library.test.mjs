@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { boxBinary, boxCommand, isolatedEnv, openLine, request, scratch, until } from "./adapter.mjs";
+import { seedArtifacts, seedNewerArtifacts } from "./artifacts-db.mjs";
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 
@@ -29,19 +30,6 @@ test("an unused artifact store and empty background inventory do not write files
   assert.equal(artifacts.status, 200, artifacts.text);
   assert.ok(existsSync(path.join(artifactRoot, "key")));
 });
-
-function seedArtifacts(home, entries, copies = []) {
-  mkdirSync(path.join(home, "artifacts", "log"), { recursive: true });
-  mkdirSync(path.join(home, "artifacts", "copies"), { recursive: true });
-  writeFileSync(path.join(home, "artifacts", "key"), Buffer.alloc(32, 0x24));
-  for (const [hex, bytes] of copies) {
-    const dir = path.join(home, "artifacts", "copies", hex.slice(0, 2));
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(path.join(dir, hex), bytes);
-  }
-  const lines = entries.map(e => JSON.stringify({ ...e, formatVersion: 1 })).join("\n") + "\n";
-  writeFileSync(path.join(home, "artifacts", "log", "2026-10.jsonl"), lines);
-}
 
 function seedLibrary(home, items) {
   mkdirSync(path.join(home, "library"), { recursive: true });
@@ -297,18 +285,15 @@ test("library routes: list, filter, hide, gone fallback, backfill and format ref
   assert.equal(unhidden.json.hidden, undefined);
 });
 
-test("future artifact index formatVersion is refused with 409 without touching the log", async t => {
+test("artifacts from a newer Kuvo are refused with 409 and stay as they are", async t => {
   const { computer } = await bench(t);
   const box = await computer("FutureFormat");
-  const logFile = path.join(box.home, "artifacts", "log", "2026-08.jsonl");
-  mkdirSync(path.dirname(logFile), { recursive: true });
-  const futureLine = '{"formatVersion":2}\n';
-  writeFileSync(logFile, futureLine);
+  const newer = seedNewerArtifacts(box.home);
   const ask = box.connect(await box.start().ready());
   const reply = await ask("GET", "kuvo/artifacts?bot=bot_ada");
   assert.equal(reply.status, 409, reply.text);
   assert.equal(reply.json.code, "unsupportedFormatVersion");
-  assert.equal(readFileSync(logFile, "utf8"), futureLine);
+  assert.deepEqual(readFileSync(path.join(box.home, "artifacts/artifacts.db")), newer);
 });
 
 test("library backfill runs once from saved sessions", async t => {

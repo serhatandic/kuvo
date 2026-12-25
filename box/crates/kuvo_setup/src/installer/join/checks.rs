@@ -294,13 +294,16 @@ pub(super) fn has_work(files: &Files, link: &Link, staged: bool) -> Result<bool,
 }
 
 /// Kept artifacts, as against an initialized but empty store: its key, a
-/// disposable index and empty folders.
+/// database without any and empty folders.
 pub(crate) fn artifacts_kept(files: &Files) -> Result<bool, Error> {
     const EMPTY_STORE: &[&str] = &[
         ".DS_Store",
         "key",
         "log",
         "copies",
+        "artifacts.db",
+        "artifacts.db-wal",
+        "artifacts.db-shm",
         "index-v1.sqlite",
         "index-v1.sqlite-wal",
         "index-v1.sqlite-shm",
@@ -318,7 +321,12 @@ pub(crate) fn artifacts_kept(files: &Files) -> Result<bool, Error> {
             return Ok(true);
         }
     }
-    Ok(false)
+    let database = files.path("artifacts/artifacts.db");
+    if !database.exists() { return Ok(false); }
+    let any = || kuvo_store::sqlite::open_index(&database, std::time::Duration::from_secs(3))?
+        .query_row("SELECT EXISTS (SELECT 1 FROM artifact)", [], |row| row.get(0))
+        .map_err(kuvo_store::sqlite::Error::from);
+    any().map_err(|error| Error::File { action: "reading", path: database.clone(), source: std::io::Error::other(error) })
 }
 
 pub(super) fn bootstrap_only(link: &Link) -> bool {

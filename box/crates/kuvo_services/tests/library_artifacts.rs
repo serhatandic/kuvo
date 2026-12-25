@@ -485,16 +485,15 @@ async fn secrets_git_policy_budget_restore_and_format_refusal() {
     .unwrap();
     assert_eq!(store2.storage().unwrap().budget, 123);
 
-    // Future artifact index log refuses before rewriting or compacting
-    let future_dir = tmp.path().join("future-artifacts");
-    fs::create_dir_all(future_dir.join("log")).unwrap();
-    let log_file = future_dir.join("log/2026-08.jsonl");
-    let raw_future = "{\"formatVersion\":2}\n";
-    fs::write(&log_file, raw_future).unwrap();
-    let err = ArtifactStore::open(&future_dir, StoreOptions::default()).err().unwrap();
+    // A database from a newer Kuvo is refused, and stays as it is.
+    let future = tmp.path().join("future-artifacts");
+    drop(ArtifactStore::open(&future, StoreOptions::default()).unwrap());
+    let file = future.join("artifacts.db");
+    rusqlite::Connection::open(&file).unwrap().pragma_update(None, "user_version", 99).unwrap();
+    let before = fs::read(&file).unwrap();
+    let err = ArtifactStore::open(&future, StoreOptions::default()).err().unwrap();
     assert!(matches!(err, StoreError::UnsupportedFormat(_)));
-    assert_eq!(fs::read_to_string(&log_file).unwrap(), raw_future);
-    assert!(!future_dir.join("log/0000-00.jsonl").exists());
+    assert_eq!(fs::read(&file).unwrap(), before);
 }
 
 /// The Library must own its copy, even when no artifact history is available to rescue it.
@@ -1341,10 +1340,10 @@ fn older_conversations_keep_their_citations_when_read_one_message_at_a_time() {
     assert_eq!(shown, [("/ses_array/output/moon.pdf".to_owned(), now), ("/ses_duplicate/output/moon.pdf".to_owned(), now), ("/ses_lossy/output/moon.pdf".to_owned(), now), ("/ses_split/output/🌙.pdf".to_owned(), now), ("/ses_wrapper/output/moon.pdf".to_owned(), now)]);
 }
 
-/// A busy output-producing agent must not rewrite the index's main pages for
+/// A busy output-producing agent must not rewrite the database's main pages for
 /// every version. Small commits are durable in the WAL until a batched checkpoint.
 #[tokio::test]
-async fn output_versions_do_not_checkpoint_the_index_on_every_change() {
+async fn output_versions_do_not_checkpoint_the_database_on_every_change() {
     let home = tempfile::tempdir().unwrap();
     let root = home.path().join("artifacts");
     let options = StoreOptions { disk: Some(plenty_disk()), ..Default::default() };
@@ -1354,61 +1353,19 @@ async fn output_versions_do_not_checkpoint_the_index_on_every_change() {
     fs::write(&path, "initial version").unwrap();
     let made = || Made { separate: true, via: "write".into(), ..Default::default() };
     let first = store.change(&path_text, made()).await.unwrap();
-    store.tidied().await;
-    let index = root.join("index-v1.sqlite");
-    let before = fs::read(&index).unwrap();
+    let database = root.join("artifacts.db");
+    let before = fs::read(&database).unwrap();
     for n in 0..20 {
         fs::write(&path, format!("version {n}")).unwrap();
         assert!(store.change(&path_text, made()).await.is_some());
     }
     let expected = store.get(&first.id).unwrap();
     assert_eq!(expected.versions.len(), 21);
-    assert!(fs::read(&index).unwrap() == before, "each output rewrote the main index pages");
-    assert!(fs::metadata(root.join("index-v1.sqlite-wal")).unwrap().len() < 1_000_000);
-    let reader = kuvo_store::sqlite::open_index(&index, Duration::from_secs(3)).unwrap();
-    let committed: String = reader.query_row("SELECT body FROM artifact WHERE id=?", [&first.id], |row| row.get(0)).unwrap();
-    assert_eq!(serde_json::from_str::<Value>(&committed).unwrap(), serde_json::to_value(&expected).unwrap());
-    drop(reader);
+    assert!(fs::read(&database).unwrap() == before, "each output rewrote the database's main pages");
+    assert!(fs::metadata(root.join("artifacts.db-wal")).unwrap().len() < 1_000_000);
     drop(store);
     let reopened = ArtifactStore::open(&root, options).unwrap();
     assert_eq!(reopened.get(&first.id).unwrap(), expected);
-}
-
-/// Repeated updates to a header don't accumulate forever in a long-running
-/// store, and the compacted journal alone contains every retained version.
-#[tokio::test]
-async fn a_long_running_outputs_journal_compacts_without_losing_versions() {
-    let home = tempfile::tempdir().unwrap();
-    let root = home.path().join("artifacts");
-    let options = StoreOptions { disk: Some(plenty_disk()), ..Default::default() };
-    let store = ArtifactStore::open(&root, options.clone()).unwrap();
-    let path = home.path().join("output.txt");
-    let path_text = path.to_string_lossy();
-    fs::write(&path, "first version").unwrap();
-    let first = store.change(&path_text, Made { separate:true, via:"write".into(), ..Default::default() }).await.unwrap();
-    fs::write(&path, "second version").unwrap();
-    let second = store.change(&path_text, Made { separate:true, via:"write".into(), ..Default::default() }).await.unwrap();
-    assert_eq!(second.versions.len(), 2);
-    // These are header edits, not new output versions. A resident that never
-    // restarts must compact the redundant entries too.
-    let log_bytes = || fs::read_dir(root.join("log")).unwrap().map(|entry| entry.unwrap().metadata().unwrap().len()).sum::<u64>();
-    let mut before_compaction = 0;
-    for n in 0..16_400 {
-        assert!(store.pin(&first.id, Some((PinBy::You, Some(format!("note {n}"))))).await.is_some());
-        if n == 16_000 { before_compaction = log_bytes(); }
-    }
-    let expected = store.get(&first.id).unwrap();
-    assert_eq!(expected.versions, second.versions);
-    assert_eq!(expected.pinned.as_ref().unwrap().note.as_deref(), Some("note 16399"));
-    let bytes = log_bytes();
-    let lines: usize = fs::read_dir(root.join("log")).unwrap().map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap().lines().count()).sum();
-    eprintln!("16,003 journal entries ({before_compaction} bytes) before compaction; {lines} retained ({bytes} bytes) after 16,402 entries");
-    assert!(bytes < before_compaction / 10);
-    assert!(lines < 8192, "obsolete header updates were not compacted during operation");
-    drop(store);
-    fs::remove_file(root.join("index-v1.sqlite")).unwrap();
-    let replayed = ArtifactStore::open(&root, options).unwrap();
-    assert_eq!(replayed.get(&first.id).unwrap(), expected);
 }
 
 // What commands made: only useful files, never bulk (more than 50 at once), and in git only
@@ -1669,95 +1626,6 @@ async fn files_a_tool_recorded_dont_make_a_commands_report_bulk() {
     assert_eq!(recorded(&store, &report), Some(vec!["shell".to_owned()]));
 }
 
-#[tokio::test]
-async fn the_update_removes_what_commands_made_in_bulk_once() {
-    use kuvo_services::artifacts::store::{MadeWhere, Turn, Who, WhoKind};
-    let home = tempfile::tempdir().unwrap();
-    let (root, bots, project) = (home.path().join("artifacts"), home.path().join("bots"), home.path().join("project"));
-    let options = StoreOptions { bots: Some(bots.clone()), disk: Some(plenty_disk()), ..Default::default() };
-    let in_turn = |message: &str, via: &str| Made {
-        by: Who { kind: WhoKind::Agent, session: Some("ses_code".into()), ..Default::default() },
-        turn: Some(Turn { session: "ses_code".into(), message: Some(message.into()) }),
-        via: via.into(),
-        where_: MadeWhere { project: Some(project.to_string_lossy().into_owned()), session: Some("ses_code".into()), ..Default::default() },
-        ..Default::default()
-    };
-    let outside = |at: Timestamp| Made {
-        via: "outside".into(),
-        where_: MadeWhere { bot: Some("bot_ada".into()), ..Default::default() },
-        at: Some(at),
-        ..Default::default()
-    };
-    let strings = |paths: &[PathBuf]| paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>();
-
-    // The record as a box before the update kept it: everything commands made.
-    let checkout: Vec<PathBuf> = (0..60).map(|n| make_file(&project.join(format!("src/file{n}.rs")), format!("fn f{n}() {{}}\n").as_bytes())).collect();
-    let few = vec![make_file(&project.join("report.md"), b"# Report\n"), make_file(&project.join("chart.png"), b"png")];
-    let log = make_file(&project.join("build.log"), b"built\n");
-    let burst: Vec<PathBuf> = (0..60).map(|n| make_file(&bots.join(format!("bot_ada/workspace/archive/shot{n}.png")), format!("png {n}").as_bytes())).collect();
-    let later = vec![make_file(&bots.join("bot_ada/workspace/plan.md"), b"plan")];
-    let memory = make_file(&bots.join("bot_ada/MEMORY.md"), b"m\n");
-    // A long turn wrote a page every ten minutes; another left a summary beside 55 logs.
-    let pages: Vec<PathBuf> = (0..60).map(|n| make_file(&project.join(format!("pages/page{n}.md")), format!("page {n}").as_bytes())).collect();
-    let summary = make_file(&project.join("summary.md"), b"# Summary\n");
-    let logs: Vec<PathBuf> = (0..55).map(|n| make_file(&project.join(format!("logs/step{n}.log")), format!("step {n}").as_bytes())).collect();
-    {
-        let store = ArtifactStore::open(&root, options.clone()).unwrap();
-        store.tidied().await;
-        let start = Timestamp::now().checked_sub(jiff::SignedDuration::from_hours(12)).unwrap();
-        for (n, page) in pages.iter().enumerate() {
-            let at = start.checked_add(jiff::SignedDuration::from_mins(10 * n as i64)).unwrap();
-            store.change_all(&strings(std::slice::from_ref(page)), Made { at: Some(at), ..in_turn("msg_pages", "shell") }).await;
-        }
-        store.change_all(&strings(&logs), in_turn("msg_logs", "shell")).await;
-        store.change_all(&strings(std::slice::from_ref(&summary)), in_turn("msg_logs", "shell")).await;
-        store.change_all(&strings(&checkout), in_turn("msg_merge", "shell")).await;
-        store.change_all(&strings(std::slice::from_ref(&memory)), in_turn("msg_merge", "shell")).await;
-        store.change_all(&strings(&few), in_turn("msg_report", "shell")).await;
-        store.change_all(&strings(std::slice::from_ref(&log)), in_turn("msg_report", "shell")).await;
-        let t0 = Timestamp::now();
-        store.change_all(&strings(&burst), outside(t0)).await;
-        store.change_all(&strings(&later), outside(t0.checked_add(jiff::SignedDuration::from_hours(1)).unwrap())).await;
-        // You pinned one of the checkout's files, a bot showed you another, a tool edited a third.
-        store.pin(&ArtifactStore::id_of(&checkout[0].to_string_lossy()), Some((PinBy::You, None))).await.unwrap();
-        store.shown(&checkout[1].to_string_lossy(), in_turn("msg_merge", "shell")).await.unwrap();
-        fs::write(&checkout[2], "fn edited() {}\n").unwrap();
-        store.change(&checkout[2].to_string_lossy(), in_turn("msg_merge", "edit")).await.unwrap();
-        store.settled().await;
-    }
-    // A record from before the update hasn't been tidied.
-    let _ = fs::remove_file(root.join("tidied-v1.json"));
-
-    let store = ArtifactStore::open(&root, options.clone()).unwrap();
-    store.tidied().await;
-    let kept: Vec<&PathBuf> = checkout[..3].iter().chain(&few).chain(&later).chain([&memory]).chain(&pages).chain([&summary]).collect();
-    let gone: Vec<&PathBuf> = checkout[3..].iter().chain([&log]).chain(&burst).chain(&logs).collect();
-    for path in &kept { assert!(recorded(&store, path).is_some(), "{} was removed", path.display()); }
-    for path in &gone { assert_eq!(recorded(&store, path), None, "{} was kept", path.display()); }
-    let (summaries, _) = store.list(&Default::default(), 1000, None);
-    assert_eq!(summaries.len(), kept.len());
-    // Their kept copies are gone too: what's left is exactly the copies of what's kept.
-    let wanted: std::collections::BTreeSet<String> = kept.iter()
-        .flat_map(|p| store.at(&p.to_string_lossy()).unwrap().versions)
-        .filter(|v| v.kept).filter_map(|v| v.hash.map(|h| h.trim_start_matches("sha256:").to_owned())).collect();
-    let copies: std::collections::BTreeSet<String> = fs::read_dir(root.join("copies")).unwrap().flatten()
-        .flat_map(|d| fs::read_dir(d.path()).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()))
-        .collect();
-    assert_eq!(copies, wanted);
-
-    // An older box records another checkout afterwards; the tidy doesn't run again.
-    let again: Vec<PathBuf> = (0..60).map(|n| make_file(&project.join(format!("vendor/file{n}.rs")), format!("fn v{n}() {{}}\n").as_bytes())).collect();
-    store.change_all(&strings(&again), in_turn("msg_pull", "shell")).await;
-    drop(store);
-    // A rebuilt index replays the journal: what went stays gone.
-    fs::remove_file(root.join("index-v1.sqlite")).unwrap();
-    let store = ArtifactStore::open(&root, options).unwrap();
-    store.tidied().await;
-    for path in &gone { assert_eq!(recorded(&store, path), None, "{} came back", path.display()); }
-    assert_eq!(again.iter().filter(|p| recorded(&store, p).is_some()).count(), 60);
-    assert_eq!(store.list(&Default::default(), 1000, None).0.len(), kept.len() + 60);
-}
-
 /// A failed read must not make the inventory treat previously kept images as orphans.
 #[test]
 fn a_library_with_an_unreadable_or_invalid_index_preserves_saved_images() {
@@ -1810,72 +1678,78 @@ fn a_library_with_an_unreadable_or_invalid_index_preserves_saved_images() {
     assert_eq!(fs::read(&kept.path).unwrap(), b"saved image");
 }
 
-/// Rebuilding a large Outputs history may need a large replay transaction, but
-/// it must not leave that temporary WAL allocated throughout ordinary work.
+/// Reports of files that didn't change write nothing, however many the record has.
 #[tokio::test]
-async fn quiet_outputs_do_not_write_the_index_among_many_sessions() {
-    use std::io::Write;
+async fn quiet_outputs_do_not_write_the_database_among_many_sessions() {
     let home = tempfile::tempdir().unwrap();
     let root = home.path().join("artifacts");
-    fs::create_dir_all(root.join("log")).unwrap();
-    let mut journal = fs::File::create(root.join("log/0000-00.jsonl")).unwrap();
-    let patch = "x".repeat(24_000);
-    let at = "2026-01-01T00:00:00.000Z";
-    let hash = format!("sha256:{}", hex::encode(Sha256::digest(b"first version")));
-    let mut paths = Vec::new();
-    for n in 0..320 {
-        let path = home.path().join(format!("output-{n}.txt"));
-        let id = ArtifactStore::id_of(&path.to_string_lossy());
-        fs::write(&path, "first version").unwrap();
-        let line = json!({
-            "formatVersion": 1,
-            "a": {"id": id, "path": path, "name":format!("output-{n}.txt"), "kind":"document",
-                  "type":"text/plain", "where":{"sessions":[format!("ses_{n}")], "bots":[], "groups":[]},
-                  "pinned":null, "gone":null, "updated":at},
-            "v": {"n":1, "at":at, "by":{"kind":"agent"}, "via":["write"], "status":"added",
-                  "edits":1, "size":13, "hash":hash, "kept":false, "patch":patch}
-        });
-        writeln!(journal, "{line}").unwrap();
-        paths.push(path);
-    }
-    drop(journal);
     let store = ArtifactStore::open(&root, StoreOptions { disk: Some(plenty_disk()), ..Default::default() }).unwrap();
-    store.tidied().await;
-    let wal = root.join("index-v1.sqlite-wal");
-    let index = root.join("index-v1.sqlite");
-    let replay_wal = fs::metadata(&wal).unwrap().len();
-    assert!(replay_wal > 4 * 1024 * 1024, "the fixture must need an oversized WAL on replay");
     let made = |n: usize| Made {
         separate: true, via: "write".into(),
         where_: MadeWhere { session: Some(format!("ses_{n}")), ..Default::default() },
         ..Default::default()
     };
-    let before = fs::read(&index).unwrap();
-    let before_wal = fs::read(&wal).unwrap();
-    let started = std::time::Instant::now();
+    let paths: Vec<PathBuf> = (0..320).map(|n| make_file(&home.path().join(format!("output-{n}.txt")), b"first version")).collect();
+    for (n, path) in paths.iter().enumerate() { store.change(&path.to_string_lossy(), made(n)).await.unwrap(); }
+    let files = || ["artifacts.db", "artifacts.db-wal"].map(|name| fs::read(root.join(name)).unwrap());
+    let before = files();
     for _ in 0..8 {
         for (n, path) in paths.iter().take(8).enumerate() {
             assert!(store.change(&path.to_string_lossy(), made(n)).await.is_none());
         }
     }
-    let quiet_elapsed = started.elapsed();
-    assert!(fs::read(&wal).unwrap() == before_wal, "unchanged output reports wrote the WAL");
-    assert!(fs::read(&index).unwrap() == before, "unchanged output reports wrote the index");
-    let started = std::time::Instant::now();
+    assert!(files() == before, "unchanged output reports wrote the database");
     for round in 0..2 {
         for (n, path) in paths.iter().take(8).enumerate() {
             fs::write(path, format!("new version {round}")).unwrap();
             assert!(store.change(&path.to_string_lossy(), made(n)).await.is_some());
         }
     }
-    let retained_wal = fs::metadata(&wal).unwrap().len();
-    eprintln!("320 sessions: 64 unchanged reports in {quiet_elapsed:?}, 16 genuine edits in {:?}; WAL allocated {replay_wal} bytes on replay, now {retained_wal}", started.elapsed());
     for (n, path) in paths.iter().enumerate() {
-        let artifact = store.at(&path.to_string_lossy()).unwrap();
-        assert_eq!(artifact.versions.len(), if n < 8 { 3 } else { 1 });
-        assert_eq!(artifact.versions[0].patch.as_deref(), Some(patch.as_str()));
+        assert_eq!(store.at(&path.to_string_lossy()).unwrap().versions.len(), if n < 8 { 3 } else { 1 });
     }
-    assert!(retained_wal <= 5 * 1024 * 1024, "an old replay holds disk space during active work");
+}
+
+/// Two files with the same bytes share one copy: it stays while either keeps it, also after a
+/// restart, and goes with the last.
+#[tokio::test]
+async fn a_copy_goes_only_once_no_version_keeps_it() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("artifacts");
+    let options = |budget| StoreOptions { disk: Some(plenty_disk()), budget: Some(budget), ..Default::default() };
+    let made = || Made { separate: true, via: "write".into(), ..Default::default() };
+    let shared = format!("{:x}", Sha256::digest(b"shared"));
+    let copy = root.join("copies").join(&shared[..2]).join(&shared);
+    let [one, two] = ["one.txt", "two.txt"].map(|name| home.path().join(name));
+    let store = ArtifactStore::open(&root, options(1000)).unwrap();
+    for path in [&one, &two] {
+        for text in ["shared", "newer"] {
+            fs::write(path, text).unwrap();
+            store.change(&path.to_string_lossy(), made()).await.unwrap();
+        }
+    }
+    let usage = store.storage().unwrap();
+    assert_eq!((usage.copies, usage.older), (11, 12));
+    drop(store);
+
+    // One older version has to go for the budget: the other file still has its copy.
+    let store = ArtifactStore::open(&root, options(6)).unwrap();
+    let third = make_file(&home.path().join("three.txt"), b"third");
+    store.change(&third.to_string_lossy(), made()).await.unwrap();
+    let kept = |store: &ArtifactStore| [&one, &two].map(|path| store.at(&path.to_string_lossy()).unwrap().versions[0].kept);
+    assert_eq!(kept(&store), [false, true]);
+    let id = ArtifactStore::id_of(&two.to_string_lossy());
+    assert_eq!(store.bytes(&id, 1).unwrap().unwrap(), b"shared");
+    drop(store);
+
+    let store = ArtifactStore::open(&root, options(0)).unwrap();
+    assert!(copy.exists());
+    fs::write(&third, "third again").unwrap();
+    store.change(&third.to_string_lossy(), made()).await.unwrap();
+    assert_eq!(kept(&store), [false, false]);
+    assert!(!copy.exists());
+    // Every file's newest version stays.
+    for path in [&one, &two, &third] { assert!(store.at(&path.to_string_lossy()).unwrap().versions.last().unwrap().kept); }
 }
 
 /// A long conversation's stored user pictures and agent outputs are all available,

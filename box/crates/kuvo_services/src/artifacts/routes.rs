@@ -667,7 +667,7 @@ fn words_of(words: Option<&str>) -> Vec<String> {
 
 /// This computer's page for `ask`: its outputs filtered and ordered here, the first
 /// `limit` after `ask.before`, and whether there are more.
-pub fn outputs_page(store: &ArtifactStore, ask: &OutputsAsk, limit: usize) -> std::io::Result<OutputsPage> {
+pub fn outputs_page(store: &ArtifactStore, ask: &OutputsAsk, limit: usize) -> Result<OutputsPage, StoreError> {
     let words = words_of(ask.words.as_deref());
     // Start at the beginning so aliases are deduplicated across page boundaries,
     // and counts describe the selection, not the remainder after the cursor.

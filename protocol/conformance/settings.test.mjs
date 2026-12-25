@@ -6,6 +6,7 @@ import http from "node:http";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { test } from "node:test";
+import {seedArtifacts} from "./artifacts-db.mjs";
 import { bench } from "./bench.mjs";
 import { write, openLine, boxBinary, until, queueReady } from "./adapter.mjs";
 
@@ -2077,10 +2078,8 @@ const seedOlder=home=>{
     where:{bots:[],project:home,sessions:["ses_code"],groups:[]},pinned:null,gone:null,updated:"2026-10-26T10:01:00.000Z"};
   const version=(n,text,at)=>({n,at,by:{kind:"agent",session:"ses_code",agent:"engine"},turn:{session:"ses_code",message:"m"+n},via:["write"],
     status:n===1?"added":"modified",edits:1,lines:{added:1,removed:n-1},size:Buffer.byteLength(text),hash:"sha256:"+sha(text),kept:true});
-  write(path.join(home,"artifacts/key"),Buffer.alloc(32,0x24));
-  for (const text of [v1,v2]) write(path.join(home,"artifacts/copies",sha(text).slice(0,2),sha(text)),text);
-  write(path.join(home,"artifacts/log/2026-10.jsonl"),[{a:header,v:version(1,v1,"2026-10-26T10:00:00.000Z")},{a:header,v:version(2,v2,"2026-10-26T10:01:00.000Z")}]
-    .map(e=>JSON.stringify({...e,formatVersion:1})).join("\n")+"\n");
+  seedArtifacts(home,[{a:header,v:version(1,v1,"2026-10-26T10:00:00.000Z")},{a:header,v:version(2,v2,"2026-10-26T10:01:00.000Z")}],
+    [v1,v2].map(text=>[sha(text),text]));
 };
 const storageBox=async(t,name,older=false)=>{
   const {computer}=await bench(t);
