@@ -1,9 +1,15 @@
 //! What's new, for the What's New page: the repository's CHANGELOG.md from its newest version down
-//! to 0.8.0, kept in the program (0.7 and earlier are only on GitHub).
+//! to 0.8.0, kept in the program (0.7 and earlier are only on GitHub). And the main thread's stack
+//! on Windows.
 
 use std::{env, fs, path::PathBuf};
 
 fn main() {
+    // Kuvo's own work runs on the main thread. Windows gives it 1 MiB, which a debug build's start
+    // goes past; this is what it has on a Mac and Linux.
+    if env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows") && env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "gnu") {
+        println!("cargo:rustc-link-arg-bins=-Wl,--stack,8388608");
+    }
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
     let changelog = manifest.join("../../../CHANGELOG.md");
     println!("cargo:rerun-if-changed={}", changelog.display());
