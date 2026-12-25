@@ -144,7 +144,7 @@ pub use start_session::{
 };
 pub use typed::from_persons_app;
 pub use transcript::{TranscriptError, TranscriptScope, folded};
-pub use waiting::{PeerWaiting, QueueItems, queue_count_from_files, queue_item_waits};
+pub use waiting::{PeerWaiting, QueueItems, queue_item_waits};
 pub use bot_port::BotEngine;
 pub use wake_port::{BoxMessage, LateAnswer, Delivered as WakeDelivered, SESSION_NEWS_FROM, Unreachable, WAKE_MARKER, WakeEngine, routine_at};
 pub use worktree_notes::{WorktreeConversation, WorktreeGit, WorktreeUse, mark, new_mark, set_mark};

@@ -3,7 +3,6 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fs, io,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use kuvo_store::{
@@ -221,7 +220,19 @@ pub(super) fn file_entries(
     Ok(entries)
 }
 
-const QUEUE_FILES: &str = "home/run/work-queue/files/";
+pub(super) const QUEUE: &str = "home/run/work-queue/queue.db";
+pub(super) const QUEUE_FILES: &str = "home/run/work-queue/files/";
+
+/// COMPAT(2027-06-25): what a backup from before 0.8.0 has of the Work Queue: files this version
+/// doesn't read. Goes when no backup from before 0.8.0 is restored any more.
+pub(super) fn older_queue(name: &str) -> bool {
+    const RECORDS: [&str; 8] = ["acted", "seen", "queues-carried", "handed", "numbers", "labels", "model", "categories"];
+    let Some(path) = name.strip_prefix("home/run/").and_then(|path| path.strip_suffix(".json")) else { return false };
+    path.strip_prefix("work-queue/").is_some_and(|record| RECORDS.contains(&record))
+        || ["work-queue/queues/", "owned-data/edit-departures/", "owned-data/edit-deletions/"].into_iter()
+            .any(|folder| path.strip_prefix(folder).is_some_and(|leaf| !leaf.contains('/')))
+}
+
 fn item_id(id: &str) -> bool {
     id.strip_prefix("wqi_")
         .is_some_and(|id| super::url_token(id, 20))
@@ -240,19 +251,9 @@ pub(super) struct Expected {
 
 pub(super) type QueueManifests = BTreeMap<String, BTreeMap<String, Expected>>;
 
-pub(super) fn queue_manifests(paths: impl IntoIterator<Item = PathBuf>) -> Result<QueueManifests> {
+/// The attachments each of these items lists.
+pub(super) fn queue_manifests(items: &[Value]) -> Result<QueueManifests> {
     let mut manifests = QueueManifests::new();
-    for path in paths {
-        let value: Value = serde_json::from_slice(&fs::read(&path)?)?;
-        let items = value
-            .get("items")
-            .and_then(Value::as_array)
-            .ok_or_else(|| {
-                Error::Detail(format!(
-                    "Unreadable Work Queue inventory: {}.",
-                    path.file_name().unwrap_or_default().to_string_lossy()
-                ))
-            })?;
         for item in items {
             let Some(id) = item
                 .get("id")
@@ -308,198 +309,71 @@ pub(super) fn queue_manifests(paths: impl IntoIterator<Item = PathBuf>) -> Resul
                 }
             }
         }
-    }
     Ok(manifests)
 }
 
-// Keep the portable backup representation independent of the live item layout.
-// A header commits the split; files staged before it belong to the old document
-// and must not be restored as extra items.
-fn portable_queues(
-    entries: &mut Vec<(&'static DataDeclaration, &'static Location, String, PathBuf)>,
-    scratch: &Path,
-) -> Result<()> {
-    let mut shards = BTreeMap::<String, Vec<PathBuf>>::new();
-    entries.retain(|(data, _, name, path)| {
-        if data.kind == "queueItems" {
-            if let Some((owner, _)) = name.split_once('~') {
-                shards.entry(format!("{owner}.json")).or_default().push(path.clone());
-                return false;
-            }
-        }
-        true
-    });
-    for (index, (data, _, name, path)) in entries.iter_mut().enumerate() {
-        if data.kind == "queueItems" {
-            let mut header: Value = serde_json::from_slice(&fs::read(&path)?)?;
-            if header["formatVersion"] != 2 {
-                if shards.remove(name).is_some() &&
-                    !matches!(header["formatVersion"].as_u64(), None | Some(0 | 1)) {
-                    return Err(Error::Message("Unreadable Work Queue owner"));
-                }
-                continue;
-            }
-            let owner = path.file_stem().and_then(|name| name.to_str()).ok_or(Error::Message("Unreadable Work Queue owner"))?;
-            if header["owner"] != owner || header.get("items").is_some() {
-                return Err(Error::Message("Unreadable Work Queue owner"));
-            }
-            let mut rows = Vec::new();
-            for shard in shards.remove(name).unwrap_or_default() {
-                let value: Value = serde_json::from_slice(&fs::read(&shard)?)?;
-                let items = value["items"].as_array().ok_or(Error::Message("Unreadable Work Queue item"))?;
-                if value["formatVersion"] != 1 || value["owner"] != owner || items.len() != 1 || !items[0]["title"].is_string() {
-                    return Err(Error::Message("Unreadable Work Queue item"));
-                }
-                for item in items {
-                    let id = item["id"].as_str().filter(|id| item_id(id)).ok_or(Error::Message("Unreadable Work Queue item"))?;
-                    let expected = format!("{owner}~{}.json", hex::encode(id));
-                    if shard.file_name().and_then(|name| name.to_str()) != Some(expected.as_str()) {
-                        return Err(Error::Message("Unreadable Work Queue item"));
-                    }
-                    rows.push(item.clone());
-                }
-            }
-            header["formatVersion"] = 1.into();
-            header["items"] = rows.into();
-            let copy = scratch.join(format!("queue-portable-{index}"));
-            fs::write(&copy, serde_json::to_vec(&header)?)?;
-            *path = copy;
-        } else if data.kind == "queueMigration" && name.ends_with("/model.json") {
-            let mut model: Value = serde_json::from_slice(&fs::read(&path)?)?;
-            if model["model"] == 3 {
-                model["model"] = 2.into();
-                if let Some(fields) = model.as_object_mut() { fields.remove("itemFilesReady"); }
-                let copy = scratch.join(format!("queue-portable-{index}"));
-                fs::write(&copy, serde_json::to_vec(&model)?)?;
-                *path = copy;
-            }
-        }
-    }
-    // What's left has no owner file: an older handoff's leftover (#5562), which the
-    // Work Queue reads as belonging to no queue and sets aside. It isn't backed up.
-    Ok(())
+/// This computer's own items in a copy of its Work Queue.
+pub(super) fn queue_items(copy: &Path) -> Result<Vec<kuvo_store::work_queue::Item>> {
+    let items = kuvo_store::work_queue::read_file(copy, |tables| tables.items(kuvo_store::work_queue::OWN))
+        .map_err(|error| Error::Detail(format!("Unreadable Work Queue: {error}")))?;
+    Ok(items.unwrap_or_default())
 }
 
-/// The Work Queue as it was at one moment. Its files are only ever replaced whole or removed, never
-/// written in place, so under the queue's lock each is given a second name in the scratch folder
-/// (or, where it can't be, copied): a moment's work. Its changes go on meanwhile; reading the queue
-/// and copying the attachments (140 MB on a busy computer) are done after it's let go, from those
-/// names, each then taken away again (a file with two names isn't moved to another computer).
+/// The Work Queue as it was at one moment, and its attachments. An attachment is there before an
+/// item lists it and goes only once none does, so where one listed is gone, the queue changed since
+/// and is copied again. Each is given a second name in the scratch folder (or, where it can't be,
+/// copied) at once, and copied from there: Kuvo's work goes on meanwhile.
 fn queue_snapshot(home: &Home, roots: &Roots, scratch: &Path) -> Result<Vec<Entry>> {
-    let held = scratch.join("queue-held");
-    fs::create_dir(&held)?;
-    let taken = {
-        let _lock = kuvo_store::locks::LineLock::acquire(&home.run().join("work-queue/.lock"), Duration::from_secs(3))?;
-        if home.run().join("work-queue/copy-transition.json").try_exists()? {
-            return Err(Error::Message("The Work Queue is updating its copy. Try again in a moment."));
+    const TRIES: usize = 5;
+    let mut tries = 0;
+    let (copy, manifests, held) = loop {
+        tries += 1;
+        let folder = scratch.join(format!("queue-{tries}"));
+        fs::create_dir(&folder)?;
+        let copy = folder.join("queue.db");
+        let kept = kuvo_store::work_queue::back_up(home.root(), &copy)
+            .map_err(|error| Error::Detail(format!("Could not copy the Work Queue: {error}")))?;
+        let items: Vec<_> = if kept { queue_items(&copy)?.into_iter().map(|item| item.json).collect() } else { Vec::new() };
+        let manifests = queue_manifests(&items)?;
+        let mut held = Vec::new();
+        let mut missing = false;
+        for (id, attachments) in &manifests {
+            for leaf in attachments.keys() {
+                let live = super::recovery::output(home.root(), &format!("run/work-queue/files/{id}/{leaf}"))?;
+                let into = folder.join(held.len().to_string());
+                missing |= hold(&live, &into).is_err();
+                held.push(into);
+            }
         }
-        let mut files = file_entries(roots, true)?;
-        for (index, (_, _, _, path)) in files.iter_mut().enumerate() {
-            let folder = held.join(index.to_string());
-            fs::create_dir(&folder)?;
-            let kept = folder.join(path.file_name().ok_or(Error::Message("Backup needs regular files."))?);
-            hold(path, &kept)?;
-            *path = kept;
+        if !missing || tries == TRIES {
+            break (kept.then_some(copy), manifests, held);
         }
-        // (Every attachment, also one whose name the walk leaves out, as `.draft.tmp`: its item's
-        // list may name it.)
-        let mut payloads: BTreeMap<String, PathBuf> = files.iter()
-            .filter(|(_, _, name, _)| name.starts_with(QUEUE_FILES))
-            .map(|(_, _, name, path)| (name.clone(), path.clone()))
-            .collect();
-        hold_payloads(&home.run().join("work-queue/files"), &held.join("files"), &mut payloads)?;
-        (files, payloads)
     };
-    let (mut files, mut payloads) = taken;
-    for (_, _, _, path) in &mut files {
-        *path = unshared(path)?;
-    }
-    for path in payloads.values_mut() {
-        *path = unshared(path)?;
-    }
-    portable_queues(&mut files, scratch)?;
-    let manifests = queue_manifests(
-        files
-            .iter()
-            .filter(|(data, ..)| data.kind == "queueItems")
-            .map(|(_, _, _, path)| path.clone()),
-    )?;
-    let base = home.run().join("work-queue/files");
-    let kept = payloads;
     let mut entries = Vec::new();
-    // (Each is a file of the scratch folder's own by now, as it was at that moment.)
-    let mut stage = |name: String, file: &Path, expected: Expected| -> Result<()> {
-        let missing = || Error::Detail(format!("Work Queue attachment missing or unreadable: {name}."));
-        if !file.starts_with(scratch) {
-            return Err(missing());
-        }
-        let size = super::archive::regular(file).map_err(|_| missing())?.metadata()?.len();
-        let file = file.to_owned();
-        if expected.size.is_some_and(|expected| expected != size) {
-            return Err(Error::Detail(format!(
-                "Work Queue attachment size differs from its record: {name}."
-            )));
-        }
-        entries.push(Entry {
-            name,
-            contents: Contents::File {
-                path: file,
-                size: expected.size,
-                digest: expected.digest,
-            },
-        });
-        Ok(())
-    };
-    for (data, _, name, path) in files {
-        // Queue files listed in a manifest are staged with their expected hashes below.
-        if data.kind != "queueFiles"
-            || name
-                .strip_prefix(QUEUE_FILES)
-                .and_then(|suffix| suffix.split('/').next())
-                .is_some_and(|id| !manifests.contains_key(id))
-        {
-            stage(name, &path, Expected::default())?;
+    if let Some(path) = copy {
+        entries.push(Entry { name: QUEUE.into(), contents: Contents::File { path, size: None, digest: None } });
+    }
+    // (What no item lists, like what another computer's items here have, as it's found.)
+    for (data, _, name, path) in file_entries(roots, true)? {
+        let listed = name.strip_prefix(QUEUE_FILES).and_then(|rest| rest.split('/').next()).is_some_and(|id| manifests.contains_key(id));
+        let into = scratch.join(format!("queue-other-{}", entries.len()));
+        if data.kind == "queueFiles" && !listed && hold(&path, &into).is_ok() {
+            entries.push(Entry { name, contents: Contents::File { path: unshared(&into)?, size: None, digest: None } });
         }
     }
-    for (id, attachments) in manifests {
-        for (leaf, expected) in attachments {
-            let live =
-                super::recovery::output(home.root(), &format!("run/work-queue/files/{id}/{leaf}"))?;
-            debug_assert!(live.starts_with(&base));
-            let name = format!("{QUEUE_FILES}{id}/{leaf}");
-            // (As it was at that moment: one missing then is missing from the backup too.)
-            let path = kept.get(&name).cloned().unwrap_or(live);
-            stage(name, &path, expected)?;
+    let listed = manifests.into_iter().flat_map(|(id, attachments)| {
+        attachments.into_iter().map(move |(leaf, expected)| (format!("{QUEUE_FILES}{id}/{leaf}"), expected))
+    });
+    for ((name, expected), path) in listed.zip(held) {
+        let missing = |_| Error::Detail(format!("Work Queue attachment missing or unreadable: {name}."));
+        let path = unshared(&path).map_err(missing)?;
+        let size = super::archive::regular(&path).map_err(missing)?.metadata()?.len();
+        if expected.size.is_some_and(|expected| expected != size) {
+            return Err(Error::Detail(format!("Work Queue attachment size differs from its record: {name}.")));
         }
+        entries.push(Entry { name, contents: Contents::File { path, size: expected.size, digest: expected.digest } });
     }
     Ok(entries)
-}
-
-/// Each attachment in `root` (`<item>/<name>`) not in `held` yet, held under `into`.
-fn hold_payloads(root: &Path, into: &Path, held: &mut BTreeMap<String, PathBuf>) -> Result<()> {
-    let items = match fs::read_dir(root) {
-        Ok(items) => items,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
-    };
-    for item in items {
-        let item = item?;
-        let (Some(id), true) = (item.file_name().to_str().map(str::to_owned), item.file_type()?.is_dir()) else { continue };
-        for leaf in fs::read_dir(item.path())? {
-            let leaf = leaf?;
-            let Some(name) = leaf.file_name().to_str().map(str::to_owned) else { continue };
-            let entry = format!("{QUEUE_FILES}{id}/{name}");
-            if held.contains_key(&entry) || !leaf.file_type()?.is_file() {
-                continue;
-            }
-            let folder = into.join(held.len().to_string());
-            fs::create_dir_all(&folder)?;
-            let kept = folder.join(&name);
-            hold(&leaf.path(), &kept)?;
-            held.insert(entry, kept);
-        }
-    }
-    Ok(())
 }
 
 /// `path` under a second name `kept`, as it is now: linked, or copied where it can't be.

@@ -1,21 +1,15 @@
 //! Pending edits, saved baselines and terminal receipts survive process exit.
 
 use super::types::*;
-use crate::queue::store::{self, Error, Store};
-use kuvo_store::{
-    files,
-    format::{Fields, ObjectFormat},
-    locks::{OnBusy, StaleLock},
-};
+use crate::queue::store::{Error, Store};
+use kuvo_store::{format::Fields, work_queue::change::EDIT};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{io, path::PathBuf, time::Duration};
-
-const RECORD: ObjectFormat = ObjectFormat::additive("Owned data");
+use std::io;
 
 #[derive(Clone)]
 pub(super) struct Outbox {
-    root: PathBuf,
+    store: Store,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -27,6 +21,7 @@ pub(super) struct Entry {
     #[serde(rename = "ref")]
     pub reference: Target,
     pub receipt: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued_edit: Option<Envelope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submitter: Option<Submitter>,
@@ -44,13 +39,7 @@ pub(super) enum Staged {
 
 impl Outbox {
     pub fn new(store: &Store) -> Self {
-        Self {
-            root: store
-                .root
-                .parent()
-                .expect("queue under run")
-                .join("owned-data"),
-        }
+        Self { store: store.clone() }
     }
 
     pub fn stage(
@@ -61,7 +50,6 @@ impl Outbox {
         mut edit: Edit,
         submitter: Submitter,
     ) -> Result<Staged, Error> {
-        let _guard = self.lock()?;
         let nonce = edit.operation.clone();
         let preferred = op(setup, &nonce);
         // COMPAT(2027-03-11): Recognize pending queue edits with their earlier operation ID. Goes when supported upgrades, restores and rollbacks no longer need the old records.
@@ -81,19 +69,7 @@ impl Outbox {
                 Staged::Conflict
             });
         }
-        if let Some(path) = self.path("edit-outbox", &operation)
-            && path.try_exists()?
-        {
-            return Ok(Staged::Conflict);
-        }
-        let mut count = 0;
-        for file in store::queue_files(&self.root.join("edit-outbox")) {
-            if let Some(record) = store::read(&file, RECORD)?
-                && (record.contains_key("queuedEdit") || record.contains_key("envelope"))
-            {
-                count += 1;
-            }
-        }
+        let count = self.all()?.iter().filter(|entry| entry.queued_edit.is_some()).count();
         if count >= MAX_PENDING {
             return Ok(Staged::Full);
         }
@@ -119,44 +95,24 @@ impl Outbox {
     }
 
     pub fn read(&self, operation: &str) -> Result<Option<Entry>, Error> {
-        let Some(path) = self.path("edit-outbox", operation) else {
-            return Ok(None);
-        };
-        let Some(mut fields) = store::read(&path, RECORD)? else {
-            return Ok(None);
-        };
-        if !fields
-            .get("ref")
-            .is_some_and(|value| value["kind"] == "queueItems")
-        {
-            return Ok(None);
-        }
-        if !fields.contains_key("queuedEdit")
-            && let Some(old) = fields.remove("envelope")
-        {
-            fields.insert("queuedEdit".into(), old);
-        }
-        Ok(serde_json::from_value(Value::Object(fields)).ok())
+        let kept = self.store.kept_change(EDIT, operation)?;
+        Ok(kept.map(serde_json::from_value).transpose().map_err(io::Error::other)?)
+    }
+
+    fn all(&self) -> Result<Vec<Entry>, Error> {
+        self.store.kept_changes(EDIT)?.into_iter().map(|(_, kept)| Ok(serde_json::from_value(kept).map_err(io::Error::other)?)).collect()
     }
 
     pub fn entries(&self, setup: &str) -> Result<Vec<Entry>, Error> {
-        let mut items = Vec::new();
-        for file in store::queue_files(&self.root.join("edit-outbox")) {
-            let Some(operation) = file.file_stem().and_then(|name| name.to_str()) else {
-                continue;
-            };
-            if let Some(entry) = self.read(operation)?.filter(|entry| entry.setup == setup) {
-                items.push(entry);
-            }
-        }
-        Ok(items)
+        let mut entries = self.all()?;
+        entries.retain(|entry| entry.setup == setup);
+        Ok(entries)
     }
 
     pub fn finish(&self, setup: &str, owner: &str, receipt: Value) -> Result<(), Error> {
         let Some(operation) = receipt["operation"].as_str().map(str::to_owned) else {
             return Ok(());
         };
-        let _guard = self.lock()?;
         let Some(mut kept) = self
             .read(&operation)?
             .filter(|entry| entry.setup == setup && entry.owner == owner)
@@ -190,35 +146,8 @@ impl Outbox {
         self.write(&operation, &kept)
     }
 
-    fn path(&self, family: &str, key: &str) -> Option<PathBuf> {
-        kuvo_wire::keys::decode_exact::<32>(key)?;
-        Some(self.root.join(family).join(format!("{key}.json")))
-    }
-
-    fn lock(&self) -> Result<Option<StaleLock>, Error> {
-        files::create_private_dirs(&self.root)?;
-        StaleLock::acquire(
-            &self.root.join(".edits.lock"),
-            Duration::from_secs(10),
-            Duration::from_secs(3),
-            OnBusy::Refuse,
-        )
-        .map_err(Into::into)
-    }
-
     fn write(&self, operation: &str, entry: &Entry) -> Result<(), Error> {
-        let path = self
-            .path("edit-outbox", operation)
-            .ok_or_else(|| io::Error::other("invalid edit operation"))?;
-        let mut fields = serde_json::to_value(entry)
-            .map_err(io::Error::other)?
-            .as_object()
-            .cloned()
-            .expect("owned edit entry");
-        if entry.queued_edit.is_none() {
-            fields.remove("queuedEdit");
-        }
-        store::write(&path, RECORD, fields).map_err(Into::into)
+        self.store.put_change(EDIT, operation, entry)
     }
 }
 

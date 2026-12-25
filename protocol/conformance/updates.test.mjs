@@ -27,6 +27,7 @@ import { sessionOf } from "./engine.mjs";
 import "./update-helper.mjs";
 import { digest, encode, engineFeed, envelope as signEnvelope, keypair, linuxInstallMedia, releaseProgram, target, targets } from "./install-media.mjs";
 import { onWsl, windowsSide, wslSession } from "./wsl-side.mjs";
+import { saveItems } from "./queue-store.mjs";
 
 const envelope = (body, key, claimed) => signEnvelope(
   body.launch === "rust" && body.switchAt === undefined
@@ -2948,10 +2949,9 @@ async function releaseMailPeer(t, relay, observer, seed) {
 }
 
 
-// Rehearse a real predecessor-to-candidate switch with held agents and a sizeable
-// pre-main queue. The native keeper publishes the same handover marker as the
+// Rehearse a real predecessor-to-candidate switch with held agents. The native keeper publishes the same handover marker as the
 // shell updater (a bare manual stop --switch would not publish that marker).
-test("a member starts after switching releases with a large older Work Queue", { timeout: 240000 }, async t => {
+test("a member starts after switching releases with a long Outputs history and held turns", { timeout: 240000 }, async t => {
   const binary = boxBinary();
   const predecessor = process.env.KUVO_CONFORMANCE_BETA56_BOX_BIN;
   if (process.platform === "win32" || !predecessor) {
@@ -2983,26 +2983,11 @@ test("a member starts after switching releases with a large older Work Queue", {
     fs.mkdirSync(path.join(bin, "opencode-plugins"));
   }
   write(path.join(home, "active-release"), old);
-  const stamp = { at: 1760000000000, by: { user: true } };
-  const rows = Array.from({ length: 1186 }, (_, n) => ({
-    id: "wqi_" + String(n).padStart(20, "0"), title: "Old item " + n, owner: "usr_you",
-    status: "todo", order: n, created: stamp, updated: stamp, body: "Notes from earlier work. ".repeat(100),
-  }));
-  // The Mini's old queue also had about 120 MiB of attachments. Use generated
-  // bytes, never a copy of the user's saved queue or files.
-  for (let n = 0; n < 272; n++) {
-    const name = "attachment.bin", size = n === 0 ? 12852400 : 420000;
-    const row = rows[n];
-    row.files = [{ name, size, type: "application/octet-stream", at: stamp.at }];
-    write(path.join(run, "work-queue/files", row.id, name), Buffer.alloc(size, n % 251));
-  }
-  write(path.join(run, "work-queue/model.json"), JSON.stringify({ formatVersion: 1, model: 2 }));
-  write(path.join(run, "work-queue/queues/usr_you.json"), JSON.stringify({ formatVersion: 1, owner: "usr_you", items: rows }));
   const tools = path.join(member.env.HOME, "tools");
   for (const name of ["launchctl", "caffeinate"]) write(path.join(tools, name), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
   const codexBin = standInCodex(member.env.HOME);
-  const codexSession = "ses_codex_large_queue";
-  const claudeSession = "ses_claude_large_queue";
+  const codexSession = "ses_codex_held";
+  const claudeSession = "ses_claude_held";
   seedCodexSession(home, codexSession, { permissions: askFirst });
   seedSession(home, claudeSession);
   write(path.join(member.env.HOME, "codex-script.json"), JSON.stringify({ "wait across update": [
@@ -3074,7 +3059,6 @@ test("a member starts after switching releases with a large older Work Queue", {
     assert.deepEqual(milestone, [String(second.pid), next, second.generation, "Serving local health requests"]);
     assert.deepEqual(await until(() => asks(second), () => "Both held turns must survive the switch\n" + log(), 30000), initialAsks);
     assert.deepEqual(holderRecords(home).map(row => row.pid).sort(), initialHolders);
-    await until(() => log().includes("Work Queue: sending this computer's 1186 items"), () => "member did not begin the migration\n" + log(), 30000);
     t.diagnostic("new resident confirmed in " + elapsed + " ms, PID " + second.pid + "\n" + log());
   } finally {
     control("off");
@@ -5885,9 +5869,9 @@ test("the Helper menu counts local turns, asks and background work and follows c
   work[24].metadata = { kuvo: { startedBy: lead.id, line: [lead.id], by: { bot } } };
   write(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id: bot, name: "Scout" }));
   write(path.join(folder, "session"), lead.id);
-  write(path.join(here.home, "run/work-queue/queues/usr_you.json"), JSON.stringify({ formatVersion: 1, items: [
+  saveItems(path.join(here.home, "run/work-queue"), "usr_you", [
     { id: "wqi_" + "a".repeat(20), title: "Needs you", status: "needs-you" },
-  ] }));
+  ]);
   for (const each of [...work, asking, finished, archived, sub, lead]) {
     here.agents.seed(each.id, { title: each.title, directory: each.location.directory, created: each.time.created,
       updated: each.time.updated, parent: each.parentID, metadata: each.metadata, ...(each === asking && { permissions: askFirst }) });

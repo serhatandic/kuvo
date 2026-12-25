@@ -1,15 +1,14 @@
-//! Writes waiting for the main while it's away (`run/work-queue/to-main/<id>.json`): each is sent
+//! Writes waiting for the main while it's away: each is sent
 //! once the main is back, in the order they were made, and shows at once, marked as waiting for it.
 
 pub(in crate::queue) mod pending;
 
 use crate::queue::store::{self, Error, Item, Items, Store};
-use kuvo_store::format::{Fields, ObjectFormat};
+use kuvo_store::{files, format::{Fields, ObjectFormat}, work_queue::change::TO_MAIN};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{io, path::PathBuf, sync::Arc};
+use std::{io, sync::Arc};
 
-const ENTRY: ObjectFormat = ObjectFormat::additive("Work Queue change waiting for the main");
 /// The fields a waiting change shows before the main takes it.
 const SHOWN: [&str; 5] = ["title", "body", "status", "priority", "labels"];
 
@@ -95,71 +94,37 @@ impl RouteWrite {
     }
 }
 
-fn folder(store: &Store) -> PathBuf {
-    store.root.join("to-main")
-}
-
 pub fn new_id(at: i64) -> io::Result<String> {
     let mut random = [0u8; 9];
     getrandom::fill(&mut random).map_err(io::Error::other)?;
     Ok(format!("wqm_{at:015}_{}", kuvo_wire::keys::encode(&random)))
 }
 
-fn valid(id: &str) -> bool {
-    id.strip_prefix("wqm_").is_some_and(|tail| {
-        (16..=60).contains(&tail.len())
-            && tail.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-    })
-}
-
 pub fn stage(store: &Store, entry: &Waiting) -> Result<(), Error> {
-    let fields: Fields = serde_json::from_value(json!(entry)).map_err(io::Error::other)?;
-    store::write(&folder(store).join(format!("{}.json", entry.id)), ENTRY, fields)?;
-    Ok(())
+    store.put_change(TO_MAIN, &entry.id, entry)
 }
 
 /// Every waiting change, oldest first.
-pub fn entries(store: &Store) -> Result<Vec<Waiting>, Error> {
-    let mut all = Vec::new();
-    for path in store::queue_files_checked(&folder(store))? {
-        let Some(id) = path.file_stem().and_then(|name| name.to_str()).filter(|id| valid(id)) else {
-            continue;
-        };
-        let Some(bytes) = kuvo_store::files::read(&path)? else {
-            continue;
-        };
-        let value = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-        let record = ENTRY.decode(value)?;
-        let entry: Waiting =
-            serde_json::from_value(Value::Object(record.fields)).map_err(io::Error::other)?;
-        if entry.id != id {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Waiting Work Queue change has the wrong ID",
-            ).into());
-        }
-        all.push(entry);
-    }
-    all.sort_by(|left, right| (left.at, &left.id).cmp(&(right.at, &right.id)));
-    Ok(all)
+pub fn entries(store: &Store) -> Result<Arc<Vec<Waiting>>, Error> {
+    Ok(store.view()?.waiting().clone())
 }
 
-/// Keep the original record, including fields this version may not know.
-/// Refused changes are local recovery copies, never replayed or replicated.
+/// Where a change the main refused is kept, for whoever made it to recover from: a file of its own,
+/// never sent again.
+pub fn refused(store: &Store, id: &str) -> std::path::PathBuf {
+    store.root.join("refused").join(format!("{id}.json"))
+}
+
+/// Keep the original record, including fields this version may not know. (Before it stops waiting.)
 pub fn keep_refused(store: &Store, id: &str) -> Result<(), Error> {
-    let name = format!("{id}.json");
-    let bytes = std::fs::read(folder(store).join(&name))?;
-    kuvo_store::files::write_atomic_through(&store.root.join("refused").join(name), &bytes, &store.root)?;
-    Ok(())
+    let kept = store.kept_change(TO_MAIN, id)?.ok_or(io::ErrorKind::NotFound).map_err(io::Error::from)?;
+    let fields = serde_json::from_value(kept).map_err(io::Error::other)?;
+    let kept = ObjectFormat::additive("Work Queue change waiting for the main").encode(fields);
+    Ok(files::write_atomic(&refused(store, id), &serde_json::to_vec(&kept).map_err(io::Error::other)?)?)
 }
 
 pub fn remove(store: &Store, id: &str) -> Result<(), Error> {
-    if !valid(id) {
-        return Ok(());
-    }
-    kuvo_store::files::remove_file_synced(&folder(store).join(format!("{id}.json")))?;
-    store::wrote_state(&store.root);
-    Ok(())
+    store.remove_change(TO_MAIN, id)
 }
 
 /// The waiting changes shown on the items they change, and the items they make, each marked as
@@ -167,7 +132,7 @@ pub fn remove(store: &Store, id: &str) -> Result<(), Error> {
 pub fn overlay(store: &Store, items: &mut Items) -> Result<(), Error> {
     let mut pending = std::collections::HashSet::new();
     let mut accepted_ids = std::collections::HashMap::<String, String>::new();
-    for entry in entries(store)? {
+    for entry in entries(store)?.iter() {
         let shown = &entry.shown;
         let mut index = items.iter().position(|item| item.id == shown.item);
         if index.is_none() && !shown.create {
@@ -269,7 +234,7 @@ mod tests {
 
     #[test]
     fn a_copy_arriving_before_the_answer_only_shows_each_note_once() {
-        use crate::queue::copies::files::{self, Row};
+        use crate::queue::{copies::files::Row, saved::Place};
 
         let home = tempfile::tempdir().unwrap();
         let store = Store::new(home.path());
@@ -285,7 +250,7 @@ mod tests {
         // Identical notes from separate calls both count. Only the first is in the copy.
         let mut item = json!({"id":id,"status":"todo","title":"Task",
             "notes":[{"at":3,"by":by,"text":"Same","id":"one"}],"toolReplies":{"first":{}}});
-        let copy = |item| files::apply(&store, vec![Row { owner: "usr_you".into(), item }], &[]).unwrap();
+        let copy = |item| store.save_items(Place::Copy, vec![Row { owner: "usr_you".into(), item }], Vec::new()).unwrap();
         copy(item.clone());
         let shown = store.items().unwrap();
         assert_eq!(shown[0].notes.len(), 2);

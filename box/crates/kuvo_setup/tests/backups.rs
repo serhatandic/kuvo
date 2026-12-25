@@ -41,9 +41,6 @@ const PORTABLE: &[(&str, &[u8])] = &[
         "run/moves/decisions/mov_fixture.json",
         br#"{"decision":"switched"}"#,
     ),
-    ("run/work-queue/acted.json", br#"{"formatVersion":1}"#),
-    ("run/work-queue/seen.json", br#"{"formatVersion":1}"#),
-    ("run/work-queue/handed.json", br#"{"formatVersion":1}"#),
     ("run/setup-merges/fixture.json", br#"{"formatVersion":1}"#),
     ("artifacts/copies/aa/aabb", &[20, 255]),
     (
@@ -65,6 +62,16 @@ fn directory(root: &Path, name: &str) -> PathBuf {
     let path = root.join(name);
     fs::create_dir_all(&path).unwrap();
     path.canonicalize().unwrap()
+}
+
+fn put_queue(home: &Path, owner: &str, items: &[&serde_json::Value]) {
+    use kuvo_store::work_queue::{Database, OWN};
+    Database::of(home).write(|tables| items.iter().try_for_each(|item| tables.put_item(OWN, owner, item.as_object().unwrap()))).unwrap();
+}
+
+fn queue_rows(home: &Path) -> Vec<(String, serde_json::Value)> {
+    let items = kuvo_store::work_queue::read(home, |tables| tables.items(kuvo_store::work_queue::OWN)).unwrap();
+    items.expect("a Work Queue").into_iter().map(|item| (item.owner, item.json)).collect()
 }
 
 fn write(root: &Path, file: &str, contents: &[u8]) {
@@ -678,15 +685,11 @@ fn an_incomplete_queue_payload_blocks_publication() {
     let replacement = directory(scratch.path(), "replacement");
     let item = "wqi_aaaaaaaaaaaaaaaaaaaa";
     let payload = "managed file";
-    let manifest = json!({ "items": [{ "id": item, "removed": true, "files": [{
+    let kept = json!({ "id": item, "removed": true, "files": [{
         "name": ".draft.tmp", "size": payload.len(),
         "sha256": URL_SAFE_NO_PAD.encode(Sha256::digest(payload.as_bytes())),
-    }] }] });
-    write(
-        &home,
-        "run/work-queue/queues/usr_you.json",
-        manifest.to_string().as_bytes(),
-    );
+    }] });
+    put_queue(&home, "usr_you", &[&kept]);
     let source = Source::generate().unwrap();
     let key = RecoveryKey::generate().unwrap();
     let id = PointId::generate(Reason::Wipe, AT).unwrap();
@@ -735,10 +738,7 @@ fn an_incomplete_queue_payload_blocks_publication() {
         fs::read(replacement.join(&relative)).unwrap(),
         payload.as_bytes()
     );
-    assert_eq!(
-        fs::read(replacement.join("run/work-queue/queues/usr_you.json")).unwrap(),
-        manifest.to_string().as_bytes()
-    );
+    assert_eq!(queue_rows(&replacement), [("usr_you".to_owned(), kept)]);
 }
 
 #[test]
@@ -1469,53 +1469,45 @@ fn a_golden_relay_reservation_is_resumed_and_committed() {
     assert!(!staged.join(".upload.partial").exists());
 }
 
+/// Restored into a home with a Work Queue of its own: what it has stays, the rest is added, and the
+/// numbers given out before are the setup's to give out anew.
 #[test]
-fn a_split_queue_has_a_portable_backup_with_all_items_and_no_staged_rows() {
+fn a_restored_queue_joins_the_one_thats_there() {
+    use kuvo_store::work_queue::{Database, state};
     use serde_json::json;
     let scratch = tempfile::tempdir().unwrap();
     let home = directory(scratch.path(), "source");
     let disk = directory(scratch.path(), "disk");
     let replacement = directory(scratch.path(), "replacement");
-    let a = "wqi_aaaaaaaaaaaaaaaaaaaa";
-    let b = "wqi_bbbbbbbbbbbbbbbbbbbb";
-    let row = json!({"id":a,"title":"Done item","status":"done","notes":[{"text":"History"}]});
-    let other = json!({"id":b,"title":"Live item","status":"todo"});
-    let own = "run/work-queue/queues/usr_you.json";
-    write(&home, own, json!({"formatVersion":2,"owner":"usr_you"}).to_string().as_bytes());
-    write(&home, &format!("run/work-queue/queues/usr_you~{}.json", hex::encode(a)),
-        json!({"formatVersion":1,"owner":"usr_you","items":[row]}).to_string().as_bytes());
-    let legacy = "run/work-queue/queues/ses_other.json";
-    write(&home, legacy, json!({"formatVersion":1,"owner":"ses_other","items":[other]}).to_string().as_bytes());
-    // An unfinished conversion's staged file must not show up in the backup.
-    write(&home, &format!("run/work-queue/queues/ses_other~{}.json", hex::encode(b)),
-        json!({"formatVersion":1,"owner":"ses_other","items":[{"id":b,"title":"Stale"}]}).to_string().as_bytes());
-    // Nor one an older handoff left without its owner file (#5562): it belongs to no queue.
-    write(&home, &format!("run/work-queue/queues/ses_gone~{}.json", hex::encode(a)),
-        json!({"formatVersion":1,"owner":"ses_gone","items":[{"id":a,"title":"Handed long ago"}]}).to_string().as_bytes());
-    write(&home, "run/work-queue/model.json", br#"{"formatVersion":1,"model":3}"#);
+    let row = |id: &str, title: &str| json!({"id":format!("wqi_{}", id.repeat(20)),"title":title,"status":"done","notes":[{"text":"History"}]});
+    put_queue(&home, "usr_you", &[&row("a", "Only in the backup"), &row("b", "As it was")]);
+    put_queue(&home, "ses_other", &[&row("c", "Another queue's")]);
+    Database::of(&home).write(|tables| {
+        tables.put_state(state::LABELS, &json!({"labels":[],"removed":[]}))?;
+        tables.put_state(state::NUMBERS, &json!({"next":40}))
+    }).unwrap();
+    put_queue(&replacement, "usr_you", &[&row("b", "Changed since")]);
     let source = Source::generate().unwrap();
     let key = RecoveryKey::generate().unwrap();
     let id = PointId::generate(Reason::Wipe, AT).unwrap();
     let store = DiskStore::open(&disk, &home, &source).unwrap();
-    // An older or damaged header with embedded rows is not an empty split
-    // owner: refusing the backup is safer than silently losing its items.
-    write(&home, own, json!({"formatVersion":2,"owner":"usr_you","items":[row]}).to_string().as_bytes());
-    assert!(service(&home).export(&store, &source, &key, &id, AT, &authority()).is_err());
-    assert!(store.list().unwrap().is_empty());
-    write(&home, own, json!({"formatVersion":2,"owner":"usr_you"}).to_string().as_bytes());
     service(&home).export(&store, &source, &key, &id, AT, &authority()).unwrap();
-    service(&replacement).restore(&store, &source, &key, &id, &authority()).unwrap();
-    let read = |relative: &str| serde_json::from_slice::<serde_json::Value>(&fs::read(replacement.join(relative)).unwrap()).unwrap();
-    assert_eq!(read(own), json!({"formatVersion":1,"owner":"usr_you","items":[row]}));
-    assert_eq!(read(legacy), json!({"formatVersion":1,"owner":"ses_other","items":[other]}));
-    assert_eq!(read("run/work-queue/model.json")["model"], 2);
-    assert_eq!(fs::read_dir(replacement.join("run/work-queue/queues")).unwrap().count(), 2);
+    let result = service(&replacement).restore(&store, &source, &key, &id, &authority()).unwrap();
+    assert_eq!(queue_rows(&replacement), [
+        ("ses_other".to_owned(), row("c", "Another queue's")),
+        ("usr_you".to_owned(), row("a", "Only in the backup")),
+        ("usr_you".to_owned(), row("b", "Changed since")),
+    ]);
+    let kept = |name: &str| kuvo_store::work_queue::read(&replacement, |tables| tables.state(name)).unwrap().unwrap();
+    assert!(kept(state::LABELS).is_some());
+    assert_eq!(kept(state::NUMBERS), None);
+    assert!(result.held.iter().any(|entry| entry == "work-queue-numbers.json"), "{:?}", result.held);
+    // The backup's own version of the changed item is there to look at.
+    assert!(result.unavailable.iter().any(|entry| entry.entry.contains("queue.db")), "{:?}", result.unavailable);
 }
 
-/// A backup taken while the Work Queue changes: the changes are made while it runs (it holds the
-/// queue only for the moment it takes its picture), and the point restores the queue as it was in
-/// that moment, whole: each item as it was, each attachment it named with its bytes, none added
-/// after.
+/// A backup taken while the Work Queue changes restores the queue as it was at one moment, whole:
+/// each item with the attachments it names.
 #[test]
 fn a_backup_taken_while_the_queue_changes_restores_it_as_it_was() {
     use serde_json::{Value, json};
@@ -1526,7 +1518,6 @@ fn a_backup_taken_while_the_queue_changes_restores_it_as_it_was() {
     let replacement = directory(scratch.path(), "replacement");
     write(&home, "folder-version.json", br#"{"version":6}"#);
     let item = |n: usize| format!("wqi_{n:020}");
-    let shard = |n: usize| format!("run/work-queue/queues/usr_you~{}.json", hex::encode(item(n)));
     let attachment = |n: usize| format!("run/work-queue/files/{}/shot-{n}.png", item(n));
     let bytes = |n: usize| vec![(n % 251) as u8; 1_000_000];
     let row = |n: usize, title: &str, attached: bool| {
@@ -1534,12 +1525,10 @@ fn a_backup_taken_while_the_queue_changes_restores_it_as_it_was() {
         if attached {
             row["files"] = json!([{"name":format!("shot-{n}.png"),"size":1_000_000,"type":"image/png"}]);
         }
-        json!({"formatVersion":1,"owner":"usr_you","items":[row]})
+        row
     };
-    write(&home, "run/work-queue/model.json", br#"{"formatVersion":1,"model":3,"itemFilesReady":true}"#);
-    write(&home, "run/work-queue/queues/usr_you.json", br#"{"formatVersion":2,"owner":"usr_you"}"#);
     for n in 0..40 {
-        write(&home, &shard(n), row(n, &format!("Item {n}"), true).to_string().as_bytes());
+        put_queue(&home, "usr_you", &[&row(n, &format!("Item {n}"), true)]);
         write(&home, &attachment(n), &bytes(n));
     }
     let source = Source::generate().unwrap();
@@ -1547,41 +1536,45 @@ fn a_backup_taken_while_the_queue_changes_restores_it_as_it_was() {
     let id = PointId::generate(Reason::Daily, AT).unwrap();
     let store = DiskStore::open(&disk, &home, &source).unwrap();
 
-    let lock = home.join("run/work-queue/.lock");
-    let changes = std::thread::scope(|scope| {
-        let backup = scope.spawn(|| service(&home).export(&store, &source, &key, &id, AT, &authority()));
-        // Once the backup holds the queue, a writer waits its turn, then changes it: an item
-        // retitled, one's attachment taken away, one added with an attachment of its own.
-        while !lock.exists() {
-            std::thread::yield_now();
-        }
-        let waited = std::time::Instant::now();
-        let held = kuvo_store::locks::LineLock::acquire(&lock, std::time::Duration::from_secs(30)).unwrap();
-        let waited = waited.elapsed();
-        let replace = |name: &str, contents: &[u8]| kuvo_store::files::write_atomic(&home.join(name), contents).unwrap();
-        replace(&shard(0), row(0, "Retitled meanwhile", true).to_string().as_bytes());
-        replace(&shard(1), row(1, "Item 1", false).to_string().as_bytes());
-        fs::remove_file(home.join(attachment(1))).unwrap();
-        write(&home, &attachment(40), &bytes(40));
-        replace(&shard(40), row(40, "Added meanwhile", true).to_string().as_bytes());
-        drop(held);
-        backup.join().unwrap().unwrap();
-        waited
+    // Items go on changing until the backup is made: retitled, one's attachment taken away, and one
+    // added with an attachment of its own. Each is as Kuvo does it: an attachment is there before
+    // its item lists it, and goes once it no longer does.
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for round in 0.. {
+                put_queue(&home, "usr_you", &[&row(0, &format!("Retitled {round}"), true), &row(2, &format!("Retitled {round}"), true)]);
+                let turned = round % 2 == 0;
+                if turned {
+                    put_queue(&home, "usr_you", &[&row(1, "Item 1", false)]);
+                    fs::remove_file(home.join(attachment(1))).unwrap();
+                } else {
+                    write(&home, &attachment(1), &bytes(1));
+                    put_queue(&home, "usr_you", &[&row(1, "Item 1", true)]);
+                }
+                if done.load(std::sync::atomic::Ordering::Relaxed) { break; }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        });
+        let made = service(&home).export(&store, &source, &key, &id, AT, &authority());
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        made.unwrap();
     });
-    assert!(changes < std::time::Duration::from_secs(1), "the backup held the queue for {changes:?}");
 
     service(&replacement).restore(&store, &source, &key, &id, &authority()).unwrap();
-    let restored: Value = serde_json::from_slice(&fs::read(replacement.join("run/work-queue/queues/usr_you.json")).unwrap()).unwrap();
-    let titles: Vec<_> = restored["items"].as_array().unwrap().iter().map(|row| row["title"].as_str().unwrap()).collect();
-    assert_eq!(titles, (0..40).map(|n| format!("Item {n}")).collect::<Vec<_>>());
-    for n in 0..40 {
-        assert_eq!(fs::read(replacement.join(attachment(n))).unwrap(), bytes(n), "{}", attachment(n));
+    let restored: Vec<Value> = queue_rows(&replacement).into_iter().map(|(_, row)| row).collect();
+    assert_eq!(restored.len(), 40);
+    let round = |n: usize| restored[n]["title"].as_str().unwrap().strip_prefix("Retitled ").map(str::to_owned);
+    assert_eq!(round(0), round(2), "two items changed together");
+    for (n, row) in restored.iter().enumerate() {
+        let there = fs::read(replacement.join(attachment(n))).ok();
+        assert_eq!(there.is_some(), row["files"].is_array(), "{}", attachment(n));
+        assert!(there.is_none_or(|there| there == bytes(n)), "{}", attachment(n));
     }
-    assert!(!replacement.join(attachment(40)).exists());
     // Nothing of the backup's is left with a second name of a live file.
     assert_eq!(fs::read(home.join(attachment(0))).unwrap(), bytes(0));
     #[cfg(unix)]
-    for name in [attachment(0), shard(2)] {
+    for name in [attachment(0), attachment(2)] {
         use std::os::unix::fs::MetadataExt;
         assert_eq!(fs::metadata(home.join(&name)).unwrap().nlink(), 1, "{name}");
     }

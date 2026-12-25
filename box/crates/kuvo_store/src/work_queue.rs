@@ -165,11 +165,6 @@ impl Tables<'_> {
         Ok(())
     }
 
-    pub fn clear_items(&self, place: &str) -> Result<(), sqlite::Error> {
-        self.0.execute("DELETE FROM item WHERE place = ?1", [place])?;
-        Ok(())
-    }
-
     /// The highest number an item of this computer's own has.
     pub fn highest_number(&self) -> Result<u64, sqlite::Error> {
         let high: Option<i64> = self.0.query_row("SELECT max(number) FROM item WHERE place = ?1", [OWN], |row| row.get(0))?;
@@ -318,6 +313,8 @@ impl Database {
             let transaction = self.connected(&mut kept)?
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(sqlite::Error::from)?;
             let done = write(&Tables(&transaction))?;
+            // (Another Kuvo reads the queue after it claims the home: none of this comes after that.)
+            crate::fence::check().map_err(sqlite::Error::from)?;
             #[cfg(debug_assertions)]
             stop_for_test("before-commit");
             transaction.commit().map_err(sqlite::Error::from)?;
@@ -360,6 +357,17 @@ fn stop_for_test(point: &str) {
     }
 }
 
+static NUMBERS: LazyLock<tokio::sync::watch::Sender<u64>> = LazyLock::new(|| tokio::sync::watch::channel(0).0);
+
+/// Told after each change of the numbers given out that this program saved.
+pub fn numbers() -> tokio::sync::watch::Receiver<u64> {
+    NUMBERS.subscribe()
+}
+
+pub fn notify_numbers() {
+    NUMBERS.send_modify(|count| *count = count.wrapping_add(1));
+}
+
 /// Reads a home's Work Queue as it was last saved, whether or not Kuvo runs there. None: it has none.
 pub fn read<T, E: From<sqlite::Error>>(home: &Path, read: impl FnOnce(&Tables<'_>) -> Result<T, E>) -> Result<Option<T>, E> {
     read_file(&home.join(FILE), read)
@@ -387,6 +395,65 @@ pub fn change_file<T, E: From<sqlite::Error>>(path: &Path, change: impl FnOnce(&
     Ok(done)
 }
 
+/// A copy of a home's Work Queue as it was last saved, with what a backup keeps of it: not the copy
+/// of the main's items, nor what's on its way to another computer. False: the home has none.
+pub fn back_up(home: &Path, copy: &Path) -> Result<bool, sqlite::Error> {
+    let path = home.join(FILE);
+    if !path.try_exists()? {
+        return Ok(false);
+    }
+    let into = copy.to_str().ok_or(io::ErrorKind::InvalidInput).map_err(io::Error::from)?;
+    let source = sqlite::open_index(&path, BUSY)?;
+    checked(&source)?;
+    source.execute("VACUUM INTO ?1", [into])?;
+    let copy = sqlite::open_for_move(copy, BUSY)?;
+    copy.execute("DELETE FROM item WHERE place <> ?1", [OWN])?;
+    copy.execute("DELETE FROM change", [])?;
+    copy.execute("DELETE FROM state WHERE name NOT IN (?1, ?2, ?3, ?4)", [state::LABELS, state::NUMBERS, state::GITHUB, state::HANDED])?;
+    copy.execute_batch("VACUUM")?;
+    Ok(true)
+}
+
+/// Adds what a backup's copy has and this home's Work Queue doesn't, while Kuvo isn't running there.
+/// False: some of its items are here as they aren't in the backup, and those stay as they are.
+pub fn restore(home: &Path, copy: &Path) -> Result<bool, sqlite::Error> {
+    let from = sqlite::open_index(copy, BUSY)?;
+    checked(&from)?;
+    let from = Tables(&from);
+    Database::of(home).write(|tables| {
+        let here: HashMap<_, _> = tables.items(OWN)?.into_iter().filter_map(|item| Some((item.json["id"].as_str()?.to_owned(), item))).collect();
+        let mut whole = true;
+        for item in from.items(OWN)? {
+            match item.json["id"].as_str().and_then(|id| here.get(id)) {
+                Some(kept) => whole &= *kept == item,
+                None => tables.put_item(OWN, &item.owner, item.json.as_object().ok_or_else(|| damaged("item"))?)?,
+            }
+        }
+        for (name, kept) in from.states()? {
+            if tables.state(&name)?.is_none() {
+                tables.put_state(&name, &kept)?;
+            }
+        }
+        // (Its count of its changes says nothing of these: every copy of them is renewed.)
+        if let Some(mut main) = tables.state(state::MAIN)?
+            && main.as_object_mut().is_some_and(|main| main.shift_remove("known").is_some())
+        {
+            tables.put_state(state::MAIN, &main)?;
+        }
+        for table in ["receipt", "fence"] {
+            let mut rows = from.0.prepare(&format!("SELECT * FROM {table}"))?;
+            let columns = rows.column_count();
+            let into = format!("INSERT OR IGNORE INTO {table} VALUES ({})", vec!["?"; columns].join(", "));
+            let mut rows = rows.query([])?;
+            while let Some(row) = rows.next()? {
+                let values = (0..columns).map(|at| row.get::<_, rusqlite::types::Value>(at)).collect::<Result<Vec<_>, _>>()?;
+                tables.0.prepare_cached(&into)?.execute(rusqlite::params_from_iter(values))?;
+            }
+        }
+        Ok(whole)
+    })
+}
+
 fn checked(connection: &Connection) -> Result<(), sqlite::Error> {
     let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     crate::format::check_version(FAMILY, Some(&Value::from(version)), 1, STEPS.len() as u32)?;
@@ -401,6 +468,36 @@ mod tests {
     fn item(id: &str, number: u64) -> Fields {
         // (Its fields out of order, and one no version knows.)
         json!({"title": "Sow", "id": id, "zebra": {"b": 1, "a": 2.5}, "number": number, "status": "todo"}).as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn a_backup_is_added_to_what_a_home_has() {
+        let (from, to, scratch) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let copy = scratch.path().join("queue.db");
+        assert!(!back_up(from.path(), &copy).unwrap());
+        Database::of(from.path()).write(|tables| {
+            tables.put_item(OWN, "usr_you", &item("wqi_a", 7))?;
+            tables.put_item(OWN, "usr_you", &item("wqi_b", 8))?;
+            tables.put_item(COPY, "usr_you", &item("wqi_c", 9))?;
+            tables.put_change(change::TO_MAIN, "wqm_1", &json!({}))?;
+            tables.put_state(state::LABELS, &json!({"labels": []}))?;
+            tables.put_fence(Fence::Deleted, "wqi_gone", &json!({}))
+        }).unwrap();
+        assert!(back_up(from.path(), &copy).unwrap());
+        Database::of(to.path()).write(|tables| {
+            tables.put_item(OWN, "usr_you", &item("wqi_b", 80))?;
+            tables.put_state(state::MAIN, &json!({"seq": 4, "known": []}))
+        }).unwrap();
+        assert!(!restore(to.path(), &copy).unwrap(), "one of them is here as it is");
+        assert!(!restore(to.path(), &copy).unwrap());
+        read(to.path(), |tables| {
+            assert_eq!(tables.items(OWN)?.iter().map(|item| item.json["number"].as_u64()).collect::<Vec<_>>(), [Some(7), Some(80)]);
+            assert!(!tables.has_items(COPY)?);
+            assert!(tables.changes(change::TO_MAIN)?.is_empty());
+            assert_eq!(tables.state(state::MAIN)?, Some(json!({"seq": 4})));
+            assert!(tables.state(state::LABELS)?.is_some() && tables.fence(Fence::Deleted, "wqi_gone")?.is_some());
+            Ok::<_, sqlite::Error>(())
+        }).unwrap();
     }
 
     #[test]

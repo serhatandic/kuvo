@@ -424,7 +424,12 @@ pub(super) fn restore(
     let native_open_code = kuvo_store::home::read_native_opencode(home.root())?.is_some();
     let mut entries = BTreeMap::new();
     let mut ordered = Vec::new();
+    let mut older_queue = Vec::new();
     for archive::Opened { name, file } in archived {
+        if inventory::older_queue(&name) {
+            older_queue.push((name, file));
+            continue;
+        }
         let (root, _) = name
             .split_once('/')
             .ok_or(Error::Message("The archive contains an undeclared record."))?;
@@ -489,12 +494,12 @@ pub(super) fn restore(
     }
     result.unavailable.extend(artifacts.prune_report());
     ordered.retain(|name| entries.contains_key(name));
-    let manifests = inventory::queue_manifests(
-        ordered
-            .iter()
-            .filter(|name| storage(name).is_some_and(|(data, _)| data.kind == "queueItems"))
-            .map(|name| entries[name].clone()),
-    )?;
+    let queue: Vec<_> = match entries.get(inventory::QUEUE) {
+        Some(copy) => inventory::queue_items(copy)?.into_iter().map(|item| item.json).collect(),
+        None => Vec::new(),
+    };
+    let queue_restored = entries.contains_key(inventory::QUEUE);
+    let manifests = inventory::queue_manifests(&queue)?;
     let mut unavailable_files = BTreeMap::new();
     for (id, names) in &manifests {
         for (leaf, expected) in names {
@@ -528,6 +533,16 @@ pub(super) fn restore(
         }
     }
     let mut placements = Vec::new();
+    if older_queue.iter().any(|(name, _)| name.starts_with("home/run/work-queue/queues/")) {
+        result.unavailable.push(Unavailable {
+            entry: "Work Queue".into(),
+            reason: "saved by an earlier version of Kuvo; its files are held for review".into(),
+        });
+    }
+    for (entry, from) in older_queue {
+        placements.push(Placement { to: output(&recovery, &entry)?, entry: entry.clone(), from, engine: false });
+        result.held.push(entry);
+    }
     let mut reviewed_payloads = BTreeMap::new();
     let mut queue_checks = Vec::new();
     let mut pauses = BTreeSet::new();
@@ -697,94 +712,69 @@ pub(super) fn restore(
             continue;
         }
         if kind == "queueItems" {
-            let mut queue = json_at(&file)?.ok_or(Error::Message(
-                "The backup contains an unreadable Work Queue.",
-            ))?;
-            let owner = parts
-                .last()
-                .and_then(|leaf| leaf.strip_suffix(".json"))
-                .expect("declared queue filename");
-            let items =
-                queue
-                    .get_mut("items")
-                    .and_then(Value::as_array_mut)
-                    .ok_or(Error::Message(
-                        "The backup contains an unreadable Work Queue.",
-                    ))?;
-            let mut rewrite = false;
-            let mut kept = Vec::new();
-            for mut item in std::mem::take(items) {
-                let id = item
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .ok_or(Error::Message(
-                        "The backup contains an unreadable Work Queue item.",
-                    ))?
-                    .to_owned();
-                let fence = |family| -> Result<bool> {
-                    let address =
-                        format!("run/owned-data/edit-{family}/{}.json", record_key(&[&id]));
-                    let local = output(home.root(), &address)?;
-                    Ok(stat(&local)?.is_some() || entries.contains_key(&format!("home/{address}")))
-                };
-                let deleted = fence("deletions")?;
-                let allowed = authority.recover_queue(manifest, owner, &id)?;
-                queue_checks.push((owner.to_owned(), id.clone(), allowed));
-                let needs_review = item.get("handing").is_some_and(Value::is_object)
-                    || fence("departures")?
-                    || !allowed;
+            use kuvo_store::work_queue::{self, Fence, OWN, state};
+            let unreadable = |error: kuvo_store::sqlite::Error| Error::Detail(format!("The backup contains an unreadable Work Queue: {error}"));
+            // (Asked of what's here before the backup's copy is changed.)
+            let fenced = |kind, id: &str| -> Result<bool> {
+                let here = work_queue::read(home.root(), |tables| tables.fence(kind, id)).map_err(unreadable)?.flatten();
+                let saved = work_queue::read_file(&file, |tables| tables.fence(kind, id)).map_err(unreadable)?.flatten();
+                Ok(here.is_some() || saved.is_some())
+            };
+            let mut gone = Vec::new();
+            let mut stripped = Vec::new();
+            for work_queue::Item { owner, json: mut item } in inventory::queue_items(&file)? {
+                let id = item["id"].as_str().ok_or(Error::Message("The backup contains an unreadable Work Queue item."))?.to_owned();
+                let deleted = fenced(Fence::Deleted, &id)?;
+                let allowed = authority.recover_queue(manifest, &owner, &id)?;
+                queue_checks.push((owner.clone(), id.clone(), allowed));
+                let needs_review = item.get("handing").is_some_and(Value::is_object) || fenced(Fence::Departed, &id)? || !allowed;
                 let removed = truthy(item.get("removed"));
-                if deleted || needs_review {
-                    let held = !deleted && !removed;
-                    reviewed_payloads.insert(id.clone(), held);
-                    result.unavailable.push(Unavailable {
-                        entry: id.clone(),
-                        reason: if deleted {
-                            "deleted"
-                        } else {
-                            "moved or transfer needs review"
-                        }
-                        .into(),
-                    });
-                    if held {
-                        let entry = format!("work-queue-items/{}.json", record_key(&[&id]));
-                        let copy = scratch.join(format!("queue-review-{}", placements.len()));
-                        item["owner"] = json!(owner);
-                        files::write_new(&copy, &serde_json::to_vec(&item)?)?;
-                        placements.push(Placement {
-                            to: output(&recovery, &entry)?,
-                            entry: entry.clone(),
-                            from: copy,
-                            engine: false,
-                        });
-                        result.held.push(entry);
-                        result
-                            .unavailable
-                            .extend(unavailable_files.remove(&id).unwrap_or_default());
+                if !deleted && !needs_review {
+                    result.unavailable.extend(unavailable_files.remove(&id).unwrap_or_default());
+                    continue;
+                }
+                let held = !deleted && !removed;
+                reviewed_payloads.insert(id.clone(), held);
+                result.unavailable.push(Unavailable {
+                    entry: id.clone(),
+                    reason: if deleted { "deleted" } else { "moved or transfer needs review" }.into(),
+                });
+                if removed {
+                    if item["files"].as_array().is_some_and(|files| !files.is_empty()) {
+                        item["files"] = json!([]);
+                        stripped.push((owner, item));
                     }
-                    if removed {
-                        if item
-                            .get("files")
-                            .and_then(Value::as_array)
-                            .is_some_and(|files| !files.is_empty())
-                        {
-                            item["files"] = json!([]);
-                            rewrite = true;
-                        }
-                        kept.push(item);
-                    } else {
-                        rewrite = true;
-                    }
-                } else {
-                    result
-                        .unavailable
-                        .extend(unavailable_files.remove(&id).unwrap_or_default());
-                    kept.push(item);
+                    continue;
+                }
+                gone.push(id.clone());
+                if held {
+                    let entry = format!("work-queue-items/{}.json", record_key(&[&id]));
+                    let copy = scratch.join(format!("queue-review-{}", placements.len()));
+                    item["owner"] = json!(owner);
+                    files::write_new(&copy, &serde_json::to_vec(&item)?)?;
+                    placements.push(Placement { to: output(&recovery, &entry)?, entry: entry.clone(), from: copy, engine: false });
+                    result.held.push(entry);
+                    result.unavailable.extend(unavailable_files.remove(&id).unwrap_or_default());
                 }
             }
-            if rewrite {
-                *items = kept;
-                files::write_atomic(&file, &serde_json::to_vec(&queue)?)?;
+            // Its numbers are given out anew by the setup it's restored into.
+            let numbers = work_queue::change_file(&file, |tables| {
+                for id in &gone {
+                    tables.remove_item(OWN, id)?;
+                }
+                for (owner, item) in &stripped {
+                    tables.put_item(OWN, owner, item.as_object().expect("a Work Queue item"))?;
+                }
+                let numbers = tables.state(state::NUMBERS)?;
+                tables.remove_state(state::NUMBERS)?;
+                Ok(numbers)
+            }).map_err(unreadable)?;
+            if let Some(numbers) = numbers {
+                let entry = "work-queue-numbers.json".to_owned();
+                let copy = scratch.join("queue-numbers");
+                files::write_new(&copy, &serde_json::to_vec(&numbers)?)?;
+                placements.push(Placement { to: output(&recovery, &entry)?, entry: entry.clone(), from: copy, engine: false });
+                result.held.push(entry);
             }
         }
         if root == "agents"
@@ -936,6 +926,7 @@ pub(super) fn restore(
             continue;
         }
         let target = match base.filter(|_| policy == Restore::Portable
+            && (kind != "queueFiles" || queue_restored)
             && !(native_open_code && root == "engine")) {
             Some(base) => output(base, rest)?,
             None => {
@@ -1075,6 +1066,15 @@ pub(super) fn restore(
             result.installed += 1;
             continue;
         }
+        if entry == inventory::QUEUE {
+            let whole = kuvo_store::work_queue::restore(home.root(), &from)
+                .map_err(|error| Error::Detail(format!("The Work Queue couldn't be restored: {error}")))?;
+            if !whole {
+                result.unavailable.push(hold_conflict(&from, &recovery, &entry)?);
+            }
+            result.installed += 1;
+            continue;
+        }
         let mut replace = false;
         if stat(&to)?.is_some() {
             if same(&to, &from)? {
@@ -1192,6 +1192,30 @@ mod placement_tests {
         );
         assert_eq!(fs::read(&live).unwrap(), b"local data");
         assert_eq!(fs::read(recovery.join(entry)).unwrap(), b"archived data");
+    }
+
+    #[test]
+    fn an_earlier_versions_queue_files_are_held_for_review() {
+        let folder = tempfile::tempdir().unwrap();
+        let [home, scratch] = ["home", "scratch"].map(|name| folder.path().join(name));
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&scratch).unwrap();
+        let home = Home::new(home.canonicalize().unwrap()).unwrap();
+        let archived = ["queues/usr_you.json", "labels.json", "files/wqi_aaaaaaaaaaaaaaaaaaaa/shot.png"].into_iter().enumerate().map(|(n, name)| {
+            let file = scratch.join(n.to_string());
+            files::write_new(&file, b"{}").unwrap();
+            archive::Opened { name: format!("home/run/work-queue/{name}"), file }
+        }).collect();
+        let authority = Standalone { origin: None, signer: None, setup: None };
+        let point = RestorePoint { id: PointId::generate(super::super::Reason::Wipe, 1_795_046_400_000).unwrap(), at: 1_795_046_400_000, version: kuvo_store::layout::VERSION };
+        let manifest = authority.capture(Source::generate().unwrap(), point).unwrap();
+        let result = restore(&home, &Roots::live(&home, None), archived, &manifest, &scratch, &authority).unwrap();
+        assert!(result.unavailable.iter().any(|missing| missing.entry == "Work Queue"), "{:?}", result.unavailable);
+        let recovery = home.root().join("backup/recovered").join(manifest.point.id.to_string());
+        for name in ["queues/usr_you.json", "labels.json", "files/wqi_aaaaaaaaaaaaaaaaaaaa/shot.png"] {
+            assert!(recovery.join("home/run/work-queue").join(name).is_file(), "{name}");
+            assert!(!home.root().join("run/work-queue").join(name).exists(), "{name}");
+        }
     }
 
     #[cfg(unix)]

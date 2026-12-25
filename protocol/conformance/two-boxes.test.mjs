@@ -12,6 +12,7 @@ import { hasWire, loadWire, relayDesktop } from "./paired.mjs";
 import { execFileSync } from "node:child_process";
 import { provider as codexProvider, seedCodexSession } from "./codex.mjs";
 import { changesFiles, claudeEnvironment, result, seedSession as seedClaudeSession, streams, toolResult } from "./claude.mjs";
+import { savedState, saveState } from "./queue-store.mjs";
 
 test("two computers agree on membership and a rename travels through the relay", { timeout: 90000 }, async t => {
   const { computer, leases } = await bench(t);
@@ -109,12 +110,12 @@ test("solo numbers stay unique when another computer joins", { timeout: 90000 },
   // Keep a persisted range reserved by a merge, as the number ledger does. The actual
   // merge scenarios belong to setup merging; this proves the bootstrap's high-water mark.
   await resident.stop();
-  const file = path.join(main.home, "run", "work-queue", "numbers.json");
-  const ledger = readJSON(file);
+  const queue = path.join(main.home, "run", "work-queue");
+  const ledger = savedState(queue, "numbers");
   const from = Math.max(800, ledger.next ?? 1), to = from + 19;
   const required = to + 100;
-  write(file, JSON.stringify({ ...ledger, next: to + 1, reserveThrough: required,
-    given: { ...ledger.given, "merge:idle-fixture": { by: setup.you.key, from, to, granted: [], at: Date.now() } } }));
+  saveState(queue, "numbers", { ...ledger, next: to + 1, reserveThrough: required,
+    given: { ...ledger.given, "merge:idle-fixture": { by: setup.you.key, from, to, granted: [], at: Date.now() } } });
   resident = main.start();
   ask = main.connect(await resident.ready());
   assert.equal(leases.calls.length, 0, "restarting the solo computer does not claim a lease");

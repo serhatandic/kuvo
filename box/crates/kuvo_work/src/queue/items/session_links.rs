@@ -307,7 +307,7 @@ impl StartLink {
             let session = session_id;
             let _guard = guard;
             let now = kuvo_store::now_ms();
-            let (all, compaction) = writer.changes(now)?;
+            let (all, compaction) = writer.changes()?;
             let found = writer.refs.parse(&reference).and_then(|parsed| {
                 let open = |item: &&Item| item.removed.is_none() && !status::closed(&item.status);
                 writer.refs.named(&all, &parsed).find(open).cloned()
@@ -317,7 +317,7 @@ impl StartLink {
             {
                 let mut row = Value::Object((*item.saved).clone());
                 if !writer.link_session(&mut row, &session, now) {
-                    return compaction.finish(&writer, now);
+                    return compaction.finish(&writer);
                 }
                 mark_on_it(&mut row, &session);
                 append_event(
@@ -328,7 +328,7 @@ impl StartLink {
                 let updated = Item::read(&item.owner, &row).expect("linked queue item");
                 writer.replace_item(&item, updated)?;
             }
-            compaction.finish(&writer, now)
+            compaction.finish(&writer)
         })
         .await;
         self.start_if_running(session).await;
