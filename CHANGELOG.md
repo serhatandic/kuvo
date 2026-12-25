@@ -22,6 +22,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Kuvo no longer keeps a processor core busy on a computer with many old worktrees.
 - On Linux, Kuvo no longer keeps processor cores busy reading your accounts over and over.
 - Kuvo no longer leaves dozens of small `kuvo-box` processes behind: a folder where nothing has happened for five minutes is let go in OpenCode, which frees its memory too, and is back with your next message.
+- On a Mac, Kuvo waits for the disk far less while your agents work.
 - A bot that has started thousands of sessions lists them at once, instead of holding up its turn for minutes.
 - In Marketplace, turn a connected service off and on for one computer from its **⋯** menu. It stays signed in, and the list says it’s off and where. An agent asked to turn one off keeps it signed in too.
 - **⌘K** (Ctrl+K on Windows and Linux) opens one search for everything, from anywhere: bots, group chats, sessions, archived ones too, Work Queue items by their words or their number, and places, also inside Settings. With nothing typed it shows what waits on you on any of your computers, and where you were last. A computer that isn’t answering is named at the bottom. It replaces ⇧⌘F, which searched the sidebar.
