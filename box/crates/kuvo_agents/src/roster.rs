@@ -148,6 +148,13 @@ pub trait Agent: Adoption {
     fn probe_account(&self) -> BoxFuture<'_, Result<AccountStatus, CheckFailure>>;
     fn models(&self, refresh: bool) -> AdapterCall<'_, Models>;
 
+    /// Its models as far as they're known without starting it: as it last listed them, or as one
+    /// that runs anyway says. Not complete where neither can say. (An agent whose `models` starts
+    /// it where nothing is kept has a way of its own.)
+    fn known_models(&self) -> AdapterCall<'_, Models> {
+        self.models(false)
+    }
+
     /// Its models, asked of the agent now however lately it listed them, and never with a turn.
     /// Unlike `models`, which a picker reads each time it opens, only a person's press (or an
     /// update just made) asks this. An agent that can't say without a turn answers `Unsupported`:

@@ -220,6 +220,15 @@ test("starting runs no agent and no GitHub CLI, and signing in to GitHub on one 
 
   await shows(studio, "every-account", you, told, row => row.value.on.length === 2);
   assert.equal(await mine(), undefined);
+  // Which models Lab's Codex has is told once somebody looks there (as a new session's model for Lab is picked).
+  const models = () => fs.globSync(path.join(a.home, "run/peers/*/models-v1.json")).flatMap(file => JSON.parse(fs.readFileSync(file, "utf8")).catalog.offered.models)
+    .filter(model => model.providerID === "codex-cli").map(model => model.id);
+  assert.deepEqual(models(), []);
+  const picker = await lab.ask("GET", "kuvo/models/offered", undefined, app, 30000);
+  assert.equal(picker.status, 200, picker.text);
+  await until(() => models().includes("gpt-test"), "Studio never heard which models Lab's Codex has.", slow, 200);
+  // (Its version was read for the page.)
+  assert.equal(heard(a, "argv"), 0, "Studio's Codex was started for them");
   const client = { ...app, "x-kuvo-sign-in-client": "a".repeat(32) };
   const oauth = "api/integration/github-work-queue/connect/oauth";
   const begun = await lab.ask("POST", oauth, { methodID: "device" }, client);
@@ -236,6 +245,7 @@ test("starting runs no agent and no GitHub CLI, and signing in to GitHub on one 
   await new Promise(resolve => setTimeout(resolve, 4000));
   assert.deepEqual({ ...started(), codex: started().codex[1], npm: 0 }, { codex: "", gh: "", npm: 0 });
   assert.ok(await mine(), "Lab forgot its GitHub sign-in");
+  assert.ok(models().includes("gpt-test"), "Studio forgot Lab's models");
 
   // Signed out in a terminal there.
   write(hosts, "{}\n");
