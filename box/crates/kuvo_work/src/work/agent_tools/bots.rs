@@ -211,7 +211,7 @@ fn wakes_of(plan: &Value) -> Vec<(&str, &str)> {
 /// What of a new bot is different from how it was proposed before, by its lines' keys.
 fn changed_keys(before: &Value, now: &Value) -> Vec<String> {
     let (was, is) = (&before["plan"], &now["plan"]);
-    let mut keys: Vec<String> = [("name", "name"), ("job", "job"), ("model", "model"), ("personality", "personality"), ("project", "project")]
+    let mut keys: Vec<String> = [("name", "name"), ("job", "job"), ("model", "model"), ("personality", "personality"), ("project", "project"), ("approval", "approval")]
         .into_iter().filter(|(field, _)| was[field] != is[field]).map(|(_, key)| key.to_owned()).collect();
     let (then, wakes) = (wakes_of(was), wakes_of(is));
     if then.iter().map(|wake| wake.0).ne(wakes.iter().map(|wake| wake.0)) { keys.push("when".into()); }
@@ -226,7 +226,7 @@ fn changed_words(keys: &[String]) -> Option<String> {
     for key in keys {
         let words = match key.as_str() {
             "name" => "its name", "job" => "what it does", "when" => "when", "model" => "its model",
-            "personality" => "its personality", "project" => "its project", "computer" => "where it runs",
+            "personality" => "its personality", "project" => "its project", "computer" => "where it runs", "approval" => "its access",
             _ => "what it’s told each time",
         };
         if !said.contains(&words) { said.push(words); }
@@ -891,6 +891,10 @@ impl Work {
             None if account.is_empty() => format!("Uses {model}"),
             None => format!("Uses your {account} account with {model}"),
         }));
+        // (An older computer it would run on says nothing: its bots start as its sessions do.)
+        if plan["approval"] == "fullAccess" {
+            changes.push(fact("approval", "approval", "Access", "Works without asking you at each step (Full Access)"));
+        }
         // (Another computer than this one is said at once.)
         let there = payload["computer"]["name"].as_str();
         let runs_on = |name: &str| fact("computer", "computer", "Runs on", format!("Runs on {name}"));

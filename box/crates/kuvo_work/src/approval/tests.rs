@@ -146,7 +146,39 @@ fn a_computer_nobody_chose_on_waits_for_the_setups_choice() {
 }
 
 #[test]
-fn a_new_bot_gets_this_computers_default_and_auto_asks_first_without_the_sandbox() {
+fn a_new_bot_has_full_access_and_your_own_sessions_start_as_before() {
+    let kept = |home: &tempfile::TempDir| kuvo_store::new_sessions::read_approvals(home.path()).unwrap();
+    // What the person chose here before, as an earlier version kept it.
+    let chosen = |mode: &str| {
+        let (home, approvals) = machine(None);
+        kuvo_store::new_sessions::change_approvals(home.path(), |kept| kept.extend([("last".to_owned(), json!(mode)), ("since".to_owned(), json!(1))])).unwrap();
+        (home, approvals)
+    };
+    // Nobody chose yet: making one confirms it here, and a session of yours still asks first.
+    let (home, approvals) = machine(None);
+    approvals.since().unwrap();
+    assert_eq!(approvals.of_new_bot(), Approval::FullAccess);
+    assert!(!approvals.full_access_allowed(), "only looked at");
+    assert_eq!(approvals.for_new_bot().unwrap(), Approval::FullAccess);
+    assert_eq!(approvals.effective(Approval::FullAccess).0, Approval::FullAccess);
+    assert_eq!((approvals.default_approval(), approvals.start().unwrap()), (Approval::AskFirst, Start::default()));
+    assert_eq!(kept(&home).get("last"), None, "the setup's choice still counts, once it has one");
+    // (A mode left there from when it was on doesn't come back with it.)
+    let (_home, approvals) = chosen("fullAccess");
+    let before = approvals.start().unwrap().here().to_owned();
+    approvals.for_new_bot().unwrap();
+    assert_eq!((approvals.start().unwrap().here(), approvals.default_approval()), (before.as_str(), Approval::AskFirst));
+    // Turned off here, it stays off, also for a bot that has it.
+    let (_home, approvals) = chosen("acceptEdits");
+    approvals.for_new_bot().unwrap();
+    assert_eq!((approvals.default_approval(), approvals.start().unwrap().here()), (Approval::AcceptEdits, "acceptEdits"), "your own sessions start as you chose");
+    approvals.change_access(Some(false), None).unwrap();
+    assert_eq!((approvals.of_new_bot(), approvals.for_new_bot().unwrap()), (Approval::AcceptEdits, Approval::AcceptEdits));
+    assert_eq!(approvals.effective(Approval::FullAccess).0, Approval::AskFirst);
+}
+
+#[test]
+fn an_unkept_bot_gets_this_computers_default_and_auto_asks_first_without_the_sandbox() {
     let (home, approvals) = machine(Some(json!({})));
     let rules = [rule("external_directory", "/bots/bot_a/*", "allow")];
     let kept = approvals.of_bot(&rules, None);
