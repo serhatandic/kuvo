@@ -967,7 +967,7 @@ fn run_cursor_own_folders() {
         agent.close_thread(SECOND).await.unwrap();
         agent.prepare_replacement().await.unwrap();
         let record = runtime.holders().records().await.unwrap().pop().unwrap();
-        let mut old = runtime.holders().adopt(&record, Replay::Complete(0)).await.unwrap();
+        let mut old = runtime.holders().adopt(&record, Replay::Idle).await.unwrap();
         old.input.note(serde_json::Map::from_iter([("cursorAdapter".into(), 3.into())])).await.unwrap();
         while runtime.holders().records().await.unwrap()[0].meta["cursorAdapter"] != 3 {
             tokio::time::sleep(Duration::from_millis(20)).await;

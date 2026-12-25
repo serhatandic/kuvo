@@ -126,27 +126,38 @@ const STOPS_WITHIN: Duration = Duration::from_secs(30);
 pub(super) async fn stop_workers(home: &Home, name: &str, value: &str) -> io::Result<()> {
     let holders = Directory::for_home(home);
     let mut asked = HashSet::new();
+    let mut unsure = None;
     let stopped = async {
         loop {
-            let mut left = holders.retention_records().await?;
-            left.retain(|record| {
-                let note = |name: &str| record.meta.get(name).and_then(Value::as_str);
-                record.exited.is_none() && note("kind") == Some("cursor") && note(name) == Some(value)
-            });
-            if left.is_empty() {
-                return Ok(());
-            }
-            for record in left {
-                if asked.insert(record.id.clone()) {
-                    holders.stop(&record)?;
+            // (A record that goes as they're read makes reading them fail: they're read again.)
+            match holders.retention_records().await {
+                Ok(mut left) => {
+                    left.retain(|record| {
+                        let note = |name: &str| record.meta.get(name).and_then(Value::as_str);
+                        record.exited.is_none() && note("kind") == Some("cursor") && note(name) == Some(value)
+                    });
+                    if left.is_empty() {
+                        return;
+                    }
+                    unsure = None;
+                    for record in left {
+                        if !asked.contains(&record.id) {
+                            match holders.stop(&record) {
+                                Ok(()) => drop(asked.insert(record.id)),
+                                Err(error) => unsure = Some(error),
+                            }
+                        }
+                    }
                 }
+                Err(error) => unsure = Some(error),
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     };
-    tokio::time::timeout(STOPS_WITHIN, stopped)
-        .await
-        .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "its worker still runs")))
+    if tokio::time::timeout(STOPS_WITHIN, stopped).await.is_ok() {
+        return Ok(());
+    }
+    Err(unsure.unwrap_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "its worker still runs")))
 }
 
 /// Takes the folders of conversations this computer doesn't have. Does nothing where that can't
