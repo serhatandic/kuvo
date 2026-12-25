@@ -1606,6 +1606,22 @@ fn privacy_shows_no_hint_while_the_usage_note_is_unshown(cx: &mut TestAppContext
     assert!(!shown(cx, "row-share-usage-why"), "no hint under the switch");
 }
 
+/// Until the main computer has said it's still on, nothing is sent and the row says so.
+#[gpui::test]
+fn the_usage_switch_says_when_nothing_is_sent_yet(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.analytics_waiting(true);
+    let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
+    click(cx, "column-settings");
+    click(cx, "setting-general");
+    assert!(shown(cx, "row-share-usage-why"));
+    stand_in.analytics_waiting(false);
+    cx.executor().advance_clock(std::time::Duration::from_secs(3));
+    cx.run_until_parked();
+    assert!(!shown(cx, "row-share-usage-why"));
+}
+
 #[gpui::test]
 fn a_side_panel_first_opens_on_the_tab_last_open_anywhere(cx: &mut TestAppContext) {
     let (_folder, path) = kept();

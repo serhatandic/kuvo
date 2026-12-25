@@ -2282,6 +2282,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - **New Skill** and **Ask an Agent to Find It** in Marketplace open the new session on **No project**, and your other new sessions keep starting in the project you last picked.
 - The Work Queue’s menus show each bot’s face beside its name, as your bots’ list has it, and the names line up with the labels over them.
 - An open app keeps showing your group chats and lists when one of your computers updates before it does, and computers on different versions keep reading each other’s. When something can only be read by a newer Kuvo, the app says so and offers **Restart to Update** once that’s ready.
+- Turning off **Share anonymous usage** can no longer be undone by an earlier choice that reaches your main computer late. A computer that was off or away sends nothing until your main computer has said it’s still on, and Settings says so.
+- An earlier change to your instructions, a computer’s name or another setting for all your computers no longer comes back over a newer one when the connection is slow.
 - Settings › Accounts is easier to read. Each agent’s logo stands once, at its name, and OpenCode’s accounts have their provider’s. A row says which computers an account is on, never where it isn’t, and accounts are in order of their names. It no longer says “OAuth” or “Default account”, calls two keys two accounts, or says “Signed out” when a subscription ended.
 - The line under a working agent counts every second, also after the first minute, so a long step no longer looks stuck. With several steps at once it names the one that has run longest.
 

@@ -2289,6 +2289,11 @@ impl StandIn {
         self.state().settings.analytics_unnoted = true;
     }
 
+    /// The main computer hasn't said yet how the usage switch stands (`why: waiting`), or has.
+    pub fn analytics_waiting(&self, waiting: bool) {
+        self.state().settings.analytics_waiting = waiting;
+    }
+
     /// The engine still reading its providers (`providersReading`), or done (`false`).
     pub fn providers_reading(&self, reading: bool) {
         self.state().settings.providers_reading = reading.then(|| json!({ "message": "Reading OpenCode’s providers. This may take a few seconds.", "reason": "providersReading" }));
