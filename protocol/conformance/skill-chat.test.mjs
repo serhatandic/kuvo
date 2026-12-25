@@ -75,24 +75,6 @@ test("a skill is changed by hand in a chat of its own, and no agent hears of it"
   assert.notEqual((await d.change("release")).session, chat.session, "that one is done with");
 });
 
-test("what the page before this kept unsaved comes along once", { timeout: 150000 }, async t => {
-  const d = await desk(t);
-  await d.ok("POST", "kuvo/marketplace/skills/create", { name: "release", description: "Release notes", instructions: "Write the notes." });
-  const drafts = path.join(d.box.home, "box/marketplace/skill-drafts-v1");
-  const held = content => JSON.stringify({ content: { name: "", description: "", instructions: "", files: [], ...content }, state: "none", version: "v1" });
-  write(path.join(drafts, "new.json"), held({ name: "tidy", description: "Tidying up", instructions: "Look first.", files: [{ path: "steps.txt", data: Buffer.from("One").toString("base64"), sha256: crypto.createHash("sha256").update("One").digest("hex") }] }));
-  write(path.join(drafts, "skill-release.json"), held({ name: "release", description: "Release notes", instructions: "Write short notes." }));
-
-  const { draft } = await d.ok("POST", CHAT, {});
-  assert.equal(draft, "Write a skill from what I began:\n\nName: tidy\nUsed when: Tidying up\n\nLook first.\n\nsteps.txt:\n\nOne\n");
-  assert.equal((await d.ok("POST", CHAT, {})).draft, "Write a skill for ");
-  const chat = await d.change("release");
-  const card = await d.card(chat.session);
-  assert.match(by(card, "instructions").patch, /-Write the notes\.\n\+Write short notes\./);
-  assert.match(text(d.box, "release"), /Write the notes\./, "nothing is saved by it");
-  assert.deepEqual(fs.readdirSync(drafts).sort(), ["new.json.handed", "skill-release.json.handed"]);
-});
-
 test("a skill changed by hand reaches the other computer, whose own ones keep their names and files", { timeout: 200000 }, async t => {
   const { computer, leases } = await bench(t, { presenceEvents: true, agents: true });
   const a = await computer("Studio"), b = await computer("Desk");

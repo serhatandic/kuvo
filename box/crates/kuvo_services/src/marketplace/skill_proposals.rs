@@ -222,22 +222,10 @@ impl MarketplaceService {
         matches!(self.skill_now(skill), Ok(Some(_)))
     }
 
-    /// A skill as a card the person can fix by hand, with nothing proposed; or with what they had
-    /// `begun` to change and never saved.
-    pub(super) fn skill_as_it_is(&self, skill: &str, begun: Option<&Content>) -> Result<Draft, String> {
+    /// A skill as a card the person can fix by hand, with nothing proposed.
+    pub(super) fn skill_as_it_is(&self, skill: &str) -> Result<Draft, String> {
         let current = self.skill_now(skill).map_err(message)?.ok_or("This skill isn't here any more.")?;
-        let mut payload = Payload { skill: Some(skill.into()), base: Some(current.revision.clone()), ..Payload::default() };
-        if let Some(begun) = begun.filter(|begun| !same(begun, &current.content)) {
-            let was = &current.content;
-            payload.name = Some(begun.name.clone()).filter(|name| *name != was.name);
-            payload.description = Some(begun.description.trim().to_owned()).filter(|used| *used != was.description.trim());
-            payload.instructions = Some(begun.instructions.clone()).filter(|text| text.trim_end() != was.instructions.trim_end());
-            let had = |path: &str| was.files.iter().find(|file| file.path == path).map(|file| &file.data);
-            payload.files = begun.files.iter().filter(|file| had(&file.path) != Some(&file.data))
-                .filter_map(|file| Some((file.path.clone(), Some(file_text(file)?))))
-                .chain(was.files.iter().filter(|file| !begun.files.iter().any(|kept| kept.path == file.path)).map(|file| (file.path.clone(), None)))
-                .collect();
-        }
+        let payload = Payload { skill: Some(skill.into()), base: Some(current.revision.clone()), ..Payload::default() };
         Ok(Draft {
             kind: KIND, key: format!("skill:{skill}"), title: plain_title(skill), quiet: payload.gives_nothing(), reason: None,
             declined: format!("The skill {skill} wasn't changed."), declined_words: "Not saved".into(), payload: json!(payload),
