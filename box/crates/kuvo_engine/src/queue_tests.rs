@@ -1861,7 +1861,7 @@ async fn a_waiting_message_leaves_what_is_attached_beside_the_queue() {
 struct NoneHere;
 
 impl crate::AttachmentSource for NoneHere {
-    fn conversations(&self) -> crate::AttachmentRead<'_, std::collections::BTreeSet<String>> {
+    fn conversations(&self) -> crate::AttachmentRead<'_, std::collections::BTreeMap<String, Option<String>>> {
         Box::pin(async { Ok(Default::default()) })
     }
 

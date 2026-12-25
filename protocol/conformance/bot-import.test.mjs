@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { bench } from "./bench.mjs";
 import { request, until, write } from "./adapter.mjs";
+import { wakesOf } from "./wakes.mjs";
 import { saveSettings, settingsOf } from "./settings-store.mjs";
 
 const fixtures = fileURLToPath(new URL("./fixtures/bot-import/", import.meta.url));
@@ -149,10 +150,11 @@ for (const [source, fixture, file] of sources) {
     }
     if (source === "open-claw" || source === "open-maus-bot") assert.match(memory, /2026-11-17.md/);
     assert.match(fs.readFileSync(path.join(folder, "skills", "garden-notes", "SKILL.md"), "utf8"), /Sort notes by plant/);
-    assert.equal(fs.readdirSync(path.join(folder, "wakes")).length, 1);
-    const name = fs.readdirSync(path.join(folder, "wakes"))[0];
-    assert.match(name, /-1h$/);
-    assert.match(fs.readFileSync(path.join(folder, "wakes", name), "utf8"), /Review garden notes each hour/);
+    // (Its new folder brings them, and they're taken in as the bot is looked at.)
+    const [wake, ...more] = await until(() => { const { wakes } = wakesOf(home, done.bots[0].botId); return wakes.length && wakes; }, "It has no wake-up.");
+    assert.equal(more.length, 0);
+    assert.match(wake.name, /-1h$/);
+    assert.match(wake.note, /Review garden notes each hour/);
     const config = settingsOf(home);
     const servers = Object.values(config.mcp.servers);
     assert.equal(servers.length, 1);
@@ -189,7 +191,7 @@ for (const [source, fixture, file] of sources) {
     assert.equal(updated.bots[0].botId, done.bots[0].botId);
     assert.equal(fs.readdirSync(path.join(home, "bots")).filter(n => n.startsWith("bot_")).length, 1);
     // An update replaces its own wake-up rather than adding a second; chats aren't brought twice.
-    assert.equal(fs.readdirSync(path.join(folder, "wakes")).length, 1);
+    assert.equal(wakesOf(home, done.bots[0].botId).wakes.length, 1);
     if (source === "hermes") assert.ok(fs.existsSync(path.join(folder, "skills", "garden-script")));
     if (withChats) assert.equal((await chats(call, done.bots[0].botId)).length, 1);
   });
@@ -228,7 +230,7 @@ test("Import a local OpenBot database without changing it or copying chat histor
   assert.match(fs.readFileSync(path.join(folder, "memory", "kuvo-import.md"), "utf8"), /watered on Tuesdays/);
   assert.ok(!fs.readFileSync(path.join(folder, "memory", "kuvo-import.md"), "utf8").includes("CHAT MUST STAY BEHIND"));
   assert.ok(fs.existsSync(path.join(folder, "skills", "garden-notes", "SKILL.md")));
-  assert.equal(fs.readdirSync(path.join(folder, "wakes")).length, 1);
+  await until(() => wakesOf(home, made.bots[0].botId).wakes.length === 1, "It has no wake-up.");
   assert.equal(preview.bots[0].items.find(i => i.kind === "channel").state, "skipped");
   assert.equal(Object.values(settingsOf(home).mcp.servers)[0].disabled, true);
   assert.ok(preview.bots[0].items.some(i => i.kind === "secret" && i.name === "GARDEN_TOKEN"));
@@ -434,7 +436,7 @@ test("A preview is read-only and single-use, updates are on by default, and an u
   const folder = path.join(home, "bots", made.bots[0].botId);
   assert.match(fs.readFileSync(path.join(folder, "job.json"), "utf8"), /Review garden notes/);
   assert.ok(fs.existsSync(path.join(folder, "skills", "garden-script", "scripts", "report.sh")));
-  assert.equal(fs.readdirSync(path.join(folder, "wakes")).length, 1);
+  await until(() => wakesOf(home, made.bots[0].botId).wakes.length === 1, "It has no wake-up.");
   // Update replaces only imported data; a note and skill added locally stay.
   write(path.join(folder, "MEMORY.md"), fs.readFileSync(path.join(folder, "MEMORY.md"), "utf8") + "\nMy own memory.\n");
   write(path.join(folder, "skills", "local-skill", "SKILL.md"), "Local skill");

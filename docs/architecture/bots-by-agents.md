@@ -25,8 +25,8 @@ changed, and only it is finished. Where it's certain that no bot was made, the c
 
 **A new bot works with Full Access** (`Approvals::for_new_bot`), however it's made: Chief, the New Bot
 page, a card, or one brought over. Making it confirms Full Access for that computer, as nothing is confirmed
-for one bot alone, unless it was turned off there: then it starts as sessions do. A card says it where the
-computer it would run on says so (`approval` in its plan). Sessions a bot starts have at most its own.
+for one bot alone, unless it was turned off there: then it starts as sessions do. Sessions a
+bot starts have at most its own.
 
 **The card shows all the bot will be told:** the start of its job, and for each wake-up its instruction
 (`wake:<n>`), each with the rest a press away. When it starts and works and whose model it uses are a

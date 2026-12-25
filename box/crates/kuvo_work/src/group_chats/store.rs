@@ -3,7 +3,7 @@
 //! The actor serializes changes. A transaction also fences an overlapping resident during restart,
 //! including the revision check before anything is written.
 use super::{Direction, GroupChat, GroupChatError, GroupChatId, GroupChatMail, GroupChatStore, MailKind, Message, MessageKind, PeerJournal, Reply, old_files};
-use kuvo_store::{files, format, sqlite};
+use kuvo_store::{attachment_changes, files, format, sqlite};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
@@ -85,14 +85,14 @@ impl Store {
     }
 
     pub(super) fn change<T>(&self, work: impl FnOnce(&Transaction) -> Reply<T>) -> Reply<T> {
-        self.with(|db| {
+        attachment_changes::saving(|| self.with(|db| {
             let change = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql)?;
             let done = work(&change)?;
             // (A Kuvo that was replaced meanwhile writes nothing over what the new one read.)
             kuvo_store::fence::check()?;
             change.commit().map_err(sql)?;
             Ok(done)
-        })
+        }))
     }
 
     /// Leaves nothing in the log of what was taken out.
@@ -136,6 +136,13 @@ pub(super) fn unopened() -> GroupChatError {
     GroupChatError::Unavailable("This group chat couldn’t be opened.".into())
 }
 
+/// As it's saved. It may name a conversation's files, which then stay.
+fn saved(value: &impl Serialize) -> Reply<String> {
+    let text = serde_json::to_string(value)?;
+    attachment_changes::publishing_until_saved(text.as_bytes());
+    Ok(text)
+}
+
 fn check(version: u32) -> Reply<()> {
     if version != VERSION {
         return Err(GroupChatError::Version(version.into()));
@@ -157,7 +164,7 @@ fn head(chat: &GroupChat) -> Reply<String> {
         ($($list:ident),*) => { $(head.$list = vec![];)* };
     }
     each_list!(empty);
-    Ok(serde_json::to_string(&head)?)
+    saved(&head)
 }
 
 fn rows<T: DeserializeOwned>(db: &Connection, id: &GroupChatId, list: &str, unreadable: impl Fn(&[T]) -> Option<T>) -> Reply<Vec<T>> {
@@ -218,7 +225,7 @@ pub(super) fn chat(db: &Connection, id: &GroupChatId) -> Reply<Option<GroupChat>
 fn write_rows<T: Serialize + PartialEq>(db: &Transaction, id: &GroupChatId, list: &str, was: &[T], now: &[T]) -> Reply<()> {
     let mut put = db.prepare_cached("INSERT OR REPLACE INTO rows (chat, list, place, body) VALUES (?1, ?2, ?3, ?4)").map_err(sql)?;
     for (place, row) in now.iter().enumerate().filter(|(place, row)| was.get(*place) != Some(*row)) {
-        put.execute(params![id.as_str(), list, place, serde_json::to_string(row)?]).map_err(sql)?;
+        put.execute(params![id.as_str(), list, place, saved(row)?]).map_err(sql)?;
     }
     if now.len() < was.len() {
         db.execute("DELETE FROM rows WHERE chat = ?1 AND list = ?2 AND place >= ?3", params![id.as_str(), list, now.len()]).map_err(sql)?;
@@ -280,7 +287,7 @@ pub(super) fn put_mail(db: &Connection, journal: &PeerJournal) -> Reply<()> {
     db.execute(
         "INSERT OR REPLACE INTO mail (peer, direction, delivery, digest, acknowledged, unsent, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![journal.peer, way(journal.direction), journal.mail.delivery, journal.digest, journal.acknowledged, journal.unsent,
-            serde_json::to_string(&journal.mail.body)?],
+            saved(&journal.mail.body)?],
     )
     .map(drop)
     .map_err(sql)

@@ -1287,6 +1287,7 @@ impl Driver {
         } else {
             chats_dir(home)
         };
+        wake_folder::carry(self.run_dir(), row)?;
         let wake = wake_folder::original(self.run_dir(), row)?;
         let manifest = Manifest {
             kind: row.kind.unwrap_or(Kind::Chat),
@@ -1671,7 +1672,8 @@ impl Driver {
             session.remove_retired(id).await.map_err(io::Error::other)?;
         }
         session_notes::discard(self.run_dir(), &row.sessions, None)?;
-        left::keep(self.run_dir(), row, &backup, self.reader.now())
+        left::keep(self.run_dir(), row, &backup, self.reader.now())?;
+        wake_folder::forget(self.run_dir(), row)
     }
 
     async fn check_trash(
@@ -2023,7 +2025,7 @@ impl Driver {
                     return Ok(());
                 }
             }
-            let exists = wake_folder::at(self.run_dir(), kind, thing)?.try_exists()?
+            let exists = kind == Kind::Bot && wake_folder::at(self.run_dir(), kind, thing)?.try_exists()?
                 || kind == Kind::Chat && engine.lookup(thing).await.map_err(io::Error::other)?.is_some();
             if exists {
                 send(

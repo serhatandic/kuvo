@@ -368,6 +368,7 @@ impl Inner {
         if file.take(COPY_LIMIT + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > COPY_LIMIT { return false; }
         let hash = hex::encode(Sha256::digest(&bytes));
         let folder = self.root.join("images");
+        let home = self.root.parent().unwrap_or(&self.root).to_owned();
         let images = self.images();
         let path = if let Some(blob) = images.by_hash.get(&hash)
             && blob.path.is_file()
@@ -379,7 +380,7 @@ impl Inner {
             let size = bytes.len() as u64;
             if images.bytes.saturating_add(size) > IMAGE_STORE_LIMIT { return false; }
             let path = folder.join(format!("{hash}.{}", extension(original)));
-            if kuvo_store::files::write_secret(&path, &bytes).is_err() {
+            if kuvo_store::once::write(&home, &path, &bytes, [PathBuf::from(original)]).is_err() {
                 // Publishing may have succeeded before the final directory sync failed.
                 // Count that file against the limit until startup reclaims it.
                 if let Ok(meta) = fs::metadata(&path) && meta.is_file() {

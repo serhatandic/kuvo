@@ -203,10 +203,9 @@ impl Writer {
     fn work(mut self, asked: &mpsc::Receiver<Job>) {
         while let Ok(job) = asked.recv() {
             // (One that panics takes only itself along. Its transaction is undone.)
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&mut self))).is_err() {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::attachment_changes::saving(|| job(&mut self)))).is_err() {
                 self.connection = None;
             }
-            crate::attachment_changes::saved();
         }
     }
 

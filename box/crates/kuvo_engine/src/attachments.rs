@@ -8,6 +8,7 @@ use std::{
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http::{HeaderMap, Method};
+use kuvo_store::file_kinds::picture_mime;
 use kuvo_server::{DispatchRequest, LocalOrigin, Transport};
 use kuvo_store::{kuvo_updates::on_trial, message_files::{inline_at, inline_bytes}};
 use serde::Deserialize;
@@ -60,7 +61,7 @@ impl Attachments {
                 && (text
                     || (mime == "application/pdf" && accepts_input(formats, "pdf"))
                     || (mime.starts_with("image/") && accepts_input(formats, "image")));
-            let saved = save(&folder, file["name"].as_str().unwrap_or_default(), &bytes)
+            let saved = save(&engine.home, &folder, file["name"].as_str().unwrap_or_default(), &bytes)
                 .await
                 .map(|path| path.to_string_lossy().into_owned());
             match (accepts, saved) {
@@ -118,35 +119,38 @@ impl Attachments {
     }
 }
 
-/// The kinds of picture every agent takes, by their first bytes.
-fn picture_mime(bytes: &[u8]) -> Option<&'static str> {
-    match bytes {
-        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
-        [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
-        [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
-        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
-        _ => None,
-    }
-}
-
 /// `name` as the last part of a path, whatever computer it comes from.
 pub fn attachment_name(name: &str) -> &str {
     let last = name.rsplit(['/', '\\']).next().unwrap_or_default().trim();
     if Path::new(last).file_name() == Some(std::ffi::OsStr::new(last)) { last } else { "attachment" }
 }
 
-/// The file kept here for others under that SHA-256 (`Engine::share_attachment`).
+/// `name` as a Windows disk takes it.
+pub(crate) fn windows_name(name: &str) -> String {
+    let name: String = name.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
+    let name = name.trim_end_matches(['.', ' ']);
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_lowercase();
+    let port = stem.strip_prefix("com").or_else(|| stem.strip_prefix("lpt"));
+    let device = matches!(stem.as_str(), "" | "con" | "prn" | "aux" | "nul") || port.is_some_and(|port| matches!(port.as_bytes(), [b'1'..=b'9']));
+    if device { format!("_{name}") } else { name.to_owned() }
+}
+
+/// The file kept here for others under that SHA-256: one shared in a group chat
+/// (`Engine::share_attachment`), or of a message on its way to another computer.
 pub fn shared_attachment(home: &Path, id: &str) -> Option<PathBuf> {
     if id.len() != 64 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
-    let files = std::fs::read_dir(home.join("attachments").join(id)).ok()?;
+    let Ok(files) = std::fs::read_dir(home.join("attachments").join(id)) else {
+        return crate::delivery::files::find(home, id);
+    };
     // (Not what a file manager or an app leaves beside it.)
     let beside = |name: &std::ffi::OsStr| {
         let shown = name.to_string_lossy();
         shown.starts_with('.') || shown.starts_with("~$") || kuvo_store::files::is_write_draft(name)
     };
     files.flatten().filter(|file| !beside(&file.file_name())).map(|file| file.path()).find(|path| path.is_file())
+        .or_else(|| crate::delivery::files::find(home, id))
 }
 
 pub(crate) fn session_folder(name: &str) -> bool {
@@ -165,7 +169,7 @@ impl Engine {
         if !session_folder(session) {
             return None;
         }
-        save(&self.home.join("attachments").join(session), name, bytes).await
+        save(&self.home, &self.home.join("attachments").join(session), name, bytes).await
     }
 
     /// Keeps a file as it is now for this computer's and others' agents to get, by its SHA-256. It
@@ -196,6 +200,7 @@ impl Engine {
         let (from, to) = (from.to_owned(), to.to_owned());
         tokio::task::spawn_blocking(move || {
             let _change = kuvo_store::attachment_changes::begin();
+            to.parent().map_or(Ok(()), std::fs::create_dir_all)?;
             kuvo_store::files::replace_synced(&from, &to)
         })
         .await
@@ -292,7 +297,7 @@ pub(crate) async fn aside(engine: &Engine, session: &str, mut files: Vec<Value>)
     let folder = engine.home.join("attachments").join(session);
     for file in &mut files {
         let Some((mime, bytes)) = inline(file) else { continue };
-        let saved = save(&folder, file["name"].as_str().unwrap_or_default(), &bytes).await;
+        let saved = save(&engine.home, &folder, file["name"].as_str().unwrap_or_default(), &bytes).await;
         if let Some(light) = saved.and_then(|path| inline_at(&path, &mime, file["name"].as_str())) {
             *file = light;
         }
@@ -377,7 +382,7 @@ fn accepts_input(input: Option<&[String]>, kind: &str) -> bool {
     input.is_none_or(|formats| formats.iter().any(|format| format == kind))
 }
 
-async fn save(folder: &Path, name: &str, bytes: &[u8]) -> Option<std::path::PathBuf> {
+async fn save(home: &Path, folder: &Path, name: &str, bytes: &[u8]) -> Option<std::path::PathBuf> {
     let basename = attachment_name(name);
     fs::create_dir_all(folder).await.ok()?;
     for _ in 0..10 {
@@ -387,10 +392,10 @@ async fn save(folder: &Path, name: &str, bytes: &[u8]) -> Option<std::path::Path
         match fs::create_dir(&directory).await {
             Ok(()) => {
                 let path = directory.join(basename);
-                let (target, bytes) = (path.clone(), bytes.to_vec());
+                let (home, target, bytes) = (home.to_owned(), path.clone(), bytes.to_vec());
                 tokio::task::spawn_blocking(move || {
                     let _change = kuvo_store::attachment_changes::begin();
-                    kuvo_store::files::write_new(&target, &bytes)
+                    kuvo_store::once::write(&home, &target, &bytes, None)
                 })
                     .await.ok()?.ok()?;
                 return Some(path);
@@ -452,4 +457,14 @@ async fn model_input(engine: &Engine, session: &str, headers: &HeaderMap) -> Opt
             .input
     };
     tokio::time::timeout(MODEL_WAIT, read).await.ok().flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_name_from_another_computer_is_one_windows_takes() {
+        for (name, there) in [("shot 1.png", "shot 1.png"), ("what?.png", "what_.png"), ("12:30.txt", "12_30.txt"), ("notes. ", "notes"), ("aux.txt", "_aux.txt"), ("com1", "_com1"), ("community.md", "community.md"), ("...", "_")] {
+            assert_eq!(super::windows_name(name), there);
+        }
+    }
 }

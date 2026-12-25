@@ -9,7 +9,8 @@ use super::{
     job::{Job, job_of},
     make::{Setup, new_id},
 };
-use crate::wakes::Wakes;
+use crate::wakes::changes;
+use kuvo_store::wakes::{WAKE_LIMIT, Wake, from_files};
 use http::StatusCode;
 use kuvo_protocol::routes::{
     get_kuvo_bot_import_sources as sources, post_kuvo_bot_import_apply as apply,
@@ -239,35 +240,32 @@ fn integration_name(id: &str, item: &Item) -> String {
 }
 /// Marks what the bot it was brought over as (`existing`) has already: the same persona and
 /// memories, its skills, wake-ups, integrations and chats from that source.
-fn mark_have(bots: &Bots, bot: &mut BotPlan, existing: &str, id: &str) {
+fn mark_have(bots: &Bots, bot: &mut BotPlan, existing: &str, id: &str) -> Result<(), String> {
     let Some(here) = BotHere::read(bots.bots_folder(), existing) else {
-        return;
+        return Ok(());
     };
     let Some(linked) = link(&here.folder) else {
-        return;
+        return Ok(());
     };
     let details = job_of(&here, false).details;
     let memory = fs::read_to_string(here.folder.join(MEMORY)).unwrap_or_default();
-    let wakes: Vec<String> = crate::wakes::folder::names(&here.folder.join("wakes"))
+    let wakes: Vec<Wake> = bots.wakes().places().read(|tables| tables.wakes(existing))
+        .map_err(|_| "The wake-ups of a bot you imported before could not be read. Try again in a moment.")?
         .into_iter()
-        .filter(|n| {
-            n.split('-')
-                .nth(1)
-                .is_some_and(|l| linked.wakes.iter().any(|w| w == l))
-        })
-        .filter_map(|n| fs::read_to_string(here.folder.join("wakes").join(n)).ok())
+        .filter(|wake| linked.wakes.contains(&wake.letters))
         .collect();
     for i in &mut bot.items {
         i.have = match &i.content {
             Content::Persona(t) => details.contains(t.trim()) || linked.personas.contains(&text_digest(t)),
             Content::Memory(t) => memory.contains(&format!("## {}\n\n{}", i.name, t)),
             Content::Skill(p) => linked.skills.contains(&p.name),
-            Content::Wake { note, .. } => wakes.iter().any(|w| w.contains(note.trim())),
+            Content::Wake { note, .. } => wakes.iter().any(|w| w.note.contains(note.trim())),
             Content::Mcp(_) => linked.integrations.contains_key(&integration_name(id, i)),
             Content::Chat { id, .. } => linked.chats.contains(id),
             Content::None => false,
         };
     }
+    Ok(())
 }
 #[derive(Deserialize)]
 struct Asked {
@@ -483,7 +481,7 @@ pub(super) fn register(bots: &Bots, routes: &mut Registry) {
                     let id = identity(plan.source, &plan.identity, &bot.key);
                     bot.existing = find(&bots, &id);
                     if let Some(existing) = bot.existing.clone() {
-                        mark_have(&bots, bot, &existing, &id);
+                        mark_have(&bots, bot, &existing, &id).map_err(refusal)?;
                     }
                     bot.wire = wire(plan.source, &bot.key);
                     if !wires.insert(bot.wire.clone()) {
@@ -714,7 +712,7 @@ fn prepare(
     account: &Path,
     m: &Material,
     id: &str,
-) -> io::Result<Link> {
+) -> io::Result<(Link, Vec<Wake>)> {
     let mut linked = Link {
         identity: id.into(),
         personas: m.personas.clone(),
@@ -742,6 +740,7 @@ fn prepare(
             .map_err(|_| ioerr("A skill could not be installed."))?;
         linked.skills.push(skill.name.clone());
     }
+    let mut wakes = Vec::new();
     for (every, seconds, note) in &m.wakes {
         let now = crate::wakes::now();
         let zone = crate::wakes::clock::zone_of(folder);
@@ -756,13 +755,11 @@ fn prepare(
         } else {
             now + *seconds
         };
-        let name = Wakes::add_wake(folder, due, Some(every), None, note).map_err(|e| ioerr(e.0))?;
-        linked
-            .wakes
-            .push(name.split('-').nth(1).unwrap_or_default().into());
+        wakes.push(changes::new_wake(&zone, changes::letters()?, due, Some(every), None, note)?);
     }
+    linked.wakes = wakes.iter().map(|wake| wake.letters.clone()).collect();
     atomic(&folder.join(LINK), &serde_json::to_vec(&linked)?)?;
-    Ok(linked)
+    Ok((linked, wakes))
 }
 fn value_digest(value: &Value) -> String {
     // The settings migration explicitly writes the default code-mode choice
@@ -914,7 +911,7 @@ async fn make(bots: &Bots, bot: &BotPlan, c: &Choice, id: String) -> Result<Stri
             Some(Setup {
                 job,
                 prepare: Box::new(move |folder, _| {
-                    prepare(folder, &home, &account, &m, &id).map(drop)
+                    prepare(folder, &home, &account, &m, &id).and_then(|(_, wakes)| changes::keep_with(folder, wakes))
                 }),
             }),
         )
@@ -922,7 +919,6 @@ async fn make(bots: &Bots, bot: &BotPlan, c: &Choice, id: String) -> Result<Stri
     match made {
         Ok(v) => {
             let _ = fs::remove_file(&receipt);
-            bots.wakes().changed();
             v["bot"]["id"]
                 .as_str()
                 .map(str::to_owned)
@@ -986,12 +982,6 @@ impl Replacements {
         result
     }
 }
-/// Takes the bots folder's firing lock, as a wake-up round does, so a round waits until a bot
-/// update is done (and an update waits while a round is firing).
-fn take_firing_lock(bots_folder: &Path) -> io::Result<kuvo_store::locks::OwnedLock> {
-    kuvo_store::locks::OwnedLock::acquire(&bots_folder.join(".firing"), Duration::ZERO)
-}
-
 async fn update(
     bots: &Bots,
     bot: &BotPlan,
@@ -1014,13 +1004,11 @@ async fn update(
     if activity.working > 0 || activity.asking > 0 {
         return Err("Wait until the bot finishes its current work before updating it.".into());
     }
-    let _wake_lock = take_firing_lock(bots.bots_folder())
-        .map_err(|_| "A wake-up is being sent. Try again in a moment.")?;
+    let _turn = bots.wakes().turn().await.map_err(|not| not.words.unwrap_or_default())?;
     let folder = here.folder.clone();
     for rel in [
         "memory",
         BOT_SKILLS,
-        "wakes",
         LINK,
         "MEMORY.md",
     ] {
@@ -1045,7 +1033,7 @@ async fn update(
         .tempdir_in(&folder)
         .map_err(|_| "Could not prepare the import.")?;
     let root = stage.path().join("new");
-    fs::create_dir_all(root.join("wakes")).map_err(|_| "Could not prepare the import.")?;
+    fs::create_dir_all(&root).map_err(|_| "Could not prepare the import.")?;
     bots.zone_files()
         .write(&root)
         .map_err(|_| "Could not prepare the import.")?;
@@ -1056,7 +1044,7 @@ async fn update(
         memory.replace(MEMORY_LINK, "").as_bytes(),
     )
     .map_err(|_| "Could not prepare the memory.")?;
-    let mut linked = prepare(
+    let (mut linked, wakes) = prepare(
         &root,
         &bots.inner.home,
         &bots.inner.account,
@@ -1064,8 +1052,14 @@ async fn update(
         &id,
     )
     .map_err(|_| "Could not prepare the imported files.")?;
-    // The chats it brought over are conversations of the bot now: kept, never brought twice.
-    if !old.chats.is_empty() {
+    let database = &bots.wakes().places().database;
+    from_files::take_brought(&bots.inner.home, existing).map_err(|_| "The bot’s wake-ups could not be read.")?;
+    let has = database.read(|tables| tables.wakes(existing)).map_err(|_| "The bot’s wake-ups could not be read.")?;
+    // The chats it brought over are conversations of the bot now: kept, never brought twice. (And its
+    // wake-ups of before are its import's, until they're replaced.)
+    let before = has.iter().filter(|wake| old.wakes.contains(&wake.letters)).map(|wake| wake.letters.clone());
+    linked.wakes.extend(before);
+    if !old.chats.is_empty() || !old.wakes.is_empty() {
         linked.chats = old.chats.clone();
         serde_json::to_vec(&linked)
             .map_err(io::Error::from)
@@ -1099,29 +1093,8 @@ async fn update(
     {
         paths.push(PathBuf::from(BOT_SKILLS).join(name));
     }
-    for name in crate::wakes::folder::names(&folder.join("wakes")) {
-        if name
-            .split('-')
-            .nth(1)
-            .is_some_and(|n| old.wakes.iter().any(|w| w == n))
-        {
-            paths.push(PathBuf::from("wakes").join(name));
-        }
-    }
-    for name in crate::wakes::folder::names(&root.join("wakes")) {
-        paths.push(PathBuf::from("wakes").join(name));
-    }
-    let old_wakes = crate::wakes::folder::names(&folder.join("wakes"));
-    let kept = old_wakes
-        .iter()
-        .filter(|n| {
-            !n.split('-')
-                .nth(1)
-                .is_some_and(|l| old.wakes.iter().any(|w| w == l))
-        })
-        .count();
-    if kept + linked.wakes.len() > 50 {
-        return Err("This bot would have more than 50 wake-ups.".into());
+    if has.iter().filter(|wake| !old.wakes.contains(&wake.letters)).count() + wakes.len() > WAKE_LIMIT {
+        return Err(format!("This bot would have more than {WAKE_LIMIT} wake-ups."));
     }
     if fs::read_to_string(folder.join("MEMORY.md")).ok().as_ref() != Some(&memory) {
         return Err(
@@ -1142,7 +1115,9 @@ async fn update(
     } else {
         json!({"job":{"line":m.job.line,"details":m.job.details}})
     };
-    if replaced.is_ok()
+    let place = kuvo_store::wakes::Place { id: existing.to_owned(), ..Default::default() };
+    let swapped = replaced.is_ok().then(|| database.write(|tables| changes::swap(tables, &place, &old.wakes, &wakes)));
+    if let Some(Ok(_)) = &swapped
         && bots
             .change_locked(
                 existing,
@@ -1153,9 +1128,12 @@ async fn update(
             .await
             .is_ok()
     {
-        bots.wakes().changed();
         return Ok(());
     }
+    let brought_back = match &swapped {
+        Some(Ok(was)) => database.write(|tables| changes::swap(tables, &place, &linked.wakes, was)).is_ok(),
+        _ => true,
+    };
     let restored = swaps.rollback();
     let integrations = undo_integrations(bots, undo);
     let job = bots
@@ -1166,7 +1144,7 @@ async fn update(
             None,
         )
         .await;
-    if restored.is_err() || integrations.is_err() || job.is_err() {
+    if !brought_back || restored.is_err() || integrations.is_err() || job.is_err() {
         let _ = stage.keep();
         return Err("The update failed and could not be fully undone.".into());
     }
@@ -1199,24 +1177,5 @@ mod tests {
         assert_eq!([has("notes"), has("gone"), has("added")], [Some("after".into()), None, Some("after".into())]);
         swaps.rollback().unwrap();
         assert_eq!([has("notes"), has("gone"), has("added")], [Some("before".into()), Some("before".into()), None]);
-    }
-
-    #[tokio::test]
-    async fn a_bot_update_and_a_wake_round_share_one_firing_lock() {
-        let bots = tempfile::tempdir().unwrap();
-        let firing = bots.path().join(".firing");
-        // The update holds it: a wake round (which takes .firing with OwnedLock) can't start.
-        let updating = take_firing_lock(bots.path()).expect("the update takes the free lock");
-        assert!(
-            kuvo_store::locks::OwnedLock::acquire(&firing, Duration::ZERO).is_err(),
-            "a wake-up round started while a bot update held the firing lock"
-        );
-        drop(updating);
-        // A round holds it: an update is refused, as when a wake-up is being sent.
-        let round = kuvo_store::locks::OwnedLock::acquire(&firing, Duration::ZERO).expect("the round takes it");
-        let refused = take_firing_lock(bots.path());
-        assert!(refused.is_err(), "an update took the firing lock while a wake round held it");
-        drop(round);
-        drop(take_firing_lock(bots.path()).expect("free again"));
     }
 }

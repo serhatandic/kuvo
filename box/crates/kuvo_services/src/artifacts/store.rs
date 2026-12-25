@@ -525,13 +525,14 @@ impl StoreInner {
         self.root.join("copies").join(&hex[..hex.len().min(2)]).join(hex)
     }
 
-    fn keep_copy(&self, hash: &str, bytes: &[u8]) -> io::Result<()> {
+    fn keep_copy(&self, hash: &str, bytes: &[u8], from: &str) -> io::Result<()> {
         let file = self.copy_path(hash);
         if let Some(saved) = kuvo_store::files::read(&file)? {
             if saved != bytes { return Err(io::Error::new(io::ErrorKind::InvalidData, "Artifact copy does not match its saved hash")); }
             return kuvo_store::files::sync_file_through(&file, &self.root);
         }
-        kuvo_store::files::write_atomic_through(&file, bytes, &self.root)
+        let home = self.root.parent().unwrap_or(&self.root);
+        kuvo_store::once::write(home, &file, bytes, [PathBuf::from(from)])
     }
 
     fn told(&self, artifact: Artifact) -> Artifact {
@@ -700,7 +701,7 @@ impl StoreInner {
                 && let Some(bytes) = &read.bytes
                 && !latest.reason.is_some_and(NoCopy::is_private)
             {
-                self.keep_copy(&read.hash, bytes).ok()?;
+                self.keep_copy(&read.hash, bytes, path).ok()?;
                 latest.kept = true;
                 latest.reason = None;
                 let snap = latest.clone();
@@ -732,7 +733,7 @@ impl StoreInner {
         // Conversation attachments already have their own retention policy.
         // Index their hash and path without creating a second durable copy.
         let keep = reason.is_none() && made.via != "attachment";
-        if keep && let Some(bytes) = &read.bytes && self.keep_copy(&read.hash, bytes).is_err() {
+        if keep && let Some(bytes) = &read.bytes && self.keep_copy(&read.hash, bytes, path).is_err() {
             return None;
         }
         let patch = (reason == Some(NoCopy::Git))
@@ -769,7 +770,7 @@ impl StoreInner {
             return;
         }
         let hash = format!("sha256:{}", hex::encode(Sha256::digest(bytes)));
-        if self.keep_copy(&hash, bytes).is_err() { return; }
+        if self.keep_copy(&hash, bytes, path).is_err() { return; }
         let at_str = stamp(at);
         let version = Version {
             n: 0,
@@ -810,7 +811,7 @@ impl StoreInner {
                 if let ReadOutcome::File(read) = self.read_file(Path::new(&artifact.header.path), None)
                     && let Some(bytes) = read.bytes
                     && latest.hash.as_ref() == Some(&read.hash)
-                    && self.keep_copy(&read.hash, &bytes).is_ok()
+                    && self.keep_copy(&read.hash, &bytes, &artifact.header.path).is_ok()
                 {
                     latest.kept = true;
                     latest.reason = None;
@@ -874,7 +875,7 @@ impl StoreInner {
         if before_hash.as_ref() == Some(&hash) {
             return self.artifacts.get(id).map_err(|e| e.to_string())?.ok_or_else(|| "There's no such version.".into());
         }
-        self.keep_copy(&hash, &bytes).map_err(|e| e.to_string())?;
+        self.keep_copy(&hash, &bytes, &artifact.path).map_err(|e| e.to_string())?;
         let intent = RestoreIntent {
             id: id.into(), source: n, before_n: before.n, before_hash,
             hash, size: bytes.len() as u64, at: stamp(at),
