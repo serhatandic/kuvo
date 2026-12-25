@@ -2,6 +2,7 @@
 // connected at once. Linux, the relay's own code on this computer, made-up keys, nothing else.
 //   node --experimental-strip-types measure-fleet.mjs [--computers 2000] [--seconds 20] [--nginx] [--only name,…]
 //   … --mix '{"self":6,"mail":4,"mailBytes":400,"read":0.75,"renew":0.75}' (per computer a minute) [--ping ms]
+//   (`pass`: a lease renewed on the main's connection, in place of `renew`)
 // --nginx: as deployed, with nginx taking the connections and ending TLS; its workers are counted apart.
 // --nginx-also '…': more settings for its server, to try them.
 import { execFileSync, fork, spawn } from 'node:child_process';
@@ -126,6 +127,21 @@ async function measure() {
     });
     if (status !== 200) throw new Error(`take: ${status}`);
   }
+  // The lease renewed on the main's own connection, with the pass its signed renewal gave.
+  const passes = new Map();
+  let refused = 0;
+  async function givePass(setup) {
+    const main = fleet[setup.n * 2];
+    const { pass } = await lease(setup, setup.main, 'renew', { high: setup.high, roster: roster(setup), connection: main.address.toString('base64url') });
+    if (!pass) throw new Error('no pass');
+    passes.set(setup, Buffer.from(pass, 'base64url'));
+    main.socket.on('message', data => { if (data[0] === 8 && data.length === 9) refused += 1; });
+  }
+  function renewOnConnection(setup) {
+    const time = Buffer.alloc(8);
+    time.writeBigUInt64BE(BigInt(setup.said = Math.max(Date.now(), (setup.said ?? 0) + 1)));
+    fleet[setup.n * 2].socket.send(Buffer.concat([Buffer.from([8]), passes.get(setup), time]));
+  }
   const roster = setup => ({ [setup.main.key]: setup.main.sign, [setup.member.key]: setup.member.sign });
   const renew = (setup, high = setup.high) => lease(setup, setup.main, 'renew', { high: setup.high = high, roster: roster(setup) });
   async function makeSetups(many) {
@@ -180,14 +196,16 @@ async function measure() {
       memoryEach: (joined.memory - before.memory) / computers, nginxMemoryEach: (joined.nginxMemory - before.nginxMemory) / computers }));
     await delay(3000);
     if (values.mix) {
-      const mix = { self: 0, mail: 0, mailBytes: 400, read: 0, renew: 0, ...JSON.parse(values.mix) }, payload = randomBytes(mix.mailBytes);
+      const mix = { self: 0, mail: 0, mailBytes: 400, read: 0, renew: 0, pass: 0, ...JSON.parse(values.mix) }, payload = randomBytes(mix.mailBytes);
       await makeSetups(computers / 2);
-      const second = computers / 60, fractional = { self: 0, mail: 0, read: 0, renew: 0 };
+      if (mix.pass) for (let n = 0; n < setups.length; n += 16) await Promise.all(setups.slice(n, n + 16).map(givePass));
+      const second = computers / 60, fractional = { self: 0, mail: 0, read: 0, renew: 0, pass: 0 };
       const kinds = {
         self: i => { const one = fleet[i % computers]; send(one, one, nothing); },
         mail: i => { send(fleet[i % computers], fleet[i % computers ^ 1], payload); },
         read: i => { const setup = setups[i % setups.length]; return lease(setup, setup.member, 'read'); },
         renew: i => renew(setups[i % setups.length]),
+        pass: i => { renewOnConnection(setups[i % setups.length]); },
       };
       const total = Object.keys(kinds).reduce((sum, kind) => sum + mix[kind], 0), sent = { ...fractional };
       await costs('mix', total * second, i => {
@@ -196,7 +214,7 @@ async function measure() {
         return kinds[kind](sent[kind]++);
       });
       const row = rows.at(-1);
-      if (row) console.log(JSON.stringify({ mix, sent, percentOfOneCore: { relay: row.relay / row.took / 10, nginx: row.nginx / row.took / 10 } }));
+      if (row) console.log(JSON.stringify({ mix, sent, refused, percentOfOneCore: { relay: row.relay / row.took / 10, nginx: row.nginx / row.took / 10 } }));
     } else {
       await makeSetups(200);
       await costs('connected', 0, () => {});
