@@ -180,7 +180,7 @@ impl WorkAsks {
         let settings = &self.0.settings;
         let shown = |path: &Path| shown_path(&path.to_string_lossy(), settings.account());
         let named = ask["given"]["folder"].as_str().map(PathBuf::from);
-        let root = settings.projects_folder();
+        let root = settings.projects_folder().unwrap_or_default();
         let place = named.or_else(|| project_place(project, root.as_deref()));
         let what = match (ask["clone"].as_str(), ask["given"]["git"] == false) {
             (Some(clone), _) => format!("A clone of {clone}"),
@@ -234,7 +234,7 @@ impl WorkAsks {
 /// Whether allowing `ask` also picks the folder new projects go in: none is picked, and it names
 /// no folder of its own.
 pub(super) fn needs_folder(ask: &Value, settings: &WorkSettings) -> bool {
-    !is_reset(ask) && ask["given"]["folder"].is_null() && settings.projects_folder().is_none()
+    !is_reset(ask) && ask["given"]["folder"].is_null() && !matches!(settings.projects_folder(), Ok(Some(_)))
 }
 
 fn kind_of(ask: &Value) -> ExternalAskKind {

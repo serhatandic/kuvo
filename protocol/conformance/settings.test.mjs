@@ -3003,6 +3003,9 @@ test("unreadable worktree settings never show a raw Rust error", async t => {
   const page = await ask("GET", "kuvo/settings/worktrees");
   assert.equal(page.status, 200, page.text);
   assert.deepEqual(page.json.notes, [{ words: "Where new projects go and whether agents keep this computer awake can’t be read here, so Kuvo leaves it alone.", tone: "warning" }]);
+  // Nor is it taken for none picked.
+  const made = await ask("POST", "kuvo/projects/new", { name: "Shop" });
+  assert.deepEqual([made.status, made.json.message], [500, page.json.notes[0].words]);
 });
 
 // Which coding agents are set up here is known without OpenCode's providers: only Accounts reads those.

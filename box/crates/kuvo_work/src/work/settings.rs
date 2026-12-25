@@ -82,10 +82,10 @@ impl WorkSettings {
         }
     }
 
-    /// The folder new projects go in here, or none until you pick one (or once it's gone, or
-    /// can't be read: a pick is refused then).
-    pub fn projects_folder(&self) -> Option<PathBuf> {
-        folder_in(&self.kept().ok()?)
+    /// The folder new projects go in here, or none until you pick one (or once it's gone); why,
+    /// where that can't be read.
+    pub fn projects_folder(&self) -> Result<Option<PathBuf>, (u16, String)> {
+        Ok(folder_in(&self.kept().map_err(unread)?))
     }
 
     /// The folder to offer when none is picked, if there's one.

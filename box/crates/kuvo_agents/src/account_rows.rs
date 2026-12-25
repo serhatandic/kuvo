@@ -398,7 +398,6 @@ impl AccountRows {
                 };
                 let Some(inner) = rows.upgrade() else { return };
                 let rows = AccountRows(inner);
-                // (Any other setting tells too.)
                 let before = std::mem::replace(&mut chosen, agent_updates(&rows.0.home));
                 if newest == Newest::Read && before == chosen {
                     continue;
