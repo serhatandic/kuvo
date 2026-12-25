@@ -30,7 +30,7 @@ export async function bench(t, { handover = false, orderedMessages = false, pres
   });
   return {
     relay, leases,
-    async computer(name, implementation = binary, configure = () => ({}), { canonical = false } = {}) {
+    async computer(name, implementation = binary, configure = () => ({}), { canonical = false, called = name } = {}) {
       const folder = path.join(root, name);
       // (A scenario's own fixtures go in its computer's folder: there before it's configured.)
       fs.mkdirSync(folder, { recursive: true });
@@ -54,7 +54,7 @@ export async function bench(t, { handover = false, orderedMessages = false, pres
       privateHome(home);
       write(path.join(home, "folder-version.json"), '{"version":23}\n');
       write(path.join(home, "run", "engine.json"), JSON.stringify(engine.record));
-      write(path.join(home, "run", "link.json"), JSON.stringify({ phones: [], name }));
+      write(path.join(home, "run", "link.json"), JSON.stringify({ phones: [], name: called }));
       // (An older release's bridge keeps its agents across resident restarts, as it does at home.)
       let bridge;
       const keepBridge = async runWith => {

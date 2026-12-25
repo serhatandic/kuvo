@@ -511,7 +511,7 @@ struct Unsaved {
 enum Item {
     /// The page's title, with what it offers beside it.
     Title(String, Option<Box<rows::TitleAction>>),
-    Group { label: String, words: String },
+    Group { label: String, words: String, mark: Option<String> },
     Row { row: Box<Row>, first: bool, last: bool },
     Note { key: String, words: String, busy: bool, warning: bool },
     /// What's still being asked while the rest shows.
@@ -1724,7 +1724,7 @@ impl SettingsView {
                                     },
                                 };
                                 if !own_heading && !joins && (!label.is_empty() || !words.is_empty()) {
-                                    items.push(Item::Group { label, words });
+                                    items.push(Item::Group { label, words, mark: rows.first().and_then(|row| row.group_mark.clone()) });
                                 }
                                 // (Offline: its changes are off, quietly; the line says why.)
                                 let rows: Vec<Row> = if writes { rows } else { rows.into_iter().map(|row| {

@@ -220,7 +220,7 @@ async fn defaults_offer_every_agents_models_and_leave_out_retiring_ones() {
             fallback: Some(Value::Null),
         },
     );
-    let (answer, _) = offer(&engine, &list, "kuvo/models/offered?for=defaults", Demand::Passive).await.ok().expect("the defaults are offered");
+    let (answer, _) = offer(&engine, &list, "kuvo/models/offered?for=defaults", Demand::Passive, false).await.ok().expect("the defaults are offered");
     let offered = answer["models"]
         .as_array()
         .unwrap()

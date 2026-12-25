@@ -443,7 +443,6 @@ impl Service {
     /// The last usable projection immediately; a dirty or expired projection is refreshed
     /// independently, once per query.
     fn summary_answer(&self, params: BTreeMap<String, String>) -> Result<Value> {
-        self.touch();
         let query = self.summary_query(params)?;
         if let Some(answer) = self.current_summary(&query) {
             return Ok(answer);
