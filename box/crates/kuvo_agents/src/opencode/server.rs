@@ -29,9 +29,11 @@ use tokio::sync::{Mutex, broadcast, watch};
 
 use super::OpenCodeProgram;
 
-/// How long it may take to answer once started.
 /// How the password Kuvo makes for its own server starts.
-pub(super) const PASSWORD: &str = "kuvo-";
+const PASSWORD: &str = "kuvo-";
+/// How long Kuvo's plugin may take to run in a server that has started.
+const WITHHOLD: Duration = Duration::from_secs(10);
+/// How long it may take to answer once started.
 const READY: Duration = Duration::from_secs(30);
 /// A request's longest wait, unless it says otherwise.
 pub const WAIT: Duration = Duration::from_secs(30);
@@ -1169,6 +1171,9 @@ impl Inner {
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
+        if self.native_sign_ins.is_none() {
+            self.withhold(&record).await;
+        }
         if let Some(ssh) = &mut ssh { ssh.keep = true; }
         self.announce(&record);
         // Only conversation servers need the session feed. The sign-in service
@@ -1194,6 +1199,26 @@ impl Inner {
             &self.record_file(),
             self.legacy_private.then_some(self.program.executable.as_path()),
         ).await
+    }
+
+    /// Waits until the server has taken Kuvo's own settings out of its environment (`withheld`).
+    /// One that can't still works, as conversations count for more: it's said in the log.
+    async fn withhold(&self, record: &Record) {
+        let deadline = tokio::time::Instant::now() + WITHHOLD;
+        let why = loop {
+            // (For its own folder, where it also reads its models: that loads the plugins.)
+            let listed = self.call(record, Method::GET, "api/plugin", None, None, Duration::from_secs(3)).await;
+            if let Err(failure) = &listed && matches!(failure.status, Some(404 | 405)) {
+                break "it has no list of plugins".into();
+            }
+            match listed.ok().as_ref().and_then(super::withheld::ran) {
+                Some(Ok(())) => return,
+                Some(Err(why)) => break why,
+                None if tokio::time::Instant::now() >= deadline => break "it didn't load in time".into(),
+                None => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        };
+        eprintln!("OpenCode's programs can see Kuvo's settings for its server: {why}");
     }
 
     /// Its settings for the box's conversations: it asks before the tools Ask First is about (the
@@ -1226,6 +1251,10 @@ impl Inner {
         }
         if let Some(agents) = agents {
             config["agents"] = agents.clone();
+        }
+        match super::withheld::plugin(&self.root) {
+            Ok(plugin) => config["plugins"] = serde_json::json!([plugin]),
+            Err(error) => eprintln!("Kuvo's plugin for OpenCode couldn't be written: {error}"),
         }
         let relay = self
             .relay

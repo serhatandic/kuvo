@@ -7,9 +7,8 @@
 //! `--standalone`, OpenCode's own way to give one command a server of its own. That server uses the
 //! same database (the person's sign-ins and settings) and takes up nothing.
 //!
-//! It also starts with the person's settings alone: what Kuvo gives its own server (its settings, with
-//! the key to Kuvo's tools, its password and its folders) is in an agent's shell too, and would go
-//! on to whatever this OpenCode starts.
+//! It also starts with the person's folders and without Kuvo's names, which an agent's shell has. (What
+//! Kuvo gives its own server alone never gets to a shell: `withheld`.)
 //!
 //! Only agents get that folder. Kuvo's own server, its updates and a person's terminal don't.
 
@@ -168,12 +167,6 @@ fn set(env: &mut Environment, name: &str, value: OsString) {
 /// An agent's environment with only the person's own settings for OpenCode: what Kuvo's launcher put
 /// aside (`KUVO_OWN_<name>`, empty where there was none) is back, and Kuvo's own is out.
 fn persons(env: Environment, home: Option<&Path>) -> Environment {
-    // The password goes with its name, and only where it's Kuvo's: a person can have one for a
-    // server of their own.
-    let locked = ["OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD"].iter().any(|name| {
-        env_value(Platform::current(), &env, name)
-            .is_some_and(|value| value.as_encoded_bytes().starts_with(super::server::PASSWORD.as_bytes()))
-    });
     let mut kept = Environment::new();
     let mut own = Vec::new();
     for (name, value) in env {
@@ -183,10 +176,9 @@ fn persons(env: Environment, home: Option<&Path>) -> Environment {
             continue;
         }
         let kuvos = match word.as_str() {
-            "OPENCODE_CONFIG_CONTENT" | "OPENCODE_CLIENT" | "OPENCODE_SESSION_ID" => true,
+            "OPENCODE_CLIENT" | "OPENCODE_SESSION_ID" => true,
             // (OpenCode's program is made with Bun, which these are for.)
             "BUN_BE_BUN" | "BUN_RUNTIME_TRANSPILER_CACHE_PATH" => true,
-            "OPENCODE_PASSWORD" | "OPENCODE_SERVER_PASSWORD" | "OPENCODE_USERNAME" | "OPENCODE_SERVER_USERNAME" => locked,
             "XDG_DATA_HOME" | "XDG_CONFIG_HOME" | "XDG_STATE_HOME" | "XDG_CACHE_HOME" | "NPM_CONFIG_CACHE" | "BUN_INSTALL" => {
                 home.is_some_and(|home| Path::new(&value).starts_with(home))
             }
@@ -311,9 +303,7 @@ mod tests {
         let inside = |name: &str| home.path().join(name).into_os_string();
         let env = |all: &[(&str, OsString)]| all.iter().map(|(name, value)| (OsString::from(name), value.clone())).collect::<Environment>();
         let kuvos = env(&[
-            ("OPENCODE_CONFIG_CONTENT", "{}".into()), ("OPENCODE_PASSWORD", "kuvo-1".into()),
-            ("OPENCODE_SERVER_PASSWORD", "kuvo-1".into()), ("OPENCODE_USERNAME", "opencode".into()),
-            ("OPENCODE_SERVER_USERNAME", "opencode".into()), ("OPENCODE_CLIENT", "desktop".into()),
+            ("OPENCODE_CLIENT", "desktop".into()),
             ("OPENCODE_SESSION_ID", "ses_1".into()), ("KUVO_TOOL_RELAY_KEY", "k".into()), ("BUN_BE_BUN", "1".into()),
             ("XDG_DATA_HOME", inside("data")), ("KUVO_OWN_XDG_DATA_HOME", "/person/data".into()),
             ("XDG_STATE_HOME", inside("state")), ("KUVO_OWN_XDG_STATE_HOME", "".into()),
@@ -325,8 +315,6 @@ mod tests {
             ("XDG_DATA_HOME", "/person/data".into()), ("XDG_CONFIG_HOME", "/person/config".into()),
             ("OPENCODE_CONFIG", "/person/opencode.json".into()), ("HOME", "/person".into()),
         ]));
-        let own = env(&[("OPENCODE_PASSWORD", "mine".into()), ("OPENCODE_USERNAME", "me".into())]);
-        assert_eq!(persons(own.clone(), Some(home.path())), own);
     }
 
     #[cfg(unix)]

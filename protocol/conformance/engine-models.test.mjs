@@ -9,7 +9,7 @@ import { hasWire, relayDesktop } from "./paired.mjs";
 import { sessionOf } from "./engine.mjs";
 import { seedAcpSession } from "./acp.mjs";
 import { stopPids } from "./claude.mjs";
-import { openCodeEnv, openCodeProgram } from "./opencode-model.mjs";
+import { openCodeEnv, openCodeProgram, PLUGIN_RAN } from "./opencode-model.mjs";
 
 // The computer's own OpenCode (#5540), found on its PATH as Kuvo finds it: a stand-in program, not
 // an OpenCode binary or a sign-in. It says it's 2.2.6 and answers the box's checks of its commands
@@ -31,6 +31,7 @@ http.createServer((req, res) => {
   if (at === "/openapi.json") return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(schema));
   if (checking && at === "/api/event") return res.writeHead(200, { "content-type": "text/event-stream" }).write('data: {"type":"server.connected","data":{}}\\n\\n');
   if (checking) return res.writeHead(200, { "content-type": "application/json" }).end('{"data":[]}');
+  ${PLUGIN_RAN}
   const upstream = http.request({ hostname: "127.0.0.1", port: ${here.engine.record.port},
     method: req.method, path: req.url, headers: req.headers }, reply => {
     res.writeHead(reply.statusCode, reply.headers);

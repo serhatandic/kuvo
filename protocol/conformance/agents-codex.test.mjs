@@ -490,15 +490,15 @@ test("Codex's commands find Kuvo's opencode first, which becomes the person's ow
     assert.equal(PATH.split(":")[0], path.join(codex.home, "run/agents/commands"));
     assert.ok(PATH.split(":").includes(profileBin));
     // (As a released Kuvo starts, with folders of its own.)
-    const released = releasedStart(codex.home, codex.env);
+    const { OPENCODE_CONFIG_CONTENT, ...released } = releasedStart(codex.home, codex.env);
     const typed = (...args) => {
       const ran = spawnSync("opencode", args, { env: { ...released, OPENCODE_SESSION_ID: id, OPENCODE_CONFIG_DIR: path.join(codex.root, "own-opencode"), PATH }, input: "typed", encoding: "utf8", timeout: 20000 });
       return { out: ran.stdout, signal: ran.signal, status: ran.status, error: ran.stderr };
     };
     assert.deepEqual(typed("run", "fix  it", "$x"), { out: "<--standalone><run><fix  it><$x>typed", signal: "SIGTERM", status: null, error: "" });
-    // It has the person's settings and folders, and nothing Kuvo set for its own server.
+    // It has the person's folders, and none of Kuvo's names.
     const given = Object.fromEntries(fs.readFileSync(path.join(codex.root, "given"), "utf8").split("\n").map(line => line.split(/=(.*)/s)));
-    assert.deepEqual(Object.keys(given).filter(name => /^KUVO_|^BUN_BE_BUN$|^OPENCODE_(CONFIG_CONTENT|CLIENT|SESSION_ID)$/.test(name)), []);
+    assert.deepEqual(Object.keys(given).filter(name => /^KUVO_|^BUN_BE_BUN$|^OPENCODE_(CLIENT|SESSION_ID)$/.test(name)), []);
     assert.equal(given.XDG_DATA_HOME ?? "", released.KUVO_OWN_XDG_DATA_HOME);
     assert.equal(given.XDG_STATE_HOME ?? "", released.KUVO_OWN_XDG_STATE_HOME);
     assert.equal(given.OPENCODE_CONFIG_DIR, path.join(codex.root, "own-opencode"));
