@@ -4,6 +4,7 @@
 //! providers (`opencode-go`, `anthropic`…), its MCP servers the computer's settings it reads
 //! itself, and it never offers its plan mode.
 
+mod asks;
 mod carried;
 pub(crate) mod events;
 mod generate;

@@ -394,6 +394,9 @@ impl AskSink for AskPort {
         })
     }
 
+    fn waits_for_an_answer(&self) -> bool {
+        self.asks.any_pending()
+    }
     fn wait_for_pending_ask<'a>(&'a self, id: &'a str) -> AdapterCall<'a, ()> {
         Box::pin(self.asks.wait_for_pending(id))
     }
