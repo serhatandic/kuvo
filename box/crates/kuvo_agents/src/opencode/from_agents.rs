@@ -71,6 +71,38 @@ pub(crate) fn keep(home: &Path, installed: bool) -> io::Result<()> {
     Ok(())
 }
 
+const WAKE: &str = "kuvo-wake";
+
+/// `kuvo-wake` for the agents on Windows, where `bin` isn't the version in use: this program itself
+/// under that name, so that no shell there reads its words a second time, as cmd does for a script.
+pub(crate) fn keep_wake(home: &Path) -> io::Result<()> {
+    let folder = folder(home);
+    kuvo_store::files::create_private_dirs(&folder)?;
+    let own = std::env::current_exe()?;
+    let wake = format!("{WAKE}{}", std::env::consts::EXE_SUFFIX);
+    for (from, name) in [(own.with_file_name("libunwind.dll"), "libunwind.dll"), (own, wake.as_str())] {
+        let to = folder.join(name);
+        let stamp = |file: &Path| fs::metadata(file).and_then(|file| Ok((file.len(), file.modified()?))).ok();
+        // (A program that needs no such library has none beside it.)
+        if stamp(&from).is_none_or(|own| stamp(&to) == Some(own)) {
+            continue;
+        }
+        let fresh = folder.join(format!(".new-{name}"));
+        let _ = fs::remove_file(&fresh);
+        // (Copied where the home is on a disk that has no links.)
+        fs::hard_link(&from, &fresh).or_else(|_| fs::copy(&from, &fresh).map(drop))?;
+        fs::rename(&fresh, &to)?;
+    }
+    Ok(())
+}
+
+/// The home of the Kuvo whose `kuvo-wake` this process was started as (`keep_wake`).
+pub fn started_as_wake() -> Option<PathBuf> {
+    let own = std::env::current_exe().ok()?;
+    let folder = own.parent().filter(|folder| is_folder(folder))?;
+    (own.file_stem()? == WAKE).then(|| folder.ancestors().nth(3).map(Path::to_owned))?
+}
+
 fn scripts(own: &Path) -> Vec<(&'static str, String)> {
     let shown = own.to_string_lossy();
     let shown = if cfg!(windows) { shown.replace('\\', "/") } else { shown.into_owned() };
@@ -296,6 +328,21 @@ mod tests {
         assert_eq!(without(&agents), person);
         keep(home.path(), false).unwrap();
         assert!(!command.exists());
+    }
+
+    #[test]
+    fn kuvo_wake_is_this_very_program() {
+        let home = tempfile::tempdir().unwrap();
+        keep_wake(home.path()).unwrap();
+        let wake = folder(home.path()).join(format!("kuvo-wake{}", std::env::consts::EXE_SUFFIX));
+        let own = fs::read(std::env::current_exe().unwrap()).unwrap();
+        assert!(fs::read(&wake).unwrap() == own);
+        // One from the version before is replaced.
+        fs::remove_file(&wake).unwrap();
+        fs::write(&wake, "older").unwrap();
+        keep_wake(home.path()).unwrap();
+        assert!(fs::read(&wake).unwrap() == own);
+        assert_eq!(started_as_wake(), None, "this process has another name");
     }
 
     #[test]

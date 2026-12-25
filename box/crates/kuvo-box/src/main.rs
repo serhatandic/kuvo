@@ -61,7 +61,11 @@ fn main() -> ExitCode {
 type Outcome = Result<ExitCode, Box<dyn std::error::Error>>;
 
 fn run() -> Outcome {
-    let args: Vec<_> = env::args_os().skip(1).collect();
+    let mut args: Vec<_> = env::args_os().skip(1).collect();
+    let wakes_home = kuvo_agents::opencode::from_agents::started_as_wake();
+    if wakes_home.is_some() {
+        args.insert(0, "wake".into());
+    }
     let command = match Command::parse(&args) {
         Ok(command) => command,
         Err(Refusal::Usage(usage)) => {
@@ -117,6 +121,19 @@ fn run() -> Outcome {
             Ok(ExitCode::SUCCESS)
         }
         Command::AgentsOpenCode(args) => Ok(kuvo_agents::opencode::from_agents::run(args)),
+        Command::Wake(args) => {
+            use kuvo_work::wakes::command;
+            let home = match wakes_home {
+                Some(home) => home,
+                None => command_home()?.root().to_owned(),
+            };
+            let words: Vec<_> = args.iter().map(|word| word.to_string_lossy().into_owned()).collect();
+            let session = env::var("OPENCODE_SESSION_ID").ok();
+            let waiting = || eprintln!("Waiting for Kuvo on this computer to answer…");
+            let (status, said) = runtime()?.block_on(command::ask(&home, &words, session.as_deref(), command::WAIT, waiting));
+            if status == 0 { println!("{said}") } else { eprintln!("{said}") }
+            Ok(ExitCode::from(status))
+        }
         Command::Bun(args) => {
             let home = named_home()?;
             let environment = env::vars_os().collect();

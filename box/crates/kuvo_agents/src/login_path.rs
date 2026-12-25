@@ -66,12 +66,14 @@ pub async fn refresh(box_home: &std::path::Path) {
     }
     let home = box_home.to_owned();
     *HOME.write().unwrap_or_else(|poison| poison.into_inner()) = Some(home.clone());
-    let kept = tokio::task::spawn_blocking(move || {
-        from_agents::keep(&home, crate::program_updates::opencode_definition(&home).is_some())
+    let _ = tokio::task::spawn_blocking(move || {
+        if let Err(error) = from_agents::keep(&home, crate::program_updates::opencode_definition(&home).is_some()) {
+            eprintln!("The agents' opencode command couldn't be kept: {error}");
+        }
+        if cfg!(windows) && let Err(error) = from_agents::keep_wake(&home) {
+            eprintln!("The agents' kuvo-wake command couldn't be kept: {error}");
+        }
     }).await;
-    if let Ok(Err(error)) = kept {
-        eprintln!("The agents' opencode command couldn't be kept: {error}");
-    }
 }
 
 /// The environment an agent starts with: the shell's, and its PATH as agents have it.

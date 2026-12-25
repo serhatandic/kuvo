@@ -34,11 +34,6 @@ describe("OpenCode conversations", { skip }, () => {
     model = await standInModel(script);
     write(openCodeConfig(root), JSON.stringify(standInSettings(model.url)));
     write(path.join(home, "box", "opencode.json"), "{}\n");
-    if (process.platform !== "win32") {
-      fs.mkdirSync(path.join(home, "bin"), { recursive: true });
-      fs.copyFileSync(new URL("../../box/resources/keeper/kuvo-wake", import.meta.url), path.join(home, "bin", "kuvo-wake"));
-      fs.chmodSync(path.join(home, "bin", "kuvo-wake"), 0o755);
-    }
     const plain = { ...openCodeEnv(root, isolatedEnv(root)), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1" };
     nativeVersion = execFileSync(program, ["--version"], { env: plain, cwd: root, encoding: "utf8" }).trim();
     // The box as a released one starts.

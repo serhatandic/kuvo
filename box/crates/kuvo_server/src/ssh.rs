@@ -871,6 +871,50 @@ pub async fn pipe_with_transient_add(
     }
 }
 
+/// Why [`ask`] has no answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unanswered {
+    /// The box wasn't there. It was asked nothing, so it did nothing.
+    NotReached,
+    /// This process may not open the box's socket (an agent's sandbox), so it was asked nothing.
+    NotLet,
+    /// It was asked, and whether it did it isn't known.
+    Unheard,
+}
+
+/// A request of this computer's own to its box, waited for through a start or a restart until
+/// `until`. It may be sent again after a cut, so what it asks must be safe to ask twice.
+pub async fn ask(home: &Path, request: &Value, until: Instant) -> Result<Value, Unanswered> {
+    let run = home.join("run");
+    let command = Command::Route { internal: true, internal_path: None };
+    let request = request.to_string().into_bytes();
+    let mut asked = false;
+    loop {
+        let Some(socket) = open_pipe(&run, &command, until).await.ok().flatten() else {
+            return Err(match asked {
+                true => Unanswered::Unheard,
+                false if Instant::now() < until => Unanswered::NotLet,
+                false => Unanswered::NotReached,
+            });
+        };
+        let (read, mut write) = tokio::io::split(socket);
+        let mut input = Input::new(read);
+        let exchange = async {
+            packet(&mut write, &request).await?;
+            // (The box does nothing before it has read the end.)
+            asked = true;
+            packet(&mut write, &[]).await?;
+            input.all().await
+        };
+        if let Ok(Ok(answer)) = time::timeout_at(until, exchange).await
+            && answer.is_object()
+        {
+            return Ok(answer);
+        }
+        time::sleep_until((Instant::now() + RETRY).min(until)).await;
+    }
+}
+
 async fn read_stdio_line(
     input: &mut BufReader<impl AsyncRead + Unpin>,
     max: usize,

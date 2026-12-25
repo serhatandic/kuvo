@@ -90,8 +90,6 @@ function botHarness(env = {}, routineVerdict) {
     ];
     claude = await scriptedClaude({ env, routineVerdict, ...(catalog && { catalog }) });
     write(path.join(claude.home, "bin", "bot-words.json"), fs.readFileSync(words));
-    // (A session's own wake-ups, as an install keeps the command its tools run.)
-    write(path.join(claude.home, "bin", "kuvo-wake"), fs.readFileSync(new URL("../../box/resources/keeper/kuvo-wake", import.meta.url)), { mode: 0o755 });
     write(path.join(claude.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
     listener = await claude.start();
     await until(async () => (await ask("GET", "kuvo/models/offered?refresh=1")).json?.models?.some(each => each.providerID === provider && each.id === "opus"),
