@@ -117,10 +117,10 @@ impl<T: Listed> Older<T> {
             return;
         };
         let known: HashSet<String> = self.rows.iter().map(|row| row.session().to_owned()).collect();
-        let read = self.rows.len();
+        let (read, came) = (self.rows.len(), !rows.is_empty());
         self.rows.extend(rows.into_iter().filter(|row| !known.contains(row.session())));
-        // (A page of nothing new would only be read again.)
-        self.ended = !more || self.rows.len() == read;
+        // (A page of rows already here would only be read again. The latest, kept apart, come as none.)
+        self.ended = !more || came && self.rows.len() == read;
     }
 }
 
@@ -194,6 +194,18 @@ mod tests {
         let far = rows(30, 28);
         older.heard(&now, &far);
         assert!(older.is_more(30, 3) && places(&older, &far) == [30, 29, 28]);
+    }
+
+    #[test]
+    fn the_latest_read_on_their_own_leave_the_way_to_the_rest() {
+        let (mut older, latest) = (Older::default(), rows(9, 7));
+        let (read, _) = older.begin(&[]);
+        older.take(read, Some((Vec::new(), true)));
+        assert!(older.is_more(usize::MAX, 0));
+        let (read, before) = older.begin(&latest);
+        assert_eq!(before, Some((7, "ses_7".into())));
+        older.take(read, Some((rows(6, 4), false)));
+        assert!(!older.is_more(usize::MAX, 0) && places(&older, &latest) == [9, 8, 7, 6, 5, 4]);
     }
 
     #[test]

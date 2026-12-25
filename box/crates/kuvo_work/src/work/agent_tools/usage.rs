@@ -199,7 +199,7 @@ impl Work {
 
 /// Whether newer figures than these are being counted.
 fn unsettled(read: &Value) -> bool {
-    read["state"] == "loading" || read["settling"] == true
+    read["state"] == "loading" || read["settling"] == true || read["updatingComputers"].as_array().is_some_and(|updating| !updating.is_empty())
 }
 
 fn list(summary: &Value, key: &str) -> Value {

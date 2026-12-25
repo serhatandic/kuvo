@@ -479,6 +479,7 @@ impl SetupHandle {
 
 struct SetupLink {
     sender: relay::Sender,
+    relay: relay::RelayHandle,
     events: broadcast::Receiver<Arc<relay::RelayEvent>>,
 }
 
@@ -666,7 +667,7 @@ pub(crate) enum Command {
     Subagents { before: Value, after: Value },
     QueueUse { enabled: bool },
     WhatsNewSeen { version: String },
-    InstallerCode(Option<crate::seed::source::Prepared>, edits::Submitter),
+    SshInstallerCode(edits::Submitter),
     SealRentalOffer { peer: [u8; 32], setup: String, code: String, name: Option<String> },
     InstallerCancellation(installer::Cancellation),
     SshAdmission(edits::Submitter),
@@ -822,6 +823,10 @@ struct Owner {
     /// main refused as out of date is sent again only once that copy has changed.
     primary_report_base: Option<String>,
     primary_bot_dirty: bool,
+    /// When a removal is next told, either way, and how often it has been since anything was heard.
+    next_unlink: Instant,
+    unlink_tries: u32,
+    unlink_back: Option<Instant>,
 }
 
 impl Owner {
@@ -1184,9 +1189,7 @@ impl Owner {
                 }
                 Ok(Response::ok(json!({})))
             }
-            Command::InstallerCode(credentials, by) => {
-                self.issue_installer_code(credentials, by).await
-            }
+            Command::SshInstallerCode(by) => self.issue_ssh_code(by).await,
             Command::SealRentalOffer { peer, setup, code, name } => {
                 if self.link.setup()?.position.id != setup { return Err(Error::Conflict); }
                 let identity = self.own()?;
@@ -1509,6 +1512,10 @@ fn with_receipt(mut value: Value, receipt: crate::Receipt) -> Value {
     }
     value
 }
+
+#[cfg(test)]
+#[path = "actor/names_tests.rs"]
+mod names_tests;
 
 #[cfg(test)]
 #[path = "actor/supervision_tests.rs"]

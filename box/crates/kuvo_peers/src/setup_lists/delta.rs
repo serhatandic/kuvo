@@ -6,6 +6,8 @@ use lists::{BotActivity, Catalog, Project, Queued, Session, Waiting};
 
 pub const FEATURE: &str = "line.setup-list-deltas";
 pub(super) const REVISION: &str = "line.setup-lists-revision";
+/// Lists kept from before a restart are compared with these before anything is sent again.
+pub(super) const CHECK: &str = "line.setup-lists-check";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Delta {
@@ -169,27 +171,208 @@ impl Delta {
     }
 }
 
+/// This computer's lists in digests, for one that may have kept them from before this one
+/// restarted: of each part, and of the sessions in as many groups as `rows`, by their ids.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct Check {
+    at: Millis,
+    parts: BTreeMap<String, String>,
+    rows: Vec<String>,
+}
+
+/// What it has of them: the revision it keeps, the parts that differ, and every session it has of
+/// the groups that differ, with its digest.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct Has {
+    pub at: Millis,
+    base: Millis,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    parts: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    groups: BTreeSet<usize>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    rows: BTreeMap<String, String>,
+}
+
+impl Has {
+    pub fn same(&self) -> bool {
+        self.parts.is_empty() && self.groups.is_empty()
+    }
+}
+
+/// Past this many sessions in the groups that differ, all the lists go again.
+const HAS_ROWS: usize = 500;
+
+fn digest(value: &impl Serialize) -> String {
+    encode(&Sha256::digest(serde_json::to_vec(value).expect("lists serialize"))[..9])
+}
+
+fn group(id: &str, groups: usize) -> usize {
+    let hash = Sha256::digest(id);
+    u32::from_be_bytes([hash[0], hash[1], hash[2], hash[3]]) as usize % groups
+}
+
+fn part_digests(lists: &Lists) -> BTreeMap<String, String> {
+    [
+        ("projects", digest(&lists.projects)),
+        ("waiting", digest(&lists.waiting)),
+        ("queues", digest(&lists.queues)),
+        ("catalog", digest(&lists.catalog)),
+        ("agentSignedIn", digest(&lists.agent_signed_in)),
+        ("accounts", digest(&lists.accounts)),
+        ("asked", digest(&lists.asked)),
+        ("bots", digest(&lists.bots)),
+        ("pullReason", digest(&lists.pull_reason)),
+    ]
+    .map(|(name, digest)| (name.to_owned(), digest))
+    .into()
+}
+
+/// Each group's sessions, by id, with their digests.
+fn row_digests(lists: &Lists, groups: usize) -> Vec<BTreeMap<&str, String>> {
+    let mut rows = vec![BTreeMap::new(); groups];
+    for row in &lists.sessions {
+        rows[group(&row.id, groups)].insert(row.id.as_str(), digest(row));
+    }
+    rows
+}
+
+impl Check {
+    pub(super) fn of(lists: &Lists, at: Millis) -> Self {
+        let groups = (lists.sessions.len() / 16).clamp(1, 256);
+        Self { at, parts: part_digests(lists), rows: row_digests(lists, groups).iter().map(digest).collect() }
+    }
+}
+
+/// What this computer kept of another's lists, held against its check. None where they come whole.
+pub(super) fn compare(check: &Value, kept: Option<&Copy<Lists>>) -> Option<Has> {
+    let check: Check = serde_json::from_value(check.clone()).ok()?;
+    // (At no revision: an earlier Kuvo here read it in part, and all of it is wanted once.)
+    let kept = kept.filter(|kept| kept.at > 0)?;
+    if !(1..=256).contains(&check.rows.len()) {
+        return None;
+    }
+    let mine = part_digests(&kept.value);
+    let rows = row_digests(&kept.value, check.rows.len());
+    let groups: BTreeSet<_> = rows.iter().zip(&check.rows).enumerate()
+        .filter(|(_, (mine, told))| digest(mine) != **told)
+        .map(|(n, _)| n)
+        .collect();
+    let has = Has {
+        at: check.at,
+        base: kept.at,
+        // (A part one of the two doesn't know differs.)
+        parts: mine.keys().chain(check.parts.keys()).filter(|name| mine.get(*name) != check.parts.get(*name)).cloned().collect(),
+        rows: groups.iter().flat_map(|n| &rows[*n]).map(|(id, digest)| ((*id).to_owned(), digest.clone())).collect(),
+        groups,
+    };
+    (has.rows.len() <= HAS_ROWS).then_some(has)
+}
+
+/// The change that makes the lists `has` tells of these. None where a change can't say it.
+fn difference(lists: &Lists, check: &Check, has: &Has, at: Millis) -> Option<Delta> {
+    let differs = |name: &str| has.parts.contains(name);
+    // (A change says what a part is now, never that it's gone.)
+    let unsaid = [
+        ("agentSignedIn", lists.agent_signed_in.is_none()),
+        ("accounts", lists.accounts.is_none()),
+        ("asked", lists.asked.is_none()),
+        ("bots", lists.bots.is_none()),
+    ];
+    if has.parts.iter().any(|name| !check.parts.contains_key(name))
+        || unsaid.iter().any(|(name, gone)| *gone && differs(name))
+        || has.groups.iter().any(|group| *group >= check.rows.len())
+    {
+        return None;
+    }
+    let rows = row_digests(lists, check.rows.len());
+    let here: BTreeMap<&str, &String> = has.groups.iter().flat_map(|n| &rows[*n]).map(|(id, digest)| (*id, digest)).collect();
+    Some(Delta {
+        base: has.base,
+        at,
+        sessions: lists.sessions.iter()
+            .filter(|row| here.get(row.id.as_str()).is_some_and(|digest| has.rows.get(&row.id) != Some(*digest)))
+            .cloned()
+            .collect(),
+        gone: has.rows.keys().filter(|id| !here.contains_key(id.as_str())).cloned().collect(),
+        projects: differs("projects").then(|| lists.projects.clone()),
+        waiting: differs("waiting").then(|| lists.waiting.clone()),
+        queues: differs("queues").then(|| lists.queues.clone()),
+        catalog: differs("catalog").then(|| lists.catalog.clone()),
+        agent_signed_in: lists.agent_signed_in.filter(|_| differs("agentSignedIn")),
+        accounts: lists.accounts.clone().filter(|_| differs("accounts")),
+        asked: lists.asked.clone().filter(|_| differs("asked")),
+        bots: lists.bots.clone().filter(|_| differs("bots")),
+        pull_reason: differs("pullReason").then(|| lists.pull_reason.clone().unwrap_or_default()),
+    })
+}
+
+/// Whether lists that nobody confirmed go again, before a minute is over.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Repeat {
+    No,
+    Asked,
+    AtOnce,
+}
+
+/// For how long lists sent are taken to be still on their way to one that asks.
+pub(super) const ON_THE_WAY: Millis = 3_000;
+
 #[derive(Default)]
 pub(super) struct SendState {
     acknowledged: Option<(Millis, Arc<Lists>)>,
+    // What the other computer is asked to compare with what it kept: when it was first asked, and
+    // the lists. Once until it confirms them, so that what it can't take goes whole at last.
+    checking: Option<(Check, Millis, Arc<Lists>)>,
+    checked: bool,
     pending: Option<(Millis, Millis, Arc<Lists>)>, // revision, first send time, list
     latest_revision: Millis,
+    // It asked while they were taken to be on their way: they go again if it doesn't confirm them.
+    asked: bool,
     legacy: Option<([u8; 32], Millis)>,
 }
 impl SendState {
+    /// Whether what it asked for is still to be confirmed.
+    pub fn asked_again(&self) -> bool {
+        self.asked && (self.pending.is_some() || self.checking.is_some())
+    }
+
     pub fn acknowledge(&mut self, at: Millis) -> bool {
         if at == 0 {
             self.pending = None;
             self.acknowledged = None;
+            self.checking = None;
             return true;
         }
         if self.pending.as_ref().is_some_and(|(rev, _, _)| *rev == at) {
             let (_, _, lists) = self.pending.take().expect("matching pending");
             self.acknowledged = Some((at, lists));
+            self.checked = false;
             true
         } else {
             false
         }
+    }
+
+    /// Takes what the other computer kept as the baseline, where it's these lists, or sends what
+    /// makes it these. True once there's a baseline to go on from.
+    pub async fn answer(&mut self, relay: &relay::Sender, host: &Host, has: &Has, now: Millis) -> bool {
+        let Some((check, _, lists)) = self.checking.take_if(|(check, ..)| check.at == has.at) else { return false };
+        // (Never behind what it keeps, whatever this computer's clock says.)
+        self.latest_revision = self.latest_revision.max(has.base);
+        if has.same() {
+            self.acknowledged = Some((has.base, lists));
+            self.checked = false;
+            return true;
+        }
+        let at = now.max(self.latest_revision.saturating_add(1));
+        // (The lists go whole at the next round otherwise.)
+        let Some(delta) = difference(&lists, &check, has, at) else { return true };
+        self.latest_revision = at;
+        if send_content(relay, host, "setupListsDelta", &serde_json::to_value(delta).expect("delta serializes"), now).await {
+            self.pending = Some((at, now, lists));
+        }
+        false
     }
 
     /// Old peers get the original whole-copy spelling. Both formats share
@@ -205,6 +388,7 @@ impl SendState {
     ) {
         self.acknowledged = None;
         self.pending = None;
+        self.checking = None;
         let digest = Sha256::digest(content.to_string()).into();
         if !forced
             && self
@@ -228,10 +412,11 @@ impl SendState {
         host: &Host,
         current: Arc<Lists>,
         now: Millis,
-        forced: bool,
+        repeat: Repeat,
         peer: &Announcement,
     ) -> Option<Millis> {
         self.legacy = None;
+        let forced = repeat != Repeat::No;
         // Avoid an unbounded inflight queue when the recipient is away.
         // A missing acknowledgement is repaired by the next heartbeat.
         let expired = self
@@ -244,8 +429,36 @@ impl SendState {
             self.pending = None;
             self.acknowledged = None;
         }
-        if !forced && self.pending.is_some() {
+        let waits = |sent: Millis| match repeat {
+            Repeat::No => true,
+            Repeat::Asked => (0..ON_THE_WAY).contains(&now.saturating_sub(sent)),
+            Repeat::AtOnce => false,
+        };
+        if self.pending.as_ref().is_some_and(|(_, sent, _)| waits(*sent)) {
+            self.asked |= repeat == Repeat::Asked;
             return None;
+        }
+        // Nothing is known here of what it has, as this computer just started or that one was
+        // away: it may have kept these lists, which go whole only if it hasn't or can't say.
+        if self.acknowledged.is_none() && self.pending.is_none() {
+            if let Some((_, asked, _)) = self.checking.as_ref().filter(|(_, asked, _)| (0..60_000).contains(&now.saturating_sub(*asked))) {
+                if waits(*asked) {
+                    self.asked |= repeat == Repeat::Asked;
+                    return None;
+                }
+            } else if self.checked || !peer.supports(CHECK) {
+                self.checking = None;
+            } else {
+                let at = now.max(self.latest_revision.saturating_add(1));
+                self.latest_revision = at;
+                self.checked = true;
+                self.checking = Some((Check::of(&current, at), now, current.clone()));
+            }
+            if let Some((check, ..)) = &self.checking {
+                self.asked = false;
+                let _ = relay.mail(host.clone(), envelope(json!({"at":now,"setupListsCheck":check}))).await;
+                return None;
+            }
         }
         // If the acknowledgement was lost, repeat the same delta. Either the receiver
         // still has its base or it can acknowledge the duplicate. Newer edits
@@ -276,6 +489,7 @@ impl SendState {
             value["at"] = json!(at);
             ("setupLists", value)
         };
+        self.asked = false;
         // Only retransmissions of identical content reuse a revision.
         self.latest_revision = at;
         if send_content(relay, host, field, &content, now).await {
@@ -427,6 +641,53 @@ mod tests {
         }
         .publication()
         .unwrap()
+    }
+
+    /// Whatever one kept, what's sent after the comparison makes it these lists, or they go whole.
+    #[test]
+    fn a_kept_copy_is_brought_up_to_date_from_its_digests() {
+        let now = inventory();
+        let mut kept = now.clone();
+        let copy = |value: &Lists| Copy::new(40, 1, value.clone());
+        let sent = |lists: &Lists, kept: &Lists| {
+            let check = Check::of(lists, 90);
+            let has = compare(&serde_json::to_value(&check).unwrap(), Some(&copy(kept)))?;
+            let has: Has = serde_json::from_value(serde_json::to_value(has).unwrap()).unwrap();
+            if has.same() {
+                assert_eq!(lists, kept);
+                return None;
+            }
+            let delta = difference(lists, &check, &has, 91)?;
+            Some((delta.sessions.len() + delta.gone.len(), delta))
+        };
+        assert!(sent(&now, &kept).is_none());
+        assert!(compare(&json!(Check::of(&now, 90)), None).is_none(), "nothing kept: all of it");
+
+        Arc::make_mut(&mut kept.sessions[4]).facts.title = Some("Its earlier name".into());
+        kept.sessions.remove(700);
+        let mut gone = (*kept.sessions[900]).clone();
+        gone.id = "ses_deletedSince".into();
+        kept.sessions.push(Arc::new(gone));
+        kept.pull_reason = Some("no GitHub".into());
+        kept.waiting.push(Waiting { ask_for_bot: false, session: "ses_0001".into(), since: 1.into(), title: None,
+            asks: serde_json::from_value(json!({"kind":"question","summary":"asks"})).unwrap(), actions: vec![] });
+        let (rows, delta) = sent(&now, &kept).unwrap();
+        assert_eq!(rows, 3);
+        assert_eq!((delta.base, delta.at), (40, 91));
+        assert!(delta.projects.is_none() && delta.bots.is_none());
+        let mut made = delta.apply(&copy(&kept), 2).unwrap().value;
+        made.sessions.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(made, now);
+
+        // What a change can't say, or too much of it, goes whole.
+        kept = now.clone();
+        kept.agent_signed_in = Some(true);
+        assert!(sent(&now, &kept).is_none());
+        kept = now.clone();
+        for row in &mut kept.sessions {
+            Arc::make_mut(row).facts.title = Some("All of them".into());
+        }
+        assert!(sent(&now, &kept).is_none());
     }
 
     /// A computer that updates tells its rows' coding agents as any changed row: they're kept, and

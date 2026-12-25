@@ -1130,6 +1130,28 @@ fn a_conversation_shows_each_message_by_its_parts_and_pages_back() {
     assert_eq!(asked(&stand_in).len(), 2);
 }
 
+/// A bot's page its box left quiet work out of: short or empty, and still with the way back it says.
+#[test]
+fn a_page_short_of_what_its_box_left_out_still_pages_back() {
+    let user = |n: usize| json!({ "type": "user", "id": format!("msg_{n}"), "time": { "created": n }, "text": format!("text {n}"), "metadata": { "kuvo": { "parts": { "words": "x" } } } });
+    let stand_in = StandInBox::start(move |seen| match (seen.method.as_str(), seen.path.as_str()) {
+        (_, "kuvo/info") => Answer::json(200, mac_info(current_features())),
+        (_, "kuvo/sessions/ses_1/location") => Answer::json(200, json!({ "place": "engine", "running": false })),
+        (_, "api/session/ses_1/message?limit=100&order=desc") => Answer::json(200, json!({ "data": [user(9)], "cursor": { "next": "c1", "more": true } })),
+        (_, "api/session/ses_1/message?limit=100&cursor=c1") => Answer::json(200, json!({ "data": [], "cursor": { "next": "c2", "more": true } })),
+        (_, "api/session/ses_1/message?limit=100&cursor=c2") => Answer::json(200, json!({ "data": [user(1)], "cursor": { "next": "c3" } })),
+        _ => Answer::json(404, json!({"message": "Not found."})),
+    });
+    let _events = stand_in.stream_for("api/event");
+    let (_home, _serve, client) = this_mac(&stand_in);
+    let follow = client.follow_conversation("ses_1", at_once());
+    for (earlier, first) in [(Some("c1"), "msg_9"), (Some("c2"), "msg_9"), (None, "msg_1")] {
+        let ConversationUpdate::Conversation(shown) = follow.next_blocking().unwrap() else { panic!() };
+        assert_eq!((shown.earlier.as_deref(), shown.messages[0].id()), (earlier, first));
+        follow.load_earlier();
+    }
+}
+
 #[test]
 fn after_a_gap_a_conversation_starts_again_from_its_newest() {
     // First the newest are 1–3; then (the stream down while more came than a read holds) 7–9.

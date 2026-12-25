@@ -3,7 +3,7 @@
 
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
     time::Duration,
 };
@@ -37,8 +37,27 @@ const WELCOME_WITHIN: Duration = Duration::from_secs(15);
 const DELIVERY_RECONNECT_WITHIN: Duration = Duration::from_secs(2);
 // The relay checks for any pong or binary activity every 30 seconds. A self-echo
 // must leave margin for delayed pongs (including when incoming events are backed up).
-const HEARTBEAT_EVERY: Duration = Duration::from_secs(10);
+/// The relay pings every 30 seconds. With nothing heard for this long, a computer asks the relay for
+/// a sign of life itself: well before a proxy between them ends a connection as idle (100 seconds).
+const CHECK_AFTER: Duration = Duration::from_secs(40);
 const ALIVE_FOR: Duration = Duration::from_secs(90);
+/// The system's own probes, which end at the first machine on the way and cost the relay nothing.
+/// They find a connection the network has forgotten within seconds, and one that's cut in under
+/// ninety.
+const PROBE_EVERY: Duration = Duration::from_secs(10);
+const PROBES: u32 = 7;
+/// How long the resident's connection stays once nobody is left to write to it: the end of a removal
+/// or of adding a computer still goes, and comes again if it was lost.
+const LINGER: Duration = Duration::from_secs(120);
+fn linger() -> Duration {
+    cfg!(debug_assertions)
+        .then(|| std::env::var("KUVO_TEST_RELAY_LINGER_MS").ok()?.parse().ok())
+        .flatten()
+        .map_or(LINGER, Duration::from_millis)
+}
+
+/// The reason a connection ends that nobody needs.
+pub const ALONE: &str = "no other computer to reach";
 const INSTALLER: &[u8] = b"kuvo installer v1\0";
 const INSTALLER_LIMIT: usize = 50_000;
 const WRITE_WITHIN: Duration = Duration::from_secs(15);
@@ -88,6 +107,9 @@ pub enum RelayEvent {
     Connected(Address),
     Disconnected(String),
     Unreachable(Address),
+    /// Something came from a computer that isn't trusted any more and that `RelayHandle::stay`
+    /// named, at most every 30 seconds. What it said isn't read.
+    Back(Address),
     Gone {
         address: Address,
         replaced: bool,
@@ -97,6 +119,7 @@ pub enum RelayEvent {
         from: Address,
         key: [u8; 32],
         envelope: Envelope,
+        received: Instant,
     },
     /// Authenticated static key, prior to roster admission. Only setup consumes this exchange.
     Installer {
@@ -130,6 +153,7 @@ impl From<&Event> for RelayEvent {
                 from: *from,
                 key: *key,
                 envelope: envelope.clone(),
+                received: Instant::now(),
             },
             Event::Removal {
                 from,
@@ -146,6 +170,9 @@ impl From<&Event> for RelayEvent {
 
 /// A passive peer mail receiver (group chats and usage): no second relay listener or idle task.
 type PeerMailReceiver = Arc<dyn Fn([u8; 32], &Envelope) + Send + Sync>;
+/// The computers that read files in mail as bytes (`mail::BYTES`), as each said since it last came:
+/// one that's back may run an earlier version than before.
+type TakesBytes = Arc<std::sync::Mutex<HashSet<[u8; 32]>>>;
 type PeerMailSlot = Arc<std::sync::OnceLock<PeerMailReceiver>>;
 
 /// Access for the setup and engine crates to the existing connection. A handle can subscribe
@@ -158,6 +185,15 @@ pub struct RelayHandle {
     from_start: Arc<std::sync::Mutex<Option<broadcast::Receiver<Arc<RelayEvent>>>>>,
     peer_mail: PeerMailSlot,
     delivery_pending: watch::Sender<bool>,
+    stay: watch::Sender<Stay>,
+    takes_bytes: TakesBytes,
+}
+
+/// Why a connection stays though nobody it trusts is left.
+#[derive(Clone, Default, PartialEq)]
+struct Stay {
+    on: bool,
+    awaited: Vec<Address>,
 }
 
 impl RelayHandle {
@@ -166,6 +202,17 @@ impl RelayHandle {
         self.delivery_pending.send_if_modified(|before| {
             let changed = *before != pending;
             *before = pending;
+            changed
+        });
+    }
+
+    /// Whether to stay connected with no other computer or paired device left to write here, and
+    /// whom to look out for (`RelayEvent::Back`). Heard at once, connected or not.
+    pub fn stay(&self, on: bool, awaited: Vec<Address>) {
+        let next = Stay { on, awaited };
+        self.stay.send_if_modified(|before| {
+            let changed = *before != next;
+            *before = next;
             changed
         });
     }
@@ -187,6 +234,16 @@ impl RelayHandle {
     /// The receiver must hand off any work rather than wait in that path.
     pub fn receive_peer_mail(&self, receiver: PeerMailReceiver) {
         let _ = self.peer_mail.set(receiver);
+    }
+
+    /// Whether a computer reads files in mail as bytes, as it says now. Forgotten once it's gone.
+    pub fn takes_bytes(&self, key: [u8; 32], takes: bool) {
+        let mut all = self.takes_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if takes { all.insert(key); } else { all.remove(&key); }
+    }
+
+    pub(crate) fn nobody_takes_bytes(&self) {
+        self.takes_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
     }
 
     /// Send a removal completion that the old identity sealed before erasure.
@@ -219,6 +276,8 @@ pub enum Error {
     WrongWelcome,
     #[error("computer resumed")]
     Resumed,
+    #[error("{ALONE}")]
+    Alone,
     #[error("relay heartbeat timed out")]
     HeartbeatTimeout,
     #[error("relay write timed out")]
@@ -461,20 +520,34 @@ impl Drop for Relay {
 
 impl Relay {
     pub fn start(config: Config) -> Self {
+        Self::open(config, true)
+    }
+
+    /// The resident's: connected only while somebody could write to this computer, which is
+    /// whoever `config` trusts, or whoever `RelayHandle::stay` waits for. Alone, it sends nothing.
+    pub fn start_resident(config: Config) -> Self {
+        Self::open(config, false)
+    }
+
+    fn open(config: Config, stay: bool) -> Self {
         let (commands, rx) = mpsc::channel(64);
         let (events, event_rx) = mpsc::channel(128);
         let (observations, _) = broadcast::channel(128);
         let (replace, replacements) = mpsc::channel(1);
         let sender = Sender(commands, replace);
         let peer_mail = Arc::new(std::sync::OnceLock::new());
+        let takes_bytes = TakesBytes::default();
         let (delivery_pending, pending) = watch::channel(false);
+        let (stay, staying) = watch::channel(Stay { on: stay, awaited: Vec::new() });
         let resumes = kuvo_os::power::watch_resumes();
         let handle = RelayHandle {
             sender: sender.clone(),
             events: observations.downgrade(),
             from_start: Arc::new(std::sync::Mutex::new(Some(observations.subscribe()))),
             peer_mail: peer_mail.clone(),
+            takes_bytes: takes_bytes.clone(),
             delivery_pending,
+            stay,
         };
         let endpoint = Endpoint {
             address: address_of(&config.secret),
@@ -490,10 +563,14 @@ impl Relay {
                 events,
                 observations,
                 peer_mail,
+                takes_bytes,
                 pending_events: VecDeque::new(),
                 sessions: Sessions::default(),
                 work_queue_parts: WorkQueueParts::default(),
                 quiet: Fences::default(),
+                stay: staying,
+                alone: None,
+                back: HashMap::new(),
             }
             .run(resumes, pending, replacements),
         );
@@ -615,6 +692,12 @@ struct Owner {
     work_queue_parts: WorkQueueParts,
     quiet: Fences,
     peer_mail: PeerMailSlot,
+    takes_bytes: TakesBytes,
+    stay: watch::Receiver<Stay>,
+    /// Since when nobody is left to write here, while still connected.
+    alone: Option<Instant>,
+    /// When each awaited computer was last said to be back.
+    back: HashMap<Address, Instant>,
 }
 
 impl Owner {
@@ -649,6 +732,14 @@ impl Owner {
     async fn connect_loop(&mut self, resumes: &mut watch::Receiver<u64>, pending: &mut watch::Receiver<bool>) {
         let mut attempts = 0;
         loop {
+            if !self.needed() {
+                if !self.while_alone().await {
+                    return;
+                }
+                // (Slept and woken meanwhile: there was no connection to replace.)
+                resumes.borrow_and_update();
+                attempts = 0;
+            }
             let url = self.config.url.clone();
             let opening = time::timeout(WELCOME_WITHIN, connect(&url, self.config.secret));
             let mut since = None;
@@ -661,6 +752,7 @@ impl Owner {
                 None => return,
                 Some(Ok(Ok(mut socket))) => {
                     since = Some(Instant::now());
+                    self.takes_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
                     if self
                         .emit_wait(Event::Connected(address_of(&self.config.secret)))
                         .await
@@ -703,13 +795,13 @@ impl Owner {
                 return;
             }
             let healthy = since.is_some_and(|since| since.elapsed() >= Duration::from_secs(60));
-            if resumed {
+            if resumed || !self.needed() {
                 attempts = 0;
                 continue;
             }
             let wait = next_try(&mut attempts, healthy);
             let has_delivery = *pending.borrow_and_update();
-            let wait = if has_delivery { wait.min(DELIVERY_RECONNECT_WITHIN) } else { wait };
+            let wait = spread(if has_delivery { wait.min(DELIVERY_RECONNECT_WITHIN) } else { wait }, has_delivery);
             tokio::select! {
                 biased;
                 Ok(()) = resumes.changed() => attempts = 0,
@@ -720,6 +812,30 @@ impl Owner {
                 }
             }
         }
+    }
+
+    /// Whether anyone could write to this computer. Everything `receive` takes comes from one of
+    /// these: a paired device, one of your computers, or whoever `stay` is on for.
+    fn needed(&self) -> bool {
+        !self.config.peers.is_empty()
+            || !self.config.grants.is_empty()
+            || !self.config.legacy_enrollers.is_empty()
+            || self.stay.borrow().on
+    }
+
+    /// Waits, not connected, until it's needed. False once the relay's owner is gone.
+    async fn while_alone(&mut self) -> bool {
+        while !self.needed() {
+            tokio::select! {
+                command = self.rx.recv() => match command {
+                    Some(command) => command.offline(&mut self.config),
+                    None => return false,
+                },
+                Ok(()) = self.stay.changed() => {}
+                _ = self.events.closed() => return false,
+            }
+        }
+        true
     }
 
     async fn while_offline<T>(&mut self, future: impl Future<Output = T>) -> Option<T> {
@@ -737,14 +853,15 @@ impl Owner {
         let address = address_of(&self.config.secret);
         self.mail_keys.refresh(&self.config);
         self.quiet = Fences::default();
-        let mut last_heard = Instant::now();
-        let mut heartbeat = timer_fires::interval_at(
-            Timer::RelayHeartbeat,
-            last_heard + HEARTBEAT_EVERY,
-            HEARTBEAT_EVERY,
-        );
-        heartbeat.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+        let mut heard = Instant::now();
+        // Whether it has asked the relay for a sign of life since then.
+        let mut asked = false;
+        let quiet = timer_fires::sleep_until(Timer::RelayHeartbeat, heard + CHECK_AFTER);
+        tokio::pin!(quiet);
+        self.alone = None;
         loop {
+            let alone = if self.needed() { None } else { Some(*self.alone.get_or_insert_with(Instant::now)) };
+            self.alone = alone;
             let paused = !self.pending_events.is_empty();
             let capacity = self.events.clone();
             tokio::select! {
@@ -756,28 +873,45 @@ impl Owner {
                 }
                 next = socket.next(), if !paused => {
                     let message = websocket_message(next)?;
+                    // (A ping too: it comes from the relay, or from the proxy in front of it.)
+                    heard = Instant::now();
+                    if std::mem::take(&mut asked) {
+                        quiet.set(timer_fires::sleep_until(Timer::RelayHeartbeat, heard + CHECK_AFTER));
+                    }
                     match message {
                         Ws::Binary(bytes) => {
-                            last_heard = Instant::now();
                             if let Some(relay) = frames::read_relay(&bytes) {
                                 self.receive(socket, address, relay).await?;
                             }
                         }
-                        Ws::Ping(_) => flush(socket).await?,
+                        Ws::Ping(_) => {
+                            self.traffic.flush();
+                            flush(socket).await?;
+                        }
                         _ => {}
                     }
                 }
-                _ = heartbeat.tick() => {
+                () = &mut quiet => {
                     self.traffic.flush();
                     if paused {
                         // We intentionally aren't reading while the local consumer
-                        // catches up. That is not a missing relay heartbeat.
-                        last_heard = Instant::now();
-                    } else if last_heard.elapsed() > ALIVE_FOR {
+                        // catches up. That is not a missing sign of life, but the relay's pings
+                        // go unanswered too: it hears from this computer all the same.
+                        (heard, asked) = (Instant::now(), false);
+                        write(socket, relay_send(&address, &[])).await?;
+                    } else if heard.elapsed() >= ALIVE_FOR {
                         return Err(Error::HeartbeatTimeout);
+                    } else if heard.elapsed() >= CHECK_AFTER && !asked {
+                        asked = true;
+                        write(socket, relay_send(&address, &[])).await?;
                     }
-                    write(socket, relay_send(&address, &[])).await?;
+                    let next = heard + if asked { ALIVE_FOR } else { CHECK_AFTER };
+                    quiet.set(timer_fires::sleep_until(Timer::RelayHeartbeat, next));
                 }
+                () = async { time::sleep_until(alone.expect("alone") + linger()).await }, if alone.is_some() => {
+                    return Err(Error::Alone);
+                }
+                Ok(()) = self.stay.changed() => {}
                 command = self.rx.recv() => {
                     let Some(command) = command else { return Ok(()) };
                     self.command(socket, command).await?;
@@ -795,6 +929,7 @@ impl Owner {
         match relay {
             FromRelay::Deliver { from, payload } if from == own => self.quiet.echo(&payload),
             FromRelay::Deliver { from, payload } if from != own => {
+                self.note_back(from);
                 let Some((kind, number, body)) = frames::read_frame(&payload) else {
                     return Ok(());
                 };
@@ -821,16 +956,30 @@ impl Owner {
                 if let Some(event) = self.sessions.forget(address) {
                     self.emit(Event::Session(event))?;
                 }
+                self.forget_bytes(address);
                 self.emit(Event::Unreachable(address))?;
             }
             FromRelay::Gone { address, replaced } if address != own => {
                 let output = self.sessions.gone(self.config.key, address);
                 self.output(socket, address, output).await?;
+                self.forget_bytes(address);
                 self.emit(Event::Gone { address, replaced })?;
             }
             _ => {}
         }
         Ok(())
+    }
+
+    fn note_back(&mut self, from: Address) {
+        const AGAIN: Duration = Duration::from_secs(30);
+        if !self.stay.borrow().awaited.contains(&from)
+            || self.back.get(&from).is_some_and(|at| at.elapsed() < AGAIN)
+        {
+            return;
+        }
+        self.back.retain(|_, at| at.elapsed() < AGAIN);
+        self.back.insert(from, Instant::now());
+        let _ = self.observations.send(Arc::new(RelayEvent::Back(from)));
     }
 
     fn receive_mail(&mut self, from: Address, body: &[u8], frame_len: usize) -> Result<(), Error> {
@@ -850,6 +999,8 @@ impl Owner {
             return Ok(());
         }
         if let Some((hinted_key, envelope)) = Envelope::open_removal(body, &self.config.key) {
+            // (The other side may not have heard the last word yet.)
+            self.alone = self.alone.map(|_| Instant::now());
             return self.emit(Event::Removal {
                 from,
                 hinted_key,
@@ -885,10 +1036,25 @@ impl Owner {
                 from,
                 key,
                 envelope,
+                received: Instant::now(),
             }));
             return Ok(());
         }
         self.emit(Event::Mail { from, key, envelope })
+    }
+
+    fn forget_bytes(&self, address: Address) {
+        let gone = self.config.peers.iter().filter(|peer| peer.address == address);
+        let mut all = self.takes_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for peer in gone { all.remove(&peer.key); }
+    }
+
+    fn seal(&self, envelope: &Envelope, to: &[u8; 32]) -> Result<Vec<u8>, kuvo_wire::mail::Error> {
+        if self.takes_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(to) {
+            envelope.seal_bytes(&self.config.key, to)
+        } else {
+            envelope.seal(&self.config.key, to)
+        }
     }
 
     async fn command(&mut self, socket: &mut Socket, command: Command) -> Result<(), Error> {
@@ -903,7 +1069,7 @@ impl Owner {
             }
             Command::Mail(host, envelope, route, reply) => {
                 let sealed = match route {
-                    MailRoute::Member => envelope.seal(&self.config.key, &host.key),
+                    MailRoute::Member => self.seal(&envelope, &host.key),
                     MailRoute::Removal => envelope.seal_removal(&self.config.key, &host.key),
                 };
                 match sealed {
@@ -927,7 +1093,7 @@ impl Owner {
                 let sealed = envelopes
                     .into_iter()
                     .map(|envelope| {
-                        envelope.seal(&self.config.key, &host.key)
+                        self.seal(&envelope, &host.key)
                             .map(|payload| (traffic::kind(&envelope), payload))
                     })
                     .collect::<Result<Vec<_>, _>>();
@@ -1133,6 +1299,15 @@ fn next_try(attempts: &mut u32, healthy: bool) -> Duration {
     Duration::from_secs((1 << (*attempts).min(6)).min(60))
 }
 
+/// Part of `wait` more or less, at random, so that not all computers come back in the same second
+/// after the relay restarted. One with something to deliver is only ever earlier.
+fn spread(wait: Duration, has_delivery: bool) -> Duration {
+    let mut random = [0; 2];
+    let _ = getrandom::fill(&mut random);
+    let part = f64::from(u16::from_be_bytes(random)) / 65536.0;
+    if has_delivery { wait.mul_f64(1.0 - part / 2.0) } else { wait.mul_f64(0.75 + part / 2.0) + Duration::from_secs_f64(part * 3.0) }
+}
+
 async fn connect(url: &str, secret: [u8; 32]) -> Result<Socket, Error> {
     // Use an explicit TLS provider so this library works alongside another provider in the box.
     let tls = rustls::ClientConfig::builder_with_provider(
@@ -1156,6 +1331,7 @@ async fn connect(url: &str, secret: [u8; 32]) -> Result<Socket, Error> {
     )
     .await
     .map_err(Box::new)?;
+    probe(&socket);
     write(&mut socket, relay_hello(&secret)).await?;
     let own = address_of(&secret);
     loop {
@@ -1169,6 +1345,20 @@ async fn connect(url: &str, secret: [u8; 32]) -> Result<Socket, Error> {
             _ => {}
         }
     }
+}
+
+/// (Best effort: without them the relay's pings still tell, a little later.)
+fn probe(socket: &Socket) {
+    let stream = match socket.get_ref() {
+        MaybeTlsStream::Plain(stream) => stream,
+        MaybeTlsStream::Rustls(stream) => stream.get_ref().0,
+        _ => return,
+    };
+    let probes = socket2::TcpKeepalive::new()
+        .with_time(PROBE_EVERY)
+        .with_interval(PROBE_EVERY)
+        .with_retries(PROBES);
+    let _ = socket2::SockRef::from(stream).set_tcp_keepalive(&probes);
 }
 
 fn websocket_message(
@@ -1206,6 +1396,18 @@ async fn flush(socket: &mut Socket) -> Result<(), Error> {
 #[cfg(test)]
 mod mail_key_tests {
     use super::*;
+
+    #[test]
+    fn reconnects_are_spread_and_never_later_with_something_to_deliver() {
+        let waits = |wait, delivery| (0..200).map(|_| spread(Duration::from_secs(wait), delivery)).collect::<Vec<_>>();
+        let within = |waits: &[Duration], from: f64, to: f64| waits.iter().all(|wait| (from..=to).contains(&wait.as_secs_f64()));
+        let (first, long, delivers) = (waits(1, false), waits(60, false), waits(5, true));
+        assert!(within(&first, 0.75, 4.25) && within(&long, 45.0, 78.0) && within(&delivers, 2.5, 5.0));
+        for some in [&first, &long, &delivers] {
+            let (low, high) = (some.iter().min().unwrap(), some.iter().max().unwrap());
+            assert!(high.as_secs_f64() - low.as_secs_f64() > 1.0, "{low:?} to {high:?}");
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn unknown_address_flood_does_no_roster_key_work_and_legacy_probes_are_bounded() {

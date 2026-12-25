@@ -326,6 +326,16 @@ struct Query {
     revision: u64,
     fresh: bool,
 }
+/// Which computers an answer may lack the latest of, for whoever reads it to say so.
+pub(super) fn lists_late(data: &mut Value, updating: Vec<Value>, behind: Vec<Value>) {
+    if !updating.is_empty() {
+        data["updatingComputers"] = json!(updating);
+    }
+    if !behind.is_empty() {
+        data["behindComputers"] = json!(behind);
+    }
+}
+
 impl Service {
     fn summary_query(&self, params: BTreeMap<String, String>) -> Result<Query> {
         let now = super::super::limits::now() as i64;
@@ -409,18 +419,30 @@ impl Service {
     /// The answer to a query, with what isn't kept in it: which computers it may lack the latest of.
     pub(super) fn summary_reply(&self, params: BTreeMap<String, String>) -> Result<Value> {
         let computer = params.get("computer").cloned();
+        let of_session = params.contains_key("session");
+        let zone = params.get("zone").and_then(|zone| TimeZone::get(zone).ok()).unwrap_or_else(TimeZone::system);
+        let now = kuvo_store::now_ms();
+        self.looked(now);
         let mut answer = self.summary_answer(params)?;
-        let behind = self.behind_computers(computer.as_deref(), &answer["data"]["pendingComputers"], kuvo_store::now_ms());
-        if !behind.is_empty() {
-            answer["data"]["behindComputers"] = json!(behind);
+        let (updating, behind) = self.behind_computers(computer.as_deref(), &answer["data"]["pendingComputers"], now);
+        let listed = |rows: &[Value], id: &Value| rows.iter().any(|row| row["id"] == *id);
+        let mut silent: Vec<Value> = answer["data"]["pendingComputers"].as_array().cloned().unwrap_or_default();
+        silent.retain(|row| !listed(&updating, &row["id"]) && !listed(&behind, &row["id"]));
+        // (Another computer has none of a session that ran here.)
+        let ran: Vec<Value> = answer["data"]["lists"].as_array().into_iter().flatten().filter(|list| list["key"] == "computers")
+            .flat_map(|list| list["rows"].as_array().cloned().unwrap_or_default()).collect();
+        let about = |rows: &[Value]| -> Vec<Value> { rows.iter().filter(|row| !of_session || ran.is_empty() || listed(&ran, &row["id"])).cloned().collect() };
+        let notes = super::notes::notes(&about(&behind), &about(&silent), now, &zone);
+        if !notes.is_empty() {
+            answer["data"]["computerNotes"] = json!(notes);
         }
+        lists_late(&mut answer["data"], updating, behind);
         Ok(answer)
     }
 
     /// The last usable projection immediately; a dirty or expired projection is refreshed
     /// independently, once per query.
     fn summary_answer(&self, params: BTreeMap<String, String>) -> Result<Value> {
-        self.touch();
         let query = self.summary_query(params)?;
         if let Some(answer) = self.current_summary(&query) {
             return Ok(answer);

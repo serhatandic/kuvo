@@ -1637,6 +1637,7 @@ const SCREENS: &[Screen] = &[
     // Managing them (Computers A): who leads your setup, renaming in place, changing the main
     // computer, removing one (unlinked or wiped, one that's away), the last one, and after.
     Screen { slug: "computer-rename", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_rename) },
+    Screen { slug: "computer-rename-taken", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_rename_taken) },
     Screen { slug: "computer-remove", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_remove) },
     Screen { slug: "computer-remove-away", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_remove_away) },
     Screen { slug: "remove-kuvo-page", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_kuvo_page) },
@@ -1995,6 +1996,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "insights-empty", width: 1280., height: 960., session: None, typed: None, empty: true, opens: &[], walks: 0, attach: &[], panel: None },
     // Before the box's first figures: the title and one quiet line.
     Screen { slug: "insights-loading", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-computers-updating", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-computer-away", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-computers-away", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-computers-away-narrow", width: 720., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "library-grid", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "library-list", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "library-bot", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -4073,6 +4078,16 @@ fn computer_rename(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
     computers(workspace, window, cx);
     if let Some(page) = computers_page(workspace, cx) {
         page.update(cx, |page, cx| page.show_rename("key_devbox", cx));
+    }
+}
+fn computer_rename_taken(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    computer_rename(workspace, window, cx);
+    if let Some(page) = computers_page(workspace, cx) {
+        if let Some(field) = page.read(cx).rename_field() {
+            field.update(cx, |field, cx| field.set_text("studio", cx));
+        }
+        // (Once it's typed: typing takes back what was said of the name before.)
+        cx.defer(move |cx| page.update(cx, |page, cx| page.save_rename(cx)));
     }
 }
 fn computer_remove(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -7975,6 +7990,10 @@ fn main() -> anyhow::Result<()> {
             },
             // Computers: only this Mac, and a long list.
             "computers-alone" => stand_in.computers_alone(),
+            "computer-rename-taken" => {
+                stand_in.setup_roles();
+                stand_in.manage_refused("Another of your computers is called studio. Choose another name.");
+            },
             "computer-rename" | "computer-remove" | "computer-remove-away" | "computers-removed" => stand_in.setup_roles(),
             // Remove Kuvo (#5111): this Mac, the main computer, and devbox, as each one's box says.
             _ if screen.slug.starts_with("remove-kuvo") => {
@@ -8354,6 +8373,10 @@ fn main() -> anyhow::Result<()> {
             },
             // (The box still reading its first figures.)
             "insights-loading" => stand_in.set_insights(kuvo::stand_in::insights::Sample::Reading),
+            // (Another computer's latest on its way, and those that are offline.)
+            "insights-computers-updating" => stand_in.set_insights(kuvo::stand_in::insights::Sample::ComputersUpdating),
+            "insights-computer-away" => stand_in.set_insights(kuvo::stand_in::insights::Sample::ComputersAway(1)),
+            "insights-computers-away" | "insights-computers-away-narrow" => stand_in.set_insights(kuvo::stand_in::insights::Sample::ComputersAway(2)),
             "bot-chat-computer-away" | "bot-chat-computer-updating" | "bot-chat-computer-back" => {
                 stand_in.share_setup_lists();
                 stand_in.move_bot("bot_release", "devbox");

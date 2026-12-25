@@ -501,6 +501,13 @@ impl Agent for Codex {
         })
     }
 
+    fn known_models(&self) -> AdapterCall<'_, Models> {
+        Box::pin(async move {
+            let known = self.shared.account.known_models(&self.shared).await?;
+            Ok(Models { listed_at: self.shared.program.models_listed_at(), ..known })
+        })
+    }
+
     /// Codex asks for its catalog again, and a fresh app-server lists it. Turns that run finish
     /// on the one before.
     fn ask_models(&self) -> AdapterCall<'_, Models> {

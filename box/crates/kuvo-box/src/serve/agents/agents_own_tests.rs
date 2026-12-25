@@ -128,6 +128,7 @@ impl Setup {
         let status = answer.status;
         let page: Value = serde_json::from_slice(&answer.body.collect().await.unwrap().to_bytes()).unwrap();
         assert_eq!(status, http::StatusCode::OK, "{page}");
+        assert_eq!(page["cursor"]["more"] == true, page["cursor"]["next"].is_string(), "{}", page["cursor"]);
         let words = |row: &Value| row["text"].as_str().or(row["content"][0]["text"].as_str()).map(str::to_owned);
         (page["data"].as_array().unwrap().iter().filter_map(words).collect(), page["cursor"]["next"].as_str().map(str::to_owned))
     }

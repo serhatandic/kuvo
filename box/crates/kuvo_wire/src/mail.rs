@@ -1,11 +1,18 @@
 //! Peer mail v1. A single envelope can carry several fields, including fields from newer boxes.
 
-use serde_json::{Map, Value};
+use base64::{Engine as _, engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD}};
+use serde_json::{Map, Value, json};
 
 use crate::frames::{Kind, MAX_RELAY_PAYLOAD, frame};
 use crate::noise::{self, MAIL_PROLOGUE};
 
 pub const MAX_FRAME: usize = MAX_RELAY_PAYLOAD - 17;
+/// What a computer names that reads `Envelope::seal_bytes`.
+pub const BYTES: &str = "line.mail-bytes";
+/// JSON never starts with it, so an envelope with bytes after its JSON is told apart by it.
+const WITH_BYTES: u8 = 0;
+/// A text shorter than this is left as it is: saying where it was would cost what it saves.
+const WORTH_IT: usize = 512;
 const REMOVAL: &[u8] = b"kuvo-removal-v1\0";
 const KEY_BYTES: usize = 32;
 const NOISE_OVERHEAD: usize = KEY_BYTES + 16;
@@ -44,8 +51,10 @@ impl Envelope {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
-        let mut fields: Map<String, Value> =
-            serde_json::from_slice(bytes).map_err(|_| Error::Shape)?;
+        let mut fields: Map<String, Value> = match bytes.strip_prefix(&[WITH_BYTES]) {
+            Some(rest) => unpacked(rest).ok_or(Error::Shape)?,
+            None => serde_json::from_slice(bytes).map_err(|_| Error::Shape)?,
+        };
         if let Some(version) = fields.shift_remove("formatVersion")
             && !matches!(version.as_f64(), Some(0.0 | 1.0))
         {
@@ -54,12 +63,36 @@ impl Envelope {
         Ok(Self(fields))
     }
 
+    /// As `encode`, with each long base64 text in it as the bytes it stands for, after the JSON: a
+    /// quarter less to send of a file. `decode` gives back exactly this envelope.
+    pub fn encode_bytes(&self) -> Vec<u8> {
+        let mut mail = Value::Object(self.0.clone());
+        let (mut taken, mut tail) = (Vec::new(), Vec::new());
+        take_bytes(&mut mail, String::new(), &mut taken, &mut tail);
+        if taken.is_empty() {
+            return self.encode();
+        }
+        mail["formatVersion"] = 1.into();
+        let json = crate::json::ordinary(&json!({"mail": mail, "bytes": taken})).into_bytes();
+        [&[WITH_BYTES][..], &(json.len() as u32).to_be_bytes(), &json, &tail].concat()
+    }
+
     pub fn seal(&self, local: &[u8; 32], remote: &[u8; 32]) -> Result<Vec<u8>, Error> {
-        self.seal_with(local, remote, false, None)
+        self.seal_with(self.encode(), local, remote, false, None)
+    }
+
+    /// For a computer that names `BYTES`. What fits is the same as for any other.
+    pub fn seal_bytes(&self, local: &[u8; 32], remote: &[u8; 32]) -> Result<Vec<u8>, Error> {
+        let plain = self.encode();
+        if plain.len() > MAX_PLAINTEXT {
+            return Err(Error::Size);
+        }
+        let bytes = if plain.len() < WORTH_IT { None } else { Some(self.encode_bytes()).filter(|bytes| bytes.len() < plain.len()) };
+        self.seal_with(bytes.unwrap_or(plain), local, remote, false, None)
     }
 
     pub fn seal_removal(&self, local: &[u8; 32], remote: &[u8; 32]) -> Result<Vec<u8>, Error> {
-        self.seal_with(local, remote, true, None)
+        self.seal_with(self.encode(), local, remote, true, None)
     }
 
     pub fn seal_with_ephemeral(
@@ -69,17 +102,17 @@ impl Envelope {
         ephemeral: &[u8; 32],
         removal: bool,
     ) -> Result<Vec<u8>, Error> {
-        self.seal_with(local, remote, removal, Some(ephemeral))
+        self.seal_with(self.encode(), local, remote, removal, Some(ephemeral))
     }
 
     fn seal_with(
         &self,
+        plaintext: Vec<u8>,
         local: &[u8; 32],
         remote: &[u8; 32],
         removal: bool,
         ephemeral: Option<&[u8; 32]>,
     ) -> Result<Vec<u8>, Error> {
-        let plaintext = self.encode();
         let hint = if removal {
             REMOVAL.len() + KEY_BYTES
         } else {
@@ -121,5 +154,109 @@ impl Envelope {
         let key = key.try_into().ok()?;
         let mail = Self::open(message, local, &key).ok()?;
         Some((key, mail))
+    }
+}
+
+/// Takes the bytes of each long base64 text in `value` to `tail`, leaving it empty: `taken` says
+/// where it was (a JSON pointer), in which alphabet (1: base64url) and how many bytes it is.
+fn take_bytes(value: &mut Value, at: String, taken: &mut Vec<Value>, tail: &mut Vec<u8>) {
+    match value {
+        Value::String(text) if text.len() >= WORTH_IT => {
+            let read = [&STANDARD, &URL_SAFE_NO_PAD].into_iter().enumerate()
+                .find_map(|(url, engine)| engine.decode(&*text).ok().filter(|bytes| engine.encode(bytes) == *text).map(|bytes| (url, bytes)));
+            if let Some((url, bytes)) = read {
+                taken.push(json!([at, url, bytes.len()]));
+                tail.extend(bytes);
+                text.clear();
+            }
+        }
+        Value::Array(items) => {
+            for (index, item) in items.iter_mut().enumerate() {
+                take_bytes(item, format!("{at}/{index}"), taken, tail);
+            }
+        }
+        Value::Object(fields) => {
+            for (name, field) in fields {
+                take_bytes(field, format!("{at}/{}", name.replace('~', "~0").replace('/', "~1")), taken, tail);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn unpacked(rest: &[u8]) -> Option<Map<String, Value>> {
+    let (length, rest) = rest.split_at_checked(4)?;
+    let (json, mut tail) = rest.split_at_checked(u32::from_be_bytes(length.try_into().ok()?) as usize)?;
+    // (Anyone can have written this: it's read before who sent it is judged.)
+    let mut said: Map<String, Value> = serde_json::from_slice(json).ok()?;
+    let mut mail = said.remove("mail")?;
+    for each in said.get("bytes")?.as_array()? {
+        let (bytes, after) = tail.split_at_checked(each[2].as_u64()?.try_into().ok()?)?;
+        let engine = match each[1].as_u64()? {
+            0 => &STANDARD,
+            1 => &URL_SAFE_NO_PAD,
+            _ => return None,
+        };
+        *mail.pointer_mut(each[0].as_str()?)? = engine.encode(bytes).into();
+        tail = after;
+    }
+    match mail {
+        Value::Object(fields) if tail.is_empty() => Some(fields),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn envelope(value: Value) -> Envelope {
+        Envelope(value.as_object().unwrap().clone())
+    }
+
+    #[test]
+    fn a_file_goes_as_its_bytes_and_comes_back_as_it_was() {
+        let file: Vec<u8> = (0..30_000u32).map(|n| (n * n >> 3) as u8).collect();
+        let mail = envelope(json!({"at": 5, "move": {"op": "part", "i": 3, "d": URL_SAFE_NO_PAD.encode(&file)},
+            "a/b~c": [{"": STANDARD.encode(&file[..1000])}, "short"], "text": "Words, not base64. ".repeat(100), "same": "abcd".repeat(200)}));
+        let bytes = mail.encode_bytes();
+        assert!(bytes.len() < mail.encode().len() - 10_000);
+        assert_eq!(Envelope::decode(&bytes).unwrap(), mail);
+        let sealed = mail.seal_bytes(&[1; 32], &noise::public_of(&[2; 32])).unwrap();
+        assert_eq!(Envelope::open(&sealed[FRAME_HEADER..], &[2; 32], &noise::public_of(&[1; 32])).unwrap(), mail);
+    }
+
+    #[test]
+    fn nothing_to_take_is_sent_as_ever_and_nonsense_is_refused() {
+        // (Texts that read as base64 and wouldn't come back the same: spare bits, and padding left out.)
+        for text in ["A".repeat(597) + "AB==", "A".repeat(598), "A".repeat(599) + "\n"] {
+            let mail = envelope(json!({"text": text}));
+            assert_eq!(Envelope::decode(&mail.encode_bytes()).unwrap(), mail);
+        }
+        let plain = envelope(json!({"at": 1, "ask": "agents"}));
+        assert_eq!(plain.encode_bytes(), plain.encode());
+        let whole = envelope(json!({"d": STANDARD.encode([7; 900])})).encode_bytes();
+        for cut in [1, 3, 5, 40, whole.len() - 1] {
+            assert_eq!(Envelope::decode(&whole[..cut]), Err(Error::Shape));
+        }
+        assert_eq!(Envelope::decode(&[&whole[..], b"more"].concat()), Err(Error::Shape));
+        // Sealed with a key nobody knows, as anyone could.
+        for json in ["[]", "1", "\"x\"", "null", "{}", r#"{"mail":[],"bytes":[]}"#, r#"{"mail":{},"bytes":{}}"#, r#"{"mail":{"formatVersion":1},"bytes":[1]}"#,
+            r#"{"mail":{"formatVersion":1},"bytes":[["/a",0,18446744073709551615]]}"#, r#"{"mail":{"formatVersion":1},"bytes":[["/a",0,0]]}"#] {
+            let body = [&[WITH_BYTES][..], &(json.len() as u32).to_be_bytes(), json.as_bytes()].concat();
+            assert_eq!(Envelope::decode(&body), Err(Error::Shape), "{json}");
+            let sealed = envelope(json!({})).seal_with(body, &[3; 32], &noise::public_of(&[2; 32]), true, None).unwrap();
+            assert!(Envelope::open_removal(&sealed[FRAME_HEADER..], &[2; 32]).is_none(), "{json}");
+        }
+    }
+
+    #[test]
+    fn what_just_fits_fits_as_bytes_too() {
+        let long = "k".repeat(4_000);
+        let mut mail = envelope(json!({long: STANDARD.encode([7; 450])}));
+        let room = MAX_PLAINTEXT - mail.encode().len() - 12;
+        mail.0.insert("fill".into(), " ".repeat(room).into());
+        assert!(mail.encode().len() <= MAX_PLAINTEXT && mail.encode_bytes().len() > MAX_PLAINTEXT);
+        mail.seal_bytes(&[1; 32], &noise::public_of(&[2; 32])).unwrap();
     }
 }

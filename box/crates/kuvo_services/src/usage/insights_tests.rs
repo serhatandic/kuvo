@@ -1150,6 +1150,29 @@ async fn one_of_several_accounts_is_counted_by_its_row_and_a_computer_out_of_rea
     let away = used(&[]);
     assert_eq!(away["behindComputers"][0]["away"], true);
     assert!(away["behindComputers"][0]["at"].as_i64().unwrap() >= now, "{away}");
+    // This computer reaches nobody: that's no word on the other one. Nor is a moment after it starts.
+    scope.cut_off = true;
+    scope.connected.insert("mini".into());
+    insights.peer_roster(scope.clone()).unwrap();
+    insights.peer_whole.lock().unwrap().insert("mini".into(), now - 5 * 60_000);
+    let cut = used(&[]);
+    assert_eq!((&cut["behindComputers"][0]["away"], &cut["behindComputers"][0]["cutOff"]), (&json!(false), &json!(true)));
+    assert!(cut["computerNotes"][0].as_str().unwrap().starts_with("This computer can’t reach the others"), "{cut}");
+    for page in [View::Overview, View::Sessions] {
+        assert_eq!(insights.view(BTreeMap::from([("period".into(), "7".into())]), page).unwrap()["data"]["behindComputers"], cut["behindComputers"]);
+    }
+    // Nor is one that sends it when asked awaited then: nothing can come.
+    scope.on_demand.insert("mini".into());
+    insights.peer_roster(scope.clone()).unwrap();
+    assert_eq!((&used(&[])["behindComputers"], used(&[]).get("updatingComputers")), (&cut["behindComputers"], None));
+    scope.on_demand.clear();
+    scope.connected.clear();
+    scope.cut_off = false;
+    insights.peer_roster(scope.clone()).unwrap();
+    insights.reach_changed(kuvo_store::now_ms());
+    let started = used(&[]);
+    assert_eq!((&started["updatingComputers"][0]["id"], started.get("behindComputers"), started.get("computerNotes")), (&json!("mini"), None, None), "{started}");
+    insights.reach_changed(0);
     // In reach with a version that doesn't send its usage: that's why, not its reach.
     scope.unsupported.insert("mini".into());
     insights.peer_roster(scope.clone()).unwrap();
@@ -1189,6 +1212,74 @@ async fn a_kept_count_says_when_it_was_made() {
         std::thread::sleep(std::time::Duration::from_millis(3));
         asked = kuvo_store::now_ms();
     }
+}
+
+/// Looked at the moment it started: the relay isn't reached yet and nobody was asked.
+#[test]
+fn nobody_is_called_behind_as_this_computer_starts() {
+    use crate::usage::insight_mail::Scope;
+    let home = tempfile::tempdir().unwrap();
+    let service = Service::new(home.path().into(), "Studio".into(), "studio".into(), "studio");
+    let now = kuvo_store::now_ms();
+    for cut_off in [true, false] {
+        let scope = Scope {
+            setup: Some("setup".into()), own: Some("studio".into()), cut_off,
+            peers: BTreeMap::from([("lab".into(), "Lab".into())]), ..Default::default()
+        };
+        service.peer_roster_at_start(scope, now).unwrap();
+        let told = |at| { let (updating, behind) = service.behind_computers(None, &json!([]), at); (updating.len(), behind.len()) };
+        assert_eq!((told(now), told(now + 29_000), told(now + 31_000)), ((1, 0), (1, 0), (0, 1)));
+    }
+}
+
+/// A start names the other computers before anything else can go on: it mustn't wait for the index,
+/// which can be large or on a slow disk. How old their usage is comes right after.
+#[test]
+fn naming_the_other_computers_never_opens_the_index() {
+    use crate::usage::insight_mail::Scope;
+    let home = tempfile::tempdir().unwrap();
+    let service = || Service::new(home.path().into(), "Studio".into(), "studio".into(), "studio");
+    let scope = Scope {
+        setup: Some("setup".into()), own: Some("studio".into()),
+        peers: BTreeMap::from([("lab".into(), "Lab".into())]), connected: ["lab".into()].into(), ..Default::default()
+    };
+    let first = service();
+    first.peer_roster(scope.clone()).unwrap();
+    assert!(!index_path(home.path()).exists(), "the start waited for the index");
+    // Nor while something else keeps it, as a first count does: that this one is connected is known.
+    std::thread::scope(|threads| {
+        let counting = first.gate.lock().unwrap();
+        let reading = threads.spawn(|| first.peer_ages().is_ok());
+        first.peer_roster(Scope { cut_off: true, ..scope.clone() }).unwrap();
+        first.peer_roster(scope.clone()).unwrap();
+        assert!(!first.scope().cut_off && first.peer_ages_due());
+        drop(counting);
+        assert!(reading.join().unwrap());
+    });
+    assert!(!first.peer_ages_due());
+    assert_eq!(first.whole_at("lab"), None);
+    let page = serde_json::from_value(json!({"action":"page","epoch":"e1","after":0,"next":0,"records":[],"more":false,"scanned":1,"issues":[]})).unwrap();
+    first.take_page("lab", page).unwrap();
+    let at = first.whole_at("lab").unwrap();
+    // Started again, and then without it.
+    let next = service();
+    next.peer_roster(scope.clone()).unwrap();
+    next.peer_ages().unwrap();
+    assert_eq!(next.whole_at("lab"), Some(at));
+    next.peer_roster(Scope { peers: BTreeMap::new(), ..scope.clone() }).unwrap();
+    next.peer_roster(scope).unwrap();
+    next.peer_ages().unwrap();
+    assert_eq!(next.whole_at("lab"), None);
+    // It's awaited from when it was asked, not from when somebody looked.
+    let mut scope = next.scope();
+    scope.on_demand.insert("lab".into());
+    next.peer_roster(scope).unwrap();
+    let now = kuvo_store::now_ms();
+    let late = |at| { let (updating, behind) = next.behind_computers(None, &json!([]), at); (updating.len(), behind.len()) };
+    next.looked(now);
+    assert_eq!(late(now + 60_000), (1, 0));
+    next.asked("lab", now + 60_000);
+    assert_eq!((late(now + 80_000), late(now + 95_000)), ((1, 0), (0, 1)));
 }
 
 /// Two real indexes and the actual multipart mail codec. The clock stands in for

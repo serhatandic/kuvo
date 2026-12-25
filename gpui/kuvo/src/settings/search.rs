@@ -235,7 +235,7 @@ impl SettingsView {
             items.push(Item::Nothing(self.query.clone()));
         }
         for (label, rows) in groups {
-            items.push(Item::Group { label, words: String::new() });
+            items.push(Item::Group { label, words: String::new(), mark: None });
             let count = rows.len();
             items.extend(rows.into_iter().enumerate().map(|(ix, row)| Item::Row { row: Box::new(row), first: ix == 0, last: ix + 1 == count }));
         }

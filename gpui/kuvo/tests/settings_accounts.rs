@@ -82,7 +82,7 @@ fn an_account_signed_out_elsewhere_is_signed_in_there_from_its_row(cx: &mut Test
     click(cx, "setting-accounts");
     let said = words(&workspace, cx);
     assert!(said.contains("Signed out on devbox. Agents there can’t use it."), "{said}");
-    assert!(said.contains("Only on This Mac"), "the work account: {said}");
+    assert!(said.contains("\nThis Mac\n"), "the work account: {said}");
     assert_eq!(said.matches("sam@example.com").count(), 2, "Claude Code's and Codex's, once each: {said}");
     click(cx, &format!("{SAMS}-trouble-0-button"));
     assert!(shown(cx, "sign-in") && shown(cx, "sign-in-note"), "its sheet, and as whom");
@@ -163,7 +163,39 @@ fn a_computer_away_shows_how_it_was_and_offers_nothing_there(cx: &mut TestAppCon
     click(cx, "setting-general");
     click(cx, "setting-accounts");
     let said = words(&workspace, cx);
-    assert!(said.contains("Its accounts aren’t known yet.") && !said.contains("Signed out") && !said.contains("Only on"), "{said}");
+    assert!(said.contains("Its accounts aren’t known yet.") && !said.contains("Signed out") && !said.contains("\nThis Mac\n"), "{said}");
+}
+
+/// An agent's mark stands once at its name; its accounts have none, and OpenCode's have their
+/// provider's. A row is one line that says where the account is, whole under the pointer where it's
+/// counted, and nothing pushes its menu out of a narrow window.
+#[gpui::test]
+fn an_agents_mark_is_at_its_name_and_a_row_says_where_the_account_is(cx: &mut TestAppContext) {
+    let mac = StandIn::at(Replies::Never, NOW);
+    mac.tell_accounts(&[("key_devbox", "devbox"), ("key_studio", "Samanthas-MacBook-Pro.local"), ("key_lab", "lab")]);
+    let named = "Shared with the whole team until March";
+    for (key, labels) in [("", ["OAuth"]), ("key_devbox", ["OAuth"]), ("key_studio", ["OAuth"]), ("key_lab", [named])] {
+        let computer = if key.is_empty() { mac.clone() } else { mac.peer_box(key).unwrap() };
+        computer.settings(|settings| {
+            settings.accounts_are(&[SAM, CODEX], &["opencode-agent"]);
+            settings.providers_are(&[("google", "Google", "oauth", &labels)]);
+        });
+    }
+    let (workspace, cx) = open(cx, mac);
+    click(cx, "setting-accounts");
+    let said = words(&workspace, cx);
+    assert!(said.contains("3 computers") && said.contains("\nlab\n") && !said.contains("OAuth") && !said.contains("Not on"), "{said}");
+    let (own, team) = ("row-account-opencode-google-plan".to_owned(), format!("row-account-opencode-google {}-plan", named.to_lowercase()));
+    assert!(!shown(cx, &format!("{SAMS}-mark")), "its agent's is at its name");
+    assert!(shown(cx, &format!("{own}-mark")) && shown(cx, &format!("{team}-mark")), "each provider's own");
+    assert_eq!((0..12).filter(|at| shown(cx, &format!("settings-group-{at}-mark"))).count(), 3, "Claude Code's, Codex's and OpenCode's");
+    cx.simulate_resize(size(px(760.), px(1600.)));
+    cx.run_until_parked();
+    let row = bounds(cx, &team).expect("its row");
+    for part in ["mark", "chip", "aside", "menu"] {
+        let part_is = bounds(cx, &format!("{team}-{part}")).unwrap_or_else(|| panic!("no {part}"));
+        assert!(part_is.left() >= row.left() && part_is.right() <= row.right() && part_is.size.width > px(8.), "{part}: {part_is:?} in {row:?}");
+    }
 }
 
 /// Every coding agent's account is told, whichever agent it is: signed in, signed out, with a way

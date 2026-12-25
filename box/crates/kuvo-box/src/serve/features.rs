@@ -77,6 +77,7 @@ pub(super) fn advertised(
         features.push(kuvo_protocol::group_chats::FEATURE);
         features.push(kuvo_protocol::group_chats::CREATED_FEATURE);
         features.push(kuvo_protocol::group_chats::FILES_FEATURE);
+        features.push(kuvo_protocol::group_chats::FROM_FEATURE);
         features.push(kuvo_protocol::group_chats::WISHES_FEATURE);
     }
     features.extend_from_slice(kuvo_work::asks::FEATURES);

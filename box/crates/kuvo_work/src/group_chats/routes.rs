@@ -7,6 +7,7 @@ use futures_util::{StreamExt, stream::BoxStream};
 use kuvo_engine::GroupActivity as Doing;
 use std::time::Duration;
 use tokio::time::Instant;
+use kuvo_peers::{directory::RecordScope, setup_lists::Reader};
 use view::{WaitingFor, Why};
 
 /// A turn that says nothing of itself for this long is waited for. Until then it has just begun.
@@ -16,6 +17,12 @@ const JUST_BEGAN: Duration = Duration::from_secs(10);
 pub trait Lines: Send + Sync {
     /// What `conversation` does for `prompt` now, then its changes.
     fn doing(&self, conversation: String, prompt: String) -> BoxStream<'static, Doing>;
+
+    /// What `conversation` on another computer does for the chat, as that computer's lists here say:
+    /// nothing is asked of it.
+    fn elsewhere(&self, _conversation: String) -> BoxStream<'static, Doing> {
+        futures_util::stream::empty().boxed()
+    }
 }
 
 impl Lines for kuvo_engine::Engine {
@@ -24,18 +31,27 @@ impl Lines for kuvo_engine::Engine {
         async_stream::stream! {
             // (Heard from before it's read, so no change is missed.)
             let mut changes = engine.activity_changes();
+            let source = engine.agent_source();
+            let mut asks = source.as_ref().and_then(|source| source.waiting());
+            let mut running = source.as_ref().and_then(|source| source.running_changes());
             let mut last = None;
             loop {
-                let doing = engine.group_activity(&conversation, &prompt);
+                if let Some(asks) = &mut asks { asks.borrow_and_update(); }
+                if let Some(running) = &mut running { running.borrow_and_update(); }
+                let doing = engine.group_doing(&conversation, &prompt).await;
                 if last.as_ref() != Some(&doing) {
                     last = Some(doing.clone());
                     yield doing;
                 }
                 loop {
-                    match changes.recv().await {
-                        Some((changed, _)) if changed == conversation => break,
-                        Some(_) => {}
-                        None => return,
+                    tokio::select! {
+                        changed = changes.recv() => match changed {
+                            Some((changed, _)) if changed == conversation => break,
+                            Some(_) => {}
+                            None => return,
+                        },
+                        () = moved(&mut asks) => break,
+                        () = moved(&mut running) => break,
                     }
                 }
             }
@@ -44,11 +60,63 @@ impl Lines for kuvo_engine::Engine {
     }
 }
 
-/// The speaker's name and conversation, where that runs on this computer.
-fn speaks_here(detail: &GroupChatDetail, here: &str) -> Option<(String, String)> {
+/// The next change of what `of` tells; none to come where nothing does.
+async fn moved<T>(of: &mut Option<watch::Receiver<T>>) {
+    if let Some(told) = of
+        && told.changed().await.is_ok()
+    {
+        return;
+    }
+    std::future::pending().await
+}
+
+/// This computer's own conversations, and those on the others as their lists here have them.
+pub struct Everywhere {
+    pub engine: kuvo_engine::Engine,
+    pub peers: Reader,
+}
+
+impl Lines for Everywhere {
+    fn doing(&self, conversation: String, prompt: String) -> BoxStream<'static, Doing> {
+        self.engine.doing(conversation, prompt)
+    }
+
+    fn elsewhere(&self, conversation: String) -> BoxStream<'static, Doing> {
+        let mut peers = self.peers.clone();
+        async_stream::stream! {
+            let mut last = None;
+            loop {
+                let doing = listed(&peers, &conversation);
+                if last.as_ref() != Some(&doing) {
+                    last = Some(doing.clone());
+                    yield doing;
+                }
+                if peers.changed().await.is_err() {
+                    return;
+                }
+            }
+        }
+        .boxed()
+    }
+}
+
+/// What the computer that has `conversation` last told of it.
+fn listed(peers: &Reader, conversation: &str) -> Doing {
+    let view = peers.view();
+    let owner = view.owner_of(RecordScope::Session, conversation, peers.now());
+    let Some(key) = owner.and_then(|owner| owner.key) else { return Doing::Unknown };
+    if view.peer_waits(&key, conversation) {
+        return Doing::known(true);
+    }
+    let works = view.peer_sessions(&key).into_iter().flatten().any(|row| row.id == conversation && row.facts.running == Some(true));
+    if works { Doing::known(false) } else { Doing::Unknown }
+}
+
+/// The speaker's name and conversation, and whether that runs on this computer.
+fn speaks(detail: &GroupChatDetail, here: &str) -> Option<(String, String, bool)> {
     let speaker = detail.speaker.as_ref()?;
     let person = &detail.members.iter().find(|member| member.person.member == *speaker)?.person;
-    person.conversation.clone().filter(|_| person.computer.key == here).map(|conversation| (person.name.clone(), conversation))
+    Some((person.name.clone(), person.conversation.clone()?, person.computer.key == here))
 }
 
 /// A group chat's detail with what its speaker does now, which only ever changes that.
@@ -69,10 +137,13 @@ impl Told {
     fn new(mut detail: GroupChatDetail, lines: Option<&dyn Lines>, here: &str) -> Self {
         // Neither a peer's line nor the prompt id goes to the app.
         detail.line = None;
-        let speaks = lines.zip(speaks_here(&detail, here)).zip(detail.speaker_prompt.take());
-        let (name, doing) = match speaks {
-            Some(((lines, (name, conversation)), prompt)) => (name, lines.doing(conversation, prompt)),
-            None => (String::new(), futures_util::stream::empty().boxed()),
+        let prompt = detail.speaker_prompt.take();
+        // (Elsewhere: once its turn has begun there, and while that computer is heard from.)
+        let begun = detail.waiting.as_ref().is_some_and(|w| w.why == Why::NoReply);
+        let (name, doing) = match lines.zip(speaks(&detail, here)).zip(prompt) {
+            Some(((lines, (name, conversation, true)), prompt)) => (name, lines.doing(conversation, prompt)),
+            Some(((lines, (name, conversation, false)), _)) if begun => (name, lines.elsewhere(conversation)),
+            _ => (String::new(), futures_util::stream::empty().boxed()),
         };
         let begins = detail.waiting.as_ref().filter(|w| w.why == Why::NoReply).and_then(|w| {
             let been = Duration::from_millis(kuvo_store::now_ms_u64().saturating_sub(w.since.as_u64()?));
@@ -121,7 +192,8 @@ impl Told {
         if let Some(waiting) = self.detail.waiting.as_mut().filter(|w| w.why == Why::NoReply) {
             if busy {
                 (waiting.why, waiting.why_words) = (Why::Queued, view::AFTER_ITS_TASK.into());
-            } else if self.begins.is_some() {
+            } else if self.begins.is_some() || self.detail.line.is_some() {
+                // (Its line says what it does.)
                 waiting.why_words.clear();
             }
         }
@@ -172,7 +244,7 @@ fn followed(mut rx: watch::Receiver<Arc<GroupChatDetail>>, lines: Option<Arc<dyn
 
 fn refusal(error: GroupChatError) -> Refusal {
     let status = match error {
-        GroupChatError::Refused(_) => StatusCode::BAD_REQUEST,
+        GroupChatError::Refused(_) | GroupChatError::NoTurn => StatusCode::BAD_REQUEST,
         GroupChatError::Conflict | GroupChatError::Held => StatusCode::CONFLICT,
         GroupChatError::Missing => StatusCode::NOT_FOUND,
         GroupChatError::Unavailable(_) | GroupChatError::Unsupported => StatusCode::SERVICE_UNAVAILABLE,

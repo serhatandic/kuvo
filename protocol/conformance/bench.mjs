@@ -12,15 +12,16 @@ import { standInEngine } from "./engine.mjs";
 /**
  * With `agents`, each computer's conversations run on the scripted Antigravity (`acp.mjs`): `computer.agents`
  * seeds and scripts them, and an older release's bridge runs beside its resident.
+ * `relay`: makes another relay than the stand-in, given a folder for it (`real-relay.mjs`).
  */
-export async function bench(t, { handover = false, orderedMessages = false, presenceEvents = false, agents: withAgents = false } = {}) {
+export async function bench(t, { handover = false, orderedMessages = false, presenceEvents = false, agents: withAgents = false, relay: ownRelay } = {}) {
   const binary = boxBinary();
   const root = fs.realpathSync(scratch());
   const children = [];
   const engines = [];
   const homes = [];
   const leases = relayLeaseStandIn({ transferStartsNow: handover });
-  const relay = await localRelay({ request: leases.request, presenceEvents });
+  const relay = ownRelay ? await ownRelay(path.join(root, "relay")) : await localRelay({ request: leases.request, presenceEvents });
   t.after(async () => {
     for (const child of children.reverse()) await child.stop();
     for (const home of homes) await stopFixtureHolders(home);
@@ -29,7 +30,7 @@ export async function bench(t, { handover = false, orderedMessages = false, pres
   });
   return {
     relay, leases,
-    async computer(name, implementation = binary, configure = () => ({}), { canonical = false } = {}) {
+    async computer(name, implementation = binary, configure = () => ({}), { canonical = false, called = name } = {}) {
       const folder = path.join(root, name);
       // (A scenario's own fixtures go in its computer's folder: there before it's configured.)
       fs.mkdirSync(folder, { recursive: true });
@@ -53,7 +54,7 @@ export async function bench(t, { handover = false, orderedMessages = false, pres
       privateHome(home);
       write(path.join(home, "folder-version.json"), '{"version":23}\n');
       write(path.join(home, "run", "engine.json"), JSON.stringify(engine.record));
-      write(path.join(home, "run", "link.json"), JSON.stringify({ phones: [], name }));
+      write(path.join(home, "run", "link.json"), JSON.stringify({ phones: [], name: called }));
       // (An older release's bridge keeps its agents across resident restarts, as it does at home.)
       let bridge;
       const keepBridge = async runWith => {

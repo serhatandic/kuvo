@@ -76,6 +76,42 @@ fn needs_invite_lease(invite: &crate::installer::Invitation, now: u64, left: &[S
 }
 
 impl Owner {
+    /// Until when a code to add a computer runs, or the adding it was used for (`lease::wall`): the
+    /// computer that has it writes to this one before it's one of the setup. A while longer, and
+    /// for a cancelled one too: whoever still tries it is told so.
+    pub(super) fn code_until(&self) -> Option<u64> {
+        const AFTER: u64 = 5 * 60_000;
+        let (now, left) = (lease::wall(), self.roster().map(|roster| roster.left).unwrap_or_default());
+        self.link
+            .installer_invites
+            .values()
+            .filter(|invite| {
+                !invite.claim.as_ref().is_some_and(|claim| left.contains(&claim.key))
+                    && !["activated", "credentialsCompleted"].iter().any(|flag| invite.extra.get(*flag) == Some(&Value::Bool(true)))
+            })
+            .map(|invite| invite.claim.as_ref().map_or(invite.expires, |claim| claim.until).saturating_add(AFTER))
+            .filter(|until| *until > now)
+            .max()
+    }
+
+    /// Tells the relay connection what it stays for. It knows by itself whom it lets write: the
+    /// setup's other computers and older paired ones. What it can't know is here, and is all there
+    /// is: whoever else can reach this computer through the relay was given a code by it, or is a
+    /// computer that a removal is still to be told to or that may not know yet it's done with, or its
+    /// old main that must hear it's done.
+    pub(super) fn stay_connected(&self) {
+        let Some(network) = &self.network else { return };
+        let awaited = self.awaited();
+        let stay = self.code_until().is_some()
+            || !awaited.is_empty()
+            || self.recorded_unheard()
+            || installer_pending(&self.link)
+            || ["localUnlink", "setupMerge"].iter().any(|field| {
+                self.link.extra.get(*field).is_some_and(|value| !value.is_null())
+            });
+        network.relay.stay(stay, awaited);
+    }
+
     pub(super) fn relay_roster_dirty(&self) -> bool {
         self.roster()
             .is_ok_and(|roster| roster.boxes.len() == 1 && !roster.left.is_empty())
@@ -102,6 +138,11 @@ impl Owner {
     }
 
     pub(super) async fn tick(&mut self) -> Result<(), Error> {
+        self.tick_with(None).await
+    }
+
+    /// `vouched`: the lease by its main's word (`Client::vouch`), where the relay needn't be asked.
+    pub(super) async fn tick_with(&mut self, vouched: Option<lease::Observation>) -> Result<(), Error> {
         if self.subagents_dirty && super::subagents::mirror(&self.files, &self.link).is_ok() {
             self.subagents_dirty = false;
             self.refresh();
@@ -119,13 +160,23 @@ impl Owner {
         self.offer_subagent_import().await?;
         if !self.lease_needed() {
             self.primary_bot_tick().await;
+            self.names_tick().await;
             if !self.subagents_dirty { self.next = None; }
             return Ok(());
         }
         // (Before the lease, which can take a while to hear back: a member's report goes as soon
         // as its copy of the reports allows.)
         self.primary_bot_tick().await;
-        self.observe_lease().await
+        let observed = self.observe_lease(vouched).await;
+        self.names_tick().await;
+        observed
+    }
+
+    /// (Like Chief's, it never holds up the lease: a failure is retried next tick.)
+    async fn names_tick(&mut self) {
+        if let Err(error) = self.number_doubles().await {
+            eprintln!("telling computers of one name apart: {error}");
+        }
     }
 
     /// (Chief's report and decision never hold up the lease: a failure is retried next tick.)
@@ -137,7 +188,7 @@ impl Owner {
     }
 
     pub(super) async fn tick_for_add(&mut self) -> Result<(), Error> {
-        self.observe_lease().await
+        self.observe_lease(None).await
     }
 
     pub(super) async fn announce_lease(&self) {
@@ -145,18 +196,23 @@ impl Owner {
         let Ok(own) = self.own() else { return };
         let Ok(roster) = self.roster() else { return };
         let usage = super::analytics::place(&self.link);
-        for peer in roster.boxes.iter().filter(|peer| peer.key != own.public) {
-            // This message is only a hint to read the authoritative relay, not a lease grant.
+        let library = self.link.marketplace_sequence();
+        for peer in roster.hosts(&own.public) {
+            // (One that's away asks the relay itself once it's back.)
+            if self.handle.heard.get().is_some_and(|peers| peers.view().away(&peer.key)) {
+                continue;
+            }
+            // Never a grant: it only shows a member that the main is still there.
             self.send_authority(
-                &peer.key,
-                json!({"kind":"lease-changed", "term":seen.term, "expires":seen.expires, "usage":usage}),
+                &encode(&peer.key),
+                json!({"kind":"lease-changed", "term":seen.term, "expires":seen.expires, "marketplaceSequence":library, "usage":usage}),
             )
             .await;
         }
     }
 
-    async fn observe_lease(&mut self) -> Result<(), Error> {
-        let observed = self.read_lease().await;
+    async fn observe_lease(&mut self, vouched: Option<lease::Observation>) -> Result<(), Error> {
+        let observed = self.read_lease(vouched).await;
         if observed.is_err() {
             // (No word now on who is main.)
             *self.handle.lease_holder.lock().unwrap() = None;
@@ -164,7 +220,7 @@ impl Owner {
         observed
     }
 
-    async fn read_lease(&mut self) -> Result<(), Error> {
+    async fn read_lease(&mut self, vouched: Option<lease::Observation>) -> Result<(), Error> {
         let Ok(setup) = self.link.setup().cloned() else {
             return Ok(());
         };
@@ -191,10 +247,11 @@ impl Owner {
         } else {
             (Action::Read, 0)
         };
-        let mut observation = self
-            .lease
-            .request(&self.files, &self.link, own, action, term, None)
-            .await?;
+        let by_word = vouched.is_some();
+        let mut observation = match vouched {
+            Some(lease) => Some((lease, 0)),
+            None => self.lease.request(&self.files, &self.link, own, action, term, None).await?,
+        };
         if setup.role == Role::Primary {
             match observation.as_ref() {
                 None if self.lease.seen.is_none() => {
@@ -311,14 +368,9 @@ impl Owner {
                 self.next_digest = Instant::now() + Duration::from_secs(10);
                 self.publish(true).await?;
             }
-            self.send_authority(
-                &primary,
-                json!({
-                    "kind": "available", "wantsTip": wants_tip,
-                    "marketplaceSequence": self.link.marketplace_reported(), "largeSkills": true, "skillFiles": true,
-                }),
-            )
-            .await;
+            if !by_word || wants_tip {
+                self.say_available(wants_tip).await;
+            }
             if let Some(lease) = self
                 .lease
                 .seen
@@ -333,6 +385,19 @@ impl Owner {
             }
         }
         self.unlink_previous_main().await
+    }
+
+    /// Asks the main for what this member lacks.
+    pub(super) async fn say_available(&self, wants_tip: bool) {
+        let Ok(setup) = self.link.setup() else { return };
+        self.send_authority(
+            &setup.position.primary,
+            json!({
+                "kind": "available", "wantsTip": wants_tip,
+                "marketplaceSequence": self.link.marketplace_reported(), "largeSkills": true, "skillFiles": true,
+            }),
+        )
+        .await;
     }
 
     pub(super) fn provisional(&self, key: &str) -> bool {
@@ -492,6 +557,10 @@ impl Owner {
             }
             // (Also at a wake: the relay connects anew then.)
             relay::RelayEvent::Disconnected(_) => self.unhear_usage(),
+            // (A computer that was removed and hasn't heard, or not finished with it.)
+            relay::RelayEvent::Back(_) => {
+                self.tell_unlinks_back().await;
+            }
             relay::RelayEvent::Connected(_) => {
                 self.unhear_usage();
                 if let Some(peers) = self.handle.heard.get() {
@@ -499,6 +568,10 @@ impl Owner {
                 }
                 self.next = Some(Instant::now());
                 self.next_edits = Some(Instant::now());
+                if self.pending_unlinks() || self.link.extra.contains_key("localUnlink") {
+                    self.tell_unlinks_now();
+                    self.tell_unlinks().await;
+                }
                 // A socket opening tells us nothing about the remote disk.
                 // Ask for inventories before sending checkpoints or replicas.
                 if self.link.setup().is_ok_and(|setup| setup.role == Role::Primary) && self.identity.is_some() {
@@ -510,7 +583,7 @@ impl Owner {
                     self.publish(true).await?;
                 }
             }
-            relay::RelayEvent::Mail { key, envelope, .. }
+            relay::RelayEvent::Mail { key, envelope, received, .. }
                 if [
                     "docs",
                     "setupAuthority",
@@ -536,7 +609,7 @@ impl Owner {
                     self.phone_sync(&from, given).await?;
                 }
                 if let Some(given) = envelope.0.get("setupAuthority") {
-                    self.receive_authority(&from, given).await?;
+                    self.receive_authority(&from, given, *received).await?;
                 }
                 if let Some(edit) = envelope
                     .0
@@ -702,7 +775,7 @@ impl Owner {
         Ok(())
     }
 
-    async fn refresh_exports(&mut self) -> Result<(), Error> {
+    pub(super) async fn refresh_exports(&mut self) -> Result<(), Error> {
         if self.can_write().is_err() {
             self.exports.clear();
             return Ok(());
@@ -1334,6 +1407,10 @@ pub(super) fn provisional_in(link: &crate::model::Link, key: &str) -> bool {
 #[cfg(test)]
 #[path = "marketplace_replication_tests.rs"]
 pub(super) mod marketplace_replication_tests;
+
+#[cfg(test)]
+#[path = "lease_word_tests.rs"]
+mod lease_word_tests;
 
 #[cfg(test)]
 #[path = "older_computer_tests.rs"]

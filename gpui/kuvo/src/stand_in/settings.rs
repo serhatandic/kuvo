@@ -1258,7 +1258,8 @@ pub fn said_of(account: &Value, offered: &Value, agents: bool, ended: Option<&st
                 Some("external") => format!("Credentials on {computer}"),
                 _ => String::new(),
             };
-            let who = if label != name && label.to_lowercase() != kind.to_lowercase() { label } else { String::new() };
+            let nameless = if kind.is_empty() { "oauth".to_owned() } else { kind.to_lowercase() };
+            let who = if label != name && label.to_lowercase() != nameless { label } else { String::new() };
             let line = if each["type"] == "env" {
                 format!("From {}", Some(text(&each["name"])).filter(|name| !name.is_empty()).unwrap_or_else(|| "its environment".into()))
             } else if !kind.is_empty() {
@@ -1315,6 +1316,7 @@ pub fn said_of(account: &Value, offered: &Value, agents: bool, ended: Option<&st
     let environment: Vec<String> = offered["environment"].as_array().map(|all| all.iter().filter_map(|each| each.as_str().map(str::to_owned)).collect()).unwrap_or_default();
     let line = match (state, in_use) {
         ("notInstalled", _) => format!("Not installed on {computer}"),
+        ("ended", _) if !agents && meta["subscriptionEnded"] == true => "Subscription ended".into(),
         ("ended", _) => "Sign-in ended".into(),
         ("problem", Some(first)) => first.3.clone(),
         ("unchecked", _) => "Couldn’t check the sign-in just now".into(),
@@ -1325,7 +1327,8 @@ pub fn said_of(account: &Value, offered: &Value, agents: bool, ended: Option<&st
         ("signedIn", Some(_)) if agents && meta["accountName"].is_string() => text(&meta["accountName"]),
         ("signedIn", Some(first)) => {
             let line = if first.2 { format!("Signed in {} {}", if listed[0]["what"] == true { "with" } else { "as" }, first.1) } else { first.0["line"].as_str().unwrap_or_default().to_owned() };
-            let line = if said.len() > 1 { format!("{line} · {} accounts", said.len()) } else { line };
+            let keys = !agents && listed.iter().all(|each| each["type"] == "env" || each["method"] == "key");
+            let line = if said.len() > 1 { format!("{line} · {} {}", said.len(), if keys { "keys" } else { "accounts" }) } else { line };
             // What a coding agent says it needs while it still runs, as the box adds it.
             let needs = if agents { text(&meta["message"]) } else { String::new() };
             let needs = needs.strip_suffix('.').unwrap_or(&needs);

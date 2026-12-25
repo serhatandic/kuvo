@@ -217,6 +217,30 @@ fn insights_opens_at_once_on_the_boxs_last_summary_marked_as_updating(cx: &mut T
 }
 
 #[gpui::test]
+fn figures_without_another_computers_latest_never_pass_for_current(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_insights(Sample::ComputersUpdating);
+    let (_, cx) = insights(cx, stand_in.clone());
+    // On its way: the last figures at once, marked, and never said to be of just now.
+    assert!(shown(cx, "insights-total-cost") && shown(cx, "insights-updating-mark"));
+    assert!(!shown(cx, "insights-counted") && !shown(cx, "insights-computers"));
+    // It came: asked again within seconds, not at the next slow turn.
+    stand_in.set_insights(Sample::Full);
+    cx.executor().advance_clock(std::time::Duration::from_secs(3));
+    cx.run_until_parked();
+    assert!(!shown(cx, "insights-updating-mark") && shown(cx, "insights-counted") && !shown(cx, "insights-computers"));
+    // It went offline: how old its figures are is said over them, for as long as it's so.
+    stand_in.set_insights(Sample::ComputersAway(1));
+    cx.executor().advance_clock(std::time::Duration::from_secs(21));
+    cx.run_until_parked();
+    assert!(shown(cx, "insights-total-cost") && shown(cx, "insights-computers-0") && !shown(cx, "insights-updating-mark"));
+    stand_in.set_insights(Sample::Full);
+    cx.executor().advance_clock(std::time::Duration::from_secs(21));
+    cx.run_until_parked();
+    assert!(!shown(cx, "insights-computers"));
+}
+
+#[gpui::test]
 fn refresh_asks_the_box_to_count_again_and_shows_its_new_numbers_in_place(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_, cx) = insights(cx, stand_in.clone());

@@ -232,8 +232,9 @@ fn a_bot_on_another_computer_takes_work_from_the_bots_you_check(cx: &mut TestApp
 /// A bot with `count` sessions that ended, one at work and one waiting on you.
 fn many_sessions(count: usize) -> Vec<Value> {
     let session = |id: String, state: &str, at: usize| json!({"session":id,"title":format!("Task {at}"),"folder":"/home/sam/website","project":"/home/sam/website","state":state,"started":NOW - at as f64 * 60_000.});
+    let ended = |id: String, state: &str, at: usize| { let mut row = session(id, state, at); row["ended"] = json!(NOW - at as f64 * 60_000. + 30_000.); row };
     let mut sessions = vec![session("ses_working".into(), "working", 1), session("ses_asking".into(), "asking", 2)];
-    sessions.extend((0..count).map(|at| session(format!("ses_{at}"), if at == 1 { "failed" } else { "finished" }, at + 3)));
+    sessions.extend((0..count).map(|at| ended(format!("ses_{at}"), if at == 1 { "failed" } else { "finished" }, at + 3)));
     sessions
 }
 

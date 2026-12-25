@@ -3,7 +3,7 @@
 //! written, so going back to it finds its own chats as it left them.
 //! The actor serializes changes. The disk lock also fences an overlapping
 //! resident during restart, including the version check before replacement.
-use super::{MailKind, PeerJournal, earlier, service, Reply, GroupChat, GroupChatError, GroupChatId, GroupChatStore};
+use super::{GroupChatMail, MailKind, PeerJournal, earlier, service, Reply, GroupChat, GroupChatError, GroupChatId, GroupChatStore};
 use kuvo_store::{files, locks::LineLock};
 use serde::{Deserialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -81,6 +81,14 @@ fn has_files(body: &MailKind) -> bool {
         MailKind::Files { .. } => true,
         _ => false,
     }
+}
+
+fn without_lead(mail: &GroupChatMail) -> GroupChatMail {
+    let mut mail = mail.clone();
+    if let MailKind::Start { lead, .. } = &mut mail.body {
+        *lead = None;
+    }
+    mail
 }
 
 fn journal_name(journal: &PeerJournal) -> Reply<String> {
@@ -260,6 +268,10 @@ impl GroupChatStore for Store {
         // Only the acknowledgement may advance, and until then whether it left this computer. A
         // repeated enqueue must never undo a received ack, even if it carries the original digest.
         let (acknowledged, unsent) = (current.acknowledged, current.unsent);
+        // A new session's start gains what its leader may do as it leaves, once.
+        if unsent && !journal.unsent && without_lead(&current.mail) == without_lead(&journal.mail) {
+            (current.mail, current.digest) = (journal.mail.clone(), journal.digest.clone());
+        }
         current.acknowledged = journal.acknowledged;
         current.unsent = journal.unsent;
         if current != *journal {

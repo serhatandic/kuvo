@@ -408,6 +408,11 @@ impl Book {
             &serde_json::to_vec(self).map_err(std::io::Error::other)?,
         )
     }
+    pub(super) fn revision(&self, id: &str) -> Value {
+        self.peers.get(id).map_or(Value::Null, |peer| {
+            json!({"digest": peer.digest, "fallbackRevision": fallback_revision(&peer.accounts)})
+        })
+    }
     pub(super) fn has_copy(&self, id: &str) -> bool {
         self.peers.get(id).is_some_and(|peer| peer.digest.is_some())
     }
@@ -594,6 +599,16 @@ impl Snapshot {
         mail["fallbackRevision"] = json!(self.fallback_revision);
         mail["check"] = json!(true);
         mail
+    }
+    /// What makes a copy with the revision `has` this one.
+    pub fn since(&self, has: &Value, at: i64) -> Value {
+        if has["digest"].is_null() || has["fallbackRevision"] != self.fallback_revision {
+            self.full(at, false, false)
+        } else if has["digest"] == self.digest {
+            self.heartbeat(at)
+        } else {
+            self.recent(at)
+        }
     }
     pub fn heartbeat(&self, at: i64) -> Value {
         self.with_fresh(json!({"kind":"usage","at":at,"digest":self.digest}))

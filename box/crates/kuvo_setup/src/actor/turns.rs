@@ -40,6 +40,7 @@ impl Owner {
     pub(super) async fn run(mut self) {
         let mut watching = self.watching();
         self.usage.note_off(&self.link);
+        self.stay_connected();
         loop {
             match kuvo_server::supervised::guard("This computer's setup", self.step(&mut watching)).await {
                 Ok(true) => {}
@@ -141,7 +142,11 @@ impl Owner {
             number_files,
             maintenance,
         } = watching;
-        let until = [self.next, self.next_edits, *maintenance, self.next_whats_new_offer, self.usage.quiet_until]
+        // (A code that runs out here is the last reason to stay connected.)
+        let code_ends = self.code_until().map(|until| {
+            Instant::now() + Duration::from_millis(until.saturating_sub(lease::wall()).max(1))
+        });
+        let until = [self.next, self.next_edits, *maintenance, self.next_whats_new_offer, code_ends, self.usage.quiet_until]
             .into_iter()
             .flatten()
             .min();
@@ -166,6 +171,8 @@ impl Owner {
                     self.next = Some(Instant::now());
                     self.next_edits = Some(Instant::now());
                     *maintenance = Some(Instant::now());
+                    // (A computer that's to hear it was removed may have come back among those.)
+                    self.tell_unlinks_now();
                 }
                 Err(broadcast::error::RecvError::Closed) => self.network = None,
             },
@@ -200,8 +207,7 @@ impl Owner {
                 }
                 if maintenance.is_some_and(|at| at <= Instant::now()) {
                     self.prepare_wipe().await;
-                    if let Err(error) = self.resume_local_unlink().await { eprintln!("setup unlink cleanup: {error}"); }
-                    if let Err(error) = self.offer_unlinks().await { eprintln!("setup removal delivery: {error}"); }
+                    if self.next_unlink <= Instant::now() { self.tell_unlinks().await; }
                     self.expire_handover().await;
                     self.expire_device_changes();
                     self.expire_model_stars();
@@ -224,6 +230,7 @@ impl Owner {
         if self.next.is_none() && self.lease_needed() {
             self.next = Some(Instant::now());
         }
+        self.stay_connected();
         true
     }
 }

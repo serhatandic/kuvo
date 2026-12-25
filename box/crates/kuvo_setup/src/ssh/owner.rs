@@ -339,6 +339,7 @@ impl Owner {
                                 Some(computer)
                             }
                             Completed::New(computer) => {
+                                now.seen.name.clone_from(&computer.name);
                                 now.seen.title =
                                     format!("{} is one of your computers", now.seen.name);
                                 Some(computer)
@@ -629,7 +630,9 @@ impl Job {
                 .unwrap_or("Couldn’t keep the SSH address.")
                 .into());
         }
-        Ok(Completed::New(computer))
+        // (Its name here has a number where another computer had it already.)
+        let name = done.value["name"].as_str().map_or(computer.name, str::to_owned);
+        Ok(Completed::New(Computer { key: computer.key, name }))
     }
 
     pub(super) async fn finish_enrollment(
@@ -670,7 +673,7 @@ impl Job {
         self.step("joining", StepState::Now, "").await?;
         let invite = self
             .setup
-            .request_command(Command::InstallerCode(None, self.by.clone()))
+            .request_command(Command::SshInstallerCode(self.by.clone()))
             .await
             .map_err(|error| error.to_string())?;
         let code = invite.value["code"].as_str().ok_or_else(|| {

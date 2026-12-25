@@ -5,6 +5,9 @@ use super::*;
 pub const BOT_DELETE_CHECK: &str = "bots.held.check";
 /// This computer requests history when a probe's fallback price flags differ.
 pub const USAGE_FALLBACK_REVISION: &str = "line.usage-fallback-revision";
+/// Answers for its usage when asked, and asks for others' when somebody looks at it: between two that
+/// say so, none is sent unasked.
+pub const USAGE_ON_DEMAND: &str = "line.usage-on-demand";
 
 /// What a computer says it reads of the setup's values: the analytics switch, and your
 /// instructions for every session.
@@ -357,7 +360,7 @@ impl View {
                 self.announced.get(&key).is_some_and(|said| !said.announces(scope, id))
                     && (key != last || answers(&key))
             })
-            && (here || self.relay_connected)
+            && (here || self.relay_connected || self.roster.members.is_empty())
     }
 
     /// A peer has announced itself on the wire, including older peers without features.
@@ -613,6 +616,21 @@ impl View {
         Some(&self.lists.get(key)?.value.sessions)
     }
 
+    /// Whether that computer last told that `session` waits for the person.
+    pub fn peer_waits(&self, key: &ComputerKey, session: &str) -> bool {
+        self.lists.get(key).is_some_and(|lists| lists.value.waiting.iter().any(|row| row.session == session))
+    }
+
+    /// Whether `session` of `peer` (none: this computer's) was made for a group chat and waits for the
+    /// person: no list of sessions has it, so its group chat says so.
+    pub fn asks_in_group_chat(&self, peer: Option<&ComputerKey>, session: &str) -> bool {
+        let asks = lists::asks_in_group_chat;
+        match peer {
+            None => self.local.list.as_ref().and_then(|list| list.sessions.get(session)).is_some_and(|row| asks(&row.facts)),
+            Some(key) => self.peer_sessions(key).into_iter().flatten().any(|row| row.id == session && asks(&row.facts)),
+        }
+    }
+
     pub fn announcement(&self, key: &str) -> Option<&crate::directory::Announcement> {
         self.announced.get(key)
     }
@@ -668,11 +686,17 @@ impl View {
         // Peer mail capabilities, not new client route features.
         features.push(crate::setup_lists::LIST_DELTA_FEATURE);
         features.push(delta::REVISION);
+        features.push(delta::CHECK);
         features.push(AGENTS_REVISION);
+        features.push(AGENTS_DELTA);
         features.push(ARCHIVE_REVISION);
         features.push(ACTIVITY_REVISIONS);
         features.push(crate::copy_delta::FEATURE);
         features.push(USAGE_FALLBACK_REVISION);
+        features.push(USAGE_ON_DEMAND);
+        features.push(crate::session_follow::TOGETHER_FEATURE);
+        features.push(kuvo_wire::mail::BYTES);
+        features.push(crate::ownership::TELLS_HELD);
         features.push(lists::accounts::FEATURE);
         features.push(lists::asked::FEATURE);
         features.push(crate::outbox::LETTER_PARTS);

@@ -157,7 +157,9 @@ pub fn restrict_folder(folder: &Path) -> io::Result<()> {
     crate::windows::private_folder(folder)
 }
 
-// Windows exposes no equivalent of fsync on a directory.
+/// Nothing to do: Windows exposes no equivalent of fsync on a directory. A name is kept by the
+/// move that makes it (`move_file`, `MOVEFILE_WRITE_THROUGH`, which returns once it's on the disk),
+/// of a file whose own bytes were flushed before (`sync_all`, `FlushFileBuffers`).
 pub fn sync_dir(_: &Path) -> io::Result<()> {
     Ok(())
 }
@@ -174,8 +176,9 @@ pub fn write_out(path: &Path, folder: bool) -> io::Result<()> {
     open_for_sync(path)?.sync_all()
 }
 
-pub fn settle_disk(_: &Path) -> io::Result<()> {
-    Ok(())
+/// Nothing left to wait for, as with `sync_dir`.
+pub fn settle_disks<'a>(paths: impl IntoIterator<Item = &'a Path>) -> io::Result<Vec<&'a Path>> {
+    Ok(paths.into_iter().collect())
 }
 
 fn wide(path: &Path) -> io::Result<Vec<u16>> {
@@ -325,12 +328,6 @@ pub fn remove_file(path: &Path) -> io::Result<()> {
     retry(None, || fs::remove_file(path))
 }
 
-pub fn launcher_runs(pid: u32) -> io::Result<bool> {
-    // COMPAT(2027-03-11): Legacy shell owners never ran natively. Leave any live PID alone.
-    // Goes when all supported peers, clients and rollback releases use the replacement.
-    Ok(crate::process::ProcessIdentity::read(pid)?.is_some())
-}
-
 pub fn directory_conflict(error: &io::Error) -> bool {
     matches!(
         error.raw_os_error().map(|code| code as u32),
@@ -340,10 +337,6 @@ pub fn directory_conflict(error: &io::Error) -> bool {
 
 pub fn open_for_sync(path: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).open(path)
-}
-
-pub fn directory_id(path: &Path) -> Option<u64> {
-    directory_id_of(&fs::metadata(path).ok()?)
 }
 
 pub fn directory_id_of(meta: &Metadata) -> Option<u64> {

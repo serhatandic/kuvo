@@ -23,6 +23,8 @@ use std::{
 pub(super) mod lineage;
 #[path = "insight_peers.rs"]
 mod peers;
+#[path = "insight_notes.rs"]
+mod notes;
 #[path = "insight_rail.rs"]
 mod rail;
 #[path = "insight_summary.rs"]
@@ -81,7 +83,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 /// The index's schema steps; its format version is how many there are.
 const STEPS: [fn(&Connection) -> rusqlite::Result<()>; 1] = [|db| db.execute_batch(SQL)];
 /// COMPAT(2027-03-11): The index from before #5574, its records' bodies whole: an older box reads it. This one moves
-/// it to `INDEX` once, at a quiet time (`keep`), and doesn't write it again.
+/// it to `INDEX` once (`keep`), and doesn't write it again.
 /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 pub(crate) const OLDER_INDEX: &str = "insights.sqlite";
 /// The index, its records' bodies kept without what their columns hold (#5574, `slim`): a new
@@ -179,9 +181,6 @@ pub struct Service {
     hostname: String,
     machine_identity: Arc<std::sync::OnceLock<String>>,
     gate: Arc<Mutex<()>>,
-    // When Insights was last asked for anything (`hold`, or a summary): retention's one-time
-    // rebuild waits for a long quiet.
-    activity: Arc<std::sync::atomic::AtomicI64>,
     caught_up: Arc<std::sync::atomic::AtomicBool>,
     // A read-only scan confirms freshness without making the durable index dirty.
     local_counted: Arc<std::sync::atomic::AtomicI64>,
@@ -205,6 +204,16 @@ pub struct Service {
     peer_observations: Arc<Mutex<BTreeMap<String, (Value, Value)>>>,
     // When all of a computer's usage was last here, by this one's clock.
     peer_whole: Arc<Mutex<BTreeMap<String, i64>>>,
+    // The computers whose time in there is still to be read from the index, and forgotten in it.
+    whole_due: Arc<Mutex<(BTreeSet<String>, BTreeSet<String>)>>,
+    // When somebody last looked at usage here, which is when others are asked for theirs.
+    looks: tokio::sync::watch::Sender<Looks>,
+    // Since when a computer's usage is awaited by who looks, and whether it was asked since. Gone
+    // once all of it came.
+    awaited: Arc<Mutex<BTreeMap<String, (i64, bool)>>>,
+    // When this computer last started, connected or lost its connection: which others are there and
+    // what they have isn't known at once.
+    reach_from: Arc<std::sync::atomic::AtomicI64>,
     prices: Arc<Mutex<Option<PriceBook>>>,
     history: Option<HistoryContext>,
     directory: Option<kuvo_peers::setup_lists::Reader>,
@@ -224,6 +233,12 @@ pub struct Service {
     cursor_reader: Option<super::standalone::Readers>,
     cursor_busy: Arc<tokio::sync::Mutex<()>>,
 }
+/// When somebody last looked (ms): at what was used, and at the accounts' hours (`kuvo/usage`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Looks {
+    pub insights: i64,
+    pub history: i64,
+}
 #[derive(Clone)]
 struct HistoryContext {
     settings: super::settings::Service,
@@ -240,7 +255,6 @@ impl Service {
             machine_identity: Arc::default(),
             alias: Arc::default(),
             gate: Arc::default(),
-            activity: Arc::default(),
             caught_up: Arc::default(),
             local_counted: Arc::default(),
             observed_stamps: Arc::default(),
@@ -255,6 +269,10 @@ impl Service {
             account_scans: Arc::default(),
             peer_observations: Arc::default(),
             peer_whole: Arc::default(),
+            whole_due: Arc::default(),
+            looks: tokio::sync::watch::channel(Looks::default()).0,
+            awaited: Arc::default(),
+            reach_from: Arc::default(),
             prices: Arc::default(),
             history: None,
             directory: None,
@@ -275,15 +293,9 @@ impl Service {
             cursor_busy: Arc::default(),
         }
     }
-    /// The Insights gate, held while the index is read or written. Each hold is Insights activity.
+    /// The Insights gate, held while the index is read or written.
     fn hold(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.touch();
         self.gate.lock().expect("insights gate")
-    }
-    /// Insights was asked for something.
-    fn touch(&self) {
-        self.activity
-            .store(kuvo_store::now_ms(), std::sync::atomic::Ordering::Release);
     }
     pub fn with_directory(mut self, directory: kuvo_peers::setup_lists::Reader) -> Self {
         self.directory = Some(directory);
@@ -569,6 +581,7 @@ impl Service {
 
     fn history_view(&self, params: BTreeMap<String, String>) -> Result<Value> {
         let now = kuvo_store::now_ms();
+        self.looks.send_modify(|looks| looks.history = now);
         let zone = params
             .get("zone")
             .and_then(|zone| TimeZone::get(zone).ok())

@@ -31,6 +31,24 @@ fn valid_sender(scope: &Scope, sender: &str) -> bool {
     scope.setup.is_some() && scope.peers.contains_key(sender)
 }
 
+/// For how long after somebody looked they're taken to still look: the app asks every 20 seconds.
+/// What a computer sent within that is shown as its latest.
+const LOOKING: i64 = 45_000;
+/// One in reach that hasn't answered for this long isn't awaited any more.
+const ANSWERS: i64 = 30_000;
+/// The question itself can wait for the index here, which says nothing about the other computer.
+const ASKED_WITHIN: i64 = 10 * 60_000;
+
+impl super::Looks {
+    /// Whether somebody looks at what was used at `now`.
+    pub fn at(&self, now: i64) -> bool {
+        (0..LOOKING).contains(&(now - self.insights))
+    }
+    pub fn at_history(&self, now: i64) -> bool {
+        (0..LOOKING).contains(&(now - self.history))
+    }
+}
+
 impl Service {
     pub(crate) fn peer_reads_whole(&self, service: &str, identity: &str, now: i64) -> bool {
         if self.scope().setup.is_none() {
@@ -121,18 +139,29 @@ impl Service {
     pub(super) fn scope(&self) -> Scope {
         self.scope.lock().expect("Insights origins").clone()
     }
+    /// Which computers there are as this one starts, before anyone can look: none of them was asked
+    /// yet, so none is called behind until they had time to answer.
+    pub fn peer_roster_at_start(&self, scope: Scope, now: i64) -> Result<()> {
+        self.reach_changed(now);
+        self.peer_roster(scope)
+    }
+    /// Which computers there are. Never waits for the index: a start does this, and opening the
+    /// index can take long (`peer_ages` reads what's in it).
     pub fn peer_roster(&self, scope: Scope) -> Result<()> {
         let mut old = self.scope.lock().expect("Insights origins");
         if *old == scope {
             return Ok(());
         }
         let roster = scope.setup.as_ref().map(|_| scope.peers.clone());
+        let new: Vec<_> = scope.peers.keys().filter(|id| old.setup != scope.setup || !old.peers.contains_key(*id)).cloned().collect();
+        let left: Vec<_> = old.peers.keys().filter(|id| old.setup == scope.setup && !scope.peers.contains_key(*id)).cloned().collect();
         if old.setup != scope.setup {
             self.peer_observations
                 .lock()
                 .expect("peer usage observations")
                 .clear();
             self.peer_whole.lock().expect("whole peer usage").clear();
+            self.awaited.lock().expect("awaited peer usage").clear();
         } else {
             self.peer_observations
                 .lock()
@@ -142,6 +171,14 @@ impl Service {
         }
         *old = scope;
         drop(old);
+        if roster.is_some() {
+            let mut due = self.whole_due.lock().expect("whole peer usage due");
+            for id in left {
+                due.0.remove(&id);
+                due.1.insert(id);
+            }
+            due.0.extend(new);
+        }
         self.changed_summary();
         let Some(roster) = roster else {
             return Ok(());
@@ -183,14 +220,17 @@ impl Service {
         Ok(accounts)
     }
     pub fn history_snapshot(&self, now: i64) -> Result<history_peers::Snapshot> {
-        // (A timed exchange with a peer, not a request: not Insights activity.)
-        let _gate = self.gate.lock().expect("insights gate");
+        let _gate = self.hold();
         let mut db = self.open()?;
         self.price_index(&mut db, now)?;
         Ok(history_peers::Snapshot::new(
             self.local_accounts(&db, now)?,
             now,
         ))
+    }
+    /// Which copy of its accounts' hours is here.
+    pub fn history_revision(&self, sender: &str) -> Value {
+        self.history_peers.lock().expect("usage peer book").revision(sender)
     }
     pub fn has_history(&self, sender: &str) -> bool {
         self.history_peers.lock().expect("usage peer book").has_copy(sender)
@@ -275,30 +315,129 @@ impl Service {
         });
         Ok(pending)
     }
-    /// The person's other computers whose latest usage may be missing though earlier usage came:
-    /// out of reach (`away`), on a version that doesn't send it (`older`), or connected without all of
-    /// it for an hour. `at`: when all of it last
-    /// came, unset where it hasn't since this process started.
-    pub(super) fn behind_computers(&self, selected: Option<&str>, pending: &Value, now: i64) -> Vec<Value> {
+    /// Somebody looks at usage here: the computers that send theirs only when asked are asked, and
+    /// awaited.
+    pub(super) fn looked(&self, now: i64) {
+        let scope = self.scope();
+        {
+            let whole = self.peer_whole.lock().expect("whole peer usage");
+            let mut awaited = self.awaited.lock().expect("awaited peer usage");
+            if !self.looks.borrow().at(now) {
+                awaited.clear();
+            }
+            for id in scope.on_demand.intersection(&scope.connected) {
+                if whole.get(id).is_none_or(|at| !(0..LOOKING).contains(&(now - at))) {
+                    awaited.entry(id.clone()).or_insert((now, false));
+                }
+            }
+        }
+        self.looks.send_modify(|looks| looks.insights = now);
+    }
+    /// This computer just started, connected or lost its connection.
+    pub fn reach_changed(&self, now: i64) {
+        self.reach_from.store(now, std::sync::atomic::Ordering::Relaxed);
+    }
+    /// Reads how old the usage kept from other computers is, known from before a restart too.
+    pub fn peer_ages(&self) -> Result<()> {
+        if !self.peer_ages_due() {
+            return Ok(());
+        }
+        let _gate = self.hold();
+        let db = self.open()?;
+        let due = || self.whole_due.lock().expect("whole peer usage due");
+        // (Each is due until it's done, as any can fail. The lock isn't held while the disk is
+        // waited for: who names the computers takes it.)
+        loop {
+            let Some(id) = due().1.first().cloned() else { break };
+            db.execute("DELETE FROM state WHERE key=?", [format!("peer-whole/{id}")])?;
+            due().1.remove(&id);
+        }
+        loop {
+            let Some(id) = due().0.first().cloned() else { break };
+            let at = get(&db, &format!("peer-whole/{id}"))?.and_then(|at| at.as_i64());
+            let mut due = due();
+            // (It can have left meanwhile.)
+            if due.0.remove(&id) && let Some(at) = at {
+                self.peer_whole.lock().expect("whole peer usage").entry(id).or_insert(at);
+            }
+        }
+        Ok(())
+    }
+    pub fn peer_ages_due(&self) -> bool {
+        *self.whole_due.lock().expect("whole peer usage due") != Default::default()
+    }
+    /// `sender` was asked for its usage: from now on its silence is its own.
+    pub fn asked(&self, sender: &str, now: i64) {
+        if let Some(awaited) = self.awaited.lock().expect("awaited peer usage").get_mut(sender).filter(|awaited| !awaited.1) {
+            *awaited = (now, true);
+        }
+    }
+    pub fn subscribe_looks(&self) -> tokio::sync::watch::Receiver<super::Looks> {
+        self.looks.subscribe()
+    }
+    /// When all of `sender`'s usage last came.
+    pub fn whole_at(&self, sender: &str) -> Option<i64> {
+        self.peer_whole.lock().expect("whole peer usage").get(sender).copied()
+    }
+    /// The person's other computers whose latest usage isn't here though earlier usage may be. First
+    /// those it's coming from now. Then those it may stay missing from: out of reach (`away`), on a
+    /// version that doesn't send it (`older`), or in reach and silent, or an hour without all of it
+    /// from one that sends each change. Nobody's silence is told of a computer that's itself cut
+    /// off (`cutOff`), nor before the others had time to answer. `at`: when all of it last came, unset where it never has.
+    pub(super) fn behind_computers(&self, selected: Option<&str>, pending: &Value, now: i64) -> (Vec<Value>, Vec<Value>) {
         let scope = self.scope();
         let whole = self.peer_whole.lock().expect("whole peer usage");
-        scope.peers.iter().filter(|(id, _)| selected.is_none_or(|key| key == *id)).filter_map(|(id, name)| {
+        let awaited = self.awaited.lock().expect("awaited peer usage");
+        let (mut updating, mut behind) = (vec![], vec![]);
+        let too_soon = (0..ANSWERS).contains(&(now - self.reach_from.load(std::sync::atomic::Ordering::Relaxed)));
+        for (id, name) in scope.peers.iter().filter(|(id, _)| selected.is_none_or(|key| key == *id)) {
             let at = whole.get(id).copied();
             let connected = scope.connected.contains(id);
-            let waited = pending.as_array().is_some_and(|pending| pending.iter().any(|each| each["id"] == **id));
-            if waited || connected && at.is_some_and(|at| at > now - 60 * 60 * 1000) {
-                return None;
-            }
-            let older = scope.unsupported.contains(id);
-            let mut row = json!({"id":id,"name":name,"away":!connected && !older});
-            if older {
-                row["older"] = json!(true);
-            }
+            let on_demand = scope.on_demand.contains(id);
+            let mut row = json!({"id":id,"name":name});
             if let Some(at) = at {
                 row["at"] = json!(at);
             }
-            Some(row)
-        }).collect()
+            let older = scope.unsupported.contains(id);
+            // (Nothing can come: only what came just now is its latest.)
+            if scope.cut_off && !too_soon && !older {
+                if at.is_none_or(|at| !(0..LOOKING).contains(&(now - at))) {
+                    row["away"] = json!(false);
+                    row["cutOff"] = json!(true);
+                    behind.push(row);
+                }
+                continue;
+            }
+            if connected && on_demand {
+                match awaited.get(id) {
+                    None => continue,
+                    Some((since, asked)) if now - since < if *asked { ANSWERS } else { ASKED_WITHIN } => {
+                        updating.push(row);
+                        continue;
+                    }
+                    Some(_) => {}
+                }
+            }
+            let waited = pending.as_array().is_some_and(|pending| pending.iter().any(|each| each["id"] == **id));
+            // (One that sends unasked is sending its first.)
+            if waited && (!on_demand || too_soon) {
+                updating.push(row);
+                continue;
+            }
+            if waited || connected && !on_demand && at.is_some_and(|at| at > now - 60 * 60 * 1000) {
+                continue;
+            }
+            if !older && too_soon {
+                updating.push(row);
+                continue;
+            }
+            row["away"] = json!(!connected && !older);
+            if older {
+                row["older"] = json!(true);
+            }
+            behind.push(row);
+        }
+        (updating, behind)
     }
     fn peer_cursor_from(db: &Connection, sender: &str, scope: &Scope) -> Result<Cursor> {
         let scope_hash = history_scope(scope);
@@ -316,8 +455,7 @@ impl Service {
         if !valid_sender(&scope, sender) {
             return Ok(None);
         }
-        // (A timed exchange with a peer, not a request: not Insights activity.)
-        let _gate = self.gate.lock().expect("insights gate");
+        let _gate = self.hold();
         let db = self.open()?;
         Ok(Some(Self::peer_cursor_from(&db, sender, &scope)?))
     }
@@ -326,8 +464,7 @@ impl Service {
         if !valid_sender(&scope, sender) {
             return Ok(None);
         }
-        // (A timed exchange with a peer, not a request: not Insights activity.)
-        let _gate = self.gate.lock().expect("insights gate");
+        let _gate = self.hold();
         let db = self.open()?;
         Ok(get(&db, &format!("served/{sender}"))?.and_then(|v| serde_json::from_value(v).ok()))
     }
@@ -541,10 +678,29 @@ impl Service {
             }
         }
         let changed = tx.total_changes() != before;
-        tx.commit()?;
         // (Without `scanned` it's still reading its own.)
-        if !more && scanned.is_some() {
-            self.peer_whole.lock().expect("whole peer usage").insert(sender.to_owned(), now);
+        let whole = !more && scanned.is_some();
+        // (Within a minute is near enough for how old it's said to be after a restart.)
+        let at = format!("peer-whole/{sender}");
+        if whole && get(&tx, &at)?.and_then(|at| at.as_i64()).is_none_or(|at| (now - at).abs() >= 60_000) {
+            set(&tx, &at, &json!(now))?;
+        }
+        tx.commit()?;
+        if whole {
+            // (All of it is new: nothing kept from before is to be read or forgotten.)
+            let mut due = self.whole_due.lock().expect("whole peer usage due");
+            due.0.remove(sender);
+            due.1.remove(sender);
+        }
+        {
+            let mut whole_at = self.peer_whole.lock().expect("whole peer usage");
+            let mut awaited = self.awaited.lock().expect("awaited peer usage");
+            if whole {
+                whole_at.insert(sender.to_owned(), now);
+                awaited.remove(sender);
+            } else if let Some(awaited) = awaited.get_mut(sender) {
+                *awaited = (now, true);
+            }
         }
         if let Some(observation) = observed {
             self.peer_observations

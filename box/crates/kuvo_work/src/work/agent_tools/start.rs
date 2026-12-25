@@ -3,7 +3,7 @@
 //! your computers, checked here first as a start is and sent with who's calling as this computer
 //! knows it. Both counted, and held to the limits you set for its bot (`limits`).
 
-use kuvo_engine::{ParentLead, StartSteps};
+use kuvo_engine::{GroupLeader, ParentLead, StartSteps};
 use kuvo_peers::{calls::note_homes, directory::Member};
 use serde_json::{Map, Value, json};
 
@@ -94,7 +94,7 @@ impl Caller {
 impl Work {
     /// On the leader's computer, before journaling the first outgoing
     /// Start. A retry replays that journal entry without counting it again.
-    /// The invitation has no field for the leader's additional blocks.
+    /// The leader's additional blocks aren't carried.
     pub async fn reserve_remote_group_chat_start(
         &self,
         invitation: &crate::group_chats::Invitation,
@@ -116,8 +116,106 @@ impl Work {
         Ok(())
     }
 
+    fn own_key(&self) -> Option<String> {
+        self.peers.view().roster.here.map(|key| kuvo_wire::keys::encode(&key))
+    }
+
+    /// Who starts a session on another computer (`as.start`), as this one knows it: its approval as
+    /// it comes to here now, its Don't Allows, its model, its line and the bot it works for.
+    async fn start_lead(&self, caller: &Caller) -> Value {
+        let data = &caller.data;
+        let approvals = crate::approval::Approvals::new(&self.home, self.settings.is_mac());
+        let bot = caller.works_for();
+        let approval = approvals
+            .of(
+                data,
+                bot.is_some(),
+                approvals.since_for_read(),
+                approvals.default_approval(),
+            )
+            .effective;
+        let held: Vec<Value> = caller
+            .lead(self)
+            .rules
+            .iter()
+            .filter(|rule| rule.effect != "allow" && rule.effect != "ask")
+            .map(|rule| json!(rule))
+            .collect();
+        let run = self.home.join("run");
+        let own = self.own_key();
+        let mut line: Vec<String> = line_of(data).into_iter().map(str::to_owned).collect();
+        line.push(caller.session.clone());
+        let line = line[line.len().saturating_sub(20)..].to_vec();
+        let homes: Map<String, Value> = line
+            .iter()
+            .filter_map(|session| {
+                let known = kuvo_peers::calls::known_home(&run, session)
+                    .map(|key| kuvo_wire::keys::encode(&key));
+                Some((session.clone(), json!(known.or(own.clone())?)))
+            })
+            .collect();
+        let model = &data["model"];
+        let model = match (model["providerID"].as_str(), model["id"].as_str()) {
+            (Some(provider), Some(id)) if !provider.is_empty() && !id.is_empty() => {
+                let mut model = json!({ "providerID": provider, "id": id });
+                if let Some(variant) = data["model"]["variant"]
+                    .as_str()
+                    .filter(|variant| !variant.is_empty())
+                {
+                    model["variant"] = json!(variant);
+                }
+                model
+            }
+            _ => Value::Null,
+        };
+        let limits = bot
+            .as_ref()
+            .and(limits_from(data["metadata"]["kuvo"].get("limits")));
+        let limits = bot
+            .as_ref()
+            .and_then(|bot| {
+                let here = crate::bots::here::BotHere::read(&self.bots, &bot.bot)?;
+                limits_from(here.described.get("work")?.get("limits"))
+            })
+            .or(limits);
+        let cap_lead = self.list.engine().plan_cap_lead(&caller.session).await;
+        json!({
+            "approval": approval, "held": held, "model": model, "capLead": cap_lead,
+            "works": bot, "own": caller.bot.is_some(), "depth": caller.depth(), "line": line, "limits": limits, "homes": homes,
+        })
+    }
+
+    /// The leader of a group chat here, for the new session it brings in on another computer: what
+    /// it may do now, never what it could when it asked. None once it has blocks of its own:
+    /// they stay with it, so that session asks first.
+    pub(crate) async fn group_chat_start_lead(
+        &self, invitation: &crate::group_chats::Invitation,
+    ) -> crate::group_chats::Reply<Option<crate::group_chats::StartLead>> {
+        use crate::group_chats::{MemberId, GroupChatError};
+        let leader = self.group_chat_conversation(&MemberId::Bot(invitation.leader.clone())).await?;
+        let data = self.list.engine().group_chat_participant(&leader).await.map_err(|_| GroupChatError::Held)?;
+        let caller = self.caller_of(leader, data, true);
+        let start = self.start_lead(&caller).await;
+        Ok(start["held"].as_array().is_some_and(Vec::is_empty).then(|| crate::group_chats::StartLead {
+            conversation: caller.session, name: caller.name, start,
+        }))
+    }
+
+    /// The new session a leader here brought in on the computer `key` lives there: what it asks is
+    /// answered there at once, before its first rows come.
+    pub(crate) async fn group_chat_member_started(&self, invitation: &crate::group_chats::Invitation) {
+        use crate::group_chats::MemberId;
+        let MemberId::Session(session) = &invitation.member else { return };
+        let Some(key) = kuvo_wire::keys::decode_exact::<32>(&invitation.computer) else { return };
+        let _ = note_homes(&self.home.join("run"), key, kuvo_store::now_ms(), std::iter::once(session.as_str()));
+        if let Ok(leader) = self.group_chat_conversation(&MemberId::Bot(invitation.leader.clone())).await {
+            self.note_started_on(&leader, &key);
+        }
+    }
+
     pub(crate) async fn start_group_chat_member(
         &self, invitation: &crate::group_chats::Invitation, fresh: &crate::group_chats::FreshSession,
+        lead: Option<&crate::group_chats::StartLead>,
     ) -> crate::group_chats::Reply<()> {
         use crate::group_chats::{MemberId, GroupChatError};
         let MemberId::Session(id) = &invitation.member else { return Err(GroupChatError::Conflict) };
@@ -134,12 +232,27 @@ impl Work {
             None
         };
         let existing = engine.letter_lookup(id).await.map_err(|error| GroupChatError::Unavailable(error.to_string()))?.is_some();
-        let counted = if let Some(session) = local.as_ref().filter(|_| !existing) {
+        let here = if let Some(session) = &local {
             let data = engine.letter_lookup(session).await.ok().flatten().ok_or(GroupChatError::Missing)?;
-            let caller = self.caller_of(session.clone(), data, true);
-            Some(self.count_start(&caller, caller.depth()).await.map_err(GroupChatError::Refused)?)
+            Some(self.caller_of(session.clone(), data, true))
         } else { None };
-        match engine.start_group_chat_session(invitation, fresh, local.as_deref()).await {
+        let counted = if let Some(caller) = here.as_ref().filter(|_| !existing) {
+            Some(self.count_start(caller, caller.depth()).await.map_err(GroupChatError::Refused)?)
+        } else { None };
+        let parent = here.as_ref().map(|caller| ParentLead {
+            name: caller.name.clone(),
+            call: None,
+            works: caller.works_for().map(|bot| json!(bot)),
+            own: caller.bot.is_some(),
+            depth: caller.depth(),
+        });
+        let remote = lead.filter(|_| here.is_none()).and_then(|lead| self.group_chat_lead(invitation, lead));
+        let leader = match (&here, &parent, &remote) {
+            (Some(caller), Some(parent), _) => GroupLeader::Here(&caller.session, parent),
+            (_, _, Some(lead)) => GroupLeader::Elsewhere(lead),
+            _ => GroupLeader::Unknown,
+        };
+        match engine.start_group_chat_session(invitation, fresh, leader).await {
             Ok(session) => {
                 if let Some(counted) = counted { counted.went(&session, false); }
                 Ok(())
@@ -377,7 +490,6 @@ impl Work {
         {
             return refused(older);
         }
-        let data = &caller.data;
         let given = |field: &str| args.get(field).filter(|value| !value.is_null());
         // (One that would leave them out: the session would start without them.)
         if given("skills").is_some()
@@ -399,26 +511,8 @@ impl Work {
                 "Say where it works on {name}: one of its projects (project; list_projects with computer \"{name}\" lists them), a folder there (folder, a full path), or chat."
             ));
         }
-        // Who's calling, as this computer knows it: its approval as it comes to here now, and its
-        // Don't Allows.
-        let approvals = crate::approval::Approvals::new(&self.home, self.settings.is_mac());
-        let bot = caller.works_for();
-        let approval = approvals
-            .of(
-                data,
-                bot.is_some(),
-                approvals.since_for_read(),
-                approvals.default_approval(),
-            )
-            .effective;
-        let lead = caller.lead(self);
-        let held: Vec<Value> = lead
-            .rules
-            .iter()
-            .filter(|rule| rule.effect != "allow" && rule.effect != "ask")
-            .map(|rule| json!(rule))
-            .collect();
-        if held.len() > MOST_HELD {
+        let start = self.start_lead(caller).await;
+        if start["held"].as_array().is_some_and(|held| held.len() > MOST_HELD) {
             return refused(format!(
                 "Your rules are too many to carry to {name}. Start it here, or ask the user."
             ));
@@ -433,52 +527,7 @@ impl Work {
             refused(words)
         };
         let run = self.home.join("run");
-        let own = self
-            .peers
-            .view()
-            .roster
-            .here
-            .map(|key| kuvo_wire::keys::encode(&key));
-        let mut line: Vec<String> = line_of(data).into_iter().map(str::to_owned).collect();
-        line.push(caller.session.clone());
-        let line = line[line.len().saturating_sub(20)..].to_vec();
-        let homes: Map<String, Value> = line
-            .iter()
-            .filter_map(|session| {
-                let known = kuvo_peers::calls::known_home(&run, session)
-                    .map(|key| kuvo_wire::keys::encode(&key));
-                Some((session.clone(), json!(known.or(own.clone())?)))
-            })
-            .collect();
-        let model = &data["model"];
-        let model = match (model["providerID"].as_str(), model["id"].as_str()) {
-            (Some(provider), Some(id)) if !provider.is_empty() && !id.is_empty() => {
-                let mut model = json!({ "providerID": provider, "id": id });
-                if let Some(variant) = data["model"]["variant"]
-                    .as_str()
-                    .filter(|variant| !variant.is_empty())
-                {
-                    model["variant"] = json!(variant);
-                }
-                model
-            }
-            _ => Value::Null,
-        };
-        let limits = bot
-            .as_ref()
-            .and(limits_from(data["metadata"]["kuvo"].get("limits")));
-        let limits = bot
-            .as_ref()
-            .and_then(|bot| {
-                let here = crate::bots::here::BotHere::read(&self.bots, &bot.bot)?;
-                limits_from(here.described.get("work")?.get("limits"))
-            })
-            .or(limits);
-        let cap_lead = self.list.engine().plan_cap_lead(&caller.session).await;
-        let start = json!({
-            "approval": approval, "held": held, "model": model, "capLead":cap_lead,
-            "works": bot, "own": caller.bot.is_some(), "depth": depth, "line": line, "limits": limits, "homes": homes,
-        });
+        let own = self.own_key();
         let mut sent: Map<String, Value> = START_FIELDS
             .iter()
             .filter_map(|field| Some(((*field).to_owned(), given(field)?.clone())))

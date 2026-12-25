@@ -319,11 +319,20 @@ pub(crate) fn kuvo_tool(call: &Call, known: &KnownTools) -> (String, Value) {
 /// tool's arguments. One of Kuvo Code's by the app's name, another server's by server and tool.
 fn called_mcp_tool(input: &Value) -> Option<(String, Value)> {
     let (server, tool) = (text(&input["ServerName"])?, text(&input["ToolName"])?);
+    let server = if renamed(server) == Some("") { TOOL_SERVER_NAME } else { server };
     let args = input.get("Arguments").filter(|args| args.is_object()).cloned().unwrap_or_else(|| json!({}));
     let own = [TOOL_SERVER_NAME, kuvo_store::own_tools::OLD_SERVER].contains(&server)
         && tool.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || (tool.starts_with("integration_") && b == b'-'));
     let name = if own { format!("{TOOL_SERVER_NAME}_{tool}") } else { others_name(&format!("{server}_{tool}")) };
     Some((name, args))
+}
+
+/// What follows Kuvo's server in `name` where Antigravity renamed it: `kuvo_` and exactly eight hex
+/// digits (`kuvo_e012729c`). Its conversations share one process and each brings its own `kuvo`,
+/// so it names every one after the first that way.
+fn renamed(name: &str) -> Option<&str> {
+    let (digits, rest) = name.strip_prefix(TOOL_SERVER_NAME)?.strip_prefix('_')?.split_at_checked(8)?;
+    digits.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')).then_some(rest)
 }
 
 /// The name of a tool that isn't Kuvo Code's: never one that reads as Kuvo's, as a server named
@@ -372,7 +381,8 @@ fn plain_name(text: &str) -> String {
 }
 
 /// A tool of Kuvo Code's server named with it: `kuvo/show_widget`, `mcp__kuvo__…`, `mcp_kuvo_…`,
-/// `Tool: kuvo.show_widget`, or with the server's old name (`kuvo-browser`). "kuvo" is a common
+/// `Tool: kuvo.show_widget`, or with the server's old name (`kuvo-browser`) or Antigravity's
+/// (`renamed`). "kuvo" is a common
 /// word in paths (`Read kuvo/README`), so it names a tool that way only when it's one Kuvo has;
 /// as `mcp__kuvo__…` always. (`Kuvo` is another server: a name it can be given.)
 fn server_prefixed(text: &str, known: &KnownTools) -> Option<String> {
@@ -381,8 +391,9 @@ fn server_prefixed(text: &str, known: &KnownTools) -> Option<String> {
     [kuvo_store::own_tools::OLD_SERVER, TOOL_SERVER_NAME].into_iter().find_map(|server| {
         text.match_indices(server).find_map(|(at, _)| {
             let before = &lower[..at];
-            // (`mcp__kuvo__…`, or Antigravity's `mcp_kuvo_…`.)
-            let qualified = before.ends_with("mcp__") || before.ends_with("mcp_");
+            // (`mcp__kuvo__…`, or Antigravity's `mcp_kuvo_…`, `mcp_kuvo_e012729c_…`.)
+            let antigravitys = before.ends_with("mcp_");
+            let qualified = before.ends_with("mcp__") || antigravitys;
             let before = before
                 .strip_suffix("mcp__")
                 .or_else(|| before.strip_suffix("mcp_"))
@@ -390,7 +401,11 @@ fn server_prefixed(text: &str, known: &KnownTools) -> Option<String> {
             if !(before.is_empty() || before.ends_with([' ', ':', '\t'])) {
                 return None;
             }
-            let rest = &lower[at + server.len()..];
+            let after = match renamed(&text[at..]) {
+                Some(rest) if antigravitys && server == TOOL_SERVER_NAME && rest.starts_with('_') => text.len() - rest.len(),
+                _ => at + server.len(),
+            };
+            let rest = &lower[after..];
             let rest = ["__", "/", ".", ":", "_"]
                 .iter()
                 .find_map(|sep| rest.strip_prefix(sep))?;
@@ -809,6 +824,33 @@ mod tests {
         for title in ["Kuvo__queue_show", "other__queue_show", "other/queue_show", "Tool: other.queue_show"] {
             assert!(!kuvos(json!({"kind":"other","title":title,"rawInput":item})), "{title}");
         }
+    }
+
+    // Every Antigravity conversation after the first in its process has Kuvo's server under a name
+    // of Antigravity's making. (Its steps were another server's, so each of its calls was refused.)
+    #[test]
+    fn antigravitys_name_for_kuvos_server_is_kuvos() {
+        let none = KnownTools::default();
+        let item = json!({"item":"#5"});
+        let named = |name: &str| kuvo_tool(&call(json!({"name":name,"kind":"other","title":format!("Run {name}"),"rawInput":item})), &none).0;
+        let wrapped = |server: &str| kuvo_tool(&call(json!({"name":"call_mcp_tool","kind":"execute","title":"MCP Tool queue_show",
+            "rawInput":{"Arguments":item,"ServerName":server,"ToolName":"queue_show"}})), &none).0;
+        for server in ["kuvo_e012729c", "kuvo_53316131"] {
+            assert_eq!(named(&format!("mcp_{server}_queue_show")), "kuvo_queue_show");
+            assert_eq!(wrapped(server), "kuvo_queue_show");
+            let through = json!({"name":"group_chat_say","arguments":{"text":"Yes."}});
+            let name = format!("mcp_{server}_call_tool");
+            let said = call(json!({"name":name,"kind":"other","title":format!("Run {name}"),"rawInput":through}));
+            assert_eq!(kuvo_tool(&said, &none), ("kuvo_call_tool".into(), through.clone()));
+            assert_eq!(recorded_mcp_call(&name, through.as_object().unwrap()), Some(("kuvo_call_tool".into(), through)));
+        }
+        // Only what Antigravity makes of it.
+        for server in ["kuvo_e012729", "kuvo_e012729cc", "kuvo_E012729C", "kuvo_queue_xx", "Kuvo_e012729c", "other_e012729c", "kuvo-e012729c"] {
+            for name in [named(&format!("mcp_{server}_queue_show")), wrapped(server)] {
+                assert!(!kuvo_store::own_tools::calls(&name, "queue_show"), "{server}: {name}");
+            }
+        }
+        assert!(!kuvo_store::own_tools::calls(&named("mcp__kuvo_e012729c__queue_show"), "queue_show"));
     }
 
     /// call_tool's and integration_call's own `arguments` is one of their fields, not a wrapper of

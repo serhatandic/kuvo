@@ -571,6 +571,30 @@ async fn on_a_mac_a_picture_is_a_png_of_the_tiles_size_made_once() {
     let tall = computer.file("screenshot.png", png(300, 2000));
     let made = computer.ask(&preview_address(&tall)).await;
     assert_eq!((made.status, png_size(&made.bytes)), (StatusCode::OK, (176, 120)));
+
+    // Whatever its shape, the picture covers the tile: its own colour to every edge, no bars.
+    for (name, width, height) in [("wide.png", 900, 300), ("small.png", 60, 40), ("same.png", 176, 120), ("square.png", 500, 500)] {
+        let file = computer.file(name, png(width, height));
+        let made = computer.ask(&preview_address(&file)).await;
+        assert_eq!((made.status, png_size(&made.bytes)), (StatusCode::OK, (176, 120)), "{name}");
+        let whole = computer.file("made.png", &made.bytes);
+        let corner = computer.folder.path().join("files/corner.bmp");
+        for (down, right) in [("1", "1"), ("119", "175")] {
+            let cut = std::process::Command::new("/usr/bin/sips")
+                .args(["-s", "format", "bmp", "--cropToHeightWidth", "1", "1", "--cropOffset", down, right])
+                .arg(&whole)
+                .arg("--out")
+                .arg(&corner)
+                .output()
+                .unwrap();
+            assert!(cut.status.success());
+            let bitmap = fs::read(&corner).unwrap();
+            let at = u32::from_le_bytes(bitmap[10..14].try_into().unwrap()) as usize;
+            let near = |found: u8, wanted: u8| found.abs_diff(wanted) < 12;
+            let (blue, green, red) = (bitmap[at], bitmap[at + 1], bitmap[at + 2]);
+            assert!(near(red, 40) && near(green, 120) && near(blue, 200), "{name}: {red},{green},{blue} at {down},{right}");
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]

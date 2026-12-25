@@ -102,6 +102,28 @@ fn a_letter_survives_both_restarts_and_an_unheard_acknowledgment() {
     assert!(!outbox.enqueue(&id, &letter).unwrap());
 }
 
+// News of sessions that waited here says when it was as it first goes, and the same each time after;
+// what's a week old isn't sent.
+#[test]
+fn news_that_waited_says_when_it_was_and_goes_after_a_week() {
+    const DAY: u64 = 86_400_000;
+    let run = tempfile::tempdir().unwrap();
+    let id = id("ltr_news");
+    let news = |ended: &[u64]| -> Letter {
+        let news: Vec<_> = ended.iter().map(|at| json!({ "text": format!("Ended {}:\nDone.", at % 10), "ended": at })).collect();
+        serde_json::from_value(json!({ "to": "ses_test", "text": "All", "at": NOW, "note": { "from": "News" }, "news": news })).unwrap()
+    };
+    let mut outbox = Outbox::open(run.path()).unwrap();
+    outbox.enqueue(&id, &news(&[NOW - 6 * DAY + 1, NOW + 2])).unwrap();
+    let mut sent = |at: u64| mail(outbox.attempt(&id, &DESTINATION, at).unwrap().unwrap()).0["letter"].clone();
+    let first = sent(NOW + 2 * DAY + 2);
+    assert_eq!(first["text"], "Ended 2:\n(This was 2 days ago. It couldn't reach you until now.)\nDone.");
+    assert_eq!(first.get("news"), None);
+    assert_eq!(sent(NOW + 3 * DAY)["text"], first["text"]);
+    assert_eq!(outbox.due(NOW + 7 * DAY + 2, true).unwrap().len(), 1);
+    assert!(outbox.due(NOW + 7 * DAY + 3, true).unwrap().is_empty());
+}
+
 #[test]
 fn expired_and_refused_letters_cannot_be_sent_from_the_outbox_again() {
     let run = tempfile::tempdir().unwrap();

@@ -13,6 +13,7 @@ pub(crate) mod projection;
 mod results;
 mod tasks;
 mod thread;
+pub(crate) use thread::is_uuid;
 mod tools;
 mod wire;
 

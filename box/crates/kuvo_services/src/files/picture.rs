@@ -177,8 +177,10 @@ async fn make(
 ) -> Option<(Scratch, PathBuf, Vec<u8>)> {
     let scratch = scratch(folder).await?;
     let source = file.to_string_lossy();
+    // The picture it's made of, and that one's size: the file's own, or a first picture of it.
     let first = scratch.path().join("first.png");
-    if kind == Kind::Pdf {
+    let out = first.to_string_lossy();
+    let known = if kind == Kind::Pdf {
         let side = (2 * width.max(height)).to_string();
         let into = scratch.path().to_string_lossy();
         run_tool("/usr/bin/qlmanage", &["-t", "-s", &side, "-o", &into, &source]).await?;
@@ -186,42 +188,35 @@ async fn make(
         let made = scratch.path().join(format!("{name}.png"));
         let first = first.clone();
         blocking(move || fs::rename(made, first)).await?.ok()?;
+        None
     } else {
-        let resample = match picture_size(&source).await {
-            Some(size) => covering(size, (width, height)),
-            None => ("-Z", (2 * width.max(height)).to_string()),
-        };
-        let out = first.to_string_lossy();
-        let args = ["-s", "format", "png", resample.0, &resample.1, &source, "--out", &out];
-        run_tool(SIPS, &args).await?;
-    }
-    // Scaled to cover the size where it doesn't yet (a page's own shape, a turned photo).
-    let mut made = first;
-    let size = read_size(&made).await?;
-    if !((size.0 == width && size.1 >= height) || (size.1 == height && size.0 >= width)) {
-        let covered = scratch.path().join("covered.png");
-        let resample = covering(size, (width, height));
-        let (from, to) = (made.to_string_lossy(), covered.to_string_lossy());
-        run_tool(SIPS, &["-s", "format", "png", resample.0, &resample.1, &from, "--out", &to]).await?;
-        made = covered;
-    }
-    // Cut to the size: a page from its top, a picture about its middle.
-    if read_size(&made).await? != (width, height) {
-        let cropped = scratch.path().join("cropped.png");
-        let (h, w) = (height.to_string(), width.to_string());
-        let (from, to) = (made.to_string_lossy(), cropped.to_string_lossy());
-        let mut args = vec!["-s", "format", "png", "--cropToHeightWidth", &h, &w];
-        if kind == Kind::Pdf {
-            // (`sips` reads an offset of 0 as "the middle".)
-            args.extend(["--cropOffset", "1", "0"]);
+        let size = picture_size(file).await;
+        if size.is_none() {
+            let side = (2 * width.max(height)).to_string();
+            run_tool(SIPS, &["-s", "format", "png", "-Z", &side, &source, "--out", &out]).await?;
         }
-        args.extend([&*from, "--out", &to]);
-        run_tool(SIPS, &args).await?;
-        made = cropped;
+        size
+    };
+    let (from, size) = match known {
+        Some(size) => (&source, size),
+        None => (&out, read_size(&first).await?),
+    };
+    // Scaled to cover the size and cut to it, at once: a page from its top, a picture about its
+    // middle.
+    let made = scratch.path().join("cut.png");
+    let resample = covering(size, (width, height));
+    let (h, w) = (height.to_string(), width.to_string());
+    let mut args = vec!["-s", "format", "png", resample.0, &resample.1, "--cropToHeightWidth", &h, &w];
+    if kind == Kind::Pdf {
+        // (`sips` reads an offset of 0 as "the middle".)
+        args.extend(["--cropOffset", "1", "0"]);
     }
+    let to = made.to_string_lossy();
+    args.extend([&**from, "--out", &*to]);
+    run_tool(SIPS, &args).await?;
     let kept = scratch.path().join("made.png");
     let bytes = blocking({
-        let kept = kept.clone();
+        let (made, kept) = (made.clone(), kept.clone());
         move || {
             fs::rename(&made, &kept).ok()?;
             fs::read(&kept).ok()
@@ -235,11 +230,16 @@ async fn make(
     Some((scratch, kept, bytes))
 }
 
+/// A PNG file's size; none for another kind of picture.
 async fn read_size(file: &Path) -> Option<(u32, u32)> {
     let file = file.to_owned();
-    blocking(move || fs::read(file).ok().as_deref().and_then(png_size))
-        .await
-        .flatten()
+    blocking(move || {
+        let mut start = [0; 24];
+        File::open(file).ok()?.read_exact(&mut start).ok()?;
+        png_size(&start)
+    })
+    .await
+    .flatten()
 }
 
 /// The `sips` resampling that makes a picture of `size` cover `width` by `height`.
@@ -255,9 +255,12 @@ fn covering(
     }
 }
 
-/// A picture's size as `sips` reads it.
-async fn picture_size(source: &str) -> Option<(u32, u32)> {
-    let said = run_tool(SIPS, &["-g", "pixelWidth", "-g", "pixelHeight", source]).await?;
+/// A picture's size: a PNG's own word for it, another kind's as `sips` reads it.
+async fn picture_size(file: &Path) -> Option<(u32, u32)> {
+    if let Some(size) = read_size(file).await {
+        return Some(size).filter(|(width, height)| *width > 0 && *height > 0);
+    }
+    let said = run_tool(SIPS, &["-g", "pixelWidth", "-g", "pixelHeight", &file.to_string_lossy()]).await?;
     let said = String::from_utf8_lossy(&said);
     let value = |name: &str| {
         said.lines()
