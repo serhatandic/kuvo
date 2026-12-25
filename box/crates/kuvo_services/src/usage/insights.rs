@@ -211,8 +211,9 @@ pub struct Service {
     whole_due: Arc<Mutex<(BTreeSet<String>, BTreeSet<String>)>>,
     // When somebody last looked at usage here, which is when others are asked for theirs.
     looks: tokio::sync::watch::Sender<Looks>,
-    // Since when a computer's usage is awaited by who looks. Gone once all of it came.
-    awaited: Arc<Mutex<BTreeMap<String, i64>>>,
+    // Since when a computer's usage is awaited by who looks, and whether it was asked since. Gone
+    // once all of it came.
+    awaited: Arc<Mutex<BTreeMap<String, (i64, bool)>>>,
     // When this computer last started, connected or lost its connection: which others are there and
     // what they have isn't known at once.
     reach_from: Arc<std::sync::atomic::AtomicI64>,

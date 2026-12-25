@@ -1228,7 +1228,17 @@ fn naming_the_other_computers_never_opens_the_index() {
     let first = service();
     first.peer_roster(scope.clone()).unwrap();
     assert!(!index_path(home.path()).exists(), "the start waited for the index");
-    first.peer_ages().unwrap();
+    // Nor while something else keeps it, as a first count does: that this one is connected is known.
+    std::thread::scope(|threads| {
+        let counting = first.gate.lock().unwrap();
+        let reading = threads.spawn(|| first.peer_ages().is_ok());
+        first.peer_roster(Scope { cut_off: true, ..scope.clone() }).unwrap();
+        first.peer_roster(scope.clone()).unwrap();
+        assert!(!first.scope().cut_off && first.peer_ages_due());
+        drop(counting);
+        assert!(reading.join().unwrap());
+    });
+    assert!(!first.peer_ages_due());
     assert_eq!(first.whole_at("lab"), None);
     let page = serde_json::from_value(json!({"action":"page","epoch":"e1","after":0,"next":0,"records":[],"more":false,"scanned":1,"issues":[]})).unwrap();
     first.take_page("lab", page).unwrap();
@@ -1242,6 +1252,16 @@ fn naming_the_other_computers_never_opens_the_index() {
     next.peer_roster(scope).unwrap();
     next.peer_ages().unwrap();
     assert_eq!(next.whole_at("lab"), None);
+    // It's awaited from when it was asked, not from when somebody looked.
+    let mut scope = next.scope();
+    scope.on_demand.insert("lab".into());
+    next.peer_roster(scope).unwrap();
+    let now = kuvo_store::now_ms();
+    let late = |at| { let (updating, behind) = next.behind_computers(None, &json!([]), at); (updating.len(), behind.len()) };
+    next.looked(now);
+    assert_eq!(late(now + 60_000), (1, 0));
+    next.asked("lab", now + 60_000);
+    assert_eq!((late(now + 80_000), late(now + 95_000)), ((1, 0), (0, 1)));
 }
 
 /// Two real indexes and the actual multipart mail codec. The clock stands in for

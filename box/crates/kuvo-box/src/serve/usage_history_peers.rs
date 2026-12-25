@@ -18,7 +18,7 @@ use kuvo_services::usage::{
 use kuvo_setup::SetupHandle;
 use kuvo_wire::keys::{Host, encode};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
 #[derive(Default)]
 struct Sent {
@@ -230,6 +230,52 @@ fn on_demand(view: &View, id: &str) -> bool {
     view.announcement(id).is_some_and(|peer| peer.supports(USAGE_ON_DEMAND))
 }
 
+/// What tells the usage service which computers there are and which it reaches. By itself, as all
+/// else here can wait for the index, for as long as a first count or a migration takes, and what
+/// Insights says of the others goes by this.
+#[derive(Clone)]
+struct Names {
+    service: Service,
+    directory: Reader,
+    setup: SetupHandle,
+    // Whether the relay was reached when they were last told. One at a time, each as it is then.
+    reached: Arc<tokio::sync::Mutex<Option<bool>>>,
+}
+impl Names {
+    async fn tell(&self) {
+        let mut reached = self.reached.lock().await;
+        let view = self.directory.view();
+        if reached.replace(view.relay_connected) != Some(view.relay_connected) {
+            self.service.reach_changed(limits::now() as i64);
+        }
+        let (service, scope) = (self.service.clone(), scope(&view, &self.setup));
+        let _ = blocking(move || service.peer_roster(scope)).await;
+    }
+
+    async fn follow(self) {
+        const AGAIN: u64 = 60_000;
+        let (mut directory, mut rosters) = (self.directory.clone(), self.setup.rosters());
+        let mut ages = tokio::task::JoinSet::new();
+        let mut again = None::<u64>;
+        loop {
+            self.tell().await;
+            if ages.is_empty() && self.service.peer_ages_due() && again.is_none_or(|at| at <= limits::now()) {
+                let service = self.service.clone();
+                ages.spawn(blocking(move || service.peer_ages()));
+                again = None;
+            }
+            tokio::select! {
+                changed = directory.changed() => if changed.is_err() { return },
+                changed = rosters.changed() => if changed.is_err() { return },
+                Some(read) = ages.join_next(), if !ages.is_empty() => if !matches!(read, Ok(Some(()))) {
+                    again = Some(limits::now() + AGAIN);
+                },
+                _ = super::usage_peers::at_deadline(Timer::UsageHistoryDeadline, again), if again.is_some() => {}
+            }
+        }
+    }
+}
+
 pub async fn follow(
     service: Service,
     limits: limits::Service,
@@ -240,6 +286,9 @@ pub async fn follow(
     let Some(mut inbox) = relay.subscribe() else {
         return;
     };
+    let names = Names { service: service.clone(), directory: directory.clone(), setup: setup.clone(), reached: Arc::default() };
+    let mut naming = tokio::task::JoinSet::new();
+    naming.spawn(names.clone().follow());
     let mut updates = service.subscribe_index();
     let mut manual = service.subscribe_manual();
     let mut looks = service.subscribe_looks();
@@ -262,13 +311,9 @@ pub async fn follow(
     let mut next_push = 0;
     let mut repair = Repair::default();
     let mut force = false;
-    service.reach_changed(limits::now() as i64);
     loop {
         let view = directory.view();
         let now = limits::now() as i64;
-        if view.relay_connected != connected {
-            service.reach_changed(now);
-        }
         let scope = scope(&view, &setup);
         let scope_id = scope.setup.clone();
         let hosts = view
@@ -279,12 +324,7 @@ pub async fn follow(
             .filter(|(id, _)| scope.peers.contains_key(id))
             .collect::<BTreeMap<_, _>>();
         if scope != last_scope {
-            let next = scope.clone();
-            let worker = service.clone();
-            let _ = blocking(move || {
-                worker.peer_roster(next)?;
-                worker.peer_ages()
-            }).await;
+            names.tell().await;
             if scope_id != last_scope.setup || scope.historical != last_scope.historical {
                 told.clear();
                 pulled.clear();
@@ -403,13 +443,20 @@ pub async fn follow(
             for (id, host) in &hosts {
                 if on_demand.contains(id) {
                     let (seen, hours) = (looked.at(now), looked.at_history(now));
-                    let old = service.whole_at(id).is_none_or(|at| !(0..KEPT_FOR).contains(&now.saturating_sub(at)));
+                    // (How old it is isn't read yet as this computer starts.)
+                    let unread = service.peer_ages_due();
+                    if unread {
+                        wake(now.saturating_add(5_000));
+                    }
+                    let old = !unread && service.whole_at(id).is_none_or(|at| !(0..KEPT_FOR).contains(&now.saturating_sub(at)));
                     let every = if seen || hours { LOOK_AGAIN } else { ASK_AGAIN };
                     let next = pulled.get(id).map_or(0, |at| at.saturating_add(every));
                     if (force || seen || hours || old) && !view.away(&host.key) {
                         if force || next <= now {
                             pulled.insert(id.clone(), now);
-                            ask(&service, &relay, id, host.clone(), force, hours, now).await;
+                            if ask(&service, &relay, id, host.clone(), force, hours, now).await {
+                                service.asked(id, limits::now() as i64);
+                            }
                             wake(now.saturating_add(every));
                         } else {
                             wake(next);

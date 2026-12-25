@@ -36,6 +36,8 @@ fn valid_sender(scope: &Scope, sender: &str) -> bool {
 const LOOKING: i64 = 45_000;
 /// One in reach that hasn't answered for this long isn't awaited any more.
 const ANSWERS: i64 = 30_000;
+/// The question itself can wait for the index here, which says nothing about the other computer.
+const ASKED_WITHIN: i64 = 10 * 60_000;
 
 impl super::Looks {
     /// Whether somebody looks at what was used at `now`.
@@ -320,7 +322,7 @@ impl Service {
             }
             for id in scope.on_demand.intersection(&scope.connected) {
                 if whole.get(id).is_none_or(|at| !(0..LOOKING).contains(&(now - at))) {
-                    awaited.entry(id.clone()).or_insert(now);
+                    awaited.entry(id.clone()).or_insert((now, false));
                 }
             }
         }
@@ -332,21 +334,38 @@ impl Service {
     }
     /// Reads how old the usage kept from other computers is, known from before a restart too.
     pub fn peer_ages(&self) -> Result<()> {
-        if *self.whole_due.lock().expect("whole peer usage due") == Default::default() {
+        if !self.peer_ages_due() {
             return Ok(());
         }
         let _gate = self.gate.lock().expect("insights gate");
         let db = self.open()?;
-        let (new, left) = std::mem::take(&mut *self.whole_due.lock().expect("whole peer usage due"));
-        for id in left {
+        let due = || self.whole_due.lock().expect("whole peer usage due");
+        // (Each is due until it's done, as any can fail. The lock isn't held while the disk is
+        // waited for: who names the computers takes it.)
+        loop {
+            let Some(id) = due().1.first().cloned() else { break };
             db.execute("DELETE FROM state WHERE key=?", [format!("peer-whole/{id}")])?;
+            due().1.remove(&id);
         }
-        for id in new {
-            if let Some(at) = get(&db, &format!("peer-whole/{id}"))?.and_then(|at| at.as_i64()) {
+        loop {
+            let Some(id) = due().0.first().cloned() else { break };
+            let at = get(&db, &format!("peer-whole/{id}"))?.and_then(|at| at.as_i64());
+            let mut due = due();
+            // (It can have left meanwhile.)
+            if due.0.remove(&id) && let Some(at) = at {
                 self.peer_whole.lock().expect("whole peer usage").entry(id).or_insert(at);
             }
         }
         Ok(())
+    }
+    pub fn peer_ages_due(&self) -> bool {
+        *self.whole_due.lock().expect("whole peer usage due") != Default::default()
+    }
+    /// `sender` was asked for its usage: from now on its silence is its own.
+    pub fn asked(&self, sender: &str, now: i64) {
+        if let Some(awaited) = self.awaited.lock().expect("awaited peer usage").get_mut(sender).filter(|awaited| !awaited.1) {
+            *awaited = (now, true);
+        }
     }
     pub fn subscribe_looks(&self) -> tokio::sync::watch::Receiver<super::Looks> {
         self.looks.subscribe()
@@ -387,7 +406,7 @@ impl Service {
             if connected && on_demand {
                 match awaited.get(id) {
                     None => continue,
-                    Some(since) if now - since < ANSWERS => {
+                    Some((since, asked)) if now - since < if *asked { ANSWERS } else { ASKED_WITHIN } => {
                         updating.push(row);
                         continue;
                     }
@@ -664,14 +683,20 @@ impl Service {
             set(&tx, &at, &json!(now))?;
         }
         tx.commit()?;
+        if whole {
+            // (All of it is new: nothing kept from before is to be read or forgotten.)
+            let mut due = self.whole_due.lock().expect("whole peer usage due");
+            due.0.remove(sender);
+            due.1.remove(sender);
+        }
         {
             let mut whole_at = self.peer_whole.lock().expect("whole peer usage");
             let mut awaited = self.awaited.lock().expect("awaited peer usage");
             if whole {
                 whole_at.insert(sender.to_owned(), now);
                 awaited.remove(sender);
-            } else if let Some(since) = awaited.get_mut(sender) {
-                *since = now;
+            } else if let Some(awaited) = awaited.get_mut(sender) {
+                *awaited = (now, true);
             }
         }
         if let Some(observation) = observed {
