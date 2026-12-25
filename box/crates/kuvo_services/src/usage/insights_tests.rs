@@ -1214,6 +1214,36 @@ async fn a_kept_count_says_when_it_was_made() {
     }
 }
 
+/// A start names the other computers before anything else can go on: it mustn't wait for the index,
+/// which can be large or on a slow disk. How old their usage is comes right after.
+#[test]
+fn naming_the_other_computers_never_opens_the_index() {
+    use crate::usage::insight_mail::Scope;
+    let home = tempfile::tempdir().unwrap();
+    let service = || Service::new(home.path().into(), "Studio".into(), "studio".into(), "studio");
+    let scope = Scope {
+        setup: Some("setup".into()), own: Some("studio".into()),
+        peers: BTreeMap::from([("lab".into(), "Lab".into())]), connected: ["lab".into()].into(), ..Default::default()
+    };
+    let first = service();
+    first.peer_roster(scope.clone()).unwrap();
+    assert!(!index_path(home.path()).exists(), "the start waited for the index");
+    first.peer_ages().unwrap();
+    assert_eq!(first.whole_at("lab"), None);
+    let page = serde_json::from_value(json!({"action":"page","epoch":"e1","after":0,"next":0,"records":[],"more":false,"scanned":1,"issues":[]})).unwrap();
+    first.take_page("lab", page).unwrap();
+    let at = first.whole_at("lab").unwrap();
+    // Started again, and then without it.
+    let next = service();
+    next.peer_roster(scope.clone()).unwrap();
+    next.peer_ages().unwrap();
+    assert_eq!(next.whole_at("lab"), Some(at));
+    next.peer_roster(Scope { peers: BTreeMap::new(), ..scope.clone() }).unwrap();
+    next.peer_roster(scope).unwrap();
+    next.peer_ages().unwrap();
+    assert_eq!(next.whole_at("lab"), None);
+}
+
 /// Two real indexes and the actual multipart mail codec. The clock stands in for
 /// a minute of calls in one long conversation, one completed call each second.
 #[test]

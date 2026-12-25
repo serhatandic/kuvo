@@ -137,6 +137,8 @@ impl Service {
     pub(super) fn scope(&self) -> Scope {
         self.scope.lock().expect("Insights origins").clone()
     }
+    /// Which computers there are. Never waits for the index: a start does this, and opening the
+    /// index can take long (`peer_ages` reads what's in it).
     pub fn peer_roster(&self, scope: Scope) -> Result<()> {
         let mut old = self.scope.lock().expect("Insights origins");
         if *old == scope {
@@ -161,18 +163,13 @@ impl Service {
         }
         *old = scope;
         drop(old);
-        // (Known from before a restart too: how old it is, is said beside it.)
-        if roster.is_some() && (!new.is_empty() || !left.is_empty()) {
-            let _gate = self.gate.lock().expect("insights gate");
-            let db = self.open()?;
+        if roster.is_some() {
+            let mut due = self.whole_due.lock().expect("whole peer usage due");
             for id in left {
-                db.execute("DELETE FROM state WHERE key=?", [format!("peer-whole/{id}")])?;
+                due.0.remove(&id);
+                due.1.insert(id);
             }
-            for id in new {
-                if let Some(at) = get(&db, &format!("peer-whole/{id}"))?.and_then(|at| at.as_i64()) {
-                    self.peer_whole.lock().expect("whole peer usage").entry(id).or_insert(at);
-                }
-            }
+            due.0.extend(new);
         }
         self.changed_summary();
         let Some(roster) = roster else {
@@ -332,6 +329,24 @@ impl Service {
     /// This computer just started, connected or lost its connection.
     pub fn reach_changed(&self, now: i64) {
         self.reach_from.store(now, std::sync::atomic::Ordering::Relaxed);
+    }
+    /// Reads how old the usage kept from other computers is, known from before a restart too.
+    pub fn peer_ages(&self) -> Result<()> {
+        if *self.whole_due.lock().expect("whole peer usage due") == Default::default() {
+            return Ok(());
+        }
+        let _gate = self.gate.lock().expect("insights gate");
+        let db = self.open()?;
+        let (new, left) = std::mem::take(&mut *self.whole_due.lock().expect("whole peer usage due"));
+        for id in left {
+            db.execute("DELETE FROM state WHERE key=?", [format!("peer-whole/{id}")])?;
+        }
+        for id in new {
+            if let Some(at) = get(&db, &format!("peer-whole/{id}"))?.and_then(|at| at.as_i64()) {
+                self.peer_whole.lock().expect("whole peer usage").entry(id).or_insert(at);
+            }
+        }
+        Ok(())
     }
     pub fn subscribe_looks(&self) -> tokio::sync::watch::Receiver<super::Looks> {
         self.looks.subscribe()

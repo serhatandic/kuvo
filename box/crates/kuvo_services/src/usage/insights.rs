@@ -207,6 +207,8 @@ pub struct Service {
     peer_observations: Arc<Mutex<BTreeMap<String, (Value, Value)>>>,
     // When all of a computer's usage was last here, by this one's clock.
     peer_whole: Arc<Mutex<BTreeMap<String, i64>>>,
+    // The computers whose time in there is still to be read from the index, and forgotten in it.
+    whole_due: Arc<Mutex<(BTreeSet<String>, BTreeSet<String>)>>,
     // When somebody last looked at usage here, which is when others are asked for theirs.
     looks: tokio::sync::watch::Sender<Looks>,
     // Since when a computer's usage is awaited by who looks. Gone once all of it came.
@@ -270,6 +272,7 @@ impl Service {
             account_scans: Arc::default(),
             peer_observations: Arc::default(),
             peer_whole: Arc::default(),
+            whole_due: Arc::default(),
             looks: tokio::sync::watch::channel(Looks::default()).0,
             awaited: Arc::default(),
             reach_from: Arc::default(),

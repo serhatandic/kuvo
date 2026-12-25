@@ -281,7 +281,10 @@ pub async fn follow(
         if scope != last_scope {
             let next = scope.clone();
             let worker = service.clone();
-            let _ = blocking(move || worker.peer_roster(next)).await;
+            let _ = blocking(move || {
+                worker.peer_roster(next)?;
+                worker.peer_ages()
+            }).await;
             if scope_id != last_scope.setup || scope.historical != last_scope.historical {
                 told.clear();
                 pulled.clear();
