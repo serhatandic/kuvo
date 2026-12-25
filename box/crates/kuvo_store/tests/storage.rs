@@ -551,6 +551,7 @@ const RUST_ONLY_KINDS: &[(&str, &str)] = &[
     ("marketplaceWaits", "links GitHub made this computer wait for came after the TypeScript box was frozen"),
     ("skillUpdateCheck", "the daily skill update check came after the TypeScript box was frozen"),
     ("waitingProposals", "what agents propose for the person to approve came after the TypeScript box was frozen"),
+    ("vaultList", "the Vault's list beside the setup document came after the TypeScript box was frozen"),
     ("asksCounted", "counting what the person is asked came after the TypeScript box was frozen"),
 ];
 
@@ -586,7 +587,7 @@ fn declarations_cover_each_required_kind_and_family_with_queue_specific_authorit
         .flat_map(|row| row.families.iter().copied())
         .collect();
     assert_eq!(families, inventory);
-    assert_eq!(families.len(), 68);
+    assert_eq!(families.len(), 69);
 
     for (kind, family) in [
         ("group_chats", "Group chats"),

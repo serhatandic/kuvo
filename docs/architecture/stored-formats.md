@@ -60,6 +60,7 @@ What a later Kuvo tells (an answer to an app, a line of a followed list, what an
 | Vault key wrapper | `vault/key.json`, `vault/unlock.key` (32 raw bytes; Linux and Macs without Kuvo Helper) | `v:1`. An unknown version cannot unlock the key. Releases before `unlock.key` do not read it. |
 | Vault integrity records | `vault/{items,grants}.json` | Signed envelope `v:2`; legacy plain JSON is still imported. The generation counts integrity, not schema. Optional `integrationApprovals` contains digests of approved custom integrations. A nonempty list keeps the API key out of commands after uninstall. |
 | Vault values, activity and pause | `vault/values/`, `activity.jsonl`, `paused.json` | Activity lines write v1. The signed pause envelope is gated on `v:2` and accepts older ones. Sealed value files have their own encryption contract. |
+| Vault list | `vault/lists/<setup>.db{,-wal,-shm}`, `vault/copy-batches-v1/` | SQLite, `user_version` 1, a file for each setup. Never a value. The setup's main signs what the list comes to (`vaultList` in the signed setup document); a change counts once its signature is there. See [the Vault's list](#the-vaults-list). A batch is sealed as a waiting change is, and goes once its items are kept. |
 | SSH trust and agent sockets | `known_hosts`, local agent sockets | External. OpenSSH owns them. |
 | Sign-ins and integration credentials | managed account index and agent homes, `box/keys/`, integration key files, Mac Keychain | The accounts array has a v1 header older readers skip; ended sign-ins write v1 and refuse unsupported records before Disconnect. Provider stores and Keychain are external; key files are opaque. Private Kuvo Account sessions in `run/account/` use the folder version. The optional `recovered` flag keeps a replacement on its computer. Older readers ignore it. |
 | Plan limits and usage readings | `agents/usage/` caches, `limits*.json`, `usage*.json`, call summaries | Folder. The peer exchange is v1. A count of resets has optional `read` and `knew`, and `accepted-limits-peers.json` an optional `resets_used` (account row, then computer, to its last sign of a used reset). |
@@ -96,6 +97,18 @@ What a later Kuvo tells (an answer to an app, a line of a followed list, what an
 - `state (name, json)`: `labels`, `numbers` (the ledger: leadership epoch, accepted revision, leases, use), `main` (the main's count of its changes and the computers `known` to follow it; without `known`, every copy is renewed once), `copy` (how far this computer's copy goes, and of whose list), `moved`, `taken`, `opened`, `handed`, `github`, `github-account` and `peer:<key>` (what a computer on an older version told of its own items).
 
 An item's `routeWrites` map fences forwarded edits: per sender, eight recent act IDs in descending order and the greatest retired one. A request below that is refused, since a waiting write can be sent again indefinitely. Link turn records (`activeTurn`) and the `automaticProgress` history receipt tell an automatic move from an explicit status choice, and survive a restart.
+
+### The Vault's list
+
+`kuvo_store::vault_list` has the tables. A row's JSON is canonical (sorted keys), since computers compare digests of those bytes, and keeps the fields this version doesn't know.
+
+- `row (part, id, json, digest, …)`: an item with who may use it (`grants`) and its pause; what's paused as a whole (`all`) or for a bot (`bot:<id>`); a removed item (`removed`, with the list's number and the day); `removals`, up to where removals may have been let go of; `branches`, where a new main went on from. `at` and `last` are the list's numbers at which the item itself, and anything in its row, last changed.
+- `part (part, digest, rows)`: the digest of each of the 256 groups, by the first byte of the ID's SHA-256. The signed digest is over these.
+- `next (id, json)`: a change that waits for its signature.
+- `missing (id, json, …)`: what the list here once said and its main doesn't know of.
+- `state (name, json)`: `head` (what the list here comes to), `next` (what the waiting change comes to) and `signed` (the latest signature seen).
+
+A list's number is the setup's leadership and a count, and only goes up. The last 1,000 removals are kept, and every one for 90 days. A password is only ever let go of where the list has its removal, or says another computer alone keeps it. Without a row it stays, unused.
 
 ## Message formats
 
