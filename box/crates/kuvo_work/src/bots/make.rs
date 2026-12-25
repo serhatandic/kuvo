@@ -160,16 +160,24 @@ impl Bots {
     /// `POST kuvo/bots` from New Bot: a catalog pick uses the same installation path as
     /// Add Agent, including its skills, scope and routines. Only scratch bots bypass it.
     pub(super) async fn make(&self, given: Value, marketplace: Option<&MarketplaceService>) -> Made {
-        let Some(template) = given.get("template").filter(|v| !v.is_null()) else {
+        let Some(template) = given.get("template").filter(|v| !v.is_null()).cloned() else {
             return self.make_with(given, None).await;
         };
-        let fields = given.as_object().ok_or((400, "That isn’t a bot to make.".to_owned()))?;
-        self.validate_place(fields)?;
+        let mut given = given;
+        let fields = given.as_object_mut().ok_or((400, "That isn’t a bot to make.".to_owned()))?;
+        // (Without a name of its own, it has the one it's offered by.)
+        let unnamed = fields.get("name").is_none_or(Value::is_null);
+        if !unnamed {
+            self.validate_place(fields)?;
+        }
         let marketplace = marketplace.ok_or((503, "Marketplace isn’t ready on this computer yet.".to_owned()))?;
         let agent = marketplace.catalog.offered_agents().into_iter()
             .find(|a| template.as_str() == Some(a.id.as_str()))
-            .ok_or_else(|| (400, format!("There’s no template “{}”.", js_string(template))))?;
-        let mut given = given;
+            .ok_or_else(|| (400, format!("There’s no template “{}”.", js_string(&template))))?;
+        if unnamed {
+            given["name"] = agent.template()["name"].clone();
+            self.validate_place(given.as_object().expect("an object"))?;
+        }
         // Released New Bot can omit a model and request ID, and its request IDs have a
         // wider length range than Add Agent's. Preserve their idempotency.
         if given.get("model").is_none_or(Value::is_null) {
@@ -307,12 +315,22 @@ impl Bots {
         let Some(given) = given.as_object().filter(|_| !given.is_null()) else {
             return no(400, "That isn’t a bot to make.");
         };
-        let name = self.validate_place(given)?;
         // An explicitly supplied job is the edited field, even if it was emptied.
         let typed = match given.get("job").map(typed_job).transpose() {
             Ok(typed) => typed.flatten(),
             Err(message) => return no(400, message),
         };
+        // (`bots.make.unnamed`: one made with no name is asked to name itself, and is called after
+        // its job until it does. A name sent empty is still refused.)
+        let provisional = made_as.is_new() && given.get("name").is_none_or(Value::is_null);
+        let mut named = given.clone();
+        let mut naming = None;
+        if provisional {
+            let name = self.name_for_now(typed.as_ref().map_or("", |(job, _)| &job.details)).await;
+            named.insert("name".into(), json!(name.name));
+            naming = Some(name);
+        }
+        let name = self.validate_place(&named)?;
         let personality_id = given
             .get("personality")
             .cloned()
@@ -425,6 +443,7 @@ impl Bots {
                     primary: primary.map(|primary| primary.setup),
                     ready: primary.is_some_and(|primary| primary.ready),
                     planned: matches!(made_as, MadeAs::Planned(_)),
+                    provisional,
                 },
                 &mut session,
             )
@@ -436,6 +455,7 @@ impl Bots {
             let _ = std::fs::remove_dir_all(&folder);
             return no(503, &format!("The bot couldn’t be made: {error}"));
         }
+        drop(naming);
         let session = session.expect("made");
         // COMPAT(2027-03-11): Without an explicit start, older clients still get the
         // template or entered job as a draft. Goes when all supported clients opt in.
@@ -464,6 +484,23 @@ impl Bots {
         Ok(json!({ "bot": self.listed_one(&id), "firstMessage": first }))
     }
 
+    /// What a bot made without a name is called for now, as none of your other bots is, nor one
+    /// being made at the same time.
+    async fn name_for_now(&self, job: &str) -> NameForNow {
+        let (wanted, bots) = (kuvo_protocol::new_bot::name_from(job), self.clone());
+        let given = tokio::task::spawn_blocking(move || {
+            // (Held while the bots are read: one made meanwhile is still in it, or read.)
+            let mut naming = bots.inner.naming.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (said, _) = bots.said();
+            let listed = ["bots", "elsewhere"].iter().flat_map(|key| said[*key].as_array().into_iter().flatten()).filter_map(|row| row["name"].as_str());
+            let name = kuvo_protocol::new_bot::free_name(&wanted, listed.chain(naming.iter().map(String::as_str)));
+            naming.insert(name.clone());
+            drop(naming);
+            NameForNow { name, bots }
+        });
+        given.await.expect("the names are read")
+    }
+
     async fn make_folder(
         &self,
         engine: &BotEngine,
@@ -485,6 +522,7 @@ impl Bots {
             primary,
             ready,
             planned,
+            provisional,
         } = making;
         let fail = |error: std::io::Error| error.to_string();
         // (Marked before anything else is in it: never seen half-made without its marker.)
@@ -497,7 +535,7 @@ impl Bots {
         std::fs::create_dir_all(folder.join("memory")).map_err(fail)?;
         // (Made with one memory: nothing of Claude Code's to bring into it, now or later.)
         kuvo_store::files::write_atomic(&folder.join("memory-brought"), b"2\n").map_err(fail)?;
-        kuvo_store::files::write_atomic(&folder.join("MEMORY.md"), kit.memory_for(name).as_bytes()).map_err(fail)?;
+        kuvo_store::files::write_atomic(&folder.join("MEMORY.md"), kit.memory_for(if provisional { "this bot" } else { name }).as_bytes()).map_err(fail)?;
         let job = match setup {
             Some(Setup { job: default_job, prepare }) => {
                 self.zone_files().write(folder).map_err(fail)?;
@@ -572,7 +610,7 @@ impl Bots {
                     if primary.is_some() { super::primary::instruction_job(text, true, !ready) } else { text }
                 })
                 .as_ref(),
-        );
+        ) + &kit.unnamed_note(provisional);
         if !reach::tell(engine, &made, &told).await {
             return Err("Its conversation wasn’t told what it is.".into());
         }
@@ -608,6 +646,9 @@ impl Bots {
         described.insert("look".into(), look.clone());
         described.insert("model".into(), model.clone());
         described.insert("name".into(), json!(name));
+        if provisional {
+            described.insert(PROVISIONAL_NAME.into(), json!(name));
+        }
         if let Some(setup) = primary {
             described.insert("primarySetup".into(), json!(setup));
             if ready {
@@ -633,6 +674,26 @@ impl Bots {
         }
         Ok(())
     }
+}
+
+/// A name no other bot being made is given, until this one is listed under it (or wasn't made).
+struct NameForNow {
+    name: String,
+    bots: Bots,
+}
+
+impl Drop for NameForNow {
+    fn drop(&mut self) {
+        self.bots.inner.naming.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.name);
+    }
+}
+
+/// In a bot's description, the name it was made with where nobody gave it one: while it's still
+/// called that, it's asked to name itself.
+const PROVISIONAL_NAME: &str = "provisionalName";
+
+pub(super) fn is_unnamed(described: &Map<String, Value>) -> bool {
+    described.get(PROVISIONAL_NAME).is_some_and(|name| name.is_string() && Some(name) == described.get("name"))
 }
 
 /// A folder being made holds this until its description is written: the process making it, and
@@ -723,6 +784,10 @@ impl<'a> MadeAs<'a> {
         }
     }
 
+    fn is_new(self) -> bool {
+        matches!(self, Self::New)
+    }
+
     fn id(self) -> String {
         match self {
             Self::New => new_id(),
@@ -748,6 +813,8 @@ struct Making<'a> {
     ready: bool,
     /// A card asked for it, and says how its first work goes.
     planned: bool,
+    /// Nobody named it: it's called `name` until it names itself.
+    provisional: bool,
 }
 
 /// The entered job, kept as a short line plus the full details. Keep the previous composer

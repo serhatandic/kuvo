@@ -154,10 +154,8 @@ pub enum Go {
     BotChat { bot: String, session: String, draft: Option<String> },
     /// A file on a bot's computer, in the side panel of its own conversation.
     BotFile { bot: String, session: String, path: String },
-    /// A bot's own conversation, with this sent in it.
-    AskBot { bot: String, session: String, text: String },
-    /// A session just started, with this to send as its first message.
-    Started { started: Box<kuvo_box::models::Started>, text: String },
+    /// A bot New Bot made, to be told what it's for, in its conversation where that's to `open`.
+    BotMade { made: Box<crate::bots::BotMade>, open: bool },
     /// The selected bot now appears under its new computer.
     BotRehomed,
     /// One of the box's sessions.
@@ -179,15 +177,13 @@ pub enum Go {
     AddComputer,
     /// This computer's last setup was wiped, and its Kuvo can be set up again.
     Reinstall,
-    /// Back, as the window's Back button (New Bot's Cancel).
+    /// Back, as the window's Back button.
     Back,
     /// Marketplace with an integration's sheet open, by its id, at one computer's
     /// row (from its token's row in the Vault, #5638).
     Integration(String, Option<String>),
     /// A place in Settings or in a computer's settings (`yours/…`, `box/…`) picked from the other.
     Setting(String),
-    /// Bring Your Bots Over, on a computer (its key; none: the window's).
-    ImportBots(Option<String>),
 }
 
 /// How the column shows the bots: as rows or, dragged narrow, as faces; and which is marked.
@@ -315,9 +311,7 @@ impl AreaView {
                         BotsEvent::Items { bot, name } => cx.emit(Go::BotItems { bot: bot.clone(), name: name.clone() }),
                         BotsEvent::Chat { bot, session, draft } => cx.emit(Go::BotChat { bot: bot.clone(), session: session.clone(), draft: draft.clone() }),
                         BotsEvent::File { bot, session, path } => cx.emit(Go::BotFile { bot: bot.clone(), session: session.clone(), path: path.clone() }),
-                        BotsEvent::AskChief { bot, session, text } => cx.emit(Go::AskBot { bot: bot.clone(), session: session.clone(), text: text.clone() }),
-                        BotsEvent::Started { started, text } => cx.emit(Go::Started { started: started.clone(), text: text.clone() }),
-                        BotsEvent::Accounts => cx.emit(Go::Setting(crate::settings::ACCOUNTS.into())),
+                        BotsEvent::Made { made, open } => cx.emit(Go::BotMade { made: made.clone(), open: *open }),
                         BotsEvent::Session(session) => cx.emit(Go::Session(session.clone())),
                         BotsEvent::Select(Some(key)) => this.pick(key.clone(), cx),
                         BotsEvent::Select(None) => {
@@ -327,8 +321,6 @@ impl AreaView {
                         BotsEvent::Deleted(key) => this.pick_after_delete(key, cx),
                         // The list as the box says it now (what a change answered shows meanwhile).
                         BotsEvent::Changed => this.shown(cx),
-                        BotsEvent::ImportBots(computer) => cx.emit(Go::ImportBots(computer.clone())),
-                        BotsEvent::Back => cx.emit(Go::Back),
                     }),
                     // Its sheet dims the sidebar too: redrawn as it opens and closes.
                     cx.observe(page, |_, _, cx| cx.notify()),

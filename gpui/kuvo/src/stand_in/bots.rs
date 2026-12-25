@@ -64,15 +64,14 @@ pub struct Bots {
     /// COMPAT(2027-03-11): the stand-in plays an older box here for the app's fallbacks; goes with them.
     /// (`bots.make.job`); without, it makes a bot as a box from before did.
     pub keeps_job: bool,
-    pub started_job: Option<(String, String)>,
+    /// It makes a bot without a name, which names itself (`bots.make.unnamed`).
+    pub names_itself: bool,
     /// When a bot's job last changed, by its id (`jobChanged`).
     pub job_changed: HashMap<String, f64>,
     /// The bot that last changed each one's job, by name.
     pub job_by: HashMap<String, String>,
     /// Chief, the setup's main bot, where it names one (`bots.primary`).
     pub primary: Option<Primary>,
-    /// Who New Bot's sentence goes to (`kuvo/bots/describe`); none, a box from before.
-    pub describe: Option<Value>,
     /// What's pinned, by id; none, nothing was yet, so Chief is.
     pub pins: Option<Vec<String>>,
     /// The main computer that hasn't heard of a pin (`waiting`).
@@ -216,11 +215,10 @@ impl Bots {
             unsealed: false,
             stopped: false,
             keeps_job: true,
-            started_job: None,
+            names_itself: true,
             job_changed: HashMap::new(),
             job_by: HashMap::new(),
             primary: None,
-            describe: None,
             pins: None,
             pins_waiting: None,
             pins_down: false,
@@ -470,11 +468,6 @@ impl Bots {
                 (200, json!({}))
             }
             ("GET" | "PUT" | "DELETE", ["kuvo", "bots", id, "memory"]) | ("POST", ["kuvo", "bots", id, "memory", "restore"]) => self.notes_answer(method, id, query, body, now),
-            // (None: a box from before.)
-            ("GET", ["kuvo", "bots", "describe"]) => match &self.describe {
-                Some(said) => (200, said.clone()),
-                None => (404, json!({ "message": "No such route." })),
-            },
             ("GET", ["kuvo", "bots", "templates"]) if self.offers_fail => (503, json!({ "message": "Not now." })),
             ("GET", ["kuvo", "bots", "templates"]) => {
                 let mut offered = templates(projects, market);
@@ -587,11 +580,16 @@ impl Bots {
         if self.stopped {
             return (503, json!({ "message": "The bot couldn’t be made: the engine isn’t running." }));
         }
-        let name = body["name"].as_str().unwrap_or_default().trim().to_owned();
-        if name.is_empty() {
-            return (400, explained(bot_words::NEEDS_NAME));
-        }
         let all = templates(projects, market);
+        let named = body["name"].as_str().map(|name| name.trim().to_owned());
+        let name = match named {
+            Some(name) if !name.is_empty() => name,
+            None if self.names_itself => {
+                let offered = all["templates"].as_array().and_then(|list| list.iter().find(|template| template["id"] == body["template"]));
+                offered.and_then(|template| template["name"].as_str()).map_or_else(|| kuvo_protocol::new_bot::name_from(body["job"]["details"].as_str().unwrap_or_default()), str::to_owned)
+            }
+            _ => return (400, explained(bot_words::NEEDS_NAME)),
+        };
         let template = match body["template"].as_str() {
             None => None,
             Some(id) => match all["templates"].as_array().and_then(|list| list.iter().find(|template| template["id"] == json!(id))) {
@@ -640,26 +638,13 @@ impl Bots {
                 .unwrap_or_else(|| details.lines().next().unwrap_or_default().chars().take(200).collect());
             (line, details)
         });
-        let template_job = template.map(|template| template["job"].clone());
-        // Start the explicit job once. A replay returns the cached answer above.
-        let first = if self.keeps_job && let Some((line, details)) = &typed {
+        if self.keeps_job && let Some((line, details)) = &typed {
             bot["job"] = json!(line);
             bot["jobDetails"] = json!(details);
-            if body["startJob"] == true && !details.is_empty() {
-                self.started_job = Some((format!("ses_{short}"), details.clone()));
-                None
-            } else {
-                (!details.is_empty()).then(|| json!(details))
-            }
-        } else {
-            template_job.or_else(|| typed.map(|(_, details)| details).filter(|details| !details.is_empty()).map(Value::from))
-        };
-        let made = json!({ "bot": said(&bot), "firstMessage": first.unwrap_or(Value::Null) });
-        bot["now"] = if self.started_job.is_some() {
-            json!({ "working": 1, "asking": 0, "state": "working", "since": now })
-        } else {
-            json!({ "working": 0, "asking": 0, "state": "idle", "since": now })
-        };
+        }
+        let first = typed.map(|(_, details)| details).filter(|details| !details.is_empty());
+        let made = json!({ "bot": said(&bot), "firstMessage": first });
+        bot["now"] = json!({ "working": 0, "asking": 0, "state": "idle", "since": now });
         self.bots.push(bot);
         if let Some(request) = body["request"].as_str() {
             self.made.insert(request.to_owned(), made.clone());

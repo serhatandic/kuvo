@@ -260,8 +260,6 @@ pub struct Unset {
     pub line: SharedString,
     /// Whether it's what's set now.
     pub chosen: bool,
-    /// The model it comes to, where that's known: its row has that model's mark.
-    pub model: Option<ModelRef>,
 }
 
 /// What a picker offers, in the box's order, and the rail of their providers.
@@ -377,15 +375,7 @@ impl Catalog {
 
     /// With a choice ahead of the models, for a setting that can be left to something else.
     pub fn with_unset(mut self, title: impl Into<SharedString>, line: impl Into<SharedString>, chosen: bool) -> Catalog {
-        self.unset = Some(Unset { title: title.into(), line: line.into(), chosen, model: None });
-        self
-    }
-
-    /// The model the choice ahead of the models comes to, for its row's mark.
-    pub fn unset_model(mut self, model: Option<ModelRef>) -> Catalog {
-        if let Some(unset) = self.unset.as_mut() {
-            unset.model = model;
-        }
+        self.unset = Some(Unset { title: title.into(), line: line.into(), chosen });
         self
     }
 
@@ -1568,11 +1558,7 @@ impl ModelPicker {
                     Row::Unset => {
                         let unset = self.catalog.unset.as_ref()?;
                         let line = (!unset.line.is_empty()).then(|| unset.line.clone());
-                        let mark = unset.model.as_ref().and_then(|model| self.catalog.entries.iter().find(|entry| entry.is(&model.provider_id, &model.id))).map(|entry| {
-                            let rail = &self.catalog.rails[entry.rail];
-                            (rail.mark, rail.color)
-                        });
-                        ("model-row-unset".to_owned(), unset.title.clone(), line, mark, self.current.is_none() && (unset.chosen || self.defaults.is_some()), None, false)
+                        ("model-row-unset".to_owned(), unset.title.clone(), line, None, self.current.is_none() && (unset.chosen || self.defaults.is_some()), None, false)
                     }
                     Row::Model(ix) => {
                         let entry = &self.catalog.entries[ix];
@@ -1597,16 +1583,15 @@ impl ModelPicker {
                 let (name_color, muted_color, faint_color) = (on_row(c.text, APCA_BODY), on_row(c.text_muted, APCA_MUTED), on_row(c.text_faint, APCA_FAINT));
                 let star_selector = selector.replacen("model-row-", "model-star-", 1);
                 let item_selector = selector.clone();
-                // (The first row's parts, for tests: what it says, its mark, any line after it.)
+                // (The first row's parts, for tests: what it says, any line after it.)
                 let unset_row = selector == "model-row-unset";
-                let unset_mark = unset_row && mark.is_some();
                 let mark = match mark {
                     Some((Some(path), color)) => kuvo_ui::icon::Mark::new(path).icon_size(IconSize::Nav).color(color.unwrap_or(muted_color)).into_any_element(),
                     Some((None, _)) => Icon::new(IconName::Sparkle).size(IconSize::Nav).color(faint_color).into_any_element(),
                     None => div().size(px(16.)).into_any_element(),
                 };
                 let item = PickerItem::new(SharedString::from(selector), name.clone())
-                    .leading(div().flex().flex_none().items_center().justify_center().size(px(16.)).when(unset_mark, |d| d.debug_selector(|| "model-unset-mark".into())).child(mark))
+                    .leading(div().flex().flex_none().items_center().justify_center().size(px(16.)).child(mark))
                     .highlighted(selected)
                     .checked(current)
                     .checked_selector("model-current")

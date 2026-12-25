@@ -565,8 +565,13 @@ impl Element for TextElement {
                         field.scroll = caret_at.x + px(2.) - bounds.size.width;
                     }
                 }
+                // (A name nobody's typing in reads from its start.)
+                if field.centered && !focused {
+                    field.scroll = px(0.);
+                }
                 field.scroll = field.scroll.clamp(px(0.), max_scroll);
-                layout.origin = point(bounds.origin.x - field.scroll, bounds.origin.y);
+                let before = if field.centered { ((bounds.size.width - first_width) / 2.).max(px(0.)) } else { px(0.) };
+                layout.origin = point(bounds.origin.x + before - field.scroll, bounds.origin.y);
             }
             field.reveal_caret = false;
             field.bounds = Some(bounds);

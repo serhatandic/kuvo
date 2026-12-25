@@ -90,7 +90,7 @@ impl Bots {
             personality.as_deref(),
             project,
             Some(&job),
-        ) + &own_keys::keys_gone_note(&here.folder, &self.config(), &self.inner.computer))
+        ) + &kit.unnamed_note(super::make::is_unnamed(described)) + &own_keys::keys_gone_note(&here.folder, &self.config(), &self.inner.computer))
     }
 
     /// Tells a bot's conversation `text`, and notes it. Whether it got there.

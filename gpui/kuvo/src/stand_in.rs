@@ -580,7 +580,7 @@ impl StandIn {
     fn runs_on(&self) -> Value {
         let state = self.state();
         let mut computers = vec![json!({ "computer": { "id": "key_stand_in", "name": state.name() }, "here": true, "offered": { "models": [], "known": { "engine": true, "agents": true } }, "agents": [] })];
-        let mut peers: Vec<(String, StandIn)> = state.peers.iter().chain(&state.asleep).map(|(key, peer)| (key.clone(), peer.clone())).collect();
+        let mut peers: Vec<(String, StandIn)> = state.peers.iter().chain(&state.asleep).filter(|_| !state.areas.computers_alone).map(|(key, peer)| (key.clone(), peer.clone())).collect();
         peers.sort_by(|a, b| a.0.cmp(&b.0));
         let standing = state.setup_standing.clone();
         drop(state);
@@ -1971,11 +1971,6 @@ impl StandIn {
     /// `kuvo/bots` while it can't check its seals).
     pub fn bots_held_sayable(&self, sayable: bool) {
         self.state().bots.unsealed = !sayable;
-    }
-
-    /// Who New Bot's sentence goes to, as its box says it (none: a box from before).
-    pub fn describe_bots(&self, said: Option<Value>) {
-        self.state().bots.describe = said;
     }
 
     /// Chief, made as a fresh setup makes it, first among its bots: its greeting there, with
@@ -5381,6 +5376,7 @@ impl StandIn {
             return answer(404, json!({}));
         }
         state.bots.keeps_job = !state.older && !state.lacks.iter().any(|name| name == kuvo_box::bots::MAKE_JOB);
+        state.bots.names_itself = !state.older && !state.lacks.iter().any(|name| name == kuvo_box::bots::MAKE_UNNAMED);
         let cut = if method != "GET" && route.starts_with("kuvo/bots/") && (route.ends_with("/memory") || route.ends_with("/memory/restore")) { state.bots.notes.cut } else { bot_notes::Cut::No };
         // COMPAT(2027-06-22): a box from before `bots.memory.remove`.
         if method == "DELETE" && route.starts_with("kuvo/bots/") && route.ends_with("/memory") && state.bots.notes.keeps_all {
@@ -5400,10 +5396,6 @@ impl StandIn {
                 value["sections"][1]=kuvo_protocol::bot_page::page(&value["bot"],&Value::Null,schedule,&Value::Null,now)["sections"][1].clone();
             }
             state.sync_bots();
-            if let Some((session, text)) = state.bots.started_job.take() {
-                state.messages.entry(session.clone()).or_default().push(user(&format!("msg_{session}"), now, &text));
-                state.running.insert(session);
-            }
             return answer(status, value);
         }
         let (name, here) = (state.name(), !state.elsewhere);
@@ -5540,6 +5532,7 @@ impl StandIn {
                 if state.bot_import.on { features.extend([kuvo_box::bot_import::FEATURE, kuvo_box::bot_import::REMINDERS]); }
                 features.push(crate::insights::SUMMARY);
                 features.push(kuvo_box::bots::MAKE_JOB);
+                features.push(kuvo_box::bots::MAKE_UNNAMED);
                 features.push(kuvo_box::bots::JOB_BASE);
                 features.push(kuvo_box::bots::PINS);
                 features.push(kuvo_box::vault::RUN);

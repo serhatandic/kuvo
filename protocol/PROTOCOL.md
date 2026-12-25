@@ -1865,7 +1865,11 @@ What a client must know that the routes don't say.
 - **Bots on another computer** (`bots.held`). Any box takes a change to a bot that lives elsewhere
   (`202 {held}`), and delivers it by id, once. Each field carries its age, so no box reads another's
   clock, and a field changed there since is never overwritten by an older one.
-- **A bot described in a sentence** (`bots.describe`). `GET kuvo/bots/describe` says who New Bot's one
+- **A bot without a name** (`bots.make.unnamed`). `POST kuvo/bots` takes one with no `name`: a template's
+  has the template's, any other is called after the start of its `job`, with a number where one of your
+  bots is called that already, and is asked to name itself. An empty `name` is still refused (`400`).
+  Without `startJob`, a bot with a job is told nothing yet: send it its first message yourself.
+- **A bot described in a sentence** (`bots.describe`), as clients up to 0.8.0-beta.103 have it. `GET kuvo/bots/describe` says who New Bot's one
   sentence goes `to` now, with the line under the field (`words`) and its `button`. `chief`: send it in
   Chief's `session`, `asks` in front of it. `session`: start one on this computer (on `model`, where one
   is named) and send it there the same way. `accounts`: open Accounts. The bot then comes as a proposal

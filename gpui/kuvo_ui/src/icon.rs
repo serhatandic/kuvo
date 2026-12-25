@@ -184,6 +184,7 @@ icons! {
     Server => "server",
     Settings => "settings",
     Shield => "shield",
+    Shuffle => "shuffle",
     Sidebar => "sidebar",
     SidebarLeft => "sidebar",
     Sliders => "sliders",
