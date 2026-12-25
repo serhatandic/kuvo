@@ -2901,8 +2901,10 @@ for (const older of ["main", "member"]) test(`with an older ${older} computer, l
   assert.equal(await status(newer, shared), "in-progress");
   await lab.agents.finishTurn(there);
   await shows([own, far, shared], "backlog", "The last turn's end didn't show");
-  for (const row of [own, far, shared]) await until(async () => await status(main, row) === "backlog" && await status(member, row) === "backlog",
-    `The two computers show item ${row.number} apart`);
+  // (An older main hears nothing of the member's turn that kept its own from ending what they share:
+  // it shows that one at work until it's updated.)
+  for (const row of older === "main" ? [own, far] : [own, far, shared])
+    await until(async () => await status(main, row) === "backlog" && await status(member, row) === "backlog", `The two computers show item ${row.number} apart`);
 });
 
 test("a box restart restores work whose running session is gone", { timeout: 65000 }, async t => {
