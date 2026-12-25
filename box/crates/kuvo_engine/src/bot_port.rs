@@ -1,7 +1,11 @@
 //! Bots' side of the coding agents: a bot's conversation made, told what it is, renamed, put on
 //! another model and read, as the box's bot routes reach the agents.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use kuvo_server::Refusal;
 use serde_json::Value;
@@ -236,6 +240,22 @@ impl BotEngine {
         source.left_running(session).await.ok().flatten()
     }
 
+    /// As `left_running`, for every conversation that left something.
+    pub async fn all_left_running(&self) -> BTreeMap<String, Value> {
+        let Some(source) = self.engine.agent_sessions.get() else {
+            return BTreeMap::new();
+        };
+        source.all_left_running().await.unwrap_or_default()
+    }
+
+    /// The conversations that ask something now; none where only `asks` of each can say.
+    pub async fn asking(&self) -> Option<BTreeSet<String>> {
+        let Some(source) = self.engine.agent_sessions.get() else {
+            return Some(BTreeSet::new());
+        };
+        source.asking().await.unwrap_or_else(|_| Some(BTreeSet::new()))
+    }
+
     /// Whether something the conversation left running ended, and its agent is still to go on with
     /// it in a turn of its own.
     pub fn completion_waits(&self, session: &str) -> bool {
@@ -278,6 +298,11 @@ impl BotEngine {
     pub async fn limit_stop(&self, session: &str) -> Option<String> {
         let queue = self.engine.queues.get(session).await.ok()?;
         queue.limit_line(&self.engine.home)
+    }
+
+    /// As `limit_stop`, for every conversation held at one.
+    pub async fn limit_stops(&self) -> BTreeMap<String, String> {
+        self.engine.queues.limit_lines(&self.engine.home).await.unwrap_or_default()
     }
 
     /// Whether the conversation stopped at a usage limit and may go on by itself once it's over.

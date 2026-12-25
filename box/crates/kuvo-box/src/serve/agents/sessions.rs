@@ -1081,6 +1081,16 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn asking(&self) -> AgentCall<'_, Option<BTreeSet<String>>> {
+        Box::pin(async move {
+            let asks = self.runs()?.asks();
+            asks.restored().await?;
+            let pending = asks.pending();
+            let asking = pending.borrow().keys().map(|key| key.session.clone()).collect();
+            Ok(Some(asking))
+        })
+    }
+
     fn answer_ask<'a>(&'a self, id: &'a str, ask: &'a str, body: Value) -> AgentCall<'a, ()> {
         Box::pin(async move { super::asks::answer(self.runs()?, id, ask, &body).await })
     }
@@ -1239,6 +1249,13 @@ impl AgentSessionSource for Inventory {
         Box::pin(async move {
             let work = self.store.background().left_running(id);
             work.map(serde_json::to_value).transpose().map_err(io::Error::other)
+        })
+    }
+
+    fn all_left_running(&self) -> AgentCall<'_, BTreeMap<String, Value>> {
+        Box::pin(async move {
+            let all = self.store.background().all_left_running();
+            all.into_iter().map(|(id, work)| Ok((id, serde_json::to_value(work).map_err(io::Error::other)?))).collect()
         })
     }
 
