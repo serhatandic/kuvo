@@ -525,6 +525,134 @@ async fn what_is_known_of_the_models_starts_no_agent() {
     assert_eq!(asked, [added, "codex-cli".into()], "a picker does ask them");
 }
 
+/// What's known is read while an agent lists its models, and ends first with nothing: the list stands.
+/// For an agent with a way of its own to say what's known (Codex), and one without (Antigravity).
+#[tokio::test]
+async fn a_list_stands_over_what_was_known_while_its_agent_listed_it() {
+    use futures_util::future::BoxFuture;
+    use kuvo_agents::{
+        account_check::{AccountStatus, CheckFailure},
+        accounts::{Account, AgentKind},
+        catalog::{Model, Models},
+        hold::{Controller, Record, TurnNote},
+        roster::{Agent, Factory, Roster},
+        runtime::{AdapterCall, Adoption},
+    };
+    use std::{
+        collections::{BTreeMap, HashMap},
+        io,
+        path::PathBuf,
+        sync::{Arc, atomic::{AtomicBool, Ordering}},
+    };
+    use tokio::sync::Semaphore;
+
+    struct Listing {
+        asked: Semaphore,
+        answers: Semaphore,
+        /// Whether what's known is the usual model that stands in for a list.
+        stands_in: AtomicBool,
+    }
+    impl Listing {
+        const fn new() -> Self {
+            Self { asked: Semaphore::const_new(0), answers: Semaphore::const_new(0), stands_in: AtomicBool::new(false) }
+        }
+
+        async fn models(&self) -> io::Result<Models> {
+            self.asked.add_permits(1);
+            self.answers.acquire().await.unwrap().forget();
+            let own = Model { id: "own".into(), name: "Own".into(), ..Default::default() };
+            Ok(Models { complete: true, models: vec![own], ..Default::default() })
+        }
+    }
+
+    struct WithKnown(Arc<Listing>);
+    impl Agent for WithKnown {
+        fn probe_account(&self) -> BoxFuture<'_, Result<AccountStatus, CheckFailure>> {
+            Box::pin(async { Ok(known_sign_in("Fixture")) })
+        }
+        fn models(&self, _: bool) -> AdapterCall<'_, Models> {
+            Box::pin(self.0.models())
+        }
+        fn known_models(&self) -> AdapterCall<'_, Models> {
+            Box::pin(async { Ok(Models::default()) })
+        }
+        fn shutdown(&self) -> AdapterCall<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct Without(Arc<Listing>);
+    impl Agent for Without {
+        fn probe_account(&self) -> BoxFuture<'_, Result<AccountStatus, CheckFailure>> {
+            Box::pin(async { Ok(known_sign_in("Fixture")) })
+        }
+        fn models(&self, refresh: bool) -> AdapterCall<'_, Models> {
+            Box::pin(async move {
+                if refresh {
+                    return self.0.models().await;
+                }
+                let usual = Model { id: "usual".into(), provisional: true, ..Default::default() };
+                let models = if self.0.stands_in.load(Ordering::Relaxed) { vec![usual] } else { Vec::new() };
+                Ok(Models { models, ..Default::default() })
+            })
+        }
+        fn shutdown(&self) -> AdapterCall<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    macro_rules! holds_nothing {
+        ($($agent:ty),*) => {$(
+            impl Adoption for $agent {
+                fn accepts(&self, _: &Record, _: &BTreeMap<String, TurnNote>) -> bool {
+                    false
+                }
+                fn attach<'a>(&'a self, _: &'a Account, _: Record, _: BTreeMap<String, TurnNote>, _: Controller) -> AdapterCall<'a, ()> {
+                    Box::pin(async { unreachable!("this fixture has no held process") })
+                }
+            }
+        )*};
+    }
+    holds_nothing!(WithKnown, Without);
+
+    struct Fixtures(Arc<Listing>);
+    impl Factory for Fixtures {
+        fn create(&self, account: &Account, _: Option<PathBuf>) -> io::Result<Arc<dyn Agent>> {
+            Ok(match account.kind {
+                AgentKind::Codex => Arc::new(WithKnown(self.0.clone())),
+                _ => Arc::new(Without(self.0.clone())),
+            })
+        }
+    }
+
+    for kind in [AgentKind::Codex, AgentKind::Antigravity] {
+        let temp = tempfile::tempdir().unwrap();
+        let accounts = Accounts::for_home(&Home::new(temp.path().to_owned()).unwrap());
+        let listing = Arc::new(Listing::new());
+        let mut roster = Roster::default();
+        let factories = HashMap::from([(kind, Arc::new(Fixtures(listing.clone())) as Arc<dyn Factory>)]);
+        roster.reconcile(&accounts, &factories).await.unwrap();
+        let ids = |read: Vec<kuvo_agents::catalog::CatalogEntry>| {
+            read[0].models.iter().flat_map(|models| &models.models).map(|model| model.id.clone()).collect::<Vec<_>>()
+        };
+
+        if kind == AgentKind::Antigravity {
+            listing.stands_in.store(true, Ordering::Relaxed);
+            assert_eq!(ids(roster.catalog(false).await), ["usual"]);
+            listing.stands_in.store(false, Ordering::Relaxed);
+            assert_eq!(ids(roster.known_catalog().await), Vec::<String>::new(), "what stood in for a list isn't one");
+        }
+
+        let (listed, ()) = tokio::join!(roster.catalog(true), async {
+            listing.asked.acquire().await.unwrap().forget();
+            assert_eq!(ids(roster.known_catalog().await), Vec::<String>::new(), "{kind:?}");
+            listing.answers.add_permits(1);
+        });
+        assert_eq!(ids(listed), ["own"], "{kind:?}: what it listed");
+        assert_eq!(ids(roster.known_catalog().await), ["own"], "{kind:?}: and what's known from then on");
+    }
+}
+
 /// A stand-in whose sign-in is `who` in a file of its own, as an agent's sign-in file is.
 #[tokio::test]
 async fn a_sign_in_made_or_ended_outside_kuvo_is_seen_and_a_renewed_one_is_not_news() {

@@ -1,18 +1,16 @@
 //! Wake-ups and watches (PROTOCOL.md, `kuvo/wakes`): a conversation's or a bot's, kept in its
-//! folder as `kuvo-wake` keeps them, listed, added, held, cancelled and sent now from any client,
-//! and sent at their time by the resident itself, with no client connected.
-//!
-//! The TypeScript box ran `kuvo-wake fire`, a shell script, every minute. The Rust resident runs
-//! the same round in-process (`fire`), on the same files, so an agent's own `kuvo-wake add` keeps
-//! working beside it, and native Windows needs no shell for its wake-ups.
+//! folder, listed, added, held, cancelled and sent now from any client, and sent at their time by
+//! the resident itself, with no client connected. Only the resident changes them: an agent's tools
+//! and its `kuvo-wake` (`command`) both ask it.
 
 mod back;
 pub mod check;
 pub mod clock;
+pub mod command;
 pub(crate) mod fire;
 pub mod folder;
 pub(crate) mod inbox;
-mod routes;
+pub(crate) mod routes;
 pub mod verbs;
 
 use kuvo_os::timer_fires::{self, Timer};

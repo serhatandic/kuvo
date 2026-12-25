@@ -16,7 +16,6 @@ pub const SETUP_INSTRUCTIONS: &str = "instructions";
 pub const SETUP_QUEUE_USE: &str = "queueUse";
 pub(super) const SESSIONS_STARTING: &str = "sessions.starting";
 pub const SETUP_SUBAGENTS: &str = "subagents";
-pub const SETUP_WHATS_NEW: &str = "help.setup-seen";
 pub const SETUP_USAGE_NOTICES: &str = "usage.shared-notices";
 pub const SETUP_PRIMARY_BOT: &str = "primaryBot";
 pub const SETUP_CHOICES: &str = "setup.choices";
@@ -24,7 +23,7 @@ pub const SETUP_CHOICES: &str = "setup.choices";
 pub const SETUP_START: &str = "setup.start-mode";
 /// As the main computer it takes each change another computer sends once, in the order made.
 pub const SETUP_CHANGES_ONCE: &str = "setup.changes-once";
-const SETUP_VALUES: [&str; 10] = [SETUP_CHANGES_ONCE, SETUP_CHOICES, SETUP_START, SETUP_USAGE_NOTICES, SETUP_ANALYTICS, SETUP_INSTRUCTIONS, SETUP_QUEUE_USE, SETUP_WHATS_NEW, SETUP_SUBAGENTS, SETUP_PRIMARY_BOT];
+const SETUP_VALUES: [&str; 9] = [SETUP_CHANGES_ONCE, SETUP_CHOICES, SETUP_START, SETUP_USAGE_NOTICES, SETUP_ANALYTICS, SETUP_INSTRUCTIONS, SETUP_QUEUE_USE, SETUP_SUBAGENTS, SETUP_PRIMARY_BOT];
 /// What this computer's `kuvo/info` serves but doesn't tell the others: no computer or app has
 /// ever read it of another. Releases up to 0.8.0-beta.60 read only 300 names of a computer's list
 /// and take a longer one as cut (#5590): without these, a box's list fits. (`vault.system-key`,
@@ -229,6 +228,16 @@ impl View {
             return None;
         }
         self.incoming_announcement(peer, value.clone(), now).map(|list| (list.at, held))
+    }
+
+    /// The same for what changed in one. It can't be read before it's published, so where it matters (the
+    /// computer is trying out an update by what's published, or a call already waits) a call waits for it.
+    pub(crate) fn changed_work_announcement(&self, peer: &crate::directory::Member, change: &Value, pending: bool) -> Option<(Millis, bool)> {
+        if !pending && !self.in_bridge_handoff(&encode(&peer.key)) {
+            return None;
+        }
+        let at = change["at"].as_i64()?;
+        (at > self.announced.get(&encode(&peer.key)).map_or(0, |entry| entry.at)).then_some((at, false))
     }
 
     pub(crate) fn work_admitted(&self, peer: &str) -> bool {
@@ -647,7 +656,7 @@ impl View {
     /// everything its `kuvo/info` serves, with the peer capabilities only once they're ready.
     pub(crate) fn features(&self) -> Vec<&'static str> {
         let gated: [(&[&'static str], bool); 6] = [
-            (&[crate::calls::FEATURE, "work.elsewhere.start", crate::calls::SWITCH_FEATURE, crate::calls::BOTS_FEATURE, crate::calls::DELETE_NAMED, crate::calls::COMPUTERS_FEATURE, crate::calls::SETTINGS_FEATURE], self.work_calls),
+            (&[crate::calls::FEATURE, "work.elsewhere.start", crate::calls::SWITCH_FEATURE, crate::calls::BOTS_FEATURE, crate::calls::DELETE_NAMED, crate::calls::JOB_ASKS, crate::calls::COMPUTERS_FEATURE, crate::calls::SETTINGS_FEATURE], self.work_calls),
             (
                 &[
                     "moves",
@@ -692,6 +701,7 @@ impl View {
         features.push(ARCHIVE_REVISION);
         features.push(ACTIVITY_REVISIONS);
         features.push(crate::copy_delta::FEATURE);
+        features.push(crate::parts::LONG_FEATURE);
         features.push(USAGE_FALLBACK_REVISION);
         features.push(USAGE_ON_DEMAND);
         features.push(crate::session_follow::TOGETHER_FEATURE);
@@ -700,10 +710,8 @@ impl View {
         features.push(lists::accounts::FEATURE);
         features.push(lists::asked::FEATURE);
         features.push(crate::outbox::LETTER_PARTS);
-        // (Edits held for a bot here are taken, its effort and its job's two fields too; its bots
-        // answer groups elsewhere, in their own conversations: `groups.seats` says so to the
-        // releases that made seats, until they go.)
-        features.extend([BOT_DELETE_CHECK, "bots.held", "bots.effort", "bots.job-fields", crate::GROUPS_TAKEN, crate::GROUPS_OWN_TURNS, crate::GROUPS_DURABLE_TURNS]);
+        // (Edits held for a bot here are taken, its effort and its job's two fields too.)
+        features.extend([BOT_DELETE_CHECK, "bots.held", "bots.effort", "bots.job-fields"]);
         // (A paired device's change for a record kept here, sent on by another computer with its
         // grant, is decided here once for its operation.)
         features.extend(["data.queued-device-authority", "data.scoped-forward"]);

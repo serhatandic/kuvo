@@ -164,9 +164,10 @@ impl PreparedSetup {
             identity,
             kind,
             name,
-            lease,
+            mut lease,
             welcomed,
         } = self;
+        lease.relay = network.as_ref().map(|network| network.relay.clone());
         if let Err(error) = super::subagents::prepare_scope(&files, &link) { eprintln!("keeping local subagents: {error}"); }
         let subagents_dirty = super::subagents::mirror(&files, &link).inspect_err(|error| eprintln!("keeping your subagents: {error}")).is_err();
         if let Err(error) = super::queue_use::mirror(&files, &link) {
@@ -204,7 +205,6 @@ impl PreparedSetup {
             heard: Default::default(),
             restarts: Default::default(),
         };
-        let pending_whats_new = whats_new::read_pending(&files);
         let actor = Owner {
             custody,
             joining: Default::default(),
@@ -232,8 +232,6 @@ impl PreparedSetup {
             pending_stars: HashMap::new(),
             waiting_edits: HashMap::new(),
             next_stars_offer: Instant::now(),
-            next_whats_new_offer: pending_whats_new.as_ref().map(|_| Instant::now()),
-            pending_whats_new,
             forwarding: computer_requests::Forwarding::default(),
             changes: changes::Changes::default(),
             usage: analytics::Heard::default(),

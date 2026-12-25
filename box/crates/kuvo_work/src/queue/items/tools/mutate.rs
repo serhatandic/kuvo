@@ -351,10 +351,7 @@ impl Writer {
                 )))?
             }
         };
-        let guard = self.lock().await?;
-        let writer = self.clone();
-        tokio::task::spawn_blocking(move || {
-            let _guard = guard;
+        self.in_turn(move |writer| {
             let now = kuvo_store::now_ms();
             let (all, compaction) = writer.changes()?;
             if let Some(answer) = operation
@@ -417,7 +414,6 @@ impl Writer {
             Ok(answer)
         })
         .await
-        .map_err(internal)?
     }
 
     /// Adds an item, with its links, and says so.
@@ -505,10 +501,8 @@ impl Writer {
             };
             return Ok(kept);
         };
-        let (guard, number) = self.reserve_for_add(role, &before, now).await?;
-        let writer = self.clone();
-        let added = tokio::task::spawn_blocking(move || {
-            let _guard = guard;
+        let high = highest(&before);
+        let added = self.add_in_turn(role, high, now, move |writer, number| {
             let (all, mut compaction) = writer.changes()?;
             if let Some(kept) = operation
                 .as_deref()
@@ -547,7 +541,7 @@ impl Writer {
                 writer.save(changes, compaction)?;
                 writer.link_added(&item.id, &links, operation.as_deref(), answer)
             })
-        }).await.map_err(internal)??;
+        }).await?;
         kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
             feature: Some(kuvo_telemetry::catalog::Feature::WorkQueueAdded),
         });

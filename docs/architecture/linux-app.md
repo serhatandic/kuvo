@@ -52,7 +52,9 @@ A release for Linux is three files, which `scripts/build-desktop-pc.sh` puts in 
 2. The script alone also goes on the channel's tag (`beta`), last, over the one before.
 3. `https://kuvo.run/install.sh` is a redirect to that one (`releases/download/beta/install.sh`; `releases/latest/download/install.sh` once there's a stable release). So a release never needs a change to the website, and there's no moment when the script and its archives are two releases'.
 
-What's checked, in this order:
+The same script installs on a Mac, from the signed app's zip that Macs update from (`app-<version>-aarch64-apple-darwin.zip`). It checks the zip's SHA-256, then the app's signature, Kuvo's Developer ID and Apple's notarization with `codesign` and `spctl`, and puts it in Applications (`~/Applications` where the account can't write there). A Kuvo that's on the Mac already, whatever its version, is only opened: it updates itself. `--server` and `--uninstall` are for Linux. The release writes the script again once the Mac app is signed, so the one checked on the PC names no Mac app.
+
+What's checked on Linux, in this order:
 
 - The script is one set of functions, and its last line calls them: a script that's cut short runs nothing.
 - The archive's size and SHA-256 are the script's, or it's deleted unopened.
@@ -107,7 +109,7 @@ Kuvo takes `App::lock` while it changes which version opens.
 
 `--uninstall` is Remove Kuvo's own sheet in the terminal, with the same two choices and the same words, described and carried out by the box (`kuvo-box uninstall-linux`): it asks this computer's Kuvo where it runs (`kuvo/removal`), and otherwise does the same from the program that's installed. `--uninstall --keep-data` and `--uninstall --all-data` ask nothing. All Data is still refused while a worktree of Kuvo's has changes that aren't committed, unless a person says yes to that.
 
-The removal takes the app away on either choice, whoever asks: the script, Remove Kuvo in the app, or another computer. What works without Kuvo stays: coding agents' programs and their sign-ins, projects and git. An app that's open as Kuvo is removed has two minutes to be closed, then it's ended. Where something couldn't be taken away, the script names it and ends with 1, and running it again goes on with Kuvo's files. (The app's key in a keyring that's locked, or that no one is signed in to, is the person's to delete.) After Keep Data, installing again goes on with the kept sessions and settings.
+The removal takes the app away on either choice, whoever asks: the script, Remove Kuvo in the app, or another computer. What works without Kuvo stays: coding agents' programs and their sign-ins, projects and git. An app that's open as Kuvo is removed has two minutes to be closed, then it's ended. Where something couldn't be taken away, the script names it and ends with 1, and running it again goes on with Kuvo's files, as the next install does. (The app's key in a keyring that's locked, or that no one is signed in to, is the person's to delete.) After Keep Data, installing again goes on with the kept sessions and settings.
 
 ## Building and testing
 

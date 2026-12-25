@@ -77,11 +77,11 @@ fn the_column_keeps_bots_and_sessions_and_each_opens_beside_it(cx: &mut TestAppC
     cx.dispatch_action(kuvo::area::ShowBots);
     assert_eq!(area(&workspace, cx), Area::Bots);
     assert!(bounds(cx, "bot-bot_mira").is_some());
-    assert!(bounds(cx, "group-grp_launch").is_some(), "group chats under the bots");
-    assert!(bounds(cx, "group-grp_launch").unwrap().bottom() < bounds(cx, "session-project-ses_signup").expect("the sessions stay listed").top());
+    assert!(bounds(cx, "group-group_chat_grplaunch").is_some(), "group chats under the bots");
+    assert!(bounds(cx, "group-group_chat_grplaunch").unwrap().bottom() < bounds(cx, "session-project-ses_signup").expect("the sessions stay listed").top());
     assert!(bounds(cx, "bots-empty").is_some(), "nothing picked yet");
-    click(cx, "group-grp_launch");
-    assert!(bounds(cx, "group-chat").is_some());
+    click(cx, "group-group_chat_grplaunch");
+    assert!(bounds(cx, "group-chat-page").is_some());
     assert_eq!(title(&workspace, cx).as_deref(), Some("Launch crew"));
     click(cx, "bot-bot_mira");
     assert_eq!(title(&workspace, cx).as_deref(), Some("Mira"));
@@ -284,29 +284,6 @@ fn the_smallest_window_keeps_the_whole_foot_in_reach(cx: &mut TestAppContext) {
         assert!(pair[0].bottom() <= pair[1].top(), "under each other: {pair:?}");
     }
     assert!(foot[3].bottom() <= px(480.));
-}
-
-/// What's New after an update: each change a short titled entry under its group's heading, the
-/// group named once over its first (#5150).
-#[gpui::test]
-fn whats_new_shows_titled_highlights_under_their_groups(cx: &mut TestAppContext) {
-    let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
-    workspace.update_in(cx, |workspace, _, cx| workspace.show_whats_new(cx));
-    cx.run_until_parked();
-    let at = |cx: &mut VisualTestContext, selector: &str| bounds(cx, selector).unwrap_or_else(|| panic!("{selector}")).top();
-    for ix in 0..4 {
-        assert!(bounds(cx, &format!("whats-new-title-{ix}")).is_some(), "highlight {ix} has its title");
-    }
-    // No icons, though the box names one for two of them (#5384): every title starts on one line,
-    // with its group's heading.
-    let left = |cx: &mut VisualTestContext, selector: &str| bounds(cx, selector).unwrap_or_else(|| panic!("{selector}")).left();
-    let heading = left(cx, "whats-new-group-Your computers");
-    for ix in 0..4 {
-        assert_eq!(left(cx, &format!("whats-new-title-{ix}")), heading, "highlight {ix} starts with the headings");
-    }
-    let (computers, conversations, queue) = (at(cx, "whats-new-group-Your computers"), at(cx, "whats-new-group-Conversations"), at(cx, "whats-new-group-Work Queue"));
-    assert!(computers < at(cx, "whats-new-highlight-0") && at(cx, "whats-new-highlight-1") < conversations);
-    assert!(conversations < at(cx, "whats-new-highlight-2") && at(cx, "whats-new-highlight-2") < queue && queue < at(cx, "whats-new-highlight-3"));
 }
 
 #[gpui::test]
@@ -995,10 +972,10 @@ fn resizable_sidebar_switches_to_avatars_below_the_threshold(cx: &mut TestAppCon
     assert!(bounds(cx, "bot-avatar-at-work").is_some());
     assert!(bounds(cx, "bot-avatar-needs-you").is_some());
     // The compact sidebar keeps group chats below the bots, in tiles like theirs, marked as they are.
-    let group = bounds(cx, "bot-avatar-group:grp_launch").expect("compact group chat");
+    let group = bounds(cx, "bot-avatar-group_chat:group_chat_grplaunch:keyA").expect("compact group chat");
     assert_eq!(group.size.width, px(48.));
-    assert!(bounds(cx, "group-grp_launch-at-work").is_some());
-    assert!(bounds(cx, "group-grp_launch-when-12m").is_none());
+    assert!(bounds(cx, "group-group_chat_grplaunch-at-work").is_some());
+    assert!(bounds(cx, "group-group_chat_grplaunch-when-12m").is_none());
     let mira = bounds(cx, "bot-avatar-bot:bot_mira").unwrap();
     let inbox = bounds(cx, "bot-avatar-bot:bot_inbox").unwrap();
     assert_eq!(mira.size.width, px(48.));

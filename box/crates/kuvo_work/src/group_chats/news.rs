@@ -7,16 +7,20 @@ use tokio_util::sync::CancellationToken;
 
 type Local = BTreeMap<GroupChatRef, GroupChatSummary>;
 const CLOSED_PAGE: usize = 32;
+/// Of what arrived, how many deliveries a window is told.
+const RECENT: usize = 32;
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Page {
     Directory,
     Older(GroupChatId),
-    Detail(GroupChatRef, u64),
+    Detail(GroupChatRef, Reading),
 }
 type Topic = (String, Page);
 struct Feed {
     token: String,
     latest: Option<MailKind>,
+    /// The last frame of a group chat as its host sent it, for what changes in it.
+    frame: Vec<u8>,
     users: usize,
     connected: bool,
 }
@@ -73,10 +77,16 @@ impl GroupChats {
             if let Some(native) = &group_chats.0.native {
                 native.work.group_chat_asks().follow(group_chat);
             }
+            let news = &group_chats.0.news;
+            if group_chat.deleted {
+                if news.state.lock().unwrap().local.remove(&group_chat.group_chat).is_some() {
+                    news.changed.send_replace(());
+                }
+                return;
+            }
             let mut summary =
                 view::summary(group_chat, group_chats.0.reader.view().roster.local().name, group_chats.now());
             summary.created_at = Some(group_chat.created_at.into());
-            let news = &group_chats.0.news;
             let mut state = news.state.lock().unwrap();
             if let Some(old) = state.local.get(&group_chat.group_chat) {
                 // A receipt changes the revision and relative time can drift
@@ -154,6 +164,18 @@ impl GroupChats {
             group_chats,
             sequence: 1.into(),
         }
+    }
+
+    /// Its row in the list, wherever it's kept.
+    pub(super) fn row(&self, group_chat: &GroupChatRef) -> Reply<GroupChatSummary> {
+        let link = view::link(group_chat);
+        let listed = self.snapshot(true).group_chats.into_iter().find(|row| row.group_chat == link);
+        // (Another computer lists only its latest: an older one can still be open here.)
+        let open = || self.0.news.state.lock().unwrap().feeds.iter().find_map(|((_, page), feed)| match (page, &feed.latest) {
+            (Page::Detail(open, _), Some(MailKind::Detail { detail, .. })) if open == group_chat => Some(detail.summary.clone()),
+            _ => None,
+        });
+        listed.or_else(open).ok_or(GroupChatError::Missing)
     }
 
     /// The list as that computer can read it. When a chat was made never changes, so it's never why
@@ -268,7 +290,7 @@ impl GroupChats {
     pub(super) async fn details(
         &self,
         group_chat: GroupChatRef,
-        after: u64,
+        reading: Reading,
         for_client: bool,
     ) -> Reply<watch::Receiver<Arc<GroupChatDetail>>> {
         let mut reader = self.0.reader.clone();
@@ -276,17 +298,34 @@ impl GroupChats {
             let mut rx = self.0.actor.watch(&group_chat)?;
             let mut deliveries = self.delivery_changes();
             let weak = Arc::downgrade(&self.0);
+            // (Where it begins stays, however much is said from here on.)
+            let after = view::starts(&rx.borrow(), reading);
             let project = move |chat: &GroupChat, reader: &kuvo_peers::setup_lists::Reader| {
+                if chat.deleted {
+                    return Err(GroupChatError::Missing);
+                }
                 let group_chats = GroupChats(weak.upgrade().ok_or(GroupChatError::Unsupported)?);
                 let facts = view::Facts {
                     now: reader.now() as u64,
                     zone: group_chats.0.native.as_ref().map_or_else(jiff::tz::TimeZone::system, |n| n.zone()),
                     arrived: chat.grant.as_ref().is_some_and(|grant| group_chats.arrived(grant)),
                 };
-                let mut detail = view::detail(chat, reader, after, &facts)?;
+                let mut detail = view::detail(chat, reader, after, reading.before, &facts)?;
+                if let Some(page) = detail.page.as_ref().filter(|_| reading.before.is_some()) {
+                    detail.results.retain(|result| page.messages.iter().any(|m| m.result_id.as_ref() == Some(&result.id)));
+                } else if reading.newest {
+                    let asks = serde_json::to_string(&detail.asks)?;
+                    let last = detail.result.as_ref().map(|result| result.id.clone());
+                    detail.results.retain(|result| last.as_ref() == Some(&result.id) || asks.contains(&result.id));
+                }
                 if for_client {
+                    recent(&mut detail.deliveries);
                     view::detail_faces(&mut detail, reader);
                     group_chats.show_files(&mut detail);
+                } else {
+                    // (Another computer has what was sent from there in its own journals. With all of
+                    // it, every change of a long chat sent it again and a page became too large.)
+                    detail.deliveries.clear();
                 }
                 Ok::<_, GroupChatError>(detail)
             };
@@ -321,13 +360,18 @@ impl GroupChats {
             });
             return Ok(out);
         }
-        let topic = (group_chat.host.clone(), Page::Detail(group_chat.clone(), after));
+        let topic = (group_chat.host.clone(), Page::Detail(group_chat.clone(), reading));
         let mut changed = self.0.news.changed.subscribe();
         let mut deliveries = self.delivery_changes();
         let guard = self.subscribe(topic.clone())?;
+        let host = self.computer(&group_chat.host)?.name;
         let group_chats = self.clone();
         let current = move || -> Reply<Option<GroupChatDetail>> {
-            let computer = group_chats.computer(&group_chat.host)?;
+            // (A computer that left says nothing of its group chats: this one isn't known to be deleted.)
+            let computer = group_chats.computer(&group_chat.host).map_err(|error| match error {
+                GroupChatError::Missing => GroupChatError::Unavailable("This group chat’s computer is no longer one of yours.".into()),
+                error => error,
+            })?;
             let mut detail = {
                 let state = group_chats.0.news.state.lock().unwrap();
                 let feed = state.feeds.get(&topic).ok_or(GroupChatError::Missing)?;
@@ -339,11 +383,14 @@ impl GroupChats {
                         }
                         d
                     }
+                    Some(MailKind::Refused { reason, .. }) if *reason == GroupChatError::Missing.to_string() => {
+                        return Err(GroupChatError::Missing);
+                    }
                     Some(MailKind::Refused { reason, .. }) => {
                         return Err(GroupChatError::Unavailable(reason.clone()));
                     }
                     _ if computer.freshness != Freshness::Fresh => {
-                        return Err(GroupChatError::Unavailable(computer.notice.unwrap_or_default()));
+                        return Err(GroupChatError::Unavailable(view::not_here(computer)));
                     }
                     _ => return Ok(None),
                 }
@@ -361,6 +408,9 @@ impl GroupChats {
                     detail.deliveries.push(receipt)
                 }
             }
+            if for_client {
+                recent(&mut detail.deliveries);
+            }
             Ok(Some(detail))
         };
         let initial = tokio::time::timeout(Duration::from_secs(12), async {
@@ -372,9 +422,7 @@ impl GroupChats {
             }
         })
         .await
-        .map_err(|_| {
-            GroupChatError::Unavailable("Couldn’t reach the group chat’s computer. Try again.".into())
-        })??;
+        .map_err(|_| GroupChatError::Unavailable(format!("{host} is connected but didn’t answer. Try again.")))??;
         let (tx, out) = watch::channel(Arc::new(initial));
         tokio::spawn(async move {
             let _guard = guard;
@@ -424,6 +472,7 @@ impl GroupChats {
                     users: 1,
                     token: token()?,
                     latest: None,
+                    frame: vec![],
                     connected: false,
                 },
             );
@@ -461,9 +510,12 @@ impl GroupChats {
                     } else if retry.is_none() {
                         active = Some(feed.token.clone());
                         let body = match &topic.1 {
-                            Page::Detail(group_chat, after) => MailKind::Read {
+                            Page::Detail(group_chat, reading) => MailKind::Read {
                                 group_chat: group_chat.clone(),
-                                after: *after,
+                                after: reading.after,
+                                newest: reading.newest,
+                                before: reading.before,
+                                changes: true,
                             },
                             Page::Directory => directory(empty()),
                             Page::Older(before) => MailKind::Older {
@@ -529,6 +581,23 @@ impl GroupChats {
                 return Ok(true);
             };
             let mut body = mail.body.clone();
+            if let MailKind::Changed { request, whole, delta } = &body {
+                if request != subscription || !matches!(topic, Page::Detail(..)) {
+                    return Err(GroupChatError::Conflict);
+                }
+                let frame = match (whole, delta) {
+                    (Some(whole), _) => Some(serde_json::to_vec(whole)?),
+                    (None, Some(delta)) => kuvo_peers::copy_delta::apply(&feed.frame, delta.clone()),
+                    (None, None) => None,
+                };
+                let Some(frame) = frame else {
+                    self.resnapshot(sender, feed)?;
+                    return Ok(true);
+                };
+                let detail = serde_json::json!({ "kind": "detail", "request": request, "detail": serde_json::from_slice::<serde_json::Value>(&frame)? });
+                body = serde_json::from_value(detail)?;
+                feed.frame = frame;
+            }
             match (&mut body, topic) {
                 (MailKind::Directory { list, .. }, Page::Directory | Page::Older(_)) => {
                     if list
@@ -570,7 +639,7 @@ impl GroupChats {
                         list.group_chats = rows.into_values().collect();
                     }
                 }
-                (MailKind::Detail { request, detail }, Page::Detail(group_chat, after))
+                (MailKind::Detail { request, detail }, Page::Detail(group_chat, reading))
                     if request == subscription
                         && view::reference(&detail.summary.group_chat)? == *group_chat =>
                 {
@@ -589,7 +658,13 @@ impl GroupChats {
                     let Some(page) = detail.page.as_mut() else {
                         return Err(GroupChatError::Conflict);
                     };
-                    if page.after.as_u64() != Some(*after) {
+                    // (Where the last page begins, its host says with the first frame.)
+                    let begins = !feed.connected && detail.sequence.as_u64() == Some(1) && match (reading.before, page.after.as_u64(), page.through.as_u64()) {
+                        (Some(before), Some(after), Some(through)) => after <= through && through < before,
+                        (None, Some(after), _) => reading.newest && after >= reading.after,
+                        _ => false,
+                    };
+                    if !begins && (reading.before.is_some() || page.after.as_u64() != Some(reading.after)) {
                         if let Some(old) = prior
                             && old.through == page.after
                         {
@@ -639,8 +714,8 @@ impl GroupChats {
             {
                 None
             }
-            MailKind::Read { group_chat, after } if group_chat.host == self.here() => {
-                Some((group_chat.clone(), *after))
+            MailKind::Read { group_chat, after, newest, before, changes } if group_chat.host == self.here() => {
+                Some((group_chat.clone(), Reading { after: *after, newest: *newest, before: *before }, *changes))
             }
             _ => return Err(GroupChatError::Conflict),
         };
@@ -681,20 +756,41 @@ impl GroupChats {
         });
     }
 
-    async fn serve_watch(&self, peer: &str, id: &str, target: Option<(GroupChatRef, u64)>) -> Reply<()> {
+    /// Why a group chat here doesn't open on another computer, in words for whoever is there.
+    fn unopened(&self, error: &GroupChatError) -> String {
+        if matches!(error, GroupChatError::Missing | GroupChatError::Unsupported | GroupChatError::Held | GroupChatError::Unavailable(_)) {
+            return error.to_string();
+        }
+        eprintln!("A group chat didn’t open on another computer. {error}");
+        format!("{} couldn’t open this group chat.", self.0.reader.view().roster.local().name)
+    }
+
+    async fn serve_watch(&self, peer: &str, id: &str, target: Option<(GroupChatRef, Reading, bool)>) -> Reply<()> {
         let mut reader = self.0.reader.clone();
         let mut changed = self.0.news.changed.subscribe();
         let mut previous = None;
         let mut sequence = 0u64;
         let mut cursor = None;
         let mut dirty = true;
+        let group_chat = target.as_ref().map(|(group_chat, ..)| group_chat.clone());
+        let once = target.as_ref().is_some_and(|(_, reading, _)| reading.before.is_some());
+        let changes = target.as_ref().is_some_and(|(.., changes)| *changes);
+        let mut frame = None;
         let mut detail = match target {
-            Some((group_chat, after)) => Some(self.details(group_chat, after, false).await),
+            Some((group_chat, reading, _)) => Some(self.details(group_chat, reading, false).await),
             None => None,
         };
         loop {
             if self.computer(peer)?.freshness != Freshness::Fresh {
                 break;
+            }
+            // (One deleted while it's read ends its watch: whoever reads it is told.)
+            if let Some(Ok(rx)) = &detail
+                && rx.has_changed().is_err()
+                && let Some(group_chat) = &group_chat
+                && let Err(gone @ GroupChatError::Missing) = self.0.actor.watch(group_chat)
+            {
+                detail = Some(Err(gone));
             }
             let body = match &mut detail {
                 None => {
@@ -745,32 +841,36 @@ impl GroupChats {
                     if !self.takes_files(peer) {
                         self.show_without_files(&mut detail);
                     }
-                    Some(MailKind::Detail {
-                        request: id.into(),
-                        detail,
+                    Some(if changes {
+                        let now = serde_json::to_value(&detail)?;
+                        let bytes = serde_json::to_vec(&now)?;
+                        let delta = frame.replace(bytes.clone()).and_then(|last| kuvo_peers::copy_delta::between(&last, &bytes));
+                        MailKind::Changed { request: id.into(), whole: delta.is_none().then_some(now), delta }
+                    } else {
+                        MailKind::Detail { request: id.into(), detail }
                     })
                 }
                 Some(Err(e)) => Some(MailKind::Refused {
                     delivery: id.into(),
-                    reason: e.to_string(),
+                    reason: self.unopened(e),
                 }),
                 _ => None,
             };
             if let Some(body) = body {
-                self.send(
-                    peer,
-                    &GroupChatMail {
-                        kuvo: 1,
-                        delivery: format!("snapshot_{id}"),
-                        body,
-                    },
-                )
-                .await?;
+                let mut mail = GroupChatMail { kuvo: 1, delivery: format!("snapshot_{id}"), body };
+                let sent = self.send(peer, &mail).await;
+                // (Too large to send: whoever waits for it is told, and not left to think this computer is away.)
+                if let Err(error @ GroupChatError::Refused(_)) = &sent {
+                    mail.body = MailKind::Refused { delivery: id.into(), reason: self.unopened(error) };
+                    self.send(peer, &mail).await?;
+                }
+                sent?;
             }
             match &mut detail {
                 Some(Err(_)) => break,
+                Some(Ok(_)) if once => break,
                 Some(Ok(rx)) => {
-                    tokio::select! {r=rx.changed()=>{if r.is_err(){break}dirty=true},r=reader.changed()=>if r.is_err(){break}}
+                    tokio::select! {r=rx.changed()=>{if r.is_err()&&!group_chat.as_ref().is_some_and(|group_chat|matches!(self.0.actor.watch(group_chat),Err(GroupChatError::Missing))){break}dirty=true},r=reader.changed()=>if r.is_err(){break}}
                 }
                 None => {
                     tokio::select! {r=changed.changed()=>if r.is_err(){break},r=reader.changed()=>if r.is_err(){break}}
@@ -803,6 +903,18 @@ impl Drop for Subscription {
             }
         }
     }
+}
+/// A window needs what waits or failed, and of what arrived only what it may have just sent.
+fn recent(deliveries: &mut Vec<ClientReceipt>) {
+    let arrived = |d: &ClientReceipt| d.status == DeliveryStatus::Accepted;
+    // (A host from before still says every one, and this computer's own come in any order.)
+    deliveries.sort_by_key(|d| if arrived(d) { d.revision.as_ref().and_then(|n| n.as_u64()) } else { Some(u64::MAX) });
+    let mut old = deliveries.iter().filter(|d| arrived(d)).count().saturating_sub(RECENT);
+    deliveries.retain(|d| {
+        let drop = old > 0 && arrived(d);
+        old -= usize::from(drop);
+        !drop
+    });
 }
 fn update(tx: &watch::Sender<Arc<GroupChatDetail>>, mut detail: GroupChatDetail) {
     tx.send_if_modified(|old| {

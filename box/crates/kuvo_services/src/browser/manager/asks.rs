@@ -68,9 +68,6 @@ fn card(at: u64, params: &Value) -> Option<ExternalCard> {
     if code {
         shown["shown"]["until"] = json!(at + CODE_WAITS.as_millis() as u64);
     }
-    if params["group"].is_string() {
-        shown["group"] = params["group"].clone();
-    }
     serde_json::from_value(shown).ok().map(ExternalCard::SignIn)
 }
 
@@ -87,9 +84,6 @@ fn step(params: &Value) -> Option<PermissionCard> {
         "title":title,"message":instruction,"command":null,"files":[],"resources":[],
         "choices":[choice("once", "Done"), choice("reject", NOT_NOW)],
         "shown":{"title":title,"about":"page","waits":true,"why":instruction}});
-    if params["group"].is_string() {
-        card["group"] = params["group"].clone();
-    }
     serde_json::from_value(card).ok()
 }
 

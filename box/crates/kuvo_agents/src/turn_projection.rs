@@ -3,7 +3,7 @@
 use crate::{
     runtime::AdapterCall,
     session::{
-        EventEnvelope, MessageRead, ModelRef, Outcome, PlanLimitReading, Prompt, TextKind, ToolOutput,
+        Again, EventEnvelope, MessageRead, ModelRef, Outcome, PlanLimitReading, Prompt, TextKind, ToolOutput,
         ToolState, TurnError, TurnEvent, TurnInput, TurnKind, TurnResult, Usage,
     },
     session_store::{SessionStore, close_rows},
@@ -271,7 +271,8 @@ impl Projection {
         if retry {
             for row in store.turn_messages(&session, prefix.clone()).await? {
                 replay_from = replay_from.max(row["id"].as_str().and_then(index).unwrap_or(0));
-                restarts += u32::from(row["metadata"]["kuvo"]["nativeAttempt"] == true);
+                let kuvo = &row["metadata"]["kuvo"];
+                restarts += u32::from(kuvo["nativeAttempt"] == true && kuvo["switched"] != true);
             }
         }
         let breaks = if prior.is_empty() {
@@ -388,21 +389,41 @@ impl Projection {
     }
 
     /// The row that marks where the next attempt begins.
-    pub(crate) async fn restart_attempt(&mut self) -> io::Result<String> {
+    pub(crate) async fn restart_attempt(&mut self, why: Again) -> io::Result<String> {
         self.calls.clear();
         self.just_compacted = false;
         // The next holder replays only its own native attempt.
-        let text = "The agent's process was interrupted. Resuming the turn.".to_owned();
         let id = self.id();
+        let mut kuvo = json!({"notice":true,"nativeAttempt":true});
+        let text = match why {
+            Again::Process => "The agent's process was interrupted. Resuming the turn.",
+            Again::Switched => "Going on with the turn on another model.",
+        }.to_owned();
         self.last_notice = Some(text.clone());
-        self.told.push(Told::Notice(text.clone()));
+        if why == Again::Switched {
+            // (The conversation says who switched it already: this only marks the place.)
+            kuvo["switched"] = json!(true);
+        } else {
+            self.told.push(Told::Notice(text.clone()));
+        }
         // (On disk before the next resident may be handed the next attempt, after it.)
         self.write_saved(vec![json!({
             "type":"synthetic", "id": id, "text": text,
-            "time":{"created":now()}, "metadata":{"kuvo":{"notice":true,"nativeAttempt":true}}
+            "time":{"created":now()}, "metadata":{"kuvo":kuvo}
         })]).await?;
         self.replay_from = self.next;
         Ok(id)
+    }
+
+    /// What it does from here on is `model`'s: its rows, its usage and its plan's limits.
+    pub(crate) fn go_on_with(&mut self, model: ModelRef) {
+        if model.provider != self.model.provider
+            && crate::accounts::Provider::of_model(&self.model.provider)
+                .is_some_and(|provider| provider.kind != crate::accounts::AgentKind::OpenCode)
+        {
+            self.limits.finished(&self.model.provider);
+        }
+        self.model = model;
     }
 
     pub(crate) async fn finish(&mut self, result: TurnResult) -> io::Result<()> {
@@ -413,14 +434,15 @@ impl Projection {
         })
         .await
     }
-    /// A maker lost its process. Keep its partial steps and what it saw, but not an idle row,
-    /// a second user row, or a second repository snapshot. The next maker continues this writer.
-    pub(crate) async fn finish_attempt(&mut self, result: &TurnResult) -> io::Result<()> {
+    /// A maker lost its process, or was left for another model. Keep its partial steps and what it
+    /// saw, but not an idle row, a second user row, or a second repository snapshot. The next maker
+    /// continues this writer.
+    pub(crate) async fn finish_attempt(&mut self, result: &TurnResult, why: Again) -> io::Result<()> {
         let result = &self.record_unread(result).await?;
         // A process can die even while replaying a held turn. Preserve the
         // rows already shown by the previous resident before starting afresh.
         let mut preserved = Vec::new();
-        if matches!(result.outcome, Outcome::AgentExited(_)) {
+        if why == Again::Switched || matches!(result.outcome, Outcome::AgentExited(_)) {
             // If replay itself was interrupted, some already saved rows may
             // have been only partially reproduced (or not yet reproduced).
             // Keep those facts rather than shortening the earlier output.
@@ -442,7 +464,10 @@ impl Projection {
             .into_iter()
             .collect::<Vec<_>>();
         rows.extend(self.finish_step(None, None, error));
-        rows.extend(self.stop_tools_as("aborted", "The agent's process was interrupted."));
+        rows.extend(self.stop_tools_as("aborted", match why {
+            Again::Process => "The agent's process was interrupted.",
+            Again::Switched => "Stopped to go on with another model.",
+        }));
         for saved in preserved {
             rows.retain(|row| row["id"] != saved["id"]);
             for told in &mut self.told {

@@ -60,6 +60,7 @@ the writer is the desktop, a provider, Chromium or the retired Mac app.
 | Usage settings | `UsageSettings.take` | `machine/agents/usage/settings.json` | Preserved scoped usage preferences |
 | Insights SQLite | `InsightsStore.write` | `machine/agents/usage/insights.sqlite` | Schema and saved row |
 | Private feedback | Synthetic local draft | `machine/run/feedback/local.json` | Preserved unsent draft |
+| The machine Kuvo was set up on | Synthetic salted note | `machine/run/set-up-on.json` | Preserved as it was |
 | Tray visibility | Synthetic native tray preference | `machine/run/tray.json` | Preserved visibility setting |
 | Browser tabs | Synthetic verified tab | `machine/run/pages.json` | Preserved tab address |
 | Deleted browser downloads | Synthetic recovery index | `machine/run/deleted-downloads-v1.json` | Preserved recovery index |

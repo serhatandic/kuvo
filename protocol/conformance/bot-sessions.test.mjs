@@ -91,8 +91,6 @@ function botHarness(env = {}, routineVerdict) {
     ];
     claude = await scriptedClaude({ env, routineVerdict, ...(catalog && { catalog }) });
     write(path.join(claude.home, "bin", "bot-words.json"), fs.readFileSync(words));
-    // (A session's own wake-ups, as an install keeps the command its tools run.)
-    write(path.join(claude.home, "bin", "kuvo-wake"), fs.readFileSync(new URL("../../box/resources/keeper/kuvo-wake", import.meta.url)), { mode: 0o755 });
     write(path.join(claude.home, "run", "welcomed.json"), '{"formatVersion":1}\n');
     listener = await claude.start();
     await until(async () => (await ask("GET", "kuvo/models/offered?refresh=1")).json?.models?.some(each => each.providerID === provider && each.id === "opus"),
@@ -255,7 +253,10 @@ describe("ask notifications", () => {
     assert.deepEqual((await notices("question")).filter(id => id === left), [left]);
     assert.equal((await cards(left)).length, 1);
     assert.equal((await cards(h.bot.session)).filter(each => each.shown.in?.session === left).length, 1);
-    assert.equal(h.claude.kept(h.bot.session).filter(row => row.type === "user" && row.text?.includes("[Session asks]") && row.text.includes(`(address ${left})`)).length, 1);
+    // (Other news can stand in the same message, such as its finish, and what another session asks anew.)
+    const heard = h.claude.kept(h.bot.session).filter(row => row.type === "user"
+      && row.text?.split("\n").some(line => line.startsWith("[Session asks]") && line.includes(`(address ${left})`)));
+    assert.equal(heard.length, 1, `The bot was told more than once: ${JSON.stringify(heard)}`);
   });
 
   test("what's asked while the bot is held at a usage limit is the user's", async () => {

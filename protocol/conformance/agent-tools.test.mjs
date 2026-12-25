@@ -137,14 +137,11 @@ test("a wake-up's command runs once for its operation: sent again it says the sa
   // Its command claimed by a process that's gone, before it said anything.
   fs.mkdirSync(path.join(lab.home, "run", "tool-commands"), { recursive: true });
   fs.writeFileSync(path.join(lab.home, "run", "tool-commands", `${operationKey("wake-cut-1")}.json`), JSON.stringify({ pid: 999999 }));
-  fs.mkdirSync(path.join(lab.home, "bin"), { recursive: true });
-  fs.copyFileSync(new URL("../../box/resources/keeper/kuvo-wake", import.meta.url), path.join(lab.home, "bin", "kuvo-wake"));
-  fs.chmodSync(path.join(lab.home, "bin", "kuvo-wake"), 0o755);
   const ask = lab.connect(await lab.start().ready());
   const tool = (name, args, operation) => ask("POST", "kuvo/agent-tools", { name, arguments: args, session: "ses_lead", ...(operation ? { operation } : {}) });
   const cut = await tool("schedule_wake_up", { when: "+2h", note: "Look again." }, "wake-cut-1");
   assert.equal(cut.status, 200, cut.text);
-  assert.deepEqual(cut.json, { text: "The command worker was interrupted after accepting the command.", isError: true });
+  assert.deepEqual(cut.json, { text: "It isn't known whether this went through: Kuvo stopped while doing it, or is still at it. See list_wake_ups before you try again.", isError: true });
   assert.equal((await tool("list_wake_ups", {})).json.text, "No wake-ups scheduled.");
   const made = await tool("schedule_wake_up", { when: "+2h", note: "Look again." }, "wake-once-1");
   assert.equal(made.json.isError, false, made.json.text);
@@ -156,9 +153,6 @@ test("a wake-up's command runs once for its operation: sent again it says the sa
 
 test("an agent asks whether you're at a computer, and waits for you once: not while you're there", { timeout: 60000 }, async t => {
   const lab = await labWith(t, [["ses_lead", "Lead"]]);
-  fs.mkdirSync(path.join(lab.home, "bin"), { recursive: true });
-  fs.copyFileSync(new URL("../../box/resources/keeper/kuvo-wake", import.meta.url), path.join(lab.home, "bin", "kuvo-wake"));
-  fs.chmodSync(path.join(lab.home, "bin", "kuvo-wake"), 0o755);
   const record = await lab.start().ready();
   const ask = lab.connect(record);
   const tool = async (args, name = "user_at_computer") => {
@@ -390,9 +384,6 @@ echo "$@" >> '${mark}'
 test("wake and queue steps keep operation results across rewritten replies", { timeout: 60000 }, async t => {
   const session = "ses_lead";
   const lab = await labWith(t, [[session, "Lead"]]);
-  fs.mkdirSync(path.join(lab.home, "bin"), { recursive: true });
-  fs.copyFileSync(new URL("../../box/resources/keeper/kuvo-wake", import.meta.url), path.join(lab.home, "bin", "kuvo-wake"));
-  fs.chmodSync(path.join(lab.home, "bin", "kuvo-wake"), 0o755);
   const record = await lab.start().ready();
   const ask = lab.connect(record);
   await queueReady(ask);

@@ -84,6 +84,11 @@ impl SessionCatalog {
         self.0.as_ref()?.pull_reason.as_deref()
     }
 
+    /// The model a bot's own conversation runs on from its next turn. None until it's read here.
+    pub fn bot_model(&self, id: &str) -> Option<&Value> {
+        self.facts(id)?.model.as_ref()
+    }
+
     pub fn title(&self, id: &str) -> Option<&str> {
         self.facts(id)?.extra.get("title")?.as_str().filter(|title| !title.is_empty())
     }
@@ -1617,6 +1622,9 @@ struct Facts {
     has_run: bool,
     #[serde(skip)]
     work_provider: Option<String>,
+    /// A bot's own conversation's model, for what keeps it with the bot.
+    #[serde(skip)]
+    model: Option<Value>,
     #[serde(skip)]
     ask_for_bot: bool,
     #[serde(skip)]
@@ -2632,6 +2640,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
         turn,
         has_run: matches!(kind, Kind::Chat | Kind::Project) && (turn || session.time.idle.is_some_and(|at| at > 0)),
         work_provider: session.extra.get("model").and_then(|model| model["providerID"].as_str()).map(str::to_owned),
+        model: session.extra.get("model").filter(|_| kind == Kind::Bot).cloned(),
         ask_for_bot: false,
         asking_message: None,
         waiting_for_ask_news: false,
@@ -2643,7 +2652,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
         set("project", json!(project));
     }
     // (One made to take part in a group chat; one invited later was a session of its own before.)
-    if matches!(kind, Kind::Project | Kind::Chat) && note("groupChatAdmission").is_string() {
+    if matches!(kind, Kind::Project | Kind::Chat) && note("groupChatAdmission").is_string() && note("groupChatGone") != true {
         set(GROUP_CHAT, json!(true));
     }
     if !session.title.is_empty() {

@@ -49,7 +49,7 @@ use crate::{
     relay_routes, remote_work,
 };
 mod view;
-pub use view::{SETUP_ANALYTICS, SETUP_CHANGES_ONCE, SETUP_CHOICES, SETUP_INSTRUCTIONS, SETUP_PRIMARY_BOT, SETUP_QUEUE_USE, SETUP_START, SETUP_SUBAGENTS, SETUP_USAGE_NOTICES, SETUP_WHATS_NEW};
+pub use view::{SETUP_ANALYTICS, SETUP_CHANGES_ONCE, SETUP_CHOICES, SETUP_INSTRUCTIONS, SETUP_PRIMARY_BOT, SETUP_QUEUE_USE, SETUP_START, SETUP_SUBAGENTS, SETUP_USAGE_NOTICES};
 pub use view::*;
 mod publish;
 mod delta;
@@ -330,6 +330,13 @@ struct SentAgents {
     work_ready: bool,
 }
 
+impl SentAgents {
+    /// Whether work or a letter may be waiting for that computer to be told more than it was.
+    fn lacks(&self, sessions: &BTreeSet<String>, complete: bool, work_ready: bool) -> bool {
+        !sessions.is_subset(&self.sessions) || complete && !self.complete || work_ready && !self.work_ready
+    }
+}
+
 enum Change {
     Update(Arc<UpdatePublication>),
     Versions(LocalVersions, oneshot::Sender<()>),
@@ -597,12 +604,6 @@ impl ResidentPeers {
             ownership,
         )?);
         Ok(())
-    }
-
-    pub fn bind_group_moves(&self, groups: Arc<dyn crate::moves::GroupMovePort>) {
-        if let Some((moves, _)) = &self.transfers {
-            moves.bind_groups(groups);
-        }
     }
 
     pub async fn bind_agent_moves(&self, agents:crate::moves::AgentMoves)->io::Result<()> {
@@ -1848,6 +1849,16 @@ pub(crate) fn controlled_reader(run: PathBuf, roster: Roster, bridge: BridgeAdmi
 #[cfg(test)]
 mod refresh_batch_tests {
     use super::*;
+
+    #[test]
+    fn only_what_work_or_a_letter_waits_for_is_told_before_the_minutes_mail() {
+        let names = |all: &[&str]| all.iter().map(|name| name.to_string()).collect::<BTreeSet<_>>();
+        let told = SentAgents { sessions: Arc::new(names(&["ses_a", "ses_b"])), complete: true, work_ready: false };
+        assert!(told.lacks(&names(&["ses_a", "ses_b", "ses_new"]), true, false));
+        assert!(told.lacks(&names(&["ses_a", "ses_b"]), true, true), "the update it tried out is confirmed");
+        assert!(!told.lacks(&names(&["ses_a"]), true, false), "a conversation gone");
+        assert!(!told.lacks(&names(&["ses_a", "ses_b"]), true, false));
+    }
 
     #[test]
     fn busy_publication_coalesces_changes_without_losing_explicit_refreshes() {

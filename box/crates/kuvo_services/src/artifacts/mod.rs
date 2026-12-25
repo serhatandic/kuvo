@@ -2,10 +2,12 @@
 //! attachment path relocation, and routes (`kuvo/artifacts…`, `kuvo/setup/outputs…`).
 
 pub mod attachments;
+pub mod beta_log;
 pub mod changes;
+pub mod database;
 pub mod diff;
 pub mod folders;
-pub mod index;
+pub mod gone;
 pub mod kinds;
 pub mod paths;
 pub mod policy;

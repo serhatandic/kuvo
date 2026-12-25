@@ -6,7 +6,7 @@ impl Workspace {
     /// The main view's title and what's beside it, as the title bar shows them: a conversation's
     /// title and its project, or the page an area shows.
     pub fn title(&self, cx: &App) -> (Option<SharedString>, Option<SharedString>) {
-        if self.area == Area::Insights { return (Some(self.area.name().into()), None); }
+        if matches!(self.area, Area::Insights | Area::WhatsNew) { return (Some(self.area.name().into()), None); }
         if self.area == Area::Library {
             let (title, beside) = self.library.read(cx).title();
             return (Some(title), beside);
@@ -74,17 +74,9 @@ impl Render for Workspace {
         {
             settings.update(cx, |settings, _| settings.hidden());
         }
-        // What's New, over the window once the first run is behind you; it takes the keyboard as
-        // it comes up, so Esc puts it away.
-        let whats_new = match &self.help {
-            Some(help) if self.whats_new && matches!(self.welcome, Welcome::Had) => {
-                if std::mem::take(&mut self.focus_whats_new) {
-                    window.focus(&self.whats_new_focus, cx);
-                }
-                Some(crate::help::whats_new(help, &self.whats_new_focus, cx))
-            }
-            _ => None,
-        };
+        if self.news_to_tell(window) {
+            cx.defer_in(window, |this, window, cx| this.tell_news(window, cx));
+        }
         let theme = cx.theme().clone();
         let c = &theme.colors;
         let viewport = window.viewport_size().width;
@@ -175,7 +167,7 @@ impl Render for Workspace {
         }
         // The side panel shows the tabs of the conversation beside it: a bot's in Bots, the open
         // one in Sessions (nothing changes where it's that one's already).
-        if self.panel_here(cx) && (self.panel_open || self.panel_key.as_deref() != self.panel_group(cx).or_else(|| self.panel_session())) {
+        if self.panel_here() && (self.panel_open || self.panel_key.as_deref() != self.panel_session()) {
             self.place_panel(cx);
         }
         let in_insights = self.area == Area::Insights;
@@ -232,6 +224,8 @@ impl Render for Workspace {
             div().debug_selector(|| "held-area".into()).size_full().child(crate::blocked::quiet(blocked, title, cx)).into_any_element()
         } else if in_insights {
             insights.into_any_element()
+        } else if self.area == Area::WhatsNew {
+            self.help.as_ref().map_or_else(|| div().size_full().into_any_element(), |help| crate::whats_new::page(help, cx))
         } else if in_library {
             library.clone().into_any_element()
         } else if in_market {
@@ -262,11 +256,11 @@ impl Render for Workspace {
         let column = layout.sidebar.map(|width| self.draw_column(width, window, cx));
         // (What was just done to a row is said over the page where the column has no room for it.)
         let toast = (compact || column.is_none() || self.settings_in_column()).then(|| sidebar::action_error(self, true, cx).or_else(|| self.column_toast(cx).map(IntoElement::into_any_element))).flatten();
-        let back = crate::restart::went_back(cx).filter(|_| !self.noted).map(|(version, words)| crate::restart::back_card(words, version, self.bar_over_conversation(cx), cx));
+        let back = crate::restart::went_back(cx).filter(|_| !self.noted).map(|(version, words)| crate::restart::back_card(words, version, self.composer_in_view(cx), cx));
         let docks = layout.docks;
         let activity = self.activity.as_ref().zip(layout.activity).map(|((_, card), width)| crate::work_bars::column(card, width));
-        let panel = (self.panel_shown(cx) && docks).then(|| self.panel_card(cx));
-        let sheet = (self.panel_shown(cx) && !docks).then(|| self.panel_sheet(viewport, window, cx));
+        let panel = (self.panel_shown() && docks).then(|| self.panel_card(cx));
+        let sheet = (self.panel_shown() && !docks).then(|| self.panel_sheet(viewport, window, cx));
         div()
             .relative()
             .key_context("Workspace")
@@ -282,12 +276,14 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &crate::new_menu::BringBotsOver, _, cx| this.import_bots(None, None, cx)))
             .on_action(cx.listener(|this, pin: &crate::area::OpenPin, window, cx| this.open_pin(pin.0, window, cx)))
             // Escape lets go of what's dragged.
-            .capture_key_down(|event, window, cx| {
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.news.touched()))
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                this.news.touched();
                 if event.keystroke.key == "escape" && cx.stop_active_drag(window) {
                     window.refresh();
                     cx.stop_propagation();
                 }
-            })
+            }))
             .on_action(cx.listener(|this, _: &search::OpenSearch, window, cx| {
                 this.open_quick_search(window, cx);
             }))
@@ -296,19 +292,19 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &DeleteSession, window, cx| this.run_shortcut("delete", window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
             .on_action(cx.listener(|this, _: &TogglePanel, window, cx| {
-                if !this.panel_here(cx) {
+                if !this.panel_here() {
                     this.show_area(Area::Sessions, window, cx);
                 }
                 this.toggle_panel(cx);
             }))
             .on_action(cx.listener(|this, _: &ShowChanges, window, cx| {
-                if !this.panel_here(cx) {
+                if !this.panel_here() {
                     this.show_area(Area::Sessions, window, cx);
                 }
                 this.show_panel(Kind::Changes, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowFiles, window, cx| {
-                if !this.panel_here(cx) {
+                if !this.panel_here() {
                     this.show_area(Area::Sessions, window, cx);
                 }
                 this.show_panel(Kind::Files, cx);
@@ -416,7 +412,6 @@ impl Render for Workspace {
             .child(self.moves.clone())
             .child(self.image_viewer.clone())
             .children(self.shortcuts().cloned())
-            .children(whats_new)
             .children(self.feedback.clone())
     }
 }

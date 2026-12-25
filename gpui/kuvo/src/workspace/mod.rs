@@ -438,21 +438,16 @@ pub struct Workspace {
     /// quiet offer.
     account: Entity<crate::plans::Account>,
     rings: Entity<Rings>,
-    /// What the Help menu and What's New show, as the box says (`kuvo/help`), once it's said;
-    /// whether that's being asked now; the Help menu, when it's open; What's New's sheet, when
-    /// it's up, and whether it takes the keyboard as it's next drawn.
+    /// What the Help menu and What's New show, as the box says (`kuvo/help`), once it's said, and
+    /// how it stands with this box.
     help: Option<kuvo_box::help::Help>,
-    help_asking: bool,
-    /// The release Help was read again for, once all your computers were on it.
-    help_asked_for: Option<String>,
+    help_read: help::HelpRead,
+    news: help::Telling,
     /// The column's menu of the other places.
     more_menu: PopoverMenuHandle,
     feedback: Option<Entity<feedback::Feedback>>,
-    whats_new: bool,
     /// Help › Keyboard Shortcuts, while it shows.
     shortcuts: Option<(Entity<crate::shortcuts_sheet::ShortcutsSheet>, Subscription)>,
-    whats_new_focus: FocusHandle,
-    focus_whats_new: bool,
     /// The bot's conversation last opened in Bots (kept while its page shows), and whether it's
     /// what Bots shows now.
     bot_chat: Option<BotChat>,
@@ -560,7 +555,11 @@ impl Workspace {
             view.update(cx, |view, cx| view.set_account(account.clone(), cx));
         }
         if let Some((_, bots)) = areas.iter().find(|(area, _)| *area == Area::Bots) {
-            bots.update(cx, |bots, cx| bots.set_moves(moves.clone(), cx));
+            let workspace = cx.weak_entity();
+            bots.update(cx, |bots, cx| {
+                bots.set_moves(moves.clone(), cx);
+                bots.set_workspace(workspace);
+            });
         }
         let insights = cx.new(|cx| crate::insights::InsightsView::new(client.clone(), window, cx));
         cx.observe(&insights, |_, _, cx| cx.notify()).detach();
@@ -673,16 +672,12 @@ impl Workspace {
         }));
         // The Bots list as it's read again (a bot's conversation may be another session by then).
         if let Some((_, bots)) = areas.iter().find(|(area, _)| *area == Area::Bots) {
-            // A group chat picked takes the keyboard in its composer; Edit, in its name.
+            // A group chat picked takes the keyboard in its composer.
             area_subscriptions.push(cx.subscribe_in(bots, window, |_: &mut Workspace, view, _: &Picked, window, cx| {
                 if view.read(cx).selected().is_some_and(crate::group_chats::is_group_chat)
                     && let Some(group_chats) = view.read(cx).group_chats()
                 {
                     window.focus(&group_chats.focus_handle(cx), cx);
-                }
-                let groups = view.read(cx).groups().cloned().filter(|_| view.read(cx).selected().is_some_and(crate::areas::is_group_key));
-                if let Some(groups) = groups {
-                    window.focus(&groups.focus_handle(cx), cx);
                 }
             }));
             area_subscriptions.push(cx.observe_in(bots, window, |this: &mut Workspace, _, window, cx| { this.bots_changed(window, cx); cx.notify(); }));
@@ -818,14 +813,11 @@ impl Workspace {
             marketplace,
             rings,
             help: None,
-            help_asking: false,
-            help_asked_for: None,
+            help_read: Default::default(),
+            news: Default::default(),
             more_menu: PopoverMenuHandle::default(),
             feedback: None,
-            whats_new: false,
             shortcuts: None,
-            whats_new_focus: cx.focus_handle(),
-            focus_whats_new: false,
             bot_chat: None,
             in_bot_chat: false,
             chief_dismissed: HashSet::new(),

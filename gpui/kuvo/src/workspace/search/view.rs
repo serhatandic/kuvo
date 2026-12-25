@@ -10,7 +10,7 @@ use kuvo_ui::{
 use super::results::{Face, Row, bold};
 use super::{Asked, Close, Next, Open, OpenSearch, Previous, SEARCHED_FROM, Search};
 use crate::area::Area;
-use crate::groups::avatars;
+use crate::group_chats::avatars;
 use crate::workspace::Workspace;
 
 const WIDTH: Pixels = px(520.);

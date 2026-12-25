@@ -28,6 +28,7 @@ publish = false
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
@@ -39,6 +40,10 @@ opt-level = "s"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
+
+# Called for every piece of memory the Linux box takes and gives back.
+[profile.release.package.libmimalloc-sys]
+opt-level = 3
 
 # Release packs are hashed and unpacked in debug test runs too; at debug speed a
 # debug-size executable takes most of a minute.

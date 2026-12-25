@@ -10,7 +10,6 @@ import { seedCatalog } from "./marketplace-fixture.mjs";
 
 const files = new URL("../../box/test/fixtures/routes/box/", import.meta.url);
 const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
-const wake = new URL("../../box/resources/keeper/kuvo-wake", import.meta.url);
 
 export function seed(home, root, mac, engine) {
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
@@ -18,7 +17,6 @@ export function seed(home, root, mac, engine) {
     write(path.join(home, "bin", name), fs.readFileSync(new URL(name, files)));
   }
   write(path.join(home, "bin", "bot-words.json"), fs.readFileSync(words));
-  write(path.join(home, "bin", "kuvo-wake"), fs.readFileSync(wake), { mode: 0o755 });
   if (mac) {
     write(path.join(home, "box", "kind"), "mac\n");
     write(path.join(home, "bots", "kit.json"), fs.readFileSync(new URL("mac-bot-kit.json", files)));
@@ -292,7 +290,7 @@ export function routeFixtures({ home, root, env, engine, children, agents, live,
     vars[ask] = card.id;
   }
 
-  // Where a session's wake-ups are kept: its bot's folder, or its own (made as kuvo-wake makes one).
+  // Where a session's wake-ups are kept: its bot's folder, or its own.
   function ownerFolder(session) {
     for (const id of fs.existsSync(botsRoot) ? fs.readdirSync(botsRoot) : []) {
       if (fs.existsSync(path.join(botFolder(id), "session")) && fs.readFileSync(path.join(botFolder(id), "session"), "utf8").trim() === session) return botFolder(id);

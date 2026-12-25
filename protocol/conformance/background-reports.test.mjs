@@ -47,7 +47,7 @@ async function openCode() {
   const box = startBox({ binary: boxBinary(), home, env: own, relay });
   const listener = await box.ready();
   const server = () => JSON.parse(fs.readFileSync(path.join(home, "run/agents/opencode/server.json"), "utf8"));
-  const heard = () => fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
+  const heard = () => fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").slice(0, -1).map(line => JSON.parse(line)) : [];
   const holds = () => write(log + ".hold", "");
   holds();
   return {

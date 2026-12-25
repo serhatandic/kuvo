@@ -1799,26 +1799,33 @@ test("a conversation's summary is titled on its message page", { timeout: 45000 
 
 // (A released 0.7 Mac's raw prompt with inline attachments is agents-opencode's: on the pinned
 // OpenCode, the one server both boxes pass it on to.)
-test("attachment expiry leaves fresh files and files retained for moves and transcripts", { timeout: 45000 }, async t => {
+test("files attached to a conversation stay as long as it does", { timeout: 45000 }, async t => {
   const session = "ses_now";
-  const { here } = await onAgents(t, "agent-attachment-expiry", [session, "ses_old", "ses_move", "ses_transcript"], { start: false });
+  const { here } = await onAgents(t, "agent-attachments-stay", [session, "ses_old", "ses_archived"], { start: false });
+  here.agents.seed("ses_archived", { metadata: { "kuvo.archived": true } });
   const attachments = path.join(here.home, "attachments");
-  const old = new Date(Date.now() - 15 * 86400000);
-  for (const folder of ["oldflat", "ses_old/copies", "ses_move/move-mov_kept", "ses_transcript/transcript-pictures"]) {
-    const directory = path.join(attachments, folder);
-    write(path.join(directory, "notes.txt"), "stored");
-    fs.utimesSync(directory, old, old);
+  const old = new Date(Date.now() - 400 * 86400000);
+  const shared = "a".repeat(64);
+  const kept = ["loose", shared, "ses_old", "ses_archived", "ses_old/copies"].map(folder => path.join(attachments, folder, "notes.txt"));
+  const gone = [path.join(attachments, "ses_deleted", "notes.txt"), path.join(attachments, ".sweep-cut", "ses_before", "notes.txt")];
+  for (const file of [...kept, ...gone]) {
+    write(file, "stored");
+    fs.utimesSync(file, old, old);
+    fs.utimesSync(path.dirname(file), old, old);
   }
   const record = await here.start().ready();
-  const result = await request(record, "POST", `kuvo/sessions/${session}/send`, {
-    id: "msg_expiry", words: "Keep this.", files: [{ name: "notes.txt", uri: "data:text/plain;base64,eA==" }],
+  await until(() => gone.every(file => !fs.existsSync(path.dirname(file))), "a deleted conversation's files to go");
+  assert.deepEqual(kept.filter(file => !fs.existsSync(file)), []);
+
+  const deleted = await request(record, "DELETE", "kuvo/sessions/ses_old", undefined, desktop);
+  assert.ok(deleted.status < 300, deleted.text);
+  await until(() => !fs.existsSync(path.join(attachments, "ses_old")), "its files to go with it");
+  const sent = await request(record, "POST", `kuvo/sessions/${session}/send`, {
+    id: "msg_files", words: "Keep this.", files: [{ name: "notes.txt", uri: "data:text/plain;base64,eA==" }],
   }, desktop);
-  assert.equal(result.status, 200, result.text);
-  await until(() => !fs.existsSync(path.join(attachments, "oldflat")) && !fs.existsSync(path.join(attachments, "ses_old")),
-    "old attachments to expire");
-  assert.deepEqual(fs.readdirSync(attachments).sort(), ["ses_move", "ses_now", "ses_transcript"]);
-  assert.ok(fs.existsSync(path.join(attachments, "ses_move", "move-mov_kept", "notes.txt")));
-  assert.ok(fs.existsSync(path.join(attachments, "ses_transcript", "transcript-pictures", "notes.txt")));
+  assert.equal(sent.status, 200, sent.text);
+  assert.deepEqual(kept.filter(file => !fs.existsSync(file) && !file.includes("ses_old")), []);
+  assert.ok(fs.readdirSync(path.join(attachments, session), { recursive: true }).some(file => path.basename(file) === "notes.txt"));
 });
 
 for (const takes of [true, false]) {

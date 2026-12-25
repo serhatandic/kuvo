@@ -1079,8 +1079,8 @@ pub struct BotPage {
     pub sections: Vec<PageSection>,
     /// When its job was last changed (ms), where its computer still knows.
     pub job_changed: Option<f64>,
-    /// Who wrote its job, where that's Kuvo ("kuvo") and nobody changed it since.
-    pub job_by: Option<String>,
+    /// What Kuvo has it for, whatever its job says: Chief's, which its job adds to.
+    pub role: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

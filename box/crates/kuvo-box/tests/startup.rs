@@ -664,3 +664,25 @@ fn startup_keeps_a_queued_attachment_whose_uri_percent_encodes_a_path_letter() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "encoded");
     assert_eq!(kuvo_store::test_queue::saved(&home, "ses_encoded")["waiting"][0]["message"]["files"][0]["uri"], uri);
 }
+
+/// A Kuvo set up again after a removal that was cut short finishes that as it starts, and keeps all
+/// that's its own.
+#[test]
+fn a_kuvo_that_starts_finishes_an_earlier_removal_that_was_cut_short() {
+    let scratch = tempfile::tempdir().unwrap();
+    let user = scratch.path().canonicalize().unwrap();
+    let user = kuvo_os::platform::windows_conventional_path(&user).unwrap_or(user);
+    let (home, receipts) = (user.join(".kuvo-code"), user.join(".kuvo-code-removal-receipts"));
+    kuvo_store::files::create_private_dirs(&receipts).unwrap();
+    put(&receipts, "erase-removal-1/data/opencode/auth.json", json!({}));
+    put(&receipts, "erase-removal-1/agents/codex/accounts/c3d4e5f6/auth.json", json!({}));
+    put(&home, "folder-version.json", json!({"version":23}));
+    put(&home, "box/kept.json", json!({}));
+    let _running = start(&home, &user);
+    let until = Instant::now() + Duration::from_secs(30);
+    while receipts.exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!receipts.exists());
+    assert!(home.join("box/kept.json").is_file());
+}

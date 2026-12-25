@@ -1566,31 +1566,6 @@ fn each_computers_own_items_end_up_in_one_list_on_the_main() {
 
 // MARK: Another computer's outputs are asked for, never copied (#5206)
 
-/// Writes computer `home`'s record of outputs as its box keeps it (`artifacts/log`): each `(path,
-/// session)` made by an agent's tool, the later in the list the later made. Its box must be
-/// stopped: it reads them as it starts.
-fn outputs_made(home: &std::path::Path, made: &[(String, &str)]) {
-    use std::fmt::Write as _;
-    let mut log = String::new();
-    for (n, (path, session)) in made.iter().enumerate() {
-        let at = format!("2026-11-{:02}T{:02}:{:02}:{:02}.{:03}Z", 1 + n / 86_400_000 % 28, n / 3_600_000 % 24, n / 60_000 % 60, n / 1000 % 60, n % 1000);
-        let name = path.rsplit('/').next().unwrap_or(path);
-        let header = json!({
-            "id": format!("art_{n:024x}"), "path": path, "name": name, "kind": "code", "type": "text/plain",
-            "where": { "bots": [], "sessions": [session], "groups": [] },
-            "pinned": null, "gone": null, "updated": at,
-        });
-        let version = json!({
-            "n": 1, "at": at, "by": { "kind": "agent", "session": session, "agent": "claude" },
-            "via": ["write"], "edits": 1, "status": "added", "size": 12, "hash": null, "kept": false,
-        });
-        writeln!(log, "{}", json!({ "a": header, "v": version, "formatVersion": 1 })).unwrap();
-    }
-    let file = home.join("artifacts/log/2026-11.jsonl");
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(file, log).unwrap();
-}
-
 /// The processor time computer `home`'s box has had so far (seconds).
 fn box_cpu_seconds(home: &std::path::Path) -> f64 {
     let record: serde_json::Value = serde_json::from_slice(&std::fs::read(home.join("run/serve.json")).unwrap()).unwrap();
@@ -1630,8 +1605,8 @@ fn bs_outputs_are_paged_on_a_and_searched_on_both_with_b_named_when_away() {
     two.stop_box("A");
     let mut on_b: Vec<(String, &str)> = (0..MADE).map(|n| (format!("/scratch/b/out/made-{n:05}.txt"), session)).collect();
     on_b.insert(MADE / 2, ("/scratch/b/notes/Quarterly Report on B.md".to_owned(), "ses_elsewhereOnB"));
-    outputs_made(&two.b.home, &on_b);
-    outputs_made(&two.a.home, &[("/scratch/a/notes/quarterly report on A.md".to_owned(), "ses_onA")]);
+    two.saved_outputs("B", &on_b);
+    two.saved_outputs("A", &[("/scratch/a/notes/quarterly report on A.md".to_owned(), "ses_onA")]);
     two.start_box("A");
     two.start_box("B");
 

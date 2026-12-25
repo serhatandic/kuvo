@@ -33,9 +33,9 @@ pub mod proposals;
 mod shown;
 pub mod pulls;
 pub mod git;
-pub mod groups;
 pub mod moves;
 pub mod insights;
+mod group_chats;
 pub mod landing;
 mod library;
 pub mod marketplace;
@@ -184,7 +184,7 @@ struct State {
     /// that stands itself (no `computers.update.here`): the app brings it up with its installer.
     before_update_here: bool,
     /// The release its Help's What's New is for, where a test or shot names one (else 0.8.0).
-    news_version: Option<String>,
+    news: Option<Value>,
     feedback_draft: Option<Value>,
     feedback_offline: bool,
     feedback_unread: bool,
@@ -332,16 +332,13 @@ struct State {
     output_bytes: HashMap<String, Vec<u8>>,
     /// Its Work Queue.
     queue: queue::Queue,
-    /// Its group chats, and those following one (`kuvo/groups/<id>/events`): the chat, and where
-    /// its lines go.
-    groups: groups::Groups,
+    /// The group chat it has.
     live_group_chat: Option<Value>,
     /// More of them in the list: each a summary.
     group_chat_rows: Vec<Value>,
+    group_chat_held: Option<String>,
+    group_chat_refuses: Option<String>,
     /// What a member did for one of its messages, newest first; none: it isn't found.
-    group_followers: HashMap<u64, (String, Sender<String>)>,
-    /// Those following the chats' list (`kuvo/groups/events`).
-    groups_followers: HashMap<u64, Sender<String>>,
     /// Those following its bots (`kuvo/bots/events`).
     bots_followers: HashMap<u64, Sender<String>>,
     /// What it says for a first run.
@@ -1283,9 +1280,11 @@ impl StandIn {
         }
     }
 
-    /// Its Help's What's New is for `version`, as a box that has just switched to it says.
-    pub fn news_for(&self, version: &str) {
-        self.state().news_version = Some(version.to_owned());
+    /// What's New as its box has it for this changelog, with `more` (`had`, `behind`, `due`).
+    pub fn whats_new(&self, changelog: &str, more: Value) {
+        let mut news = news_of(changelog);
+        news.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap_or_default());
+        self.state().news = Some(news);
     }
 
     /// Try Again for a computer is refused with `words`, as a box whose release moved on says.
@@ -2322,6 +2321,40 @@ impl StandIn {
         }).collect();
     }
 
+    /// The last thing said in the listed group chat `id`.
+    pub fn group_chat_said(&self, id: &str, text: &str) {
+        self.group_chat_row(id, |row| row["activity"] = text.into());
+    }
+
+    /// Nobody in the listed group chat `id` is at work any more.
+    pub fn group_chat_rests(&self, id: &str) {
+        self.group_chat_row(id, |row| row["state"] = "resting".into());
+    }
+
+    fn group_chat_row(&self, id: &str, change: impl FnOnce(&mut Value)) {
+        change(self.state().group_chat_rows.iter_mut().find(|row| row["groupChat"]["id"] == id).expect("it's listed"));
+    }
+
+    /// That group chat is `host`'s.
+    pub fn group_chat_on(&self, id: &str, host: &str) {
+        self.group_chat_row(id, |row| row["groupChat"]["host"] = host.into());
+    }
+
+    /// It's no longer in the list, though it's there.
+    pub fn group_chat_unlisted(&self, id: &str) {
+        self.group_chat_row(id, |row| row["unlisted"] = true.into());
+    }
+
+    /// Why no group chat can be renamed or deleted now.
+    pub fn group_chats_held(&self, why: &str) {
+        self.state().group_chat_held = Some(why.to_owned());
+    }
+
+    /// Why renaming or deleting a group chat fails, or that it works again.
+    pub fn group_chats_refuse(&self, why: Option<&str>) {
+        self.state().group_chat_refuses = why.map(str::to_owned);
+    }
+
     /// What its group chat is called, once it has one.
     pub fn group_chat_is_called(&self, name: &str) {
         if let Some(detail) = &mut self.state().live_group_chat { detail["summary"]["name"] = name.into(); }
@@ -2523,70 +2556,6 @@ impl StandIn {
         detail["page"] = json!({"after":0,"through":said.last().unwrap()["sequence"],"more":false,"messages":said});
         detail["results"] = json!([result]);
         detail["result"] = result;
-    }
-
-    /// Its group chats can't be reached now (503), or can again.
-    pub fn groups_readable(&self, readable: bool) {
-        self.state().groups.down = !readable;
-    }
-
-    /// `group`'s bots are `members`, in that order (those it has as bots; others left out).
-    pub fn set_group_members(&self, group: &str, members: &[&str]) {
-        self.state().groups.set_members(group, members);
-    }
-
-    /// `bot` has the floor in `group` but finishes something of its own first, or waits on its
-    /// conversation you stopped (`stopped`), as followers hear it.
-    pub fn group_busy(&self, group: &str, bot: &str, stopped: bool) {
-        let mut state = self.state();
-        state.groups.busy(group, bot, stopped);
-        state.group_changed(group);
-    }
-
-    /// The bots of `group` are done talking, as followers hear it.
-    pub fn group_rests(&self, group: &str) {
-        let mut state = self.state();
-        state.groups.rests(group);
-        state.group_changed(group);
-    }
-
-    /// What the bot speaking in `group` does now, as its own conversation's `line` says it.
-    pub fn group_line(&self, group: &str, line: &Value) {
-        let mut state = self.state();
-        state.groups.does(group, line);
-        state.group_changed(group);
-    }
-
-    /// A quiet line in `group` (an ask answered), as followers hear it.
-    pub fn group_note(&self, group: &str, text: &str) {
-        let mut state = self.state();
-        let now = state.made.unwrap_or_else(now_ms) + 60_000.0;
-        state.groups.note(group, text, now);
-        state.group_changed(group);
-    }
-
-    /// Whether `group` waits on you, as its box lists it.
-    pub fn group_asking(&self, group: &str, asking: bool) {
-        let mut state = self.state();
-        state.groups.asking(group, asking);
-        state.group_changed(group);
-    }
-
-    /// `bot` says `text` in `group`, ending its turn (a reply come in), as followers hear it.
-    pub fn group_says(&self, group: &str, bot: &str, text: &str) {
-        let mut state = self.state();
-        let now = state.made.unwrap_or_else(now_ms) + 60_000.0;
-        state.groups.say(group, bot, text, now);
-        state.group_changed(group);
-    }
-
-    /// Release Captain splits the work in Launch crew's chat, and nobody starts before your yes.
-    /// `asked`: its box says so as an ask (an older one leaves it to the split in the chat).
-    pub fn group_splits(&self, asked: bool) {
-        self.group_says("grp_launch", "bot_release", "Here’s how I’d split the launch:");
-        let mut state = self.state();
-        state.groups.split(asked);
-        state.group_changed("grp_launch");
     }
 
     /// Its terminals' sockets can't be opened (`Some`: why, as the box's way there says it), or
@@ -3620,7 +3589,7 @@ impl StandIn {
         state.git = Some(git::Git::new());
         state.bots = bots::Bots::sample(now);
         state.queue = queue::Queue::sample(now);
-        state.groups = groups::Groups::sample(now);
+        state.group_chat_rows = group_chats::sample(now);
         state.sync_bots();
     }
 }
@@ -4373,18 +4342,13 @@ impl State {
         }
     }
 
-    /// Those following `group` hear it as it is now (one deleted: their follow ends).
-    fn group_changed(&mut self, group: &str) {
-        let line = self.groups.line(group);
-        self.group_followers.retain(|_, (followed, sender)| followed != group || line.as_ref().is_some_and(|line| sender.send(line.clone()).is_ok()));
-        let list = self.groups_list().to_string();
-        self.groups_followers.retain(|_, sender| sender.send(list.clone()).is_ok());
+    fn group_chat_summary(&mut self, id: &str) -> Option<&mut Value> {
+        let open = self.live_group_chat.as_mut().map(|chat| &mut chat["summary"]);
+        self.group_chat_rows.iter_mut().chain(open).find(|row| row["groupChat"]["id"] == id)
     }
 
-    /// The chats as `kuvo/groups` lists them now.
-    fn groups_list(&self) -> Value {
-        let bots: Vec<Value> = self.bots.bots.iter().chain(&self.bots.elsewhere).cloned().collect();
-        self.groups.list(&bots)
+    fn has_group_chats(&self) -> bool {
+        self.live_group_chat.is_some() || !self.group_chat_rows.is_empty()
     }
 
     /// `main`'s side chats as its box lists them: the latest first, each titled ("Side chat"
@@ -4980,6 +4944,10 @@ impl StandIn {
             return answer(200, state.outputs_of(&session, query(path, "kind") == Some("picture"), query(path, "before")));
         }
         if method == "GET" && let Some(bytes) = state.output_bytes.get(route) {
+            // (None kept: it's gone, and its last copy after it.)
+            if bytes.is_empty() {
+                return answer(410, json!({ "message": "This file was deleted. Kuvo keeps a deleted file’s last copy for 30 days, then clears it." }));
+            }
             return Ok(Response { status: 200, content_type: Some("application/octet-stream".into()), body: bytes.clone() });
         }
         // An attachment's tile, as a box with `file.preview` says it (read from this computer's
@@ -5024,24 +4992,6 @@ impl StandIn {
             return answer(status, value);
         }
         let made = state.made.unwrap_or_else(now_ms);
-        let listed_bots: Vec<Value> = state.bots.bots.iter().chain(&state.bots.elsewhere).cloned().collect();
-        if let ("GET", ["kuvo", "groups", group, "mentions"]) = (method, route.split('/').collect::<Vec<_>>().as_slice()) {
-            let typed = query(path, "q").map(decoded).unwrap_or_default();
-            return match state.groups.mentions(group, &typed, &listed_bots) {
-                Some(reply) => answer(200, json!(reply)),
-                None => answer(404, json!({ "message": "There’s no such group chat here." })),
-            };
-        }
-        if let Some((status, value, changed)) = state.groups.answer(method, route, &body, &listed_bots, if method == "GET" { made } else { now_ms() }) {
-            if let Some(group) = changed {
-                state.group_changed(&group);
-                if self.inner.replies == Replies::Live && method == "POST" && route == format!("kuvo/groups/{group}") {
-                    drop(state);
-                    self.group_reply(group);
-                }
-            }
-            return answer(status, value);
-        }
         // Using a reset (`limits/reset`): asked, it offers one; confirmed, it's used.
         if (method, route) == ("POST", "kuvo/agents/api/kuvo/limits/reset") {
             let row = body["row"].clone();
@@ -5390,38 +5340,59 @@ impl StandIn {
                 };
                 answer(200, json!({"state": result}))
             }
-            // What Help shows: the box's answer for a release whose changelog lists its highlights
-            // in groups, each a title and one sentence.
-            ("GET", ["kuvo", "help"]) | ("POST", ["kuvo", "help", "seen"]) => answer(200, json!({
-                "feedbackForm": true,
-                "version": "0.8.0",
-                "links": {
-                    "changelog": "https://github.com/serhatandic/kuvo/blob/main/CHANGELOG.md",
-                    "docs": "https://www.kuvo.run/code/docs/",
-                    "feedback": "https://github.com/serhatandic/kuvo/issues/new?template=feedback.yml&environment=Kuvo%200%2E8%2E0%20%C2%B7%20Mac%2C%20Linux",
-                },
-                "news": { "version": state.news_version.clone().unwrap_or_else(|| "0.8.0".to_owned()), "show": false, "highlights": [
-                    { "group": "Your computers", "title": "One window for all your computers", "body": "Sessions, bots and projects from every computer show together, each row naming its computer.", "icon": "computer" },
-                    { "group": "Your computers", "title": "Updates move together", "body": "Every computer gets ready, then all switch at once, and one that was off catches up by itself." },
-                    { "group": "Conversations", "title": "Messages while the agent works", "body": "What you send shows at once with a quiet line until the agent has it, and editing a waiting one never sends it twice.", "icon": "message" },
-                    { "group": "Work Queue", "title": "Items like an issue tracker's", "body": "Edit the title and description in place, with sub-items, links between items and an Activity timeline with comments." },
-                ] },
-            })),
+            ("GET", ["kuvo", "help"]) | ("POST", ["kuvo", "help", "seen"]) => {
+                let news = state.news.get_or_insert_with(|| news_of(include_str!("../../../CHANGELOG.md"))).clone();
+                // (Due until an app claims it, which is given it.)
+                if method == "POST" && let Some(news) = state.news.as_mut().and_then(Value::as_object_mut) {
+                    news.remove("due");
+                }
+                answer(200, json!({
+                    "feedbackForm": true,
+                    "version": news["version"],
+                    "links": {
+                        "changelog": "https://github.com/serhatandic/kuvo/blob/main/CHANGELOG.md",
+                        "docs": "https://www.kuvo.run/code/docs/",
+                        "feedback": "https://github.com/serhatandic/kuvo/issues/new?template=feedback.yml&environment=Kuvo%200%2E8%2E0%20%C2%B7%20Mac%2C%20Linux",
+                    },
+                    "news": news,
+                }))
+            }
             ("GET", ["kuvo", "group_chats"]) if state.search.chats_fail => answer(503, json!({ "message": "The group chats couldn’t be read." })),
             ("GET", ["kuvo", "group_chats"]) if state.search.chats_unreadable => answer(200, json!({ "chats": [] })),
-            ("GET", ["kuvo", "group_chats"]) if let Some(chat) = &state.live_group_chat => {
-                let mut rows = [&[chat["summary"].clone()], state.group_chat_rows.as_slice()].concat();
+            ("GET", ["kuvo", "group_chats"]) if state.has_group_chats() => {
+                let mut rows: Vec<Value> = state.live_group_chat.iter().map(|chat| chat["summary"].clone()).chain(state.group_chat_rows.iter().filter(|row| row["unlisted"].is_null()).cloned()).collect();
                 let now = state.made.unwrap_or_else(now_ms);
-                for row in &mut rows {
+                for row in rows.iter_mut().filter(|row| row["createdAt"].is_null()) {
                     row["createdAt"] = json!((now - 86_400_000.) as u64);
                 }
-                answer(200, json!({"sequence":1,"computers":[chat["members"][0]["person"]["computer"]],"groupChats":rows}))
+                let computer = state.live_group_chat.as_ref().map_or_else(|| group_chats::fixture()["members"][0]["person"]["computer"].clone(), |chat| chat["members"][0]["person"]["computer"].clone());
+                answer(200, json!({"sequence":1,"computers":[computer],"groupChats":rows}))
+            }
+            ("GET", ["kuvo", "group_chats", id]) if let Some(row) = state.group_chat_rows.iter().find(|row| row["groupChat"]["id"] == *id) => answer(200, group_chats::opened(row)),
+            ("GET", ["kuvo", "group_chats", id]) if state.has_group_chats() && *id != "candidates" && state.group_chat_summary(id).is_none() => answer(404, json!({ "message": "Group chat not found" })),
+            ("POST", ["kuvo", "group_chats", id, "viewed"]) if let Some(row) = state.group_chat_rows.iter_mut().find(|row| row["groupChat"]["id"] == *id) => {
+                row["unread"] = false.into();
+                answer(200, json!({"operation":body["operation"],"groupChat":row["groupChat"],"status":"accepted"}))
+            }
+            ("GET", ["kuvo", "group_chats", id, "actions"]) if let Some(row) = state.group_chat_summary(id).cloned() => answer(200, group_chats::actions(&row, state.group_chat_held.as_deref())),
+            ("POST", ["kuvo", "group_chats", id, what @ ("rename" | "delete")]) if let Some(chat) = state.group_chat_summary(id).map(|row| row["groupChat"].clone()) => {
+                let status = if state.group_chat_refuses.is_some() { "failed" } else { "accepted" };
+                let mut receipt = json!({"operation":body["operation"],"groupChat":chat,"status":status});
+                if let Some(why) = &state.group_chat_refuses {
+                    receipt["words"] = why.as_str().into();
+                } else if *what == "rename" {
+                    state.group_chat_summary(id).expect("it's listed")["name"] = body["name"].clone();
+                } else {
+                    state.group_chat_rows.retain(|row| row["groupChat"]["id"] != *id);
+                    state.live_group_chat.take_if(|chat| chat["summary"]["groupChat"]["id"] == *id);
+                }
+                answer(200, receipt)
             }
             ("GET", ["kuvo", "group_chats", "group_chat_search"]) if let Some(chat) = &state.live_group_chat => answer(200, chat.clone()),
             ("GET", ["kuvo", "info"]) => {
                 let mut features: Vec<&str> = kuvo_box::gate::REQUIRED.to_vec();
                 features.extend([
-                    "queue", "asks", "groups", "file.info", "sign-in.return", "sign-in.forward", "sessions.move", "projects.remove", kuvo_box::session_actions::REMOVE_REMOTE, "sessions.read", kuvo_box::session_actions::READ_PROJECT, kuvo_box::accounts::ACCOUNT_CATALOG,
+                    "queue", "asks", "file.info", "sign-in.return", "sign-in.forward", "sessions.move", "projects.remove", kuvo_box::session_actions::REMOVE_REMOTE, "sessions.read", kuvo_box::session_actions::READ_PROJECT, kuvo_box::accounts::ACCOUNT_CATALOG,
                     kuvo_box::accounts::SIGN_IN_ACTION, kuvo_box::folders::FOLDER_PATHS, kuvo_box::folders::NEW_FOLDER, kuvo_box::folders::FILE_TEXT_PATH,
                     kuvo_box::sessions::LIST_START, kuvo_box::models::MODEL_DEFAULTS, kuvo_box::models::MODEL_START_CHOICE,
                     kuvo_box::marketplace::INTEGRATIONS, kuvo_box::marketplace::SKILL_CHAT, kuvo_box::marketplace::SKILL_IMPORT,
@@ -5432,7 +5403,7 @@ impl StandIn {
                 if state.marketplace.fleet_advertised() {
                     features.extend([kuvo_box::marketplace::REMOTE_SIGN_IN, kuvo_box::marketplace::SIGN_IN_ALL, kuvo_box::marketplace::TURN_OFF]);
                 }
-                if state.live_group_chat.is_some() { features.push(kuvo_box::group_chats::FEATURE); }
+                if state.has_group_chats() { features.extend([kuvo_box::group_chats::FEATURE, kuvo_box::group_chats::MANAGE_FEATURE]); }
                 features.push("box.tray");
                 features.extend(state.queue.features());
                 if state.output_kind_filter { features.push("outputs.kind"); }
@@ -6149,6 +6120,7 @@ impl StandIn {
                         })
                         .collect(),
                     Some("agents") => {
+                        let listed_bots: Vec<Value> = state.bots.bots.iter().chain(&state.bots.elsewhere).cloned().collect();
                         let mentions = mentions::suggestions(&listed_bots, &[], Some(session), &wanted);
                         return answer(200, json!(kuvo_protocol::routes::get_kuvo_sessions_id_mentions::Status200 { mentions }));
                     }
@@ -6159,12 +6131,6 @@ impl StandIn {
             ("POST", ["kuvo", "sessions", session, "queue", "resume"]) => {
                 state.paused.remove(*session);
                 state.told(*session, Followed::Queue);
-                let bot = state.bots.bots.iter().find(|bot| bot["session"] == json!(session)).and_then(|bot| bot["id"].as_str()).map(str::to_owned);
-                if let Some(bot) = bot {
-                    for group in state.groups.resumed(&bot) {
-                        state.group_changed(&group);
-                    }
-                }
                 answer(200, json!({ "paused": false, "held": [] }))
             }
             ("GET", ["kuvo", "sessions", session, "queue"]) if state.sessions.contains_key(*session) => {
@@ -6585,20 +6551,6 @@ impl StandIn {
 
     /// An answer streamed back as an engine streams one: the run starts, a step reads a file, its
     /// words come a few at a time, the step and the run end.
-    /// The bot talking in `group` answers a moment later, as a chat's bridge would have it.
-    fn group_reply(&self, group: String) {
-        let stand_in = self.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(1500));
-            let mut state = stand_in.state();
-            let speaking = state.groups.line(&group).and_then(|line| serde_json::from_str::<Value>(&line).ok()).and_then(|chat| chat["speaking"].as_str().map(str::to_owned));
-            if let Some(bot) = speaking {
-                state.groups.say(&group, &bot, "Good question. Here’s how I see it: the first two are on track, and I’ll keep an eye on the third.", now_ms());
-                state.group_changed(&group);
-            }
-        });
-    }
-
     fn reply(&self, session: String, words: String) {
         let stand_in = self.clone();
         std::thread::spawn(move || {
@@ -7052,52 +7004,6 @@ impl StandIn {
             }
             return Ok(Stream { status: 200, content_type: Some("application/x-ndjson".into()), reader: Box::new(Pieces { receiver, piece: Vec::new(), at: 0, sse: false }), closer });
         }
-        // The chats, followed: as they are now, then the list again as it changes.
-        if route == "kuvo/groups/events" {
-            let (sender, receiver) = channel();
-            let id = {
-                let mut state = self.state();
-                state.seen.push(Seen { method: request.method.clone(), path: request.path.clone(), body: None });
-                let _ = sender.send(state.groups_list().to_string());
-                let id = state.next;
-                state.next += 1;
-                state.groups_followers.insert(id, sender);
-                id
-            };
-            let inner = self.inner.clone();
-            let closer = Closer::new(move || {
-                inner.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).groups_followers.remove(&id);
-            });
-            if !hold(closer.clone()) {
-                closer.close();
-            }
-            return Ok(Stream { status: 200, content_type: Some("application/x-ndjson".into()), reader: Box::new(Pieces { receiver, piece: Vec::new(), at: 0, sse: false }), closer });
-        }
-        // One group chat, followed: as it is now, then a line as it changes.
-        if let ["kuvo", "groups", group, "events"] = parts.as_slice() {
-            let (sender, receiver) = channel();
-            let group = (*group).to_owned();
-            let id = {
-                let mut state = self.state();
-                state.seen.push(Seen { method: request.method.clone(), path: request.path.clone(), body: None });
-                let Some(line) = state.groups.line(&group) else {
-                    return Ok(Stream { status: 404, content_type: Some("application/json".into()), reader: Box::new(std::io::Cursor::new(json!({ "message": "There’s no such group chat here." }).to_string().into_bytes())), closer: Closer::nothing() });
-                };
-                let _ = sender.send(line);
-                let id = state.next;
-                state.next += 1;
-                state.group_followers.insert(id, (group, sender));
-                id
-            };
-            let inner = self.inner.clone();
-            let closer = Closer::new(move || {
-                inner.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).group_followers.remove(&id);
-            });
-            if !hold(closer.clone()) {
-                closer.close();
-            }
-            return Ok(Stream { status: 200, content_type: Some("application/x-ndjson".into()), reader: Box::new(Pieces { receiver, piece: Vec::new(), at: 0, sse: false }), closer });
-        }
         // What waits on you, or your computers, followed: as it is now, then a line as it changes.
         if let Some(once) = route.strip_suffix("/events").filter(|once| matches!(*once, "kuvo/waiting" | "kuvo/setup/waiting/counts" | "kuvo/computers" | "kuvo/agents/api/kuvo/limits")) {
             let (sender, receiver) = channel();
@@ -7241,6 +7147,12 @@ impl StandIn {
         let content_type = if lists { "application/x-ndjson" } else { "text/event-stream" };
         Ok(Stream { status: 200, content_type: Some(content_type.into()), reader: Box::new(Pieces { receiver, piece: Vec::new(), at: 0, sse: !lists }), closer })
     }
+}
+
+/// A changelog's versions from 0.8.0 on, as the box answers them.
+fn news_of(changelog: &str) -> Value {
+    let releases = kuvo_protocol::news::releases(changelog.split("\n## 0.7.").next().unwrap_or_default());
+    json!({ "version": releases[0].version, "highlights": releases[0].new, "releases": releases })
 }
 
 #[cfg(test)]

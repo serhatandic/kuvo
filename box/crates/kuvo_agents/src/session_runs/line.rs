@@ -6,7 +6,7 @@ use crate::{
     inbox::{Delivery, InboxEvent, Input, Left, SavedReceipt, Start, StartState, next_in_line},
     session::{Steer, TurnKind},
     session_view,
-    turn_runtime::RunningTurn,
+    turn_runtime::{RunningTurn, SwitchWaits},
     turn_setup::turn_setup,
 };
 use kuvo_store::message_origin;
@@ -150,6 +150,13 @@ pub(super) enum Request {
         goes: bool,
         reply: Reply<bool>,
     },
+    /// The turn under way goes on on `model` once the step it's at is done; none, and it ends on
+    /// its own. Answered with that turn, and how many subagents work for it.
+    Switch {
+        session: String,
+        model: Option<crate::session::ModelRef>,
+        reply: Reply<Option<(Switching, usize)>>,
+    },
     /// A turn the agent on `provider` began on its own: whether one here takes it.
     OwnTurn {
         session: String,
@@ -180,6 +187,7 @@ impl Request {
             | Self::Compact { session, .. }
             | Self::StopBackground { session, .. }
             | Self::GoOn { session, .. }
+            | Self::Switch { session, .. }
             | Self::OwnTurn { session, .. } => session,
         }
     }
@@ -220,6 +228,9 @@ impl Request {
             Self::Compact { reply, .. } => {
                 let _ = reply.send(Err(busy()));
             }
+            Self::Switch { reply, .. } => {
+                let _ = reply.send(Err(busy()));
+            }
             Self::GoOn { reply, .. } | Self::OwnTurn { reply, .. } => {
                 let _ = reply.send(Ok(false));
             }
@@ -254,6 +265,25 @@ enum PassOn {
 /// A turn an agent began on its own, taken: it starts once nothing runs.
 pub(super) struct OwnStart {
     model: crate::session::ModelRef,
+}
+
+/// A turn put on another model.
+pub(super) enum Switching {
+    Turn(RunningTurn),
+    /// Its agent gets ready.
+    Starts,
+    /// The turn is a summary: the next one is on the new model.
+    Summary,
+}
+
+impl Switching {
+    pub(super) async fn waits(self, subagents: usize) -> SwitchWaits {
+        match self {
+            Self::Turn(turn) => turn.switch_waits(subagents).await,
+            Self::Starts => SwitchWaits::Step,
+            Self::Summary => SwitchWaits::Summary,
+        }
+    }
 }
 
 pub(super) enum Stopping {
@@ -565,6 +595,9 @@ impl Service {
             Request::Compact { session, reply } => {
                 let _ = reply.send(self.compact(state, &session, false).await);
             }
+            Request::Switch { session, model, reply } => {
+                let _ = reply.send(self.switch_turn(state, &session, model).await);
+            }
             Request::GoOn { session, goes, reply } => {
                 let _ = reply.send(Ok(self.answered(state, &session, goes).await));
             }
@@ -577,6 +610,30 @@ impl Service {
                 let _ = reply.send(Ok(taken));
             }
         }
+    }
+
+    async fn switch_turn(
+        &self,
+        state: &mut State,
+        session: &str,
+        model: Option<crate::session::ModelRef>,
+    ) -> io::Result<Option<(Switching, usize)>> {
+        let doing = &state.conversation(session).doing;
+        let turn = match doing {
+            Doing::Running(live) if live.compacting => return Ok(Some((Switching::Summary, 0))),
+            Doing::Running(live) if !live.turn.is_finishing() => Switching::Turn(live.turn.clone()),
+            Doing::Starting { stop, .. } if !stop.is_cancelled() => Switching::Starts,
+            // (One being stopped goes on nowhere.)
+            _ => return Ok(None),
+        };
+        // Saved first: a resident that takes the turn up goes on with it.
+        let id = doing.turn().unwrap_or_default().to_owned();
+        self.store.keep_switching(session, &id, model.as_ref()).await?;
+        match &turn {
+            Switching::Turn(turn) => turn.switch_to(model),
+            _ => state.conversation(session).switching = Some(model),
+        }
+        Ok(Some((turn, self.store.background().subagents_of(session))))
     }
 
     /// Why a request for `session`'s line is refused now, if it is: an edit is under way.

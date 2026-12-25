@@ -23,7 +23,7 @@ use crate::{
     rpc::{Failure, Framing, Incoming, Options as RpcOptions, Rpc, RpcError},
     runtime::AdapterCall,
     session::{
-        ActiveTurn, Delivery, EventEnvelope, MessageRead, ModelRef, Outcome, PermissionMode, Position, Prompt,
+        ActiveTurn, Delivery, EventEnvelope, Leave, MessageRead, ModelRef, Outcome, PermissionMode, Position, Prompt,
         SessionContext, Steer, Thread, ToolState, TurnError, TurnEvent, TurnInput, TurnKind,
         TurnResult, TurnSink, VendorState,
     },
@@ -199,6 +199,11 @@ impl ActiveTurn for TurnHandle {
             }
             Ok(())
         })
+    }
+
+    // (It doesn't say what it left running, nor what ending its run does to that.)
+    fn leave(&self) -> AdapterCall<'_, Leave> {
+        Box::pin(async { Ok(Leave::Never) })
     }
 }
 
@@ -1046,6 +1051,8 @@ impl Actor {
             }
             self.handed_over.push(live.sink.clone());
             result?;
+        } else if let Some(worker) = &self.worker {
+            worker.rpc.prepare_idle().await;
         }
         Ok(())
     }

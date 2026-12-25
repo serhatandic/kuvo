@@ -152,9 +152,6 @@ impl WorkAsks {
         } else {
             json!([choice("once", "Allow"), choice("reject", "Don't Allow")])
         };
-        if let Some(group) = ask["group"].as_str() {
-            card["group"] = json!(group);
-        }
         if needs_folder(ask, &self.0.settings) {
             card["folder"] = json!({
                 "label": "New projects go in",

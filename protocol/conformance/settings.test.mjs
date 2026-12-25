@@ -6,6 +6,7 @@ import http from "node:http";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { test } from "node:test";
+import {seedArtifacts} from "./artifacts-db.mjs";
 import { bench } from "./bench.mjs";
 import { write, openLine, boxBinary, until, queueReady } from "./adapter.mjs";
 
@@ -496,81 +497,6 @@ test("the analytics switch turned off on a member is off for the setup: the main
     return off.json.setupWide && there.json.enabled === false;
   }, "The main computer didn't keep the switch turned off on the member.", 30000, 1000);
   assert.equal((await main("GET", "kuvo/analytics")).json.setupWide, true);
-});
-
-// What's New is acknowledged through the real Help routes on joined computers.
-async function newsSetup(t, oldMain) {
-  const { computer, leases } = await bench(t);
-  const studio = await computer("Studio", oldMain ?? boxBinary());
-  const lab = await computer("Lab");
-  const version = "0.8.1";
-  const updated = box => {
-    write(path.join(box.home, "bin/box-version"), version);
-    write(path.join(box.home, "box/whats-new.json"), JSON.stringify({ seen: "0.8.0" }));
-  };
-  updated(studio);
-  const mainResident = studio.start();
-  const main = studio.connect(await mainResident.ready());
-  const setup = await main("GET", "kuvo/setup");
-  const invite = await main("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
-  assert.equal(invite.status, 201, invite.text);
-  await until(() => leases.leaseFor(setup.json.setup), "Studio did not claim its relay lease.");
-  const joined = await lab.join(invite.json.code);
-  assert.equal(joined.code, 0, joined.log);
-  updated(lab);
-  const resident = lab.start();
-  const member = lab.connect(await resident.ready());
-  // Wait for the main's real announcement, not a request made before discovery.
-  await until(() => {
-    try { return JSON.parse(readFileSync(path.join(lab.home, "run/peer-agents.json")))[setup.json.you.key]?.features; }
-    catch { return false; }
-  }, "Lab did not hear Studio's announcement.");
-  const read = async ask => {
-    const answer = await ask("GET", "kuvo/help");
-    assert.equal(answer.status, 200, answer.text);
-    assert.equal(answer.json.version, version);
-    return answer.json.news.show;
-  };
-  const seen = async ask => {
-    const answer = await ask("POST", "kuvo/help/seen", { version });
-    assert.equal(answer.status, 200, answer.text);
-    assert.equal(answer.json.news.show, false, answer.text);
-  };
-  return { studio, lab, main, member, mainResident, resident, read, seen, version };
-}
-
-for (const fromMember of [false, true]) {
-  test(`What's New seen on the ${fromMember ? "member" : "main"} is not shown on the other computer`, { timeout: 90000 }, async t => {
-    const { studio, lab, main, member, mainResident, resident, read, seen } = await newsSetup(t);
-    assert.equal(await read(main), true);
-    assert.equal(await read(member), true);
-    await seen(fromMember ? member : main);
-    await until(async () => !await read(fromMember ? main : member), "The other computer still shows What's New.");
-    assert.ok(JSON.parse(readFileSync(path.join(studio.home, "run/link.json"))).shared.setupWhatsNewSeen.value.includes("0.8.1"));
-    await mainResident.stop();
-    const newMain = studio.connect(await studio.start().ready());
-    assert.equal(await read(newMain), false, "The main keeps the setup's record across restart.");
-    await resident.stop();
-    const restarted = lab.connect(await lab.start().ready());
-    assert.equal(await read(restarted), false, "The seen record survives restart.");
-  });
-}
-
-const olderNewsMain = process.env.KUVO_CONFORMANCE_WHATS_NEW_OLD_MAIN;
-test("What's New seen on a member stays seen there with an older main", { timeout: 90000, skip: !olderNewsMain }, async t => {
-  const { studio, lab, main, member, mainResident, resident, read, seen, version } = await newsSetup(t, boxBinary(olderNewsMain));
-  assert.equal(await read(member), true);
-  await seen(member);
-  assert.equal(JSON.parse(readFileSync(path.join(lab.home, "box/whats-new.json"))).seen, version);
-  assert.equal(await read(main), true, "The older main does not know the setup record.");
-  await resident.stop();
-  const restarted = lab.connect(await lab.start().ready());
-  assert.equal(await read(restarted), false);
-  // The acknowledgement made with an older main survives a restart and
-  // reaches the main once it updates, rather than being lost forever.
-  await mainResident.stop();
-  const upgraded = studio.connect(await studio.start(boxBinary()).ready());
-  await until(async () => !await read(upgraded), "The earlier acknowledgment did not reach the updated main.", 60000, 250);
 });
 
 test("new sessions: the model and how it thinks, and the mode they start in picked on Permissions and kept with the approvals", async t => {
@@ -2077,10 +2003,8 @@ const seedOlder=home=>{
     where:{bots:[],project:home,sessions:["ses_code"],groups:[]},pinned:null,gone:null,updated:"2026-10-26T10:01:00.000Z"};
   const version=(n,text,at)=>({n,at,by:{kind:"agent",session:"ses_code",agent:"engine"},turn:{session:"ses_code",message:"m"+n},via:["write"],
     status:n===1?"added":"modified",edits:1,lines:{added:1,removed:n-1},size:Buffer.byteLength(text),hash:"sha256:"+sha(text),kept:true});
-  write(path.join(home,"artifacts/key"),Buffer.alloc(32,0x24));
-  for (const text of [v1,v2]) write(path.join(home,"artifacts/copies",sha(text).slice(0,2),sha(text)),text);
-  write(path.join(home,"artifacts/log/2026-10.jsonl"),[{a:header,v:version(1,v1,"2026-10-26T10:00:00.000Z")},{a:header,v:version(2,v2,"2026-10-26T10:01:00.000Z")}]
-    .map(e=>JSON.stringify({...e,formatVersion:1})).join("\n")+"\n");
+  seedArtifacts(home,[{a:header,v:version(1,v1,"2026-10-26T10:00:00.000Z")},{a:header,v:version(2,v2,"2026-10-26T10:01:00.000Z")}],
+    [v1,v2].map(text=>[sha(text),text]));
 };
 const storageBox=async(t,name,older=false)=>{
   const {computer}=await bench(t);
@@ -2092,7 +2016,7 @@ const storageBox=async(t,name,older=false)=>{
   const page=async()=>{const r=await ask("GET","kuvo/settings/storage");assert.equal(r.status,200,r.text);return r.json;};
   // (The disk's free space moves by itself.)
   const kept=async()=>{const {free,...rest}=(await ask("GET","kuvo/artifacts/storage")).json;return rest;};
-  return {ask,page,kept};
+  return {ask,page,kept,record};
 };
 
 test("Storage deletes the older versions it showed, and not where they changed since", async t => {
@@ -2101,12 +2025,24 @@ test("Storage deletes the older versions it showed, and not where they changed s
   const before=await kept();
   assert.ok(before.older>0&&before.older===shown.value,JSON.stringify(before));
   assert.equal(shown.actions[0].confirm.button,"Delete Older Versions");
+  assert.equal(shown.line,"Kuvo keeps up to 1 GB of them. A deleted file’s last copy goes after 30 days, unless it’s pinned or an agent showed it to you.");
   assert.equal((await ask("POST","kuvo/artifacts/storage/clear",{was:before.older+1})).status,409);
   assert.deepEqual(await kept(),before);
   const cleared=await ask("POST","kuvo/settings/storage/older-copies/clear",{was:shown.revision});
   assert.equal(cleared.status,200,cleared.text);
   assert.equal(row(cleared.json,"older-copies"),undefined);
   assert.equal((await kept()).older,0);
+});
+
+test("Storage that's open follows what happens to the files agents changed", async t => {
+  const {ask,kept,record}=await storageBox(t,"Storage Followed",true);
+  const lines=await openLine(record,"","kuvo/settings/storage/events");
+  try {
+    const frames=lines.frames();
+    while (!row((await frames.next()).value,"older-copies"));
+    assert.equal((await ask("POST","kuvo/artifacts/storage/clear",{was:(await kept()).older})).status,200);
+    while (row((await frames.next()).value,"older-copies"));
+  } finally { lines.close(); }
 });
 
 // Settings › Vault, on a machine's own vault.

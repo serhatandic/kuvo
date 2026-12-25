@@ -3,6 +3,7 @@
 // relay stand-in. The wire format comes from a stored signed release.
 import { releasedFixture } from "./released-pack.mjs";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -24,6 +25,23 @@ function asText(payload) {
     names.reduce((value, name) => value[name], mail)[last] = payload.subarray(at, at += size).toString(url ? "base64url" : "base64");
   }
   return Buffer.from(JSON.stringify(mail));
+}
+
+/** What each of one computer's `mails` announces of it, in order and whole: an announcement after the
+ * first can say only what changed in it (`copy_delta`). Undefined where a mail announces nothing. */
+export function announcedBy(mails) {
+  let last;
+  return mails.map(({ agents, agentsDelta }) => {
+    if (agents) {
+      const { at: _, ...rest } = agents;
+      last = Buffer.from(JSON.stringify(rest));
+    } else if (agentsDelta) {
+      const { pieces, result } = agentsDelta.delta;
+      last = Buffer.concat(pieces.map(piece => typeof piece === "string" ? Buffer.from(piece) : last.subarray(...piece)));
+      assert.equal(createHash("sha256").update(last).digest("base64url"), result, "a change must make the announcement it was made of");
+    } else return undefined;
+    return JSON.parse(last);
+  });
 }
 
 export async function loadWire(home, env) {

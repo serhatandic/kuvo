@@ -416,6 +416,9 @@ impl Home {
             return;
         }
         self.ask_menu_bar(cx);
+        if let Some((here, _)) = self.workspaces.get(NEAREST) {
+            here.update(cx, |workspace, cx| workspace.help_again(cx));
+        }
         if self.usage_follows && !self.usage_settled && !self.usage_note_due && !self.usage_asking {
             self.ask_usage_note(cx);
         }
@@ -550,12 +553,7 @@ impl Home {
         if shown {
             self.keep_shown(cx);
             self.workspace().clone().update(cx, |workspace, cx| match destination {
-                Some(Destination::Group(group)) => {
-                    workspace.show_area(crate::area::Area::Bots, window, cx);
-                    if let Some(view) = workspace.area_view(crate::area::Area::Bots).cloned() {
-                        view.update(cx, |view, cx| view.select(Some(format!("group:{group}")), cx));
-                    }
-                }
+                Some(Destination::Group(group)) => workspace.open_group(group, window, cx),
                 Some(Destination::GroupChat(group_chat)) => workspace.open_group_chat(&group_chat, window, cx),
                 Some(Destination::Session(session)) => workspace.open_session_now(session, window, cx),
                 Some(Destination::Item(item)) => workspace.open_queue_reference(item, window, cx),

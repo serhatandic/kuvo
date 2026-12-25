@@ -433,7 +433,12 @@ impl Target {
         if kind == AppWipeKind::Member {
             let receipts = self.receipts()?;
             if let Some(completion) = Completion::read(&receipts, setup, operation)? {
-                completion.publish(&self.root, &receipts, report).await?;
+                if identity(&self.root)?.is_some() {
+                    return Err(io::Error::other(
+                        "The wipe’s completion receipt is unavailable.",
+                    ));
+                }
+                completion.publish(&receipts, report).await?;
             }
         }
         Ok(())

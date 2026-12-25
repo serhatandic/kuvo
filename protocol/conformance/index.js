@@ -18,6 +18,7 @@ const areas = new Map([
   ["adding-work", "./adding-work.test.mjs"],
   ["joining-approved", "./joining-approved.test.mjs"],
   ["two-boxes", "./two-boxes.test.mjs"],
+  ["long-lists", "./long-lists.test.mjs"],
   ["moves", "./moves.test.mjs"],
   ["moves-side-chats", "./moves-side-chats.test.mjs"],
   ["rehome", "./rehome.test.mjs"],
@@ -116,6 +117,7 @@ const areas = new Map([
   ["bot-import", "./bot-import.test.mjs"],
   ["bots", "./routes.test.mjs"],
   ["wake-durability", "./wake-durability.test.mjs"],
+  ["artifact-beta-log", "./artifact-beta-log.test.mjs"],
   ["artifact-durability", "./artifact-durability.test.mjs"],
   ["crash-durability", "./crash-durability.test.mjs"],
   ["skill-durability", "./skill-durability.test.mjs"],
@@ -124,9 +126,8 @@ const areas = new Map([
   ["bot-durability", "./bot-durability.test.mjs"],
   ["bots-held", "./bots-held.test.mjs"],
   ["bots-quiet", "./bots-quiet.test.mjs"],
-  ["groups", "./groups.test.mjs"],
-  ["groups-live", "./groups-live.test.mjs"],
   ["group-chat-files", "./group-chat-files.test.mjs"],
+  ["group-chats-traffic", "./group-chats-traffic.test.mjs"],
 ]);
 const area = process.env.KUVO_CONFORMANCE_AREA;
 if (!area) {

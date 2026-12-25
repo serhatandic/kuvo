@@ -467,6 +467,12 @@ impl TwoComputers {
         self.command(on, call, args, ANSWERING)
     }
 
+    /// Puts files made by an agent's tool in computer `on`'s list, each `(path, session)`, the later
+    /// in the list the later made. Its box reads them as it starts, so it must be stopped.
+    pub fn saved_outputs(&self, on: &str, made: &[(String, &str)]) {
+        self.command(on, "artifacts.seedMade", json!([made]), ANSWERING);
+    }
+
     pub fn pause_b_to_a(&self, pause: bool) {
         self.command("B", if pause { "relay.pause" } else { "relay.resume" }, json!([]), ANSWERING);
     }

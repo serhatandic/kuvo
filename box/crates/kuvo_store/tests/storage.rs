@@ -539,6 +539,7 @@ const RUST_ONLY_KINDS: &[(&str, &str)] = &[
         "the local app's Work Queue visibility is mirrored for agents on this computer",
     ),
     ("privateFeedback", "the native app keeps its private feedback draft on this computer"),
+    ("machineNote", "which machine Kuvo was set up on came after the TypeScript box was frozen"),
     ("trayVisibility", "the native tray preference is local"),
     ("browserTabs", "the native browser keeps tab order, pins and verified restore addresses"),
     ("deletedBrowserDownloads", "the native browser keeps signed copies for seven-day Undo"),
@@ -585,7 +586,7 @@ fn declarations_cover_each_required_kind_and_family_with_queue_specific_authorit
         .flat_map(|row| row.families.iter().copied())
         .collect();
     assert_eq!(families, inventory);
-    assert_eq!(families.len(), 68);
+    assert_eq!(families.len(), 69);
 
     for (kind, family) in [
         ("group_chats", "Group chats"),
@@ -602,6 +603,7 @@ fn declarations_cover_each_required_kind_and_family_with_queue_specific_authorit
 
     for (kind, family) in [
         ("privateFeedback", "Private feedback"),
+        ("machineNote", "The machine Kuvo was set up on"),
         ("trayVisibility", "Tray visibility"),
         ("browserTabs", "Browser tabs"),
         ("deletedBrowserDownloads", "Deleted browser downloads"),
