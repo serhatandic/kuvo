@@ -248,9 +248,7 @@ test("a member forwards an unfamiliar setup value with Chief and notices while t
 });
 
 // Lab was off as two computers were added and led in turn. It has only ever heard of Studio.
-for (const reached of [true, false]) test(reached
-  ? "a computer that was off follows a main added since, by what the mains it knew signed"
-  : "a computer that was off follows no main it can't place, and keeps what it has", {
+test("a computer that was off follows a main added since, by what the mains it knew signed", {
   timeout: 240_000,
 }, async t => {
   const { computer, leases } = await bench(t, { handover: true });
@@ -284,17 +282,51 @@ for (const reached of [true, false]) test(reached
   await until(() => setup(studio).epoch === 3, "Studio never heard of the last main", 60_000, 250);
   const before = setup(lab);
   assert.equal(before.epoch, 1);
-  if (!reached) await Promise.all([running.studio.stop(), running.attic.stop()]);
   const back = lab.start();
   await back.ready();
-  if (reached) {
-    await until(() => setup(lab).primary === last && setup(lab).epoch === 3, () => `it stayed with ${JSON.stringify(setup(lab))}`, 60_000, 250);
-    assert.equal(setup(lab).role, "member");
-  } else {
-    // (Long enough for the main to look for it more than once.)
-    await new Promise(resolve => setTimeout(resolve, 60_000));
-    assert.deepEqual([setup(lab).id, setup(lab).primary, setup(lab).epoch], [id, before.primary, 1]);
-  }
+  await until(() => setup(lab).primary === last && setup(lab).epoch === 3, () => `it stayed with ${JSON.stringify(setup(lab))}`, 60_000, 250);
+  assert.equal(setup(lab).role, "member");
+});
+
+// Spare was added and led on an older version while Lab was off, so nothing says how it came in.
+test("a computer follows no main it can't place, doesn't take over with its older values, and goes on with the next main it knows", {
+  timeout: 300_000,
+}, async t => {
+  const { computer, relay, leases } = await bench(t);
+  const [studio, lab, spare] = [await computer("Studio"), await computer("Lab"), await computer("Spare")];
+  const link = box => readJSON(path.join(box.home, "run/link.json"));
+  const { main, spare: later, rows, save } = seedPeerSetup(studio.home, relay.url, 1, 3);
+  const { signHere } = seedPeerSetup(spare.home, relay.url, 3, 3);
+  const { member } = seedPeerSetup(lab.home, relay.url, 2, 2);
+  const now = link(studio), { id } = now.setup;
+  const setup = { id, epoch: 2, primary: later.key };
+  const manifest = signHere("setup-checkpoint", { id, shared: now.shared, archives: [] }, 2);
+  const checkpoint = createHash("sha256").update(manifest.d).digest("base64url");
+  save(`run/setup-checkpoints/${checkpoint}.json`, manifest);
+  Object.assign(now.setup, setup, { sign: later.sign, role: "member" });
+  now.leadership[2] = signHere("leadership", { setup, previous: main.key, relayTerm: 1, checkpoint }, 2);
+  save("run/link.json", now);
+  leases.seed({ id, primary: later.key, sign: later.sign }, Object.fromEntries(rows.map(row => [row.key, row.sign])), 1);
+
+  const at = box => { const { primary, epoch } = link(box).setup; return [primary, epoch]; };
+  let first = studio.start();
+  await first.ready();
+  await lab.start().ready();
+  const from = Buffer.from(main.address, "base64url"), to = Buffer.from(member.address, "base64url");
+  const told = () => relay.delivered.filter(mail => mail.from.equals(from) && mail.to.equals(to) && mail.payload.length > manifest.d.length / 2);
+  await until(() => told().length >= 2, "Studio never told it of the later main", 60_000, 250);
+  await new Promise(resolve => setTimeout(resolve, 10_000));
+  assert.deepEqual(at(lab), [main.key, 1], "it follows a main it can't place");
+  await first.stop();
+  // Everyone else is gone, and the lease has long lapsed.
+  leases.advance(400_000);
+  const asked = leases.calls.length;
+  await until(() => leases.calls.slice(asked).filter(call => call.computer === member.key).length >= 3, "it never asked who leads", 150_000, 250);
+  assert.deepEqual([at(lab), leases.leaseFor(id).holder], [[main.key, 1], later.key], "it took over with what's older");
+  first = studio.start();
+  await first.ready();
+  for (const box of [studio, lab]) await until(() => at(box)[0] === main.key && at(box)[1] === 3, () => `${at(box)}`, 120_000, 250);
+  assert.deepEqual(link(lab).setup.role, "member");
 });
 
 /** Four computers of one setup, none started yet: Studio, its main, stays off. */

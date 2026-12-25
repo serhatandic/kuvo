@@ -192,6 +192,13 @@ its in-memory send history. Unknown revisions, a peer missing its base, or an ol
 can still require whole copies. The measurements do not establish the cause of production
 bursts with other data sizes, release combinations or active clients.
 
+## A new main
+
+A checkpoint carries the signed lists that named an added computer: about 1 KB for one of two computers,
+0.3 KB more for each further one, 32 KB at most, and only as part of a checkpoint that's sent anyway. A
+computer that can't place a later main isn't sent that checkpoint with each of its heartbeats: 13 times
+on the first day, 3 a day after that (`tip_again` in `kuvo_setup/src/actor/replication.rs`, held by its test).
+
 ## The Vault's list
 
 Two computers, what both sent together (debug boxes over the conformance relay, December 26). Before,

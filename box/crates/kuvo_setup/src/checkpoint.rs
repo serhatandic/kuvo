@@ -142,22 +142,36 @@ pub(crate) fn outcomes(doc: &Document, setup: &str, epoch: u64) -> Result<Outcom
 /// first. One that was off as another was added, and led next, finds the way to that one from the
 /// computers it knows (`vouched`).
 fn introductions(files: &Files, identity: &Identity, link: &Link) -> Result<Vec<Envelope>, Error> {
-    let Ok(setup) = link.setup() else { return Ok(Vec::new()) };
-    let Some(tip) = link.leadership.get(&setup.position.epoch) else { return Ok(Vec::new()) };
-    let cert = certificate(&documents::verify(tip.clone())?)?;
-    let last = manifest(&read(files, &cert.checkpoint)?)?;
-    let mut lists = last.introduced;
-    let now = if setup.role == Role::Primary {
+    // (A main on an older version carries none on. They're still in the ones from before it.)
+    let mut carried = Vec::new();
+    for tip in link.leadership.values().rev().take(INTRODUCED) {
+        let introduced = documents::verify(tip.clone()).map_err(Error::from).and_then(|tip| certificate(&tip))
+            .and_then(|cert| manifest(&read(files, &cert.checkpoint)?)).map(|manifest| manifest.introduced);
+        match introduced {
+            Ok(lists) if lists.is_empty() => {}
+            Ok(lists) => {
+                carried = lists;
+                break;
+            }
+            Err(error) => eprintln!("reading who was added to the setup: {error}"),
+        }
+    }
+    let now = if link.setup()?.role == Role::Primary {
         document::published(&mut link.clone(), identity)?.0.into_iter().find(|(kind, _)| *kind == Kind::Peers).map(|(_, list)| list)
     } else {
         document::cached(link, Kind::Peers).map(|doc| doc.envelope)
     };
-    if let Some(list) = now {
-        let before = signers(&membership(&last.shared, &setup.position, &setup.sign)?);
-        let (_, after) = listed(&list)?;
-        if !after.is_subset(&before) {
-            lists.push(list);
-        }
+    match now {
+        Some(list) => introduce(carried, list),
+        None => Ok(carried),
+    }
+}
+
+/// Adds this list where it names a computer that none before it did.
+fn introduce(mut lists: Vec<Envelope>, now: Envelope) -> Result<Vec<Envelope>, Error> {
+    let known: Signers = lists.iter().filter_map(|list| listed(list).ok()).flat_map(|list| list.names).collect();
+    if !listed(&now)?.names.is_subset(&known) {
+        lists.push(now);
     }
     while lists.len() > INTRODUCED || lists.iter().map(|list| list.d.len()).sum::<usize>() > INTRODUCED_BYTES {
         lists.remove(0);
@@ -165,36 +179,58 @@ fn introductions(files: &Files, identity: &Identity, link: &Link) -> Result<Vec<
     Ok(lists)
 }
 
+/// Computers by key and signing key.
 type Signers = HashSet<(String, String)>;
 
 fn signers(list: &Membership) -> Signers {
     list.boxes.iter().filter_map(|peer| Some((peer.key.clone(), peer.sign.clone()?))).collect()
 }
 
-/// A main's own list: which main of which setup it is, as (setup, (key, signing key)), and whom it names.
-fn listed(list: &Envelope) -> Result<((String, (String, String)), Signers), Error> {
+/// A main's own list.
+struct Listed {
+    setup: String,
+    main: (String, String),
+    names: Signers,
+    left: Vec<String>,
+}
+
+fn listed(list: &Envelope) -> Result<Listed, Error> {
     let doc = documents::verify(list.clone())?;
     let position: Position = doc.body.get("setup").and_then(|value| serde_json::from_value(value.clone()).ok())
         .filter(|_| doc.kind == Kind::Peers).ok_or(Error::Invalid("introduction"))?;
     let sign = encode(&doc.origin);
-    let names = signers(&Membership::parse(&Value::Object(doc.body), &position, &sign)?);
-    Ok(((position.id, (position.primary, sign)), names))
+    let members = Membership::parse(&Value::Object(doc.body), &position, &sign)?;
+    Ok(Listed { setup: position.id, main: (position.primary, sign), names: signers(&members), left: members.left })
 }
 
 /// Whether the setup itself names this computer with this signing key: the list here does, or one of
-/// `introduced` that a computer known so signed as main. What the relay says never counts for that.
+/// `introduced` that a computer known so signed as main. What the relay says never counts for that,
+/// and neither does an old list for a computer that was removed: it never comes back with its keys.
 pub(crate) fn vouched(link: &Link, key: &str, sign: &str, introduced: &[Envelope]) -> Result<bool, Error> {
     let setup = &link.setup()?.position.id;
-    let mut known = signers(&link.member_list()?);
+    let roster = link.member_list()?;
+    let retired = retired_signs(&roster);
+    let mut left: HashSet<String> = roster.left.iter().cloned().collect();
+    let mut known = signers(&roster);
     for list in introduced.iter().take(INTRODUCED) {
-        if let Ok(((of, main), names)) = listed(list)
-            && of == *setup
-            && known.contains(&main)
+        if let Ok(list) = listed(list)
+            && list.setup == *setup
+            && known.contains(&list.main)
         {
-            known.extend(names);
+            left.extend(list.left);
+            known.extend(list.names);
+            known.retain(|(key, sign)| !left.contains(key) && !retired.contains(sign));
         }
     }
     Ok(known.contains(&(key.to_owned(), sign.to_owned())))
+}
+
+/// The signing keys of the computers that were removed.
+fn retired_signs(roster: &Membership) -> HashSet<String> {
+    let history = roster.extra.get("computerHistory").and_then(|history| history["retiredSigns"].as_array());
+    let removals = roster.extra.get("removals").and_then(Value::as_object);
+    history.into_iter().flatten().chain(removals.into_iter().flatten().map(|(_, removal)| &removal["peer"]["sign"]))
+        .filter_map(|sign| sign.as_str().map(str::to_owned)).collect()
 }
 
 pub(crate) fn build(
@@ -246,7 +282,10 @@ pub(crate) fn build(
     };
     let mut body = json!({"id": next.id, "shared": link.shared, "archives": archives});
     // (Without them it's still a checkpoint: a computer that lacks one waits.)
-    let introduced = introductions(files, identity, link).unwrap_or_default();
+    let introduced = introductions(files, identity, link).unwrap_or_else(|error| {
+        eprintln!("saying who was added to the setup: {error}");
+        Vec::new()
+    });
     if !introduced.is_empty() {
         body["introduced"] = json!(introduced);
     }
@@ -355,6 +394,41 @@ mod tests {
         assert!(!known(&stranger.1, &[list(&setup, (&stranger.0, &as_studio), &[&as_studio, &stranger.1])]), "it called itself Studio");
         assert!(!known(&as_studio, &[]), "Studio with another signing key");
         assert!(!known(&attic.1, &[list("set_AAAAAAAAAAAAAAAAAAAAAA", (&own.seed, &studio), &[&studio, &attic.1])]), "of another setup");
+        // Removed since: its old list says nothing any more, whoever knows of the removal.
+        let mut without = link.clone();
+        let mut knows = |field: &str, value: Value| {
+            let entry = without.shared.get_mut(&crate::SharedKind::MembershipAndAccess).unwrap();
+            entry.value[field] = value;
+            let known = vouched(&without, attic.1["key"].as_str().unwrap(), attic.1["sign"].as_str().unwrap(), &[adds_attic.clone()]).unwrap();
+            without = link.clone();
+            known
+        };
+        assert!(knows("moved", json!([])));
+        assert!(!knows("left", json!([attic.1["key"]])));
+        assert!(!knows("computerHistory", json!({"setup": setup, "slots": [], "retiredSigns": [attic.1["sign"]]})));
+        assert!(!knows("removals", json!({"other": {"peer": {"sign": attic.1["sign"]}}})));
+        let removes_attic = {
+            let position = json!({"id": setup, "epoch": 2, "primary": studio["key"]});
+            documents::sign(&own.seed, Kind::Peers, 2, object(json!({"boxes": [&studio], "left": [attic.1["key"]], "setup": position}))).unwrap()
+        };
+        for lists in [[adds_attic.clone(), removes_attic.clone()], [removes_attic, adds_attic.clone()]] {
+            assert!(!known(&attic.1, &lists), "removed by a later list");
+        }
+
+        // A checkpoint carries on only the lists that add somebody, and no more than fits.
+        let carried = introduce(vec![adds_attic.clone()], adds_bolt.clone()).unwrap();
+        assert_eq!(carried.len(), 2);
+        assert!(carried.iter().all(|list| list.d.len() + list.s.len() < 1_200), "one of two computers");
+        assert_eq!(introduce(carried, list(&setup, (&bolt.0, &bolt.1), &[&bolt.1, &attic.1])).unwrap().len(), 2, "nobody new");
+        let mut all = Vec::new();
+        for n in 10..60 {
+            let added: Vec<_> = (9..=n).map(computer).collect();
+            all = introduce(all, list(&setup, (&own.seed, &studio), &std::iter::once(&studio).chain(added.iter().map(|each| &each.1)).collect::<Vec<_>>())).unwrap();
+            assert!(all.len() <= INTRODUCED && all.iter().map(|list| list.d.len()).sum::<usize>() <= INTRODUCED_BYTES);
+        }
+        let last = computer(59).1;
+        assert!(known(&last, &all), "the last one added is always in it");
+
         let mut changed = adds_attic;
         changed.s = adds_bolt.s;
         assert!(!known(&attic.1, &[changed]), "not what was signed");

@@ -71,6 +71,14 @@ fn place(kind: SharedKind, entry: &crate::model::Entry) -> (Option<(u64, u64)>, 
     (number, entry.sequence)
 }
 
+/// How long a computer that doesn't take the main's tip isn't sent it again, after so many times.
+fn tip_again(times: u32) -> Duration {
+    match times {
+        0..=3 => Duration::ZERO,
+        _ => Duration::from_secs(60 << (times - 3).min(9)),
+    }
+}
+
 fn needs_invite_lease(invite: &crate::installer::Invitation, now: u64, left: &[String]) -> bool {
     invite.live(now)
         && !invite
@@ -282,6 +290,7 @@ impl Owner {
             && (setup.role == Role::Member || seen.holder == own.public)
             && self.link.value(SharedKind::SetupDeparture).is_none()
             && !self.link.extra.contains_key("setupMerge")
+            && !(setup.role == Role::Member && self.went_on_without_us())
         {
             // Prefer a member with the complete library, but the missing
             // files may be on the very computer whose lease just expired.
@@ -467,6 +476,14 @@ impl Owner {
             None => checkpoint::manifest(&checkpoint::read(&self.files, &cert.checkpoint)?)?,
         };
         checkpoint::vouched(&self.link, &cert.setup.primary, &sign, &manifest.introduced)
+    }
+
+    /// Whether the setup has a later main that the lists here don't lead to. What's here is older then,
+    /// so this one doesn't take over: the others would take its older values for the newest.
+    fn went_on_without_us(&self) -> bool {
+        self.pending_tips.iter().any(|doc| {
+            checkpoint::certificate(doc).is_ok_and(|cert| !matches!(self.vouched_tip(doc, &cert), Ok(true)))
+        })
     }
 
     fn authorized_tip(
@@ -882,6 +899,14 @@ impl Owner {
             || (!self.link.leadership.contains_key(&setup.position.epoch)
                 && remote.is_some_and(|entry| entry.2 == setup.position.epoch));
         if behind && let Some(envelope) = self.link.leadership.get(&setup.position.epoch) {
+            // (It may not take it, so it isn't sent again and again.)
+            let members = self.roster()?;
+            self.tips_told.retain(|key, told| told.0 == envelope.s && members.boxes.iter().any(|each| each.key == encode(key)));
+            let (_, last, times) = self.tips_told.entry(peer.key).or_insert_with(|| (envelope.s.clone(), Instant::now(), 0));
+            if *times > 0 && last.elapsed() < tip_again(*times) {
+                return Ok(());
+            }
+            (*last, *times) = (Instant::now(), *times + 1);
             for doc in checkpoint::packet(&self.files, envelope)? {
                 self.send_doc(&peer, doc).await;
             }
@@ -923,7 +948,7 @@ impl Owner {
                 self.send_doc(&peer, doc.envelope).await;
             }
         }
-        let has_later_tip = remote.is_some_and(|entry| entry.2 > setup.position.epoch);
+        let has_later_tip = remote.is_some_and(|entry| entry.2 > setup.position.epoch) && !self.went_on_without_us();
         let ours = document::header(&self.link, &self.exports);
         let has_newer_export = given.iter().any(|entry| {
             entry.0 == setup.sign
@@ -975,7 +1000,14 @@ impl Owner {
                     && setup.extra.contains_key("leadershipHash")
                     && encode(&doc.origin) == setup.sign)
                 {
-                    checkpoint::manifest(&doc)?;
+                    let manifest = checkpoint::manifest(&doc)?;
+                    // (Nothing is kept for a main that nobody here vouches for.)
+                    if encode(&doc.origin) != setup.sign
+                        && let Some(lease) = &self.lease.seen
+                        && !checkpoint::vouched(&self.link, &lease.holder, &lease.sign, &manifest.introduced)?
+                    {
+                        return Ok(());
+                    }
                     if !self.manifests.iter().any(|(ref_hash, _)| ref_hash == &hash) {
                         if self.manifests.len() == 8 {
                             self.manifests.pop_front();
@@ -1473,6 +1505,18 @@ pub(super) fn provisional_in(link: &crate::model::Link, key: &str) -> bool {
             .and_then(|rows| rows.get(key))
             .is_some()
     })
+}
+
+#[test]
+fn a_computer_that_doesnt_take_the_mains_tip_is_told_of_it_less_and_less() {
+    // It says every minute what it has.
+    let (mut sent, mut last) = (0, 0);
+    for minute in 0..24 * 60 {
+        if sent == 0 || Duration::from_secs(60 * (minute - last)) >= tip_again(sent) {
+            (sent, last) = (sent + 1, minute);
+        }
+    }
+    assert_eq!(sent, 13);
 }
 
 #[cfg(test)]

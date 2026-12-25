@@ -478,8 +478,11 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   while a computer was added, which leads now, finds the way there from what it knows: a checkpoint's
   `introduced` carries the `peers` documents that named an added computer, each signed by the main of
   its time (the last 16, 32 KB at most). Such a list counts where a computer known so far signed it as
-  its main. Where neither names it, the computer follows nobody new, keeps what it has, and removes and
-  erases nothing.
+  its main, and never for a computer that this one or a later list knows was removed: those keys don't
+  come back. Where nothing names it, the computer follows nobody new, keeps what it has, removes and
+  erases nothing, and doesn't take over while it knows of that later main, as its own values are older.
+  It's sent that main's tip four times, then after 2, 4, 8 minutes and so on up to 8 hours, until there's
+  another. A computer that was off while one was removed can't know of it until it hears from the others.
 - **Reading newer kinds.** Checkpoints, `setup-shared` replicas and the saved link keep the
   full JSON of unfamiliar entries and outcomes, even if fields are missing or have changed
   shape. An unknown status also makes an outcome opaque, even for a known kind. Its ID
