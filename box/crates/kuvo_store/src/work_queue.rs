@@ -449,6 +449,11 @@ mod tests {
             tables.put_change(change::TO_MAIN, "one", &naming("wqi_c").into())
         }).unwrap();
         assert_eq!(attachment_changes::if_unchanged(before, || ()), None);
+        // (Let go of once it's saved. Other tests here may be saving something too.)
+        assert!((0..500).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            attachment_changes::if_unchanged(attachment_changes::revision(), || ()).is_some()
+        }));
         assert_eq!(named().len(), 2);
         // Its own files aren't a conversation's.
         assert!(!attachment_changes::may_reference(br#"{"id":"wqi_d","attachments":[{"name":"plan.png"}]}"#));
