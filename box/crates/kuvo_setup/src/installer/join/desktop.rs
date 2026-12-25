@@ -443,6 +443,7 @@ mod tests {
                 expires: lease::wall() + 60_000,
                 actor: None,
                 claim: None,
+                approved: None,
                 extra: Default::default(),
             };
             link.installer_invites.insert("code".into(), code.clone());

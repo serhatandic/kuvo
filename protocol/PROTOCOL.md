@@ -443,9 +443,16 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   display a code without a ticket, even from an older computer. Keep the ticket private to
   the issuing view. The 12-symbol code expires after 15 minutes. The first request spends it.
   Replace it with the computer name, system, source address and number to compare in the
-  other app or terminal. Send the exact request ID with a decision. Only approval releases the encrypted
-  invitation to that applicant. Show joined once the returned key appears in the roster.
+  other app or terminal. Send the exact request ID with a decision. Approval first tells the main which
+  key was approved, and only then releases the encrypted invitation to that applicant. After a
+  503 the choice stays and can be sent again. (If only the relay's answer was lost, the computer may
+  be joining already.) Show joined once the returned key appears in the roster.
   Only selected sign-ins and keys travel. Those already at the destination stay.
+- **Only an approved computer enrolls.** The main keeps with each invitation whom it lets in: the
+  key approved for a setup code, the key a rented sandbox claimed with, or the SSH connection it was
+  made for. It refuses every other enrollment. A member asks the main for the invitation (`act`,
+  area `addComputer`, `POST` `code`) and asks the same again with `approved`, the key, once it's
+  approved. Repeating it is safe. Another key is refused.
 - **Join this computer** (`computers.join`). Only the local app calls
   `POST kuvo/computers/join`. Ask with `{action:"status"}` on open and while waiting.
   Only `ready` enables entry. Send `{action:"request",code}` on explicit submit. An

@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Only a computer you approved can join your computers. Your main computer now checks that itself, also when a computer that hasn’t updated yet made the code. If it refuses one, update Kuvo on the computer that showed the code and get a new code there.
 - A Linux computer you had already worked on joins with the number you compared in **Add a Computer**. It used to join with another key than the one you approved.
 - The temporary files your coding agents leave in Kuvo's folder go once nothing in them has changed for two weeks. What a running agent uses, a session works in, or holds a Git repository stays.
 - Insights moves to its smaller file also on a computer that's never quiet, such as one at work all day or in touch with another. It can hand back hundreds of megabytes, and no usage is lost.

@@ -138,7 +138,8 @@ test("SSH Add trusts the selected host, copies the running Rust release and star
     write(program, addSshStandIn, { mode: 0o700 });
     write(path.join(fake, "hostkey"), "ssh-ed25519 " + key);
     write(path.join(folder, "account", ".ssh", "config"), "Host lab\nHost *.example !ignore\nHost second\n");
-    return { KUVO_TEST_SSH: program, KUVO_TEST_SSH_ROOT: "box", FAKE_SSH: fake, FAKE_SSH_HOME: remote, KUVO_TEST_NPM_REGISTRY: "http://127.0.0.1:9",
+    // (The switch that lets anybody with a whole invitation in is off, as in a release.)
+    return { KUVO_TEST_INVITATIONS: "0", KUVO_TEST_SSH: program, KUVO_TEST_SSH_ROOT: "box", FAKE_SSH: fake, FAKE_SSH_HOME: remote, KUVO_TEST_NPM_REGISTRY: "http://127.0.0.1:9",
       ...openCode.path(isolatedEnv(folder)) };
   });
   const ask = main.connect(await main.start().ready());
@@ -488,7 +489,8 @@ async function addBench(t, { openCode: withOpenCode = false, signed = false, ...
     write(program, addSshStandIn, { mode: 0o700 });
     write(path.join(fake, "hostkey"), "ssh-ed25519 " + key(8));
     if (withOpenCode) openCode = remoteOpenCode(t, remote);
-    return { KUVO_TEST_SSH: program, FAKE_SSH: fake, FAKE_SSH_HOME: remote, ...(linux ? linux.install(folder) : release(path.join(folder, "box"))),
+    // (Only a scenario that also adds a computer with a whole invitation needs that switch.)
+    return { KUVO_TEST_INVITATIONS: options.handover ? "1" : "0", KUVO_TEST_SSH: program, FAKE_SSH: fake, FAKE_SSH_HOME: remote, ...(linux ? linux.install(folder) : release(path.join(folder, "box"))),
       ...(openCode ? openCode.path(isolatedEnv(folder)) : {}) };
   });
   const ask = main.connect(await main.start().ready());
@@ -1765,7 +1767,7 @@ test("SSH Add installs a Linux computer from the signed release, with the keeper
     write(path.join(fake, "ssh"), addSshStandIn, { mode: 0o700 });
     write(path.join(fake, "hostkey"), "ssh-ed25519 " + key(8));
     return {
-      KUVO_TEST_SSH: path.join(fake, "ssh"), FAKE_SSH: fake, FAKE_SSH_HOME: remote,
+      KUVO_TEST_INVITATIONS: "0", KUVO_TEST_SSH: path.join(fake, "ssh"), FAKE_SSH: fake, FAKE_SSH_HOME: remote,
       ...install(folder),
     };
   });

@@ -664,7 +664,7 @@ pub(crate) enum Command {
     Subagents { before: Value, after: Value },
     QueueUse { enabled: bool },
     WhatsNewSeen { version: String },
-    InstallerCode(Option<crate::seed::source::Prepared>, edits::Submitter),
+    SshInstallerCode(edits::Submitter),
     SealRentalOffer { peer: [u8; 32], setup: String, code: String, name: Option<String> },
     InstallerCancellation(installer::Cancellation),
     SshAdmission(edits::Submitter),
@@ -1173,9 +1173,7 @@ impl Owner {
                 }
                 Ok(Response::ok(json!({})))
             }
-            Command::InstallerCode(credentials, by) => {
-                self.issue_installer_code(credentials, by).await
-            }
+            Command::SshInstallerCode(by) => self.issue_ssh_code(by).await,
             Command::SealRentalOffer { peer, setup, code, name } => {
                 if self.link.setup()?.position.id != setup { return Err(Error::Conflict); }
                 let identity = self.own()?;

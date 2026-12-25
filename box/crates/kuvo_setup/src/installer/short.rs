@@ -16,7 +16,10 @@ use std::{
 };
 
 use super::{Code, INVITE_LIFETIME, hash};
-use crate::{Error, edits::Submitter, lease::wall, random};
+use crate::{
+    Error, SetupHandle, actor::Response, edits::Submitter, lease::wall, random,
+    seed::source::Selection,
+};
 
 fn endpoint() -> String {
     #[cfg(debug_assertions)]
@@ -169,6 +172,7 @@ impl Relay {
 struct Offer {
     code: String,
     invite: String,
+    selection: Selection,
     expires: u64,
     owner: String,
     scope: (String, u64),
@@ -183,6 +187,7 @@ impl Offers {
     pub(crate) async fn start(
         &self,
         answer: &Value,
+        selection: Selection,
         scope: Option<(String, u64)>,
         by: Submitter,
     ) -> Result<Value, Error> {
@@ -206,6 +211,7 @@ impl Offers {
         let offer = Offer {
             code,
             invite: invite.to_owned(),
+            selection,
             expires,
             owner,
             scope,
@@ -233,9 +239,9 @@ impl Offers {
     pub(crate) async fn answer(
         &self,
         input: &Value,
-        scope: Option<(String, u64)>,
+        setup: &SetupHandle,
         by: Submitter,
-    ) -> Result<Value, Error> {
+    ) -> Result<Response, Error> {
         let ticket = field(input, "ticket")?;
         let offer = self
             .0
@@ -244,15 +250,15 @@ impl Offers {
             .get(ticket)
             .cloned()
             .ok_or_else(|| problem(EXPIRED))?;
-        if offer.by != by || Some(&offer.scope) != scope.as_ref() || offer.expires <= wall() {
+        if offer.by != by || Some(&offer.scope) != setup.config_receipt_scope().as_ref() || offer.expires <= wall() {
             return Err(problem(EXPIRED));
         }
         let action = field(input, "action")?;
         if !matches!(action, "poll" | "approve" | "deny") {
             return Err(problem(INVALID));
         }
-        let result = offer.answer(action, input).await?;
-        if action != "poll" {
+        let result = offer.answer(action, input, setup).await?;
+        if action != "poll" && result.status == 200 {
             self.0.lock().unwrap().remove(ticket);
         }
         Ok(result)
@@ -264,7 +270,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, Error> {
 }
 
 impl Offer {
-    async fn answer(&self, action: &str, input: &Value) -> Result<Value, Error> {
+    async fn answer(&self, action: &str, input: &Value, setup: &SetupHandle) -> Result<Response, Error> {
         let id = index(&self.code);
         let mut msg = json!({"action":action,"id":id,"owner":self.owner});
         let poll = self
@@ -272,7 +278,7 @@ impl Offer {
             .send(json!({"action":"poll","id":id,"owner":self.owner}))
             .await?;
         if poll["state"] == "waiting" && action == "poll" {
-            return Ok(json!({"state":"waiting"}));
+            return Ok(Response::ok(json!({"state":"waiting"})));
         }
         let key = field(&poll, "key")?;
         let name = field(&poll, "name")?;
@@ -288,9 +294,9 @@ impl Offer {
         let remote = decode_exact(key).ok_or_else(|| problem(INVALID))?;
         let request = hash(&format!("{key} {name} {system} {source}"));
         if action == "poll" {
-            return Ok(
+            return Ok(Response::ok(
                 json!({"state":"request","request":request,"name":name,"system":system,"source":source,"number":number(key)}),
-            );
+            ));
         }
         if field(input, "request")? != request || self.expires <= wall() {
             return Err(problem(EXPIRED));
@@ -298,6 +304,18 @@ impl Offer {
         msg["key"] = json!(key);
         let expected = match action {
             "approve" => {
+                // The main lets in only the key it knows was approved, so it hears that before the
+                // other computer gets the invitation.
+                let (full, _) = Code::read(&self.invite).ok_or_else(|| problem(INVALID))?;
+                let noted = setup
+                    .approve_on_main(hash(&full.token), self.selection.clone(), encode(&remote), self.by.clone())
+                    .await;
+                // (Otherwise nothing is decided: it can be allowed again.)
+                match noted {
+                    Ok(noted) if noted.status == 201 => {}
+                    Ok(refused) => return Ok(refused),
+                    Err(error) => return Ok(Response { status: 503, value: json!({"message": error.to_string()}) }),
+                }
                 let local = random::<32>()?;
                 let (sealed, _) = noise::seal_one_way(
                     self.invite.as_bytes(),
@@ -315,7 +333,7 @@ impl Offer {
         if self.relay.send(msg).await?["state"] != expected {
             return Err(problem(OFFLINE));
         }
-        Ok(json!({"state":expected,"name":name,"key":key}))
+        Ok(Response::ok(json!({"state":expected,"name":name,"key":key})))
     }
 }
 

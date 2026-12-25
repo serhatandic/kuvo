@@ -279,8 +279,21 @@ pub(super) struct Invitation {
     pub actor: Option<Device>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim: Option<Claim>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<Approval>,
     #[serde(default, flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Which computer an invitation lets in. Once said it never changes.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Approval {
+    /// The one with this key: allowed in Add a Computer, or a sandbox its owner rented.
+    Key(String),
+    /// The one somebody adds over SSH. It makes its key there, and only that SSH connection carries
+    /// the token, so the first key to bring it is that computer's.
+    Ssh,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -306,6 +319,19 @@ impl Invitation {
             .as_ref()
             .map_or(self.expires, |claim| claim.until)
             > now
+    }
+
+    /// Whether somebody approved the computer with this key.
+    pub fn admits(&self, key: &str) -> bool {
+        #[cfg(debug_assertions)]
+        if self.approved.is_none() && invitation_fixture().is_some() {
+            return true;
+        }
+        match &self.approved {
+            Some(Approval::Key(approved)) => approved == key,
+            Some(Approval::Ssh) => true,
+            None => false,
+        }
     }
 }
 
