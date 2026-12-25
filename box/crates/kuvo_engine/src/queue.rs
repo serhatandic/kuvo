@@ -33,6 +33,8 @@ use crate::{
 };
 
 const ARRIVING_FOR: u64 = 120_000;
+/// How long after a stop its turn's end can still be the news of it.
+const STOP_ENDS: u64 = 60_000;
 
 pub(crate) mod actions;
 pub use actions::sending_offer;
@@ -843,7 +845,10 @@ impl Queue {
     /// named and hasn't arrived yet is held too.
     fn held_for_person(&self) -> bool {
         let now = disk::now();
-        matches!(self.held_by, Some(HeldBy::Person | HeldBy::Age | HeldBy::Unknown))
+        // (The end of a lead's stop can be heard so late that it holds the queue as nobody's: the
+        // lead's to lift all the same.)
+        let unknown = self.held_by == Some(HeldBy::Unknown) && self.last_stop().is_none_or(|stop| stop.by != HeldBy::Lead);
+        unknown || matches!(self.held_by, Some(HeldBy::Person | HeldBy::Age))
             || self.arriving.values().any(|until| *until > now)
     }
 
@@ -855,6 +860,11 @@ impl Queue {
     pub(crate) fn last_stop(&self) -> Option<LastStop> {
         let at = self.stopped?;
         Some(self.stopped_by.filter(|stop| stop.at == at).unwrap_or(LastStop { at, by: HeldBy::Unknown }))
+    }
+
+    /// Whether a turn whose end was heard at `at` is the one its last stop was for.
+    fn ends_stop(&self, at: u64) -> bool {
+        self.stopped.is_some_and(|stopped| at <= stopped.saturating_add(STOP_ENDS))
     }
 
     pub(crate) fn letter_wait_reason(&self, home: &Path) -> String {
@@ -1668,7 +1678,7 @@ async fn hold_admitted(
     let remaining = inbox(engine, target, session).await.unwrap_or(initial);
     for summary in remaining
         .iter()
-        .filter(|row| !row.is_message() && how == Hold::UserStop)
+        .filter(|row| !row.is_message() && how != Hold::Queue)
     {
         let _ = target.take_back(engine, session, &summary.id).await;
     }
@@ -3436,10 +3446,12 @@ async fn react_to(engine: &Engine, session: &str, operation: QueueEvent, at: u64
     }
     let mut moved = None;
     let saved = engine.queues.get(session).await?;
-    // (Resumed since the Stop, which a coding agent's turn can outlast a moment: what's next
-    // goes, as its line doesn't carry on after a turn that was stopped.)
+    // (A stop holds what waits as it's made, so its turn's end, which a coding agent can take a
+    // moment to say, holds nothing sent or resumed since: what's next goes, as its line doesn't
+    // carry on after a turn that was stopped.)
     let operation = match operation {
         QueueEvent::Stopped if !saved.is_paused() && saved.resumed.is_some() => QueueEvent::Drain,
+        QueueEvent::Stopped | QueueEvent::Hold(None) if saved.ends_stop(at) => QueueEvent::Drain,
         QueueEvent::Stopped => QueueEvent::Hold(None),
         operation => operation,
     };

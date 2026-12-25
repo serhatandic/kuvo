@@ -579,7 +579,7 @@ async fn a_limit_is_the_models_its_turn_ran_on_not_the_one_picked_since() {
 async fn an_agent_resumes_only_what_its_stop_or_a_failure_holds() {
     use super::{QueueEvent, react};
     use crate::{LedQueue, StoppedBy};
-    for (by, theirs) in [("lead", true), ("failure", true), ("hold", false), ("hold, then lead", false), ("stop", false), ("stop at rest", false), ("older version", false)] {
+    for (by, theirs) in [("lead", true), ("failure", true), ("hold", false), ("hold, then lead", false), ("stop", false), ("stop at rest", false), ("older version", false), ("lead, kept as nobody's", true)] {
         let home = tempfile::tempdir().unwrap();
         let agents = Arc::new(Ran::default());
         *agents.rows.lock().unwrap() = vec![json!({ "type": "idle", "outcome": "failed" })];
@@ -593,6 +593,10 @@ async fn an_agent_resumes_only_what_its_stop_or_a_failure_holds() {
         match by {
             "failure" => react(&engine, SESSION, QueueEvent::Failed(None), crate::disk::now()).await.unwrap(),
             "older version" => drop(engine.queues.put(SESSION, |queue| queue.held_by = Some(super::HeldBy::Unknown)).await.unwrap()),
+            "lead, kept as nobody's" => drop(engine.queues.put(SESSION, |queue| {
+                queue.stop(super::Hold::LeadStop);
+                queue.held_by = Some(super::HeldBy::Unknown);
+            }).await.unwrap()),
             "hold" => {}
             by => {
                 let by = match by { "stop" => StoppedBy::User, "stop at rest" => StoppedBy::UserAtRest, _ => StoppedBy::Lead };
@@ -1648,5 +1652,36 @@ async fn a_turns_end_has_open_queues_read_again() {
         changes.borrow_and_update();
         events.hear(&engine, SESSION, kind, &data, Default::default());
         assert!(changes.has_changed().unwrap(), "{kind}");
+    }
+}
+
+// The agent that started a session stops it with nothing waiting there, writes to it and resumes
+// it, and only then is the stopped turn's end heard: that end is the stop's, which is over. The
+// message goes, and nobody holds the queue. One heard more than a minute after the stop holds it as
+// nobody's, and its lead lifts that.
+#[tokio::test]
+async fn a_stop_heard_of_late_holds_nothing_sent_since() {
+    use super::{QueueEvent, react};
+    for (name, late) in [("stopped", true), ("interrupted", true), ("after more than a minute", false)] {
+        let home = tempfile::tempdir().unwrap();
+        let agents = Arc::new(Ran { busy: true, ..Default::default() });
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+        assert!(engine.stop_work(SESSION, crate::StoppedBy::Lead, Vec::new(), None).await.is_ok());
+        agents.waiting.lock().unwrap().push(json!({ "id": "msg_next", "delivery": "steer" }));
+        assert_eq!(super::led_queue(&engine, SESSION, true).await.unwrap_or_else(|_| panic!("{name}")), crate::LedQueue::Open);
+
+        agents.ended.store(true, std::sync::atomic::Ordering::SeqCst);
+        let at = crate::disk::now() + if late { 0 } else { 5 * 60_000 };
+        let event = if name == "stopped" { QueueEvent::Stopped } else { QueueEvent::Hold(None) };
+        react(&engine, SESSION, event, at).await.unwrap();
+        let queue = engine.queues.get(SESSION).await.unwrap();
+        assert_eq!(queue.is_paused(), !late, "{name}");
+        assert_eq!(agents.waiting.lock().unwrap()[0]["delivery"], if late { "steer" } else { "queue" }, "{name}");
+        if !late {
+            let was = super::led_queue(&engine, SESSION, true).await.unwrap_or_else(|_| panic!("{name}"));
+            assert_eq!(was, crate::LedQueue::Paused(1), "its lead can't lift it");
+            assert_eq!(agents.waiting.lock().unwrap()[0]["delivery"], "steer", "{name}");
+            assert!(!engine.queues.get(SESSION).await.unwrap().is_paused(), "{name}");
+        }
     }
 }

@@ -58,6 +58,7 @@ Answered by whichever process took the request: the resident serve, or the relay
 
 ## Queue behaviour
 
+- A stop holds what waits as it's made, for whoever stopped it. Its turn's end is heard later and is the stop's own news: it holds nothing sent or resumed since, and lets what's next go. An interruption no stop here was for holds what waits for the person.
 - Edit changes a waiting message in place (`queue.edit`), keeping its id and place. The edit names the revision it opened, and where the message waits decides it between deliveries, so it goes once. While the edit is open the message is held on a short lease renewed as its editor hears the box's line: it doesn't go at its turn's end or by the next step; saving lets it go with the changed words (now if the turn has ended), and cancelling lets the original go on as queued. A lease that stops being renewed (the app quit, crashed, slept or lost its connection), and a stored hold found at startup, releases the original as Esc would. A draft whose delivery answer was lost is never handed back from the outbox while its conversation's queue has it (that is how an edited message once went twice).
 - A message sent while the agent works stays in the conversation with one quiet line until the agent has it; the queue over the composer holds what waits for the run. A queued message still on its way keeps Steer, Send Now, Edit and Remove.
 
