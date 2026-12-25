@@ -605,6 +605,7 @@ impl Conversation {
                 recovery,
                 running: None,
                 children,
+                ending: Default::default(),
                 passed: HashSet::new(),
                 child_tasks,
                 role_asks: Default::default(),
@@ -816,6 +817,7 @@ struct Actor {
     recovery: Option<TurnNote>,
     running: Option<Running>,
     children: HashMap<String, ChildLane>,
+    ending: crate::subagent::Ending<ChildCheckpoint>,
     passed: HashSet<String>,
     child_tasks: HashMap<String, (String, bool)>,
     role_asks: std::collections::VecDeque<(String, Vec<crate::permissions::Rule>)>,
@@ -993,6 +995,33 @@ pub(super) struct ChildCheckpoint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     task: Option<String>,
 }
+fn checkpoint(tasks: &HashMap<String, (String, bool)>, call: &str, child: &ChildLane) -> Option<ChildCheckpoint> {
+    Some(ChildCheckpoint {
+        from: child.from,
+        call: call.to_owned(),
+        id: child.handle.id().into(),
+        turn: child.handle.running_turn()?.into(),
+        parent_turn: child.parent_turn.clone(),
+        model: child.model.clone(),
+        background: child.background,
+        task: tasks.iter().find(|(_, (id, _))| id == call).map(|(task, _)| task.clone()),
+    })
+}
+
+async fn end_child(
+    children: &mut HashMap<String, ChildLane>,
+    ending: &mut crate::subagent::Ending<ChildCheckpoint>,
+    tasks: &HashMap<String, (String, bool)>,
+    call: &str,
+    outcome: Outcome,
+) -> io::Result<()> {
+    let Some(child) = children.remove(call) else {
+        return Ok(());
+    };
+    let checkpoint = checkpoint(tasks, call, &child);
+    ending.end(child.handle, checkpoint, outcome).await
+}
+
 pub(super) fn child_checkpoints(meta: &Metadata) -> Vec<ChildCheckpoint> {
     meta.get("claudeChildren")
         .and_then(|v| serde_json::from_value(v.clone()).ok())
@@ -2964,7 +2993,8 @@ impl Actor {
                 if routed_native && let Some(own) = &mut self.own {
                     own.routed_native = true;
                 }
-                if self.running.is_none() && self.children.len() != children {
+                let saved = self.ending.any_saved();
+                if self.running.is_none() && (saved || self.children.len() != children) {
                     self.note_children().await?;
                 }
             }
@@ -3192,9 +3222,8 @@ impl Actor {
                             _ => None,
                         };
                         if let Some(outcome) = outcome
-                            && let Some(child) = self.children.remove(id)
                         {
-                            child.handle.finish(outcome).await?;
+                            self.end_child(id, outcome).await?;
                         }
                     }
                 }
@@ -3290,9 +3319,7 @@ impl Actor {
                         }),
                         _ => Outcome::Interrupted,
                     };
-                    if let Some(child) = self.children.remove(&call) {
-                        child.handle.finish(outcome).await?;
-                    }
+                    self.end_child(&call, outcome).await?;
                 }
             }
             _ => {}
@@ -3300,26 +3327,19 @@ impl Actor {
         Ok(false)
     }
 
-    /// Record background children before releasing the parent turn's replay range.
+    /// Ends the child `call` started. Its lines are kept until that's saved.
+    async fn end_child(&mut self, call: &str, outcome: Outcome) -> io::Result<()> {
+        end_child(&mut self.children, &mut self.ending, &self.child_tasks, call, outcome).await
+    }
+
+    /// Record background children, and those whose end isn't saved yet, before releasing the
+    /// parent turn's replay range.
     fn saved_children(&self) -> Vec<ChildCheckpoint> {
+        let ending = self.ending.unsaved().filter(|child| !self.children.contains_key(&child.call));
         self.children
             .iter()
-            .filter_map(|(call, child)| {
-                Some(ChildCheckpoint {
-                    from: child.from,
-                    call: call.clone(),
-                    id: child.handle.id().into(),
-                    turn: child.handle.running_turn()?.into(),
-                    parent_turn: child.parent_turn.clone(),
-                    model: child.model.clone(),
-                    background: child.background,
-                    task: self
-                        .child_tasks
-                        .iter()
-                        .find(|(_, (id, _))| id == call)
-                        .map(|(task, _)| task.clone()),
-                })
-            })
+            .filter_map(|(call, child)| checkpoint(&self.child_tasks, call, child))
+            .chain(ending)
             .collect()
     }
 
@@ -3572,9 +3592,8 @@ impl Actor {
                         _ => None,
                     };
                     if let Some(outcome) = outcome
-                        && let Some(child) = self.children.remove(id)
                     {
-                        child.handle.finish(outcome).await?;
+                        end_child(&mut self.children, &mut self.ending, &self.child_tasks, id, outcome).await?;
                     }
                 }
             }
@@ -3873,9 +3892,7 @@ impl Actor {
             .map(|(call, _)| call.clone())
             .collect();
         for call in ended {
-            if let Some(child) = self.children.remove(&call) {
-                child.handle.finish(Outcome::Interrupted).await?;
-            }
+            self.end_child(&call, Outcome::Interrupted).await?;
         }
         let missed: Vec<_> = turn.steered.into_iter().map(|sent| sent.kuvo).collect();
         // Claude turned its sign-in away: the next message starts a Claude Code that reads the

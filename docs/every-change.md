@@ -14,6 +14,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Rename or delete a group chat: right-click it, or press **⋯** beside its title. Deleting takes its messages and results. Its bots and sessions keep their own conversations.
 - An agent’s answer that’s very long (over 256 KB) no longer keeps a group chat from opening: the chat shows its beginning, and all of it comes with it as a file.
 - On Linux, Kuvo needs two to five times less of the processor while many conversations are at work, and gets through them faster.
+- A subagent’s last words are kept when Kuvo stops or updates before they’re saved. On a slow or busy disk they could be lost, and the subagent showed as interrupted.
 - Changes made just after Kuvo crashed or was cut off are saved at once: to projects, the vault, a bot on another computer, a conversation’s title or a move. For ten seconds they could be refused, and a conversation’s could take over a minute.
 - A question or approval that comes just after Kuvo crashed or was cut off always gets its notification. Those of the first ten seconds could be lost, and then showed only in the sidebar.
 - A group chat is saved piece by piece, however long it is: one with thousands of messages wrote all of itself again for each new one. If a single message or chat can’t be read, all others still open.

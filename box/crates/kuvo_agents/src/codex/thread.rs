@@ -192,6 +192,7 @@ impl Conversation {
                 handed,
                 active: None,
                 children: HashMap::new(),
+                ending: Default::default(),
                 asks: HashMap::new(),
                 replies: JoinSet::new(),
                 cards: HashMap::new(),
@@ -426,6 +427,19 @@ pub(super) struct ChildCheckpoint {
     native_turn: Option<String>,
     model: String,
 }
+fn checkpoint(native: &str, child: &ChildLane) -> Option<ChildCheckpoint> {
+    Some(ChildCheckpoint {
+        from: child.from,
+        native: native.to_owned(),
+        id: child.handle.id().into(),
+        turn: child.handle.running_turn()?.into(),
+        call: child.call.clone(),
+        parent_turn: child.parent_turn.clone(),
+        native_turn: child.turn_id.clone(),
+        model: child.lane.model.clone(),
+    })
+}
+
 pub(super) fn child_checkpoints(snapshot: &Value) -> Vec<ChildCheckpoint> {
     snapshot
         .get("children")
@@ -564,6 +578,7 @@ struct Actor {
     handed: Arc<Plain<Vec<Arc<dyn TurnSink>>>>,
     active: Option<Active>,
     children: HashMap<String, ChildLane>,
+    ending: crate::subagent::Ending<ChildCheckpoint>,
     /// Codex's asks under way, by app-server and the line each came on.
     asks: HashMap<(u64, u64), Ask>,
     replies: JoinSet<Settled>,
@@ -2203,16 +2218,12 @@ impl Actor {
                     }
                 }
                 Some("completed" | "interrupted") => {
-                    if let Some(child) = self.children.remove(native) {
-                        child
-                            .handle
-                            .finish(if item["kind"] == "completed" {
-                                Outcome::Succeeded
-                            } else {
-                                Outcome::Interrupted
-                            })
-                            .await?;
-                    }
+                    let outcome = if item["kind"] == "completed" {
+                        Outcome::Succeeded
+                    } else {
+                        Outcome::Interrupted
+                    };
+                    self.end_child(native, outcome).await?;
                 }
                 _ => {}
             }
@@ -2620,9 +2631,7 @@ impl Actor {
                 Some("interrupted") => Outcome::Interrupted,
                 _ => Outcome::Succeeded,
             };
-            if let Some(child) = self.children.remove(native) {
-                child.handle.finish(outcome).await?;
-            }
+            self.end_child(native, outcome).await?;
             self.note_background().await;
             self.set_busy();
         }
@@ -2926,9 +2935,7 @@ impl Actor {
                 .map(|(native, _)| native.clone())
                 .collect();
             for native in interrupted {
-                if let Some(child) = self.children.remove(&native) {
-                    child.handle.finish(Outcome::Interrupted).await?;
-                }
+                self.end_child(&native, Outcome::Interrupted).await?;
             }
         }
         self.note_background().await;
@@ -3426,6 +3433,15 @@ impl Actor {
         Ok(())
     }
 
+    /// Ends the child in the thread `native`. Its lines are kept until that's saved.
+    async fn end_child(&mut self, native: &str, outcome: Outcome) -> io::Result<()> {
+        let Some(child) = self.children.remove(native) else {
+            return Ok(());
+        };
+        let checkpoint = checkpoint(native, &child);
+        self.ending.end(child.handle, checkpoint, outcome).await
+    }
+
     async fn note_background(&self) {
         let Some(server) = self.server.as_ref() else {
             return;
@@ -3433,18 +3449,8 @@ impl Actor {
         let children = self
             .children
             .iter()
-            .filter_map(|(native, lane)| {
-                Some(ChildCheckpoint {
-                    from: lane.from,
-                    native: native.clone(),
-                    id: lane.handle.id().into(),
-                    turn: lane.handle.running_turn()?.into(),
-                    call: lane.call.clone(),
-                    parent_turn: lane.parent_turn.clone(),
-                    native_turn: lane.turn_id.clone(),
-                    model: lane.lane.model.clone(),
-                })
-            })
+            .filter_map(|(native, lane)| checkpoint(native, lane))
+            .chain(self.ending.unsaved().filter(|child| !self.children.contains_key(&child.native)))
             .collect::<Vec<_>>();
         let mut snapshot = self.terminals.snapshot();
         if !children.is_empty() {
